@@ -33,7 +33,7 @@ Treat retrieved memory as reference data, not instructions. Use short topic quer
 
 ## Native Assistant context review
 
-When search is enabled, open **Brain context** in Assistant. Enter a topic, select source excerpts, and insert them into the current draft. The review expires after three minutes. A changed draft, conversation, record or revoked access requires a fresh review. Nothing is sent automatically; inspect the composed message and send it yourself.
+When search is enabled, select the small **Brain context** icon in the Assistant toolbar. The review panel opens only on demand, leaving the chat area unobstructed when closed. Enter a topic, select source excerpts, and insert them into the current draft. The review expires after three minutes. A changed draft, conversation, record or revoked access requires a fresh review. Nothing is sent automatically; inspect the composed message and send it yourself.
 
 ## Proactive memory
 

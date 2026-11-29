@@ -56,7 +56,6 @@ const TR_UI = Object.freeze({
     "Integrity check failed": "Bütünlük doğrulaması başarısız",
     "For a different upstream version, use its official upgrade instructions, then reconnect. Equinox Local never silently upgrades a shared vault.": "Farklı bir upstream sürümü için resmi yükseltme talimatlarını kullan ve yeniden bağla. Equinox Local ortak kasayı sessizce yükseltmez.",
     "Brain context": "Brain bağlamı",
-    "Review shared memory before adding it to your draft.": "Ortak hafızayı taslağa eklemeden önce incele.",
     "Review memory context": "Hafıza bağlamını incele",
     "Search a topic locally. Choose the sources you want to include. Nothing is sent automatically.": "Yerel olarak bir konu ara. Eklemek istediğin kaynakları seç. Hiçbir şey otomatik gönderilmez.",
     "Memory topic": "Hafıza konusu",
