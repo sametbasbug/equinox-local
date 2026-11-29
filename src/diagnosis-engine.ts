@@ -404,7 +404,7 @@ export function createDiagnosisEngine({
         anchorEvent: anchor,
         firstSeenEvent: failures[0]!,
         evidence: [...correlated, ...childCrashes],
-        recommendation: "Workflow ve ilgili process loglarını incele; sahiplik koşulları doğrulanıyorsa v4.0.2 orphan_process_cleanup veya stale_workflow_recover sabit recipe'leri açıkça çağrılabilir.",
+        recommendation: "Workflow ve ilgili process loglarını incele; sahiplik koşulları doğrulanıyorsa v4.0.2 orphan_process_cleanup sabit recipe'si açıkça çağrılabilir; eski workflow yeniden başlatılmaz.",
         details: {
           workflowId,
           workflowStatus: workflow?.status ?? null,
@@ -454,7 +454,7 @@ export function createDiagnosisEngine({
         anchorEvent: anchor,
         firstSeenEvent: pauses[0]!,
         evidence: correlated,
-        recommendation: "Workflow resumable ve proje kökü değişmemişse v4.0.2 stale_workflow_recover tarifiyle guarded resume uygulanabilir.",
+        recommendation: "Legacy workflow execution is retired; inspect the record and use the project's own terminal/CI for new work.",
         details: {
           workflowId,
           workflowStatus: workflow?.status ?? null,

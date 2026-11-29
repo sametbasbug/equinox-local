@@ -19,3 +19,8 @@ Make an unfamiliar agent productive immediately, reduce avoidable model round tr
 - Never weaken replay, pause, exact conversation/turn identity, project access, authenticated HTTP, native bridge, signing or update guards.
 - Preserve compatibility with cached gateway definitions until the connector migration is proven. Do not hide breaking schema changes.
 - Favor fewer calls and smaller useful results over a target tool count. Keep documentation and human UI coherent.
+
+## Implementation checkpoint
+
+- Retired the release domain and its active private QA/deployment/visual hook wiring. GitHub connection status uses the existing bounded gh account check. Historical workflow records and retention remain; legacy workflow execution is no longer resumed. Older private module files/configuration are not deleted during migration.
+- Default MCP catalogs prioritize everyday runtime/browser/integration operations; full catalogs and exact queries remain available. Browser compound post-action snapshot and native desktop quick-start guidance reduce separate discovery calls. Retired legacy workflow resume repair and removed the now-unused recipe/executor modules while retaining historical orphan cleanup/records.
