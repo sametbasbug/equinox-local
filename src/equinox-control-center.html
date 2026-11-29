@@ -45,6 +45,9 @@
       </nav>
 
       <div class="rail-bottom">
+        <button id="brain-review-toggle" class="rail-button brain-review-toggle" type="button" aria-label="Brain context" title="Brain context" aria-expanded="false" aria-controls="brain-review-panel" hidden>
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 18V5a3 3 0 0 0-5.8-1.1A4 4 0 0 0 4 10a4.5 4.5 0 0 0 1 7.7A3.5 3.5 0 0 0 12 18Zm0 0V5a3 3 0 0 1 5.8-1.1A4 4 0 0 1 20 10a4.5 4.5 0 0 1-1 7.7A3.5 3.5 0 0 1 12 18ZM7 9a3 3 0 0 0 3 3m4 0a3 3 0 0 0 3-3M8 16a3 3 0 0 0 2-2m4 0a3 3 0 0 0 2 2"/></svg>
+        </button>
         <span id="native-turn-budget" class="native-turn-budget" hidden></span>
         <button id="agent-control-button" class="button danger compact" type="button" disabled>Emergency stop</button>
         <button id="settings-open-button" type="button" class="rail-button" aria-label="Settings" title="Settings" aria-haspopup="dialog" aria-controls="settings-dialog">
@@ -649,10 +652,6 @@
       </section>
 
       <section id="section-chat" class="page-section" aria-labelledby="section-title" hidden>
-        <div id="brain-assistant-bar" class="brain-assistant-bar" hidden>
-          <button id="brain-review-toggle" class="brain-review-toggle" type="button" aria-expanded="false" aria-controls="brain-review-panel"><span aria-hidden="true">◈</span> <span>Brain context</span></button>
-          <span class="brain-assistant-hint">Review shared memory before adding it to your draft.</span>
-        </div>
         <div id="brain-review-panel" class="brain-review-panel" hidden>
           <div class="brain-review-heading"><div><h3>Review memory context</h3><p>Search a topic locally. Choose the sources you want to include. Nothing is sent automatically.</p></div><button id="brain-review-close" class="button secondary compact" type="button">Close</button></div>
           <form id="brain-review-form" class="brain-review-form" novalidate>

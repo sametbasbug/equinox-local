@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Move Assistant Brain context review to a compact toolbar icon, removing the permanently visible memory strip.
+
 ## [7.1.2] - 2026-11-27
 
 - Refresh Electron to 46.0.0-alpha.14, Node types, tar, website Wrangler and compatible locked dependencies. Preserve current native component versions and the independent Equinox Browser 1.3.1 package.

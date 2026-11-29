@@ -599,6 +599,7 @@ function switchSection(section, { remember = false } = {}) {
     document.body.classList.toggle("chat-workspace-active", chatActive);
     $("control-center-nav").hidden = !localActive;
     $("chat-microphone-button").hidden = !chatActive;
+    renderBrainReviewAvailability();
     if (remember && section !== "setup") {
         try {
             localStorage.setItem(SECTION_STORAGE_KEY, section);
@@ -2916,10 +2917,7 @@ function renderPlugins() {
     const brain = state.plugins?.brain;
     const loaded = state.pluginsLoaded;
     const busy = state.pluginsBusy;
-    const reviewAvailable = brain?.searchEnabled === true && brain?.searchCompatible === true && !!window.equinoxShell?.prepareBrainReview;
-    $("brain-assistant-bar").hidden = !reviewAvailable;
-    if (!reviewAvailable && !$("brain-review-panel").hidden)
-        closeBrainReview();
+    renderBrainReviewAvailability();
     $("plugin-navigation").hidden = !brain;
     $("brain-connect").hidden = !!brain;
     $("brain-connect").disabled = !loaded || busy || !!state.pluginsError;
@@ -3115,6 +3113,13 @@ async function refreshBrainIndex() {
 let brainReviewId = null;
 let brainReviewRevision = 0;
 let brainReviewBusy = false;
+function renderBrainReviewAvailability() {
+    const brain = state.plugins?.brain;
+    const available = state.activeSection === "chat" && !state.setupMode && brain?.searchEnabled === true && brain?.searchCompatible === true && !!window.equinoxShell?.prepareBrainReview;
+    $("brain-review-toggle").hidden = !available;
+    if (!available)
+        closeBrainReview();
+}
 function renderBrainReviewSelection() {
     $("brain-review-append").disabled = brainReviewBusy || !brainReviewId || !$("brain-review-records").querySelector('input:checked');
 }
@@ -3157,7 +3162,7 @@ function toggleBrainReview() {
         closeBrainReview();
         return;
     }
-    if ($("brain-assistant-bar").hidden)
+    if ($("brain-review-toggle").hidden)
         return;
     $("brain-review-panel").hidden = false;
     $("brain-review-toggle").setAttribute("aria-expanded", "true");
@@ -5081,7 +5086,7 @@ function bindEvents() {
     $("brain-write").addEventListener("click", () => { void changeBrainWrite(); });
     $("brain-vault-form").addEventListener("submit", submitBrainVault);
     $("brain-review-toggle").addEventListener("click", toggleBrainReview);
-    $("brain-review-close").addEventListener("click", closeBrainReview);
+    $("brain-review-close").addEventListener("click", () => { closeBrainReview(); $("brain-review-toggle").focus(); });
     $("brain-review-form").addEventListener("submit", findBrainReview);
     $("brain-review-query").addEventListener("input", invalidateBrainReview);
     $("brain-review-project").addEventListener("input", invalidateBrainReview);
