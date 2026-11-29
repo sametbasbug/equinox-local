@@ -73,7 +73,7 @@ import { EQUINOX_LOCAL_UPDATE_KEYS, } from "./equinox-local-update-keys.js";
 import { EQUINOX_LOCAL_VERSION, } from "./equinox-local-version.js";
 import { validateIndependentGitProjectRoot, } from "./equinox-local-bootstrap.js";
 import { chooseLocalFolder, } from "./control-center-platform.js";
-import { createCapabilityRegistry, registerStableCapabilityGateways, } from "./capability-registry.js";
+import { createCapabilityRegistry, registerStableCapabilityGateways, HARNESS_INSTRUCTIONS, } from "./capability-registry.js";
 import { createTaskCapsuleStore } from "./task-capsule-store.js";
 import { deriveEquinoxLocalPresentationState } from "./equinox-local-presentation-state.js";
 import { createNativeChatChannel } from "./native-chat-channel.js";
@@ -530,7 +530,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     const server = new McpServer({
         name: SERVER_NAME,
         version: SERVER_VERSION,
-    });
+    }, { instructions: HARNESS_INSTRUCTIONS });
     const workspaceRuntime = createEquinoxLocalWorkspaceRuntime({
         workspaceProjectId: WORKSPACE_PROJECT_ID,
         resolveProjectContext,

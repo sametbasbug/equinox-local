@@ -219,6 +219,7 @@ import {
 import {
   createCapabilityRegistry,
   registerStableCapabilityGateways,
+  HARNESS_INSTRUCTIONS,
 } from "./capability-registry.js";
 import { createTaskCapsuleStore } from "./task-capsule-store.js";
 import { deriveEquinoxLocalPresentationState } from "./equinox-local-presentation-state.js";
@@ -767,7 +768,7 @@ async function noteManagedAgentCommand() {
 const server = new McpServer({
   name: SERVER_NAME,
   version: SERVER_VERSION,
-});
+}, { instructions: HARNESS_INSTRUCTIONS });
 
 const workspaceRuntime:RuntimeBoundary = createEquinoxLocalWorkspaceRuntime({
   workspaceProjectId: WORKSPACE_PROJECT_ID,
