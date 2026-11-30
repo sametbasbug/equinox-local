@@ -7,9 +7,33 @@ import { protectWindowsPrivateStatePath } from "./equinox-local-private-state.js
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 
 // Reviewed upstream release; never resolve `latest` or execute an unpinned URL.
-export const BRAIN_RELEASE = Object.freeze({version:"3.17.0",bytes:780632,
-  sha256:"8d665e30cd755e61d3b8d87bca5b5a70dfc5c985c3823a212b1c05618b1eea3b",
-  url:"https://github.com/avenoxai/avenoxbeyin/releases/download/v3.17.0/beyin-v3-3.17.0.zip"});
+export const BRAIN_RELEASE = Object.freeze({version:"3.19.0",bytes:884854,
+  sha256:"acb2eae68066b4075e31de352594c26ad285c6b6089ad4485e2c64c9683c1987",
+  url:"https://github.com/avenoxai/avenoxbeyin/releases/download/v3.19.0/beyin-v3-3.19.0.zip"});
+// These official manifests share runtime schema 1 with no package migrations.
+export const BRAIN_COMPATIBLE_VERSIONS = Object.freeze(["3.17.0","3.18.0","3.19.0"]);
+export function brainVersionCompatible(version:string):boolean {return BRAIN_COMPATIBLE_VERSIONS.includes(version);}
+export function brainUpdateAvailable(version:string):boolean {
+  if(!/^3\.\d+\.\d+$/u.test(version))return false;
+  const actual=version.split(".").map(BigInt),target=BRAIN_RELEASE.version.split(".").map(BigInt);
+  for(let i=0;i<3;i++){if(actual[i]!==target[i])return actual[i]!<target[i]!;}
+  return false;
+}
+// Metadata discovery is optional and read-only; never use this redirect
+// as an executable package URL. The reviewed SHA/size pin remains authority.
+export async function checkLatestBrainVersion():Promise<string|null>{
+  try{
+    const url="https://github.com/avenoxai/avenoxbeyin/releases/latest";
+    const response=await fetch(url,{redirect:"manual",credentials:"omit",cache:"no-store",signal:AbortSignal.timeout(8000)});
+    const location=response.headers.get("location");
+    await response.body?.cancel();
+    if(![301,302,303,307,308].includes(response.status)||!location)return null;
+    const target=new URL(location,url);
+    if(target.origin!=="https://github.com"||target.username||target.password||target.search||target.hash)return null;
+    return /^\/avenoxai\/avenoxbeyin\/releases\/tag\/v(\d+\.\d+\.\d+)$/u.exec(target.pathname)?.[1]??null;
+  }catch{return null;}
+}
+
 const LICENSE = `MIT License
 
 Copyright (c) 2026 Avenox
@@ -173,16 +197,32 @@ export async function prepareBrainEngine(stateRoot:string):Promise<void> {
 const MEMORY = `import json, pathlib, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / 'template/.claude/scripts'))
-from beyin_v3 import MemoryStore, _status_allowed
+from beyin_v3 import MemoryStore, _status_allowed, effective_visibility, _tokens, _stem, _fold, STOPWORDS
+from beyin_v3_sync import parse
+import hashlib, re
 request = json.load(sys.stdin)
 fields = ('id','source','title','text','kind','status','visibility','updated_at','text_truncated','revision','source_sha256','owner','next_action')
-def remote(record):
-    return record.get('visibility') in ('public','internal') and record.get('remote_allowed') is not False
+def remote(record, store):
+    # The latest engine narrows old rows with privacy aliases. Reparse the
+    # current bounded source as well: old writers may have lost duplicate or
+    # case-variant frontmatter, even when their indexed SHA is current.
+    if effective_visibility(record) not in ('public','internal') or record.get('remote_allowed') is False:
+        return False
+    try:
+        relative = store._source(record['source'])
+        with (store.vault_root / relative).open('rb') as source:
+            raw = source.read(2 * 1024 * 1024 + 1)
+        if len(raw) > 2 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != record.get('source_sha256'):
+            return False
+        metadata, _ = parse(raw.decode('utf-8-sig'))
+        return effective_visibility(metadata) in ('public','internal') and metadata.get('remote_allowed') is not False
+    except (OSError, ValueError, UnicodeError):
+        return False
 def visible_exact(store, record_id, project):
     records = store._records()
     eligible, _ = store._eligible('internal', project, records=records)
     retired = store._superseded_ids(records)
-    return next((r for r in eligible if r['id'] == record_id and r['id'] not in retired and _status_allowed(r, None) and remote(r)), None)
+    return next((r for r in eligible if r['id'] == record_id and r['id'] not in retired and _status_allowed(r, None) and remote(r, store)), None)
 if request['action'] == 'sync':
     from beyin_v3_sync import SyncEngine
     result = SyncEngine(request['vault'], request['state']).sync()
@@ -208,10 +248,29 @@ elif request['action'] in ('search','context'):
             sys.exit(0)
         budget = min(budget,prefs['context_chars'])
     store = MemoryStore(request['state'], request['vault'], read_only=True)
-    result = store.retrieve(request['query'], project=request.get('project'), audience='internal', limit=request['limit'], budget_chars=budget, explicit=True)
-    # No unrestricted metadata or private/untrusted sources cross the MCP boundary.
-    records = [{k:r[k] for k in fields if k in r} for r in result['records'] if remote(r)]
-    print(json.dumps({'records':records,'citations':[{'id':r['id'],'source':r['source']} for r in records],'abstained':not records,'truncated':result.get('truncated',False) or len(records)!=len(result['records']),'stale_count':result.get('stale_count',0),**({'contextMode':context_mode,'budget':budget} if context_mode is not None else {})},ensure_ascii=False))
+    from beyin_v3_preferences import read_context_share
+    list_mode = request.get('mode') == 'list'
+    share = 'top' if list_mode else request.get('share') or read_context_share(request['state'])[0]
+    result = store.retrieve(request['query'], project=request.get('project'), audience='internal', limit=request['limit'], budget_chars=budget, explicit=True, share=share, list_mode=list_mode)
+    # List cards omit some visibility metadata. Resolve all delivered IDs back
+    # to current eligible source records before any card or text leaves EL.
+    source_records = {r['id']:r for r in result.sources} if hasattr(result, 'sources') else {}
+    records = []
+    for item in result['records']:
+        source = source_records.get(item['id'])
+        if source is None or not remote(source, store):
+            continue
+        records.append({k:(item[k] if k in item else source[k]) for k in fields if k in item or (k in source and k != 'text')})
+    # Recompute coverage on the delivered excerpts, never on filtered private
+    # records. Upstream 3.18/3.19 exposes unmatched query terms to agents.
+    covered = set()
+    for record in records:
+        covered.update(_tokens(' '.join(str(record.get(key,'')) for key in ('text','title'))))
+    missing = sorted({word for word in re.findall(r'[a-z0-9]+', _fold(request['query'])) if _stem(word) not in STOPWORDS | covered})
+    output = {'records':records,'citations':[{'id':r['id'],'source':r['source']} for r in records],'abstained':not records,'truncated':result.get('truncated',False) or len(records)!=len(result['records']),'stale_count':result.get('stale_count',0),'mode':'list' if list_mode else 'context','share':share,**({'contextMode':context_mode,'budget':budget} if context_mode is not None else {})}
+    if len(json.dumps({**output,'unmatched_terms':missing},ensure_ascii=False)) <= budget:
+        output['unmatched_terms'] = missing
+    print(json.dumps(output,ensure_ascii=False))
 elif request['action'] == 'read':
     store = MemoryStore(request['state'], request['vault'], read_only=True)
     record = visible_exact(store, request['id'], request.get('project'))
@@ -312,8 +371,9 @@ elif request['action'] in ('edit','task_create','task_update','receipt'):
 else:
     raise ValueError('unsupported operation')
 `;
-export async function runBrainMemory(stateRoot:string,request: {action:"sync"|"search"|"read"|"create"|"edit"|"task_create"|"task_update"|"receipt"|"preferences"|"profile"|"diagnostics"|"context"|"lifecycle_sync";vault:string;state:string;query?:string;project?:string;limit?:number;budget?:number;id?:string;key?:string;title?:string;text?:string;sha256?:string;old?:string;new?:string;owner?:string;nextAction?:string;status?:string;revision?:number;summary?:string;refs?:string[];profile?:string;event?:"SessionStart"|"UserPromptSubmit"}):Promise<any> {
-  const data=await cachedRelease(stateRoot).catch(()=>{throw invalid("Enable Brain memory access in Control Center to prepare the verified engine.");});
+export async function runBrainMemory(stateRoot:string,request: {action:"sync"|"search"|"read"|"create"|"edit"|"task_create"|"task_update"|"receipt"|"preferences"|"profile"|"diagnostics"|"context"|"lifecycle_sync";vault:string;state:string;query?:string;project?:string;limit?:number;budget?:number;mode?:"context"|"list";share?:"top"|"balanced";id?:string;key?:string;title?:string;text?:string;sha256?:string;old?:string;new?:string;owner?:string;nextAction?:string;status?:string;revision?:number;summary?:string;refs?:string[];profile?:string;event?:"SessionStart"|"UserPromptSubmit"}):Promise<any> {
+  await prepareBrainEngine(stateRoot);
+  const data=await cachedRelease(stateRoot);
   const python=await findBrainPython();
   const staging=await fs.mkdtemp(path.join(stateRoot,".brain-memory-"));
   try {
@@ -330,6 +390,46 @@ export async function runBrainMemory(stateRoot:string,request: {action:"sync"|"s
     return JSON.parse(stdout);
   } catch { throw invalid("Brain operation could not finish. Check the vault, Python installation and local index in Control Center."); }
   finally { await fs.rm(staging,{recursive:true,force:true}); }
+}
+
+const UPDATE = `import json, pathlib, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / 'template/.claude/scripts'))
+from beyin_v3_update import update
+request = json.load(sys.stdin)
+# No network or package selection in the updater: the reviewed zip is explicit.
+result = update(request['vault'], request['state'], package=sys.argv[2], preview=request['preview'])
+files = result.get('files', {})
+if not isinstance(files, dict) or len(files) > 256:
+    raise ValueError('invalid update plan')
+hooks = result.get('trust_review_files', [])
+if not isinstance(hooks, list) or len(hooks) > 64:
+    raise ValueError('invalid trust review')
+print(json.dumps({'status': result['status'], 'currentVersion': result.get('current_version'), 'version': result.get('version'),
+    'files': files, 'trustReviewRequired': bool(result.get('trust_review_required')), 'trustReviewFiles': hooks}))
+`;
+export type BrainUpdateReport = {status:string;currentVersion:string|null;version:string|null;files:Record<string,string>;trustReviewRequired:boolean;trustReviewFiles:string[]};
+export async function runBrainUpdate(stateRoot:string,connection:{vault:string;state:string},preview:boolean):Promise<BrainUpdateReport>{
+  await prepareBrainEngine(stateRoot);
+  const data=await cachedRelease(stateRoot),python=await findBrainPython();
+  const staging=await fs.mkdtemp(path.join(stateRoot,".brain-update-"));
+  try{
+    if(process.platform==="win32")await protectWindowsPrivateStatePath({target:staging,type:"directory"});
+    const archive=path.join(staging,"release.zip"),packageRoot=path.join(staging,"package");
+    await fs.writeFile(archive,data,{flag:"wx",mode:0o600});
+    await fs.mkdir(packageRoot,{mode:0o700});
+    await execFile(python,["-I","-X","utf8","-c",EXTRACT,archive,packageRoot],{cwd:staging,env:pythonEnvironment(),windowsHide:true,timeout:15000,maxBuffer:65536});
+    const stdout=await new Promise<string>((resolve,reject)=>{
+      const child=execFileCallback(python,["-I","-X","utf8","-c",UPDATE,packageRoot,archive],{cwd:staging,env:pythonEnvironment(),windowsHide:true,timeout:preview?25000:80000,maxBuffer:128*1024,encoding:"utf8"},(error,out)=>error?reject(error):resolve(out));
+      child.stdin?.on("error",()=>{});child.stdin?.end(JSON.stringify({...connection,preview}));
+    });
+    const report=JSON.parse(stdout) as BrainUpdateReport;
+    const safeRelative=(value:string)=>typeof value==="string"&&value.length<=512&&!path.isAbsolute(value)&&!value.includes("\\")&&!value.split("/").some(part=>part===".."||!part)&&!/[\u0000-\u001f\u007f]/u.test(value);
+    if(!report||typeof report.status!=="string"||!report.files||Object.keys(report.files).length>256||Object.entries(report.files).some(([file,action])=>!safeRelative(file)||!["added","removed","updated","unchanged"].includes(action))||!Array.isArray(report.trustReviewFiles)||report.trustReviewFiles.some(file=>!safeRelative(file)))throw Error("Invalid update report");
+    return report;
+  }catch{
+    throw invalid(preview?"Brain update could not be planned. Check the upstream doctor for pending recovery, managed-file conflicts or an unsupported package. No update was requested.":"Brain update could not be confirmed. Check the vault version and upstream doctor; use recover if needed. Do not repeat the update until its state is known.");
+  }finally{await fs.rm(staging,{recursive:true,force:true});}
 }
 
 // The optional upstream web view is a separate, read-only, loopback-only

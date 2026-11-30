@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { BRAIN_RELEASE, installBrainVault, prepareBrainEngine, runBrainMemory, brainEngineDiagnostics, startBrainWebView } from "./equinox-local-brain-install.js";
+import { BRAIN_RELEASE, brainVersionCompatible, brainUpdateAvailable, checkLatestBrainVersion, runBrainUpdate, installBrainVault, prepareBrainEngine, runBrainMemory, brainEngineDiagnostics, startBrainWebView } from "./equinox-local-brain-install.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { inspectPrivateStatePath, protectWindowsPrivateStatePath, verifyWindowsPrivateStateAcl } from "./equinox-local-private-state.js";
 const MAX_SETTINGS_BYTES = 8192;
@@ -42,6 +42,7 @@ export function createPluginCatalog(stateRoot) {
     // protected persisted permission and vault binding inside the mutation lock.
     let browserObservationEnabled;
     const lastLifecycle = { native: null, user: null };
+    let updatePlan = null;
     let webView = null;
     async function stopWeb() { const current = webView; webView = null; if (current)
         await current.stop(); }
@@ -80,20 +81,20 @@ export function createPluginCatalog(stateRoot) {
     async function status() {
         const brain = await read();
         if (!brain)
-            return { brain: null, offeredVersion: BRAIN_RELEASE.version };
+            return { brain: null, offeredVersion: BRAIN_RELEASE.version, updateAvailable: false };
         const base = { vault: brain.vault, version: brain.version, searchEnabled: brain.searchEnabled === true, writeEnabled: brain.writeEnabled === true, lifecycleEnabled: brain.lifecycleEnabled === true, browserLifecycleEnabled: brain.browserLifecycleEnabled === true, webRunning: webView?.running() === true };
         try {
             const actual = await inspectVault(brain.vault);
-            return { brain: { ...base, version: actual.version, available: true, searchCompatible: actual.version === BRAIN_RELEASE.version && (!brain.searchEnabled || actual.indexState === brain.indexState) }, offeredVersion: BRAIN_RELEASE.version };
+            return { brain: { ...base, version: actual.version, available: true, searchCompatible: brainVersionCompatible(actual.version) && (!brain.searchEnabled || actual.indexState === brain.indexState) }, offeredVersion: BRAIN_RELEASE.version, updateAvailable: brainUpdateAvailable(actual.version) };
         }
         catch {
-            return { brain: { ...base, available: false, searchCompatible: false }, offeredVersion: BRAIN_RELEASE.version };
+            return { brain: { ...base, available: false, searchCompatible: false }, offeredVersion: BRAIN_RELEASE.version, updateAvailable: false };
         }
     }
-    async function engineConnection(brain) {
+    async function engineConnection(brain, forUpdate = false) {
         const actual = await inspectVault(brain.vault);
-        if (actual.version !== BRAIN_RELEASE.version)
-            throw invalid(`Agent memory currently requires Beyin ${BRAIN_RELEASE.version}. The connected vault has not been changed.`);
+        if (!forUpdate && !brainVersionCompatible(actual.version))
+            throw invalid("This vault version has not been reviewed for the current Brain engine. The connected vault has not been changed.");
         const canonicalState = await fs.realpath(actual.indexState).catch(() => null);
         if (!canonicalState || canonicalState !== actual.indexState || !(await fs.lstat(canonicalState)).isDirectory())
             throw invalid("The vault's local index folder is unavailable or redirected.");
@@ -107,7 +108,7 @@ export function createPluginCatalog(stateRoot) {
         const result = await runBrainMemory(stateRoot, { action: "sync", ...connection });
         if (!["succeeded", "degraded"].includes(result.status))
             throw invalid("The Brain index could not be refreshed.");
-        return { vault: brain.vault, version: BRAIN_RELEASE.version, searchEnabled: true, indexState: connection.state };
+        return { vault: brain.vault, version: (await inspectVault(brain.vault)).version, searchEnabled: true, indexState: connection.state };
     }
     async function registerBrain(metadata, enableMemory) {
         const linked = { vault: metadata.vault, version: metadata.version, searchEnabled: false };
@@ -152,6 +153,49 @@ export function createPluginCatalog(stateRoot) {
             if (brain.version !== BRAIN_RELEASE.version)
                 throw invalid("Installed vault version could not be confirmed.");
             return registerBrain(brain, enableMemory);
+        }, async planUpdate() {
+            updatePlan = null;
+            const brain = await read();
+            if (!brain)
+                throw invalid("Connect a memory vault first.");
+            const actual = await inspectVault(brain.vault);
+            const upstreamVersion = await checkLatestBrainVersion();
+            if (!brainUpdateAvailable(actual.version))
+                return { plugins: await status(), report: null, planId: null, upstreamVersion };
+            const connection = await engineConnection(brain, true);
+            const report = await runBrainUpdate(stateRoot, connection, true);
+            if (report.status === "noop" && actual.version === BRAIN_RELEASE.version)
+                return { plugins: await status(), report, planId: null, upstreamVersion };
+            if (report.status !== "plan" || report.currentVersion !== actual.version || report.version !== BRAIN_RELEASE.version)
+                throw invalid("Brain update needs attention. Check upstream doctor before continuing.");
+            const id = randomUUID();
+            updatePlan = { id, expires: Date.now() + 5 * 60_000, vault: connection.vault, state: connection.state, version: actual.version, report };
+            return { plugins: await status(), report, planId: id, upstreamVersion };
+        }, async applyUpdate(planId) {
+            const planned = updatePlan;
+            updatePlan = null;
+            if (typeof planId !== "string" || !planned || planned.id !== planId || planned.expires < Date.now())
+                throw invalid("Review the Brain update again before applying it.");
+            const brain = await read();
+            if (!brain)
+                throw invalid("Connect a memory vault first.");
+            const actual = await inspectVault(brain.vault), connection = await engineConnection(brain, true);
+            if (actual.version !== planned.version || connection.vault !== planned.vault || connection.state !== planned.state)
+                throw invalid("The connected Brain changed. Review the update again.");
+            const current = await runBrainUpdate(stateRoot, connection, true);
+            if (JSON.stringify(current) !== JSON.stringify(planned.report))
+                throw invalid("The update plan changed. Review it again.");
+            await stopWeb();
+            const result = await runBrainUpdate(stateRoot, connection, false);
+            const after = await inspectVault(brain.vault);
+            if (after.version !== BRAIN_RELEASE.version || after.indexState !== planned.state || after.vault !== planned.vault || !["updated", "noop"].includes(result.status))
+                throw invalid("Brain update needs attention. Check upstream doctor before retrying.");
+            // Preserve every existing permission and exact state binding; never enable
+            // a feature merely because the user accepted a software upgrade.
+            await save({ ...brain, version: after.version });
+            lastLifecycle.native = null;
+            lastLifecycle.user = null;
+            return { plugins: await status(), report: result };
         }, async setSearchEnabled(enabled) {
             if (typeof enabled !== "boolean")
                 throw invalid("Choose whether agent memory search is enabled.");
@@ -216,13 +260,13 @@ export function createPluginCatalog(stateRoot) {
             const brain = await read();
             if (!brain?.searchEnabled)
                 throw invalid("Equinox Brain memory search is disabled. The user can enable it in Control Center.");
-            const { query, project, limit, budget } = input;
+            const { query, project, limit, budget, mode, share } = input;
             if (typeof query !== "string" || !query.trim() || query.length > 2000 ||
                 (project !== undefined && (typeof project !== "string" || !project.trim() || project.length > 160)) ||
-                !Number.isInteger(limit) || limit < 1 || limit > 10 || !Number.isInteger(budget) || budget < 1000 || budget > 8000)
+                !Number.isInteger(limit) || limit < 1 || limit > 10 || !Number.isInteger(budget) || budget < 1000 || budget > 8000 || (mode !== undefined && !["context", "list"].includes(mode)) || (share !== undefined && !["top", "balanced"].includes(share)) || (mode === "list" && share !== undefined))
                 throw invalid("Invalid bounded memory search request.");
             const connection = await engineConnection(brain);
-            return runBrainMemory(stateRoot, { action: context ? "context" : "search", ...connection, query, ...(project === undefined ? {} : { project }), limit, budget });
+            return runBrainMemory(stateRoot, { action: context ? "context" : "search", ...connection, query, ...(project === undefined ? {} : { project }), limit, budget, ...(mode ? { mode } : {}), ...(share ? { share } : {}) });
         }, async readMemory(input) {
             const brain = await read();
             if (!brain?.searchEnabled)
@@ -276,7 +320,7 @@ export function createPluginCatalog(stateRoot) {
                     preferences = "attention";
                 }
             }
-            return { plugins, diagnostics: { ...engine, binding, index, preferences, lastLifecycle: brain.lifecycleEnabled ? lastLifecycle.native : null, lastBrowserLifecycle: brain.browserLifecycleEnabled ? lastLifecycle.user : null, reviewedVersion: BRAIN_RELEASE.version, versionStatus: !plugins.brain?.available ? "unavailable" : plugins.brain.version === BRAIN_RELEASE.version ? "supported" : "unsupported" } };
+            return { plugins, diagnostics: { ...engine, binding, index, preferences, lastLifecycle: brain.lifecycleEnabled ? lastLifecycle.native : null, lastBrowserLifecycle: brain.browserLifecycleEnabled ? lastLifecycle.user : null, reviewedVersion: BRAIN_RELEASE.version, versionStatus: !plugins.brain?.available ? "unavailable" : brainVersionCompatible(plugins.brain.version) ? "supported" : "unsupported" } };
         }, async preferences(profile) {
             const brain = await read();
             if (!brain)
@@ -308,5 +352,5 @@ export function createPluginCatalog(stateRoot) {
             if (action === "receipt" && key(input.key) && text(input.summary, 4000) && Array.isArray(input.refs) && input.refs.length >= 1 && input.refs.length <= 10 && input.refs.every(ref => text(ref, 200)) && new Set(input.refs).size === input.refs.length)
                 return runBrainMemory(stateRoot, { ...connection, action, key: input.key, summary: input.summary, refs: input.refs, ...scoped });
             throw invalid("Invalid bounded Brain workflow request.");
-        }, async disconnect() { await stopWeb(); await save(null); lastLifecycle.native = null; lastLifecycle.user = null; return status(); } };
+        }, async disconnect() { updatePlan = null; await stopWeb(); await save(null); lastLifecycle.native = null; lastLifecycle.user = null; return status(); } };
 }

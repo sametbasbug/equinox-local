@@ -2993,6 +2993,17 @@ function renderPlugins() {
     setBadge("brain-settings-status", label, tone);
     $("brain-vault-path").textContent = brain?.vault || "—";
     $("brain-engine-version").textContent = brain?.version || "—";
+    $("brain-reviewed-version").textContent = state.plugins?.offeredVersion || "—";
+    const reviewed = state.plugins?.offeredVersion;
+    const canUpdate = Boolean(brain?.available && state.plugins?.updateAvailable);
+    setText("brain-update-status", !brain?.available ? "Vault unavailable" : canUpdate ? "Reviewed update available" : brain.version === reviewed ? "Up to date" : "Compatibility review required");
+    const upstream = $("brain-upstream-version");
+    upstream.hidden = !brain || !state.brainUpstreamChecked;
+    if (!brain)
+        state.brainUpstreamChecked = false;
+    upstream.textContent = state.brainUpstreamVersion ? `${localizeUiText("Upstream stable release")}: v${state.brainUpstreamVersion}${state.brainUpstreamVersion !== reviewed ? ` · ${localizeUiText("Only the reviewed package can be installed")}` : ""}` : localizeUiText("Upstream version could not be checked");
+    $("brain-update-review").disabled = busy || !brain?.available;
+    setText("brain-update-review", state.brainUpdateBusy ? "Checking…" : canUpdate ? "Review update" : "Check for updates");
     if (loaded && !brain) {
         if (lastLocalSection === "brain")
             lastLocalSection = "dashboard";
@@ -3490,6 +3501,56 @@ async function brainPreferences(apply = false) {
     }
     finally {
         state.pluginsBusy = false;
+        renderPlugins();
+    }
+}
+async function reviewBrainUpdate() {
+    if (state.pluginsBusy || !state.plugins?.brain?.available)
+        return;
+    state.pluginsBusy = true;
+    state.brainUpdateBusy = true;
+    renderPlugins();
+    const dialog = $("brain-update-dialog");
+    try {
+        const result = await mutationJson("/api/v1/plugins/brain/update/plan", "POST", {});
+        state.plugins = result.plugins;
+        state.brainUpstreamChecked = true;
+        state.brainUpstreamVersion = result.upstreamVersion;
+        if (!result.planId) {
+            showToast(result.upstreamVersion === state.plugins?.offeredVersion && state.plugins.brain?.version === state.plugins.offeredVersion ? "Brain is up to date" : "Only the reviewed package can be installed");
+            return;
+        }
+        const report = result.report;
+        $("brain-update-version").textContent = `${report.currentVersion} → ${report.version}`;
+        const actions = Object.values(report.files);
+        $("brain-update-changes").textContent = ["added", "updated", "removed"].map(action => `${actions.filter(value => value === action).length} ${localizeUiText(action)}`).join(" · ");
+        $("brain-update-trust").hidden = !report.trustReviewRequired;
+        const hooks = $("brain-update-hooks");
+        hooks.replaceChildren();
+        for (const file of report.trustReviewFiles) {
+            const li = document.createElement("li");
+            li.textContent = file;
+            hooks.append(li);
+        }
+        dialog.returnValue = "cancel";
+        dialog.showModal();
+        const decision = await new Promise(resolve => dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true }));
+        if (decision !== "apply")
+            return;
+        setText("brain-update-status", "Updating Brain…");
+        const applied = await mutationJson("/api/v1/plugins/brain/update/apply", "POST", { planId: result.planId });
+        state.plugins = applied.plugins;
+        state.brainDiagnostics = null;
+        state.brainPreferences = null;
+        showToast(applied.report.trustReviewRequired ? "Brain updated. Review changed hooks in your other clients." : "Brain updated");
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        state.pluginsBusy = false;
+        state.brainUpdateBusy = false;
+        await refreshPlugins();
         renderPlugins();
     }
 }
@@ -5287,6 +5348,7 @@ function bindEvents() {
     } });
     $("brain-diagnose").addEventListener("click", () => void brainPreferences());
     $("brain-run-diagnostics").addEventListener("click", () => void runBrainDiagnostics());
+    $("brain-update-review").addEventListener("click", () => void reviewBrainUpdate());
     $("brain-lifecycle").addEventListener("click", () => void changeBrainLifecycle());
     $("brain-browser-lifecycle").addEventListener("click", () => void changeBrainLifecycle(true));
     for (const language of ["en", "tr"])

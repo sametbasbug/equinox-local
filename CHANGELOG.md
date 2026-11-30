@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Integrate reviewed Avenox Beyin 3.19.0 with compatible 3.17–3.19 vaults, consent-bound official update plans, improved privacy/secret filtering, and list/balanced memory retrieval.
+
 ## [7.2.0] - 2026-11-30
 
 - Refresh Electron Packager, website Wrangler, compatible npm lockfiles and GitHub Actions releases. Keep the reviewed tar 7 streaming archive security contract and Beyin 3.17.0 shared-vault compatibility; other pinned native components are already current.

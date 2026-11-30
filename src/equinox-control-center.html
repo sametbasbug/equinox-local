@@ -996,9 +996,10 @@
       <section id="section-brain" class="page-section" aria-labelledby="section-title" hidden>
         <article class="panel-card brain-settings-card">
           <div class="plugin-card-header"><div class="plugin-identity"><h3>Equinox Brain</h3><p>Powered by Avenox Beyin</p></div><span id="brain-settings-status" class="badge neutral">Checking</span></div>
-          <dl class="brain-settings-details"><div><dt>Memory vault</dt><dd id="brain-vault-path">—</dd></div><div><dt>Installed engine version</dt><dd id="brain-engine-version">—</dd></div></dl>
+          <dl class="brain-settings-details"><div><dt>Memory vault</dt><dd id="brain-vault-path">—</dd></div><div><dt>Installed vault version</dt><dd id="brain-engine-version">—</dd></div><div><dt>Reviewed engine version</dt><dd id="brain-reviewed-version">—</dd></div></dl>
           <div class="brain-access-panel"><div><h4>Agent memory search</h4><p>Allow ChatGPT through Equinox Local to receive public and internal memory matches. Private and untrusted notes are excluded. Enabling prepares the verified local engine and refreshes the index.</p></div><button id="brain-access" class="button secondary" type="button" disabled>Enable search</button></div>
-          <p id="brain-compatibility" class="panel-note" hidden>Agent memory search requires the supported engine version. Your existing vault is unchanged.</p>
+          <p id="brain-compatibility" class="panel-note" hidden>This vault version or index binding is not yet supported. Your existing vault is unchanged.</p>
+          <div class="brain-access-panel brain-update-panel"><div><h4>Brain updates</h4><p id="brain-update-status" role="status">Checking…</p><p id="brain-upstream-version" class="panel-note" hidden></p><p class="panel-note">Updates use the reviewed official Avenox package. Shared vault files change only after you review and confirm.</p></div><button id="brain-update-review" class="button secondary" type="button" disabled>Review update</button></div>
           <div class="brain-settings-actions"><button id="brain-sync" class="button secondary" type="button" disabled>Refresh index</button></div>
           <div class="brain-access-panel"><div><h4>Agent memory writing</h4><p>Allow authorized agents to create and deliberately edit memory notes, update tasks and record completed work. Changes require current source hashes or revisions where applicable. Agent writes are screened by the upstream secret filter.</p></div><button id="brain-write" class="button secondary" type="button" disabled>Enable writing</button></div>
           <div class="brain-access-panel"><div><h4>Shared memory preferences</h4><p>These upstream settings affect other agents using this vault, including the context budget.</p></div><button id="brain-diagnose" class="button secondary" type="button">Load preferences</button></div>
@@ -1084,6 +1085,16 @@
       <label class="toggle-field compact-toggle"><div><span>Enable recommended memory features</span><small>Allow ChatGPT to receive public and internal memory matches, write durable notes and tasks, and refresh the local index in Assistant and Your Browser. Private and untrusted notes are excluded. You can change each permission later in Brain settings.</small></div><input id="brain-setup-enable-memory" type="checkbox" role="switch" checked></label>
       <p id="brain-vault-error" class="form-error" role="alert" hidden></p>
       <div class="dialog-actions"><button id="brain-vault-cancel" class="button secondary" type="button">Cancel</button><button id="brain-vault-submit" class="button primary" type="submit">Connect existing</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="brain-update-dialog" class="root-dialog" aria-labelledby="brain-update-title">
+    <form id="brain-update-form" method="dialog">
+      <div class="dialog-header"><div><h2 id="brain-update-title">Review Brain update</h2><p class="muted">This is a shared vault update. Other agents may need to review changed hooks and start a new session.</p></div></div>
+      <dl class="brain-settings-details brain-update-summary"><div><dt>Version</dt><dd id="brain-update-version">—</dd></div><div><dt>Managed files</dt><dd id="brain-update-changes">—</dd></div></dl>
+      <div id="brain-update-trust" class="brain-update-trust" hidden><h4>Hook trust review required</h4><p class="panel-note">Review these hooks in the corresponding clients after updating.</p><ul id="brain-update-hooks"></ul></div>
+      <p class="panel-note">The official updater preserves notes and handles managed-file conflicts and recovery. It does not grant new memory permissions.</p>
+      <div class="dialog-actions"><button class="button secondary" type="submit" value="cancel" autofocus>Cancel</button><button class="button primary" type="submit" value="apply">Update Brain</button></div>
     </form>
   </dialog>
 
