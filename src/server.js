@@ -14,7 +14,7 @@ import { projectDarwinDetachedHelperEnvironment } from "./equinox-local-darwin-h
 import { pruneVerifiedMainLargeStorage, pruneDisenrolledWindowsMainLargeStorage } from "./equinox-local-main-storage-retention.js";
 import { createMcpToolReplayGuard } from "./mcp-tool-replay-guard.js";
 import { registerInlineRunResource } from "./equinox-inline-run.js";
-import { createEquinoxLocalToolRegistrar } from "./equinox-local-tool-registration.js";
+import { createEquinoxLocalToolRegistrar, invocationMetricContext } from "./equinox-local-tool-registration.js";
 import { createEquinoxLocalWorkspaceRuntime } from "./equinox-local-workspace-runtime.js";
 import { createProtectedAgentPathChecker, isSensitiveAgentName, } from "./equinox-local-agent-path-policy.js";
 import { createTerminalManager, } from "./terminal-manager.js";
@@ -1080,6 +1080,44 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         observeBrainTurn("user", target.conversationId, target.userEpoch);
     }
     const continuityBridge = nativeChatChannel.adapt(equinoxBrowserBridge);
+    // Reuse this invocation's existing turn probe. Never infer task ownership
+    // from a tool argument, project, title, recency or stale cached observation.
+    async function associateObservedTask(browserContext, target, snapshot) {
+        const metric = invocationMetricContext.getStore();
+        if (!metric || target?.generationActive !== true || typeof target.userEpoch !== "string" || !target.userEpoch ||
+            typeof target.assistantTurnKey !== "string" || !target.assistantTurnKey ||
+            !Number.isSafeInteger(target.generationStartedAtMs) || target.generationStartedAtMs <= 0 || target.generationStartedAtMs > Date.now())
+            return;
+        try {
+            const native = browserContext === "native" ? nativeChatChannel.current() : null;
+            const before = snapshot?.contexts?.[browserContext];
+            const instanceId = native?.instanceId ?? before?.extension?.instanceId ?? before?.host?.instanceId;
+            const binding = { browserContext, browserInstanceId: instanceId, tabId: target.tabId, conversationId: target.conversationId, canonicalUrl: target.canonicalUrl };
+            if (!instanceId || !binding.conversationId || !binding.canonicalUrl || !Number.isSafeInteger(binding.tabId))
+                return;
+            const matches = (await taskCapsuleStore.findBoundTasks(binding)).filter((task) => task.status === "active");
+            if (matches.length !== 1)
+                return;
+            if (browserContext === "native") {
+                const current = nativeChatChannel.current();
+                if (!current?.viewVisible || current.instanceId !== instanceId || current.state.tabId !== binding.tabId ||
+                    current.state.conversationId !== binding.conversationId || current.state.canonicalUrl !== binding.canonicalUrl ||
+                    current.state.generationActive !== true || current.state.userEpoch !== target.userEpoch ||
+                    current.state.assistantTurnKey !== target.assistantTurnKey || current.state.generationStartedAtMs !== target.generationStartedAtMs)
+                    return;
+            }
+            else {
+                const current = equinoxBrowserBridge.snapshot()?.contexts?.[browserContext];
+                if (!current?.ready || current.connectedAt !== before?.connectedAt ||
+                    (current.extension?.instanceId ?? current.host?.instanceId) !== instanceId)
+                    return;
+            }
+            // Association is with the verified observed turn, not an authenticated
+            // MCP caller identity (the model host does not provide that identity).
+            metric.observedTaskId = matches[0].taskId;
+        }
+        catch { /* unknown, stale or ambiguous observations remain unattributed */ }
+    }
     async function resolveTurnBudgetIdentity() {
         const snapshot = equinoxBrowserBridge.snapshot();
         const candidates = [];
@@ -1125,6 +1163,10 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             if (resolved?.status === "ready" && target?.generationActive
                 && (target.userEpoch || target.assistantTurnKey)) {
                 observeBrainBrowserTurn(browserContext, target);
+                const nativeObservation = nativeChatChannel.current();
+                if (!browserProbeUncertain && candidates.length === 0 && !nativeObservation?.state.generationActive &&
+                    (!nativeChatChannel.status().viewVisible || nativeObservation))
+                    await associateObservedTask(browserContext, target, snapshot);
                 return {
                     browserContext,
                     conversationId: target.conversationId ?? null,
@@ -1150,8 +1192,11 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 ? { status: "idle", idleContexts }
                 : null;
         }
-        if (!browserProbeUncertain)
+        if (!browserProbeUncertain) {
             observeBrainBrowserTurn(selected.browserContext, selected.target);
+            if (!nativeChatChannel.status().viewVisible || nativeView)
+                await associateObservedTask(selected.browserContext, selected.target, snapshot);
+        }
         return {
             browserContext: selected.browserContext,
             conversationId: selected.target.conversationId ?? null,
@@ -1645,17 +1690,18 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         }
         return text.replace(/\s+/gu, " ").trim().slice(0, 300);
     }
-    async function getHarnessAnalytics(windowMinutes = 60) {
+    async function getHarnessAnalytics(windowMinutes = 60, taskId) {
         const end = Date.now(), start = end - windowMinutes * 60_000;
         const events = await runtimeObservability.scan({ sinceMs: start, untilMs: end });
-        const calls = events.filter((e) => e.type === "harness.invocation");
+        const allCalls = events.filter((e) => e.type === "harness.invocation");
+        const calls = taskId ? allCalls.filter((e) => e.details?.observedTaskId === taskId) : allCalls;
         const byOperation = new Map();
-        let durationMs = 0, payloadBytes = 0, reportedFailures = 0, uncertain = 0, unknownPayloads = 0;
+        let durationMs = 0, payloadBytes = 0, reportedFailures = 0, uncertain = 0, unknownPayloads = 0, partial = 0, inProgress = 0;
         for (const event of calls) {
             const d = event.details;
             if (!d || typeof d.operation !== "string")
                 continue;
-            const row = byOperation.get(d.operation) ?? { operation: d.operation, calls: 0, durationMs: 0, payloadBytes: 0, reportedFailures: 0, uncertain: 0 };
+            const row = byOperation.get(d.operation) ?? { operation: d.operation, calls: 0, durationMs: 0, payloadBytes: 0, reportedFailures: 0, uncertain: 0, partial: 0, inProgress: 0 };
             const duration = Number.isFinite(d.durationMs) ? Math.max(0, d.durationMs) : 0;
             const size = Number.isFinite(d.payloadBytes) ? Math.max(0, d.payloadBytes) : 0;
             row.calls++;
@@ -1673,21 +1719,36 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 row.uncertain++;
                 uncertain++;
             }
+            if (d.outcome === "partial") {
+                row.partial++;
+                partial++;
+            }
+            if (d.outcome === "in_progress") {
+                row.inProgress++;
+                inProgress++;
+            }
             byOperation.set(d.operation, row);
         }
-        const continuationEvents = events.filter((e) => String(e.type).startsWith("continuation."));
+        const continuationEvents = events.filter((e) => String(e.type).startsWith("continuation.") &&
+            // The store is the canonical source of terminal delivery counts.
+            ((e.type !== "continuation.delivered" && e.type !== "continuation.delivery_failed") || e.component === "task-capsule") &&
+            (!taskId || e.details?.taskId === taskId));
         const continuationCounts = {};
         for (const event of continuationEvents)
             continuationCounts[event.type] = (continuationCounts[event.type] ?? 0) + 1;
-        const tasks = await taskCapsuleStore.list({ status: "completed", limit: 50 });
-        const completed = tasks.filter((t) => Date.parse(t.completedAt) >= start && Date.parse(t.completedAt) <= end);
+        const tasks = taskId ? [await taskCapsuleStore.read(taskId)] : await taskCapsuleStore.list({ status: "completed", limit: 50 });
+        const completed = tasks.filter((t) => t.status === "completed" && Date.parse(t.completedAt) >= start && Date.parse(t.completedAt) <= end);
         const completedDurationMs = completed.reduce((total, t) => total + Math.max(0, Date.parse(t.completedAt) - Date.parse(t.createdAt)), 0);
-        return { windowMinutes, from: new Date(start).toISOString(), to: new Date(end).toISOString(), scope: "local MCP executions; retained events only",
-            calls: calls.length, reportedFailures, uncertain, unknownPayloads, durationMs, payloadBytes,
-            replaySuppressed: events.filter((e) => e.type === "mcp.tool_replay_suppressed").length,
+        return { windowMinutes, from: new Date(start).toISOString(), to: new Date(end).toISOString(), scope: taskId ? "observed exact task association; retained events only" : "local MCP executions; retained events only",
+            ...(taskId ? { taskId } : {}),
+            calls: calls.length, reportedFailures, uncertain, partial, inProgress, unknownPayloads, durationMs, payloadBytes,
+            associatedCalls: calls.filter((e) => typeof e.details?.observedTaskId === "string").length,
+            unattributedCalls: taskId ? null : allCalls.filter((e) => !e.details?.observedTaskId).length,
+            replaySuppressed: taskId ? null : events.filter((e) => e.type === "mcp.tool_replay_suppressed").length,
+            readRecoveries: taskId ? null : events.filter((e) => e.component === "equinox-browser" && e.type === "read_recovered").length,
             operations: [...byOperation.values()].sort((a, b) => b.durationMs - a.durationMs).slice(0, 25),
             continuationCounts, completedTasks: completed.length, completedTaskDurationMs: completedDurationMs,
-            caveat: "Payload bytes are serialized server results, not network bytes or model tokens. Returned is not semantic success. Durations may overlap. Not attributed to individual tasks; completed task times include pauses. Retention may omit older events." };
+            caveat: "Payload bytes are serialized server results, not network bytes or model tokens. Returned is not semantic success. Durations may overlap. Task association is an exact observed generating conversation match, not authenticated MCP caller identity. Unknown/ambiguous calls remain global only; replay suppressions are global. Completed task times include pauses. Retention may omit older events." };
     }
     let assistantAnalyticsCache = null;
     let assistantAnalyticsPending = null;
@@ -1701,6 +1762,14 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             }).finally(() => { assistantAnalyticsPending = null; });
         return assistantAnalyticsPending;
     }
+    let assistantTaskAnalyticsCache = null;
+    async function assistantTaskAnalytics(taskId) {
+        if (assistantTaskAnalyticsCache?.taskId === taskId && Date.now() - assistantTaskAnalyticsCache.at < 30_000)
+            return assistantTaskAnalyticsCache.value;
+        const value = await getHarnessAnalytics(60, taskId);
+        assistantTaskAnalyticsCache = { taskId, at: Date.now(), value };
+        return value;
+    }
     async function getAssistantTaskSnapshot() {
         const view = nativeChatChannel.current();
         const identity = view?.viewVisible ? { browserContext: "native", browserInstanceId: view.instanceId,
@@ -1709,19 +1778,22 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             identity ? taskCapsuleStore.findBoundTasks(identity) : Promise.resolve([]),
             assistantAnalytics().catch(() => null),
         ]);
+        const active = matches.filter((task) => task.status === "active");
+        const candidates = active.length ? active : matches;
+        const candidate = candidates.length === 1 ? candidates[0] : null;
+        const taskAnalytics = candidate ? await assistantTaskAnalytics(candidate.taskId).catch(() => null) : null;
         const current = nativeChatChannel.current();
         // Recheck after asynchronous reads. Electron main also compares the
         // observed identity with the actual live provider route before rendering.
         const same = Boolean(identity && current?.viewVisible && current.instanceId === identity.browserInstanceId &&
             current.state.tabId === identity.tabId && current.state.conversationId === identity.conversationId && current.state.canonicalUrl === identity.canonicalUrl);
-        const active = matches.filter((task) => task.status === "active");
-        const candidates = active.length ? active : matches;
-        const task = same && candidates.length === 1 ? candidates[0] : null;
+        const task = same ? candidate : null;
         return { identity: same ? identity : null, match: !same ? "unavailable" : candidates.length > 1 ? "ambiguous" : task ? "bound" : "none",
             task: task ? { taskId: task.taskId, title: task.title, objective: task.objective, context: task.context ?? null, status: task.status,
                 checkpointRevision: task.checkpointRevision, next: task.next, completed: task.completed.slice(-8),
                 completedCount: task.completed.length, updatedAt: task.updatedAt, continuation: task.continuation,
-                freshResume: task.freshResume, humanInputPending: Boolean(task.humanInput) } : null,
+                freshResume: task.freshResume, humanInputPending: Boolean(task.humanInput),
+                analytics: taskAnalytics ? { calls: taskAnalytics.calls, durationMs: taskAnalytics.durationMs, payloadBytes: taskAnalytics.payloadBytes, reportedFailures: taskAnalytics.reportedFailures, uncertain: taskAnalytics.uncertain, continuationCounts: taskAnalytics.continuationCounts, operations: taskAnalytics.operations.slice(0, 3) } : null } : null,
             generationActive: same && current?.state.generationActive === true,
             local: { activeProcesses: processManager.list().filter((item) => item.running).length,
                 activeTerminals: terminalManager.list().filter((item) => item.running).length,
@@ -2456,10 +2528,14 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         errorResult,
     });
     registerTextTool("harness_metrics", {
-        description: "Read bounded local MCP execution metrics, response payload bytes, replay suppression, continuation events and completed task duration. No transcripts/arguments; not model tokens or per-task attribution.",
-        inputSchema: { window_minutes: z.number().int().min(1).max(10080).default(60) },
+        description: "Read bounded local MCP execution metrics, response payload bytes, replay suppression, continuation events and completed task duration. Optional task_id filters exact observed task associations; unknown or ambiguous calls remain global. Not authenticated caller identity or model tokens.",
+        inputSchema: { window_minutes: z.number().int().min(1).max(10080).default(60), task_id: z.string().regex(/^task-[a-z0-9-]{6,80}$/u).optional() },
         annotations: { title: "Harness analytics", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    }, async ({ window_minutes }) => textResult(JSON.stringify(await getHarnessAnalytics(window_minutes))), { projectAware: false });
+    }, async ({ window_minutes, task_id }) => {
+        if (task_id)
+            await taskCapsuleStore.read(task_id);
+        return textResult(JSON.stringify(await getHarnessAnalytics(window_minutes, task_id)));
+    }, { projectAware: false });
     registerSystemDoctorTool({
         registerTextTool,
         getDoctorStatus: () => getControlCenterDoctorStatus({ probeTerminal: true }),

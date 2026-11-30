@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 function createGuardedInvocation({ name, config, handler, options, exposeToMcp, beforeHandler, errorResult, runtimeRestartGuardError, agentControl, noteManagedAgentCommand, }) {
     return async (...args) => {
         const restartGuardError = runtimeRestartGuardError(name);
@@ -21,27 +22,91 @@ function createGuardedInvocation({ name, config, handler, options, exposeToMcp, 
 }
 // Count executions inside the replay guard, not duplicate MCP deliveries.
 // The callback receives only fixed tool/operation names and numeric metadata.
-function invocationOutcome(result) {
+// The provider does not supply a trusted MCP caller conversation ID. The
+// server may attach only an independently observed exact task association.
+export const invocationMetricContext = new AsyncLocalStorage();
+function normalizeInvocationOutcome(result, operation, input) {
     if (!result || typeof result !== "object")
-        return "uncertain";
+        return { result, outcome: "uncertain" };
     const value = result;
-    if (value.isError === true)
-        return "reported_failure";
     const blocks = Array.isArray(value.content) ? value.content : [];
-    const first = blocks.find(block => block?.type === "text" && typeof block.text === "string");
-    if (!first || first.text.length > 150_000)
-        return "returned";
-    try {
-        const payload = JSON.parse(first.text.split("\n\n[Equinox Local · Turn Budget]")[0]);
-        if (payload && typeof payload === "object") {
-            if (payload.ok === false || payload.primaryActionSucceeded === false || payload.status === "failed")
-                return "reported_failure";
-            if (payload.autoContinue?.status === "check_saved_state" || payload.status === "ambiguous" || payload.status === "uncertain")
-                return "uncertain";
+    const index = blocks.findIndex(block => block?.type === "text" && typeof block.text === "string");
+    const first = index >= 0 ? blocks[index] : null;
+    const original = first?.text ?? "";
+    const delimiter = "\n\n[Equinox Local · Turn Budget]";
+    const split = original.indexOf(delimiter);
+    const body = split < 0 ? original : original.slice(0, split);
+    const suffix = split < 0 ? "" : original.slice(split);
+    let info = null;
+    let payload = null;
+    if (body.length <= 115_000) {
+        try {
+            const v = JSON.parse(body);
+            if (v && typeof v === "object" && !Array.isArray(v))
+                payload = v;
+        }
+        catch { }
+    }
+    const browser = operation.startsWith("browser.");
+    const terminal = operation === "runtime.terminal_exec" || operation === "runtime.process_wait";
+    if (operation === "desktop_call" && /^\[ambiguous\]/u.test(body)) {
+        info = { state: "uncertain", next: "Observe the exact target before retrying; do not replay the action." };
+    }
+    else if (value.isError === true) {
+        // A transport timeout does not prove a dispatched mutation failed.
+        const uncertain = browser && /^Hata: Equinox Browser command timed out: /u.test(body) && operation !== "browser.tabs";
+        info = uncertain ? { state: "uncertain", next: "Observe the same tab/target before deciding whether to repeat. Do not replay a mutation." } : { state: "reported_failure" };
+    }
+    else if (browser && payload) {
+        if (payload.outcomeUncertain === true || payload.actionDispatched === true && payload.primaryActionSucceeded === false && payload.outcomeUncertain !== false) {
+            info = { state: "uncertain", next: "Observe the exact tab/target; never repeat a dispatched action without verifying its effect." };
+        }
+        else if (payload.primaryActionSucceeded === false && payload.actionDispatched === false) {
+            info = { state: "not_dispatched", next: payload.blockedByDialog ? "Inspect the dialog on the same tab." : payload.freshSnapshotRequired ? "Take a fresh snapshot of the same tab and target; choose a new ref only after checking its identity." : "Inspect the failure and target state before another action." };
+            // Offer an exact bounded read, not an automatic second action or a
+            // silent fallback to whatever happens to be the active tab.
+            const gateway = input;
+            if (!payload.blockedByDialog && payload.freshSnapshotRequired && Number.isSafeInteger(payload.tabId) && payload.tabId > 0) {
+                info.recovery = { operation: "snapshot", arguments: { target: gateway?.arguments?.target === "user" ? "user" : "agent", tab_id: payload.tabId, mode: "interactive", max_nodes: 60, sensitive_text: "redact" } };
+            }
+        }
+        else if (payload.primaryActionSucceeded === true) {
+            info = payload.after?.ok === false ? { state: "partial", next: "The primary action succeeded; only repeat the failed observation, not the action." } : { state: "action_completed" };
         }
     }
-    catch { /* ordinary non-JSON responses are not classified as success */ }
-    return "returned";
+    if (!info && payload) {
+        if (payload.autoContinue?.status === "check_saved_state")
+            info = { state: "partial", next: "Checkpoint saved; inspect task_read before arming again." };
+        else if (payload.status === "ambiguous" || payload.status === "uncertain")
+            info = { state: "uncertain", next: "Verify the existing result before repeating any mutation." };
+        else if (terminal && payload.completed === false && payload.ok !== false)
+            info = { state: "in_progress", next: "Use process_wait or process_logs for the existing process; preserve its ID in the checkpoint." };
+        else if (terminal && payload.completed === true) {
+            const exit = payload.exitCode ?? payload.process?.exitCode;
+            const failed = payload.ok === false || (typeof exit === "number" && exit !== 0) || Boolean(payload.signal ?? payload.process?.signal) || Boolean(payload.spawnError ?? payload.process?.spawnError);
+            info = failed ? { state: "reported_failure", next: "Inspect the existing process output before deciding whether to run another command." } : { state: "action_completed" };
+        }
+        else if (payload.ok === false || payload.primaryActionSucceeded === false || payload.status === "failed")
+            info = { state: "reported_failure" };
+    }
+    if (!info)
+        return { result, outcome: "returned" };
+    const outcome = info.state === "not_dispatched" ? "reported_failure" : info.state === "action_completed" ? "returned" : info.state;
+    // Keep legacy JSON fields, MCP media, error flag and text contract. Only
+    // annotate known result states, without wrapping arbitrary page contents.
+    if (first && payload && body.length < 110_000) {
+        const updated = JSON.stringify({ ...payload, harnessOutcome: info }) + suffix;
+        if (updated.length <= 120_000) {
+            const content = blocks.map((block, i) => i === index ? { ...block, text: updated } : block);
+            const structured = value.structuredContent;
+            return { result: { ...value, content, ...(structured?.text === original ? { structuredContent: { ...structured, text: updated } } : {}) }, outcome };
+        }
+    }
+    if (first && info.next && value.isError === true) {
+        const updated = original + "\n[Equinox Local · Outcome] " + info.state + ": " + info.next;
+        return { result: { ...value, content: blocks.map((block, i) => i === index ? { ...block, text: updated } : block) }, outcome };
+    }
+    return { result, outcome };
 }
 function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, onInvocation, resolveMetricOperation, }) {
     if (!exposeToMcp)
@@ -50,13 +115,20 @@ function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, onI
         toolName: name,
         input: args[0],
         extra: args[1],
-        invoke: async () => {
+        invoke: async () => invocationMetricContext.run({}, async () => {
             const started = performance.now();
             let outcome = "uncertain";
             let payloadBytes = null;
+            let operation = name;
             try {
-                const result = await handler(...args);
-                outcome = invocationOutcome(result);
+                operation = resolveMetricOperation?.(name, args[0]) ?? name;
+            }
+            catch { }
+            try {
+                const raw = await handler(...args);
+                const normalized = normalizeInvocationOutcome(raw, operation, args[0]);
+                const result = normalized.result;
+                outcome = normalized.outcome;
                 try {
                     const encoded = JSON.stringify(result);
                     if (typeof encoded === "string")
@@ -71,12 +143,13 @@ function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, onI
             }
             finally {
                 try {
-                    await onInvocation?.({ tool: name, operation: resolveMetricOperation?.(name, args[0]) ?? name,
-                        durationMs: Math.max(0, Math.round(performance.now() - started)), payloadBytes, outcome });
+                    await onInvocation?.({ tool: name, operation,
+                        durationMs: Math.max(0, Math.round(performance.now() - started)), payloadBytes, outcome,
+                        ...(invocationMetricContext.getStore()?.observedTaskId ? { observedTaskId: invocationMetricContext.getStore().observedTaskId } : {}) });
                 }
                 catch { /* observability cannot break an owned invocation */ }
             }
-        },
+        }),
     });
 }
 export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, onInvocation, resolveMetricOperation, } = {}) {

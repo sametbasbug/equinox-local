@@ -2,6 +2,7 @@ import path from "node:path";
 import { EQUINOX_LOCAL_CONFIG_ERROR_CODES } from "./equinox-local-config.js";
 import { TASK_CAPSULE_ERROR_CODES } from "./task-capsule-store.js";
 import { REPAIR_RECIPE_IDS } from "./repair-engine.js";
+import { normalizeTurnBudgetSettings } from "./turn-budget-controller.js";
 import { AUTHENTICATED_HTTP_LIMITS, validateAuthenticatedHttpProfileInput, } from "./authenticated-http-integration.js";
 const MAX_REQUEST_BYTES = 256 * 1024;
 const REPAIR_RECIPE_ID_SET = new Set(REPAIR_RECIPE_IDS);
@@ -123,21 +124,15 @@ function validateHttpProfileControlUpsert(body) {
     return { profile, ...(credential !== undefined ? { credential } : {}) };
 }
 function validateTurnBudgetRequest(body) {
-    const value = validateExactObject(body, ["enabled", "cutoffMinutes", "fallbackResetMinutes", "autoContinueMaxHops"], "Turn Budget settings");
-    if (typeof value.enabled !== "boolean")
-        throw badRequest("Turn Budget enabled must be boolean.");
-    if (!Number.isInteger(value.cutoffMinutes) || value.cutoffMinutes < 5 || value.cutoffMinutes > 120) {
-        throw badRequest("Turn Budget cutoffMinutes must be an integer between 5 and 120.");
+    const value = validateExactObject(body, ["enabled", "warningMinutes", "checkpointMinutes", "cutoffMinutes", "fallbackResetMinutes", "autoContinueMaxHops"], "Turn Budget settings");
+    if (typeof value.enabled !== "boolean" || !Number.isInteger(value.cutoffMinutes))
+        throw badRequest("Turn Budget enabled and integer cutoffMinutes are required.");
+    try {
+        return normalizeTurnBudgetSettings(value);
     }
-    const fallbackResetMinutes = value.fallbackResetMinutes === undefined ? 2 : value.fallbackResetMinutes;
-    if (!Number.isInteger(fallbackResetMinutes) || fallbackResetMinutes < 1 || fallbackResetMinutes > value.cutoffMinutes) {
-        throw badRequest("Turn Budget fallbackResetMinutes must be an integer between 1 and cutoffMinutes.");
+    catch (error) {
+        throw badRequest(error instanceof Error ? error.message : String(error));
     }
-    const autoContinueMaxHops = value.autoContinueMaxHops === undefined ? 20 : value.autoContinueMaxHops;
-    if (!Number.isInteger(autoContinueMaxHops) || autoContinueMaxHops < 1 || autoContinueMaxHops > 100) {
-        throw badRequest("Auto Continue max hops must be an integer between 1 and 100.");
-    }
-    return { enabled: value.enabled, cutoffMinutes: value.cutoffMinutes, fallbackResetMinutes, autoContinueMaxHops };
 }
 function validateHttpProfileManagementRequest(body) {
     const value = validateExactObject(body, ["enabled"], "Authenticated HTTP profile management");

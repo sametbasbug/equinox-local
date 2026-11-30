@@ -2357,11 +2357,11 @@ function formatTurnBudgetDuration(ms: UiRemoteData) {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
-function turnBudgetStageFor(elapsedMs: UiRemoteData, cutoffMinutes: UiRemoteData) {
-  const cutoffMs = cutoffMinutes * 60_000;
+function turnBudgetStageFor(elapsedMs: UiRemoteData, budget: UiRemoteData) {
+  const cutoffMs = budget.cutoffMinutes * 60_000;
   if (elapsedMs >= cutoffMs) return "overdue";
-  if (elapsedMs >= Math.max(0, cutoffMs - 2 * 60_000)) return "finalize";
-  if (elapsedMs >= Math.max(0, cutoffMs - 4 * 60_000)) return "checkpoint";
+  if (elapsedMs >= (budget.checkpointMinutes ?? budget.cutoffMinutes - 2) * 60_000) return "finalize";
+  if (elapsedMs >= (budget.warningMinutes ?? budget.cutoffMinutes - 4) * 60_000) return "checkpoint";
   return "running";
 }
 
@@ -2387,11 +2387,11 @@ function renderTurnBudgetLive() {
   const startedAtMs = Date.parse(active.startedAt);
   const elapsedMs = Number.isFinite(startedAtMs) ? Math.max(0, Date.now() - startedAtMs) : Number(active.elapsedMs) || 0;
   const remainingMs = Math.max(0, budget.cutoffMinutes * 60_000 - elapsedMs);
-  const stage = turnBudgetStageFor(elapsedMs, budget.cutoffMinutes);
+  const stage = turnBudgetStageFor(elapsedMs, budget);
   const presentation = {
     running: ["Running", "good"],
-    checkpoint: ["Checkpoint soon", "warn"],
-    finalize: ["Finalizing", "warn"],
+    checkpoint: ["Long-work warning", "warn"],
+    finalize: ["Checkpoint preparation", "warn"],
     overdue: ["Cutoff reached", "bad"],
   }[stage];
   setBadge("turn-budget-badge", presentation[0], presentation[1]);
@@ -2404,15 +2404,20 @@ function renderTurnBudgetLive() {
 }
 
 function renderTurnBudget() {
-  const draft = state.turnBudgetDraft || { enabled: true, cutoffMinutes: 22, fallbackResetMinutes: 2, autoContinueMaxHops: 20 };
+  const draft = state.turnBudgetDraft || { enabled: true, warningMinutes:18,checkpointMinutes:20,cutoffMinutes: 22, fallbackResetMinutes: 2, autoContinueMaxHops: 20 };
   const enabled = $("turn-budget-enabled");
   const cutoff = $("turn-budget-cutoff");
+  const warning=$("turn-budget-warning");
+  const checkpoint=$("turn-budget-checkpoint");
   const fallbackReset = $("turn-budget-fallback-reset");
   const autoContinueMaxHops = $("auto-continue-max-hops");
   const save = $("save-turn-budget-button");
   if (enabled) enabled.checked = draft.enabled !== false;
+  for(const [control,value] of [[warning,draft.warningMinutes??18],[checkpoint,draft.checkpointMinutes??20]] as const){
+    if(control){if(document.activeElement!==control)control.value=String(value);control.disabled=draft.enabled===false||state.turnBudgetBusy;}
+  }
   if (cutoff) {
-    cutoff.value = String(draft.cutoffMinutes || 22);
+    if(document.activeElement!==cutoff)cutoff.value = String(draft.cutoffMinutes ?? 22);
     cutoff.disabled = draft.enabled === false || state.turnBudgetBusy;
   }
   if (fallbackReset) {
@@ -2442,13 +2447,14 @@ function renderAgentControl() {
     "agent-control-copy",
     paused
       ? "Agent mutations are paused. Read-only status remains available until you resume."
-      : "Agent mutations are active. Emergency Stop is available from the workspace header at any time.",
+      : "Agent mutations are active. Emergency Stop is available in Settings.",
   );
   setText("active-terminal-count", String(activeWork.terminals ?? 0));
   setText("active-process-count", String(activeWork.processes ?? 0));
   setText("active-work-count", String(activeWork.total ?? 0));
   renderTurnBudget();
 
+  setText("settings-agent-state",paused?"Agent mutations are paused.":"Agent mutations are active.");
   const button = $("agent-control-button");
   if (!button) return;
   button.disabled = state.agentControlBusy || !state.status?.server?.pid;
@@ -3124,6 +3130,12 @@ function renderAssistantTaskPanel(panel:UiRemoteData){
       $("assistant-task-no-next").hidden=Boolean(task.next?.length);
       assistantTaskList("assistant-task-completed",task.completed);
       setText("assistant-task-completed-count",String(task.completed?.length??0)+"/"+String(task.completedCount??0));
+      const metrics=task.analytics;
+      const count=(value:unknown)=>typeof value==="number"&&Number.isFinite(value)?new Intl.NumberFormat(state.language==="tr"?"tr-TR":"en-US").format(value):"—";
+      setText("assistant-task-bound-calls",count(metrics?.calls));
+      setText("assistant-task-bound-duration",typeof metrics?.durationMs==="number"?formatTurnBudgetDuration(metrics.durationMs):"—");
+      setText("assistant-task-bound-failures",count(metrics?.reportedFailures));
+      setText("assistant-task-bound-delivered",metrics?count(metrics.continuationCounts?.["continuation.delivered"]??0):"—");
     }
   }
   const local=panel?.local;
@@ -3373,8 +3385,10 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
       state.turnBudgetDraft = {
         enabled: state.turnBudget.enabled !== false,
         cutoffMinutes: Number(state.turnBudget.cutoffMinutes) || 22,
+        warningMinutes: Number(state.turnBudget.warningMinutes ?? state.turnBudget.cutoffMinutes - 4),
+        checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
         fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
-        autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 10,
+        autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
       };
     }
     state.config = clone(config.config);
@@ -3501,8 +3515,10 @@ async function refreshLiveState() {
       state.turnBudgetDraft = {
         enabled: state.turnBudget.enabled !== false,
         cutoffMinutes: Number(state.turnBudget.cutoffMinutes) || 22,
+        warningMinutes: Number(state.turnBudget.warningMinutes ?? state.turnBudget.cutoffMinutes - 4),
+        checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
         fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
-        autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 10,
+        autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
       };
     }
     if (activity?.events) state.activity = activity.events;
@@ -4494,10 +4510,16 @@ async function saveTurnBudgetSettings() {
   if (state.turnBudgetBusy) return false;
   if (!state.turnBudgetDraft) return true;
   const cutoffMinutes = Number(state.turnBudgetDraft.cutoffMinutes);
+  const warningMinutes=Number(state.turnBudgetDraft.warningMinutes);
+  const checkpointMinutes=Number(state.turnBudgetDraft.checkpointMinutes);
   const fallbackResetMinutes = Number(state.turnBudgetDraft.fallbackResetMinutes);
   const autoContinueMaxHops = Number(state.turnBudgetDraft.autoContinueMaxHops);
-  if (!Number.isInteger(cutoffMinutes) || cutoffMinutes < 5 || cutoffMinutes > 120) {
-    showError(new Error("Turn Budget cutoff must be an integer between 5 and 120 minutes."));
+  if (!Number.isInteger(cutoffMinutes) || cutoffMinutes < 5 || cutoffMinutes > 24) {
+    showError(new Error("Turn Budget cutoff must be an integer between 5 and 24 minutes."));
+    return false;
+  }
+  if(!Number.isInteger(warningMinutes)||!Number.isInteger(checkpointMinutes)||warningMinutes<1||warningMinutes>=checkpointMinutes||checkpointMinutes>=cutoffMinutes){
+    showError(new Error("Turn Budget thresholds must increase: warning, checkpoint, cutoff."));
     return false;
   }
   if (!Number.isInteger(fallbackResetMinutes) || fallbackResetMinutes < 1 || fallbackResetMinutes > cutoffMinutes) {
@@ -4515,13 +4537,13 @@ async function saveTurnBudgetSettings() {
   try {
     const response = await mutationJson("/api/v1/turn-budget", "PUT", {
       enabled: state.turnBudgetDraft.enabled !== false,
-      cutoffMinutes,
+      warningMinutes,checkpointMinutes,cutoffMinutes,
       fallbackResetMinutes,
       autoContinueMaxHops,
     });
     state.turnBudget = response.turnBudget;
     state.status = { ...(state.status || {}), turnBudget: response.turnBudget };
-    state.turnBudgetDraft = { enabled: response.turnBudget.enabled !== false, cutoffMinutes: response.turnBudget.cutoffMinutes, fallbackResetMinutes: response.turnBudget.fallbackResetMinutes, autoContinueMaxHops: response.turnBudget.autoContinueMaxHops };
+    state.turnBudgetDraft = { enabled: response.turnBudget.enabled !== false, cutoffMinutes: response.turnBudget.cutoffMinutes, warningMinutes:response.turnBudget.warningMinutes,checkpointMinutes:response.turnBudget.checkpointMinutes,fallbackResetMinutes: response.turnBudget.fallbackResetMinutes, autoContinueMaxHops: response.turnBudget.autoContinueMaxHops };
     state.turnBudgetDirty = false;
     showToast("Turn Budget updated immediately.");
     return true;
@@ -4762,6 +4784,12 @@ function bindEvents() {
     renderTurnBudget();
     renderRuntimeRestartControl();
   });
+  for(const [id,key] of [["turn-budget-warning","warningMinutes"],["turn-budget-checkpoint","checkpointMinutes"]] as const){
+    $(id).addEventListener("input",event=>{
+      state.turnBudgetDraft={...(state.turnBudgetDraft||{enabled:true,warningMinutes:18,checkpointMinutes:20,cutoffMinutes:22,fallbackResetMinutes:2,autoContinueMaxHops:20}),[key]:Number((event.target as UiDomControl).value)};
+      state.turnBudgetDirty=true;renderTurnBudget();renderRuntimeRestartControl();
+    });
+  }
   $("turn-budget-cutoff").addEventListener("input", (event) => {
     state.turnBudgetDraft = { ...(state.turnBudgetDraft || { enabled: true, fallbackResetMinutes: 2 }), cutoffMinutes: Number((event.target as UiDomControl).value) };
     state.turnBudgetDirty = true;
