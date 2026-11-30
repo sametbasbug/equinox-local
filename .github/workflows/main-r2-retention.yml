@@ -32,8 +32,8 @@ jobs:
       AWS_RETRY_MODE: standard
       AWS_MAX_ATTEMPTS: '8'
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version: 26.13.1
       - name: Preflight R2 inventory and protected Main references
