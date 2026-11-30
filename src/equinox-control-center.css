@@ -831,10 +831,10 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 /* Keep stop/resume visible inside the sticky Settings heading, even when the dialog scrolls. */
 .settings-heading-title{min-width:0;}
 .settings-heading-title p{margin:3px 0 0;font-size:11px;line-height:1.35;}
-.settings-heading-actions{display:flex;align-items:center;gap:8px;flex:none;}
+.settings-heading-actions{display:flex;align-items:center;gap:32px;flex:none;}
 .settings-heading-actions #agent-control-button{margin:0;white-space:nowrap;min-height:30px;}
 .settings-heading-actions .icon-button{flex:none;}
-@media(max-width:540px){.settings-heading{gap:10px;padding:12px;}.settings-heading-actions{gap:4px;}.settings-heading-title p{font-size:10px;}}
+@media(max-width:540px){.settings-heading{gap:10px;padding:12px;}.settings-heading-actions{gap:24px;}.settings-heading-title p{font-size:10px;}}
 .turn-budget-thresholds{display:grid;gap:12px;}
 .turn-budget-thresholds .field{min-width:0;display:grid;grid-template-columns:minmax(0,1fr) 80px;column-gap:12px;row-gap:3px;align-items:center;}
 .turn-budget-thresholds .field>span{grid-column:1;grid-row:1;}

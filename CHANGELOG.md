@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Allow a 60-minute Turn Budget ceiling without changing 18/20/22 defaults; separate Emergency Stop from Settings Close and prevent the unstyled provider view flashing on Assistant return.
+
 - Add observed-task analytics with explicit association limits, compact action outcome/recovery guidance, and one same-connection retry for a transient tab-list read timeout.
 
 - Add configurable ordered Turn Budget warning/checkpoint/cutoff thresholds (18/20/22 minutes by default), bounded managed-process waits and move Emergency Stop into Settings.

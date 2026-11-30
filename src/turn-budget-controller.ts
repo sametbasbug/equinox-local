@@ -86,7 +86,7 @@ export const TURN_BUDGET_DEFAULTS = Object.freeze({
   cutoffMinutes: 22,
   warningMinutes: 18,
   checkpointMinutes: 20,
-  maxCutoffMinutes: 24,
+  maxCutoffMinutes: 60,
   minCutoffMinutes: 5,
   fallbackResetMinutes: 2,
   autoContinueMaxHops: 20,
@@ -105,7 +105,7 @@ export function normalizeTurnBudgetSettings(value: unknown = {}, {legacy=false}=
   const rawCutoff = settingsInput.cutoffMinutes === undefined ? TURN_BUDGET_DEFAULTS.cutoffMinutes : settingsInput.cutoffMinutes;
   // Only migrate old cutoff-only files, not invalid new writes.
   const cutoffMinutes = legacy && settingsInput.warningMinutes===undefined && settingsInput.checkpointMinutes===undefined
-    && typeof rawCutoff==="number" && Number.isInteger(rawCutoff) && rawCutoff>24 && rawCutoff<=120 ? 24 : rawCutoff;
+    && typeof rawCutoff==="number" && Number.isInteger(rawCutoff) && rawCutoff>TURN_BUDGET_DEFAULTS.maxCutoffMinutes && rawCutoff<=120 ? TURN_BUDGET_DEFAULTS.maxCutoffMinutes : rawCutoff;
   if (typeof cutoffMinutes !== "number" || !Number.isInteger(cutoffMinutes) || cutoffMinutes < TURN_BUDGET_DEFAULTS.minCutoffMinutes || cutoffMinutes > TURN_BUDGET_DEFAULTS.maxCutoffMinutes) {
     throw new Error(`Turn Budget cutoffMinutes must be between ${TURN_BUDGET_DEFAULTS.minCutoffMinutes} and ${TURN_BUDGET_DEFAULTS.maxCutoffMinutes}.`);
   }
@@ -113,7 +113,7 @@ export function normalizeTurnBudgetSettings(value: unknown = {}, {legacy=false}=
   const checkpointMinutes = settingsInput.checkpointMinutes === undefined ? cutoffMinutes - 2 : settingsInput.checkpointMinutes;
   if(typeof warningMinutes!=="number"||!Number.isInteger(warningMinutes)||warningMinutes<1||
      typeof checkpointMinutes!=="number"||!Number.isInteger(checkpointMinutes)||warningMinutes>=checkpointMinutes||checkpointMinutes>=cutoffMinutes)
-    throw new Error("Turn Budget thresholds must be integers: 1 <= warning < checkpoint < cutoff <= 24.");
+    throw new Error("Turn Budget thresholds must be integers: 1 <= warning < checkpoint < cutoff <= 60.");
   const rawFallback = settingsInput.fallbackResetMinutes === undefined
     ? TURN_BUDGET_DEFAULTS.fallbackResetMinutes
     : settingsInput.fallbackResetMinutes;

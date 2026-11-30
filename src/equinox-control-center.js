@@ -4886,8 +4886,8 @@ async function saveTurnBudgetSettings() {
     const checkpointMinutes = Number(state.turnBudgetDraft.checkpointMinutes);
     const fallbackResetMinutes = Number(state.turnBudgetDraft.fallbackResetMinutes);
     const autoContinueMaxHops = Number(state.turnBudgetDraft.autoContinueMaxHops);
-    if (!Number.isInteger(cutoffMinutes) || cutoffMinutes < 5 || cutoffMinutes > 24) {
-        showError(new Error("Turn Budget cutoff must be an integer between 5 and 24 minutes."));
+    if (!Number.isInteger(cutoffMinutes) || cutoffMinutes < 5 || cutoffMinutes > 60) {
+        showError(new Error("Turn Budget cutoff must be an integer between 5 and 60 minutes."));
         return false;
     }
     if (!Number.isInteger(warningMinutes) || !Number.isInteger(checkpointMinutes) || warningMinutes < 1 || warningMinutes >= checkpointMinutes || checkpointMinutes >= cutoffMinutes) {

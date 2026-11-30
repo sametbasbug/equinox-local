@@ -905,21 +905,21 @@
           <div class="turn-budget-thresholds">
             <label class="field">
               <span>Long-work warning (min)</span>
-              <input id="turn-budget-warning" type="number" min="1" max="22" step="1" inputmode="numeric">
+              <input id="turn-budget-warning" type="number" min="1" max="58" step="1" inputmode="numeric">
               <small>Default 18. Avoid new long work.</small>
             </label>
             <label class="field">
               <span>Checkpoint preparation (min)</span>
-              <input id="turn-budget-checkpoint" type="number" min="2" max="23" step="1" inputmode="numeric">
+              <input id="turn-budget-checkpoint" type="number" min="2" max="59" step="1" inputmode="numeric">
               <small>Default 20. Save progress and process IDs.</small>
             </label>
             <label class="field">
               <span>Safety cutoff (minutes)</span>
-              <input id="turn-budget-cutoff" type="number" min="5" max="24" step="1" inputmode="numeric">
+              <input id="turn-budget-cutoff" type="number" min="5" max="60" step="1" inputmode="numeric">
               <small>Default 22. Final response takes priority.</small>
             </label>
           </div>
-          <p class="panel-note">Thresholds are elapsed minutes, in increasing order. Maximum cutoff is 24 minutes, preserving a margin before the observed 25-minute Web limit. Changes apply immediately.</p>
+          <p class="panel-note">Thresholds are elapsed minutes, in increasing order, with a maximum cutoff of 60. Keep the default 22-minute cutoff while the observed Web limit is 25 minutes. Changes apply immediately.</p>
           <label class="field">
             <span>Fallback idle timeout (minutes)</span>
             <input id="turn-budget-fallback-reset" type="number" min="1" max="22" step="1" inputmode="numeric">

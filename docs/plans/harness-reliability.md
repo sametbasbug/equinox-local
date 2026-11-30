@@ -24,3 +24,7 @@ Approved 2026-11-30. Build on the existing harness rather than introducing anoth
 - Isolated Agent Browser tab-list read worked. On example.com, reloading invalidated a captured semantic reference; attempting that harmless link returned actionDispatched=false, not_dispatched, and exact redacted recovery snapshot arguments. Suggested snapshot restored valid refs on the same tab. Agent Browser shut down. No actual link click dispatched. No real transient timeout was observed, so the retry branch is not live-proven. Initial navigate from about:blank was unsupported; open worked as intended.
 
 - Installed source 7d31fe1 verified exact and signed; actual Settings screenshot at 1180×760 showed the new footer stop button partially clipped. Move the same stop/resume control into the sticky Settings heading, with close autofocus, so it remains immediately accessible without scrolling. No endpoint or pause behavior change.
+
+## Maintainer follow-up
+
+The maintainer superseded the original 24-minute maximum: use 60 minutes as the configurable ceiling, retain 18/20/22 defaults and explicit increasing order. Keep the current observed 25-minute Web limit guidance. Add physical separation between Emergency Stop and Close inside the sticky Settings header. Gate native Assistant reveal on the actual isolated-world presentation flush after temporary hiding, preserving hidden-view observer cleanup and exact route/generation invalidation.
