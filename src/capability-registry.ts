@@ -526,7 +526,7 @@ export const HARNESS_INSTRUCTIONS =
   "For long tasks, save a task_checkpoint with objective, completed work and next steps. If more work remains at the end of a turn, set auto_continue=true on the checkpoint, then send a normal final response. " +
   "Update existing tasks with mode=delta and expected_revision, a maintained working context and only newly completed items. On continuation read task_read; use view=full when older detail is needed; use task_resume_fresh when the current conversation needs a fresh chat, and task_finish when done. " +
   "If Brain is connected, use brain_context or brain_search before relevant work and brain_create only for durable authorized facts. " +
-  "Use browser_call for isolated Agent Browser (snapshot, click, fill, open, wait, shutdown) and desktop_call for native UI. Never silently switch to personal Chrome. " +
+  "Use browser_call for isolated Agent Browser (snapshot, click, fill, open, wait, shutdown) and desktop_call for native UI. Prefer inspect_ui for semantic-only reads, exact-window see with roi for visual regions, and macOS click after for explicit verification or bounded follow-up without replay. Never silently switch to personal Chrome. " +
   "Use capabilities only for unfamiliar operations or exact schemas; no catalog call is required before a known valid call. Respect runtime permissions, task bindings and Turn Budget.";
 
 const CORE_DIRECT_OPERATIONS = [

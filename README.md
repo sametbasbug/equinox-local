@@ -22,7 +22,7 @@ Equinox Local brings ChatGPT to your computer through an **outbound OpenAI Secur
 | --- | --- |
 | **🗂️ Projects, files & terminal** | Explore and edit local files, work in repositories, run platform-appropriate shell commands, and manage bounded processes with your account's permissions. |
 | **🌐 Two browser contexts** | Use a separately isolated **Agent Browser** by default, or explicitly allow **Your Browser** (your signed-in Chrome profile). No silent context switching. |
-| **🖥️ Desktop automation** | Interact with approved desktop apps through the platform's native desktop bridge: Peekaboo on macOS and pinned Microsoft winapp on Windows. |
+| **🖥️ Desktop automation** | Interact with approved desktop apps through the native bridge: Peekaboo on macOS (text-only inspection, region capture and optional click follow-up evidence) and pinned Microsoft winapp on Windows. |
 | **🔁 Long-running tasks** | Task Capsules, Auto Continue, Turn Budget and Fresh Chat Resume preserve checkpoints and support intentional continuation across ChatGPT conversations. |
 | **💬 Optional Telegram** | Pair your own private bot, create or switch tasks, send messages to a chosen bound ChatGPT conversation, and receive task updates. |
 | **⌨️ Agent CLI (`eqlocal`)** | Use the same authenticated local capabilities from a JSON-first terminal client: inspect status/tools, manage Task Capsules, and start/send/read/wait for task-bound chats. |

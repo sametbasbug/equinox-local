@@ -74,6 +74,48 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
     if (!bridge)
         throw new Error("Desktop bridge is required.");
     const resolvedDesktopLabel = desktopLabel ?? bridge.label ?? "Desktop";
+    const isPeekaboo = resolvedDesktopLabel === "macOS desktop";
+    const selectorSchema = z.object({ identifier: z.string().min(1).max(500).optional(), label: z.string().min(1).max(500).optional(), role: z.string().min(1).max(80).optional() }).strict()
+        .refine(value => Boolean(value.identifier || value.label || value.role), "Provide an exact selector field.");
+    const predicateSchema = z.discriminatedUnion("kind", [
+        z.object({ kind: z.literal("window_exists"), expected: z.boolean() }).strict(),
+        z.object({ kind: z.literal("window_bounds"), bounds: z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().nonnegative(), height: z.number().finite().nonnegative() }).strict(), tolerance: z.number().min(0).max(100).optional() }).strict(),
+        z.object({ kind: z.literal("element_exists"), selector: selectorSchema, expected: z.boolean() }).strict(),
+        z.object({ kind: z.literal("element_enabled"), selector: selectorSchema, expected: z.boolean() }).strict(),
+        z.object({ kind: z.literal("element_selected"), selector: selectorSchema, expected: z.boolean() }).strict(),
+        z.object({ kind: z.literal("element_value"), selector: selectorSchema, expected_value: z.string().max(1000) }).strict(),
+    ]);
+    const afterSchema = z.object({
+        pid: z.number().int().min(1).max(2147483647),
+        window_id: z.number().int().min(1).max(4294967295),
+        predicates: z.array(predicateSchema).min(1).max(8).optional(),
+        observation: z.enum(["tree", "region", "window", "none"]).default("tree"),
+        roi: z.string().max(100).optional().describe("Exact window-local x,y,width,height in logical points; required for region."),
+    }).strict().superRefine((value, ctx) => {
+        if (value.observation === "none" && !value.predicates)
+            ctx.addIssue({ code: "custom", message: "Provide predicates or an observation." });
+        if (value.observation === "region") {
+            const parts = value.roi?.split(",").map(part => part.trim());
+            if (parts?.length !== 4 || parts.some(part => !/^\d+(?:\.\d+)?$/u.test(part)) ||
+                parts.some(part => !Number.isFinite(Number(part)) || Number(part) > 32768) || Number(parts[2]) <= 0 || Number(parts[3]) <= 0)
+                ctx.addIssue({ code: "custom", message: "Region requires valid nonnegative x,y and positive width,height." });
+        }
+        else if (value.roi !== undefined)
+            ctx.addIssue({ code: "custom", message: "ROI is only valid with region observation." });
+    });
+    const describeTool = (tool) => {
+        const result = publicDesktopTool(tool);
+        if (isPeekaboo && tool.name === "click") {
+            const schema = result.inputSchema;
+            const properties = (schema.properties ?? {});
+            const after = z.toJSONSchema(afterSchema);
+            // This is Local's optional wrapper field, not a new native tool.
+            const { $schema: _, ...definition } = after;
+            return { ...result, description: result.description + " Optional after: verify explicit postconditions or observe the specified exact PID/window in the same call. Requires click.pid and an explicit snapshot/reference. Never retries the click.",
+                inputSchema: { ...schema, properties: { ...properties, after: definition } } };
+        }
+        return result;
+    };
     const desktopTextResult = (text) => ({
         ...textResult(text),
         structuredContent: { text },
@@ -83,7 +125,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         if (!agentAccess.desktop)
             return bridgeOperations;
         const tools = await bridge.listTools(false);
-        return [...bridgeOperations, ...tools.map(publicDesktopTool)];
+        return [...bridgeOperations, ...tools.map(describeTool)];
     }
     const discovery = Object.freeze({
         async summary() {
@@ -110,11 +152,74 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             const tool = tools.find((candidate) => candidate.name === operation);
             if (!tool)
                 throw new Error(`desktop capability kataloğunda operation bulunamadı: ${operation}`);
-            return { domain: "desktop", ...publicDesktopTool(tool) };
+            return { domain: "desktop", ...describeTool(tool) };
         },
     });
+    async function observeAfterClick(primary, after) {
+        const original = extractTextContent(primary);
+        const ambiguous = /^\[ambiguous\]/u.test(original);
+        const notes = [];
+        let verificationSatisfied = false;
+        let verificationMetadata;
+        if (after.predicates) {
+            try {
+                const verification = normalizeChromeToolResult(await bridge.callTool("verify_state", {
+                    pid: after.pid, window_id: after.window_id, predicates: after.predicates, timeout_ms: 1500, stable_samples: 2, final_screenshot: false,
+                }));
+                const evidence = extractTextContent(verification);
+                verificationMetadata = verification._meta;
+                // Peekaboo owns process/window identity, predicate evaluation and
+                // completion-evidence debt. Never infer a successful action or debt
+                // clearance from a returned string or the mere presence of a window.
+                verificationSatisfied = verification.isError !== true && /^Verification satisfied after [1-9]\d* sample\(s\)/u.test(evidence) &&
+                    new RegExp("\\(PID " + after.pid + "\\)", "u").test(evidence) &&
+                    new RegExp("^Window: " + after.window_id + "(?:\\s|$)", "mu").test(evidence);
+                notes.push("Requested postcondition on exact PID/window:\n" + evidence.slice(0, 6000));
+            }
+            catch (error) {
+                notes.push("Postcondition verification unavailable: " + (error instanceof Error ? error.message : String(error)).slice(0, 1000));
+            }
+        }
+        let observation = null;
+        // A tree is the economical fallback when verification cannot establish
+        // the requested state. Explicit visual observations remain visual.
+        if (after.observation !== "none" && (!verificationSatisfied || after.observation !== "tree")) {
+            try {
+                const target = { app_target: "PID:" + after.pid, window_id: after.window_id, fresh: true, max_depth: 24, max_elements: 160 };
+                observation = normalizeChromeToolResult(await bridge.callTool(after.observation === "tree" ? "inspect_ui" : "see", {
+                    ...target, ...(after.observation === "region" ? { roi: after.roi } : {}),
+                }));
+                if (observation.isError === true)
+                    notes.push("Follow-up observation did not succeed.");
+            }
+            catch (error) {
+                notes.push("Follow-up observation unavailable: " + (error instanceof Error ? error.message : String(error)).slice(0, 1000));
+            }
+        }
+        const header = verificationSatisfied && ambiguous ? "[postcondition satisfied; action receipt ambiguous]\n" :
+            ambiguous ? "[ambiguous]\n" : "[action receipt and follow-up]\n";
+        const caveat = "The click was not replayed. Follow-up evidence is for the explicitly requested window; it does not establish click causality or clear native completion-evidence debt. Do not treat unknown/truncated observations as proof.";
+        const content = [{ type: "text", text: header + original + "\n\n" + caveat + (notes.length ? "\n\n" + notes.join("\n\n") : "") }];
+        if (observation?.content)
+            content.push(...observation.content);
+        // Preserve the native primary receipt/metadata and exact observation
+        // blocks (including ROI coordinate reference), but do not double a
+        // potentially large media payload via structuredContent.
+        const { structuredContent: _, content: oldContent, ...primaryMetadata } = primary;
+        const combined = { ...primaryMetadata, content };
+        if (verificationMetadata || observation?._meta)
+            combined._meta = {
+                ...(typeof primaryMetadata._meta === "object" && primaryMetadata._meta ? primaryMetadata._meta : {}),
+                ...(verificationMetadata ? { followupVerification: verificationMetadata } : {}),
+                ...(observation?._meta ? { followupObservation: observation._meta } : {}),
+            };
+        if (Buffer.byteLength(JSON.stringify(combined), "utf8") > 2 * 1024 * 1024) {
+            return { ...primaryMetadata, content: [{ type: "text", text: content[0].text + "\nFollow-up observation exceeded the output cap; request a smaller region or tree. The click was not replayed." }] };
+        }
+        return combined;
+    }
     registerRawTool("desktop_call", {
-        description: "Platform desktop operation çağırır; bilinen operation için doğrudan çağır. macOS Peekaboo: window(action:list,app), see(app_target,window_id), click(on,snapshot), inspect_ui, press, type. Windows pinned Microsoft winapp: discover exact platform-specific operations when unfamiliar. Use capabilities(domain:desktop,operation:...) for exact schemas. Prefer browser_call for web content.",
+        description: "Platform desktop operation çağırır; bilinen operation için doğrudan çağır. macOS Peekaboo: window(action:list,app), see(app_target,window_id), click(on,snapshot,pid,after?), inspect_ui for text without images, see(roi) for an exact-window region, press, type. Click after is optional, validates explicit matching-PID/exact-window evidence and never repeats the click; prefer tree unless layout matters. Windows pinned Microsoft winapp: discover exact platform-specific operations when unfamiliar. Use capabilities(domain:desktop,operation:...) for exact schemas. Prefer browser_call for web content.",
         inputSchema: {
             operation: z.string().min(1).max(160).describe("Çağrılacak desktop operation adı"),
             arguments: z.record(z.string(), z.unknown()).default({}).describe("Seçilen operation'ın güncel giriş şemasına uyan argümanlar"),
@@ -162,9 +267,31 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             }
             else {
                 assertMutationAllowed(`desktop.${operation}`);
+                const args = { ...(operationArguments ?? {}) };
+                let after;
+                if (Object.hasOwn(args, "after")) {
+                    if (!isPeekaboo || operation !== "click")
+                        throw new Error("Desktop after is supported only for macOS click.");
+                    after = afterSchema.parse(args.after);
+                    delete args.after;
+                    if (args.pid !== after.pid || ![args.snapshot, args.coordinate_reference].some(value => typeof value === "string" && value.trim()))
+                        throw new Error("Desktop click after requires matching click.pid and an explicit snapshot/coordinate_reference.");
+                }
                 result = await withMutationLocks(["desktop"], async () => {
-                    const toolResult = await bridge.callTool(operation, operationArguments);
-                    const normalized = normalizeChromeToolResult(toolResult);
+                    // Validate wrapper before any mutation. Native click continues
+                    // to own its exact snapshot admission and dispatch guards.
+                    const toolResult = await bridge.callTool(operation, args);
+                    let normalized = normalizeChromeToolResult(toolResult);
+                    if (after && normalized.isError !== true) {
+                        try {
+                            normalized = await observeAfterClick(normalized, after);
+                        }
+                        catch {
+                            // Never replace an admitted action receipt with a follow-up
+                            // exception that might invite the caller to repeat the click.
+                            normalized = { ...normalized, content: [...(normalized.content ?? []), { type: "text", text: "Follow-up could not be packaged. The original click was not replayed; observe the exact window separately." }] };
+                        }
+                    }
                     // Preserve native image blocks as the canonical MCP response.
                     // A parallel text-only structuredContent caused the actual
                     // connected app to surface only the screenshot's filePath.

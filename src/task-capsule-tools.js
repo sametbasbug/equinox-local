@@ -50,6 +50,27 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         }
         return { ...projected, view: "bounded", omittedSections, historyHint: "Response exceeded transport budget. Read task_read(section=completed/next/references,offset=0,limit=16) to retrieve each omitted section; stored data is unchanged." };
     };
+    const terminalViewSchema = z.enum(["receipt", "context", "full"]).default("receipt").describe("Compact terminal receipt by default; context/full or task_read retrieve the preserved details.");
+    const terminalView = (value, view = "receipt") => {
+        if (view !== "receipt")
+            return projectView(value, view);
+        if (!value || typeof value !== "object" || Array.isArray(value))
+            return value;
+        const task = value;
+        if (task.status !== "completed" && task.status !== "cancelled")
+            return projectView(task, "context");
+        const state = (entry) => {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry))
+                return null;
+            const item = entry;
+            return { status: item.status, reason: item.reason ?? null };
+        };
+        return { taskId: task.taskId, title: task.title, status: task.status, checkpointRevision: task.checkpointRevision,
+            updatedAt: task.updatedAt, completedAt: task.completedAt, continuation: state(task.continuation), freshResume: state(task.freshResume),
+            completedCount: Array.isArray(task.completed) ? task.completed.length : 0, nextCount: Array.isArray(task.next) ? task.next.length : 0,
+            referencesCount: Array.isArray(task.references) ? task.references.length : 0, view: "receipt",
+            historyHint: "Full stored details remain available via task_read(view=full)." };
+    };
     const sectionView = (value, section, offset, limit) => {
         const task = value;
         const items = Array.isArray(task[section]) ? task[section] : [];
@@ -88,15 +109,15 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         annotations: { title: "List tasks", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async (input) => jsonResult(await store.list(input)), { capabilityDomain: "runtime" });
     registerRawTool("task_finish", {
-        description: "Mark a Task Capsule completed and cancel any pending Auto Continue arm.",
-        inputSchema: { task_id: taskIdSchema },
+        description: "Mark a Task Capsule completed and cancel any pending Auto Continue arm. Returns a compact terminal receipt; use view=full or task_read for preserved history.",
+        inputSchema: { task_id: taskIdSchema, view: terminalViewSchema },
         annotations: { title: "Finish task", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    }, async ({ task_id }) => jsonResult(await store.finish(task_id)), { capabilityDomain: "runtime" });
+    }, async ({ task_id, view }) => jsonResult(terminalView(await store.finish(task_id), view)), { capabilityDomain: "runtime" });
     registerRawTool("task_cancel", {
-        description: "Cancel an active Task Capsule and cancel any pending Auto Continue arm.",
-        inputSchema: { task_id: taskIdSchema },
+        description: "Cancel an active Task Capsule and cancel any pending Auto Continue arm. Returns a compact terminal receipt; full history is preserved.",
+        inputSchema: { task_id: taskIdSchema, view: terminalViewSchema },
         annotations: { title: "Cancel task", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-    }, async ({ task_id }) => jsonResult(await store.cancel(task_id)), { capabilityDomain: "runtime" });
+    }, async ({ task_id, view }) => jsonResult(terminalView(await store.cancel(task_id), view)), { capabilityDomain: "runtime" });
     registerRawTool("task_rebind_chat", {
         description: "Explicitly rebind an active task to the current verified generating ChatGPT conversation in its original context. If the human opened the SAME conversation in native Assistant or Your Browser, explicitly pass chat_context to transfer between those two contexts. Agent Browser remains isolated. Does not silently transfer task_checkpoint bindings, select arbitrary tab URLs or send a message. Cancels any pending Auto Continue arm, increments the checkpoint revision and refuses in-flight delivery or Fresh Chat Resume. Then use continuation_arm normally.",
         inputSchema: { task_id: taskIdSchema, chat_context: z.enum(["agent", "user", "native"]).optional().describe("Explicit destination context; a native/Your Browser transfer requires the identical verified conversation.") },
