@@ -243,6 +243,12 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
   }
   void tick();
   return {
+    currentTaskIdentity(){
+      if(!usable()||contents.isLoadingMainFrame())return null;
+      const route=routeIdentity(contents.getURL());
+      return route?{browserContext:"native",browserInstanceId:instanceId,tabId:contents.id,
+        conversationId:route.conversationId,canonicalUrl:route.canonicalUrl}:null;
+    },
     async captureBrainReview(reviewId:string):Promise<Expected|null>{
       if(!usable())return null;
       const current=await probe();

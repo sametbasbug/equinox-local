@@ -5,8 +5,8 @@ import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 
 type Bounds = {label:string;maxChars?:number|null;maxBytes?:number|null;allowEmpty?:boolean};
 type Ref = {type:string;label:string;value:string};
-type Snapshot = {title:string;objective:string;completed:string[];next:string[];references:Ref[]};
-type SnapshotInput = Snapshot & {taskId?:string;task_id?:string;expectedRevision?:number;expected_revision?:number};
+type Snapshot = {title:string;objective:string;context?:string|undefined;completed:string[];next:string[];references:Ref[]};
+type SnapshotInput = Partial<Snapshot> & {taskId?:string;task_id?:string;expectedRevision?:number;expected_revision?:number;mode?:"snapshot"|"delta"};
 type Binding = {browserContext:string;browserInstanceId:string;tabId:number;conversationId:string;canonicalUrl:string};
 type Source = Binding & {mode:string;title:string;userEpoch:string;assistantTurnKey:string;freshChatResumeVersion:number};
 type Target = Binding & {mode:string;title:string;userEpoch:string;assistantTurnKey:string;autoContinueVersion:number};
@@ -14,7 +14,7 @@ type Continuation = {continuationId:string;status:string;checkpointRevision:numb
 type Resume = {resumeId:string;status:string;checkpointRevision:number;preparedAt:string;mutationStartedAt:string|null;completedAt:string|null;source:Source|null;destination:Binding|null;reason:string|null};
 type Attachment = {attachmentId:string;kind:string;fileName:string;mimeType:string;bytes:number;sha256:string;storagePath:string};
 type HumanInput = {inputId:string;source:string;sourceId:string;text:string;attachments:Attachment[];receivedAt:string};
-type Capsule = Snapshot & {taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
+type Capsule = Snapshot & {contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
 type TaskError = Error & {code?:string};
 type StoreEvent = {component:string;type:string;severity:string;status:string;message:string;details:Record<string,unknown>};
 type StoreOptions = {rootDir:string;now?:()=>number;randomId?:()=>string;maxRetained?:number;maxStateBytes?:number;onEvent?:((value:StoreEvent)=>unknown)|null};
@@ -46,7 +46,8 @@ function boundedText(value:unknown,{label,maxChars=null,maxBytes=null,allowEmpty
   return normalized;
 }
 function normalizeItems(value:unknown,label:string):string[] {
-  if (!Array.isArray(value) || value.length > 64) throw new Error(`${label} must be an array with at most 64 items.`);
+  const limit = label === "completed" ? 128 : 64;
+  if (!Array.isArray(value) || value.length > limit) throw new Error(`${label} must be an array with at most ${limit} items; explicitly consolidate the snapshot before exceeding the bound.`);
   return value.map((item, index) => boundedText(item, { label: `${label}[${index}]`, maxBytes: 1024 }));
 }
 function normalizeReferences(value:unknown = []):Ref[] {
@@ -71,6 +72,7 @@ function normalizeSnapshot(input:SnapshotInput):Snapshot {
   return {
     title: boundedText(input.title, { label: "title", maxChars: 160 }),
     objective: boundedText(input.objective, { label: "objective", maxBytes: 12 * 1024 }),
+    ...(input.context === undefined ? {} : {context: boundedText(input.context, {label:"working context",maxBytes:8192,allowEmpty:true})}),
     completed: normalizeItems(input.completed ?? [], "completed"),
     next: normalizeItems(input.next ?? [], "next"),
     references: normalizeReferences(input.references ?? []),
@@ -236,7 +238,7 @@ function publicContinuation(value:Continuation|null|undefined) {
 function publicTask(record:Capsule) {
   return Object.freeze({
     taskId: record.taskId, schemaVersion: record.schemaVersion, title: record.title, objective: record.objective,
-    status: record.status, checkpointRevision: record.checkpointRevision, completed: [...record.completed], next: [...record.next],
+    status: record.status, checkpointRevision: record.checkpointRevision, ...(record.context === undefined ? {} : {context:record.context,contextCoveredCompleted:record.contextCoveredCompleted??0}), completed: [...record.completed], next: [...record.next],
     references: record.references.map((item) => ({ ...item })), createdAt: record.createdAt, updatedAt: record.updatedAt,
     completedAt: record.completedAt, continuation: publicContinuation(record.continuation),
     freshResume: publicFreshResume(record.freshResume), chatBinding: publicChatBinding(record.chatBinding),
@@ -275,7 +277,11 @@ function validateStoredRecord(record:Capsule):Capsule {
   const lastHumanInputSourceId = record.lastHumanInputSourceId == null
     ? null
     : boundedText(record.lastHumanInputSourceId, { label: "last human input source id", maxChars: 120 });
-  return { ...record, ...normalized, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
+  const candidateCoverage=record.contextCoveredCompleted??0;
+  // A historical client may have replaced the completed list without knowing
+  // about this advisory field. Fall back to full history, not a lost task.
+  const coverage=Number.isInteger(candidateCoverage)&&candidateCoverage>=0&&candidateCoverage<=normalized.completed.length?candidateCoverage:0;
+  return { ...record, ...normalized, contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
 }
 
 export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>randomUUID().slice(0,10),maxRetained=DEFAULT_MAX_RETAINED,maxStateBytes=DEFAULT_MAX_STATE_BYTES,onEvent=null}:StoreOptions={} as StoreOptions) {
@@ -360,32 +366,49 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
   };
   const checkpoint = (input:SnapshotInput) => withMutation(async () => {
     await initialize();
-    const snapshot = normalizeSnapshot(input);
     const requestedId = input.taskId ?? input.task_id ?? null;
+    if (input.mode === "delta" && !requestedId) throw new Error("Delta checkpoint requires an existing task id.");
     if (requestedId) {
       const record = requireTask(requestedId);
       if (record.status !== "active") throw new Error("Only active Task Capsules can receive a new checkpoint.");
       const expectedRevision = input.expectedRevision ?? input.expected_revision ?? null;
+      if (input.mode === "delta" && expectedRevision === null) throw new Error("Delta checkpoint requires expected_revision from the current task read.");
       if (expectedRevision !== null) {
         if (!Number.isInteger(expectedRevision) || expectedRevision < 1) throw new Error("expectedRevision must be a positive integer.");
         if (record.checkpointRevision !== expectedRevision) throw revisionConflict(expectedRevision, record.checkpointRevision);
       }
       assertDeliveryNotCommitted(record, "change checkpoint");
       assertFreshResumeNotUnresolved(record, "change checkpoint");
-      clearContinuation(record, "checkpoint_changed");
-      clearPreparedFreshResume(record, "checkpoint_changed");
-      Object.assign(record, snapshot);
-      record.humanInput = null;
-      record.checkpointRevision += 1;
-      record.updatedAt = iso(now());
-      await persist(record);
-      emit({ component: "task-capsule", type: "task.checkpointed", severity: "info", status: "updated", message: "Task Capsule checkpoint was updated.", details: { taskId: record.taskId, checkpointRevision: record.checkpointRevision } });
-      return publicTask(record);
+      const snapshot = input.mode === "delta" ? normalizeSnapshot({
+        title: input.title ?? record.title,
+        objective: input.objective ?? record.objective,
+        context: input.context ?? record.context,
+        completed: [...new Set([...record.completed, ...normalizeItems(input.completed ?? [], "completed")])],
+        next: input.next ?? record.next,
+        references: [...new Map([...record.references, ...normalizeReferences(input.references ?? [])]
+          .map(ref => [JSON.stringify([ref.type,ref.label,ref.value]),ref])).values()],
+      }) : normalizeSnapshot({...input, context:input.context ?? record.context});
+      // Validate and persist a candidate before replacing the authoritative in-memory
+      // record; a failed write must not invalidate the previous continuation.
+      const sameHistory=record.completed.length===snapshot.completed.length&&record.completed.every((item,index)=>item===snapshot.completed[index]);
+      const contextCoveredCompleted=!snapshot.context?0:input.context!==undefined?snapshot.completed.length:
+        input.mode==="delta"||sameHistory?record.contextCoveredCompleted??0:0;
+      const updated:Capsule = {...record,...snapshot,contextCoveredCompleted};
+      clearContinuation(updated, "checkpoint_changed");
+      clearPreparedFreshResume(updated, "checkpoint_changed");
+      updated.humanInput = null;
+      updated.checkpointRevision += 1;
+      updated.updatedAt = iso(now());
+      await persist(updated);
+      records.set(updated.taskId,updated);
+      emit({ component: "task-capsule", type: "task.checkpointed", severity: "info", status: "updated", message: "Task Capsule checkpoint was updated.", details: { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision } });
+      return publicTask(updated);
     }
+    const snapshot = normalizeSnapshot(input);
     await prune();
     const taskId = `task-${randomId()}`;
     const timestamp = iso(now());
-    const record:Capsule = { taskId, schemaVersion: TASK_CAPSULE_SCHEMA_VERSION, ...snapshot, status: "active", checkpointRevision: 1, createdAt: timestamp, updatedAt: timestamp, completedAt: null, continuation: null, freshResume: null, chatBinding: null, humanInput: null, lastHumanInputSourceId: null };
+    const record:Capsule = { taskId, schemaVersion: TASK_CAPSULE_SCHEMA_VERSION, ...snapshot, contextCoveredCompleted:snapshot.context?snapshot.completed.length:0, status: "active", checkpointRevision: 1, createdAt: timestamp, updatedAt: timestamp, completedAt: null, continuation: null, freshResume: null, chatBinding: null, humanInput: null, lastHumanInputSourceId: null };
     await persist(record);
     records.set(taskId, record);
     emit({ component: "task-capsule", type: "task.created", severity: "info", status: "active", message: "Task Capsule was created.", details: { taskId, checkpointRevision: 1 } });
@@ -701,6 +724,18 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     return { resumable, retired };
   });
   const readInternal = async (taskId:string) => { await initialize(); return cloneContinuationRecord(requireTask(taskId)); };
+  // Private native panel lookup: exact current binding, never select by
+  // timestamp, title, project, or tab alone. Terminal tasks remain viewable.
+  const findBoundTasks=async(binding:Binding)=>{
+    await initialize();
+    const exact=normalizeChatBinding(binding);
+    if(!exact)return [];
+    return [...records.values()].filter(record=>{
+      const b=record.chatBinding;
+      return b!==null&&b.browserContext===exact.browserContext&&b.browserInstanceId===exact.browserInstanceId&&
+        b.tabId===exact.tabId&&b.conversationId===exact.conversationId&&b.canonicalUrl===exact.canonicalUrl;
+    }).map(publicTask);
+  };
   const pendingContinuations = async () => {
     await initialize();
     return [...records.values()]
@@ -785,5 +820,5 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     }
     return { resumable, retired };
   });
-  return Object.freeze({ initialize, checkpoint, read, readInternal, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+  return Object.freeze({ initialize, checkpoint, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

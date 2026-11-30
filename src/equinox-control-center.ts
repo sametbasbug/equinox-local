@@ -15,7 +15,7 @@ type ChatLoadState = "loading" | "ready" | "offline" | "failed";
 type UiState = Record<string, UiRemoteData>;
 declare global {
   interface Window {
-    equinoxShell?: {returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<boolean>;cancelBrainReview:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean})=>Promise<{status:number;body:UiRemoteData}>};
+    equinoxShell?: {returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<boolean>;cancelBrainReview:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:()=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean})=>Promise<{status:number;body:UiRemoteData}>};
   }
 }
 const $ = (id:string) => document.getElementById(id) as UiDomControl;
@@ -565,6 +565,7 @@ function bindEmbeddedChatLayout() {
     renderChatLoadState(value);
   });
   const unsubscribeBudget = window.equinoxShell?.onNativeTurnBudget(renderNativeTurnBudget);
+  const unsubscribeTaskIdentity = window.equinoxShell?.onAssistantConversationChanged(invalidateAssistantTaskPanel);
   $("chat-provider-retry").addEventListener("click", () => {
     if (lastEmbeddedLayout) void window.equinoxShell?.retryEmbeddedChat().catch(() => renderChatLoadState("failed"));
     else syncEmbeddedChatLayout();
@@ -578,7 +579,7 @@ function bindEmbeddedChatLayout() {
   window.addEventListener("resize", syncEmbeddedChatLayout);
   window.addEventListener("scroll", syncEmbeddedChatLayout, { passive: true });
   window.addEventListener("pagehide", () => {
-    observer.disconnect(); visibility.disconnect(); unsubscribeStatus?.(); unsubscribeBudget?.(); renderNativeTurnBudget(null);
+    observer.disconnect(); visibility.disconnect(); unsubscribeStatus?.(); unsubscribeBudget?.();unsubscribeTaskIdentity?.(); renderNativeTurnBudget(null);
   }, { once: true });
 }
 
@@ -592,7 +593,7 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
   if (section === "brain" && state.pluginsLoaded && !state.plugins?.brain) return;
   const changed = state.activeSection !== section;
   state.activeSection = section;
-  if(section!=="chat")closeBrainReview();
+  if(section!=="chat"){closeBrainReview();closeAssistantTaskPanel();}
   const chatActive = section === "chat";
   const pluginsActive = section === "plugins";
   const localActive = !chatActive && !pluginsActive && section !== "setup";
@@ -601,6 +602,7 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
   document.body.classList.toggle("chat-workspace-active", chatActive);
   $("control-center-nav").hidden = !localActive;
   $("chat-microphone-button").hidden = !chatActive;
+  $("assistant-task-toggle").hidden = !chatActive || state.setupMode;
   renderBrainReviewAvailability();
   if (remember && section !== "setup") {
     try {
@@ -2549,7 +2551,8 @@ function taskReturnReason(task:UiRemoteData):string {
   const reason=String(c?.reason||"");
   const messages:Record<string,string>={
     composer_not_empty:"A draft or attachment prevented Auto Continue.",
-    human_interruption:"A new human message interrupted Auto Continue.",
+    human_interruption:"The observed user turn identity changed; Auto Continue stopped.",
+    turn_identity_unavailable:"The original turn identity could not be verified.",
     conversation_changed:"The bound conversation changed.",
     assistant_turn_changed:"The assistant turn changed.",
     browser_target_unavailable:"The bound browser was unavailable.",
@@ -3064,6 +3067,92 @@ async function refreshBrainIndex() {
   try { const result=await mutationJson("/api/v1/plugins/brain/sync","POST",{});state.plugins=result.plugins;showToast(result.indexStatus==="degraded"?"Index refreshed with warnings":"Index refreshed"); }
   catch(error){showError(error);}
   finally{state.pluginsBusy=false;state.brainSyncBusy=false;renderPlugins();}
+}
+let assistantTaskEpoch=0;
+let assistantTaskBusy=false;
+let assistantTaskRecordId:string|null=null;
+let assistantTaskViewKey="";
+function assistantTaskList(id:string,items:unknown){
+  const list=$(id);
+  list.replaceChildren(...(Array.isArray(items)?items:[]).map(item=>{
+    const li=document.createElement("li");li.textContent=String(item);return li;
+  }));
+}
+function clearAssistantTaskRecord(message:string){
+  assistantTaskRecordId=null;assistantTaskViewKey="";
+  $("assistant-task-bound").hidden=true;$("assistant-task-empty").hidden=false;
+  setText("assistant-task-empty",message);
+  $("assistant-task-context").textContent="";$("assistant-task-objective").textContent="";
+  $("assistant-task-title").textContent="";$("assistant-task-next").replaceChildren();$("assistant-task-completed").replaceChildren();
+  ($("assistant-task-context-section") as unknown as HTMLDetailsElement).open=false;
+}
+function closeAssistantTaskPanel(){
+  if($("assistant-task-panel").hidden)return;
+  ++assistantTaskEpoch;
+  $("assistant-task-panel").hidden=true;$("assistant-task-toggle").setAttribute("aria-expanded","false");
+  clearAssistantTaskRecord("Checking task binding…");
+  syncEmbeddedChatLayout();
+}
+function toggleAssistantTaskPanel(){
+  if(!$("assistant-task-panel").hidden){closeAssistantTaskPanel();return;}
+  if($("assistant-task-toggle").hidden)return;
+  $("assistant-task-panel").hidden=false;$("assistant-task-toggle").setAttribute("aria-expanded","true");
+  syncEmbeddedChatLayout();void refreshAssistantTaskPanel();
+}
+function renderAssistantTaskPanel(panel:UiRemoteData){
+  const task=panel?.match==="bound"?panel.task:null;
+  if(!task){
+    clearAssistantTaskRecord(panel?.match==="ambiguous"?"Multiple tasks share this conversation. Open Tasks to inspect them.":panel?.match==="none"?"No saved task is bound to this conversation.":"Open a verified Assistant conversation to see its task.");
+  }else{
+    const key=JSON.stringify([task,state.language,panel.generationActive]);
+    if(key!==assistantTaskViewKey){
+      if(assistantTaskRecordId!==task.taskId)($("assistant-task-context-section") as unknown as HTMLDetailsElement).open=false;
+      assistantTaskViewKey=key;assistantTaskRecordId=task.taskId;
+      $("assistant-task-empty").hidden=true;$("assistant-task-bound").hidden=false;
+      $("assistant-task-title").textContent=task.title;
+      const status=taskStatusPresentation(task.status);setBadge("assistant-task-status",status.label,status.tone);
+      setText("assistant-task-checkpoint",localizeUiText("Checkpoint")+" "+task.checkpointRevision);
+      setText("assistant-task-generation",panel.generationActive?"Generating":"Idle");
+      $("assistant-task-objective").textContent=task.objective;
+      $("assistant-task-context").textContent=task.context??"";
+      $("assistant-task-context-section").hidden=!task.context;
+      const continuation=continuationPresentation(task.continuation);
+      setBadge("assistant-task-continuation",continuation.label,continuation.tone);
+      const note=task.humanInputPending?"A human reply is saved for the next continuation.":task.freshResume?.status==="prepared"?"Fresh Chat Resume is prepared.":task.continuation?.reason?taskReturnReason(task):"";
+      $("assistant-task-continuation-note").hidden=!note;setText("assistant-task-continuation-note",note);
+      assistantTaskList("assistant-task-next",task.next);
+      $("assistant-task-no-next").hidden=Boolean(task.next?.length);
+      assistantTaskList("assistant-task-completed",task.completed);
+      setText("assistant-task-completed-count",String(task.completed?.length??0)+"/"+String(task.completedCount??0));
+    }
+  }
+  const local=panel?.local;
+  const analytics=local?.analytics;
+  const number=(value:unknown)=>typeof value==="number"&&Number.isFinite(value)?new Intl.NumberFormat(state.language==="tr"?"tr-TR":"en-US").format(value):"—";
+  setText("assistant-task-processes",number(local?.activeProcesses));
+  setText("assistant-task-terminals",number(local?.activeTerminals));
+  setText("assistant-task-calls",number(analytics?.calls));
+  setText("assistant-task-bytes",typeof analytics?.payloadBytes==="number"?number(Math.round(analytics.payloadBytes/1024))+" KB":"—");
+  setText("assistant-task-failures",number(analytics?.reportedFailures));
+  setText("assistant-task-replays",number(analytics?.replaySuppressed));
+  setText("assistant-task-duration",typeof analytics?.durationMs==="number"?formatTurnBudgetDuration(analytics.durationMs):"—");
+  setText("assistant-task-uncertain",number(analytics?.uncertain));
+  setText("assistant-task-delivered",analytics?number(analytics.continuationCounts?.["continuation.delivered"]??0):"—");
+  setText("assistant-task-delivery-failed",analytics?number(analytics.continuationCounts?.["continuation.delivery_failed"]??0):"—");
+}
+async function refreshAssistantTaskPanel(){
+  if($("assistant-task-panel").hidden||state.activeSection!=="chat"||document.hidden||assistantTaskBusy)return;
+  assistantTaskBusy=true;const epoch=assistantTaskEpoch;
+  try{
+    const result=await requestJson("/api/v1/assistant-task",{backgroundRefresh:true});
+    if(epoch===assistantTaskEpoch&&!$("assistant-task-panel").hidden&&!document.hidden)renderAssistantTaskPanel(result.panel);
+  }catch{
+    if(epoch===assistantTaskEpoch&&!$("assistant-task-panel").hidden){renderAssistantTaskPanel(null);setText("assistant-task-empty","Task panel is temporarily unavailable.");}
+  }finally{assistantTaskBusy=false;}
+}
+function invalidateAssistantTaskPanel(){
+  ++assistantTaskEpoch;
+  if(!$("assistant-task-panel").hidden){clearAssistantTaskRecord("Checking task binding…");void refreshAssistantTaskPanel();}
 }
 let brainReviewId:string|null=null;
 let brainReviewRevision=0;
@@ -4663,7 +4752,8 @@ function bindEvents() {
   });
   window.addEventListener("focus", refreshVisibleControlCenter);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refreshVisibleControlCenter();
+    if (!document.hidden) {refreshVisibleControlCenter();void refreshAssistantTaskPanel();}
+    else invalidateAssistantTaskPanel();
   });
   $("agent-control-button").addEventListener("click", toggleAgentControl);
   $("turn-budget-enabled").addEventListener("change", (event) => {
@@ -4701,6 +4791,14 @@ function bindEvents() {
   $("brain-write").addEventListener("click", () => { void changeBrainWrite(); });
   $("brain-vault-form").addEventListener("submit",submitBrainVault);
   $("brain-review-toggle").addEventListener("click",toggleBrainReview);
+  $("assistant-task-toggle").addEventListener("click",toggleAssistantTaskPanel);
+  $("assistant-task-close").addEventListener("click",()=>{closeAssistantTaskPanel();$("assistant-task-toggle").focus();});
+  $("assistant-task-open-record").addEventListener("click",()=>{
+    if(!assistantTaskRecordId)return;
+    const taskId=assistantTaskRecordId;
+    // Keep existing task selection/draft safeguards and do not mutate a task.
+    void selectTask(taskId).then(()=>{if(state.selectedTaskId===taskId)switchSection("tasks",{remember:true});}).catch(showError);
+  });
   $("brain-review-close").addEventListener("click",()=>{closeBrainReview();$("brain-review-toggle").focus();});
   $("brain-review-form").addEventListener("submit",findBrainReview);
   $("brain-review-query").addEventListener("input",invalidateBrainReview);
@@ -4865,7 +4963,7 @@ bindEvents();
 switchSection(state.activeSection);
 renderLastRefreshed();
 setInterval(renderTurnBudgetLive, 1_000);
-setInterval(() => { void refreshLiveState(); }, AUTO_REFRESH_LIVE_MS);
+setInterval(() => { void refreshLiveState(); void refreshAssistantTaskPanel(); }, AUTO_REFRESH_LIVE_MS);
 setInterval(() => { void refreshMediumState(); }, AUTO_REFRESH_MEDIUM_MS);
 setInterval(() => { void refreshTelegramPairing(); }, 2_500);
 setInterval(() => { void refreshSlowState(); }, AUTO_REFRESH_SLOW_MS);

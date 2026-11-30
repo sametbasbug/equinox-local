@@ -35,7 +35,18 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
     const interactiveShellNames = Object.keys(interactiveShells.shells);
     if (interactiveShellNames.length === 0)
         throw new Error("No interactive shell is configured for this platform.");
-    const terminalJsonResult = (value) => textResult(JSON.stringify(value, null, 2));
+    const terminalJsonResult = (value) => textResult(JSON.stringify(value));
+    // Fit the actual escaped JSON before the generic transport can clip it.
+    // Snapshot truncation metadata then describes the real returned preview.
+    const transportSnapshot = (processId, maxChars) => {
+        let cap = maxChars;
+        let result = processManager.snapshotOutput({ processId, maxChars: cap, stripAnsiCodes: true });
+        while (JSON.stringify(result).length > 95_000 && cap > 1) {
+            cap = Math.max(1, Math.floor(cap / 2));
+            result = processManager.snapshotOutput({ processId, maxChars: cap, stripAnsiCodes: true });
+        }
+        return result;
+    };
     const promotedExecReplayLeases = new Map();
     const rememberPromotedExec = (fingerprint, processId) => {
         promotedExecReplayLeases.delete(fingerprint);
@@ -85,7 +96,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         })).catch(() => { });
     };
     registerTextTool("terminal_exec", {
-        description: `Seçilen proje içinde sonlu komutu managed process olarak çalıştırır. Varsayılan: ${finiteShell.command}. Kabuklar: ${finiteShellNames.join(", ")}. ${windowsShellGuide} Etkileşimli TTY için terminal_start kullan.`,
+        description: `Seçilen proje içinde sonlu komutu managed process olarak çalıştırır. Varsayılan: ${finiteShell.command}. Kabuklar: ${finiteShellNames.join(", ")}. ${windowsShellGuide} Etkileşimli TTY için terminal_start kullan. Truncated or explicitly retained completed output is available through process_logs using outputRef.processId; use a literal query to find relevant lines without rerunning the command.`,
         inputSchema: {
             command: z.string().min(1).max(20_000),
             shell: z.enum(finiteShellNames).default(finiteDefaultShell).describe(platform === "win32" ? "Windows: powershell (5.1, default), optional pwsh (PowerShell 7), or cmd (native CMD syntax; finite only)." : "macOS: zsh (default)."),
@@ -93,6 +104,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             wait_ms: z.number().int().min(0).max(120_000).default(30_000)
                 .describe("Bu çağrıda tamamlanma için beklenecek süre. Süre dolarsa komut öldürülmez; managed process olarak devam eder."),
             max_output_chars: z.number().int().min(1_000).max(200_000).default(40_000),
+            retain_output: z.boolean().default(false).describe("Keep completed output in the bounded process buffer even if not truncated; truncated output is retained automatically."),
         },
         annotations: {
             title: "Terminal komutu çalıştır",
@@ -101,7 +113,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             idempotentHint: false,
             openWorldHint: true,
         },
-    }, async ({ command, shell = finiteDefaultShell, cwd, wait_ms, max_output_chars }) => {
+    }, async ({ command, shell = finiteDefaultShell, cwd, wait_ms, max_output_chars, retain_output }) => {
         try {
             if (!agentAccess.terminal) {
                 throw new Error("Terminal erişimi Control Center'da kapalı.");
@@ -124,11 +136,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             const execFingerprint = terminalExecFingerprint(execSpec);
             const replayProcess = findPromotedExecReplay(execFingerprint, execSpec);
             if (replayProcess) {
-                const replaySnapshot = processManager.snapshotOutput({
-                    processId: replayProcess.processId,
-                    maxChars: max_output_chars,
-                    stripAnsiCodes: true,
-                });
+                const replaySnapshot = transportSnapshot(replayProcess.processId, max_output_chars);
                 if (replaySnapshot.process.running) {
                     return terminalJsonResult({
                         ok: true,
@@ -185,11 +193,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                 processId: processInfo.processId,
                 waitMs: wait_ms,
             });
-            const snapshot = processManager.snapshotOutput({
-                processId: processInfo.processId,
-                maxChars: max_output_chars,
-                stripAnsiCodes: true,
-            });
+            const snapshot = transportSnapshot(processInfo.processId, max_output_chars);
             const running = snapshot.process.running;
             const durationMs = Math.max(0, now() - startedAt);
             await recordTerminalExecEvent(projectId, running ? "running" : "completed", snapshot, durationMs);
@@ -218,10 +222,13 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                     next: "Sonlu iş için process_wait ile tamamlanmayı bekle; akış çıktısı için process_logs kullan, gerekirse process_stop ile durdur.",
                 });
             }
-            await processManager.stop({
-                processId: snapshot.process.processId,
-                remove: true,
-            });
+            const shouldRetain = retain_output || snapshot.stdoutTruncated || snapshot.stderrTruncated || snapshot.combinedOutputTruncated;
+            const outputRef = shouldRetain ? processManager.retainCompletedOutput(snapshot.process.processId) : null;
+            if (!shouldRetain)
+                await processManager.stop({
+                    processId: snapshot.process.processId,
+                    remove: true,
+                });
             return terminalJsonResult({
                 ok: !snapshot.process.spawnError && snapshot.process.exitCode === 0,
                 completed: true,
@@ -233,6 +240,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                 projectName,
                 initialCwd: resolvedCwd,
                 durationMs,
+                ...(outputRef ? { outputRef, outputHint: "Use process_logs with outputRef.processId, cursor and optional literal query. Retention is bounded; already dropped output cannot be recovered." } : {}),
                 exitCode: snapshot.process.exitCode,
                 signal: snapshot.process.signal,
                 spawnError: snapshot.process.spawnError,

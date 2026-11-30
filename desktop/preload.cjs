@@ -85,6 +85,13 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
             ipcRenderer.on("equinox-shell:embedded-chat-status", listener);
             return () => ipcRenderer.removeListener("equinox-shell:embedded-chat-status", listener);
         },
+        onAssistantConversationChanged: (callback) => {
+            if (typeof callback !== "function")
+                return () => { };
+            const listener = () => callback();
+            ipcRenderer.on("equinox-shell:assistant-conversation-changed", listener);
+            return () => ipcRenderer.removeListener("equinox-shell:assistant-conversation-changed", listener);
+        },
         onNativeTurnBudget: (callback) => {
             if (typeof callback !== "function")
                 return () => { };

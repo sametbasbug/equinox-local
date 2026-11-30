@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+- Distinguish temporarily missing Auto Continue turn identity from a confirmed identity change; wait briefly only for the original keys and keep strict conversation/draft guards.
+
+- Add an optional Assistant right-side task panel with exact native conversation binding, saved checkpoint steps and local harness analytics; keep full chat width when closed.
+
+- Add local metadata-only harness invocation analytics, replay separation and bounded aggregates using the existing observability event store.
+
+- Add optional project_context briefing with bounded Git metadata, AGENTS.md, declared build/check scripts, manifests and authorized optional Brain recall.
+
+- Retain truncated or explicitly requested quick terminal results in the existing bounded process buffer for up to 15 minutes; add cursor-based literal log search without command replay.
+
+- Add revision-checked Task Capsule delta checkpoints and a compact agent context view with explicit working summary; full history stays available within bounded retention.
+
 - Retire the legacy project release/deployment MCP domain and private QA workflow runtime wiring; keep existing signed Main delivery and historical records.
 
 - Expose typed core harness tools and concise MCP initialization guidance; keep existing domain gateways compatible. Combine checkpoint saving with optional Auto Continue arming and compact direct terminal/process responses without changing CLI results.

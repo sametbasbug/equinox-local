@@ -63,6 +63,7 @@ type Registry = {
   register: (input?: RegistryInput) => {registered: boolean;name: string;domain: string | null};
   catalog: (domain: string) => PublicCatalog;
   describe: (domain: string, name: string) => Record<string, unknown>;
+  metricOperation: (name:string,domain?:string) => string|null;
   directDefinition: (domain: string, name: string) => GatewayConfig;
   invoke: (domain: string,name: string,rawArguments?: unknown) => Promise<unknown>;
   summary: () => {operationCount: number;domains: Array<{
@@ -245,6 +246,7 @@ const FILE_OPERATION_NAMES = new Set([
   "image_view",
   "telegram_attachment_open",
   "list_projects",
+  "project_context",
 ]);
 
 
@@ -430,6 +432,13 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
     };
   }
 
+  function metricOperation(name:string,domain?:string):string|null {
+    try {
+      const record=domain?getRecord(domain,name):records.get(name);
+      return record?record.domain+"."+publicOperationName(record):null;
+    }catch{return null;}
+  }
+
   function describe(domain: string, name: string): Record<string, unknown> {
     return publicDescriptor(getRecord(domain, name));
   }
@@ -476,6 +485,7 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
     register,
     catalog,
     describe,
+    metricOperation,
     directDefinition,
     invoke,
     summary,
@@ -512,9 +522,9 @@ function normalizeGatewayInvocationResult(result: GatewayResult | null | undefin
 // A small, typed MCP surface for common workflows. The existing gateways and
 // CLI continue to invoke the same validated records; no second backend.
 export const HARNESS_INSTRUCTIONS =
-  "Equinox Local is the local execution harness. Use terminal_exec for commands on the user's computer; use list_projects when a project is unknown. " +
+  "Equinox Local is the local execution harness. Use terminal_exec for commands on the user's computer; use list_projects when a project is unknown, and project_context for an optional single-call briefing on unfamiliar project work. " +
   "For long tasks, save a task_checkpoint with objective, completed work and next steps. If more work remains at the end of a turn, set auto_continue=true on the checkpoint, then send a normal final response. " +
-  "On continuation read task_read; use task_resume_fresh when the current conversation needs a fresh chat, and task_finish when done. " +
+  "Update existing tasks with mode=delta and expected_revision, a maintained working context and only newly completed items. On continuation read task_read; use view=full when older detail is needed; use task_resume_fresh when the current conversation needs a fresh chat, and task_finish when done. " +
   "If Brain is connected, use brain_context or brain_search before relevant work and brain_create only for durable authorized facts. " +
   "Use browser_call for isolated Agent Browser (snapshot, click, fill, open, wait, shutdown) and desktop_call for native UI. Never silently switch to personal Chrome. " +
   "Use capabilities only for unfamiliar operations or exact schemas; no catalog call is required before a known valid call. Respect runtime permissions, task bindings and Turn Budget.";
@@ -523,7 +533,7 @@ const CORE_DIRECT_OPERATIONS = [
   ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"],
   ["runtime", "task_checkpoint"], ["runtime", "task_read"], ["runtime", "task_finish"],
   ["runtime", "continuation_arm"], ["runtime", "task_resume_fresh"],
-  ["files", "list_projects"], ["integrations", "brain_context"],
+  ["files", "list_projects"], ["files", "project_context"], ["integrations", "brain_context"],
   ["integrations", "brain_search"], ["integrations", "brain_create"],
 ] as const;
 
@@ -533,7 +543,7 @@ const CORE_CATALOG_OPERATIONS: Record<string, ReadonlySet<string>> = {
   runtime: new Set(["terminal_exec", "process_wait", "process_logs", "process_stop", "process_start", "process_list",
     "terminal_start", "terminal_write", "terminal_read", "terminal_stop",
     "task_checkpoint", "task_read", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
-    "system_doctor", "runtime_health", "restart_runtime", "update_runtime"]),
+    "system_doctor", "runtime_health", "harness_metrics", "restart_runtime", "update_runtime"]),
   browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill",
     "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
   integrations: new Set(["brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
@@ -698,6 +708,9 @@ export function registerStableCapabilityGateways({
     };
     if (operation === "process_wait" || operation === "process_logs") config.inputSchema = {
       ...config.inputSchema, max_chars: config.inputSchema.max_chars!.default(8000),
+    };
+    if (operation === "task_read" || operation === "task_checkpoint") config.inputSchema = {
+      ...config.inputSchema, view: config.inputSchema.view!.default("context"),
     };
     const toolMeta = operation === "terminal_exec" ? {
       ui: { resourceUri: INLINE_RUN_URI },

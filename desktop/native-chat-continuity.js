@@ -308,6 +308,13 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
     }
     void tick();
     return {
+        currentTaskIdentity() {
+            if (!usable() || contents.isLoadingMainFrame())
+                return null;
+            const route = routeIdentity(contents.getURL());
+            return route ? { browserContext: "native", browserInstanceId: instanceId, tabId: contents.id,
+                conversationId: route.conversationId, canonicalUrl: route.canonicalUrl } : null;
+        },
         async captureBrainReview(reviewId) {
             if (!usable())
                 return null;

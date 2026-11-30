@@ -993,7 +993,10 @@ ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value) => {
     }, remainingMs => {
         if (!host.isDestroyed() && isControlDocument(host.getURL()))
             host.send("equinox-shell:native-turn-budget", remainingMs);
-    }, runtimeRole === "source", activityHistory);
+    }, runtimeRole === "source", activityHistory, () => {
+        if (!host.isDestroyed() && isControlDocument(host.getURL()))
+            host.send("equinox-shell:assistant-conversation-changed");
+    });
     return embeddedChat.setBounds({ x, y, width: right - x, height: bottom - y });
 });
 ipcMain.handle("equinox-shell:embedded-chat-retry", (event) => {
@@ -1089,7 +1092,17 @@ ipcMain.handle("equinox-shell:brain-review-cancel", event => { if (trustedSender
 ipcMain.handle("equinox-shell:control-request", async (event, value) => {
     if (!trustedSender(event) || quitting)
         throw new Error("Untrusted desktop control request.");
-    return await requestUiControlJson(value);
+    const request = value;
+    if (request?.path !== "/api/v1/assistant-task")
+        return await requestUiControlJson(request);
+    const before = embeddedChat?.currentTaskIdentity() ?? null;
+    const result = await requestUiControlJson(request);
+    if (result.status !== 200 || !result.body?.panel)
+        return result;
+    const { identity, ...panel } = result.body.panel;
+    const after = embeddedChat?.currentTaskIdentity() ?? null;
+    const matches = Boolean(before && after && identity && JSON.stringify(before) === JSON.stringify(after) && JSON.stringify(after) === JSON.stringify(identity));
+    return { ...result, body: { ...result.body, panel: matches ? panel : { ...panel, match: "unavailable", task: null, generationActive: false } } };
 });
 // Only the trusted local main document can copy bounded plain text.
 // Do not grant clipboard read, remote renderer privileges, or web permissions.
