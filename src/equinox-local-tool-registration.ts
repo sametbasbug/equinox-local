@@ -145,7 +145,9 @@ function normalizeInvocationOutcome(result:unknown,operation:string,input:unknow
   if(body.length<=115_000){try{const v=JSON.parse(body);if(v&&typeof v==="object"&&!Array.isArray(v))payload=v;}catch{}}
   const browser=operation.startsWith("browser.");
   const terminal=operation==="runtime.terminal_exec"||operation==="runtime.process_wait";
-  if(operation==="desktop_call"&&/^\[ambiguous\]/u.test(body)){
+  if(operation==="desktop_call"&&/^\[postcondition satisfied; action receipt ambiguous\]/u.test(body)){
+    info={state:"partial",next:"Requested state was observed; original action receipt remains ambiguous. Do not replay the action."};
+  }else if(operation==="desktop_call"&&/^\[ambiguous\]/u.test(body)){
     info={state:"uncertain",next:"Observe the exact target before retrying; do not replay the action."};
   }else if(value.isError===true){
     // A transport timeout does not prove a dispatched mutation failed.

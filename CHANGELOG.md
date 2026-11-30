@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Return compact terminal task receipts and support optional exact-window click follow-up evidence on macOS, preferring text-only inspection or explicitly requested region captures without replaying uncertain actions.
+
 - Allow a 60-minute Turn Budget ceiling without changing 18/20/22 defaults; separate Emergency Stop from Settings Close and prevent the unstyled provider view flashing on Assistant return.
 
 - Add observed-task analytics with explicit association limits, compact action outcome/recovery guidance, and one same-connection retry for a transient tab-list read timeout.

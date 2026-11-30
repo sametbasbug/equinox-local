@@ -726,11 +726,25 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
             if (!isPeekabooTransportError(error)) {
                 throw error;
             }
+            if (!PEEKABOO_READ_ONLY_TOOL_SET.has(toolName)) {
+                // A lost response is not proof that the action failed. Reconnect
+                // for later observations, but never replay the original mutation.
+                let recovered = false;
+                try {
+                    await recoverBridge(error);
+                    await listTools(true);
+                    recovered = true;
+                }
+                catch {
+                    // Preserve uncertainty even if recovery itself fails.
+                }
+                return {
+                    isError: false,
+                    content: [{ type: "text", text: `[ambiguous] Peekaboo transport disconnected during ${toolName}. ${recovered ? "Bridge reconnected." : "Bridge recovery is unavailable."} The action may have been dispatched; it was not replayed. Observe the exact target before deciding whether another mutation is needed.` }],
+                };
+            }
             await recoverBridge(error);
             await listTools(true);
-            if (!PEEKABOO_READ_ONLY_TOOL_SET.has(toolName)) {
-                throw new Error(`Peekaboo MCP bağlantısı ${toolName} sırasında koptu. Köprü yeniden bağlandı ancak eylemin sonucu belirsiz olabileceği için otomatik tekrar yapılmadı.`);
-            }
             if (toolName !== "permissions") {
                 await ensurePermissions(toolName);
             }

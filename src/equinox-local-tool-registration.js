@@ -49,7 +49,10 @@ function normalizeInvocationOutcome(result, operation, input) {
     }
     const browser = operation.startsWith("browser.");
     const terminal = operation === "runtime.terminal_exec" || operation === "runtime.process_wait";
-    if (operation === "desktop_call" && /^\[ambiguous\]/u.test(body)) {
+    if (operation === "desktop_call" && /^\[postcondition satisfied; action receipt ambiguous\]/u.test(body)) {
+        info = { state: "partial", next: "Requested state was observed; original action receipt remains ambiguous. Do not replay the action." };
+    }
+    else if (operation === "desktop_call" && /^\[ambiguous\]/u.test(body)) {
         info = { state: "uncertain", next: "Observe the exact target before retrying; do not replay the action." };
     }
     else if (value.isError === true) {
