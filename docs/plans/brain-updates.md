@@ -1,0 +1,17 @@
+# Reviewed upstream Brain updates
+
+The maintainer approved connected-vault updates with explicit human consent (independent of install origin), removal of the single-version equality constraint, and review of new upstream commands with each Local release.
+
+- Review the official 3.17/3.18/3.19 product manifests (all runtime schema 1, no package migrations) and use the newest reviewed 3.19.0 engine for the compatible vault family, not the executable scripts in a selected vault. Unknown versions are not implicitly trusted. Fresh installs use the latest reviewed official ZIP. Engine preparation is automatic on authorized access, but it never upgrades installed vault files.
+- Use the pinned upstream `beyin_v3_update.update` with an explicit verified local package for plan and apply. Bound the plan to the connected canonical vault, state, current version, target, expiry and reviewed plan; one human-only consent, no auto-update, no arbitrary package URL or state rebinding. Recheck before mutation; upstream handles journal, conflicts, lock, rollback and hook trust review. Preserve preferences and data. Do not migrate the maintainer's shared production vault as an implementation test.
+- Adapt current commands to latest engine, including 3.18 secret-filter fixes and 3.19 privacy aliases/old indexed rows, balanced explicit search and candidate-list mode, keeping the same remote visibility/trust/freshness/project and writing permission boundaries. Do not expose local-human-only Yakala/Hatırla or arbitrary upstream CLI. Keep the installer source pinned, not dynamic latest execution. Unreviewed future versions must require compatibility review.
+- Verify with actual disposable upstream installations and native UI. No new repo tests, no new public publication authorization.
+
+Explicit update checks query the upstream stable tag as metadata only; old schema-1 V3 vaults may request the official plan even if not admitted for memory tools. Unknown future versions never execute or downgrade. The reviewed pin is the only installation target. Coverage hints use only delivered excerpts and fit the remaining character budget.
+
+## Source verification
+
+- Official ZIP SHA-256 and sizes verified for 3.17.0, 3.18.0, 3.19.0; all manifests declare runtime schema 1 and no migrations. Reviewed latest pinned 3.19.0. Actual disposable upstream installations used explicit separate vault/state folders.
+- 3.17.0 and 3.18.0 both connected with the 3.19 engine; default, list and balanced retrieval and note creation succeeded without upgrading their installed version. Private-alias example excluded in retrieval and exact read. 3.19 unmatched terms were computed only from delivered excerpts; synthetic backtick secret refused.
+- Actual catalog review and apply 3.17.0 -> 3.19.0 succeeded using the verified upstream package, 95 managed paths planned, trust-review required; note bytes and enabled search/write preserved. Actual 3.18.0 preview followed by invalid consent rejected, version stayed unchanged; independent official update to 3.19.0 succeeded, existing catalog detected new version and kept permissions, note bytes unchanged. Explicit latest metadata returned 3.19.0; no update plan when current. No shared production vault migration or global hook installation.
+- The native UI applies only an explicit reviewed plan. Existing 3.17/3.18 support is a reviewed compatibility claim; unknown older V3 can request an upstream plan, not unrestricted agent-memory access. Unknown future versions require review and never downgrade.
