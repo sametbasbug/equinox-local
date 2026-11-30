@@ -1615,7 +1615,7 @@ function decorateProviderIdentity(update, generation) {
         }
     }
 }
-export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity = { name: "", avatar: null }, initialAccent = "#8B6CF0", composition = "portrait", onLoadState = () => { }, onBudget = () => { }, diagnoseActivity = false, history) {
+export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity = { name: "", avatar: null }, initialAccent = "#8B6CF0", composition = "portrait", onLoadState = () => { }, onBudget = () => { }, diagnoseActivity = false, history, onConversationChanged = () => { }) {
     let language = initialLanguage;
     const isolated = session.fromPartition("persist:equinox-chatgpt-web-pilot");
     // Electron's default UA adds a non-browser product token to the actual
@@ -1887,8 +1887,10 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         }
     };
     view.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
-        if (isMainFrame)
+        if (isMainFrame) {
             onBudget(null);
+            onConversationChanged();
+        }
         if (isMainFrame && isChatGPTOrigin(url)) {
             void syncSignInGate();
             if (chatVisible && new URL(url).pathname !== decoratedPath)
@@ -1910,8 +1912,10 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         });
     });
     view.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
-        if (isMainFrame)
+        if (isMainFrame) {
             onBudget(null);
+            onConversationChanged();
+        }
         if (isMainFrame && !isSameDocument) {
             providerStyleReady = Promise.resolve();
             setLoadState("loading");
@@ -2055,6 +2059,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             openProvider();
         },
         returnToConversation: continuity.returnToConversation,
+        currentTaskIdentity: continuity.currentTaskIdentity,
         captureBrainReview: continuity.captureBrainReview,
         appendBrainReview: continuity.appendBrainReview,
         historyDiagnostics() { return { ...historyDiagnostic }; },

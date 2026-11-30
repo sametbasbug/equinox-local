@@ -8,7 +8,7 @@ const REPAIR_RECIPE_ID_SET = new Set(REPAIR_RECIPE_IDS);
 // IPC auto-refresh is read-only. It must not increment interactive request
 // counters, but it does not grant a broader action to the renderer.
 const CONTROL_CENTER_BACKGROUND_REFRESH_PATHS = new Set([
-    "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks",
+    "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task",
     "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
     "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
     "/api/v1/files/import-settings", "/api/v1/integrations/telegram/pair",
@@ -249,7 +249,7 @@ function validateTaskUpdateRequest(body) {
     }
     return body;
 }
-export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getActivity = async () => [], getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
+export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
     if (!configManager?.snapshot || !configManager?.replacePersisted) {
         throw new Error("Control Center API için configManager gerekli.");
     }
@@ -361,6 +361,14 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
             }
             if (method === "GET" && pathname === "/api/v1/onboarding") {
                 send(200, { ok: true, onboarding: await getOnboardingStatus() });
+                return;
+            }
+            if (method === "GET" && pathname === "/api/v1/assistant-task") {
+                if (typeof getAssistantTask !== "function") {
+                    send(503, { ok: false, error: "Assistant task panel is unavailable." });
+                    return;
+                }
+                send(200, { ok: true, panel: await getAssistantTask() });
                 return;
             }
             if (method === "GET" && pathname === "/api/v1/tasks") {
@@ -979,7 +987,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
     // A second permission boundary inside the private IPC server, independent
     // of the renderer and Electron main allowlist. Keep lists synchronized.
     const UI_READ_PATHS = new Set([
-        "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks",
+        "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task",
         "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
         "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
         "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",

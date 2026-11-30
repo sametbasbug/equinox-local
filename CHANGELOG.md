@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+- Add an optional Assistant right-side task panel with exact native conversation binding, saved checkpoint steps and local harness analytics; keep full chat width when closed.
+
+- Add local metadata-only harness invocation analytics, replay separation and bounded aggregates using the existing observability event store.
+
 - Add optional project_context briefing with bounded Git metadata, AGENTS.md, declared build/check scripts, manifests and authorized optional Brain recall.
 
 - Retain truncated or explicitly requested quick terminal results in the existing bounded process buffer for up to 15 minutes; add cursor-based literal log search without command replay.

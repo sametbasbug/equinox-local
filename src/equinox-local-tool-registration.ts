@@ -27,6 +27,7 @@ type ReplayGuard = {
     invoke: () => unknown | Promise<unknown>;
   }) => unknown | Promise<unknown>;
 };
+type InvocationMetric = {tool:string;operation:string;durationMs:number;payloadBytes:number|null;outcome:"returned"|"reported_failure"|"uncertain"};
 type RegistrarDependencies = {
   server: {registerTool: (name: string, config: ToolConfig, handler: InvocationHandler) => unknown};
   capabilityRegistry: {register: (capability: {
@@ -50,6 +51,8 @@ type RegistrarDependencies = {
   resolveProjectContext: (project: unknown) => Promise<unknown>;
   z: {string: () => unknown};
   extractTextContent: (result: unknown) => string;
+  onInvocation?: (metric:InvocationMetric)=>unknown;
+  resolveMetricOperation?: (name:string,input:unknown)=>string;
 };
 type GuardedOptions = {
   name: string;
@@ -68,6 +71,8 @@ type McpBoundaryOptions = {
   exposeToMcp: boolean;
   handler: InvocationHandler;
   mcpToolReplayGuard: ReplayGuard;
+  onInvocation?: RegistrarDependencies["onInvocation"];
+  resolveMetricOperation?: RegistrarDependencies["resolveMetricOperation"];
 };
 type RegisterBoundaryOptions = {
   name: string;
@@ -115,19 +120,57 @@ function createGuardedInvocation({
   };
 }
 
+// Count executions inside the replay guard, not duplicate MCP deliveries.
+// The callback receives only fixed tool/operation names and numeric metadata.
+function invocationOutcome(result:unknown):InvocationMetric["outcome"] {
+  if (!result || typeof result!=="object")return "uncertain";
+  const value=result as Record<string,unknown>;
+  if(value.isError===true)return "reported_failure";
+  const blocks=Array.isArray(value.content)?value.content:[];
+  const first=blocks.find(block=>block?.type==="text"&&typeof block.text==="string");
+  if(!first||first.text.length>150_000)return "returned";
+  try{
+    const payload=JSON.parse(first.text.split("\n\n[Equinox Local · Turn Budget]")[0]);
+    if(payload&&typeof payload==="object"){
+      if(payload.ok===false||payload.primaryActionSucceeded===false||payload.status==="failed")return "reported_failure";
+      if(payload.autoContinue?.status==="check_saved_state"||payload.status==="ambiguous"||payload.status==="uncertain")return "uncertain";
+    }
+  }catch{/* ordinary non-JSON responses are not classified as success */}
+  return "returned";
+}
+
 function wrapAtMcpBoundary({
   name,
   exposeToMcp,
   handler,
   mcpToolReplayGuard,
+  onInvocation,
+  resolveMetricOperation,
 }: McpBoundaryOptions): InvocationHandler {
   if (!exposeToMcp) return handler;
-
   return (...args: unknown[]) => mcpToolReplayGuard.run({
     toolName: name,
     input: args[0],
     extra: args[1],
-    invoke: () => handler(...args),
+    invoke: async () => {
+      const started=performance.now();
+      let outcome:InvocationMetric["outcome"]="uncertain";
+      let payloadBytes:number|null=null;
+      try{
+        const result=await handler(...args);
+        outcome=invocationOutcome(result);
+        try{const encoded=JSON.stringify(result);if(typeof encoded==="string")payloadBytes=Buffer.byteLength(encoded,"utf8");}catch{}
+        return result;
+      }catch(error){
+        outcome="reported_failure";
+        throw error;
+      }finally{
+        try{
+          await onInvocation?.({tool:name,operation:resolveMetricOperation?.(name,args[0])??name,
+            durationMs:Math.max(0,Math.round(performance.now()-started)),payloadBytes,outcome});
+        }catch{/* observability cannot break an owned invocation */}
+      }
+    },
   });
 }
 
@@ -148,6 +191,8 @@ export function createEquinoxLocalToolRegistrar({
   resolveProjectContext,
   z,
   extractTextContent,
+  onInvocation,
+  resolveMetricOperation,
 }: RegistrarDependencies = {} as RegistrarDependencies) {
   let registeredToolCount = 0;
 
@@ -270,6 +315,8 @@ export function createEquinoxLocalToolRegistrar({
       exposeToMcp,
       handler: guardedHandler,
       mcpToolReplayGuard,
+      onInvocation,
+      resolveMetricOperation,
     });
 
     return registerBoundary({
@@ -308,6 +355,8 @@ export function createEquinoxLocalToolRegistrar({
       exposeToMcp,
       handler: guardedHandler,
       mcpToolReplayGuard,
+      onInvocation,
+      resolveMetricOperation,
     });
 
     return registerBoundary({

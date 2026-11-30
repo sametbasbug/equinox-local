@@ -20,7 +20,7 @@ type ControlApiOptions={
   configManager:ConfigManagerBoundary;
   getStatus?:Callback;getTurnBudget?:Callback|null;updateTurnBudget?:Callback|null;
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
-  getActivity?:Callback;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
+  getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
   completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
   cancelTaskContinuation?:Callback|null;cancelTaskFreshResume?:Callback|null;abandonTaskFreshResume?:Callback|null;
@@ -46,7 +46,7 @@ const REPAIR_RECIPE_ID_SET:ReadonlySet<string> = new Set(REPAIR_RECIPE_IDS);
 // IPC auto-refresh is read-only. It must not increment interactive request
 // counters, but it does not grant a broader action to the renderer.
 const CONTROL_CENTER_BACKGROUND_REFRESH_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
   "/api/v1/files/import-settings", "/api/v1/integrations/telegram/pair",
@@ -309,6 +309,7 @@ export function createEquinoxLocalControlApi({
   getDoctorRepairs = null,
   applyDoctorRepair = null,
   getActivity = async () => [],
+  getAssistantTask = null,
   getUpdateStatus = async () => ({}),
   getOnboardingStatus = async () => ({ available: false }),
   getTasks = null,
@@ -470,6 +471,12 @@ export function createEquinoxLocalControlApi({
 
       if (method === "GET" && pathname === "/api/v1/onboarding") {
         send(200, { ok: true, onboarding: await getOnboardingStatus() });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/assistant-task") {
+        if(typeof getAssistantTask!=="function"){send(503,{ok:false,error:"Assistant task panel is unavailable."});return;}
+        send(200,{ok:true,panel:await getAssistantTask()});
         return;
       }
 
@@ -1029,7 +1036,7 @@ export function createEquinoxLocalControlApi({
   // A second permission boundary inside the private IPC server, independent
   // of the renderer and Electron main allowlist. Keep lists synchronized.
 const UI_READ_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",

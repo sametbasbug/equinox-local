@@ -606,6 +606,20 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         resolveProjectContext,
         z,
         extractTextContent,
+        resolveMetricOperation: (name, input) => {
+            const domains = { runtime_call: "runtime", files_call: "files", browser_call: "browser", integrations_call: "integrations" };
+            if (!Object.hasOwn(domains, name))
+                return capabilityRegistry.metricOperation(name) ?? name;
+            const operation = input?.operation;
+            if (typeof operation !== "string" || operation.length > 160)
+                return name;
+            // Canonical known operation only; no schema serialization or caller data.
+            return capabilityRegistry.metricOperation(operation, domains[name]) ?? name;
+        },
+        onInvocation: (metric) => runtimeObservability.record({
+            component: "harness", type: "harness.invocation", severity: "info", status: metric.outcome,
+            message: "MCP invocation measurement", details: metric,
+        }),
     });
     const { registerTextTool, registerRawTool } = toolRegistrar;
     const RUNTIME_RESTART_GUARD_MS = 30_000;
@@ -1631,6 +1645,91 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         }
         return text.replace(/\s+/gu, " ").trim().slice(0, 300);
     }
+    async function getHarnessAnalytics(windowMinutes = 60) {
+        const end = Date.now(), start = end - windowMinutes * 60_000;
+        const events = await runtimeObservability.scan({ sinceMs: start, untilMs: end });
+        const calls = events.filter((e) => e.type === "harness.invocation");
+        const byOperation = new Map();
+        let durationMs = 0, payloadBytes = 0, reportedFailures = 0, uncertain = 0, unknownPayloads = 0;
+        for (const event of calls) {
+            const d = event.details;
+            if (!d || typeof d.operation !== "string")
+                continue;
+            const row = byOperation.get(d.operation) ?? { operation: d.operation, calls: 0, durationMs: 0, payloadBytes: 0, reportedFailures: 0, uncertain: 0 };
+            const duration = Number.isFinite(d.durationMs) ? Math.max(0, d.durationMs) : 0;
+            const size = Number.isFinite(d.payloadBytes) ? Math.max(0, d.payloadBytes) : 0;
+            row.calls++;
+            row.durationMs += duration;
+            row.payloadBytes += size;
+            durationMs += duration;
+            payloadBytes += size;
+            if (d.payloadBytes === null)
+                unknownPayloads++;
+            if (d.outcome === "reported_failure") {
+                row.reportedFailures++;
+                reportedFailures++;
+            }
+            if (d.outcome === "uncertain") {
+                row.uncertain++;
+                uncertain++;
+            }
+            byOperation.set(d.operation, row);
+        }
+        const continuationEvents = events.filter((e) => String(e.type).startsWith("continuation."));
+        const continuationCounts = {};
+        for (const event of continuationEvents)
+            continuationCounts[event.type] = (continuationCounts[event.type] ?? 0) + 1;
+        const tasks = await taskCapsuleStore.list({ status: "completed", limit: 50 });
+        const completed = tasks.filter((t) => Date.parse(t.completedAt) >= start && Date.parse(t.completedAt) <= end);
+        const completedDurationMs = completed.reduce((total, t) => total + Math.max(0, Date.parse(t.completedAt) - Date.parse(t.createdAt)), 0);
+        return { windowMinutes, from: new Date(start).toISOString(), to: new Date(end).toISOString(), scope: "local MCP executions; retained events only",
+            calls: calls.length, reportedFailures, uncertain, unknownPayloads, durationMs, payloadBytes,
+            replaySuppressed: events.filter((e) => e.type === "mcp.tool_replay_suppressed").length,
+            operations: [...byOperation.values()].sort((a, b) => b.durationMs - a.durationMs).slice(0, 25),
+            continuationCounts, completedTasks: completed.length, completedTaskDurationMs: completedDurationMs,
+            caveat: "Payload bytes are serialized server results, not network bytes or model tokens. Returned is not semantic success. Durations may overlap. Not attributed to individual tasks; completed task times include pauses. Retention may omit older events." };
+    }
+    let assistantAnalyticsCache = null;
+    let assistantAnalyticsPending = null;
+    async function assistantAnalytics() {
+        if (assistantAnalyticsCache && Date.now() - assistantAnalyticsCache.at < 30_000)
+            return assistantAnalyticsCache.value;
+        if (!assistantAnalyticsPending)
+            assistantAnalyticsPending = getHarnessAnalytics(60).then(value => {
+                assistantAnalyticsCache = { at: Date.now(), value };
+                return value;
+            }).finally(() => { assistantAnalyticsPending = null; });
+        return assistantAnalyticsPending;
+    }
+    async function getAssistantTaskSnapshot() {
+        const view = nativeChatChannel.current();
+        const identity = view?.viewVisible ? { browserContext: "native", browserInstanceId: view.instanceId,
+            tabId: view.state.tabId, conversationId: view.state.conversationId, canonicalUrl: view.state.canonicalUrl } : null;
+        const [matches, analytics] = await Promise.all([
+            identity ? taskCapsuleStore.findBoundTasks(identity) : Promise.resolve([]),
+            assistantAnalytics().catch(() => null),
+        ]);
+        const current = nativeChatChannel.current();
+        // Recheck after asynchronous reads. Electron main also compares the
+        // observed identity with the actual live provider route before rendering.
+        const same = Boolean(identity && current?.viewVisible && current.instanceId === identity.browserInstanceId &&
+            current.state.tabId === identity.tabId && current.state.conversationId === identity.conversationId && current.state.canonicalUrl === identity.canonicalUrl);
+        const active = matches.filter((task) => task.status === "active");
+        const candidates = active.length ? active : matches;
+        const task = same && candidates.length === 1 ? candidates[0] : null;
+        return { identity: same ? identity : null, match: !same ? "unavailable" : candidates.length > 1 ? "ambiguous" : task ? "bound" : "none",
+            task: task ? { taskId: task.taskId, title: task.title, objective: task.objective, context: task.context ?? null, status: task.status,
+                checkpointRevision: task.checkpointRevision, next: task.next, completed: task.completed.slice(-8),
+                completedCount: task.completed.length, updatedAt: task.updatedAt, continuation: task.continuation,
+                freshResume: task.freshResume, humanInputPending: Boolean(task.humanInput) } : null,
+            generationActive: same && current?.state.generationActive === true,
+            local: { activeProcesses: processManager.list().filter((item) => item.running).length,
+                activeTerminals: terminalManager.list().filter((item) => item.running).length,
+                analytics: analytics ? { calls: analytics.calls, payloadBytes: analytics.payloadBytes, durationMs: analytics.durationMs,
+                    reportedFailures: analytics.reportedFailures, uncertain: analytics.uncertain, replaySuppressed: analytics.replaySuppressed,
+                    from: analytics.from, to: analytics.to, continuationCounts: analytics.continuationCounts,
+                    operations: analytics.operations.slice(0, 3) } : null } };
+    }
     async function getControlCenterActivity() {
         const events = await runtimeObservability.query({
             sinceMs: Date.now() - (6 * 60 * 60 * 1000),
@@ -2035,6 +2134,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         getDoctorRepairs: getControlCenterDoctorRepairs,
         applyDoctorRepair: applyControlCenterDoctorRepair,
         getActivity: getControlCenterActivity,
+        getAssistantTask: getAssistantTaskSnapshot,
         getUpdateStatus: async () => getCombinedUpdateStatus(),
         getOnboardingStatus: getControlCenterOnboardingStatus,
         getTasks: async () => taskCapsuleStore.list({ limit: 50 }),
@@ -2355,6 +2455,11 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         textResult,
         errorResult,
     });
+    registerTextTool("harness_metrics", {
+        description: "Read bounded local MCP execution metrics, response payload bytes, replay suppression, continuation events and completed task duration. No transcripts/arguments; not model tokens or per-task attribution.",
+        inputSchema: { window_minutes: z.number().int().min(1).max(10080).default(60) },
+        annotations: { title: "Harness analytics", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async ({ window_minutes }) => textResult(JSON.stringify(await getHarnessAnalytics(window_minutes))), { projectAware: false });
     registerSystemDoctorTool({
         registerTextTool,
         getDoctorStatus: () => getControlCenterDoctorStatus({ probeTerminal: true }),

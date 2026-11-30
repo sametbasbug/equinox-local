@@ -48,6 +48,9 @@
         <button id="brain-review-toggle" class="rail-button brain-review-toggle" type="button" aria-label="Brain context" title="Brain context" aria-expanded="false" aria-controls="brain-review-panel" hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 18V5a3 3 0 0 0-5.8-1.1A4 4 0 0 0 4 10a4.5 4.5 0 0 0 1 7.7A3.5 3.5 0 0 0 12 18Zm0 0V5a3 3 0 0 1 5.8-1.1A4 4 0 0 1 20 10a4.5 4.5 0 0 1-1 7.7A3.5 3.5 0 0 1 12 18ZM7 9a3 3 0 0 0 3 3m4 0a3 3 0 0 0 3-3M8 16a3 3 0 0 0 2-2m4 0a3 3 0 0 0 2 2"/></svg>
         </button>
+        <button id="assistant-task-toggle" class="rail-button assistant-task-toggle" type="button" aria-label="Task panel" title="Task panel" aria-expanded="false" aria-controls="assistant-task-panel" hidden>
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16M17 8h1m-1 4h1m-1 4h1"/></svg>
+        </button>
         <span id="native-turn-budget" class="native-turn-budget" hidden></span>
         <button id="agent-control-button" class="button danger compact" type="button" disabled>Emergency stop</button>
         <button id="settings-open-button" type="button" class="rail-button" aria-label="Settings" title="Settings" aria-haspopup="dialog" aria-controls="settings-dialog">
@@ -663,11 +666,50 @@
           <div id="brain-review-records" class="brain-review-records"></div>
           <div class="brain-review-actions"><button id="brain-review-append" class="button primary" type="button" disabled>Insert selected into draft</button><span class="panel-note">Review the resulting draft before sending.</span></div>
         </div>
-        <div id="chat-provider-host" class="chat-provider-host">
-          <div id="chat-provider-fallback" class="chat-provider-fallback">
-            <p id="chat-provider-status" role="status">Loading ChatGPT…</p>
-            <button id="chat-provider-retry" class="button secondary" type="button" hidden>Try again</button>
+        <div class="assistant-workspace">
+          <div id="chat-provider-host" class="chat-provider-host">
+            <div id="chat-provider-fallback" class="chat-provider-fallback">
+              <p id="chat-provider-status" role="status">Loading ChatGPT…</p>
+              <button id="chat-provider-retry" class="button secondary" type="button" hidden>Try again</button>
+            </div>
           </div>
+          <aside id="assistant-task-panel" class="assistant-task-panel" aria-labelledby="assistant-task-heading" hidden>
+            <header class="assistant-task-header">
+              <div><h3 id="assistant-task-heading">Task panel</h3><p>Current conversation</p></div>
+              <button id="assistant-task-close" class="rail-button" type="button" aria-label="Close" title="Close"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+            </header>
+            <p id="assistant-task-empty" class="assistant-task-empty" role="status">Checking task binding…</p>
+            <section id="assistant-task-bound" class="assistant-task-bound" hidden>
+              <div class="assistant-task-title"><h4 id="assistant-task-title"></h4><span id="assistant-task-status" class="badge neutral"></span></div>
+              <div class="assistant-task-meta"><span id="assistant-task-checkpoint"></span><span id="assistant-task-generation"></span></div>
+              <p id="assistant-task-objective" class="assistant-task-objective"></p>
+              <details id="assistant-task-context-section" class="assistant-task-context" hidden><summary>Working context</summary><p id="assistant-task-context"></p></details>
+              <div class="assistant-task-continuation"><span>Auto Continue</span><span id="assistant-task-continuation" class="badge neutral"></span></div>
+              <p id="assistant-task-continuation-note" class="panel-note" hidden></p>
+              <div class="assistant-task-section"><h5>Next steps</h5><ol id="assistant-task-next" class="assistant-task-steps"></ol><p id="assistant-task-no-next" class="panel-note" hidden>No remaining steps saved.</p></div>
+              <div class="assistant-task-section"><div class="assistant-task-section-heading"><h5>Completed work</h5><span id="assistant-task-completed-count" class="panel-note"></span></div><ul id="assistant-task-completed" class="assistant-task-steps completed"></ul></div>
+              <button id="assistant-task-open-record" class="button secondary compact" type="button">View saved task</button>
+            </section>
+            <section class="assistant-task-local">
+              <div class="assistant-task-section-heading"><h5>Local activity</h5><span class="panel-note">All conversations</span></div>
+              <dl class="assistant-task-metrics">
+                <div><dt>Active processes</dt><dd id="assistant-task-processes">—</dd></div>
+                <div><dt>Active terminals</dt><dd id="assistant-task-terminals">—</dd></div>
+              </dl>
+              <div class="assistant-task-section-heading"><h5>Harness analytics</h5><span class="panel-note">Last hour</span></div>
+              <dl class="assistant-task-metrics">
+                <div><dt>MCP executions</dt><dd id="assistant-task-calls">—</dd></div>
+                <div><dt>Result payload</dt><dd id="assistant-task-bytes">—</dd></div>
+                <div><dt>Reported failures</dt><dd id="assistant-task-failures">—</dd></div>
+                <div><dt>Replays suppressed</dt><dd id="assistant-task-replays">—</dd></div>
+                <div><dt>Execution time</dt><dd id="assistant-task-duration">—</dd></div>
+                <div><dt>Uncertain outcomes</dt><dd id="assistant-task-uncertain">—</dd></div>
+                <div><dt>Continuations delivered</dt><dd id="assistant-task-delivered">—</dd></div>
+                <div><dt>Delivery failures</dt><dd id="assistant-task-delivery-failed">—</dd></div>
+              </dl>
+              <p class="panel-note">Local measurements, not model token usage.</p>
+            </section>
+          </aside>
         </div>
 
       </section>

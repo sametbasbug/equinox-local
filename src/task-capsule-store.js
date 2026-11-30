@@ -849,6 +849,19 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         return { resumable, retired };
     });
     const readInternal = async (taskId) => { await initialize(); return cloneContinuationRecord(requireTask(taskId)); };
+    // Private native panel lookup: exact current binding, never select by
+    // timestamp, title, project, or tab alone. Terminal tasks remain viewable.
+    const findBoundTasks = async (binding) => {
+        await initialize();
+        const exact = normalizeChatBinding(binding);
+        if (!exact)
+            return [];
+        return [...records.values()].filter(record => {
+            const b = record.chatBinding;
+            return b !== null && b.browserContext === exact.browserContext && b.browserInstanceId === exact.browserInstanceId &&
+                b.tabId === exact.tabId && b.conversationId === exact.conversationId && b.canonicalUrl === exact.canonicalUrl;
+        }).map(publicTask);
+    };
     const pendingContinuations = async () => {
         await initialize();
         return [...records.values()]
@@ -941,5 +954,5 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         return { resumable, retired };
     });
-    return Object.freeze({ initialize, checkpoint, read, readInternal, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+    return Object.freeze({ initialize, checkpoint, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

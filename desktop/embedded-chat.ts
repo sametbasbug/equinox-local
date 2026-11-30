@@ -1522,7 +1522,7 @@ function decorateProviderIdentity(update: {
 }
 
 export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "tr" = "en", initialIdentity: ChatIdentity = {name:"",avatar:null}, initialAccent = "#8B6CF0", composition: HomeComposition = "portrait",
-  onLoadState: (value: EmbeddedChatLoadState) => void = () => {}, onBudget: (remainingMs: number | null) => void = () => {}, diagnoseActivity = false, history?: NativeActivityHistory) {
+  onLoadState: (value: EmbeddedChatLoadState) => void = () => {}, onBudget: (remainingMs: number | null) => void = () => {}, diagnoseActivity = false, history?: NativeActivityHistory, onConversationChanged:()=>void=()=>{}) {
   let language = initialLanguage;
   const isolated = session.fromPartition("persist:equinox-chatgpt-web-pilot");
   // Electron's default UA adds a non-browser product token to the actual
@@ -1748,7 +1748,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     }
   };
   view.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
-    if (isMainFrame) onBudget(null);
+    if (isMainFrame) {onBudget(null);onConversationChanged();}
     if (isMainFrame && isChatGPTOrigin(url)) {
       void syncSignInGate();
       if (chatVisible && new URL(url).pathname !== decoratedPath) applyIdentity(true, url);
@@ -1767,7 +1767,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     });
   });
   view.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame) onBudget(null);
+    if (isMainFrame) {onBudget(null);onConversationChanged();}
     if (isMainFrame && !isSameDocument) {
       providerStyleReady = Promise.resolve();
       setLoadState("loading");
@@ -1884,6 +1884,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       openProvider();
     },
     returnToConversation:continuity.returnToConversation,
+    currentTaskIdentity:continuity.currentTaskIdentity,
     captureBrainReview:continuity.captureBrainReview,
     appendBrainReview:continuity.appendBrainReview,
     historyDiagnostics(): typeof historyDiagnostic { return {...historyDiagnostic}; },
