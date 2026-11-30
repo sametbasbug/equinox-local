@@ -3003,7 +3003,8 @@ function renderPlugins() {
         state.brainUpstreamChecked = false;
     upstream.textContent = state.brainUpstreamVersion ? `${localizeUiText("Upstream stable release")}: v${state.brainUpstreamVersion}${state.brainUpstreamVersion !== reviewed ? ` · ${localizeUiText("Only the reviewed package can be installed")}` : ""}` : localizeUiText("Upstream version could not be checked");
     $("brain-update-review").disabled = busy || !brain?.available;
-    setText("brain-update-review", state.brainUpdateBusy ? "Checking…" : canUpdate ? "Review update" : "Check for updates");
+    setText("brain-update-review", state.brainUpdateBusy ? (state.brainUpdateApplying ? "Updating Brain…" : "Checking…") : "Check for updates");
+    $("brain-update-status").dataset.available = String(canUpdate);
     if (loaded && !brain) {
         if (lastLocalSection === "brain")
             lastLocalSection = "dashboard";
@@ -3517,7 +3518,7 @@ async function reviewBrainUpdate() {
         state.brainUpstreamChecked = true;
         state.brainUpstreamVersion = result.upstreamVersion;
         if (!result.planId) {
-            showToast(result.upstreamVersion === state.plugins?.offeredVersion && state.plugins.brain?.version === state.plugins.offeredVersion ? "Brain is up to date" : "Only the reviewed package can be installed");
+            showToast(!result.upstreamVersion ? "Upstream version could not be checked" : result.upstreamVersion === state.plugins?.offeredVersion && state.plugins.brain?.version === state.plugins.offeredVersion ? "Brain is up to date" : "Only the reviewed package can be installed");
             return;
         }
         const report = result.report;
@@ -3537,7 +3538,9 @@ async function reviewBrainUpdate() {
         const decision = await new Promise(resolve => dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true }));
         if (decision !== "apply")
             return;
+        state.brainUpdateApplying = true;
         setText("brain-update-status", "Updating Brain…");
+        setText("brain-update-review", "Updating Brain…");
         const applied = await mutationJson("/api/v1/plugins/brain/update/apply", "POST", { planId: result.planId });
         state.plugins = applied.plugins;
         state.brainDiagnostics = null;
@@ -3550,6 +3553,7 @@ async function reviewBrainUpdate() {
     finally {
         state.pluginsBusy = false;
         state.brainUpdateBusy = false;
+        state.brainUpdateApplying = false;
         await refreshPlugins();
         renderPlugins();
     }
