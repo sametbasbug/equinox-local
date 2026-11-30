@@ -105,7 +105,13 @@
     </nav>
 
     <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-heading">
-      <header class="settings-heading"><h2 id="settings-heading">Settings</h2><button id="settings-close-button" class="icon-button" type="button" aria-label="Close settings" title="Close settings">×</button></header>
+      <header class="settings-heading">
+        <div class="settings-heading-title"><h2 id="settings-heading">Settings</h2><p id="settings-agent-state" class="card-copy" role="status">Checking agent status…</p></div>
+        <div class="settings-heading-actions">
+          <button id="agent-control-button" class="button danger compact" type="button" disabled>Emergency stop</button>
+          <button id="settings-close-button" class="icon-button" type="button" aria-label="Close settings" title="Close settings" autofocus>×</button>
+        </div>
+      </header>
       <div class="settings-body">
         <section class="sidebar-preferences settings-preferences" aria-labelledby="settings-preferences-heading">
           <h3 id="settings-preferences-heading">Preferences</h3>
@@ -178,10 +184,6 @@
         <section class="settings-section settings-runtime" aria-labelledby="settings-runtime-heading">
           <h3 id="settings-runtime-heading">Runtime controls</h3>
           <div class="settings-actions"><button id="refresh-button" class="button secondary compact" type="button">Refresh</button><button id="restart-runtime-button" class="button secondary compact" type="button" disabled>Restart</button><button id="chat-microphone-button" class="button secondary compact" type="button" hidden>Microphone access</button></div>
-          <div class="settings-agent-control">
-            <div><strong>Agent execution</strong><p id="settings-agent-state" class="card-copy" role="status">Checking agent status…</p></div>
-            <button id="agent-control-button" class="button danger compact" type="button" disabled>Emergency stop</button>
-          </div>
           <div class="settings-runtime-footer">
             <div class="sidebar-health">
               <span id="sidebar-health-dot" class="status-dot is-neutral" aria-hidden="true"></span>
