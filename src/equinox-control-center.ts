@@ -3011,7 +3011,8 @@ function renderPlugins() {
   if(!brain)state.brainUpstreamChecked=false;
   upstream.textContent=state.brainUpstreamVersion?`${localizeUiText("Upstream stable release")}: v${state.brainUpstreamVersion}${state.brainUpstreamVersion!==reviewed?` · ${localizeUiText("Only the reviewed package can be installed")}`:""}`:localizeUiText("Upstream version could not be checked");
   $("brain-update-review").disabled=busy||!brain?.available;
-  setText("brain-update-review",state.brainUpdateBusy?"Checking…":canUpdate?"Review update":"Check for updates");
+  setText("brain-update-review",state.brainUpdateBusy?(state.brainUpdateApplying?"Updating Brain…":"Checking…"):"Check for updates");
+  $("brain-update-status").dataset.available=String(canUpdate);
   if (loaded && !brain) {
     if (lastLocalSection === "brain") lastLocalSection = "dashboard";
     if (state.activeSection === "brain") switchSection("plugins", {remember:true});
@@ -3283,7 +3284,7 @@ async function reviewBrainUpdate() {
     const result=await mutationJson("/api/v1/plugins/brain/update/plan","POST",{});
     state.plugins=result.plugins;state.brainUpstreamChecked=true;state.brainUpstreamVersion=result.upstreamVersion;
     if(!result.planId){
-      showToast(result.upstreamVersion===state.plugins?.offeredVersion&&state.plugins.brain?.version===state.plugins.offeredVersion?"Brain is up to date":"Only the reviewed package can be installed");return;
+      showToast(!result.upstreamVersion?"Upstream version could not be checked":result.upstreamVersion===state.plugins?.offeredVersion&&state.plugins.brain?.version===state.plugins.offeredVersion?"Brain is up to date":"Only the reviewed package can be installed");return;
     }
     const report=result.report;
     $("brain-update-version").textContent=`${report.currentVersion} → ${report.version}`;
@@ -3296,12 +3297,14 @@ async function reviewBrainUpdate() {
     dialog.showModal();
     const decision=await new Promise<string>(resolve=>dialog.addEventListener("close",()=>resolve(dialog.returnValue),{once:true}));
     if(decision!=="apply")return;
+    state.brainUpdateApplying=true;
     setText("brain-update-status","Updating Brain…");
+    setText("brain-update-review","Updating Brain…");
     const applied=await mutationJson("/api/v1/plugins/brain/update/apply","POST",{planId:result.planId});
     state.plugins=applied.plugins;state.brainDiagnostics=null;state.brainPreferences=null;
     showToast(applied.report.trustReviewRequired?"Brain updated. Review changed hooks in your other clients.":"Brain updated");
   }catch(error){showError(error);}
-  finally{state.pluginsBusy=false;state.brainUpdateBusy=false;await refreshPlugins();renderPlugins();}
+  finally{state.pluginsBusy=false;state.brainUpdateBusy=false;state.brainUpdateApplying=false;await refreshPlugins();renderPlugins();}
 }
 async function disconnectBrain() {
   if (state.pluginsBusy || !state.plugins?.brain) return;
