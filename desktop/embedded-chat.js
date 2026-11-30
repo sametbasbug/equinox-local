@@ -1840,24 +1840,29 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     let loadState = "loading";
     let decorationGeneration = 0;
     let decoratedPath = null;
-    let providerStyleReady = Promise.resolve();
+    let providerStyleReady = Promise.resolve(false);
+    let revealGeneration = 0;
+    let preparingReveal = false;
+    let revealTimeout;
     const syncSignInGate = async () => {
         if (view.webContents.isDestroyed() || !isChatGPTOrigin(view.webContents.getURL()))
             return;
         const code = "(" + renderAssistantSignInGate.toString() + ")(" + JSON.stringify(language) + "," + JSON.stringify(accent) + ")";
         await view.webContents.executeJavaScriptInIsolatedWorld(1002, [{ code }]).catch(() => { });
     };
-    const applyIdentity = (visible = chatVisible, navigationURL) => {
+    const applyIdentity = async (visible = chatVisible, navigationURL) => {
         if (view.webContents.isDestroyed())
-            return;
+            return false;
         const url = navigationURL ?? view.webContents.getURL();
         if (!isChatGPTOrigin(url))
-            return;
+            return admitted(url);
         decoratedPath = visible ? new URL(url).pathname : null;
         const update = decoratedPath === null ? null : { identity, language, accent, composition, pathname: decoratedPath };
         const revision = ++decorationGeneration;
-        const code = "(" + decorateProviderIdentity.toString() + ")(" + JSON.stringify(update) + "," + revision + ")";
-        void view.webContents.executeJavaScriptInIsolatedWorld(1002, [{ code }]).catch(() => { });
+        const code = "(" + decorateProviderIdentity.toString() + ")(" + JSON.stringify(update) + "," + revision + ");"
+            + (update ? "window.__equinoxDecoration?.generation===" + revision + " && location.pathname===" + JSON.stringify(update.pathname) + " && document.documentElement.hasAttribute('data-equinox-workspace')" : "true");
+        const decorated = view.webContents.executeJavaScriptInIsolatedWorld(1002, [{ code }]).then(value => value === true, () => false);
+        let activityReady = Promise.resolve(true);
         // Settings, Control Center and minimize temporarily detach the same
         // provider view. Its route-local activity must survive that transition.
         // The renderer disposes on route change; a full navigation destroys
@@ -1866,7 +1871,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             const recording = history?.status().enabled === true && history.status().available;
             const activityCode = "(" + decorateNativeToolActivity.toString() + ")(" + JSON.stringify({ pathname: update.pathname, language: update.language, recording }) + "," + revision + ");"
                 + (recording ? "if(location.pathname===" + JSON.stringify(update.pathname) + "){window.__equinoxRunTimeline?.restore(" + JSON.stringify(history.read(update.pathname)) + ");}" : "");
-            void view.webContents.executeJavaScriptInIsolatedWorld(1002, [{ code: activityCode }]).catch(() => { });
+            activityReady = view.webContents.executeJavaScriptInIsolatedWorld(1002, [{ code: activityCode }]).then(() => true, () => false);
         }
         if (diagnoseActivity && update) {
             // Source-only bounded aggregate diagnostics, never tool or chat contents.
@@ -1885,6 +1890,8 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
                 }).catch(() => { });
             }, 20_000).unref();
         }
+        const [identityReady] = await Promise.all([decorated, activityReady]);
+        return identityReady && decorationGeneration === revision;
     };
     view.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
         if (isMainFrame) {
@@ -1899,16 +1906,17 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     });
     view.webContents.on("dom-ready", () => {
         if (!view.webContents.isDestroyed() && isChatGPTOrigin(view.webContents.getURL())) {
-            providerStyleReady = view.webContents.insertCSS(STYLE).then(syncSignInGate).catch(() => { });
+            providerStyleReady = view.webContents.insertCSS(STYLE).then(async () => { await syncSignInGate(); return true; }, () => false);
         }
     });
     view.webContents.on("did-finish-load", () => {
         if (view.webContents.isDestroyed() || loadState !== "loading" || !admitted(view.webContents.getURL()))
             return;
         const loaded = view.webContents.getURL();
-        void providerStyleReady.then(syncSignInGate).finally(() => {
-            if (!view.webContents.isDestroyed() && loadState === "loading" && view.webContents.getURL() === loaded)
-                setLoadState("ready");
+        const style = providerStyleReady;
+        void style.then(ready => {
+            if (!view.webContents.isDestroyed() && loadState === "loading" && providerStyleReady === style && view.webContents.getURL() === loaded)
+                setLoadState(ready || !isChatGPTOrigin(loaded) ? "ready" : "failed");
         });
     });
     view.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
@@ -1917,7 +1925,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             onConversationChanged();
         }
         if (isMainFrame && !isSameDocument) {
-            providerStyleReady = Promise.resolve();
+            providerStyleReady = Promise.resolve(false);
             setLoadState("loading");
         }
     });
@@ -1927,12 +1935,18 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     });
     view.webContents.on("render-process-gone", () => setLoadState("failed"));
     let disposed = false;
+    const canReveal = () => !disposed && !win.isDestroyed() && !view.webContents.isDestroyed() &&
+        Boolean(bounds && loadState === "ready" && win.isVisible() && !win.isMinimized());
+    const reportedLoadState = () => bounds && loadState === "ready" && !chatVisible ? "loading" : loadState;
     function syncVisibility() {
         if (disposed || win.isDestroyed() || view.webContents.isDestroyed())
             return;
-        const wasVisible = chatVisible;
-        chatVisible = Boolean(bounds && loadState === "ready" && win.isVisible() && !win.isMinimized());
-        if (!chatVisible) {
+        if (!canReveal()) {
+            const hadPresentation = chatVisible || preparingReveal;
+            ++revealGeneration;
+            clearTimeout(revealTimeout);
+            preparingReveal = false;
+            chatVisible = false;
             onBudget(null);
             const wasFocused = view.webContents.isFocused();
             view.setVisible(false);
@@ -1940,30 +1954,72 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
                 win.contentView.removeChildView(view);
                 attached = false;
             }
-            if (wasVisible)
-                applyIdentity(false);
+            if (hadPresentation)
+                void applyIdentity(false);
             if (wasFocused)
                 win.webContents.focus();
             return;
         }
         if (bounds)
             view.setBounds(bounds);
+        if (chatVisible || preparingReveal)
+            return;
+        // Attach at the real viewport size but keep the native child invisible.
+        // The hidden route's decoration was disposed to stop its observers;
+        // exposing it before the isolated-world flush causes a raw Web flash.
+        view.setVisible(false);
         if (!attached) {
             win.contentView.addChildView(view);
             attached = true;
         }
-        view.setVisible(true);
-        if (!wasVisible) {
-            void syncSignInGate();
-            applyIdentity();
-        }
+        preparingReveal = true;
+        const revision = ++revealGeneration;
+        const url = view.webContents.getURL();
+        const presentation = { identity, accent, language, composition };
+        onLoadState("loading");
+        // A stalled renderer must offer the existing Retry state rather than
+        // remain an invisible child indefinitely. This is a failure bound, not
+        // a fixed presentation delay.
+        revealTimeout = setTimeout(() => {
+            if (revision === revealGeneration && preparingReveal && canReveal())
+                setLoadState("failed");
+        }, 8_000);
+        void (async () => {
+            await syncSignInGate();
+            if (revision !== revealGeneration || !canReveal())
+                return;
+            const ready = await applyIdentity(true, url);
+            if (revision !== revealGeneration || !canReveal())
+                return;
+            clearTimeout(revealTimeout);
+            // Route/identity changes during preparation invalidate this reveal.
+            // A later hide must never be undone by an older asynchronous result.
+            if (url !== view.webContents.getURL() || presentation.identity !== identity ||
+                presentation.accent !== accent || presentation.language !== language || presentation.composition !== composition) {
+                preparingReveal = false;
+                syncVisibility();
+                return;
+            }
+            if (!ready) {
+                setLoadState("failed");
+                return;
+            }
+            preparingReveal = false;
+            chatVisible = true;
+            view.setVisible(true);
+            onLoadState("ready");
+        })().catch(() => {
+            if (revision !== revealGeneration || !canReveal())
+                return;
+            setLoadState("failed");
+        });
     }
     function setLoadState(value) {
         if (loadState === value)
             return;
         loadState = value;
         syncVisibility();
-        onLoadState(value);
+        onLoadState(reportedLoadState());
     }
     // Only the isolated, verified invocation queue is read. The provider
     // page has no filesystem API. Disabled history never pulls or writes.
@@ -2017,6 +2073,8 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         if (disposed)
             return;
         disposed = true;
+        ++revealGeneration;
+        clearTimeout(revealTimeout);
         if (authWindow && !authWindow.isDestroyed())
             authWindow.close();
         chatVisible = false;
@@ -2051,7 +2109,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         setBounds(value) {
             bounds = value;
             syncVisibility();
-            return loadState;
+            return reportedLoadState();
         },
         retry() {
             if (disposed || !bounds || (loadState !== "failed" && loadState !== "offline"))
