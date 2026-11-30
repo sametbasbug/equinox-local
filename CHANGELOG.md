@@ -2,7 +2,7 @@
 
 ## [7.2.0] - 2026-11-30
 
-- Refresh Electron Packager, website Wrangler and sharp, compatible npm lockfiles and GitHub Actions releases. Keep the reviewed tar 7 streaming archive security contract and Beyin 3.17.0 shared-vault compatibility; other pinned native components are already current.
+- Refresh Electron Packager, website Wrangler, compatible npm lockfiles and GitHub Actions releases. Keep the reviewed tar 7 streaming archive security contract and Beyin 3.17.0 shared-vault compatibility; other pinned native components are already current.
 
 - Return compact terminal task receipts and support optional exact-window click follow-up evidence on macOS, preferring text-only inspection or explicitly requested region captures without replaying uncertain actions.
 
