@@ -5,9 +5,9 @@ import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
 export const TURN_BUDGET_DEFAULTS = Object.freeze({
     enabled: true,
     cutoffMinutes: 22,
-    checkpointLeadMinutes: 4,
-    finalizeLeadMinutes: 2,
-    maxCutoffMinutes: 120,
+    warningMinutes: 18,
+    checkpointMinutes: 20,
+    maxCutoffMinutes: 24,
     minCutoffMinutes: 5,
     fallbackResetMinutes: 2,
     autoContinueMaxHops: 20,
@@ -17,20 +17,29 @@ export const TURN_BUDGET_DEFAULTS = Object.freeze({
     maxFallbackResetMinutes: 120,
     finalizationReserveMs: 60_000,
 });
-function normalizeSettings(value = {}) {
+export function normalizeTurnBudgetSettings(value = {}, { legacy = false } = {}) {
     const settingsInput = value;
     if (value === null || typeof value !== "object" || Array.isArray(value))
         throw new Error("Turn Budget settings must be an object.");
     const enabled = settingsInput.enabled === undefined ? true : settingsInput.enabled;
     if (typeof enabled !== "boolean")
         throw new Error("Turn Budget enabled must be true or false.");
-    const cutoffMinutes = settingsInput.cutoffMinutes === undefined ? TURN_BUDGET_DEFAULTS.cutoffMinutes : settingsInput.cutoffMinutes;
+    const rawCutoff = settingsInput.cutoffMinutes === undefined ? TURN_BUDGET_DEFAULTS.cutoffMinutes : settingsInput.cutoffMinutes;
+    // Only migrate old cutoff-only files, not invalid new writes.
+    const cutoffMinutes = legacy && settingsInput.warningMinutes === undefined && settingsInput.checkpointMinutes === undefined
+        && typeof rawCutoff === "number" && Number.isInteger(rawCutoff) && rawCutoff > 24 && rawCutoff <= 120 ? 24 : rawCutoff;
     if (typeof cutoffMinutes !== "number" || !Number.isInteger(cutoffMinutes) || cutoffMinutes < TURN_BUDGET_DEFAULTS.minCutoffMinutes || cutoffMinutes > TURN_BUDGET_DEFAULTS.maxCutoffMinutes) {
         throw new Error(`Turn Budget cutoffMinutes must be between ${TURN_BUDGET_DEFAULTS.minCutoffMinutes} and ${TURN_BUDGET_DEFAULTS.maxCutoffMinutes}.`);
     }
-    const fallbackResetMinutes = settingsInput.fallbackResetMinutes === undefined
+    const warningMinutes = settingsInput.warningMinutes === undefined ? cutoffMinutes - 4 : settingsInput.warningMinutes;
+    const checkpointMinutes = settingsInput.checkpointMinutes === undefined ? cutoffMinutes - 2 : settingsInput.checkpointMinutes;
+    if (typeof warningMinutes !== "number" || !Number.isInteger(warningMinutes) || warningMinutes < 1 ||
+        typeof checkpointMinutes !== "number" || !Number.isInteger(checkpointMinutes) || warningMinutes >= checkpointMinutes || checkpointMinutes >= cutoffMinutes)
+        throw new Error("Turn Budget thresholds must be integers: 1 <= warning < checkpoint < cutoff <= 24.");
+    const rawFallback = settingsInput.fallbackResetMinutes === undefined
         ? TURN_BUDGET_DEFAULTS.fallbackResetMinutes
         : settingsInput.fallbackResetMinutes;
+    const fallbackResetMinutes = legacy && rawCutoff !== cutoffMinutes && typeof rawFallback === "number" && Number.isInteger(rawFallback) && rawFallback <= Number(rawCutoff) ? Math.min(rawFallback, cutoffMinutes) : rawFallback;
     if (typeof fallbackResetMinutes !== "number" || !Number.isInteger(fallbackResetMinutes) ||
         fallbackResetMinutes < TURN_BUDGET_DEFAULTS.minFallbackResetMinutes ||
         fallbackResetMinutes > TURN_BUDGET_DEFAULTS.maxFallbackResetMinutes ||
@@ -43,50 +52,45 @@ function normalizeSettings(value = {}) {
     if (typeof autoContinueMaxHops !== "number" || !Number.isInteger(autoContinueMaxHops) || autoContinueMaxHops < TURN_BUDGET_DEFAULTS.minAutoContinueMaxHops || autoContinueMaxHops > TURN_BUDGET_DEFAULTS.maxAutoContinueMaxHops) {
         throw new Error(`Auto Continue max hops must be between ${TURN_BUDGET_DEFAULTS.minAutoContinueMaxHops} and ${TURN_BUDGET_DEFAULTS.maxAutoContinueMaxHops}.`);
     }
-    return Object.freeze({ enabled, cutoffMinutes, fallbackResetMinutes, autoContinueMaxHops });
+    return Object.freeze({ enabled, warningMinutes, checkpointMinutes, cutoffMinutes, fallbackResetMinutes, autoContinueMaxHops });
 }
 export function defaultTurnBudgetSettingsPath(homeDir = os.homedir(), { platform = process.platform, arch = process.arch, env = process.env } = {}) {
     return equinoxLocalPlatformPaths({ platform, arch, homeDir, env }).turnBudgetPath;
 }
 async function readSettingsFile(settingsPath, fsImpl) {
     try {
-        return normalizeSettings(JSON.parse(await fsImpl.readFile(settingsPath, "utf8")));
+        return normalizeTurnBudgetSettings(JSON.parse(await fsImpl.readFile(settingsPath, "utf8")), { legacy: true });
     }
     catch (error) {
         if (error?.code === "ENOENT")
-            return normalizeSettings();
+            return normalizeTurnBudgetSettings();
         throw error;
     }
 }
-function stageForElapsed(elapsedMs, cutoffMinutes) {
-    const cutoffMs = cutoffMinutes * 60_000;
-    const checkpointAt = Math.max(0, cutoffMs - TURN_BUDGET_DEFAULTS.checkpointLeadMinutes * 60_000);
-    const finalizeAt = Math.max(checkpointAt, cutoffMs - TURN_BUDGET_DEFAULTS.finalizeLeadMinutes * 60_000);
-    if (elapsedMs >= cutoffMs)
+function stageForElapsed(elapsedMs, settings) {
+    if (elapsedMs >= settings.cutoffMinutes * 60_000)
         return "overdue";
-    if (elapsedMs >= finalizeAt)
+    if (elapsedMs >= settings.checkpointMinutes * 60_000)
         return "finalize";
-    if (elapsedMs >= checkpointAt)
+    if (elapsedMs >= settings.warningMinutes * 60_000)
         return "checkpoint";
     return "running";
 }
 function clampWaitMs(waitMs, remainingMs) {
     if (!Number.isInteger(waitMs) || waitMs < 0)
         return waitMs;
-    if (remainingMs > TURN_BUDGET_DEFAULTS.finalizeLeadMinutes * 60_000)
-        return waitMs;
-    const cap = Math.max(5_000, remainingMs - TURN_BUDGET_DEFAULTS.finalizationReserveMs);
-    return Math.max(0, Math.min(waitMs, cap));
+    const cap = Math.max(0, remainingMs - TURN_BUDGET_DEFAULTS.finalizationReserveMs);
+    return Math.max(0, Math.min(waitMs, Math.floor(cap)));
 }
-function noticeFor({ stage, cutoffMinutes, elapsedMs, remainingMs, source, firstNotice }) {
+function noticeFor({ stage, cutoffMinutes, warningMinutes, checkpointMinutes, elapsedMs, remainingMs, source, firstNotice }) {
     const elapsedMin = Math.max(0, elapsedMs / 60_000);
     const remainingMin = Math.max(0, remainingMs / 60_000);
     if (firstNotice)
-        return `[Equinox Local · Turn Budget] This assistant turn has a ${cutoffMinutes}-minute safety cutoff starting ${source === "browser" ? "when Equinox Browser first observed ChatGPT generation (independent of the first Local tool call)" : "from the first Equinox Local use (fallback mode)"}. For long work, save task_checkpoint; at turn end use auto_continue=true if work remains, then send a normal final response before the hard stop.`;
+        return `[Equinox Local · Turn Budget] This assistant turn has a ${cutoffMinutes}-minute safety cutoff starting ${source === "browser" ? "when Equinox Browser first observed ChatGPT generation (independent of the first Local tool call)" : "from the first Equinox Local use (fallback mode)"}. At elapsed minute ${warningMinutes}, avoid new long work; at ${checkpointMinutes}, prepare checkpoint; by ${cutoffMinutes}, prioritize final. For unfinished work, save task_checkpoint with auto_continue=true and send a normal final response.`;
     if (stage === "checkpoint")
-        return `[Equinox Local · Turn Budget] About ${remainingMin.toFixed(1)} minutes remain before the ${cutoffMinutes}-minute safety cutoff. Do not start a new major subtask. Finish the current safe checkpoint; use task_checkpoint with auto_continue=true if work remains.`;
+        return `[Equinox Local · Turn Budget] About ${remainingMin.toFixed(1)} minutes remain before the ${cutoffMinutes}-minute safety cutoff. Avoid starting new long work. Finish the current bounded step; keep any running process ID for the next checkpoint.`;
     if (stage === "finalize")
-        return `[Equinox Local · Turn Budget] FINALIZATION WINDOW: about ${remainingMin.toFixed(1)} minutes remain before the ${cutoffMinutes}-minute safety cutoff (${elapsedMin.toFixed(1)}m elapsed). Finish the current safe checkpoint now. If work remains, save task_checkpoint with auto_continue=true, then send the user a normal final response. Avoid long tool waits.`;
+        return `[Equinox Local · Turn Budget] CHECKPOINT WINDOW: about ${remainingMin.toFixed(1)} minutes remain before the ${cutoffMinutes}-minute safety cutoff (${elapsedMin.toFixed(1)}m elapsed). Prepare and save the current safe checkpoint now. Preserve active process IDs; if work remains, arm auto_continue and send a normal final response. Avoid long tool waits.`;
     if (stage === "overdue")
         return `[Equinox Local · Turn Budget] SAFETY CUTOFF REACHED (${cutoffMinutes}m). Do not start or continue substantial work. Persist task_checkpoint with auto_continue=true if needed, then send the user a normal final response immediately.`;
     return null;
@@ -120,12 +124,12 @@ function exactNativeKey(value, timestamp) {
     return "native:" + JSON.stringify([nativeInstanceId, nativeTabId, conversationId, userEpoch, assistantTurnKey, generationStartedAtMs]);
 }
 export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSettingsPath(), fsImpl = fs, now = () => Date.now(), resolveTurnIdentity = async () => null } = {}) {
-    let settings = normalizeSettings();
+    let settings = normalizeTurnBudgetSettings();
     let active = null;
     let nativeProof = null;
     async function initialize() { settings = await readSettingsFile(settingsPath, fsImpl); return snapshot(); }
     async function updateSettings(next) {
-        const normalized = normalizeSettings(next);
+        const normalized = normalizeTurnBudgetSettings(next);
         const parent = path.dirname(settingsPath);
         await fsImpl.mkdir(parent, { recursive: true, mode: 0o700 });
         await fsImpl.chmod(parent, 0o700).catch(() => { });
@@ -231,38 +235,43 @@ export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSet
         else if (!active) {
             active = { key: `fallback:${timestamp}`, source: "fallback", browserContext: null, title: null, startedAtMs: timestamp, lastInvocationAtMs: timestamp, notices: new Set() };
         }
-        active.lastInvocationAtMs = timestamp;
-        const elapsedMs = Math.max(0, timestamp - active.startedAtMs);
+        const admittedAt = now();
+        active.lastInvocationAtMs = admittedAt;
+        const elapsedMs = Math.max(0, admittedAt - active.startedAtMs);
         const remainingMs = Math.max(0, settings.cutoffMinutes * 60_000 - elapsedMs);
         let adjustedInput = input;
         let waitClamped = false;
         if (toolName === "runtime_call" && input && typeof input === "object" && input.arguments && typeof input.arguments === "object") {
-            const originalWait = input.arguments.wait_ms;
-            const adjustedWait = clampWaitMs(originalWait, remainingMs);
+            const args = input.arguments;
+            const operation = input.operation;
+            const defaultWait = operation === "terminal_exec" || operation === "process_wait" ? 30_000 :
+                operation === "process_logs" || operation === "terminal_read" ? 0 : undefined;
+            const originalWait = args.wait_ms ?? defaultWait;
+            const adjustedWait = defaultWait === undefined ? originalWait : clampWaitMs(originalWait, remainingMs);
             if (Number.isInteger(originalWait) && Number.isInteger(adjustedWait) && adjustedWait < originalWait) {
                 adjustedInput = { ...input, arguments: { ...input.arguments, wait_ms: adjustedWait } };
                 waitClamped = true;
             }
         }
-        return Object.freeze({ input: adjustedInput, firstNotice: !active.notices.has("start"), waitClamped });
+        return Object.freeze({ input: adjustedInput, firstNotice: !active.notices.has("start"), waitClamped, budgetKey: active.key });
     }
     function decorateResult(result, context = {}) {
-        if (!settings.enabled || !active)
+        if (!settings.enabled || !active || context.budgetKey !== active.key)
             return result;
         const timestamp = now();
         active.lastInvocationAtMs = timestamp;
         const elapsedMs = Math.max(0, timestamp - active.startedAtMs);
         const cutoffMs = settings.cutoffMinutes * 60_000;
         const remainingMs = Math.max(0, cutoffMs - elapsedMs);
-        const stage = stageForElapsed(elapsedMs, settings.cutoffMinutes);
+        const stage = stageForElapsed(elapsedMs, settings);
         const notices = [];
         if (context.firstNotice && !active.notices.has("start")) {
             active.notices.add("start");
-            notices.push(noticeFor({ stage, cutoffMinutes: settings.cutoffMinutes, elapsedMs, remainingMs, source: active.source, firstNotice: true }));
+            notices.push(noticeFor({ stage, cutoffMinutes: settings.cutoffMinutes, warningMinutes: settings.warningMinutes, checkpointMinutes: settings.checkpointMinutes, elapsedMs, remainingMs, source: active.source, firstNotice: true }));
         }
         if (stage !== "running" && !active.notices.has(stage)) {
             active.notices.add(stage);
-            notices.push(noticeFor({ stage, cutoffMinutes: settings.cutoffMinutes, elapsedMs, remainingMs, source: active.source, firstNotice: false }));
+            notices.push(noticeFor({ stage, cutoffMinutes: settings.cutoffMinutes, warningMinutes: settings.warningMinutes, checkpointMinutes: settings.checkpointMinutes, elapsedMs, remainingMs, source: active.source, firstNotice: false }));
         }
         if (context.waitClamped)
             notices.push("[Equinox Local · Turn Budget] A requested blocking wait was shortened so control returns before the safety cutoff.");
@@ -300,15 +309,15 @@ export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSet
         const timestamp = now();
         if (settings.enabled)
             expireStaleFallback(timestamp);
-        const base = { enabled: settings.enabled, cutoffMinutes: settings.cutoffMinutes, fallbackResetMinutes: settings.fallbackResetMinutes, autoContinueMaxHops: settings.autoContinueMaxHops };
+        const base = { enabled: settings.enabled, cutoffMinutes: settings.cutoffMinutes, warningMinutes: settings.warningMinutes, checkpointMinutes: settings.checkpointMinutes, fallbackResetMinutes: settings.fallbackResetMinutes, autoContinueMaxHops: settings.autoContinueMaxHops };
         if (!settings.enabled)
             return Object.freeze({ ...base, active: null });
         if (!active)
             return Object.freeze({ ...base, active: null });
         const elapsedMs = Math.max(0, timestamp - active.startedAtMs);
         const cutoffMs = settings.cutoffMinutes * 60_000;
-        return Object.freeze({ ...base, active: Object.freeze({ source: active.source, browserContext: active.browserContext, title: active.title, startedAt: new Date(active.startedAtMs).toISOString(), elapsedMs, remainingMs: Math.max(0, cutoffMs - elapsedMs), stage: stageForElapsed(elapsedMs, settings.cutoffMinutes) }) });
+        return Object.freeze({ ...base, active: Object.freeze({ source: active.source, browserContext: active.browserContext, title: active.title, startedAt: new Date(active.startedAtMs).toISOString(), elapsedMs, remainingMs: Math.max(0, cutoffMs - elapsedMs), stage: stageForElapsed(elapsedMs, settings) }) });
     }
     return Object.freeze({ initialize, updateSettings, prepareInvocation, decorateResult, refreshSnapshot, snapshot, nativeRemainingMs });
 }
-export const __test = Object.freeze({ normalizeSettings, stageForElapsed, clampWaitMs, appendNotice });
+export const __test = Object.freeze({ normalizeSettings: normalizeTurnBudgetSettings, stageForElapsed, clampWaitMs, appendNotice });

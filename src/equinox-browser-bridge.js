@@ -839,7 +839,7 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
         }
         assertContextAvailable(normalized);
     }
-    async function call(method, args = {}, { timeoutMs = callTimeoutMs, context = DEFAULT_EQUINOX_BROWSER_CONTEXT, expectedConnectionId, } = {}) {
+    async function call(method, args = {}, { timeoutMs = callTimeoutMs, context = DEFAULT_EQUINOX_BROWSER_CONTEXT, expectedConnectionId, retryRead = false, } = {}) {
         const normalized = normalizeBrowserContext(context);
         if (expectedConnectionId !== undefined) {
             const state = contexts.get(normalized);
@@ -853,7 +853,21 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
         if (!contextIsReady(normalized)) {
             await waitUntilReady(Math.min(timeoutMs, 8_000), { context: normalized });
         }
-        return await callOnState(assertContextAvailable(normalized), method, args, { timeoutMs });
+        const state = assertContextAvailable(normalized);
+        try {
+            return await callOnState(state, method, args, { timeoutMs });
+        }
+        catch (error) {
+            // Only the explicitly opted-in, parameterless tab-list read may be
+            // retried. Never reconnect, resolve another target or replay a mutation.
+            if (!retryRead || method !== "tabs.list" || Object.keys(args).length !== 0 ||
+                !(error instanceof Error) || error.message !== "Equinox Browser command timed out: tabs.list" ||
+                contexts.get(normalized) !== state || !contextIsReady(normalized))
+                throw error;
+            const result = await callOnState(state, method, args, { timeoutMs: Math.min(timeoutMs, 1500) });
+            emit("read_recovered", { context: normalized, method, attempts: 2 });
+            return result;
+        }
     }
     function expectContext(context, { timeoutMs = DEFAULT_PAIRING_TIMEOUT_MS } = {}) {
         const normalized = normalizeBrowserContext(context);

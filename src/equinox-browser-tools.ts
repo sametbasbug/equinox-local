@@ -522,7 +522,7 @@ export async function registerEquinoxBrowserTools({
     },
     async () => {
       try {
-        return jsonText(await bridge.call("tabs.list"));
+        return jsonText(await bridge.call("tabs.list",{}, {timeoutMs:5000,retryRead:true}));
       } catch (error) {
         return errorResult(error);
       }

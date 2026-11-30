@@ -43,7 +43,7 @@ type BridgeOptions={
  maxTransportLineBytes?:number;maxTransportWriteQueueBytes?:number;maxTransportWriteQueueMessages?:number;
  maxConnections?:number;maxPendingCalls?:number;partialLineTimeoutMs?:number;
 };
-type CallOpts={timeoutMs?:number;context?:BrowserContext;expectedConnectionId?:string};
+type CallOpts={timeoutMs?:number;context?:BrowserContext;expectedConnectionId?:string;retryRead?:boolean};
 type ErrorCode={code?:string};
 
 export const EQUINOX_BROWSER_HOST_NAME = "dev.equinox.browser";
@@ -921,6 +921,7 @@ export function createEquinoxBrowserBridge({
     timeoutMs = callTimeoutMs,
     context = DEFAULT_EQUINOX_BROWSER_CONTEXT,
     expectedConnectionId,
+    retryRead=false,
   }:CallOpts={}) {
     const normalized = normalizeBrowserContext(context);
     if (expectedConnectionId !== undefined) {
@@ -935,7 +936,18 @@ export function createEquinoxBrowserBridge({
     if (!contextIsReady(normalized)) {
       await waitUntilReady(Math.min(timeoutMs, 8_000), { context: normalized });
     }
-    return await callOnState(assertContextAvailable(normalized), method, args, { timeoutMs });
+    const state=assertContextAvailable(normalized);
+    try{return await callOnState(state, method, args, {timeoutMs});}
+    catch(error){
+      // Only the explicitly opted-in, parameterless tab-list read may be
+      // retried. Never reconnect, resolve another target or replay a mutation.
+      if(!retryRead||method!=="tabs.list"||Object.keys(args).length!==0||
+         !(error instanceof Error)||error.message!=="Equinox Browser command timed out: tabs.list"||
+         contexts.get(normalized)!==state||!contextIsReady(normalized))throw error;
+      const result=await callOnState(state,method,args,{timeoutMs:Math.min(timeoutMs,1500)});
+      emit("read_recovered",{context:normalized,method,attempts:2});
+      return result;
+    }
   }
 
   function expectContext(context:BrowserContext,{timeoutMs=DEFAULT_PAIRING_TIMEOUT_MS}:{timeoutMs?:number}={}) {

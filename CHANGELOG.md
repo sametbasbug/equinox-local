@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+- Add observed-task analytics with explicit association limits, compact action outcome/recovery guidance, and one same-connection retry for a transient tab-list read timeout.
+
+- Add configurable ordered Turn Budget warning/checkpoint/cutoff thresholds (18/20/22 minutes by default), bounded managed-process waits and move Emergency Stop into Settings.
+
 - Distinguish temporarily missing Auto Continue turn identity from a confirmed identity change; wait briefly only for the original keys and keep strict conversation/draft guards.
 
 - Add an optional Assistant right-side task panel with exact native conversation binding, saved checkpoint steps and local harness analytics; keep full chat width when closed.
