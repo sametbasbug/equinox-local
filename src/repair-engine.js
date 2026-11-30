@@ -38,18 +38,6 @@ const RECIPES = Object.freeze([
         scope: "managed-process",
         risk: "low",
     }),
-    Object.freeze({
-        id: "stale_workflow_recover",
-        label: "Resume resumable workflow",
-        description: "Paused/failed ve resumable workflow'u güncel izinli proje kökü yeniden doğrulandıktan sonra mevcut workflow resume mekanizmasıyla devam ettirir.",
-        incidentCodes: Object.freeze([
-            "WORKFLOW_FAILURE",
-            "WORKFLOW_CHILD_PROCESS_CRASH",
-            "WORKFLOW_PAUSED",
-        ]),
-        scope: "managed-workflow",
-        risk: "low",
-    }),
 ]);
 export const REPAIR_RECIPE_IDS = Object.freeze(RECIPES.map((recipe) => recipe.id));
 const RECIPE_MAP = new Map(RECIPES.map((recipe) => [recipe.id, recipe]));
@@ -140,7 +128,7 @@ function compactWorkflow(record) {
         error: record.error ? clip(record.error, 2_000) : null,
     };
 }
-export function createRepairEngine({ rootDir, diagnosisEngine, observability, processManager, workflowManager, inspectPort, restartPeekabooBridge, getPeekabooStatus, resumeWorkflowSafely, now = () => Date.now(), randomId = () => randomUUID().slice(0, 10), maxHistoryRecords = DEFAULT_MAX_HISTORY_RECORDS, incidentWindowMs = DEFAULT_INCIDENT_WINDOW_MS, } = {}) {
+export function createRepairEngine({ rootDir, diagnosisEngine, observability, processManager, workflowManager, inspectPort, restartPeekabooBridge, getPeekabooStatus, now = () => Date.now(), randomId = () => randomUUID().slice(0, 10), maxHistoryRecords = DEFAULT_MAX_HISTORY_RECORDS, incidentWindowMs = DEFAULT_INCIDENT_WINDOW_MS, } = {}) {
     if (typeof rootDir !== "string" || !path.isAbsolute(rootDir)) {
         throw new Error("Repair storage kökü mutlak yol olmalı.");
     }
@@ -511,108 +499,10 @@ export function createRepairEngine({ rootDir, diagnosisEngine, observability, pr
             after: { stopped: stopped.map(compactProcess), remaining: [] },
         });
     };
-    const repairWorkflow = async ({ base, incident }) => {
-        const { workflowId, workflow } = resolveWorkflowForIncident(incident);
-        if (!workflowId || !workflow) {
-            return finishRecord({
-                base,
-                outcome: "NEEDS_INTERVENTION",
-                actionStatus: "WORKFLOW_NOT_FOUND",
-                summary: "No workflow record was found for resume.",
-                before: safeIncidentSummary(incident),
-            });
-        }
-        if (["completed", "cancelled"].includes(workflow.status)) {
-            return alreadyResolved({
-                base,
-                incident,
-                note: `Workflow ${workflow.status}; resume mutasyonu yapılmadı.`,
-            });
-        }
-        if (!workflow.resumable || !["paused", "failed"].includes(workflow.status)) {
-            return finishRecord({
-                base,
-                outcome: "NEEDS_INTERVENTION",
-                actionStatus: "WORKFLOW_NOT_RESUMABLE",
-                summary: `Workflow is not in a safe resume state: ${workflow.status}.`,
-                before: { incident: safeIncidentSummary(incident), workflow: compactWorkflow(workflow) },
-            });
-        }
-        const prefix = workflowChildPrefix(workflowId);
-        const runningChildren = processManager.list().filter((record) => record.running === true &&
-            record.projectId === workflow.projectId &&
-            typeof record.label === "string" &&
-            record.label.startsWith(prefix));
-        if (runningChildren.length > 0) {
-            return finishRecord({
-                base,
-                outcome: "NEEDS_INTERVENTION",
-                actionStatus: "ORPHAN_PROCESS_PRESENT",
-                summary: "A managed child process is still running before workflow resume; orphan_process_cleanup must run first.",
-                before: {
-                    incident: safeIncidentSummary(incident),
-                    workflow: compactWorkflow(workflow),
-                    runningChildren: runningChildren.map(compactProcess),
-                },
-            });
-        }
-        if (typeof resumeWorkflowSafely !== "function") {
-            return finishRecord({
-                base,
-                outcome: "FAILED",
-                actionStatus: "REPAIR_BACKEND_UNAVAILABLE",
-                summary: "Safe workflow resume backend is unavailable.",
-                before: { workflow: compactWorkflow(workflow) },
-            });
-        }
-        await emit({
-            type: "repair.precondition_verified",
-            severity: "info",
-            status: "recovering",
-            projectId: workflow.projectId,
-            correlationId: base.repairId,
-            message: "Workflow resumable state and child-process cleanup were verified; the project-root guard will run again.",
-            details: { repairId: base.repairId, recipeId: base.recipeId, incidentId: base.incidentId, workflowId },
-        });
-        const resumed = await resumeWorkflowSafely(workflowId);
-        await new Promise((resolve) => setTimeout(resolve, 75));
-        const after = workflowManager.status(workflowId);
-        if (after.status === "failed") {
-            return finishRecord({
-                base,
-                outcome: "FAILED",
-                actionStatus: "RESUME_FAILED_IMMEDIATELY",
-                summary: "Workflow resume was accepted, but the workflow immediately returned to failed state.",
-                before: { workflow: compactWorkflow(workflow) },
-                after: { requested: compactWorkflow(resumed), current: compactWorkflow(after) },
-            });
-        }
-        if (!["queued", "running", "completed"].includes(after.status)) {
-            return finishRecord({
-                base,
-                outcome: "NEEDS_INTERVENTION",
-                actionStatus: "RESUME_STATE_UNEXPECTED",
-                summary: `Workflow entered an unexpected state after resume: ${after.status}.`,
-                before: { workflow: compactWorkflow(workflow) },
-                after: { requested: compactWorkflow(resumed), current: compactWorkflow(after) },
-            });
-        }
-        return finishRecord({
-            base,
-            outcome: "RECOVERED",
-            actionStatus: after.status === "completed" ? "WORKFLOW_COMPLETED" : "WORKFLOW_RESUMED",
-            summary: after.status === "completed"
-                ? "Workflow güvenli resume sonrası tamamlandı."
-                : "Workflow project-root guard doğrulamasıyla güvenli biçimde resume edildi.",
-            before: { workflow: compactWorkflow(workflow) },
-            after: { requested: compactWorkflow(resumed), current: compactWorkflow(after) },
-        });
-    };
     const handlers = Object.freeze({
         peekaboo_bridge_restart: repairPeekaboo,
         stale_preview_cleanup: repairStalePreview,
         orphan_process_cleanup: repairOrphanProcesses,
-        stale_workflow_recover: repairWorkflow,
     });
     const repairIssue = async ({ incidentId, recipeId }) => {
         await initialize();

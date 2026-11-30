@@ -112,7 +112,7 @@ const POLICIES:readonly Policy[] = Object.freeze([
     description: "Runtime kesintisi nedeniyle paused/interrupted kalan workflow'da önce orphan child cleanup, sonra project-root guard'lı safe resume çalıştırır.",
     triggerTypes: Object.freeze(["workflow.paused", "workflow.interrupted"]),
     incidentCodes: Object.freeze(["WORKFLOW_PAUSED"]),
-    recipeIds: Object.freeze(["orphan_process_cleanup", "stale_workflow_recover"]),
+    recipeIds: Object.freeze(["orphan_process_cleanup"]),
     scope: "managed-workflow",
     risk: "low",
     eventDelayMs: 250,

@@ -1,0 +1,35 @@
+# Harness efficiency and capability surface
+
+## Goal
+
+Make an unfamiliar agent productive immediately, reduce avoidable model round trips and context payloads, and remove legacy features that duplicate project-native tooling. Keep ChatGPT as the model host: MCP initialization instructions and tool descriptions are advisory, not a guaranteed system prompt or a model lifecycle hook.
+
+## Implementation order
+
+1. **Core discovery and execution.** Publish concise MCP server instructions and expose a small set of directly typed tools (terminal execution and process follow-up, task checkpoints/read/finish/continuation/fresh resume, project discovery, Brain recall and writing). Reuse the existing registry, schemas, permission and replay boundary, mutation locks, Turn Budget and runtime lifecycle. Keep existing domain gateways compatible during migration; advertise common browser/desktop operations without mandatory discovery calls. Refresh the connector once for schema changes and verify from a fresh chat, rather than assuming that ChatGPT consumes MCP initialize instructions.
+2. **Continuity.** Let one checkpoint optionally arm the same bounded continuation using the exact task/chat binding. A successful checkpoint must survive an arm failure and report the failure explicitly. Keep explicit fresh-chat, cancellation, rebind and human review contracts; never send a continuation without the existing exact-turn checks. Improve timely task guidance without repeating it on every call.
+3. **Result efficiency.** Remove duplicated terminal output and command echo from model-facing responses, retain useful cursor/exit/truncation/error metadata and explicit full-detail paths. Preserve human-visible command history and CLI compatibility. Evaluate structured response duplication at the real host boundary, including images. Prefer compact catalogs and filtered results; do not truncate safety-critical errors or hide uncertain outcomes.
+4. **Legacy retirement.** Audit Release/Quality Gate and deployment consumers (MCP, CLI, Control Center, config, recovery/retention, documentation and private profiles). Remove obsolete general-purpose deployment/release workflows and their owned implementation only after dependency review. Keep native signed Main publication, installer/update integrity, user data, and independently useful browser/runtime primitives. Preserve historical records as data; do not delete credentials or user artifacts without explicit authorization.
+5. **Capability rationalization.** Audit rarely needed diagnostics and browser/desktop overlaps. Keep distinct semantics and safety guards where needed; move administrative diagnostics out of the normal agent path, merge only genuine duplicates, and avoid introducing another generic execution engine. Check equivalent Windows behavior.
+6. **Verification and rollout.** Measure required calls and serialized output for representative terminal, browser, memory and long-task workflows; record actual evidence from a fresh connector/Assistant session, not estimated token savings as measured fact. Run existing static/type/build/security gates in consolidated batches; no new test files. Verify installed Factory and public Windows before claiming cross-platform completion. No public publication or version promotion as part of a development checkpoint.
+
+## Constraints
+
+- One canonical product repository, existing MCP/CLI/runtime owners and single permission policy; no shadow agent loop or second backend.
+- Never weaken replay, pause, exact conversation/turn identity, project access, authenticated HTTP, native bridge, signing or update guards.
+- Preserve compatibility with cached gateway definitions until the connector migration is proven. Do not hide breaking schema changes.
+- Favor fewer calls and smaller useful results over a target tool count. Keep documentation and human UI coherent.
+
+## Implementation checkpoint
+
+- Retired the release domain and its active private QA/deployment/visual hook wiring. GitHub connection status uses the existing bounded gh account check. Historical workflow records and retention remain; legacy workflow execution is no longer resumed. Older private module files/configuration are not deleted during migration.
+- Default MCP catalogs prioritize everyday runtime/browser/integration operations; full catalogs and exact queries remain available. Browser compound post-action snapshot and native desktop quick-start guidance reduce separate discovery calls. Retired legacy workflow resume repair and removed the now-unused recipe/executor modules while retaining historical orphan cleanup/records.
+
+### Live connector and consolidation evidence
+
+- After one connector refresh and a subsequent turn, the real ChatGPT host advertised 18 top-level tools (12 typed core tools plus six gateways/discovery tools); no `release_call`. This proves discovery of the direct schemas, not unconditional model-context injection of initialization instructions.
+- Identical harmless 160-line stdout + one stderr command with explicit 8,000-character bounds: legacy result text 7,306 UTF-8 bytes, direct result text 3,799 bytes (48.0% smaller), identical stdout/stderr/exit code, no truncation. This measures returned text only, not host token accounting. Direct terminal retained its invocation UI attachment; promoted process followed by direct cursor logs/wait completed with exit 0. The old gateway and CLI retain combined output for callers needing stream ordering and compatibility.
+- Direct Brain context retrieved the saved relevant direction note with a 2,000-character budget. Checkpoint + optional Auto Continue was exercised across consecutive real conversation turns, including a runtime restart. The Browser compound action path was used in the existing connector settings workflow; one stale-generation action failed closed and a new snapshot permitted a successful retry. No new tests or temporary files were created.
+- Browser review: `open` and `navigate` differ in observation/cache behavior; `click`, `double_click` and `tap` differ in mouse/touch event semantics; `fill` replaces while `type_text` appends via real key/insert events. `find`, `scroll_into_view` and ref/observation diagnostics stay advanced because they provide distinct existing contracts. Keep native desktop operations platform-specific; avoid another generic dispatch layer. Core catalog includes task/continuation cancellation, screenshot cleanup and common bookmark operations rather than hiding safety/cleanup or frequently useful memory actions.
+- Historical Release records, existing retention rules and private configuration remain; old composition role marker is retained to avoid changing signed-source admission and exact installed-wrapper migration. The canonical source launcher no longer requires or exports the retired module files. No product signing, installer or update authorization was removed.
+- Windows live connector returned an upstream MCP SSE 429; current Mac validation does not prove the new Windows installation. Cross-platform native CI and subsequent authorized public rollout are separate gates.

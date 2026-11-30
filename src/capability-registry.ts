@@ -1,7 +1,7 @@
 import * as z from "zod/v4";
 import { INLINE_RUN_URI } from "./equinox-inline-run.js";
 
-type StableDomainName = "files" | "browser" | "release" | "integrations" | "runtime";
+type StableDomainName = "files" | "browser" | "integrations" | "runtime";
 type CapabilityDomainDefinition = {
   label: string;
   callTool: string;
@@ -63,6 +63,7 @@ type Registry = {
   register: (input?: RegistryInput) => {registered: boolean;name: string;domain: string | null};
   catalog: (domain: string) => PublicCatalog;
   describe: (domain: string, name: string) => Record<string, unknown>;
+  directDefinition: (domain: string, name: string) => GatewayConfig;
   invoke: (domain: string,name: string,rawArguments?: unknown) => Promise<unknown>;
   summary: () => {operationCount: number;domains: Array<{
     domain:string;label:string;count:number;callTool:string;usageHint:string|null
@@ -77,6 +78,7 @@ type GatewayResult = {
 type GatewayInput = {
   domain?: string;
   query?: string;
+  view?: "core" | "all";
   operation?: string;
   arguments?: Record<string, unknown>;
   file?: unknown;
@@ -123,12 +125,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     label: "Equinox Browser",
     callTool: "browser_call",
     openWorldHint: true,
-    usageHint: "Browser operations default to the agent's isolated Agent Browser. Use target=user only when the user's personal Chrome profile is explicitly required. The two contexts never silently fall back to each other.",
-  }),
-  release: Object.freeze({
-    label: "Release & deployment",
-    callTool: "release_call",
-    openWorldHint: true,
+    usageHint: "Core arguments: open(url), tabs(), snapshot(tab_id?, mode?, max_nodes?), click(ref), fill(ref,value), press, screenshot(), shutdown(). In click/fill use after:{snapshot: \"delta\"} (or \"full\") for a fresh snapshot in one call. Reuse current snapshot references. Default to isolated Agent Browser; target=user only when personal Chrome is explicitly required. Never silently switch contexts.",
   }),
   integrations: Object.freeze({
     label: "Integrations",
@@ -251,13 +248,8 @@ const FILE_OPERATION_NAMES = new Set([
 ]);
 
 
-const RELEASE_OPERATION_NAMES = new Set([
-  "baseline_promote",
-]);
-
 const INTEGRATION_OPERATION_NAMES = new Set([
   "authenticated_http_request",
-  "credential_status",
   "http_profile_delete",
   "http_profile_upsert",
   "http_profiles",
@@ -278,7 +270,7 @@ const RETIRED_TERMINAL_FIRST_PREFIXES = Object.freeze([
 ]);
 
 const RETIRED_TOP_LEVEL_GATEWAY_NAMES = new Set([
-  "desktop_status", "desktop_tools",
+  "desktop_status", "desktop_tools", "release_call",
   "files_tools", "git_tools", "git_call",
   "browser_tools", "automation_tools", "automation_call",
   "services_tools", "services_call", "runtime_tools",
@@ -300,13 +292,8 @@ export function inferCapabilityDomain(name: unknown): StableDomainName | null {
 
   if (name.startsWith("equinox_browser_")) return "browser";
   if (FILE_OPERATION_NAMES.has(name)) return "files";
-  if (
-    name.startsWith("release_") ||
-    name.startsWith("deployment_") ||
-    RELEASE_OPERATION_NAMES.has(name)
-  ) {
-    return "release";
-  }
+  if (name.startsWith("release_") || name.startsWith("deployment_") ||
+      name === "baseline_promote" || name === "credential_status") return null;
   if (INTEGRATION_OPERATION_NAMES.has(name)) {
     return "integrations";
   }
@@ -447,6 +434,21 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
     return publicDescriptor(getRecord(domain, name));
   }
 
+  function directDefinition(domain: string, name: string): GatewayConfig {
+    const record = getRecord(domain, name);
+    return {
+      description: record.description,
+      inputSchema: record.inputObjectSchema.shape,
+      annotations: {
+        title: record.annotations.title ?? name,
+        readOnlyHint: record.annotations.readOnly,
+        destructiveHint: record.annotations.destructive,
+        idempotentHint: record.annotations.idempotent,
+        openWorldHint: record.annotations.openWorld,
+      },
+    };
+  }
+
   async function invoke(domain: string, name: string, rawArguments: unknown = {}): Promise<unknown> {
     const record = getRecord(domain, name);
     const parsedArguments = await record.inputObjectSchema.parseAsync(rawArguments ?? {});
@@ -474,6 +476,7 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
     register,
     catalog,
     describe,
+    directDefinition,
     invoke,
     summary,
   });
@@ -506,6 +509,63 @@ function normalizeGatewayInvocationResult(result: GatewayResult | null | undefin
   return textResult(JSON.stringify(result, null, 2));
 }
 
+// A small, typed MCP surface for common workflows. The existing gateways and
+// CLI continue to invoke the same validated records; no second backend.
+export const HARNESS_INSTRUCTIONS =
+  "Equinox Local is the local execution harness. Use terminal_exec for commands on the user's computer; use list_projects when a project is unknown. " +
+  "For long tasks, save a task_checkpoint with objective, completed work and next steps. If more work remains at the end of a turn, set auto_continue=true on the checkpoint, then send a normal final response. " +
+  "On continuation read task_read; use task_resume_fresh when the current conversation needs a fresh chat, and task_finish when done. " +
+  "If Brain is connected, use brain_context or brain_search before relevant work and brain_create only for durable authorized facts. " +
+  "Use browser_call for isolated Agent Browser (snapshot, click, fill, open, wait, shutdown) and desktop_call for native UI. Never silently switch to personal Chrome. " +
+  "Use capabilities only for unfamiliar operations or exact schemas; no catalog call is required before a known valid call. Respect runtime permissions, task bindings and Turn Budget.";
+
+const CORE_DIRECT_OPERATIONS = [
+  ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"],
+  ["runtime", "task_checkpoint"], ["runtime", "task_read"], ["runtime", "task_finish"],
+  ["runtime", "continuation_arm"], ["runtime", "task_resume_fresh"],
+  ["files", "list_projects"], ["integrations", "brain_context"],
+  ["integrations", "brain_search"], ["integrations", "brain_create"],
+] as const;
+
+// Default discovery favors everyday agent workflows; exact lookups and
+// queries always search the full catalog, including advanced diagnostics.
+const CORE_CATALOG_OPERATIONS: Record<string, ReadonlySet<string>> = {
+  runtime: new Set(["terminal_exec", "process_wait", "process_logs", "process_stop", "process_start", "process_list",
+    "terminal_start", "terminal_write", "terminal_read", "terminal_stop",
+    "task_checkpoint", "task_read", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
+    "system_doctor", "runtime_health", "restart_runtime", "update_runtime"]),
+  browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill",
+    "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
+  integrations: new Set(["brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
+    "telegram_send_message", "telegram_send_file", "http_profiles", "authenticated_http_request"]),
+};
+
+function compactDirectResult(operation: string, result: GatewayResult | null | undefined, textResult: (text: string) => unknown): unknown {
+  if (!result || result.isError || !["terminal_exec", "process_wait", "process_logs"].includes(operation)) {
+    return normalizeGatewayInvocationResult(result, textResult);
+  }
+  // Only known JSON tool results are transformed. Preserve errors, all output
+  // truncation counters and cursor/exit metadata. Never echo process argv.
+  const content = result.content;
+  if (!Array.isArray(content) || content.length !== 1 || content[0]?.type !== "text" || typeof content[0].text !== "string") {
+    return normalizeGatewayInvocationResult(result, textResult);
+  }
+  try {
+    const payload = JSON.parse(content[0].text);
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return normalizeGatewayInvocationResult(result, textResult);
+    if (operation === "terminal_exec" && typeof payload.stdout === "string" && typeof payload.stderr === "string") {
+      delete payload.combinedOutput;
+    }
+    if (payload.process && typeof payload.process === "object" && !Array.isArray(payload.process)) {
+      delete payload.process.args;
+      delete payload.process.command;
+    }
+    return textResult(JSON.stringify(payload));
+  } catch {
+    return normalizeGatewayInvocationResult(result, textResult);
+  }
+}
+
 export function registerStableCapabilityGateways({
   registerTextTool,
   registerRawTool = null,
@@ -529,11 +589,14 @@ export function registerStableCapabilityGateways({
       : result;
   };
 
-  const compactCatalog = (catalog: PublicCatalog, query: string | undefined) => {
+  const compactCatalog = (catalog: PublicCatalog, query: string | undefined, view: "core" | "all" = "core") => {
     const normalizedQuery = typeof query === "string" ? query.trim().toLocaleLowerCase("en-US") : "";
     const operations = (catalog.operations ?? [])
       .filter((operation) => {
-        if (!normalizedQuery) return true;
+        if (!normalizedQuery) {
+          const core = CORE_CATALOG_OPERATIONS[catalog.domain];
+          return view === "all" || !core || core.has(operation.name);
+        }
         return [operation.name, operation.title, operation.description]
           .filter((value) => typeof value === "string")
           .some((value) => value.toLocaleLowerCase("en-US").includes(normalizedQuery));
@@ -554,6 +617,9 @@ export function registerStableCapabilityGateways({
       usageHint: catalog.usageHint ?? null,
       count: operations.length,
       totalCount: catalog.count ?? operations.length,
+      view: normalizedQuery ? "search" : view,
+      ...(view === "core" && !normalizedQuery && operations.length < catalog.count
+        ? { more: "Use view=all or query/operation to discover additional operations." } : {}),
       operations,
     };
   };
@@ -562,10 +628,11 @@ export function registerStableCapabilityGateways({
     "capabilities",
     {
       description:
-        "Equinox Local'in agent-facing capability yüzeyini keşfeder. Parametresiz çağrı domain özetlerini; domain çağrısı kompakt operation listesini; query filtreli aramayı; operation ise güncel tam JSON giriş şemasını döndürür. Yeni dinamik operation'lar top-level connector şeması değişmeden görünür.",
+        "Equinox Local'in agent-facing capability yüzeyini keşfeder. Parametresiz çağrı domain özetlerini; domain çağrısı kompakt operation listesini; query filtreli aramayı; operation ise güncel tam JSON giriş şemasını döndürür. Yeni dinamik operation'lar top-level connector şeması değişmeden görünür. Core tools are directly typed; use this catalog for unfamiliar operations only. Domain lists default to core; view=all lists advanced operations too; query and exact operation search the complete catalog.",
       inputSchema: {
         domain: z.enum(CAPABILITY_DOMAIN_NAMES).optional().describe("İsteğe bağlı capability domain"),
         query: z.string().min(1).max(160).optional().describe("Domain kataloğunda ad, başlık veya açıklama araması"),
+        view: z.enum(["core", "all"]).default("core").describe("Core everyday operations or all operations including diagnostics"),
         operation: z.string().min(1).max(160).optional().describe("Tam descriptor ve JSON şeması istenen operation adı"),
       },
       annotations: {
@@ -576,7 +643,7 @@ export function registerStableCapabilityGateways({
         openWorldHint: false,
       },
     },
-    async (input) => runBudgeted("capabilities", input, async ({ domain, query, operation }) => {
+    async (input) => runBudgeted("capabilities", input, async ({ domain, query, operation, view }) => {
       if ((query || operation) && !domain) {
         throw new Error("capabilities query/operation kullanırken domain zorunludur.");
       }
@@ -608,11 +675,11 @@ export function registerStableCapabilityGateways({
         const provider = externalDomains[domain];
         if (!provider) throw new Error(`Capability provider unavailable: ${domain}`);
         if (operation) return textResult(JSON.stringify(await provider.describe(operation), null, 2));
-        return textResult(JSON.stringify(compactCatalog(await provider.catalog(), query), null, 2));
+        return textResult(JSON.stringify(compactCatalog(await provider.catalog(), query, view), null, 2));
       }
 
       if (operation) return textResult(JSON.stringify(registry.describe(domain, operation), null, 2));
-      return textResult(JSON.stringify(compactCatalog(registry.catalog(domain), query), null, 2));
+      return textResult(JSON.stringify(compactCatalog(registry.catalog(domain), query, view), null, 2));
     }),
     {
       projectAware: false,
@@ -621,6 +688,37 @@ export function registerStableCapabilityGateways({
       capability: false,
     },
   );
+
+  for (const [domain, operation] of CORE_DIRECT_OPERATIONS) {
+    const config = registry.directDefinition(domain, operation);
+    // Keep the original validation and range, but use a smaller default for
+    // direct model-facing terminal output. Explicit requests retain the range.
+    if (operation === "terminal_exec") config.inputSchema = {
+      ...config.inputSchema, max_output_chars: config.inputSchema.max_output_chars!.default(8000),
+    };
+    if (operation === "process_wait" || operation === "process_logs") config.inputSchema = {
+      ...config.inputSchema, max_chars: config.inputSchema.max_chars!.default(8000),
+    };
+    const toolMeta = operation === "terminal_exec" ? {
+      ui: { resourceUri: INLINE_RUN_URI },
+      "openai/outputTemplate": INLINE_RUN_URI,
+      "openai/toolInvocation/invoking": "Equinox Local running",
+      "openai/toolInvocation/invoked": "Equinox Local run finished",
+    } : undefined;
+    registerTextTool(operation, {
+      ...config,
+      ...(toolMeta ? { _meta: toolMeta } : {}),
+    }, async (input) => runBudgeted(stableDomainDefinitions[domain]!.callTool, { operation, arguments: input as Record<string, unknown> }, async (prepared) => {
+      const result = await registry.invoke(domain, operation, prepared.arguments);
+      return compactDirectResult(operation, result as GatewayResult | null | undefined, textResult);
+    }), {
+      projectAware: false,
+      mutationScopes: [],
+      mcpExposed: true,
+      capability: false,
+      pauseGuard: false,
+    });
+  }
 
   for (const [domain, definition] of Object.entries(STABLE_CAPABILITY_DOMAINS)) {
     const callInputSchema: SchemaShape = {
@@ -649,8 +747,10 @@ export function registerStableCapabilityGateways({
       {
         description:
           `${definition.label} domain'indeki tek bir operation'ı çağırır. ` +
-          `Önce capabilities({domain: "${domain}"}) ile operation'ları, ardından capabilities({domain: "${domain}", operation: "..."}) ile güncel şemayı keşfet. ` +
+          `Bilinen operation'ı doğrudan çağır; bilinmeyenler için capabilities({domain: "${domain}", operation: "..."}) veya domain kataloğunu kullan. ` +
           "Operation adları serbest string'dir; yeni operation'lar connector refresh gerektirmez." +
+          (domain === "runtime" ? " Long tasks: task_checkpoint saves progress; set auto_continue=true when work remains at turn end, then final. Read task_read on resume, task_resume_fresh for a fresh chat, task_finish when done. Use terminal_exec for commands; process_wait/process_logs for an existing process; system_doctor for health, update_runtime/restart_runtime for runtime lifecycle." : "") +
+          (domain === "integrations" ? " Use brain_context/brain_search for relevant shared memory, brain_read/brain_edit for exact records, brain_create for durable authorized notes, telegram_send_message for human updates." : "") +
           (stableDomainDefinitions[domain]!.usageHint ? ` ${stableDomainDefinitions[domain]!.usageHint}` : ""),
         inputSchema: callInputSchema,
         annotations: {

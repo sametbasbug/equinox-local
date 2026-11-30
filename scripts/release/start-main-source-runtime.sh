@@ -29,24 +29,16 @@ fi
 MCP_SERVER="$SOURCE_ROOT/src/server.js"
 TUNNEL_CLIENT="$(/usr/bin/awk -F= '$1 == "tunnelClient" { print substr($0, index($0, "=") + 1); exit }' "$DEV_CONFIG")"
 ALIAS="$(/usr/bin/awk -F= '$1 == "tunnelRuntime" { print substr($0, index($0, "=") + 1); exit }' "$DEV_CONFIG")"
-PRIVATE_MODULE="$(/usr/bin/awk -F= '$1 == "privateCompositionModule" { print substr($0, index($0, "=") + 1); exit }' "$DEV_CONFIG")"
-PRIVATE_ROOT="$(/usr/bin/awk -F= '$1 == "privateCompositionRoot" { print substr($0, index($0, "=") + 1); exit }' "$DEV_CONFIG")"
 
 for required in "$MCP_SERVER" "$TUNNEL_CLIENT" "$KEY_FILE"; do
   [[ -f "$required" && ! -L "$required" ]] || { print -u2 -- "Main source runtime dependency is unavailable."; exit 1; }
 done
 [[ -n "$ALIAS" ]] || { print -u2 -- "Tunnel runtime alias is unavailable."; exit 1; }
-if [[ -n "$PRIVATE_MODULE" || -n "$PRIVATE_ROOT" ]]; then
-  [[ -n "$PRIVATE_MODULE" && -n "$PRIVATE_ROOT" && -f "$PRIVATE_MODULE" && ! -L "$PRIVATE_MODULE" && -d "$PRIVATE_ROOT" && ! -L "$PRIVATE_ROOT" ]] || {
-    print -u2 -- "Private composition runtime snapshot is unavailable."
-    exit 1
-  }
-  export EQUINOX_LOCAL_PRIVATE_COMPOSITION_MODULE="$PRIVATE_MODULE"
-  export EQUINOX_LOCAL_PRIVATE_COMPOSITION_ROOT="$PRIVATE_ROOT"
-else
-  unset EQUINOX_LOCAL_PRIVATE_COMPOSITION_MODULE
-  unset EQUINOX_LOCAL_PRIVATE_COMPOSITION_ROOT
-fi
+# The legacy composition fields remain a compatibility marker for selecting
+# the existing Factory checkout. The retired module itself is not a runtime
+# dependency and must not be loaded or require its files to exist.
+unset EQUINOX_LOCAL_PRIVATE_COMPOSITION_MODULE
+unset EQUINOX_LOCAL_PRIVATE_COMPOSITION_ROOT
 # Source Electron owns the lifetime of this foreground tunnel process.
 # The old `runtimes connect` detached its own daemon, whose watchdog then
 # caused a second recovery policy underneath Electron. Use the installed

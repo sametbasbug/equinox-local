@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+- Retire the legacy project release/deployment MCP domain and private QA workflow runtime wiring; keep existing signed Main delivery and historical records.
+
+- Expose typed core harness tools and concise MCP initialization guidance; keep existing domain gateways compatible. Combine checkpoint saving with optional Auto Continue arming and compact direct terminal/process responses without changing CLI results.
+
 - Move Assistant Brain context review to a compact toolbar icon, removing the permanently visible memory strip.
 
 ## [7.1.2] - 2026-11-27

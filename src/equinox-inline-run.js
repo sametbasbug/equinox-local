@@ -38,14 +38,16 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
  let nativeNonce=null;
  const bounded=(v,n)=>typeof v==="string"?v.slice(0,n):"";
  function publishNative(){
-   if(!nativeNonce||!input||typeof input.operation!=="string")return;
-   const op=input.operation, terminal=op==="terminal_exec";
+   if(!nativeNonce||!input)return;
+   const op=typeof input.operation==="string"?input.operation:typeof input.command==="string"?"terminal_exec":"";
+   if(!op)return;
+   const terminal=op==="terminal_exec";
    const txt=contentText(result), p=decoded(txt);
    const done=Boolean(result&&("isError" in result||Array.isArray(result.content)||result.structuredContent!=null||typeof result.text==="string"));
    const exit=Number.isInteger(p?.exitCode)?p.exitCode:null;
    const failed=Boolean(result?.isError||p?.ok===false||p?.timedOut===true||(exit!==null&&exit!==0));
    const background=p?.promoted===true&&p?.completed===false;
-   const args=terminal?input.arguments:null;
+   const args=terminal?(input.arguments??input):null;
    const limit=24000;
    top.postMessage({type:"equinox-native-run/v1",nonce:nativeNonce,data:{
      operation:bounded(op,160),command:bounded(args?.command,12000),
@@ -100,11 +102,11 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
  }
  function fact(box,label,value){if(value===undefined||value===null||value==="")return;const el=document.createElement("span");const strong=document.createElement("strong");strong.textContent=String(value);el.append(document.createTextNode(label+" "),strong);box.append(el)}
  function render(){
-   const op=typeof input?.operation==="string"?input.operation:"";
+   const op=typeof input?.operation==="string"?input.operation:typeof input?.command==="string"?"terminal_exec":"";
    const terminal=op==="terminal_exec";
    // Only display the request fields used by this terminal view. Generic
    // gateway arguments can contain credentials or unrelated document input.
-   const rawArgs=input?.arguments;
+   const rawArgs=input?.arguments??(terminal?input:null);
    const args=terminal&&rawArgs&&typeof rawArgs==="object"
      ? Object.fromEntries(["command","project","cwd","shell"].flatMap(key=>typeof rawArgs[key]==="string"?[[key,rawArgs[key]]]:[]))
      : {};

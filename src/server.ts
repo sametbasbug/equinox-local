@@ -29,7 +29,6 @@ import {
 } from "./equinox-local-terminal-tools.js";
 import {
   createProcessManager,
-  probeTcpPort,
 } from "./process-manager.js";
 import {
   createAgentControlController,
@@ -58,19 +57,7 @@ import {
   parseGitWorktreePorcelain,
   publicWorktreeRecord,
 } from "./worktree-utils.js";
-import {
-  createWorkflowRuntime,
-} from "./workflow-runtime.js";
-import { buildWorkflowPlan } from "./workflow-recipes.js";
-import {
-  createPrivateReleaseGateRuntime,
-  privateGitHubStatus,
-  privateReleaseGateSnapshot,
-  privateWorkflowStepExecutor,
-  registerPrivateReleaseGateTools,
-  registerPrivateSecureServiceTools,
-  registerPrivateVisualTools,
-} from "./equinox-local-private-composition.js";
+import { createWorkflowManager } from "./workflow-manager.js";
 import {
   createPeekabooBridge,
   isPeekabooControlCenterReady,
@@ -219,6 +206,7 @@ import {
 import {
   createCapabilityRegistry,
   registerStableCapabilityGateways,
+  HARNESS_INSTRUCTIONS,
 } from "./capability-registry.js";
 import { createTaskCapsuleStore } from "./task-capsule-store.js";
 import { deriveEquinoxLocalPresentationState } from "./equinox-local-presentation-state.js";
@@ -767,7 +755,7 @@ async function noteManagedAgentCommand() {
 const server = new McpServer({
   name: SERVER_NAME,
   version: SERVER_VERSION,
-});
+}, { instructions: HARNESS_INSTRUCTIONS });
 
 const workspaceRuntime:RuntimeBoundary = createEquinoxLocalWorkspaceRuntime({
   workspaceProjectId: WORKSPACE_PROJECT_ID,
@@ -1210,159 +1198,6 @@ async function runGitWithCode(
   }
 }
 
-async function getCurrentGitBranch() {
-  const result =
-    await runGitWithCode([
-      "symbolic-ref",
-      "--quiet",
-      "--short",
-      "HEAD",
-    ]);
-
-  const branch =
-    result.stdout.trim();
-
-  if (
-    result.code !== 0 ||
-    !branch
-  ) {
-    throw new Error(
-      "Git HEAD bir branch'e bağlı değil. Detached HEAD durumunda işlem yapılamaz.",
-    );
-  }
-
-  return branch;
-}
-
-async function assertNoGitOperationInProgress() {
-  const pathModule =
-    await import("node:path");
-
-  const gitDirResult =
-    await runGitWithCode([
-      "rev-parse",
-      "--git-dir",
-    ]);
-
-  if (gitDirResult.code !== 0) {
-    throw new Error(
-      `Git dizini alınamadı: ${gitDirResult.stderr.trim()}`,
-    );
-  }
-
-  const gitDir =
-    pathModule.resolve(
-      getActiveProjectRoot(),
-      gitDirResult.stdout.trim(),
-    );
-
-  const markers = [
-    "MERGE_HEAD",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "BISECT_LOG",
-    "rebase-merge",
-    "rebase-apply",
-  ];
-
-  for (const markerName of markers) {
-    try {
-      await fs.lstat(
-        pathModule.join(
-          gitDir,
-          markerName,
-        ),
-      );
-
-      throw new Error(
-        `Devam eden Git işlemi bulundu: ${markerName}. Önce bu işlemi tamamla veya iptal et.`,
-      );
-    } catch (error:RuntimeBoundary) {
-      if (error?.code === "ENOENT") {
-        continue;
-      }
-
-      throw error;
-    }
-  }
-}
-
-function sanitizeGitNetworkOutput(value:RuntimeBoundary) {
-  return String(value ?? "")
-    .replace(
-      /https?:\/\/[^@\s/]+@/gi,
-      "https://[REDACTED]@",
-    )
-    .replace(
-      /\b(?:ghp_|github_pat_|glpat-)[A-Za-z0-9_=-]+\b/g,
-      "[REDACTED_TOKEN]",
-    )
-    .trim();
-}
-
-async function getExactHeadCommit() {
-  const result =
-    await runGitWithCode([
-      "rev-parse",
-      "--verify",
-      "HEAD^{commit}",
-    ]);
-
-  const commit =
-    result.stdout.trim().toLowerCase();
-
-  if (
-    result.code !== 0 ||
-    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(
-      commit,
-    )
-  ) {
-    throw new Error(
-      [
-        "Geçerli HEAD commit özeti alınamadı.",
-        sanitizeGitNetworkOutput(
-          result.stderr,
-        ),
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    );
-  }
-
-  return commit;
-}
-
-async function assertCleanGitWorktree() {
-  const result =
-    await runGitWithCode([
-      "status",
-      "--porcelain=v1",
-      "--untracked-files=all",
-    ]);
-
-  if (result.code !== 0) {
-    throw new Error(
-      [
-        "Git çalışma ağacı durumu alınamadı.",
-        sanitizeGitNetworkOutput(
-          result.stderr,
-        ),
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    );
-  }
-
-  if (result.stdout.length > 0) {
-    throw new Error(
-      [
-        "Çalışma ağacı temiz değil; push yapılmadı.",
-        result.stdout.trim(),
-      ].join("\n"),
-    );
-  }
-}
-
 async function resolveGhBinary() {
   const candidates = [
     "/opt/homebrew/bin/gh",
@@ -1524,340 +1359,6 @@ async function runGhWithCode(
   });
 }
 
-function parseJsonOutput(
-  rawValue:RuntimeBoundary,
-  description:RuntimeBoundary,
-) {
-  try {
-    return JSON.parse(rawValue);
-  } catch {
-    throw new Error(
-      `${description} geçerli JSON döndürmedi.`,
-    );
-  }
-}
-
-function parseGitHubRepoSlug(
-  remoteUrl:RuntimeBoundary,
-) {
-  const value =
-    String(remoteUrl ?? "")
-      .trim();
-
-  const patterns = [
-    /^git@github\.com:([^/\s]+)\/([^/\s]+)$/i,
-    /^ssh:\/\/git@github\.com\/([^/\s]+)\/([^/\s]+)$/i,
-    /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)$/i,
-  ];
-
-  let match;
-
-  for (const pattern of patterns) {
-    match = value.match(pattern);
-
-    if (match) {
-      break;
-    }
-  }
-
-  if (!match) {
-    throw new Error(
-      "Origin adresi desteklenen bir GitHub.com SSH veya HTTPS deposu değil.",
-    );
-  }
-
-  const owner = match[1];
-  const repository =
-    match[2]!.replace(
-      /\.git$/i,
-      "",
-    );
-
-  if (
-    !/^[A-Za-z0-9_.-]+$/.test(owner!) ||
-    !/^[A-Za-z0-9_.-]+$/.test(repository)
-  ) {
-    throw new Error(
-      "GitHub sahibi veya depo adı beklenen güvenli biçimde değil.",
-    );
-  }
-
-  return `${owner}/${repository}`;
-}
-
-async function getGitHubRepoSlug() {
-  const origin =
-    await runGitWithCode([
-      "remote",
-      "get-url",
-      "origin",
-    ]);
-
-  if (
-    origin.code !== 0 ||
-    !origin.stdout.trim()
-  ) {
-    throw new Error(
-      "Origin adlı Git remote bulunamadı.",
-    );
-  }
-
-  return parseGitHubRepoSlug(
-    origin.stdout,
-  );
-}
-
-async function assertRemoteBranchAtHead(
-  branch:RuntimeBoundary,
-  expectedHead:RuntimeBoundary,
-) {
-  const remoteRef =
-    `refs/heads/${branch}`;
-
-  const result =
-    await runGitWithCode(
-      [
-        "ls-remote",
-        "--quiet",
-        "--exit-code",
-        "--heads",
-        "origin",
-        remoteRef,
-      ],
-      60_000,
-    );
-
-  if (result.code !== 0) {
-    throw new Error(
-      [
-        "Aktif branch origin üzerinde bulunamadı.",
-        "Önce Terminal üzerinden branch'i origin üzerindeki aynı branch'e normal push ile gönder.",
-        sanitizeGitNetworkOutput(
-          result.stderr ||
-          result.stdout,
-        ),
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    );
-  }
-
-  const remoteHead =
-    (
-      result.stdout
-        .trim()
-        .split(/\s+/)[0] ?? ""
-    ).toLowerCase();
-
-  if (remoteHead !== expectedHead) {
-    throw new Error(
-      [
-        "Origin branch SHA değeri yerel HEAD ile uyuşmuyor.",
-        `Yerel: ${expectedHead}`,
-        `Uzak:  ${remoteHead || "alınamadı"}`,
-        "Önce branch'i yeniden push et.",
-      ].join("\n"),
-    );
-  }
-
-  return remoteHead;
-}
-
-async function readProjectPackageJson() {
-  const packagePath =
-    path.join(
-      getActiveProjectRoot(),
-      "package.json",
-    );
-
-  let buffer;
-
-  try {
-    buffer = await fs.readFile(
-      packagePath,
-    );
-  } catch (error:RuntimeBoundary) {
-    if (error?.code === "ENOENT") {
-      throw new Error(
-        "Seçilen projede package.json bulunamadı.",
-      );
-    }
-
-    throw error;
-  }
-
-  if (
-    buffer.length >
-    MAX_FILE_BYTES
-  ) {
-    throw new Error(
-      "package.json 512 KB güvenlik sınırını aşıyor.",
-    );
-  }
-
-  if (buffer.includes(0)) {
-    throw new Error(
-      "package.json ikili veri içeriyor.",
-    );
-  }
-
-  let parsed;
-
-  try {
-    parsed = JSON.parse(
-      new TextDecoder(
-        "utf-8",
-        { fatal: true },
-      ).decode(buffer),
-    );
-  } catch {
-    throw new Error(
-      "package.json geçerli UTF-8 JSON değil.",
-    );
-  }
-
-  if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    Array.isArray(parsed)
-  ) {
-    throw new Error(
-      "package.json beklenen nesne biçiminde değil.",
-    );
-  }
-
-  const scripts =
-    parsed.scripts &&
-    typeof parsed.scripts === "object" &&
-    !Array.isArray(parsed.scripts)
-      ? parsed.scripts
-      : {};
-
-  return {
-    packagePath,
-    packageJson: parsed,
-    scripts,
-  };
-}
-
-async function assertGhAuthenticated() {
-  const result:RuntimeBoundary =
-    await runGhWithCode([
-      "auth",
-      "status",
-      "--hostname",
-      "github.com",
-      "--active",
-    ]);
-
-  if (result.code !== 0) {
-    throw new Error(
-      [
-        "GitHub CLI oturumu geçerli değil.",
-        "Terminalde 'gh auth login --hostname github.com --web' çalıştır.",
-        sanitizeGitNetworkOutput(
-          result.stderr ||
-          result.stdout,
-        ),
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    );
-  }
-}
-
-async function resolveNpmBinary() {
-  const candidates = [
-    "/opt/homebrew/bin/npm",
-    "/usr/local/bin/npm",
-    "/usr/bin/npm",
-  ];
-
-  for (const candidate of candidates) {
-    try {
-      await fs.access(candidate);
-      return candidate;
-    } catch {
-      // Sıradaki bilinen yolu dene.
-    }
-  }
-
-  throw new Error(
-    "npm çalıştırılabilir dosyası bulunamadı.",
-  );
-}
-
-async function readWorkflowRunById(
-  repoSlug:RuntimeBoundary,
-  runId:RuntimeBoundary,
-) {
-  const result:RuntimeBoundary =
-    await runGhWithCode([
-      "run",
-      "view",
-      String(runId),
-      "--repo",
-      repoSlug,
-      "--json",
-      [
-        "attempt",
-        "conclusion",
-        "createdAt",
-        "databaseId",
-        "displayTitle",
-        "event",
-        "headBranch",
-        "headSha",
-        "jobs",
-        "name",
-        "number",
-        "startedAt",
-        "status",
-        "updatedAt",
-        "url",
-        "workflowDatabaseId",
-        "workflowName",
-      ].join(","),
-    ]);
-
-  if (result.code !== 0) {
-    throw new Error(
-      [
-        `Workflow run ${runId} okunamadı.`,
-        sanitizeGitNetworkOutput(
-          result.stderr ||
-          result.stdout,
-        ),
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    );
-  }
-
-  const run = parseJsonOutput(
-    result.stdout,
-    `Workflow run ${runId} sorgusu`,
-  );
-
-  if (
-    !run ||
-    Number(run.databaseId) !==
-      Number(runId)
-  ) {
-    throw new Error(
-      "GitHub workflow sorgusu beklenen run kimliğini döndürmedi.",
-    );
-  }
-
-  return run;
-}
-
-function delayMilliseconds(milliseconds:RuntimeBoundary) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, milliseconds);
-  });
-}
-
 registerTerminalTools({
   registerTextTool,
   z,
@@ -1890,58 +1391,6 @@ registerProcessTools({
   errorResult,
 });
 
-
-async function resolveExplicitProjectPathForRead(
-  projectId:RuntimeBoundary,
-  relativePath:RuntimeBoundary,
-  {
-    resolveContext = resolveProjectContext,
-  } = {},
-) {
-  checkRequestedPath(relativePath);
-
-  const context =
-    await resolveContext(projectId);
-  const candidate = path.resolve(
-    context.rootRealPath,
-    relativePath,
-  );
-
-  if (
-    !isPathInsideRoot(
-      context.rootRealPath,
-      candidate,
-    )
-  ) {
-    throw new Error(
-      "İzinli proje kökü dışına çıkma girişimi engellendi.",
-    );
-  }
-
-  const realCandidate =
-    await fs.realpath(candidate);
-
-  if (
-    !isPathInsideRoot(
-      context.rootRealPath,
-      realCandidate,
-    )
-  ) {
-    throw new Error(
-      "Sembolik bağlantı üzerinden proje dışına çıkış engellendi.",
-    );
-  }
-
-  return {
-    context,
-    absolutePath: realCandidate,
-    relativePath:
-      path.relative(
-        context.rootRealPath,
-        realCandidate,
-      ) || ".",
-  };
-}
 
 async function resolveBrowserUploadFile(
   rootId:RuntimeBoundary,
@@ -1999,124 +1448,6 @@ async function resolveBrowserUploadFile(
     relativePath:
       path.relative(context.rootRealPath, realCandidate) || ".",
   });
-}
-
-async function resolveExplicitProjectPathForWrite(
-  projectId:RuntimeBoundary,
-  relativePath:RuntimeBoundary,
-  {
-    requirePng = false,
-  } = {},
-) {
-  checkRequestedPath(relativePath);
-
-  if (
-    relativePath === "." ||
-    relativePath === ""
-  ) {
-    throw new Error(
-      "Proje kökü doğrudan hedef olarak kullanılamaz.",
-    );
-  }
-
-  if (
-    requirePng &&
-    path.extname(relativePath).toLowerCase() !==
-      ".png"
-  ) {
-    throw new Error(
-      "Görsel regresyon çıktısı .png uzantılı olmalı.",
-    );
-  }
-
-  const context =
-    await resolveProjectContext(projectId);
-  const candidate = path.resolve(
-    context.rootRealPath,
-    relativePath,
-  );
-
-  if (
-    !isPathInsideRoot(
-      context.rootRealPath,
-      candidate,
-    )
-  ) {
-    throw new Error(
-      "İzinli proje kökü dışına yazma girişimi engellendi.",
-    );
-  }
-
-  let ancestor = path.dirname(candidate);
-
-  while (true) {
-    try {
-      const stats = await fs.lstat(ancestor);
-
-      if (
-        stats.isSymbolicLink() ||
-        !stats.isDirectory()
-      ) {
-        throw new Error(
-          `Hedef üst yolu normal bir klasör değil: ${ancestor}`,
-        );
-      }
-
-      const realAncestor =
-        await fs.realpath(ancestor);
-
-      if (
-        !isPathInsideRoot(
-          context.rootRealPath,
-          realAncestor,
-        )
-      ) {
-        throw new Error(
-          "Hedef üst yolu sembolik bağlantıyla proje dışına çıkıyor.",
-        );
-      }
-
-      break;
-    } catch (error:RuntimeBoundary) {
-      if (error?.code !== "ENOENT") {
-        throw error;
-      }
-
-      const parent = path.dirname(ancestor);
-
-      if (parent === ancestor) {
-        throw new Error(
-          "Hedef için mevcut güvenli üst klasör bulunamadı.",
-        );
-      }
-
-      ancestor = parent;
-    }
-  }
-
-  try {
-    const existing = await fs.lstat(candidate);
-
-    if (existing.isSymbolicLink()) {
-      throw new Error(
-        "Hedef sembolik bağlantı olamaz.",
-      );
-    }
-  } catch (error:RuntimeBoundary) {
-    if (error?.code !== "ENOENT") {
-      throw error;
-    }
-  }
-
-  return {
-    context,
-    absolutePath: candidate,
-    relativePath:
-      path.relative(
-        context.rootRealPath,
-        candidate,
-      ),
-  };
 }
 
 const processJsonResult = (value:RuntimeBoundary) =>
@@ -2296,23 +1627,6 @@ setInterval(() => {
   });
 }, 3_000).unref?.();
 
-registerPrivateVisualTools({
-  registerTextTool,
-  z,
-  processJsonResult,
-  errorResult,
-  projectIdValueSchema: PROJECT_ID_VALUE_SCHEMA,
-  workspaceProjectId: WORKSPACE_PROJECT_ID,
-  ensureWorkspaceRuntimeDirectories,
-  resolveExplicitProjectPathForRead,
-  resolveExplicitProjectPathForWrite,
-  equinoxAgentBrowser,
-  equinoxBrowserBridge,
-  projectRoots: Object.values(PROJECT_DEFINITIONS).map((definition) => definition.root),
-});
-
-
-
 async function listProjectWorktrees(projectId:RuntimeBoundary) {
   const project = await resolveProjectContext(projectId);
   const result = await runGitWithCode(
@@ -2473,27 +1787,14 @@ async function pruneJanitorWorktrees(expectedCandidates:RuntimeBoundary) {
 
 const workflowRuntimePaths:RuntimeBoundary =
   await ensureWorkspaceRuntimeDirectories();
-const releaseGateRuntime =
-  createPrivateReleaseGateRuntime({
-    rootDir: workflowRuntimePaths.releaseGateRoot,
-    processManager,
-    probeTcpPort,
-    equinoxAgentBrowser,
-    equinoxBrowserBridge,
-    projectRoots: Object.values(PROJECT_DEFINITIONS).map((definition) => definition.root),
-    extractTextContent,
-    resolveNpmBinary,
-    onEvent: recordRuntimeEvent,
-  });
-const workflowManager:RuntimeBoundary =
-  await createWorkflowRuntime({
-    rootDir: workflowRuntimePaths.workflowRoot,
-    processManager,
-    probeTcpPort:probeTcpPort as RuntimeBoundary,
-    extraStepExecutor:
-      privateWorkflowStepExecutor(releaseGateRuntime) as RuntimeBoundary,
-    onEvent: recordRuntimeEvent,
-  });
+// Retain historical records and owned-process cleanup, not the retired
+// project workflow executor. New project work belongs to terminal/native CI.
+const workflowManager:RuntimeBoundary = createWorkflowManager({
+  rootDir: workflowRuntimePaths.workflowRoot,
+  executeStep: async () => { throw new Error("Legacy project workflow execution is retired."); },
+  onEvent: recordRuntimeEvent,
+});
+await workflowManager.initialize();
 const taskCapsuleStore:RuntimeBoundary = createTaskCapsuleStore({
   rootDir: workflowRuntimePaths.taskRoot,
   onEvent: recordRuntimeEvent,
@@ -2646,63 +1947,6 @@ async function syncTelegramCommandMenuSafely(source:RuntimeBoundary) {
   }
 }
 
-async function resumeWorkflowSafelyForRepair(workflowId:RuntimeBoundary) {
-  const current = workflowManager.status(workflowId);
-  const context = await resolveProjectContext(current.projectId);
-
-  if (context.rootRealPath !== current.projectRoot) {
-    throw new Error(
-      "Workflow kayıtlı proje kökü güncel izinli proje slotuyla uyuşmuyor; repair resume engellendi.",
-    );
-  }
-
-  return workflowManager.resume(workflowId);
-}
-
-await registerPrivateReleaseGateTools({
-  registerTextTool,
-  z,
-  buildWorkflowPlan,
-  workflowManager,
-  releaseGateRuntime,
-  readProjectPackageJson,
-  getActiveProjectId,
-  getActiveProjectName,
-  getActiveProjectRoot,
-  resolveProjectContext,
-  processJsonResult,
-  errorResult,
-});
-
-
-const secureServiceState:RuntimeBoundary = registerPrivateSecureServiceTools({
-  registerTextTool,
-  z,
-  getActiveProjectId,
-  getActiveProjectName,
-  getActiveProjectRoot,
-  resolveProjectContext,
-  runGhWithCode,
-  assertGhAuthenticated,
-  getGitHubRepoSlug,
-  runGitWithCode,
-  getCurrentGitBranch,
-  getExactHeadCommit,
-  assertNoGitOperationInProgress,
-  assertCleanGitWorktree,
-  assertRemoteBranchAtHead,
-  readProjectPackageJson,
-  resolveNpmBinary,
-  processManager,
-  parseJsonOutput,
-  sanitizeGitNetworkOutput,
-  delayMilliseconds,
-  readWorkflowRunById,
-  onEvent: recordRuntimeEvent,
-  processJsonResult,
-  errorResult,
-});
-
 async function listProjectClientRoots() {
   const roots = [];
 
@@ -2795,7 +2039,6 @@ await registerRuntimeObservabilityTools({
       total: processManager.list().length,
     },
     workflow: workflowManager.summary(),
-    ...((await privateReleaseGateSnapshot(releaseGateRuntime)) as RuntimeBoundary),
     peekaboo: {
       active: peekabooBridge.active,
       reconnectCount: peekabooBridge.reconnectCount,
@@ -2857,7 +2100,6 @@ const repairEngine:RuntimeBoundary = createRepairEngine({
   }),
   restartPeekabooBridge: () => peekabooBridge.restart(),
   getPeekabooStatus: () => peekabooBridge.status(),
-  resumeWorkflowSafely: resumeWorkflowSafelyForRepair,
 });
 await registerRepairTools({
   registerTextTool,
@@ -3422,12 +2664,12 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
   getPeekabooStatus: getControlCenterPeekabooStatus,
   checkGitHub: async () => {
     const context = await resolveProjectContext(EQUINOX_LOCAL_CONFIG.defaultProject);
-    return privateGitHubStatus({
-      context,
-      projectContextStorage,
-      secureServiceState,
-      runGhWithCode,
-    });
+    const result = await projectContextStorage.run(context,
+      () => runGhWithCode(["api", "user", "--jq", ".login"], "", 15_000),
+    ).catch(() => null);
+    const rawAccount = result?.code === 0 ? String(result.stdout ?? "").trim() : "";
+    const account = /^[A-Za-z0-9-]{1,39}$/u.test(rawAccount) ? rawAccount : null;
+    return { ready: Boolean(account), account };
   },
   getWebImportSettings: async () => getWebImportSettings(),
   updateWebImportDownloads: async ({ path: downloadPath }) => withMutationLocks(["file-import-settings"], async () => (

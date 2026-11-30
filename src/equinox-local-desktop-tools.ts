@@ -223,7 +223,7 @@ export function registerDesktopGatewayTools({
     "desktop_call",
     {
       description:
-        "Platform desktop operation çağırır. Önce capabilities({domain: \"desktop\"}) ile operation'ları ve capabilities({domain: \"desktop\", operation: \"...\"}) ile güncel şemayı keşfet. macOS Peekaboo, Windows ise pinned Microsoft winapp UI subset kullanır. Web içeriği için browser_call tercih edilir.",
+        "Platform desktop operation çağırır; bilinen operation için doğrudan çağır. macOS Peekaboo: window(action:list,app), see(app_target,window_id), click(on,snapshot), inspect_ui, press, type. Windows pinned Microsoft winapp: discover exact platform-specific operations when unfamiliar. Use capabilities(domain:desktop,operation:...) for exact schemas. Prefer browser_call for web content.",
       inputSchema: {
         operation: z.string().min(1).max(160).describe("Çağrılacak desktop operation adı"),
         arguments: z.record(z.string(), z.unknown()).default({}).describe("Seçilen operation'ın güncel giriş şemasına uyan argümanlar"),

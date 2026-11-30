@@ -19,7 +19,7 @@ type TaskListing = { status?: TaskStatus; limit: number };
 type ArmInput = { task_id: TaskId; ttl_minutes: number; chat_context?: "agent" | "user" | "native" | undefined };
 type CancelInput = { task_id: TaskId };
 type ToolInputs = {
-  task_checkpoint: TaskSnapshot;
+  task_checkpoint: TaskSnapshot & {auto_continue?: boolean};
   task_read: CancelInput;
   task_list: TaskListing;
   task_finish: CancelInput;
@@ -88,13 +88,20 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
   const jsonResult = (value:unknown):ToolResult => ({ content: [{ type: "text", text: JSON.stringify(value, null, 2) }] });
 
   registerRawTool("task_checkpoint", {
-    description: "Create or update a durable bounded Task Capsule checkpoint for long-running work. Updating an existing task invalidates any older pending continuation.",
-    inputSchema: { task_id: taskIdSchema.optional(), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Use native inside Equinox Local Assistant, user in Your Browser, agent in Agent Browser; checkpointing never transfers an existing task to another context."), ...snapshotSchema },
+    description: "Save a durable checkpoint for long-running work. If work remains when ending this turn, set auto_continue=true to arm the next hop on the exact task/chat binding, then send a normal final response. Updating invalidates older pending continuations. The saved checkpoint survives a failed arm.",
+    inputSchema: { task_id: taskIdSchema.optional(), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Use native inside Equinox Local Assistant, user in Your Browser, agent in Agent Browser; checkpointing never transfers an existing task to another context."), ...snapshotSchema, auto_continue: z.boolean().default(false).describe("Arm one bounded Auto Continue hop after saving this checkpoint; use only when work remains at turn end.") },
     annotations: { title: "Save task checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async (input) => {
-    const task = await store.checkpoint({ ...input, taskId: input.task_id });
-    const bound = await autoContinueController.captureBinding(task.taskId, input.chat_context);
-    return jsonResult(bound);
+    const {auto_continue, ...snapshot} = input;
+    if (auto_continue && snapshot.next.length === 0) throw new Error("Auto Continue requires remaining work in next.");
+    const task = await store.checkpoint({ ...snapshot, taskId: snapshot.task_id });
+    const bound = await autoContinueController.captureBinding(task.taskId, snapshot.chat_context);
+    if (!auto_continue) return jsonResult(bound);
+    try {
+      return jsonResult(await autoContinueController.armBound({taskId:task.taskId,ttlMinutes:15,...(snapshot.chat_context ? {preferredContext:snapshot.chat_context} : {})}));
+    } catch (error) {
+      return jsonResult({checkpoint:await store.read(task.taskId),autoContinue:{status:"check_saved_state",error:(error instanceof Error ? error.message : String(error)).slice(0,500)}});
+    }
   }, { capabilityDomain: "runtime" });
 
   registerRawTool("task_read", {

@@ -29,6 +29,10 @@ Equinox Local brings ChatGPT to your computer through an **outbound OpenAI Secur
 | **🛠️ Native Control Center** | Configure access, review status and diagnostics, manage tasks, use Emergency Stop, and install verified updates on macOS or Windows. |
 | **🔐 Signed Main delivery** | Receive verified, source-SHA-specific native builds for four platform/architecture targets. The installed runtime and extension have separate update channels. |
 
+### Agent tool discovery
+
+Use typed core tools directly for terminal execution, process output, Task Capsules, continuation, project discovery and Brain recall/writing. Save a checkpoint with `auto_continue: true` when unfinished work needs another turn, then send a normal final response. Known browser and other gateway operations can be invoked directly; use `capabilities` for unfamiliar operations or their exact schemas, not before every call. Domain discovery defaults to common operations; use `view: "all"` or an exact query for advanced diagnostics. Existing non-retired gateway calls remain supported. Legacy project release/deployment tools have been removed; use repository-native CI and authorized provider tools instead. A cached ChatGPT connector may need a one-time Refresh to see new typed tools. The host controls whether MCP initialization instructions reach the model.
+
 > [!IMPORTANT]
 > **Local-first is not a sandbox.** Enabling Terminal allows an agent to run commands with the permissions of your signed-in operating-system account, potentially outside configured project folders. Review the [security model](docs/security-model.md) and use Agent Access controls or Emergency Stop when appropriate.
 
