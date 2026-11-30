@@ -1028,6 +1028,8 @@ const TR_UI = Object.freeze({
   "A continuation is being delivered.": "Devam komutu iletiliyor.",
   "A draft or attachment prevented Auto Continue.": "Taslak veya ek, Otomatik Devam'ı engelledi.",
   "A new human message interrupted Auto Continue.": "Yeni kullanıcı mesajı Otomatik Devam'ı durdurdu.",
+  "The observed user turn identity changed; Auto Continue stopped.": "Gözlemlenen kullanıcı turu kimliği değişti; Otomatik Devam durdu.",
+  "The original turn identity could not be verified.": "Önceki turun kimliği doğrulanamadı.",
   "The bound conversation changed.": "Bağlı sohbet değişti.",
   "The assistant turn changed.": "Asistan turu değişti.",
   "The bound browser was unavailable.": "Bağlı tarayıcı kullanılamadı.",

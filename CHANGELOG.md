@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Distinguish temporarily missing Auto Continue turn identity from a confirmed identity change; wait briefly only for the original keys and keep strict conversation/draft guards.
+
 - Add an optional Assistant right-side task panel with exact native conversation binding, saved checkpoint steps and local harness analytics; keep full chat width when closed.
 
 - Add local metadata-only harness invocation analytics, replay separation and bounded aggregates using the existing observability event store.

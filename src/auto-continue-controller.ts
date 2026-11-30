@@ -103,6 +103,7 @@ type AutoContinueController = {
 const REQUIRED_AUTO_CONTINUE_VERSION = 1;
 const DEFAULT_POLL_MS = 600;
 const DEFAULT_QUIET_MS = 1_200;
+const IDENTITY_RECOVERY_MS = 5_000;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -136,6 +137,7 @@ export function createAutoContinueController({
   }
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const quietSince = new Map<string, number>();
+  const identityMissingSince = new Map<string, number>();
   const activeDeliveries = new Set<string>();
   const inFlightTicks = new Set<Promise<void>>();
   let stopped = false;
@@ -149,6 +151,7 @@ export function createAutoContinueController({
     if (timer) clearTimeoutImpl(timer);
     timers.delete(continuationId);
     quietSince.delete(continuationId);
+    identityMissingSince.delete(continuationId);
   };
 
   const schedule = (taskId: string, continuationId: string, delayMs = pollMs): void => {
@@ -455,17 +458,39 @@ export function createAutoContinueController({
       await cancelForReason(taskId, continuationId, "browser_target_unavailable");
       return;
     }
-    if (state?.conversationId !== target.conversationId) {
+    if (state?.conversationId !== target.conversationId || state?.canonicalUrl !== target.canonicalUrl || state?.tabId !== target.tabId) {
       await cancelForReason(taskId, continuationId, "conversation_changed");
       return;
     }
-    if (state?.userEpoch !== target.userEpoch) {
+    // A known changed identity must cancel immediately. Missing DOM keys
+    // are not evidence of a new user message; briefly wait for the exact
+    // original identity, without adopting a replacement or delivering.
+    if (state.userEpoch && state.userEpoch !== target.userEpoch) {
+      emit({component:"auto-continue",type:"continuation.identity_changed",severity:"info",status:"cancelled",message:"Observed user turn identity changed.",details:{taskId,field:"user",generationActive:state.generationActive===true}});
       await cancelForReason(taskId, continuationId, "human_interruption");
       return;
     }
-    if (state?.assistantTurnKey !== target.assistantTurnKey) {
+    if (state.assistantTurnKey && state.assistantTurnKey !== target.assistantTurnKey) {
+      emit({component:"auto-continue",type:"continuation.identity_changed",severity:"info",status:"cancelled",message:"Observed assistant turn identity changed.",details:{taskId,field:"assistant",generationActive:state.generationActive===true}});
       await cancelForReason(taskId, continuationId, "assistant_turn_changed");
       return;
+    }
+    if (!state.userEpoch || !state.assistantTurnKey) {
+      quietSince.delete(continuationId);
+      const first=identityMissingSince.get(continuationId)??now();
+      if(!identityMissingSince.has(continuationId)){
+        identityMissingSince.set(continuationId,first);
+        emit({component:"auto-continue",type:"continuation.identity_missing",severity:"info",status:"waiting",message:"Waiting for the original turn identity to become observable.",details:{taskId,userMissing:!state.userEpoch,assistantMissing:!state.assistantTurnKey}});
+      }
+      if(now()-first>=IDENTITY_RECOVERY_MS){
+        await cancelForReason(taskId,continuationId,"turn_identity_unavailable");
+        return;
+      }
+      schedule(taskId,continuationId);
+      return;
+    }
+    if(identityMissingSince.delete(continuationId)){
+      emit({component:"auto-continue",type:"continuation.identity_restored",severity:"info",status:"waiting",message:"Original turn identity became observable again.",details:{taskId}});
     }
     if (state?.generationActive) {
       quietSince.delete(continuationId);

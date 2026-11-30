@@ -2551,7 +2551,8 @@ function taskReturnReason(task:UiRemoteData):string {
   const reason=String(c?.reason||"");
   const messages:Record<string,string>={
     composer_not_empty:"A draft or attachment prevented Auto Continue.",
-    human_interruption:"A new human message interrupted Auto Continue.",
+    human_interruption:"The observed user turn identity changed; Auto Continue stopped.",
+    turn_identity_unavailable:"The original turn identity could not be verified.",
     conversation_changed:"The bound conversation changed.",
     assistant_turn_changed:"The assistant turn changed.",
     browser_target_unavailable:"The bound browser was unavailable.",
