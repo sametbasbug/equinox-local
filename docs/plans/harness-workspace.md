@@ -16,3 +16,11 @@ Reduce the operational load on the model while keeping one canonical runtime, on
 ## Verification
 
 Use actual connector, native Assistant and existing build/type/static/security checks. No new repository tests. Keep at most one feature branch and one worktree in addition to main. Consolidate CI before merge; verify actual installed Mac Factory exact SHA. Windows live validation deferred by maintainer until later. No unrequested public release. Save decisions and results in shared Brain. Record unresolved limitations explicitly.
+
+
+## Implementation checkpoint 1
+
+- Delta checkpoints and compact views use the existing store and continuation controller. The maintained summary records its completed-work coverage; subsequent uncovered work remains visible. Explicit full/section reads preserve bounded stored details, including legacy tasks. Stale revisions fail closed; candidate state is persisted before in-memory replacement. Large task responses use explicit pagination rather than transport truncation.
+- Truncated or explicitly requested completed terminal results retain an expiring in-memory reference in the existing process manager (15 minutes, eight quick results, ordinary process capacity applies). Literal query returns matching previews and raw cursor ranges. Large previews are fit to valid JSON before the transport ceiling, no command replay. Existing lost-buffer metadata and terminal access checks remain explicit.
+- Project context is a directly typed optional read-only files-domain operation: root/current-ancestor AGENTS.md, fixed manifest names, declared package scripts, bounded Git status/HEAD and optional authorized Brain recall. No scripts executed; explicit omission for over-budget/invalid metadata, protected paths and symlink aliases refused. Windows Git path uses existing installation identity.
+- Local runtime build/type/static checks and generated JS parity completed before live verification. Remaining: actual connector/Factory exercise, then analytics and right-side panel; evaluate parallel reads using existing host support. No public rollout.

@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+- Add optional project_context briefing with bounded Git metadata, AGENTS.md, declared build/check scripts, manifests and authorized optional Brain recall.
+
+- Retain truncated or explicitly requested quick terminal results in the existing bounded process buffer for up to 15 minutes; add cursor-based literal log search without command replay.
+
+- Add revision-checked Task Capsule delta checkpoints and a compact agent context view with explicit working summary; full history stays available within bounded retention.
+
 - Retire the legacy project release/deployment MCP domain and private QA workflow runtime wiring; keep existing signed Main delivery and historical records.
 
 - Expose typed core harness tools and concise MCP initialization guidance; keep existing domain gateways compatible. Combine checkpoint saving with optional Auto Continue arming and compact direct terminal/process responses without changing CLI results.

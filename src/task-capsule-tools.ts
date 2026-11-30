@@ -7,20 +7,24 @@ type TaskReference = Readonly<{ type: ReferenceType; label: string; value: strin
 type TaskSnapshot = {
   task_id?: string | undefined;
   chat_context?: "agent" | "user" | "native" | undefined;
-  title: string;
-  objective: string;
-  completed: string[];
-  next: string[];
-  references: TaskReference[];
+  title?: string;
+  objective?: string;
+  context?: string;
+  completed?: string[];
+  next?: string[];
+  references?: TaskReference[];
+  mode?: "snapshot" | "delta";
+  expected_revision?: number;
 };
 type TaskCheckpoint = TaskSnapshot & { taskId: string | undefined };
 type TaskIdentity = { taskId: string };
 type TaskListing = { status?: TaskStatus; limit: number };
 type ArmInput = { task_id: TaskId; ttl_minutes: number; chat_context?: "agent" | "user" | "native" | undefined };
 type CancelInput = { task_id: TaskId };
+type TaskView = "full" | "context";
 type ToolInputs = {
-  task_checkpoint: TaskSnapshot & {auto_continue?: boolean};
-  task_read: CancelInput;
+  task_checkpoint: TaskSnapshot & {auto_continue?: boolean;view?:TaskView};
+  task_read: CancelInput & {view?:TaskView;section?:"completed"|"next"|"references";offset:number;limit:number};
   task_list: TaskListing;
   task_finish: CancelInput;
   task_cancel: CancelInput;
@@ -79,36 +83,75 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
   }).strict();
   const taskIdSchema = z.string().regex(/^task-[a-z0-9-]{6,80}$/u);
   const snapshotSchema = {
-    title: z.string().min(1).max(160),
-    objective: z.string().min(1).max(12 * 1024),
-    completed: z.array(z.string().min(1).max(1024)).max(64).default([]),
-    next: z.array(z.string().min(1).max(1024)).max(64).default([]),
-    references: z.array(referenceSchema).max(32).default([]),
+    title: z.string().min(1).max(160).optional().describe("Required for a new task or full snapshot; omitted delta preserves title."),
+    objective: z.string().min(1).max(12 * 1024).optional().describe("Required for a new task or full snapshot; omitted delta preserves objective."),
+    context: z.string().max(8192).optional().describe("Maintain a concise working summary of critical decisions, constraints, blockers and older evidence. Replace explicitly; omitted preserves it."),
+    completed: z.array(z.string().min(1).max(1024)).max(128).optional().describe("Full snapshot replaces the list; delta appends only newly completed items."),
+    next: z.array(z.string().min(1).max(1024)).max(64).optional().describe("Replace remaining steps; omitted delta preserves. Required when arming continuation."),
+    references: z.array(referenceSchema).max(32).optional().describe("Full snapshot replaces references; delta appends distinct references."),
+    mode: z.enum(["snapshot","delta"]).default("snapshot").describe("Prefer delta for an existing task; snapshot creates or explicitly replaces the full task."),
+    expected_revision: z.number().int().min(1).optional().describe("Required for delta: checkpointRevision from the current task read. Rejects stale edits."),
   };
-  const jsonResult = (value:unknown):ToolResult => ({ content: [{ type: "text", text: JSON.stringify(value, null, 2) }] });
+  const jsonResult = (value:unknown):ToolResult => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
+  const viewSchema = z.enum(["full","context"]).default("full").describe("Context view includes maintained summary, at least five recent completed items and all work not yet covered by the summary; full requests every detail, with explicit section pagination for oversized capsules.");
+  const projectView = (value:unknown,view:TaskView="full"):unknown => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const task = value as Record<string,unknown>;
+    if(!Array.isArray(task.completed))return value;
+    const total=task.completed.length;
+    const coverage=typeof task.contextCoveredCompleted==="number"?task.contextCoveredCompleted:0;
+    // If a summary was not refreshed, retain all work since its last coverage,
+    // even when that exceeds five recent entries. Never auto-summarize data.
+    const omitted=view==="context"&&typeof task.context==="string"&&task.context.trim()
+      ?Math.max(0,Math.min(coverage,total-5)):0;
+    const projected:Record<string,unknown>=omitted?{...task,completed:task.completed.slice(omitted),completedCount:total,
+      omittedCompletedCount:omitted,view:"context",historyHint:"Read view=full or section=completed for all stored details; update context when older work can be compacted."}:{...task};
+    if(JSON.stringify(projected).length<=100_000)return projected;
+    // The existing transport has a hard 120k-character ceiling. On unusually
+    // large capsules provide explicit section pagination instead of broken JSON.
+    const omittedSections:string[]=[];
+    for(const section of ["completed","references","next"]){
+      if(JSON.stringify(projected).length<=100_000)break;
+      const items=task[section];
+      if(!Array.isArray(items)||items.length===0)continue;
+      projected[section]=[];
+      projected[section+"Count"]=items.length;
+      omittedSections.push(section);
+    }
+    return {...projected,view:"bounded",omittedSections,historyHint:"Response exceeded transport budget. Read task_read(section=completed/next/references,offset=0,limit=16) to retrieve each omitted section; stored data is unchanged."};
+  };
+  const sectionView=(value:unknown,section:"completed"|"next"|"references",offset:number,limit:number)=>{
+    const task=value as Record<string,unknown>;
+    const items=Array.isArray(task[section])?task[section]:[];
+    const start=Math.min(offset,items.length);
+    const selected=items.slice(start,start+limit);
+    return {taskId:task.taskId,checkpointRevision:task.checkpointRevision,section,offset:start,totalCount:items.length,items:selected,
+      nextOffset:start+selected.length<items.length?start+selected.length:null};
+  };
+
 
   registerRawTool("task_checkpoint", {
-    description: "Save a durable checkpoint for long-running work. If work remains when ending this turn, set auto_continue=true to arm the next hop on the exact task/chat binding, then send a normal final response. Updating invalidates older pending continuations. The saved checkpoint survives a failed arm.",
-    inputSchema: { task_id: taskIdSchema.optional(), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Use native inside Equinox Local Assistant, user in Your Browser, agent in Agent Browser; checkpointing never transfers an existing task to another context."), ...snapshotSchema, auto_continue: z.boolean().default(false).describe("Arm one bounded Auto Continue hop after saving this checkpoint; use only when work remains at turn end.") },
+    description: "Save a durable checkpoint for long-running work. For existing tasks use mode=delta, task_id, expected_revision, newly completed items, updated context and next steps; do not resend old history. If work remains when ending this turn, set auto_continue=true to arm the next hop on the exact task/chat binding, then send a normal final response. Updating invalidates older pending continuations. The saved checkpoint survives a failed arm.",
+    inputSchema: { task_id: taskIdSchema.optional(), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Use native inside Equinox Local Assistant, user in Your Browser, agent in Agent Browser; checkpointing never transfers an existing task to another context."), ...snapshotSchema, view:viewSchema, auto_continue: z.boolean().default(false).describe("Arm one bounded Auto Continue hop after saving this checkpoint; use only when work remains at turn end.") },
     annotations: { title: "Save task checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async (input) => {
-    const {auto_continue, ...snapshot} = input;
-    if (auto_continue && snapshot.next.length === 0) throw new Error("Auto Continue requires remaining work in next.");
+    const {auto_continue,view, ...snapshot} = input;
+    if (auto_continue && !snapshot.next?.length) throw new Error("Auto Continue requires remaining work in next.");
     const task = await store.checkpoint({ ...snapshot, taskId: snapshot.task_id });
     const bound = await autoContinueController.captureBinding(task.taskId, snapshot.chat_context);
-    if (!auto_continue) return jsonResult(bound);
+    if (!auto_continue) return jsonResult(projectView(bound,view));
     try {
-      return jsonResult(await autoContinueController.armBound({taskId:task.taskId,ttlMinutes:15,...(snapshot.chat_context ? {preferredContext:snapshot.chat_context} : {})}));
+      return jsonResult(projectView(await autoContinueController.armBound({taskId:task.taskId,ttlMinutes:15,...(snapshot.chat_context ? {preferredContext:snapshot.chat_context} : {})}),view));
     } catch (error) {
-      return jsonResult({checkpoint:await store.read(task.taskId),autoContinue:{status:"check_saved_state",error:(error instanceof Error ? error.message : String(error)).slice(0,500)}});
+      return jsonResult({checkpoint:projectView(await store.read(task.taskId),view),autoContinue:{status:"check_saved_state",error:(error instanceof Error ? error.message : String(error)).slice(0,500)}});
     }
   }, { capabilityDomain: "runtime" });
 
   registerRawTool("task_read", {
-    description: "Read one durable Task Capsule by id.",
-    inputSchema: { task_id: taskIdSchema },
+    description: "Read a durable Task Capsule. Context view includes the maintained working summary, current next steps, human input, references and recent completed work; use full for all stored details.",
+    inputSchema: { task_id: taskIdSchema, view:viewSchema, section:z.enum(["completed","next","references"]).optional().describe("Page one exact stored section, including older history."),offset:z.number().int().min(0).max(128).default(0),limit:z.number().int().min(1).max(16).default(16) },
     annotations: { title: "Read task checkpoint", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async ({ task_id }) => jsonResult(await store.read(task_id)), { capabilityDomain: "runtime" });
+  }, async ({ task_id,view,section,offset,limit }) => {const value=await store.read(task_id);return jsonResult(section?sectionView(value,section,offset,limit):projectView(value,view));}, { capabilityDomain: "runtime" });
 
   registerRawTool("task_list", {
     description: "List bounded recent Task Capsules, newest first.",

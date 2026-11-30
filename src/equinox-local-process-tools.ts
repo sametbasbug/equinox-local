@@ -13,6 +13,8 @@ type ToolInput = {
   cursor?: number;
   max_chars: number;
   strip_ansi: boolean;
+  query?: string;
+  max_matches: number;
   wait_ms: number;
   force: boolean;
   remove: boolean;
@@ -48,6 +50,7 @@ type ProcessManager = {
     stripAnsiCodes: boolean;
     waitMs: number;
   }) => Promise<{process: unknown; output: string; nextCursor: number}>;
+  searchLogs: (input: {processId:string;cursor?:number|undefined;maxChars:number;stripAnsiCodes:boolean;waitMs:number;query:string;maxMatches:number}) => Promise<unknown>;
   list: () => ManagedProcess[];
   waitForExit: (input: {processId: string; waitMs: number}) => Promise<unknown>;
   snapshotOutput: (input: {processId: string; maxChars: number; stripAnsiCodes: boolean}) => {
@@ -167,7 +170,24 @@ export function registerProcessTools({
   textResult,
   errorResult,
 }: ProcessToolsOptions = {} as ProcessToolsOptions) {
-  const processJsonResult = (value: unknown) => textResult(JSON.stringify(value, null, 2));
+  const processJsonResult = (value: unknown) => textResult(JSON.stringify(value));
+  const fitProcessRead=async(maxChars:number,read:(cap:number,first:boolean)=>Promise<unknown>)=>{
+    let cap=maxChars;
+    for(let first=true;;first=false){
+      const result=await read(cap,first);
+      if(JSON.stringify(result).length<=100_000)return result;
+      if(result&&typeof result==="object"&&!Array.isArray(result)){
+        const value=result as Record<string,unknown>;
+        if(value.process&&typeof value.process==="object"&&!Array.isArray(value.process)){
+          const {command:_command,args:_args,...process}=value.process as Record<string,unknown>;
+          const compact={...value,process,processCommandOmitted:true};
+          if(JSON.stringify(compact).length<=100_000)return compact;
+        }
+      }
+      if(cap<=1)throw new Error("Process result metadata exceeds transport budget.");
+      cap=Math.max(1,Math.floor(cap/2));
+    }
+  };
 
   registerTextTool(
     "process_start",
@@ -274,13 +294,15 @@ export function registerProcessTools({
     "process_logs",
     {
       description:
-        "Yönetilen arka plan sürecinin birleştirilmiş stdout ve stderr çıktısını kararlı cursor değeriyle okur; isteğe bağlı olarak kısa süre yeni log bekler.",
+        "Read retained chronological stdout/stderr using a raw cursor, including truncated completed terminal_exec results. Optional literal query returns matching line previews with raw cursor ranges and explicit truncation; no regex. Use nextCursor to page, cursorWasDropped to detect lost output.",
       inputSchema: {
         process_id: z.string().min(1).max(80),
         cursor: z.number().int().min(0).optional(),
         max_chars: z.number().int().min(1).max(160_000).default(40_000),
         strip_ansi: z.boolean().default(true),
         wait_ms: z.number().int().min(0).max(10_000).default(0),
+        query: z.string().min(1).max(256).regex(/^[^\r\n\u0000]+$/u).optional().describe("Case-sensitive literal line search within the retained buffer."),
+        max_matches: z.number().int().min(1).max(100).default(20).describe("Maximum matching lines when query is supplied."),
       },
       annotations: {
         title: "Arka plan süreci loglarını oku",
@@ -290,17 +312,13 @@ export function registerProcessTools({
         openWorldHint: false,
       },
     },
-    async ({ process_id, cursor, max_chars, strip_ansi, wait_ms }) => {
+    async ({ process_id, cursor, max_chars, strip_ansi, wait_ms, query, max_matches }) => {
       try {
-        return processJsonResult(
-          await processManager.readLogs({
-            processId: process_id,
-            cursor,
-            maxChars: max_chars,
-            stripAnsiCodes: strip_ansi,
-            waitMs: wait_ms,
-          }),
-        );
+        if (!agentAccess.terminal) throw new Error("Terminal ve süreç erişimi Control Center'da kapalı.");
+        return processJsonResult(await fitProcessRead(max_chars,async(cap,first)=>{
+          const options={processId:process_id,cursor,maxChars:cap,stripAnsiCodes:strip_ansi,waitMs:first?wait_ms:0};
+          return query===undefined?processManager.readLogs(options):processManager.searchLogs({...options,query,maxMatches:max_matches});
+        }));
       } catch (error) {
         return errorResult(error);
       }
@@ -329,26 +347,18 @@ export function registerProcessTools({
     },
     async ({ process_id, wait_ms, max_chars, strip_ansi }) => {
       try {
+        if (!agentAccess.terminal) throw new Error("Terminal ve süreç erişimi Control Center'da kapalı.");
         await processManager.waitForExit({
           processId: process_id,
           waitMs: wait_ms,
         });
-        const snapshot = processManager.snapshotOutput({
-          processId: process_id,
-          maxChars: max_chars,
-          stripAnsiCodes: strip_ansi,
-        });
-        const completed = snapshot.process.running === false;
-        return processJsonResult({
-          ok: true,
-          completed,
-          waitExpired: !completed && wait_ms > 0,
-          process: snapshot.process,
-          nextCursor: snapshot.nextCursor,
-          combinedOutput: snapshot.combinedOutput,
-          combinedOutputTruncated: snapshot.combinedOutputTruncated,
-          combinedOutputDroppedChars: snapshot.combinedOutputDroppedChars,
-        });
+        return processJsonResult(await fitProcessRead(max_chars,async(cap)=>{
+          const snapshot=processManager.snapshotOutput({processId:process_id,maxChars:cap,stripAnsiCodes:strip_ansi});
+          const completed=snapshot.process.running===false;
+          return {ok:true,completed,waitExpired:!completed&&wait_ms>0,process:snapshot.process,
+            nextCursor:snapshot.nextCursor,combinedOutput:snapshot.combinedOutput,
+            combinedOutputTruncated:snapshot.combinedOutputTruncated,combinedOutputDroppedChars:snapshot.combinedOutputDroppedChars};
+        }));
       } catch (error) {
         return errorResult(error);
       }

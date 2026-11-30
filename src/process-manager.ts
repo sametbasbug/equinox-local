@@ -23,6 +23,7 @@ type Session={
  waiters:Set<Waiter>;exitPromise:Promise<void>|null;resolveExit:(()=>void)|null;
  leaderExited:boolean;leaderClosed:boolean;leaderExitCode:number|null;leaderSignal:string|null;
  groupMonitorTimer:ReturnType<typeof setTimeout>|null;groupProbeErrorNotified:boolean;
+ resultExpiresAt?:number;resultExpiryTimer?:ReturnType<typeof setTimeout>;
 };
 type StartOptions={projectId:string;projectName:string;cwd:string;command:string;args?:string[];purpose?:string;
  env?:NodeJS.ProcessEnv;label?:string;expectedPorts?:number[]};
@@ -55,6 +56,8 @@ const DEFAULT_MAX_RETAINED_PROCESSES = 32;
 const DEFAULT_MAX_BUFFER_CHARS = 4_000_000;
 const DEFAULT_READ_MAX_CHARS = 40_000;
 const DEFAULT_GROUP_POLL_MS = 100;
+const COMPLETED_RESULT_TTL_MS = 15 * 60 * 1000;
+const MAX_COMPLETED_RESULTS = 8;
 
 function stripAnsi(value:string):string {
   return value
@@ -96,6 +99,7 @@ function publicProcess(session:Session) {
     cursor: session.totalCursor,
     bufferedChars: session.buffer.length,
     droppedChars: session.droppedChars,
+    ...(session.resultExpiresAt === undefined ? {} : {outputRetainedUntil:toIso(session.resultExpiresAt)}),
   };
 }
 
@@ -207,9 +211,18 @@ export function createProcessManager({
     void Promise.resolve(onEvent(event)).catch(() => {});
   };
 
+  const removeSession = (session:Session):void => {
+    if (session.resultExpiryTimer) clearTimeout(session.resultExpiryTimer);
+    sessions.delete(session.id);
+  };
+
   const getSession = (processId:string):Session => {
     const session = sessions.get(processId);
 
+    if (session?.resultExpiresAt !== undefined && session.resultExpiresAt <= now()) {
+      removeSession(session);
+      throw new Error("Retained terminal output has expired.");
+    }
     if (!session) {
       throw new Error(`Yönetilen süreç bulunamadı: ${processId}`);
     }
@@ -410,7 +423,7 @@ export function createProcessManager({
       sessions.size >= maxRetainedProcesses &&
       removable.length > 0
     ) {
-      sessions.delete(removable.shift()!.id);
+      removeSession(removable.shift()!);
     }
   };
 
@@ -713,6 +726,55 @@ export function createProcessManager({
     };
   };
 
+  // Quick commands normally disappear immediately. Keep only explicitly requested
+  // or response-truncated completed commands in the existing in-memory buffer.
+  const retainCompletedOutput = (processId:string) => {
+    const session = getSession(processId);
+    if (session.running || session.purpose !== "terminal_exec") throw new Error("Only completed terminal results may be retained.");
+    const retained = [...sessions.values()].filter(item=>item.resultExpiresAt!==undefined && item.id!==session.id)
+      .sort((a,b)=>a.resultExpiresAt!-b.resultExpiresAt!);
+    while(retained.length>=MAX_COMPLETED_RESULTS) removeSession(retained.shift()!);
+    if(session.resultExpiryTimer) clearTimeout(session.resultExpiryTimer);
+    session.resultExpiresAt=now()+COMPLETED_RESULT_TTL_MS;
+    session.resultExpiryTimer=setTimeout(()=>{
+      if(sessions.get(session.id)===session) removeSession(session);
+    },COMPLETED_RESULT_TTL_MS);
+    session.resultExpiryTimer.unref?.();
+    return {processId:session.id,baseCursor:session.baseCursor,nextCursor:session.totalCursor,
+      bufferedChars:session.buffer.length,droppedChars:session.droppedChars,
+      retainedUntil:toIso(session.resultExpiresAt),retention:"memory-only; expires, evicts at capacity, or clears on runtime restart"};
+  };
+
+  const searchLogs = async ({processId,cursor,maxChars=8000,stripAnsiCodes=true,waitMs=0,query,maxMatches=20}:LogOptions & {query:string;maxMatches?:number}) => {
+    const session=getSession(processId);
+    const requestedCursor=cursor??session.baseCursor;
+    await waitForData(session,requestedCursor,waitMs);
+    const effectiveCursor=Math.min(session.totalCursor,Math.max(requestedCursor,session.baseCursor));
+    let offset=effectiveCursor-session.baseCursor;
+    let remaining=maxChars;
+    const matches:Array<{cursor:number;endCursor:number;text:string;textTruncated:boolean}>=[];
+    while(offset<session.buffer.length && matches.length<maxMatches && remaining>0){
+      const newline=session.buffer.indexOf("\n",offset);
+      const end=newline<0?session.buffer.length:newline+1;
+      const raw=session.buffer.slice(offset,end);
+      const line=stripAnsiCodes?stripAnsi(raw):raw;
+      const match=line.indexOf(query);
+      if(match>=0){
+        const cap=Math.min(1000,remaining);
+        const start=Math.max(0,Math.min(match-Math.floor(cap/4),line.length-cap));
+        const preview=line.slice(start,start+cap);
+        matches.push({cursor:session.baseCursor+offset,endCursor:session.baseCursor+end,
+          text:preview,textTruncated:start>0||start+preview.length<line.length});
+        remaining-=preview.length;
+      }
+      offset=end;
+    }
+    const nextCursor=session.baseCursor+offset;
+    return {process:publicProcess(session),requestedCursor,effectiveCursor,
+      cursorWasDropped:requestedCursor<session.baseCursor,nextCursor,
+      hasMore:nextCursor<session.totalCursor,query,matches};
+  };
+
   const waitForExit = async ({processId,waitMs=0}:WaitOptions):Promise<PublicProcess> => {
     const session = getSession(processId);
     if (!Number.isInteger(waitMs) || waitMs < 0) {
@@ -859,7 +921,7 @@ export function createProcessManager({
     const result = publicProcess(session);
 
     if (remove && !session.running) {
-      sessions.delete(processId);
+      removeSession(session);
     }
 
     return result;
@@ -892,6 +954,8 @@ export function createProcessManager({
     start,
     list,
     readLogs,
+    searchLogs,
+    retainCompletedOutput,
     waitForExit,
     snapshotOutput,
     stop,
