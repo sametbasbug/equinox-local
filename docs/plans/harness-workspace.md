@@ -1,0 +1,18 @@
+# Harness workspace and context efficiency
+
+## Objective
+
+Reduce the operational load on the model while keeping one canonical runtime, one permission policy, one task store and one native Assistant. The model host remains ChatGPT: no promise of direct model context compaction, token accounting, system injection or a new agent loop.
+
+## Work plan
+
+1. **Task context.** Extend the existing Task Capsule with revision-checked delta updates (append newly completed work and references, replace only changed fields), an explicit maintained working summary and a compact agent read. Retain full snapshots for compatibility, historical details within the existing bounded state, exact human input and next steps, full UI/CLI reads, and exact continuation/fresh-resume guards. If a summary is absent or insufficient, do not silently discard history. Preserve old records and reject stale updates. Measure request/result sizes.
+2. **Tool results.** Reuse managed process output buffers/cursors, including quick completed commands when output is truncated. Provide bounded reread and literal line search with explicit omitted/dropped metadata, limited retention and no separate indefinite transcript store. Preserve chronological stdout/stderr, errors, permissions and command history. No model-generated "error summary" presented as deterministic fact. Prefer actual diagnostic lines and exact ranges.
+3. **Project awareness.** Provide one optional read-only project context operation using the existing project access resolver. Return fresh Git status, bounded discovered instructions, manifests and declared build/check commands, and optionally an explicitly requested source-backed Brain context. No automatic command execution, dependency install, secret reads, or silent cross-project access; treat file/memory content as untrusted data and respect deeper AGENTS.md for actual edits.
+4. **Harness analytics.** Instrument the existing invocation and event path with bounded local metadata only (operation, duration, size, success/uncertain status, timestamp, continuation events). No command contents, transcripts, tool arguments, credentials or external telemetry. Use existing observability storage and expose practical aggregates; distinguish actual calls from retries, and payload sizes from model tokens. No background telemetry service.
+5. **Task panel.** Add a compact on-demand right-side Assistant panel using current exact-conversation task binding and existing task/process/event/command-history sources. Show objective, next steps, completed work, continuation, current activity, and measured local analytics with bounded refresh. Never select another conversation's task by recency, infer progress, alter the ChatGPT draft or start another task engine. Keep main chat fully usable when closed; use existing native IPC and permissions.
+6. **Parallel reads.** First measure where independent work still requires multiple model calls. Prefer existing host parallelism and project context composition. Only if real benefit remains, add a small allowlisted read-only batch (bounded item count, time/output, independent errors, same permissions, no recursive dispatch or arbitrary commands). Document why any new surface is necessary.
+
+## Verification
+
+Use actual connector, native Assistant and existing build/type/static/security checks. No new repository tests. Keep at most one feature branch and one worktree in addition to main. Consolidate CI before merge; verify actual installed Mac Factory exact SHA. Windows live validation deferred by maintainer until later. No unrequested public release. Save decisions and results in shared Brain. Record unresolved limitations explicitly.
