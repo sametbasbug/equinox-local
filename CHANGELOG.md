@@ -6,6 +6,7 @@
 - Add reviewed, scoped SKILL.md entry documents, related read-only folder associations, and opt-in one-time or recurring scheduled task instructions.
 - Add a scoped MCP Plugin Manager for reviewed Streamable HTTP endpoints and opt-in ChatGPT development connector metadata refresh with manual provider approval. No automatic package execution or additional account permissions.
 - Keep the Tasks list visible while scrolling long task detail, and refresh connector status only on the visible Plugins page without discarding enrollment drafts.
+- Preserve exact-step Telegram human-step controls in outbound task cards, including their revision fingerprint and the existing callback byte limit.
 
 - Restore managed Main uninstall access in setup and Safety, align onboarding credential fields, and restore the Assistant composer, compact home suggestions and square sidebar seam using the current ChatGPT layout and scoped user-origin geometry overrides.
 
