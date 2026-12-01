@@ -10,11 +10,22 @@ const sources = Object.freeze({
     "continuation.identity_changed": "auto-continue",
     "continuation.inspect_retry": "auto-continue",
     "continuation.inspect_recovered": "auto-continue",
+    "continuation.guard_failed": "auto-continue",
     "fresh_resume.prepared": "task-capsule",
     "fresh_resume.mutation_reserved": "task-capsule",
     "fresh_resume.confirmed": "task-capsule",
     "fresh_resume.cancelled": "task-capsule",
     "fresh_resume.ambiguous": "task-capsule",
+    "fresh_resume.browser_started": "fresh-chat-resume",
+    "fresh_resume.browser_failed": "fresh-chat-resume",
+    "fresh_resume.guard_failed": "fresh-chat-resume",
+});
+// These event producers report the error separately. Use their matching saved
+// reason codes, including for events already retained before this projection.
+const eventReasons = Object.freeze({
+    "continuation.guard_failed": "delivery_guard_failed",
+    "fresh_resume.browser_failed": "browser_transition_ambiguous_error",
+    "fresh_resume.guard_failed": "resume_guard_failed",
 });
 const reasons = new Set([
     "composer_not_empty", "human_interruption", "turn_identity_unavailable", "conversation_changed",
@@ -23,7 +34,8 @@ const reasons = new Set([
     "duplicate_delivery_prevented", "delivery_guard_failed", "ttl_expired", "runtime_restart_ambiguous_delivery",
     "runtime_restart_ambiguous_resume", "emergency_stop", "emergency_stop_during_creating",
     "agent_cancelled", "agent_abandoned", "task_completed", "task_cancelled", "chat_rebound", "human_input_received", "human_step_requested", "steering_cancelled", "steering_binding_changed", "task_sleeping",
-    "resume_guard_failed", "browser_transition_unconfirmed", "duplicate_transition_prevented",
+    "resume_guard_failed", "browser_source_unavailable", "browser_transition_ambiguous_error",
+    "browser_transition_unconfirmed", "duplicate_transition_prevented", "human_cancelled", "chat_capacity_waiting", "assistant_turn_active",
 ]);
 function reasonCode(value) {
     if (typeof value !== "string" || !value)
@@ -54,7 +66,7 @@ export async function taskRecoveryHistory(task, query, now = Date.now(), limit =
     const admitted = rows.filter(e => sources[e.type] === e.component);
     const events = admitted.slice(0, limit).map(e => {
         const d = e.details && typeof e.details === "object" ? e.details : {};
-        return { type: e.type, at: timestamp(e.timestamp), reason: reasonCode(d.reason),
+        return { type: e.type, at: timestamp(e.timestamp), reason: reasonCode(d.reason ?? eventReasons[e.type]),
             checkpointRevision: Number.isInteger(d.checkpointRevision) ? d.checkpointRevision : null,
             hop: Number.isInteger(d.hop) ? d.hop : null };
     });

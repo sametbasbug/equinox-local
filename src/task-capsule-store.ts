@@ -708,8 +708,6 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(!Number.isSafeInteger(expectedRevision)||expectedRevision!==record.checkpointRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
     const prior=record.plan?.revision??0;
     if(!Number.isSafeInteger(expectedPlanRevision)||expectedPlanRevision!==prior)throw new Error("Task plan revision changed. Read the task before updating its plan.");
-    assertDeliveryNotCommitted(record,"update task plan");
-    assertFreshResumeNotUnresolved(record,"update task plan");
     const normalized=normalizePlanSteps(steps);
     if(prior>=Number.MAX_SAFE_INTEGER)throw new Error("Task plan revision limit reached.");
     // A cleared plan retains its revision, so old writers cannot recreate it.
@@ -749,8 +747,6 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const step=record.humanStep;
     if(!step||step.stepId!==stepId||step.status!=="open")throw new Error("The open human step changed. Refresh before responding.");
     if(!["done","skipped"].includes(outcome))throw new Error("Human step resolution is invalid.");
-    assertDeliveryNotCommitted(record,"resolve a human step");
-    assertFreshResumeNotUnresolved(record,"resolve a human step");
     const timestamp=iso(now());
     const updated:Capsule={...record,humanStep:{...step,status:outcome,resolvedAt:timestamp,resolutionSource:"local",
       ...(note===undefined?{}:{note:boundedText(note,{label:"human step note",maxBytes:2048,allowEmpty:true})})},
@@ -833,6 +829,15 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     await initialize();
     return [...records.values()].filter(record=>record.schedule&&record.status==="active"&&(record.schedule.enabled||schedulePending(record.schedule))).map(publicTask);
   };
+  const canArmQueuedSteering=(record:Capsule)=>record.status==="active"&&Boolean(record.chatBinding)&&
+    !record.worker&&!record.humanInput&&record.humanStep?.status!=="open"&&
+    !inFlight(record)&&record.continuation?.status!=="armed"&&
+    !["prepared","creating","ambiguous"].includes(record.freshResume?.status??"")&&
+    record.schedule?.last?.status!=="queued"&&steeringPending(record.steering);
+  const queuedSteeringTasks=async()=>{
+    await initialize();
+    return activeRecords().filter(canArmQueuedSteering).map(record=>record.taskId);
+  };
   const admissionSnapshot=async()=>{
     await initialize();
     return {occupied:activeRecords().filter(inFlight).length,queued:queued().length};
@@ -862,8 +867,10 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(record.worker&&record.worker.revision!==expectedWorkerRevision)throw admissionError("Worker revision changed or the request is missing its revision.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
     assertDeliveryNotCommitted(record,"start a managed chat operation");
     assertNoLiveFreshResume(record,"start a managed chat operation");
-    if(record.continuation?.status==="armed"||steeringBlocked(record.steering))
-      throw admissionError("Resolve pending continuation or steering before a separate chat send.","TASK_ADMISSION_BLOCKED");
+    if(record.continuation?.status==="armed")
+      throw admissionError("Resolve the armed continuation before a separate chat send.","TASK_ADMISSION_BLOCKED");
+    if(kind==="start"&&steeringBlocked(record.steering))
+      throw admissionError("Pending steering belongs to the saved conversation.","TASK_ADMISSION_BLOCKED");
     if(kind==="start"?Boolean(record.chatBinding):!binding||JSON.stringify(record.chatBinding)!==JSON.stringify(normalizeChatBinding(binding)))
       throw admissionError("Managed chat operation does not match the saved conversation.","TASK_ADMISSION_BLOCKED");
     assertAdmissionAwake(record);
@@ -1045,6 +1052,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
           binding.tabId!==target.tabId||binding.conversationId!==target.conversationId||binding.canonicalUrl!==target.canonicalUrl)
         throw new Error("The saved task conversation binding changed before continuation was armed.");
       if(record.continuation?.status==="armed")throw new Error("A continuation is already armed for this checkpoint.");
+      if(!steeringOnly&&(record.humanInput||record.humanStep?.status==="open"))throw new Error("Continuation is waiting for human input.");
     }
     assertDeliveryNotCommitted(record,"arm Auto Continue");
     const previous=record.continuation;
@@ -1066,6 +1074,10 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > MAX_TTL_MINUTES) throw new Error(`Auto Continue TTL must be between 1 and ${MAX_TTL_MINUTES} minutes.`);
     if (!Number.isInteger(hop) || hop < 1 || hop > 100) throw new Error("Auto Continue hop must be between 1 and 100.");
     const normalizedTarget=normalizeContinuationTarget(target);
+    if(steeringOnly&&!scheduledOccurrenceId){
+      if(!canArmQueuedSteering(record))throw new Error("Queued steering is waiting for the saved task.");
+      await assertAutomaticCapacity(record,"continuation");
+    }
     const armedAtMs = now();
     if(normalizedTarget&&!record.chatBinding)record.chatBinding=normalizeChatBinding(normalizedTarget);
     record.continuation = { ...(steeringOnly?{steeringOnly:true}:{}), continuationId: `cont-${randomId()}`, status: "armed", checkpointRevision: record.checkpointRevision, armedAt: iso(armedAtMs), expiresAt: iso(armedAtMs + ttlMinutes * 60_000), chainId: chainId || `chain-${randomId()}`, hop, target: normalizedTarget, reason: null };
@@ -1075,15 +1087,20 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     emit({ component: "task-capsule", type: "continuation.armed", severity: "info", status: "armed", message: "Auto Continue was armed for a Task Capsule.", details: { taskId: record.taskId, continuationId: record.continuation.continuationId, checkpointRevision: record.checkpointRevision, hop } });
     return publicTask(record);
   });
-  const cancelContinuation = (taskId:string,reason="cancelled") => withMutation(async () => {
+  const cancelContinuation = (taskId:string,reason="cancelled",expectedContinuationId?:string) => withMutation(async () => {
     await initialize();
     const record = requireTask(taskId);
     const normalizedReason = boundedText(String(reason), { label: "continuation cancellation reason", maxChars: 120 });
+    if(expectedContinuationId&&(record.continuation?.continuationId!==expectedContinuationId||record.continuation.status!=="armed"))return publicTask(record);
     assertDeliveryNotCommitted(record, "cancel Auto Continue");
-    if (!clearContinuation(record, normalizedReason)) return publicTask(record);
-    record.updatedAt = iso(now());
+    const cancelled=clearContinuation(record,normalizedReason);
+    const timestamp=iso(now());
+    const steering=reason==="human_cancelled"?cancelQueuedSteering(record.steering,timestamp):record.steering;
+    if(!cancelled&&steering===record.steering)return publicTask(record);
+    record.steering=steering;
+    record.updatedAt=timestamp;
     await persist(record);
-    emitContinuationState(record);
+    if(cancelled)emitContinuationState(record);
     return publicTask(record);
   });
   const cancelAllContinuations = (reason = "emergency_stop") => withMutation(async () => {
@@ -1093,9 +1110,9 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       const cancelled=clearContinuation(record,reason);
       const goal=record.goal&&record.status==="active"?pauseGoalForStop(record.goal):record.goal;
       const schedule=reason==="emergency_stop"&&record.schedule?disableSchedule(record.schedule):record.schedule;
-      const scheduledItem=reason==="emergency_stop"&&record.schedule?.last?.steeringId?record.steering?.items.find(item=>item.id===record.schedule!.last!.steeringId&&item.status==="queued"):undefined;
-      if(!cancelled&&goal===record.goal&&schedule===record.schedule&&!scheduledItem)continue;
-      if(scheduledItem)record.steering=cancelSteering(record.steering,scheduledItem.id,iso(now()));
+      const steering=reason==="emergency_stop"?cancelQueuedSteering(record.steering,iso(now())):record.steering;
+      if(!cancelled&&goal===record.goal&&schedule===record.schedule&&steering===record.steering)continue;
+      record.steering=steering;
       record.schedule=schedule;
       record.goal=goal;
       record.updatedAt=iso(now());await persist(record);changed.push(record.taskId);if(cancelled)emitContinuationState(record);
@@ -1309,7 +1326,9 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       await persist(updated);records.set(taskId,updated);emitContinuationState(updated);
       throw new Error("Continuation reservation no longer matches the saved task.");
     }
-    if(record.schedule?.last?.armId===continuationId&&record.humanInput)throw new Error("Scheduled delivery is waiting for human input.");
+    if(continuation.steeringOnly&&(record.humanInput||
+        (record.schedule?.last?.armId!==continuationId&&record.humanStep?.status==="open")))
+      throw new Error("Queued delivery is waiting for human input.");
     const goalDirected=!continuation.steeringOnly&&record.goal&&!["reached","stopped"].includes(record.goal.status);
     if(goalDirected&&record.goal){
       if(goalExhausted(record.goal,now())&&record.goal.status==="running"){
@@ -1390,5 +1409,5 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     }
     return { resumable, retired };
   });
-  return Object.freeze({ initialize, checkpoint, updateGoal, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, configureSchedule,cancelSchedule,queueScheduledOccurrence,scheduledTasks, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+  return Object.freeze({ initialize, checkpoint, updateGoal, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, queuedSteeringTasks, configureSchedule,cancelSchedule,queueScheduledOccurrence,scheduledTasks, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

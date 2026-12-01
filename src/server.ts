@@ -1684,20 +1684,6 @@ const turnBudgetController:RuntimeBoundary = createTurnBudgetController({
   resolveTurnIdentity: resolveTurnBudgetIdentity,
 });
 await turnBudgetController.initialize();
-// Poll the lightweight Browser turn-state observer even when Control Center
-// is closed and no Equinox tool has been called. Fallback stays tool-driven.
-let turnBudgetObservationBusy = false;
-setInterval(() => {
-  if (turnBudgetObservationBusy) return;
-  turnBudgetObservationBusy = true;
-  void (async()=>{
-    if(turnBudgetController.snapshot().enabled)await turnBudgetController.refreshSnapshot();
-    else if(await pluginCatalog.shouldObserveBrowser())await resolveTurnBudgetIdentity();
-  })().catch(() => {}).finally(() => {
-    turnBudgetObservationBusy = false;
-  });
-}, 3_000).unref?.();
-
 async function listProjectWorktrees(projectId:RuntimeBoundary) {
   const project = await resolveProjectContext(projectId);
   const result = await runGitWithCode(
@@ -1889,6 +1875,21 @@ const autoContinueController:RuntimeBoundary = createAutoContinueController({
   onEvent: recordRuntimeEvent,
   getMaxChainHops: () => turnBudgetController.snapshot().autoContinueMaxHops,
 });
+// Reuse the Browser observer poll for queued steering even when Control Center
+// is closed. Each controller owns its work and suppresses overlapping polls.
+let turnBudgetObservationBusy = false;
+setInterval(() => {
+  void autoContinueController.pollSteering().catch(() => {});
+  if (turnBudgetObservationBusy) return;
+  turnBudgetObservationBusy = true;
+  void (async()=>{
+    if(turnBudgetController.snapshot().enabled)await turnBudgetController.refreshSnapshot();
+    else if(await pluginCatalog.shouldObserveBrowser())await resolveTurnBudgetIdentity();
+  })().catch(() => {}).finally(() => {
+    turnBudgetObservationBusy = false;
+  });
+}, 3_000).unref?.();
+
 const taskScheduleController=createTaskScheduleController({
   store:taskCapsuleStore,isPaused:()=>agentControl.snapshot().paused,
   withTaskLock:(taskId,action)=>withMutationLocks(["agent-control","task:"+taskId],action),
@@ -1908,11 +1909,15 @@ const telegramChatBridgeController:RuntimeBoundary = createTelegramChatBridgeCon
 // Human resolution is a local desktop action.
 async function resolveHumanTaskStep(taskId:string,body:RuntimeBoundary){
   return withMutationLocks([`task:${taskId}`],async()=>{
+    const before=body.resume?await taskCapsuleStore.readInternal(taskId):null;
     const task=await taskCapsuleStore.resolveHumanStep({taskId,stepId:body.stepId,expectedRevision:body.expectedRevision,outcome:body.outcome,...(body.note===undefined?{}:{note:body.note})});
     if(!body.resume)return {task,resume:"manual"};
+    if(!before?.chatBinding||agentControl.snapshot().paused||task.humanInput||
+        task.admission?.bridge?.status==="reserved"||task.continuation?.status==="delivering"||
+        ["prepared","creating","ambiguous"].includes(task.freshResume?.status??""))return {task,resume:"not_confirmed"};
     if(task.continuation?.status==="armed")return {task,resume:"armed"};
     try{
-      await autoContinueController.armBound({taskId,ttlMinutes:15,expectedRevision:task.checkpointRevision});
+      await autoContinueController.armBound({taskId,ttlMinutes:15,expectedRevision:task.checkpointRevision,expectedBinding:before.chatBinding});
       return {task:await taskCapsuleStore.read(taskId),resume:"armed"};
     }catch{
       // The human decision was already committed. Never replay it or send
@@ -1922,26 +1927,10 @@ async function resolveHumanTaskStep(taskId:string,body:RuntimeBoundary){
   });
 }
 async function updateHumanTaskSteering(taskId:string,body:RuntimeBoundary){
-  return withMutationLocks([`task:${taskId}`],async()=>{
-    let task;
-    if(body.action==="arm"){
-      task=await taskCapsuleStore.read(taskId);
-      if(task.status!=="active"||task.checkpointRevision!==body.expectedRevision||(task.steering?.revision??0)!==body.expectedSteeringRevision)
-        throw Object.assign(new Error("The saved task or steering queue changed. Refresh before continuing."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
-    }else task=await taskCapsuleStore.updateSteering({taskId,expectedRevision:body.expectedRevision,expectedSteeringRevision:body.expectedSteeringRevision,
-      action:body.action,text:body.text,itemId:body.itemId});
-    if(!["enqueue","arm"].includes(body.action))return {task,delivery:"saved"};
-    if(!task.steering?.items.some((item:RuntimeBoundary)=>item.status==="queued"))return {task,delivery:"saved"};
-    // An existing arm will reserve the queue atomically, provided the exact
-    // binding remains valid. A stopped/draft/paused task is not forced.
-    if(task.continuation?.status==="armed")return {task,delivery:"armed"};
-    try{
-      await autoContinueController.armBound({taskId,expectedRevision:task.checkpointRevision,ttlMinutes:15,steeringOnly:true});
-      return {task:await taskCapsuleStore.read(taskId),delivery:"armed"};
-    }catch{
-      return {task:await taskCapsuleStore.read(taskId),delivery:"queued"};
-    }
-  });
+  return withMutationLocks([`task:${taskId}`],async()=>({
+    task:await taskCapsuleStore.updateSteering({taskId,expectedRevision:body.expectedRevision,expectedSteeringRevision:body.expectedSteeringRevision,
+      action:body.action,text:body.text,itemId:body.itemId}),
+  }));
 }
 // The existing bridge performs the actual browser mutation. Persist one
 // shared task reservation first; an unknown outcome leaves an unconfirmed receipt.
@@ -2001,7 +1990,7 @@ async function updateManagedTaskAdmission(taskId:string,body:RuntimeBoundary){
     if(task.checkpointRevision!==body.expectedRevision||(task.admission?.revision??0)!==body.expectedAdmissionRevision)
       throw Object.assign(new Error("The saved task or admission changed. Refresh first."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
     if(body.action==="start"){
-      if(task.chatBinding)throw new Error("This task already owns a conversation.");
+      if(!task.worker||task.chatBinding)throw new Error("Only an unbound worker can start from Tasks.");
       const result=await startManagedTaskChat({taskId,checkpointRevision:task.checkpointRevision,expectedAdmissionRevision:body.expectedAdmissionRevision},true);
       return {task:await taskCapsuleStore.read(taskId),started:result.confirmed===true};
     }

@@ -2502,6 +2502,8 @@ function freshResumeReasonMessage(freshResume) {
             return "Emergency Stop cancelled the handoff before browser mutation. The saved checkpoint is still available.";
         if (reason === "checkpoint_changed")
             return "The task checkpoint changed, so the pending fresh-chat handoff was cancelled. The latest checkpoint is ready to continue.";
+        if (reason === "browser_source_unavailable")
+            return "The source browser for the handoff was unavailable.";
         return "The fresh-chat handoff was cancelled before browser mutation. The saved checkpoint is still available.";
     }
     return "";
@@ -2585,8 +2587,8 @@ function renderAdmission(task, editable) {
     const uncertain = task?.admission?.lastUncertainBridge;
     const workerBound = Boolean(task?.worker && task.chatBinding);
     $("task-admission-section").hidden = task?.status !== "active" ||
-        Boolean(task.chatBinding && !workerBound && !reserved && !uncertain);
-    $("task-admission-start").hidden = Boolean(task?.chatBinding) || reserved;
+        !task.worker && !reserved && !uncertain;
+    $("task-admission-start").hidden = !task?.worker || workerBound || reserved;
     $("task-admission-start").disabled = !editable || reserved;
     $("task-admission-wake").hidden = !workerBound || !sleeping;
     $("task-admission-wake").disabled = !editable || reserved;
@@ -2597,7 +2599,7 @@ function renderAdmission(task, editable) {
 }
 async function changeAdmission(action) {
     const task = currentTaskRecord();
-    if (!task || task.status !== "active" || state.taskBusy || state.taskDraftDirty)
+    if (!task?.worker || task.status !== "active" || state.taskBusy || state.taskDraftDirty)
         return;
     state.taskBusy = true;
     state.taskReadGeneration += 1;
@@ -2607,7 +2609,7 @@ async function changeAdmission(action) {
         if (result.task?.taskId !== task.taskId)
             throw new Error("The managed admission could not be confirmed.");
         replaceTaskInState(result.task);
-        showToast(result.started ? "Saved task started." : action === "sleep" ? "Worker sleeping." : "Worker awake.");
+        showToast(action === "start" ? (result.started ? "Worker started." : "Worker start could not be confirmed.") : action === "sleep" ? "Worker sleeping." : "Worker awake.");
         clearError();
     }
     catch (error) {
@@ -2985,8 +2987,6 @@ async function resolveSelectedHumanStep(outcome) {
     const task = currentTaskRecord(), step = task?.humanStep;
     if (!task || task.status !== "active" || step?.status !== "open" || state.taskBusy || state.taskDraftDirty)
         return;
-    if (!window.confirm(localizeUiText(outcome === "done" ? "Confirm that you completed this step?" : "Skip this requested step?")))
-        return;
     const note = $("task-human-step-note").value;
     const resume = $("task-human-step-resume").checked;
     state.taskBusy = true;
@@ -3029,7 +3029,7 @@ function renderSteering(prefix, task, editable = false) {
     const uncertain = items.filter((i) => i.status === "ambiguous");
     const reserved = task?.admission?.bridge?.status === "reserved" || task?.continuation?.status === "delivering" || items.some((i) => i.status === "reserved");
     const writable = Boolean(active && editable && !reserved && !steeringBusy.has(prefix));
-    const canQueue = writable && !task.worker && Boolean(task.chatBinding || prefix === "assistant-steering");
+    const canQueue = writable && !task.worker && Boolean(task.chatBinding);
     setText(prefix + "-count", queued.length ? String(queued.length) + " " + localizeUiText("Queued") : uncertain.length ? localizeUiText("Unconfirmed") : "");
     const key = JSON.stringify([task?.taskId, task?.steering?.revision, state.language, writable]);
     if (steeringKeys.get(prefix) !== key) {
@@ -3064,10 +3064,8 @@ function renderSteering(prefix, task, editable = false) {
         list.scrollTop = scrollTop;
     }
     input.disabled = !canQueue;
-    const sendPending = !input.value.trim() && queued.length > 0 && task.continuation?.status !== "armed";
-    $(prefix + "-enqueue").disabled = !canQueue || (!input.value.trim() && !sendPending);
-    setText(prefix + "-enqueue", sendPending ? "Send pending" : "Send instruction");
-    setText(prefix + "-note", reserved ? "Delivery reserved. Wait for confirmation." : queued.length && task.continuation?.status === "armed" ? "Waiting for the saved turn to finish." : queued.length ? "Instructions are saved for the next safe send." : uncertain.length ? "An earlier steering send could not be confirmed. It will not be replayed." : !canQueue && active ? "Open a verified saved conversation to queue instructions." : "Up to 1,200 characters per instruction; 1,400 pending in total.");
+    $(prefix + "-enqueue").disabled = !canQueue || !input.value.trim();
+    setText(prefix + "-note", reserved ? "Delivery reserved. Wait for confirmation." : queued.length ? "Instructions will send when the saved conversation is ready." : uncertain.length ? "An earlier steering send could not be confirmed. It will not be replayed." : !canQueue && active ? "Open a verified saved conversation to queue instructions." : "Up to 1,200 characters per instruction; 1,400 pending in total.");
 }
 async function changeSteering(prefix, action, itemId) {
     const view = steeringViews.get(prefix), task = view?.task;
@@ -3098,7 +3096,7 @@ async function changeSteering(prefix, action, itemId) {
             else
                 renderSteering(prefix, result.task, true);
         }
-        showToast(result.delivery === "armed" ? "Instructions queued for the next safe turn." : result.delivery === "queued" ? "Instructions saved; continuation was not confirmed." : "Steering updated.");
+        showToast(action === "enqueue" ? "Instructions queued for the next safe turn." : "Steering updated.");
         clearError();
     }
     catch (error) {
@@ -3184,11 +3182,15 @@ const TASK_HISTORY_LABELS = {
     "continuation.identity_changed": ["Observed turn identity changed", "neutral"],
     "continuation.inspect_retry": ["Retrying a timed-out read", "warn"],
     "continuation.inspect_recovered": ["Bound conversation read recovered", "good"],
+    "continuation.guard_failed": ["Continuation safety check stopped delivery", "warn"],
     "fresh_resume.prepared": ["Fresh-chat handoff prepared", "neutral"],
     "fresh_resume.mutation_reserved": ["Fresh-chat handoff reserved", "warn"],
     "fresh_resume.confirmed": ["Fresh-chat handoff confirmed", "good"],
     "fresh_resume.cancelled": ["Fresh-chat handoff cancelled", "neutral"],
     "fresh_resume.ambiguous": ["Fresh-chat handoff unconfirmed", "bad"],
+    "fresh_resume.browser_started": ["Browser handoff started", "neutral"],
+    "fresh_resume.browser_failed": ["Browser handoff failed", "bad"],
+    "fresh_resume.guard_failed": ["Handoff safety check stopped the transition", "warn"],
 };
 const TASK_HISTORY_REASONS = {
     composer_not_empty: "A draft or attachment prevented Auto Continue.",
@@ -3197,6 +3199,10 @@ const TASK_HISTORY_REASONS = {
     conversation_changed: "The bound conversation changed.",
     assistant_turn_changed: "The assistant turn changed.",
     browser_target_unavailable: "The bound browser was unavailable.",
+    browser_source_unavailable: "The source browser for the handoff was unavailable.",
+    browser_transition_ambiguous_error: "The browser reported an error during the handoff.",
+    chat_capacity_waiting: "Waiting for chat capacity.",
+    assistant_turn_active: "The assistant was still responding.",
     missing_browser_target: "No verified browser target was available.",
     agent_paused: "Agent execution was paused.",
     checkpoint_changed: "The checkpoint changed.",
@@ -3210,6 +3216,7 @@ const TASK_HISTORY_REASONS = {
     emergency_stop: "Emergency Stop",
     emergency_stop_during_creating: "Emergency Stop interrupted the handoff.",
     agent_cancelled: "Cancelled by the agent.",
+    human_cancelled: "Cancelled by the user.",
     agent_abandoned: "Recovery state cleared.",
     task_completed: "Task completed.",
     task_cancelled: "Task cancelled.",
@@ -7333,7 +7340,7 @@ function bindEvents() {
     for (const prefix of ["task-steering", "assistant-steering"]) {
         $(prefix + "-input").addEventListener("input", () => { const view = steeringViews.get(prefix); if (view)
             renderSteering(prefix, view.task, view.editable); });
-        $(prefix + "-enqueue").addEventListener("click", () => void changeSteering(prefix, $(prefix + "-input").value.trim() ? "enqueue" : "arm"));
+        $(prefix + "-enqueue").addEventListener("click", () => void changeSteering(prefix, "enqueue"));
     }
     for (const action of ["wake", "sleep", "start"])
         $("task-admission-" + action).addEventListener("click", () => void changeAdmission(action));

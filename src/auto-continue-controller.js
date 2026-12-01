@@ -25,7 +25,9 @@ export function createAutoContinueController({ store, browserBridge, agentContro
     const inspectRetries = new Set();
     const activeDeliveries = new Set();
     const inFlightTicks = new Set();
-    let stopped = false;
+    let stopped = true;
+    let steeringPoll;
+    let steeringCursor = 0;
     const emit = (event) => {
         if (typeof onEvent === "function")
             void Promise.resolve(onEvent(event)).catch(() => { });
@@ -201,7 +203,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             throw new Error("The reacquired ChatGPT tab id is invalid.");
         return { tabId, canonicalUrl: String(matches[0]?.url || "") };
     };
-    const resolveBoundTarget = async (taskId, preferredContext, requireBinding = false, exactOnly = false) => {
+    const resolveBoundTarget = async (taskId, preferredContext, requireBinding = false, exactOnly = false, requireIdle = false) => {
         const task = await store.readInternal(taskId);
         const binding = requireBinding ? task.chatBinding : task.chatBinding || task.continuation?.target || null;
         if (!binding) {
@@ -227,14 +229,14 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         let canonicalUrl = binding.canonicalUrl;
         let inspected = null;
         try {
-            inspected = await callContext(binding.browserContext, "continuation.inspect", { tabId });
+            inspected = await callContext(binding.browserContext, "continuation.inspect", { tabId }, requireIdle ? 1_000 : 5_000);
         }
         catch {
             inspected = null;
         }
         if (inspected?.conversationId !== binding.conversationId) {
             if (exactOnly)
-                throw new Error("The scheduled conversation must retain its exact saved tab and instance.");
+                throw new Error("The conversation must retain its exact saved tab and instance.");
             if (binding.browserContext === "native")
                 throw new Error("The bound native Chat conversation is not open.");
             const reacquired = await reacquireBoundTab({ context: binding.browserContext, conversationId: binding.conversationId });
@@ -251,6 +253,10 @@ export function createAutoContinueController({ store, browserBridge, agentContro
                     canonicalUrl,
                 } });
         }
+        if (exactOnly && (inspected?.tabId !== tabId || inspected.canonicalUrl !== canonicalUrl))
+            throw new Error("The observed tab does not match the exact saved conversation.");
+        if (requireIdle && (inspected?.generationActive !== false || inspected.composerReady !== true || inspected.composerEmpty !== true))
+            throw new Error("The saved conversation is not ready for queued steering.");
         if (!inspected?.userEpoch || !inspected?.assistantTurnKey)
             throw new Error("The task's bound ChatGPT conversation does not expose a complete turn identity yet.");
         return {
@@ -317,10 +323,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
     const cancelForReason = async (taskId, continuationId, reason) => {
         clearMonitor(continuationId);
         try {
-            const current = await store.readInternal(taskId);
-            if (current.continuation?.continuationId === continuationId && current.continuation.status === "armed") {
-                await store.cancelContinuation(taskId, reason);
-            }
+            await store.cancelContinuation(taskId, reason, continuationId);
         }
         catch {
             // Task may have been completed or cancelled by the human.
@@ -351,6 +354,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             await cancelForReason(taskId, continuationId, "agent_paused");
             return;
         }
+        const queuedSteeringArm = continuation.steeringOnly && task.schedule?.last?.armId !== continuationId;
         const target = continuation.target;
         if (!target) {
             await cancelForReason(taskId, continuationId, "missing_browser_target");
@@ -366,6 +370,10 @@ export function createAutoContinueController({ store, browserBridge, agentContro
                 // A local navigation, dialog or minimize does not change the bound
                 // conversation. Wait on this exact live view, never a stale fallback.
                 if (context.nativeViewVisible === false) {
+                    if (queuedSteeringArm) {
+                        await cancelForReason(taskId, continuationId, "browser_target_unavailable");
+                        return;
+                    }
                     quietSince.delete(continuationId);
                     schedule(taskId, continuationId);
                     return;
@@ -432,7 +440,11 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         if (identityMissingSince.delete(continuationId)) {
             emit({ component: "auto-continue", type: "continuation.identity_restored", severity: "info", status: "waiting", message: "Original turn identity became observable again.", details: { taskId } });
         }
-        if (state?.generationActive) {
+        if (state.generationActive || (queuedSteeringArm && state.generationActive !== false)) {
+            if (queuedSteeringArm) {
+                await cancelForReason(taskId, continuationId, "assistant_turn_active");
+                return;
+            }
             quietSince.delete(continuationId);
             schedule(taskId, continuationId);
             return;
@@ -499,13 +511,17 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         catch (error) {
             const current = await store.readInternal(taskId).catch(() => null);
             if (error?.code === "TASK_ADMISSION_QUEUED" && current?.continuation?.continuationId === continuationId && current.continuation.status === "armed") {
+                if (queuedSteeringArm) {
+                    await cancelForReason(taskId, continuationId, "chat_capacity_waiting");
+                    return;
+                }
                 quietSince.delete(continuationId);
                 schedule(taskId, continuationId, Math.max(pollMs, 1200));
                 return;
             }
             clearMonitor(continuationId);
             if (current?.continuation?.continuationId === continuationId && current.continuation.status === "armed") {
-                await store.cancelContinuation(taskId, "delivery_guard_failed").catch(() => { });
+                await store.cancelContinuation(taskId, "delivery_guard_failed", continuationId).catch(() => { });
             }
             if (current?.continuation?.continuationId === continuationId && current.continuation.status === "delivering") {
                 await store.settleContinuationDelivery(taskId, continuationId, "failed", "delivery_guard_failed").catch(() => { });
@@ -532,13 +548,52 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         if (hop > maxChainHops)
             throw new Error(`Auto Continue chain reached the ${maxChainHops}-turn safety limit. Arm a new task/checkpoint chain explicitly.`);
         const target = await resolver(taskId);
+        if (stopped)
+            throw new Error("Auto Continue is stopped.");
         agentControl.assertMutationAllowed("continuation_arm");
         const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision, steeringOnly, scheduledOccurrenceId });
         schedule(taskId, armed.continuation.continuationId);
         return armed;
     };
     const arm = async ({ taskId, ttlMinutes = 15 } = {}) => armWithResolver({ taskId, ttlMinutes, resolver: async () => resolveTarget() });
-    const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, steeringOnly = false, scheduledOccurrenceId } = {}) => armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, scheduledOccurrenceId, resolver: id => resolveBoundTarget(id, preferredContext, expectedRevision !== undefined || steeringOnly, Boolean(scheduledOccurrenceId)) });
+    const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, expectedBinding, steeringOnly = false, scheduledOccurrenceId }) => {
+        const exact = expectedRevision !== undefined || steeringOnly;
+        return armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, scheduledOccurrenceId, resolver: async (id) => {
+                const target = await resolveBoundTarget(id, preferredContext, exact, exact);
+                if (expectedBinding && (target.browserContext !== expectedBinding.browserContext || target.browserInstanceId !== expectedBinding.browserInstanceId ||
+                    target.tabId !== expectedBinding.tabId || target.conversationId !== expectedBinding.conversationId || target.canonicalUrl !== expectedBinding.canonicalUrl))
+                    throw new Error("The saved conversation changed before continuation was armed.");
+                return target;
+            } });
+    };
+    const advanceQueuedSteering = async () => {
+        const taskIds = await store.queuedSteeringTasks();
+        if (!taskIds.length)
+            return;
+        const count = Math.min(8, taskIds.length);
+        for (let i = 0; i < count && !stopped && !agentControl.snapshot().paused; i++) {
+            const taskId = taskIds[(steeringCursor + i) % taskIds.length];
+            try {
+                const task = await store.readInternal(taskId);
+                const context = task.chatBinding && browserBridge.snapshot().contexts?.[task.chatBinding.browserContext];
+                if (!context?.ready || context.nativeViewVisible === false)
+                    continue;
+                await armWithResolver({ taskId, expectedRevision: task.checkpointRevision, steeringOnly: true,
+                    resolver: id => resolveBoundTarget(id, undefined, true, true, true) });
+            }
+            catch {
+                // This only arms work. A temporary blocker leaves the saved queue
+                // available for the next observation of the same conversation.
+            }
+        }
+        steeringCursor = (steeringCursor + count) % taskIds.length;
+    };
+    const pollSteering = () => {
+        if (stopped || agentControl.snapshot().paused)
+            return Promise.resolve();
+        steeringPoll ??= advanceQueuedSteering().finally(() => { steeringPoll = undefined; });
+        return steeringPoll;
+    };
     const cancel = async (taskId, reason = "agent_cancelled") => {
         const current = await store.readInternal(taskId);
         if (current.continuation?.continuationId)
@@ -546,8 +601,8 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         return store.cancelContinuation(taskId, reason);
     };
     const start = async () => {
-        stopped = false;
         const reconciled = await store.reconcileContinuationsAfterRestart();
+        stopped = false;
         for (const task of reconciled.resumable) {
             if (task.continuation?.continuationId)
                 schedule(task.taskId, task.continuation.continuationId);
@@ -558,7 +613,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         stopped = true;
         for (const continuationId of [...timers.keys()])
             clearMonitor(continuationId);
-        await Promise.allSettled([...inFlightTicks]);
+        await Promise.allSettled([...inFlightTicks, steeringPoll]);
     };
-    return Object.freeze({ arm, armBound, cancel, start, shutdown, resolveTarget, resolveBoundTarget, captureBinding, rebindCurrent });
+    return Object.freeze({ arm, armBound, cancel, pollSteering, start, shutdown, resolveTarget, resolveBoundTarget, captureBinding, rebindCurrent });
 }

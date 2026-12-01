@@ -626,7 +626,7 @@
               </div>
               <section id="task-admission-section" class="managed-admission-card" hidden>
                 <div class="managed-admission-actions">
-                  <button id="task-admission-start" class="button primary compact" type="button">Start saved task</button>
+                  <button id="task-admission-start" class="button primary compact" type="button" hidden>Start worker</button>
                   <button id="task-admission-sleep" class="button secondary compact" type="button">Sleep worker</button>
                   <button id="task-admission-wake" class="button secondary compact" type="button">Wake worker</button>
                 </div>
@@ -731,7 +731,7 @@
                 <p class="panel-note">Queue extra instructions for the next safe turn in this task's saved conversation.</p>
                 <ol id="task-steering-items" class="steering-items"></ol>
                 <label class="field"><span>Additional instruction</span><textarea id="task-steering-input" rows="3" maxlength="1200"></textarea></label>
-                <div class="steering-actions"><button id="task-steering-enqueue" class="button primary compact" type="button">Send instruction</button></div>
+                <div class="steering-actions"><button id="task-steering-enqueue" class="button primary compact" type="button">Queue instruction</button></div>
                 <p id="task-steering-note" class="panel-note" role="status"></p>
               </details>
               <section id="task-plan-section" class="live-task-plan" aria-labelledby="task-plan-heading" hidden>
@@ -877,7 +877,7 @@
                 <p class="panel-note">Queue extra instructions for the next safe turn in this task's saved conversation.</p>
                 <ol id="assistant-steering-items" class="steering-items"></ol>
                 <label class="field"><span>Additional instruction</span><textarea id="assistant-steering-input" rows="3" maxlength="1200"></textarea></label>
-                <div class="steering-actions"><button id="assistant-steering-enqueue" class="button primary compact" type="button">Send instruction</button></div>
+                <div class="steering-actions"><button id="assistant-steering-enqueue" class="button primary compact" type="button">Queue instruction</button></div>
                 <p id="assistant-steering-note" class="panel-note" role="status"></p>
               </details>
               <section id="assistant-plan-section" class="live-task-plan" aria-labelledby="assistant-plan-heading" hidden>

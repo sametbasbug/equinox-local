@@ -625,11 +625,10 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
                 }
                 const body = await readBody();
                 if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => !["action", "expectedRevision", "expectedSteeringRevision", "text", "itemId"].includes(key)) ||
-                    !["enqueue", "cancel", "arm"].includes(body.action) || !Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 1 ||
+                    !["enqueue", "cancel"].includes(body.action) || !Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 1 ||
                     !Number.isSafeInteger(body.expectedSteeringRevision) || body.expectedSteeringRevision < 0 ||
                     (body.action === "enqueue" ? (typeof body.text !== "string" || !body.text.trim() || body.text.length > 1200 || body.itemId !== undefined) :
-                        body.action === "arm" ? (body.text !== undefined || body.itemId !== undefined) :
-                            (body.text !== undefined || typeof body.itemId !== "string" || !/^steer-[a-z0-9-]{6,80}$/u.test(body.itemId))))
+                        (body.text !== undefined || typeof body.itemId !== "string" || !/^steer-[a-z0-9-]{6,80}$/u.test(body.itemId))))
                     throw badRequest("Invalid steering action.");
                 const result = await updateTaskSteering(taskRoute.taskId, body);
                 state.mutationCount += 1;
