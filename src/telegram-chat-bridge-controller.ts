@@ -85,9 +85,10 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function taskChatNotStarted(message: string): CodedError {
+function taskChatNotStarted(message: string, retainedCandidateTabId?: number): CodedError {
   const error = new Error(message) as CodedError;
   error.code = "CHAT_BRIDGE_CREATE_NOT_STARTED";
+  if (retainedCandidateTabId !== undefined) error.candidateTabId = retainedCandidateTabId;
   return error;
 }
 
@@ -403,6 +404,7 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
       let lastComposerError: unknown = null;
       let lastSendReason = "not_ready";
       let missingSendRefRecovered = false;
+      let promptMutationAttempted = Boolean(tool || attachments.length);
       const readyDeadline = Date.now() + 12_000;
       const inspectComposer = async () => {
         const result = await callContext("user", "eval", {
@@ -474,6 +476,11 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
         if(before.validMark!==true||before.validFile!==true)
           throw taskChatNotStarted("ChatGPT first-message provider tool or file changed before submit.");
         if ((before.text && before.text !== prompt) || (missingSendRefRecovered && before.text !== prompt)) {
+          // A verified existing draft before any prompt mutation is a refusal,
+          // not a possible send. Preserve its exact tab for human inspection.
+          if (!promptMutationAttempted && !missingSendRefRecovered) {
+            throw taskChatNotStarted("The new ChatGPT tab contains an existing draft. Nothing was submitted; the draft was preserved. Inspect the candidate tab before starting another chat.", createdTabId);
+          }
           throw new Error("ChatGPT task-chat composer contains unexpected or changed text; inspect the candidate tab.");
         }
 
@@ -511,6 +518,7 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
             // unless the exact composer is confirmed empty, and always
             // inspect the resulting paragraphs before the submit boundary.
             const multiline = prompt.includes("\n");
+            promptMutationAttempted = true;
             await callContext("user", multiline ? "type_text" : "fill", {
               tabId: createdTabId,
               ref: composerRef,
@@ -646,6 +654,7 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
           if (!liveContext?.ready || (liveContext.extension?.instanceId || liveContext.host?.instanceId) !== instanceId) {
             throw new Error("Your Browser identity changed before new-chat submit.");
           }
+          promptMutationAttempted = true;
           submitAttemptUncertain = true;
           let clickResult: BrowserResult | null;
           try {
@@ -748,7 +757,9 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
       });
     } catch (error) {
       if ((error as ErrorWithCode)?.code === "CHAT_BRIDGE_CREATE_NOT_STARTED" && !submitBoundaryCrossed && !submitAttemptUncertain) {
-        if (createdTabId) await callContext("user", "close", { tabId: createdTabId }, 5_000).catch(() => {});
+        if (createdTabId && (error as CodedError).candidateTabId !== createdTabId) {
+          await callContext("user", "close", { tabId: createdTabId }, 5_000).catch(() => {});
+        }
         throw error;
       }
       if (mutationStarted) {
