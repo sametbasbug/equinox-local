@@ -1,6 +1,6 @@
 ## [Unreleased]
 
-- Restore managed Main uninstall access in setup and Safety, align onboarding credential fields, and keep the Assistant composer and sidebar seam consistent with current ChatGPT layout.
+- Restore managed Main uninstall access in setup and Safety, align onboarding credential fields, and restore the Assistant composer, compact home suggestions and square sidebar seam using the current ChatGPT layout and scoped user-origin geometry overrides.
 
 - Fix clean macOS installation without Xcode Command Line Tools by validating the signed Electron Mach-O architecture in Node; unify the macOS and Windows installer output into five concise stages with a verified completion result.
 
