@@ -16,7 +16,9 @@ curl -fsSL https://local.sametbasbug.dev/downloads/updates/install-equinox-local
 
 **Windows (ARM64 / x64):** download, inspect and run the [official PowerShell script](https://local.sametbasbug.dev/downloads/updates/install-equinox-local.ps1), following the [Windows installation guide](https://local.sametbasbug.dev/install/).
 
-You do not need to install Git, npm, Homebrew, native compilers or Node separately. The verified installer uses pinned bootstrap tooling. On Windows an already installed, byte-for-byte SHA-256-pinned Node executable may be reused; otherwise the official pinned Node ZIP is downloaded and checked before use.
+You do not need to install Git, npm, Homebrew, Xcode Command Line Tools, native compilers or Node separately. The verified installer uses pinned bootstrap tooling. On Windows an already installed, byte-for-byte SHA-256-pinned Node executable may be reused; otherwise the official pinned Node ZIP is downloaded and checked before use.
+
+Both platform installers show the same five installation stages, verified version and a final health result. Verification receipts are checked internally rather than printed as JSON. On macOS, the signed Electron executable architecture is checked using its thin Mach-O header without invoking developer tools.
 
 The installer preserves **user-owned configuration, tunnel credentials, workspaces, browser profiles and personal state**. Only product-owned executable/program paths are replaced. First installation has no previous executable release to restore. If installation fails, follow the installer diagnostic/recovery instructions instead of deleting application state or restarting a half-finished update blindly.
 

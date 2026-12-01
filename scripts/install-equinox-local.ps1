@@ -19,8 +19,18 @@ $MainVerifyBytes = 9728
 $MainNodeVersion = '26.13.1'
 $script:InstallClock = [Diagnostics.Stopwatch]::StartNew()
 
-function Fail([string]$Message) { throw "Equinox Local installer: $Message" }
-function Write-Info([string]$Message) { Write-Host ("Equinox Local installer: {0} (+{1:N1}s)" -f $Message, $script:InstallClock.Elapsed.TotalSeconds) }
+function Fail([string]$Message) { throw $Message }
+function Write-InstallerAccent([string]$Message, [ConsoleColor]$Color) {
+  if (Test-Path Env:NO_COLOR) { Write-Host $Message }
+  else { Write-Host $Message -ForegroundColor $Color }
+}
+function Write-Info([string]$Message) {
+  Write-Host ("       {0} (+{1}s)" -f $Message, [long][Math]::Floor($script:InstallClock.Elapsed.TotalSeconds))
+}
+function Write-Step([int]$Number, [string]$Message) {
+  $elapsed = [long][Math]::Floor($script:InstallClock.Elapsed.TotalSeconds)
+  Write-InstallerAccent ("[{0}/5]  {1} (+{2}s)" -f $Number, $Message, $elapsed) Cyan
+}
 function Get-Sha256([string]$Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Get-NativeWindowsTarget {
   if (-not [Environment]::Is64BitProcess) { Fail 'native 64-bit Windows PowerShell is required' }
@@ -134,21 +144,20 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
   $nodeStage = Join-Path $PrivateTemp 'node'
   $source = Join-Path $PrivateTemp 'install-main-verify.mjs'
   $verifiedArchive = Join-Path $PrivateTemp 'main-native.zip'
-  Write-Info 'checking pinned shared Main verification code'
+  Write-Step 1 'Preparing secure installer'
   Save-BoundedHttpsFile $MainVerifyUrl $source $MainVerifyBytes
   Assert-NormalFile $source $MainVerifyBytes $MainVerifyBytes | Out-Null
   if ((Get-Sha256 $source) -cne $MainVerifySha256) { Fail 'Main verifier code digest is invalid' }
   $node = Join-Path (Join-Path $nodeStage $nodeBase) 'node.exe'
+  Write-Step 2 'Preparing verified runtime'
   $installedNode = Get-VerifiedInstalledMainNode $nodeExeSha
   if ($null -ne $installedNode) {
-    Write-Info "reusing verified Node $MainNodeVersion ($Target) from the existing installation to verify the signed update"
     [IO.Directory]::CreateDirectory((Join-Path $nodeStage $nodeBase)) | Out-Null
     [IO.File]::Copy($installedNode, $node, $false)
     Assert-NormalFile $node 1 200000000 | Out-Null
     if ((Get-Sha256 $node) -cne $nodeExeSha) { Fail 'staged installed Node digest is invalid' }
   } else {
     $nodeUrl = 'https://nodejs.org/dist/v' + $MainNodeVersion + '/' + $nodeBase + '.zip'
-    Write-Info "downloading pinned Node $MainNodeVersion ($Target)"
     Save-BoundedHttpsFile $nodeUrl $nodeZip $nodeBytes
     Assert-NormalFile $nodeZip $nodeBytes $nodeBytes | Out-Null
     if ((Get-Sha256 $nodeZip) -cne $nodeSha) { Fail 'pinned Node SHA-256 is invalid' }
@@ -164,7 +173,7 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
   $nativeTar = Join-Path $env:WINDIR 'System32\tar.exe'
   Assert-NormalFile $nativeTar 1 5000000 | Out-Null
   # HTTPS/download/Node/content verification precede all execution.
-  Write-Info 'verifying signed Main archive before changing the existing installation'
+  Write-Step 3 'Downloading and verifying Equinox Local'
   $receipt = @(Invoke-PinnedMainNode $node @($source, '--target', $Target, '--output', $verifiedArchive, '--pointer-output', (Join-Path $PrivateTemp 'main-signed-pointer.json')))
   Assert-NormalFile $verifiedArchive 1 $MaxArtifactBytes | Out-Null
   if ($receipt.Count -ne 1) { Fail 'signed Main verifier produced an unexpected receipt' }
@@ -184,7 +193,6 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
   Assert-NormalDirectory $candidate $false | Out-Null
   $inspector = Join-Path $candidate 'equinox-local-first-install.js'
   Assert-NormalFile $inspector 1 2097152 | Out-Null
-  Write-Info 'checking unpacked signed Main before changing the existing installation'
   $admitted = @(Invoke-PinnedMainNode $node @($inspector, '--inspect-signed-main', '--staged-release', $candidate, '--source-sha', ([string]$parsed.sourceSha), '--version', ([string]$parsed.version), '--target', $Target, '--signed-pointer-file', (Join-Path $PrivateTemp 'main-signed-pointer.json'), '--desktop-lifecycle', 'electron-v1'))
   if ($admitted.Count -ne 1) { Fail 'Main native candidate exact source SHA admission failed' }
   try { $matched = $admitted[0] | ConvertFrom-Json -ErrorAction Stop }
@@ -196,6 +204,7 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
       [long]$matched.artifactBytes -ne [long]$parsed.artifactBytes) {
     Fail 'Main native candidate admission changed the signed identity'
   }
+  Write-Info "Verified version $($parsed.version) ($Target)"
   Write-Output $receipt[0]
 }
 
@@ -437,6 +446,11 @@ function Preserve-ExistingEquinoxExecutables([string]$InstallRoot) {
 function Invoke-EquinoxLocalInstall {
   if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { Fail 'Windows is required' }
   $script:Target = Get-NativeWindowsTarget
+  $arch = if ($Target -ceq 'win32-arm64') { 'arm64' } else { 'x86_64' }
+  Write-Host ''
+  Write-InstallerAccent 'Equinox Local | Installer' Cyan
+  Write-Host "Windows / $arch"
+  Write-Host ''
   $localAppData = $env:LOCALAPPDATA
   if ([string]::IsNullOrWhiteSpace($localAppData) -or -not [IO.Path]::IsPathRooted($localAppData)) { Fail 'trusted LOCALAPPDATA is required' }
   $installRoot = Join-Path $localAppData 'Equinox Local'
@@ -474,14 +488,16 @@ function Invoke-EquinoxLocalInstall {
         [string]::Equals([string]$_.ExecutablePath, $priorShellPath, [StringComparison]::OrdinalIgnoreCase)
       }
     ).Count -gt 0
+    Write-Step 4 "Installing Equinox Local $($main.version)"
+    Write-Info 'Your settings and data will be preserved.'
     $suspendedHost = Suspend-OldEquinoxChromeHost $installRoot
     $savedRoot = $null
     try {
       $savedRoot = Preserve-ExistingEquinoxExecutables $installRoot
-      Write-Info 'activating verified signed Main; existing program files are preserved until healthy'
       $freshResult = @(Invoke-PinnedMainNode $mainNode @($mainInstaller,
         '--install-main-fresh', '--signed-pointer-file', $mainSelector,
         '--archive', $mainArchive, '--desktop-lifecycle', 'electron-v1'))
+      Write-Step 5 'Confirming healthy installation'
       if ($freshResult.Count -ne 1) { Fail 'signed Main has no verified completion receipt' }
       try { $installed = $freshResult[0] | ConvertFrom-Json -ErrorAction Stop }
       catch { Fail 'signed Main completion receipt is invalid' }
@@ -508,12 +524,21 @@ function Invoke-EquinoxLocalInstall {
       try { Remove-Item -LiteralPath $savedRoot -Recurse -Force -ErrorAction Stop }
       catch { Write-Warning "Old executable cleanup was deferred at $savedRoot" }
     }
-    Write-Output $freshResult[0]
-    Write-Info 'signed Main is installed and healthy'
+    Write-Host ''
+    Write-InstallerAccent "[OK] Equinox Local $($main.version) is installed and ready." Green
+    Write-Host ''
     return
   } finally {
     if ([IO.Directory]::Exists($tempRoot)) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
   }
 }
 
-if ($MyInvocation.InvocationName -ne '.') { Invoke-EquinoxLocalInstall }
+if ($MyInvocation.InvocationName -ne '.') {
+  try { Invoke-EquinoxLocalInstall }
+  catch {
+    Write-Host ''
+    Write-InstallerAccent ("[ERROR] " + $_.Exception.Message) Red
+    # A terminating error remains observable by the managed installer wrapper.
+    throw
+  }
+}

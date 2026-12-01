@@ -3,13 +3,25 @@ set -euo pipefail
 umask 077
 
 
+SECONDS=0
+ACCENT='' SUCCESS='' RESET=''
+if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
+  ACCENT=$'\033[36m' SUCCESS=$'\033[32m' RESET=$'\033[0m'
+fi
+
 fail() {
-  printf 'Equinox Local installer: %s\n' "$*" >&2
+  printf '\n[ERROR] %s\n' "$*" >&2
   exit 1
 }
 
 info() {
-  printf 'Equinox Local installer: %s\n' "$*"
+  printf '       %s (+%ss)\n' "$*" "$SECONDS"
+}
+
+step() {
+  local number="$1"
+  shift
+  printf '%s[%s/5]  %s (+%ss)%s\n' "$ACCENT" "$number" "$*" "$SECONDS" "$RESET"
 }
 
 require_command() {
@@ -86,7 +98,7 @@ prepare_verified_main() {
   local node_archive="$TEMP_ROOT/node.tar.gz"
   local node_root="node-v$MAIN_NODE_VERSION-$TARGET"
   local node_url="https://nodejs.org/dist/v$MAIN_NODE_VERSION/$node_root.tar.gz"
-  info "checking pinned Main verification code"
+  step 1 "Preparing secure installer"
   /usr/bin/curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
     --connect-timeout 15 --max-time 40 --max-filesize "$MAIN_VERIFY_BYTES" \
     --output "$verifier" "$MAIN_VERIFY_URL" || fail "Main verifier download failed"
@@ -94,7 +106,7 @@ prepare_verified_main() {
     fail "Main verifier byte count mismatch"
   [ "$(/usr/bin/shasum -a 256 "$verifier" | /usr/bin/awk '{print $1}')" = "$MAIN_VERIFY_SHA256" ] ||
     fail "Main verifier trusted code SHA-256 mismatch"
-  info "checking pinned Node $MAIN_NODE_VERSION ($TARGET)"
+  step 2 "Preparing verified runtime"
   /usr/bin/curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
     --connect-timeout 15 --max-time 240 --max-filesize "$MAIN_NODE_ARCHIVE_BYTES" \
     --output "$node_archive" "$node_url" || fail "pinned Node download failed"
@@ -108,6 +120,7 @@ prepare_verified_main() {
   [ -f "$node" ] && [ ! -L "$node" ] && [ -x "$node" ] ||
     fail "verified Node executable missing"
   local archive="$TEMP_ROOT/main-native.tar.gz"
+  step 3 "Downloading and verifying Equinox Local"
   local receipt
   receipt="$(/usr/bin/env -i HOME="$HOME_DIR" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
     "$node" "$verifier" --target "$TARGET" --output "$archive" \
@@ -141,7 +154,7 @@ prepare_verified_main() {
     fail "Main native release metadata does not match the signed full SHA"
   VERIFIED_MAIN_SHA="$signed_sha"
   VERIFIED_MAIN_VERSION="$signed_version"
-  printf '%s\n' "$receipt"
+  info "Verified version $signed_version ($TARGET)"
 }
 
 # Node canonicalizes macOS /tmp to /private/tmp when evaluating import.meta.url.
@@ -186,7 +199,7 @@ cleanup() {
     if [ "$REINSTALL_NEW_INSTALL_STARTED" = true ]; then
       if ! mac_installer stop-replacement; then
         recovery_ok=false
-        printf 'Equinox Local installer: replacement cleanup unverified; leaving all preserved files untouched.\n' >&2
+        printf '[WARNING] Replacement cleanup unverified; leaving all preserved files untouched.\n' >&2
       fi
     fi
     if [ "$recovery_ok" = true ]; then
@@ -196,12 +209,12 @@ cleanup() {
           current="$(owned_executable_path "$entry")"
           if ! { /bin/rm -rf "$current" && /bin/mv "$saved" "$current"; }; then
             recovery_ok=false
-            printf 'Equinox Local installer: recovery failed; preserved %s at %s\n' "$entry" "$saved" >&2
+            printf '[WARNING] Recovery failed; preserved %s at %s\n' "$entry" "$saved" >&2
           fi
         elif [ "$REINSTALL_NEW_INSTALL_STARTED" = true ]; then
           if ! /bin/rm -rf "$(owned_executable_path "$entry")"; then
             recovery_ok=false
-            printf 'Equinox Local installer: failed to clean new executable: %s\n' "$entry" >&2
+            printf '[WARNING] Failed to clean new executable: %s\n' "$entry" >&2
           fi
         fi
       done
@@ -210,7 +223,7 @@ cleanup() {
       if [ "$recovery_ok" = true ] && [ "$REINSTALL_SERVICE_STOPPED" = true ]; then
         if ! mac_installer restart; then
           recovery_ok=false
-          printf 'Equinox Local installer: files restored but prior owner restart unverified.\n' >&2
+          printf '[WARNING] Files restored but prior owner restart unverified.\n' >&2
         fi
       fi
     fi
@@ -221,7 +234,7 @@ cleanup() {
   if [ "$recovery_ok" = true ]; then
     /bin/rm -rf "$TEMP_ROOT" 2>/dev/null || true
   else
-    printf 'Equinox Local installer: recovery incomplete; retained preservation at %s and private diagnostics/context at %s\n' "$REINSTALL_BACKUP_ROOT" "$TEMP_ROOT" >&2
+    printf '[WARNING] Recovery incomplete; retained preservation at %s and private diagnostics/context at %s\n' "$REINSTALL_BACKUP_ROOT" "$TEMP_ROOT" >&2
   fi
 }
 
@@ -233,13 +246,16 @@ handle_signal() {
 trap cleanup EXIT
 trap handle_signal HUP INT TERM
 
+printf '\n%sEquinox Local | Installer%s\n' "$ACCENT" "$RESET"
+printf 'macOS / %s\n\n' "$ARCH"
 prepare_verified_main
 MAIN_NODE="$TEMP_ROOT/node-v$MAIN_NODE_VERSION-$TARGET/bin/node"
 MAIN_INSTALLER="$TEMP_ROOT/main-extracted/release/equinox-local-first-install.js"
 MAIN_ARCHIVE="$TEMP_ROOT/main-native.tar.gz"
 MAIN_POINTER="$TEMP_ROOT/main-signed-pointer.json"
 REINSTALL_CONTEXT="$TEMP_ROOT/managed-owner-context.json"
-info "replacing product executables with signed Main (settings preserved)"
+step 4 "Installing Equinox Local $VERIFIED_MAIN_VERSION"
+info "Your settings and data will be preserved."
 INSTALL_ROOT="$HOME_DIR/Library/Application Support/Equinox Local"
 require_private_directory "$INSTALL_ROOT"
 # Never remove user state/config, workspace, secrets, downloads or logs.
@@ -298,6 +314,7 @@ fresh_completion="$(/usr/bin/env -i HOME="$HOME_DIR" USER="$CURRENT_USER" LOGNAM
   --mac-installer-context "$REINSTALL_CONTEXT" \
   --signed-pointer-file "$MAIN_POINTER" --archive "$MAIN_ARCHIVE")" ||
   fail "fresh signed Main installation failed; attempting to restore previous executables"
+step 5 "Confirming healthy installation"
 printf '%s' "$fresh_completion" | /usr/bin/env -i HOME="$HOME_DIR" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
   "$MAIN_NODE" -e '
     const fs=require("node:fs");
@@ -311,10 +328,9 @@ printf '%s' "$fresh_completion" | /usr/bin/env -i HOME="$HOME_DIR" PATH="/usr/bi
 REINSTALL_COMMITTED=true
 # Cleanup failures never invalidate a healthy exact-SHA signed installation.
 /bin/rm -rf "$REINSTALL_BACKUP_ROOT" ||
-  info "old executable cleanup deferred: $REINSTALL_BACKUP_ROOT"
-info "signed Main installation is healthy; opening Equinox Local"
+  printf '[WARNING] Old executable cleanup deferred: %s\n' "$REINSTALL_BACKUP_ROOT" >&2
 if [ -d "$CONTROL_CENTER_APP" ] && [ ! -L "$CONTROL_CENTER_APP" ]; then
   /usr/bin/open "$CONTROL_CENTER_APP" >/dev/null 2>&1 || true
 fi
-info "done"
+printf '\n%s[OK] Equinox Local %s is installed and ready.%s\n\n' "$SUCCESS" "$VERIFIED_MAIN_VERSION" "$RESET"
 exit 0
