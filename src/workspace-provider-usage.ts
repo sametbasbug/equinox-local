@@ -190,14 +190,13 @@ async function scanFile(candidate: Candidate, scan: Scan, marker: string, fold: 
     return;
   }
   try {
-    if (!await hasCanonicalPath(file) || !sameFile(await fs.lstat(file), stat)) {
-      scan.partial = true;
-      return;
-    }
+    // Open once and validate the opened file before reading any data.
+    // A pathname check before open cannot establish the identity of the handle.
     const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
       const opened = await handle.stat();
-      if (!sameFile(opened, stat) || opened.size < stat.size || !await hasCanonicalPath(file)) {
+      if (!sameFile(opened, stat) || opened.size < stat.size ||
+          !sameFile(await fs.lstat(file), opened) || !await hasCanonicalPath(file)) {
         scan.partial = true;
         return;
       }
