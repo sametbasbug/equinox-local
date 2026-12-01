@@ -9,7 +9,7 @@ const REPAIR_RECIPE_ID_SET = new Set(REPAIR_RECIPE_IDS);
 // IPC auto-refresh is read-only. It must not increment interactive request
 // counters, but it does not grant a broader action to the renderer.
 const CONTROL_CENTER_BACKGROUND_REFRESH_PATHS = new Set([
-    "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills",
+    "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins",
     "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
     "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
     "/api/v1/files/import-settings", "/api/v1/integrations/telegram/pair",
@@ -244,7 +244,7 @@ function validateTaskUpdateRequest(body) {
     }
     return body;
 }
-export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getWorkspaceSkills = null, previewWorkspaceSkill = null, readWorkspaceSkill = null, importWorkspaceSkill = null, enableWorkspaceSkill = null, removeWorkspaceSkill = null, getWorkspaceUsage = null, getWorkspaceReview = null, getTerminalDock = null, readTerminalDock = null, stopTerminalDock = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskSchedule = null, updateTaskAdmission = null, updateTaskWorker = null, updateTaskGoal = null, updateTaskReviewer = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
+export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getWorkspaceMcpPlugins = null, previewWorkspaceMcpPlugin = null, approveWorkspaceMcpPlugin = null, changeWorkspaceMcpPlugin = null, getWorkspaceSkills = null, previewWorkspaceSkill = null, readWorkspaceSkill = null, importWorkspaceSkill = null, enableWorkspaceSkill = null, removeWorkspaceSkill = null, getWorkspaceUsage = null, getWorkspaceReview = null, getTerminalDock = null, readTerminalDock = null, stopTerminalDock = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskSchedule = null, updateTaskAdmission = null, updateTaskWorker = null, updateTaskGoal = null, updateTaskReviewer = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
     if (!configManager?.snapshot || !configManager?.replacePersisted) {
         throw new Error("Control Center API için configManager gerekli.");
     }
@@ -281,6 +281,41 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
     });
     const dispatchControlOperation = async (method, pathname, readBody, authorizeMutation, send) => {
         try {
+            if (method === "GET" && pathname === "/api/v1/workspace/mcp-plugins") {
+                if (!getWorkspaceMcpPlugins)
+                    throw Object.assign(new Error("MCP Plugin Manager is unavailable."), { statusCode: 503 });
+                send(200, { ok: true, manager: await getWorkspaceMcpPlugins() });
+                return;
+            }
+            if (method === "POST" && pathname.startsWith("/api/v1/workspace/mcp-plugins/")) {
+                authorizeMutation();
+                const action = pathname.slice("/api/v1/workspace/mcp-plugins/".length);
+                const callback = action === "preview" ? previewWorkspaceMcpPlugin : action === "approve" ? approveWorkspaceMcpPlugin : action === "change" ? changeWorkspaceMcpPlugin : null;
+                if (!callback)
+                    throw badRequest("MCP plugin action is unavailable.");
+                const body = validateExactObject(await readBody(), action === "preview" ? ["id", "endpoint", "profileId", "expectedRevision"] : action === "approve" ? ["token", "expectedRevision", "label", "projectId", "approved", "autoRefresh"] : ["id", "expectedRevision", "action"], "MCP plugin action");
+                if (!Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0)
+                    throw badRequest("Invalid MCP settings revision.");
+                const validId = (id) => typeof id === "string" && /^mcp-[a-f0-9-]{36}$/u.test(id);
+                if (action === "preview") {
+                    if (body.id !== undefined ? (!validId(body.id) || body.endpoint !== undefined || body.profileId !== undefined) :
+                        (typeof body.endpoint !== "string" || body.endpoint.length > 1024 || (body.profileId !== null && (typeof body.profileId !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/u.test(body.profileId)))))
+                        throw badRequest("Invalid MCP connection selection.");
+                }
+                else if (action === "approve") {
+                    if (typeof body.token !== "string" || !/^[a-f0-9-]{36}$/u.test(body.token) || typeof body.label !== "string" || !body.label.trim() || body.label.length > 100 ||
+                        (body.projectId !== null && (typeof body.projectId !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId))) || !Array.isArray(body.approved) || body.approved.length < 1 || body.approved.length > 32 ||
+                        body.approved.some((v) => typeof v !== "string" || !/^[a-f0-9]{64}$/u.test(v)) || typeof body.autoRefresh !== "boolean")
+                        throw badRequest("Invalid MCP tool approval.");
+                }
+                else if (!validId(body.id) || !["disable", "enable", "remove", "acknowledge", "auto_refresh_on", "auto_refresh_off"].includes(body.action))
+                    throw badRequest("Invalid MCP plugin action.");
+                const result = await callback(body);
+                if (action !== "preview")
+                    state.mutationCount += 1;
+                send(200, { ok: true, ...(action === "preview" ? { preview: result } : { manager: result }) });
+                return;
+            }
             if (method === "GET" && pathname === "/api/v1/workspace/skills") {
                 if (!getWorkspaceSkills)
                     throw Object.assign(new Error("Skill library is unavailable."), { statusCode: 503 });
@@ -1233,7 +1268,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
     // A second permission boundary inside the private IPC server, independent
     // of the renderer and Electron main allowlist. Keep lists synchronized.
     const UI_READ_PATHS = new Set([
-        "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills",
+        "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins",
         "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
         "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
         "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
@@ -1242,6 +1277,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
     ]);
     const UI_WRITE_PATHS = {
         POST: new Set([
+            "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change",
             "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
             "/api/v1/workspace/usage", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
             "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",

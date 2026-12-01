@@ -546,7 +546,7 @@ const CORE_CATALOG_OPERATIONS: Record<string, ReadonlySet<string>> = {
     "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "restart_runtime", "update_runtime"]),
   browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill",
     "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
-  integrations: new Set(["skills_list","skill_read","brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
+  integrations: new Set(["mcp_plugins_list","mcp_plugin_tools","mcp_plugin_tool","mcp_plugin_call","skills_list","skill_read","brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
     "telegram_send_message", "telegram_send_file", "http_profiles", "authenticated_http_request"]),
 };
 

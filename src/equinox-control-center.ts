@@ -643,7 +643,7 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
       else if (section === "integrations") renderIntegrations();
       else if (section === "dashboard") renderDoctor();
       else if (section === "permissions") renderAgentControl();
-      else if (section === "plugins" || section === "brain") {void refreshPlugins();if(section==="plugins")void refreshSkillsLibrary();}
+      else if (section === "plugins" || section === "brain") {void refreshPlugins();if(section==="plugins"){void refreshSkillsLibrary();void refreshMcpManager();}}
     }
   }
 }
@@ -3816,6 +3816,122 @@ function renderBrainInstruction() {
   $("brain-instruction-copy").disabled=!window.equinoxShell?.copyText;
 }
 
+let mcpManager:UiRemoteData=null;
+let mcpManagerBusy=false;
+let mcpManagerStatus="";
+let mcpReview:UiRemoteData=null;
+let mcpReviewRevision=0;
+function updateMcpReviewApproval(){
+  const count=$("mcp-review-tools").querySelectorAll("input:checked").length;
+  $("mcp-review-approve").disabled=mcpManagerBusy||mcpManager?.busy===true||!mcpReview||!count||!String($("mcp-review-label").value??"").trim()||!($("mcp-review-consent") as unknown as HTMLInputElement).checked;
+}
+function renderMcpManager(){
+  const blocked=mcpManagerBusy||mcpManager?.busy===true;
+  $("mcp-manager-refresh").disabled=mcpManagerBusy;
+  $("mcp-manager-preview").disabled=blocked||!mcpManager;
+  $("mcp-manager-endpoint").disabled=blocked;$("mcp-manager-profile").disabled=blocked;
+  setText("mcp-manager-status",mcpManagerBusy?"Reading MCP connection…":mcpManagerStatus||(mcpManager?.busy?"MCP manager is busy. Refresh after the current call.":""));
+  const list=$("mcp-manager-list");list.replaceChildren();
+  for(const p of mcpManager?.plugins??[]){
+    const row=document.createElement("div");row.className="skills-row";
+    const info=document.createElement("div");info.className="skills-row-info";
+    const name=document.createElement("strong");name.textContent=p.label;
+    const status=document.createElement("small"),labels:Record<string,string>={ready:p.enabled?"Enabled":"Disabled",review:"Needs review",unavailable:"Unavailable",uncertain:"Uncertain call"};
+    status.textContent=[localizeUiText(labels[p.status]??"Unknown"),p.projectId??localizeUiText("All projects"),p.catalog.approvedCount+"/"+p.catalog.toolCount+" "+localizeUiText("approved tools"),localizeUiText(p.autoRefresh?"Auto refresh on":"Auto refresh off")].join(" · ");
+    const server=document.createElement("small");server.textContent=p.catalog.server.name+" "+p.catalog.server.version+" · "+p.endpoint+" · "+(p.profileId??localizeUiText("No authentication"));
+    info.append(name,status,server);
+    const observed=document.createElement("small");observed.textContent=localizeUiText("Observed")+": "+formatDate(p.observedAt);info.append(observed);
+    if(p.last){const last=document.createElement("small");last.textContent=localizeUiText("Last call")+": "+p.last.tool+" #"+p.last.sequence+" · "+localizeUiText(({reserved:"Reserved",returned:"Returned",returned_error:"Returned error",ambiguous:"Needs review"} as Record<string,string>)[p.last.status]??"Unknown");info.append(last);}
+    const actions=document.createElement("div");actions.className="skills-row-actions";
+    const add=(label:string,fn:()=>void,disabled=false)=>{const button=document.createElement("button");button.type="button";button.className="button secondary compact";button.textContent=localizeUiText(label);button.disabled=blocked||disabled;button.addEventListener("click",fn);actions.append(button);};
+    if(p.status==="uncertain")add("Acknowledge uncertain call",()=>void changeMcpPlugin(p,"acknowledge"));
+    else{
+      add("Review catalog",()=>void previewMcpPlugin(p));
+      if(p.status==="ready")add(p.enabled?"Disable":"Enable",()=>void changeMcpPlugin(p,p.enabled?"disable":"enable"));
+      add(p.autoRefresh?"Turn auto refresh off":"Turn auto refresh on",()=>void changeMcpPlugin(p,p.autoRefresh?"auto_refresh_off":"auto_refresh_on"));
+      add("Remove",()=>void changeMcpPlugin(p,"remove"));
+    }
+    row.append(info,actions);list.append(row);
+  }
+  if(mcpManager&&!mcpManager.plugins?.length){const empty=document.createElement("p");empty.className="panel-note";empty.textContent=localizeUiText("No MCP servers connected. Inspect an exact endpoint to get started.");list.append(empty);}
+  $("mcp-manager-review").hidden=!mcpReview;
+  for(const id of ["mcp-review-label","mcp-review-project","mcp-review-auto","mcp-review-consent","mcp-review-close"])$(id).disabled=blocked;
+  for(const input of $("mcp-review-tools").querySelectorAll<HTMLInputElement>("input"))input.disabled=blocked||input.dataset.supported!=="true";
+  updateMcpReviewApproval();
+}
+function populateMcpProfiles(){
+  const select=$("mcp-manager-profile"),prior=String(select.value??"");select.replaceChildren();
+  const none=document.createElement("option");none.value="";none.textContent=localizeUiText("No authentication");select.append(none);
+  const profiles=(state.httpProfiles?.profiles??[]).filter((p:UiRemoteData)=>p.ready&&p.allowedMethods?.includes("POST"));
+  for(const p of profiles){const option=document.createElement("option");option.value=p.id;option.textContent=p.label+" ("+p.id+") · "+p.origin;select.append(option);}
+  select.value=profiles.some((p:UiRemoteData)=>p.id===prior)?prior:"";
+}
+async function refreshMcpManager(){
+  if(mcpManagerBusy||state.setupMode)return;
+  mcpManagerBusy=true;mcpManagerStatus="";renderMcpManager();
+  try{
+    const [data,profiles]=await Promise.all([requestJson("/api/v1/workspace/mcp-plugins"),requestJson("/api/v1/integrations/http-profiles").catch(()=>null)]);
+    mcpManager=data.manager;
+    if(profiles)state.httpProfiles=profiles.httpProfiles??null;
+    populateMcpProfiles();
+  }catch{mcpManager=null;mcpReview=null;mcpManagerStatus="MCP Plugin Manager is unavailable.";}
+  finally{mcpManagerBusy=false;renderMcpManager();}
+}
+function showMcpReview(data:UiRemoteData,prior:UiRemoteData,revision:number){
+  mcpReview=data;mcpReviewRevision=revision;
+  $("mcp-review-server").textContent=data.catalog.server.name+" "+data.catalog.server.version;
+  $("mcp-review-endpoint").textContent=data.endpoint;
+  setText("mcp-review-profile",data.profileId??"No authentication");$("mcp-review-hash").textContent=data.catalog.hash;
+  $("mcp-review-label").value=prior?.label??data.catalog.server.name.slice(0,100);
+  const project=$("mcp-review-project");project.replaceChildren();const all=document.createElement("option");all.value="";all.textContent=localizeUiText("All projects");project.append(all);
+  for(const [id,p] of Object.entries((state.config?.projects??{}) as Record<string,UiRemoteData>)){
+    const item=document.createElement("option");item.value=id;item.textContent=p.name+" ("+id+")";project.append(item);
+  }
+  if(prior?.projectId&&!Array.from((project as unknown as HTMLSelectElement).options).some(o=>o.value===prior.projectId)){const option=document.createElement("option");option.value=prior.projectId;option.textContent=prior.projectId+" ("+localizeUiText("Unavailable")+")";project.append(option);}
+  project.value=prior?prior.projectId??"":state.config?.defaultProject??"";
+  ($("mcp-review-auto") as unknown as HTMLInputElement).checked=prior?.autoRefresh===true;
+  ($("mcp-review-consent") as unknown as HTMLInputElement).checked=false;
+  const list=$("mcp-review-tools");list.replaceChildren();
+  for(const tool of data.catalog.tools){
+    const row=document.createElement("div");row.className="mcp-review-tool";
+    const label=document.createElement("label"),input=document.createElement("input"),name=document.createElement("strong");input.type="checkbox";input.value=tool.hash;input.dataset.supported=String(tool.supported);input.disabled=!tool.supported;input.checked=tool.supported&&data.approved.includes(tool.hash);name.textContent=tool.name;label.append(input,name);row.append(label);
+    const desc=document.createElement("p");desc.textContent=tool.description||localizeUiText("No description supplied.");row.append(desc);
+    const hint=document.createElement("p");hint.textContent=localizeUiText(!tool.supported?"Unsupported schema; cannot grant this tool.":tool.annotations?.readOnlyHint===true?"Provider declares read-only; not independently verified.":"May modify remote state.");row.append(hint);
+    const details=document.createElement("details"),summary=document.createElement("summary"),pre=document.createElement("pre");summary.textContent=localizeUiText("Tool schemas and annotations");pre.textContent=JSON.stringify({inputSchema:tool.inputSchema,outputSchema:tool.outputSchema,annotations:tool.annotations},null,2);details.append(summary,pre);row.append(details);list.append(row);
+    input.addEventListener("change",()=>{($("mcp-review-consent") as unknown as HTMLInputElement).checked=false;updateMcpReviewApproval();});
+  }
+  renderMcpManager();
+}
+async function previewMcpPlugin(prior:UiRemoteData=null){
+  if(mcpManagerBusy||!mcpManager)return;
+  const endpoint=String($("mcp-manager-endpoint").value??"").trim(),profileId=String($("mcp-manager-profile").value??"")||null;
+  if(!prior&&!endpoint){setText("mcp-manager-status","Enter an exact MCP endpoint.");return;}
+  if(!window.confirm(localizeUiText("Connect to this exact MCP endpoint to inspect its catalog? No tool will be invoked.")+"\n\n"+(prior?.endpoint??endpoint)))return;
+  const revision=mcpManager.revision;mcpManagerBusy=true;mcpReview=null;mcpManagerStatus="";renderMcpManager();
+  try{
+    const result=await mutationJson("/api/v1/workspace/mcp-plugins/preview","POST",{expectedRevision:revision,...(prior?{id:prior.id}:{endpoint,profileId})});
+    showMcpReview(result.preview,prior,revision);
+  }catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
+  finally{mcpManagerBusy=false;renderMcpManager();}
+}
+async function approveMcpPlugin(){
+  if(mcpManagerBusy||!mcpReview||($("mcp-review-approve") as unknown as HTMLButtonElement).disabled)return;
+  const approved=Array.from($("mcp-review-tools").querySelectorAll<HTMLInputElement>("input:checked")).map(i=>i.value);
+  const payload={token:mcpReview.token,expectedRevision:mcpReviewRevision,label:String($("mcp-review-label").value??"").trim(),projectId:String($("mcp-review-project").value??"")||null,approved,autoRefresh:($("mcp-review-auto") as unknown as HTMLInputElement).checked};
+  mcpManagerBusy=true;renderMcpManager();
+  try{mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/approve","POST",payload)).manager;mcpReview=null;$("mcp-review-tools").replaceChildren();mcpManagerStatus="Reviewed MCP tools enabled.";}
+  catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
+  finally{mcpManagerBusy=false;renderMcpManager();}
+}
+async function changeMcpPlugin(plugin:UiRemoteData,action:string){
+  if(mcpManagerBusy||!mcpManager)return;
+  const message=action==="acknowledge"?"Acknowledge the uncertain call? Check the remote result first. No call will be replayed.":action==="remove"?"Remove this MCP connection and its local tool grants? The server and credentials are unchanged.":action==="enable"?"Enable the previously approved MCP tools?":action==="auto_refresh_on"?"Allow automatic refresh only when approved tools remain identical?":null;
+  if(message&&!window.confirm(localizeUiText(message)))return;
+  mcpManagerBusy=true;mcpReview=null;renderMcpManager();
+  try{mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/change","POST",{id:plugin.id,expectedRevision:mcpManager.revision,action})).manager;mcpManagerStatus="MCP plugin updated.";}
+  catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
+  finally{mcpManagerBusy=false;renderMcpManager();}
+}
 let skillsLibrary:UiRemoteData=null;
 let skillsBusy=false;
 let skillsPreview:UiRemoteData=null;
@@ -3911,6 +4027,7 @@ async function mutateSkill(action:string,body:UiRemoteData,expectedRevision=skil
   finally{skillsBusy=false;renderSkillsLibrary();}
 }
 function renderPlugins() {
+  renderMcpManager();
   renderSkillsLibrary();
   renderBrainInstruction();
   const brain = state.plugins?.brain;
@@ -6138,6 +6255,12 @@ function bindEvents() {
   $("save-turn-budget-button").addEventListener("click", saveTurnBudgetSettings);
   $("restart-runtime-button").addEventListener("click", restartRuntimeFromControlCenter);
   $("refresh-button").addEventListener("click", () => { void refreshAll(); });
+  $("mcp-manager-refresh").addEventListener("click",()=>{mcpReview=null;void refreshMcpManager();});
+  $("mcp-manager-preview").addEventListener("click",()=>void previewMcpPlugin());
+  $("mcp-review-close").addEventListener("click",()=>{mcpReview=null;$("mcp-review-tools").replaceChildren();renderMcpManager();});
+  $("mcp-review-approve").addEventListener("click",()=>void approveMcpPlugin());
+  for(const id of ["mcp-review-label","mcp-review-project","mcp-review-auto"])$(id).addEventListener("input",()=>{($("mcp-review-consent") as unknown as HTMLInputElement).checked=false;updateMcpReviewApproval();});
+  $("mcp-review-consent").addEventListener("change",updateMcpReviewApproval);
   $("skills-refresh").addEventListener("click",()=>{skillsPreview=null;$("skills-content").textContent="";void refreshSkillsLibrary();});
   $("skills-import").addEventListener("click",()=>void importSkillFolder());
   $("skills-close").addEventListener("click",()=>{skillsPreview=null;$("skills-content").textContent="";renderSkillsLibrary();});

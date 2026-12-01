@@ -1140,3 +1140,16 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 #task-schedule-config .human-step-resume{margin:8px 0;align-items:flex-start;}
 
 #task-schedule-save{margin-top:10px;}
+
+.mcp-manager .goal-config>.field{margin:12px 0;}
+.mcp-manager .goal-config .field small{font-size:11px;line-height:1.4;color:var(--muted);}
+.mcp-review-tools{display:grid;gap:8px;max-height:420px;overflow:auto;min-width:0;}
+.mcp-review-tool{display:grid;gap:8px;border:1px solid var(--line);padding:10px 12px;border-radius:8px;min-width:0;}
+.mcp-review-tool label{display:flex;align-items:center;gap:9px;min-width:0;}
+.mcp-review-tool input{flex:none;accent-color:var(--accent);}
+.mcp-review-tool strong{font-size:12px;overflow-wrap:anywhere;min-width:0;}
+.mcp-review-tool p{margin:0;color:var(--muted);font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.4;}
+.mcp-review-tool details summary{font-size:11px;cursor:pointer;}
+.mcp-review-tool pre{font:11px/1.45 ui-monospace,monospace;max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);padding:8px;border-radius:6px;margin:8px 0 0;}
+.mcp-manager .skills-row{align-items:start;}
+.mcp-manager .skills-row-actions{max-width:310px;}

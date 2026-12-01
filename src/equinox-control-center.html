@@ -1260,6 +1260,28 @@
             </div>
           </article>
         </div>
+        <section class="plugin-card skills-library mcp-manager" aria-labelledby="mcp-manager-heading">
+          <div class="skills-header"><div><h3 id="mcp-manager-heading">MCP Plugin Manager</h3><p class="panel-note">Connect reviewed tools from running MCP servers.</p></div><button id="mcp-manager-refresh" class="button secondary compact" type="button">Refresh</button></div>
+          <p class="panel-note">Supports Streamable HTTP over HTTPS or loopback HTTP. No package installation, local command execution or OAuth login. Brain remains separate.</p>
+          <p id="mcp-manager-status" class="panel-note" role="status"></p>
+          <div id="mcp-manager-list" class="skills-list"></div>
+          <details id="mcp-manager-connect" class="goal-config">
+            <summary>Connect MCP server</summary>
+            <label class="field"><span>Exact MCP endpoint</span><input id="mcp-manager-endpoint" type="url" maxlength="1024" autocomplete="off" placeholder="https://example.com/mcp"></label>
+            <label class="field"><span>Credential profile</span><select id="mcp-manager-profile"></select><small>Use an existing matching HTTPS profile from Integrations, or no authentication. Never paste credentials into the endpoint.</small></label>
+            <button id="mcp-manager-preview" class="button primary compact" type="button">Inspect tool catalog</button>
+          </details>
+          <section id="mcp-manager-review" class="skills-preview" hidden aria-labelledby="mcp-review-heading">
+            <div class="skills-header"><h4 id="mcp-review-heading">Review MCP connection</h4><button id="mcp-review-close" class="button secondary compact" type="button">Close</button></div>
+            <dl class="skills-provenance"><dt>Server</dt><dd id="mcp-review-server"></dd><dt>Endpoint</dt><dd id="mcp-review-endpoint"></dd><dt>Credential profile</dt><dd id="mcp-review-profile"></dd><dt>Catalog SHA-256</dt><dd id="mcp-review-hash"></dd></dl>
+            <div class="skills-fields"><label class="field"><span>Plugin name</span><input id="mcp-review-label" maxlength="100" autocomplete="off"></label><label class="field"><span>Project scope</span><select id="mcp-review-project"></select></label></div>
+            <p class="panel-note">Select individual tools. All calls may change remote state, even if a provider claims read-only access. Arguments are sent to this exact endpoint.</p>
+            <div id="mcp-review-tools" class="mcp-review-tools"></div>
+            <label class="toggle-field compact-toggle"><div><span>Automatic catalog refresh</span><small>Refresh on an observed catalog change only if existing approved tools remain identical. New or changed grants require review. No periodic connection loop.</small></div><input id="mcp-review-auto" type="checkbox"></label>
+            <label class="human-step-resume"><input id="mcp-review-consent" type="checkbox"><span>I reviewed the endpoint, project scope and selected tool permissions.</span></label>
+            <button id="mcp-review-approve" class="button primary" type="button" disabled>Approve selected tools</button>
+          </section>
+        </section>
         <section class="plugin-card skills-library" aria-labelledby="skills-heading">
           <div class="skills-header"><div><h3 id="skills-heading">Skills</h3><p class="panel-note">Reviewed local SKILL.md instructions for your agents.</p></div><button id="skills-refresh" class="button secondary compact" type="button">Refresh</button><button id="skills-import" class="button primary compact" type="button">Import skill</button></div>
           <p class="panel-note">Only the reviewed entry text is copied. Companion files and scripts are not installed or executed. Skills do not grant tool permissions.</p>
