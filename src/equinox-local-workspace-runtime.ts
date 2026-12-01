@@ -1,10 +1,38 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+// This reserved namespace is shared by the desktop gateway and Janitor.
+export const DESKTOP_CAPTURE_DIRECTORY_PATTERN=/^capture-\d{13}-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
+export const DESKTOP_CAPTURE_MARKER=".equinox-desktop-capture";
+export const DESKTOP_CAPTURE_MARKER_CONTENT="equinox-local-desktop-capture-v1\n";
+
+export async function assertDesktopScreenshotRoot(root:string):Promise<void>{
+  const stat=await fs.lstat(root);
+  if(!stat.isDirectory()||stat.isSymbolicLink()||path.relative(root,await fs.realpath(root))!==""){
+    throw new Error("Desktop screenshot root must be its canonical, non-symlink Workspace directory.");
+  }
+}
+
+export async function isOwnedDesktopCapture(directory:string):Promise<boolean>{
+  if(!DESKTOP_CAPTURE_DIRECTORY_PATTERN.test(path.basename(directory)))return false;
+  const marker=path.join(directory,DESKTOP_CAPTURE_MARKER);
+  try{
+    const parent=await fs.lstat(directory);
+    if(!parent.isDirectory()||parent.isSymbolicLink())return false;
+    const stat=await fs.lstat(marker);
+    return stat.isFile()&&!stat.isSymbolicLink()&&stat.size===Buffer.byteLength(DESKTOP_CAPTURE_MARKER_CONTENT)&&
+      await fs.readFile(marker,"utf8")===DESKTOP_CAPTURE_MARKER_CONTENT;
+  }catch(error){
+    if((error as NodeJS.ErrnoException).code==="ENOENT")return false;
+    throw error;
+  }
+}
+
 type WorkspaceRootKey =
   | "worktreeRoot"
   | "visualRoot"
   | "browserScreenshotRoot"
+  | "desktopScreenshotRoot"
   | "workflowRoot"
   | "taskRoot"
   | "releaseGateRoot"
@@ -41,6 +69,7 @@ const WORKSPACE_DIRECTORY_DESCRIPTORS: readonly WorkspaceDirectoryDescriptor[] =
     mode: 0o700,
     enforceMode: true,
   }),
+  Object.freeze({ key: "desktopScreenshotRoot", directory: "desktop-screenshots", mode: 0o700 }),
   Object.freeze({ key: "workflowRoot", directory: "workflows", mode: 0o700, enforceMode: true }),
   Object.freeze({ key: "taskRoot", directory: "tasks", mode: 0o700, enforceMode: true }),
   Object.freeze({ key: "releaseGateRoot", directory: "release-gates", mode: 0o700, enforceMode: true }),
@@ -53,6 +82,7 @@ const WORKSPACE_DIRECTORY_DESCRIPTORS: readonly WorkspaceDirectoryDescriptor[] =
 const GIT_EXCLUDE_ENTRIES = Object.freeze([
   "/worktrees/",
   "/visual-regression/",
+  "/desktop-screenshots/",
   "/workflows/",
   "/tasks/",
   "/release-gates/",

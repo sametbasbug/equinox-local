@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { assertDesktopScreenshotRoot, isOwnedDesktopCapture } from "./equinox-local-workspace-runtime.js";
 import { createRuntimeHistoryStore } from "./runtime-history-store.js";
 const JANITOR_SCHEMA_VERSION = 1;
 const HISTORY_LIMIT = 500;
@@ -51,6 +52,14 @@ export const JANITOR_CATEGORIES = Object.freeze([
         id: "browser_screenshots",
         label: "Ephemeral browser screenshots",
         description: "Equinox Browser runtime-owned screenshot capture dizinlerini son değişiklikten 1 saat sonra temizler.",
+        retentionMs: HOUR,
+        keepNewest: 0,
+        storage: "disk",
+    }),
+    Object.freeze({
+        id: "desktop_screenshots",
+        label: "Ephemeral desktop screenshots",
+        description: "Runtime-owned desktop capture directories are eligible for cleanup one hour after their last modification.",
         retentionMs: HOUR,
         keepNewest: 0,
         storage: "disk",
@@ -335,12 +344,12 @@ function cleanupToken(categoryId, candidates) {
         .sort((a, b) => `${a.projectId ?? ""}:${a.id}`.localeCompare(`${b.projectId ?? ""}:${b.id}`));
     return `jt-${sha256(canonical({ schemaVersion: JANITOR_SCHEMA_VERSION, categoryId, descriptor }))}`;
 }
-export function createRuntimeJanitor({ rootDir, workspaceRoot, workflowRoot, visualRoot, browserScreenshotRoot, releaseGateRoot, observabilityRoot, terminalManager, processManager, workflowManager, observability, listManagedWorktrees = async () => [], pruneManagedWorktrees = async () => ({ pruned: [] }), runExclusive = async (task) => task(), now = () => Date.now(), randomId = () => randomUUID().slice(0, 10), maxHistoryRecords = HISTORY_LIMIT, maintenanceIntervalMs = DEFAULT_MAINTENANCE_INTERVAL_MS, startupDelayMs = DEFAULT_STARTUP_DELAY_MS, setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout, }) {
-    const roots = [rootDir, workspaceRoot, workflowRoot, visualRoot, browserScreenshotRoot, releaseGateRoot, observabilityRoot];
+export function createRuntimeJanitor({ rootDir, workspaceRoot, workflowRoot, visualRoot, browserScreenshotRoot, desktopScreenshotRoot, releaseGateRoot, observabilityRoot, terminalManager, processManager, workflowManager, observability, listManagedWorktrees = async () => [], pruneManagedWorktrees = async () => ({ pruned: [] }), runExclusive = async (task) => task(), now = () => Date.now(), randomId = () => randomUUID().slice(0, 10), maxHistoryRecords = HISTORY_LIMIT, maintenanceIntervalMs = DEFAULT_MAINTENANCE_INTERVAL_MS, startupDelayMs = DEFAULT_STARTUP_DELAY_MS, setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout, }) {
+    const roots = [rootDir, workspaceRoot, workflowRoot, visualRoot, browserScreenshotRoot, desktopScreenshotRoot, releaseGateRoot, observabilityRoot];
     if (roots.some((item) => typeof item !== "string" || !path.isAbsolute(item))) {
         throw new Error("Runtime janitor bütün storage köklerini mutlak yol olarak gerektirir.");
     }
-    for (const runtimeRoot of [workflowRoot, visualRoot, browserScreenshotRoot, releaseGateRoot, observabilityRoot, rootDir]) {
+    for (const runtimeRoot of [workflowRoot, visualRoot, browserScreenshotRoot, desktopScreenshotRoot, releaseGateRoot, observabilityRoot, rootDir]) {
         if (!isInside(workspaceRoot, runtimeRoot)) {
             throw new Error("Runtime janitor storage kökü workspace dışında olamaz.");
         }
@@ -635,6 +644,8 @@ export function createRuntimeJanitor({ rootDir, workspaceRoot, workflowRoot, vis
         const protectedItems = [];
         let entries = [];
         try {
+            if (category === "desktop_screenshots")
+                await assertDesktopScreenshotRoot(root);
             entries = await fs.readdir(root, { withFileTypes: true });
         }
         catch (error) {
@@ -645,6 +656,10 @@ export function createRuntimeJanitor({ rootDir, workspaceRoot, workflowRoot, vis
             const target = path.join(root, entry.name);
             if (!entry.isDirectory() || entry.isSymbolicLink?.()) {
                 protectedItems.push({ id: entry.name, reason: "UNRECOGNIZED_OR_NON_DIRECTORY", workspaceRelativePath: safeRelative(workspaceRoot, target) });
+                continue;
+            }
+            if (category === "desktop_screenshots" && !await isOwnedDesktopCapture(target)) {
+                protectedItems.push({ id: entry.name, reason: "UNRECOGNIZED_CAPTURE_OWNER", workspaceRelativePath: safeRelative(workspaceRoot, target) });
                 continue;
             }
             const measured = await measureTargets({ workspaceRoot, targets: [{ root, target }] });
@@ -1005,6 +1020,9 @@ export function createRuntimeJanitor({ rootDir, workspaceRoot, workflowRoot, vis
             case "browser_screenshots":
                 result = await scanImmediateDirectories({ root: browserScreenshotRoot, category: categoryId, policy, nowMs });
                 break;
+            case "desktop_screenshots":
+                result = await scanImmediateDirectories({ root: desktopScreenshotRoot, category: categoryId, policy, nowMs });
+                break;
             case "release_runs":
                 result = await scanReleaseRuns(ctx, policy, nowMs);
                 break;
@@ -1093,6 +1111,13 @@ export function createRuntimeJanitor({ rootDir, workspaceRoot, workflowRoot, vis
     const verifyFilesystemCandidate = async (candidate) => {
         if (!candidate._targets?.length)
             return;
+        if (candidate.category === "desktop_screenshots") {
+            await assertDesktopScreenshotRoot(desktopScreenshotRoot);
+            for (const target of candidate._targets) {
+                if (target.root !== desktopScreenshotRoot || !await isOwnedDesktopCapture(target.target))
+                    throw new Error("Desktop capture ownership changed before cleanup.");
+            }
+        }
         const measured = await measureTargets({ workspaceRoot, targets: candidate._targets });
         if (measured.unsafeReason)
             throw new Error(`Cleanup hedefi artık güvenli değil: ${candidate.id} (${measured.unsafeReason})`);
@@ -1124,6 +1149,7 @@ export function createRuntimeJanitor({ rootDir, workspaceRoot, workflowRoot, vis
                 return workflowManager.removeTerminalRecord(candidate.id);
             case "visual_regression":
             case "browser_screenshots":
+            case "desktop_screenshots":
             case "release_runs":
             case "release_baseline_sets":
             case "release_candidates":

@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Save default desktop screenshots in runtime-owned Workspace capture directories, with one-hour Janitor retention; preserve explicit destinations and user downloads.
+
 - Restore live tool-call and managed-session visibility in Activity; show canonical operation names, duration and outcomes without exposing arguments or output.
 
 - Move Brain index refresh and update checks into the settings card header for easier discovery.
