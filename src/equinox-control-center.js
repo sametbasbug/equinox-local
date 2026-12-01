@@ -2646,6 +2646,155 @@ async function changeAdmission(action) {
         renderTasks();
     }
 }
+const GOAL_STATUS = { running: ["Running", "good"], paused: ["Paused", "neutral"], review: ["Needs review", "warn"], accepted: ["Accepted", "good"], stopped: ["Stopped", "neutral"], exhausted: ["Budget exhausted", "warn"] };
+const goalDrafts = new Map();
+let goalDraftTask = "";
+function switchGoalDraft(task) {
+    const id = task?.taskId ?? "";
+    if (goalDraftTask === id)
+        return;
+    if (goalDraftTask) {
+        goalDrafts.set(goalDraftTask, { objective: String($("task-goal-input").value), criteria: String($("task-goal-criteria-input").value), turns: String($("task-goal-turn-limit").value), attempts: String($("task-goal-attempt-limit").value), minutes: String($("task-goal-time-limit").value), open: $("task-goal-config").open });
+        for (const key of goalDrafts.keys())
+            if (!state.tasks.some((item) => item.taskId === key))
+                goalDrafts.delete(key);
+    }
+    goalDraftTask = id;
+    const draft = goalDrafts.get(id);
+    $("task-goal-input").value = draft?.objective ?? task?.goal?.objective ?? task?.objective ?? "";
+    $("task-goal-criteria-input").value = draft?.criteria ?? task?.goal?.criteria?.join("\n") ?? "";
+    $("task-goal-turn-limit").value = draft?.turns ?? String(task?.goal?.maxTurns ?? 5);
+    $("task-goal-attempt-limit").value = draft?.attempts ?? String(task?.goal?.maxAttempts ?? 8);
+    $("task-goal-time-limit").value = draft?.minutes ?? String(task?.goal?.minutes ?? 30);
+    $("task-goal-config").open = draft?.open ?? false;
+}
+function goalBudgetExhausted(goal) {
+    return Date.now() >= Date.parse(goal.deadline) || goal.turns >= goal.maxTurns || goal.attempts >= goal.maxAttempts;
+}
+function renderGoal(prefix, task, editable = false) {
+    const detail = prefix === "task-goal", goal = task?.goal, active = task?.status === "active";
+    if (detail)
+        switchGoalDraft(task?.worker ? null : task);
+    const section = $(prefix + "-section");
+    section.hidden = !task?.taskId || Boolean(task.worker) || (!goal && (!detail || !active || !task.chatBinding));
+    if (section.hidden)
+        return;
+    const pausedGlobally = state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED";
+    const exhausted = goal && goalBudgetExhausted(goal);
+    const report = goal?.report, stale = Boolean(report && report.checkpointRevision !== task.checkpointRevision);
+    const pending = Boolean(goal?.pendingDelivery);
+    const presentation = goal ? (GOAL_STATUS[exhausted && goal.status === "running" && !pending ? "exhausted" : goal.status] ?? ["Needs review", "warn"]) : ["Manual mode", "neutral"];
+    setBadge(prefix + "-status", presentation[0], presentation[1]);
+    setText(prefix + "-note", !goal ? "Define completion criteria and a bounded budget for this saved conversation." : pending ? "A continuation delivery is reserved. Wait for its receipt." : goal.status === "accepted" ? "The evidence was accepted by the human." : goal.status === "stopped" ? "Goal automation has stopped." : goal.status === "review" ? "Review the agent-reported evidence before continuing or accepting." : exhausted ? "The goal budget is exhausted. No further managed turn will be sent." : goal.status === "paused" ? "Goal automation is paused." : pausedGlobally ? "Agent mutations are paused." : task.admission?.status === "sleeping" ? "The task is sleeping. Wake it before continuing." : "Each managed turn requires a fresh checkpoint and evidence-based next step.");
+    if (detail) {
+        $("task-goal-details").hidden = !goal;
+        $("task-goal-config").hidden = !active || Boolean(goal && !["accepted", "stopped", "exhausted"].includes(goal.status) && !exhausted) || pending;
+        for (const id of ["input", "criteria-input", "turn-limit", "attempt-limit", "time-limit", "configure"])
+            $("task-goal-" + id).disabled = !editable || pausedGlobally || Boolean(task.admission?.bridge) || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
+    }
+    if (!goal)
+        return;
+    $(prefix + "-objective").textContent = goal.objective;
+    const budget = $(prefix + "-budget");
+    const remaining = Math.max(0, Math.ceil((Date.parse(goal.deadline) - Date.now()) / 60000));
+    const metrics = [[String(goal.turns) + " / " + String(goal.maxTurns), "Additional turns"], [String(goal.attempts) + " / " + String(goal.maxAttempts), "Delivery attempts"], [String(remaining) + " " + localizeUiText("min"), "Time remaining"]];
+    const metricKey = JSON.stringify([state.language, metrics]);
+    if (budget.dataset.key !== metricKey) {
+        budget.dataset.key = metricKey;
+        budget.replaceChildren();
+        for (const [value, label] of metrics) {
+            const box = document.createElement("div");
+            box.className = "goal-metric";
+            const strong = document.createElement("strong");
+            strong.textContent = value ?? "";
+            const caption = document.createElement("span");
+            caption.textContent = localizeUiText(label);
+            box.append(strong, caption);
+            budget.append(box);
+        }
+    }
+    if (!detail)
+        return;
+    setText("task-goal-report-note", !report ? "No evidence report yet." : stale ? "The previous report is from an older checkpoint." : report.consumed ? "Evidence was used for a delivery reservation." : "Agent-reported evidence; not independently verified.");
+    const list = $("task-goal-criteria");
+    const key = JSON.stringify([state.language, goal.criteria, report, stale]);
+    if (list.dataset.key !== key) {
+        list.dataset.key = key;
+        list.replaceChildren();
+        for (const [i, criterion] of goal.criteria.entries()) {
+            const item = document.createElement("li"), heading = document.createElement("div"), label = document.createElement("strong");
+            label.textContent = String(i + 1) + ". " + criterion;
+            const finding = report?.findings?.[i], badge = document.createElement("span");
+            const status = stale ? ["Stale", "neutral"] : finding?.status === "met" ? ["Met", "good"] : finding?.status === "unmet" ? ["Unmet", "warn"] : ["Unknown", "neutral"];
+            badge.className = "badge " + status[1];
+            badge.textContent = localizeUiText(status[0]);
+            heading.append(label, badge);
+            item.append(heading);
+            if (finding) {
+                const evidence = document.createElement("p");
+                evidence.textContent = finding.evidence;
+                item.append(evidence);
+            }
+            list.append(item);
+        }
+    }
+    $("task-goal-next").hidden = !report?.next;
+    $("task-goal-next").textContent = report?.next ? localizeUiText("Reported next step") + ": " + report.next : "";
+    const blocked = Boolean(task.admission?.bridge) || task.continuation?.status === "delivering" || pending || ["creating", "ambiguous"].includes(task.freshResume?.status);
+    const uncertain = task.continuation?.status === "failed" && !task.continuation.reviewedAt;
+    for (const action of ["pause", "resume", "stop", "accept", "manual"]) {
+        const control = $("task-goal-" + action);
+        control.hidden = !active || !(action === "pause" ? goal.status === "running" && !exhausted : action === "resume" ? ["paused", "review"].includes(goal.status) && !exhausted : action === "stop" ? !["accepted", "stopped"].includes(goal.status) : action === "accept" ? goal.status === "review" && report?.decision === "met" && !stale : ["accepted", "stopped"].includes(goal.status));
+        control.disabled = !editable || blocked || Boolean((action === "resume" || action === "accept") && uncertain) || Boolean(action === "resume" && (pausedGlobally || task.admission?.status === "sleeping"));
+    }
+    $("task-goal-copy").disabled = !active || !window.equinoxShell?.copyText;
+}
+async function changeGoal(action) {
+    const task = currentTaskRecord();
+    if (!task || task.status !== "active" || task.worker || state.taskBusy || state.taskDraftDirty)
+        return;
+    let configuration;
+    if (action === "configure") {
+        configuration = { objective: String($("task-goal-input").value).trim(), criteria: String($("task-goal-criteria-input").value).split(/\r?\n/u).map(line => line.trim()).filter(Boolean), maxTurns: Number($("task-goal-turn-limit").value), maxAttempts: Number($("task-goal-attempt-limit").value), minutes: Number($("task-goal-time-limit").value) };
+        if (!configuration.objective || configuration.objective.length > 1600 || configuration.criteria.length < 1 || configuration.criteria.length > 8 || configuration.criteria.some((item) => item.length > 400) || new Set(configuration.criteria).size !== configuration.criteria.length || !Number.isInteger(configuration.maxTurns) || configuration.maxTurns < 1 || configuration.maxTurns > 20 || !Number.isInteger(configuration.maxAttempts) || configuration.maxAttempts < configuration.maxTurns || configuration.maxAttempts > 40 || !Number.isInteger(configuration.minutes) || configuration.minutes < 5 || configuration.minutes > 240) {
+            showError(new Error("Enter a goal, distinct criteria and valid budget limits."));
+            return;
+        }
+    }
+    const confirmation = action === "configure" ? "Enable this goal and its bounded budget for the saved conversation?" : action === "accept" ? "Accept the current agent-reported evidence? This does not independently verify it." : action === "stop" ? "Stop goal automation?" : action === "manual" ? "Return this task to ordinary manual continuation?" : null;
+    if (confirmation && !window.confirm(localizeUiText(confirmation)))
+        return;
+    state.taskBusy = true;
+    state.taskReadGeneration += 1;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/goal", "POST", { action, expectedRevision: task.checkpointRevision, expectedGoalRevision: task.goal?.revision ?? 0, ...(configuration ? { configuration } : {}) });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("The goal update could not be confirmed.");
+        replaceTaskInState(result.task);
+        if (action === "configure") {
+            goalDrafts.delete(task.taskId);
+            $("task-goal-config").open = false;
+        }
+        showToast("Goal updated.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration += 1;
+        renderTasks();
+    }
+}
+function copyGoalInstructions() {
+    const task = currentTaskRecord(), goal = task?.goal;
+    if (!goal || !window.equinoxShell?.copyText)
+        return;
+    const message = "Read Task Capsule " + task.taskId + " and its human-defined Goal Mode. Work within the saved criteria and budget. Save a new checkpoint without auto_continue, then use task_goal_report with evidence for every criterion. Arm continuation only when allowed. If met, blocked, uncertain or exhausted, report for human review; do not claim completion or bypass restrictions.";
+    void window.equinoxShell.copyText(message).then(() => showToast("Goal instructions copied.")).catch(showError);
+}
 function workerPresentation(task) {
     if (task?.status === "completed")
         return ["Completed", "good"];
@@ -3311,6 +3460,7 @@ function renderTasks() {
     renderHumanStep("task-human-step", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderSteering("task-steering", (latestTask ?? task)?.worker ? null : latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderAdmission("task-admission", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderGoal("task-goal", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderWorkers("task-worker", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     if (!task)
         return;
@@ -3387,6 +3537,8 @@ function renderTasks() {
     }
     else if (state.tasks.some((child) => child.status === "active" && child.worker?.parentTaskId === task.taskId))
         $("task-complete-button").disabled = true;
+    if (current?.goal)
+        $("task-complete-button").disabled ||= current.goal.status !== "accepted" || current.goal.report?.checkpointRevision !== current.checkpointRevision;
     const deletable = task.status === "completed" || task.status === "cancelled";
     $("task-delete-button").hidden = !deletable;
     $("task-delete-button").disabled = state.taskBusy || state.taskDraftDirty || !deletable;
@@ -3855,6 +4007,7 @@ function clearAssistantTaskRecord(message) {
     renderSteering("assistant-steering", null);
     renderAdmission("assistant-admission", null);
     renderWorkers("assistant-worker", null);
+    renderGoal("assistant-goal", null);
 }
 function closeAssistantTaskPanel() {
     if ($("assistant-task-panel").hidden)
@@ -3912,6 +4065,7 @@ function renderAssistantTaskPanel(panel) {
             renderSteering("assistant-steering", task.worker ? null : task, task.status === "active");
             renderAdmission("assistant-admission", task);
             renderWorkers("assistant-worker", task);
+            renderGoal("assistant-goal", task);
             assistantTaskList("assistant-task-next", task.next);
             $("assistant-task-no-next").hidden = Boolean(task.next?.length);
             assistantTaskList("assistant-task-completed", task.completed);
@@ -6161,6 +6315,10 @@ function bindEvents() {
     for (const action of ["request", "sleep", "acknowledge", "start"])
         $("task-admission-" + action).addEventListener("click", () => void changeAdmission(action));
     $("assistant-admission-review").addEventListener("click", () => $("assistant-task-open-record").click());
+    for (const action of ["configure", "pause", "resume", "stop", "accept", "manual"])
+        $("task-goal-" + action).addEventListener("click", () => void changeGoal(action));
+    $("task-goal-copy").addEventListener("click", copyGoalInstructions);
+    $("assistant-goal-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("assistant-worker-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("task-worker-parent").addEventListener("click", () => void selectTask(currentTaskRecord()?.worker?.parentTaskId));
     $("task-worker-approve").addEventListener("click", () => void changeWorker("approve"));

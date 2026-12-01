@@ -623,6 +623,37 @@
                 <p id="task-admission-note" class="panel-note" role="status"></p>
                 <div class="managed-admission-actions"><button id="task-admission-request" class="button secondary compact" type="button">Request slot</button><button id="task-admission-sleep" class="button secondary compact" type="button">Sleep task</button><button id="task-admission-start" class="button primary compact" type="button">Start saved task</button><button id="task-admission-acknowledge" class="button secondary compact" type="button" hidden>Review complete</button></div>
               </section>
+              <section id="task-goal-section" class="worker-card goal-card" aria-labelledby="task-goal-heading" hidden>
+                <div class="managed-admission-heading"><h4 id="task-goal-heading">Goal Mode</h4><span id="task-goal-status" class="badge neutral"></span></div>
+                <p id="task-goal-note" class="panel-note" role="status"></p>
+                <div id="task-goal-details" class="worker-detail" hidden>
+                  <p id="task-goal-objective" class="worker-brief"></p>
+                  <div id="task-goal-budget" class="goal-budget"></div>
+                  <div id="task-goal-report-note" class="panel-note"></div>
+                  <ol id="task-goal-criteria" class="goal-criteria"></ol>
+                  <p id="task-goal-next" class="worker-brief" hidden></p>
+                  <div class="managed-admission-actions">
+                    <button id="task-goal-copy" class="button secondary compact" type="button">Copy goal instructions</button>
+                    <button id="task-goal-pause" class="button secondary compact" type="button">Pause goal</button>
+                    <button id="task-goal-resume" class="button secondary compact" type="button">Resume goal</button>
+                    <button id="task-goal-stop" class="button secondary compact" type="button">Stop goal</button>
+                    <button id="task-goal-accept" class="button primary compact" type="button">Accept evidence</button>
+                    <button id="task-goal-manual" class="button secondary compact" type="button">Return to manual mode</button>
+                  </div>
+                </div>
+                <details id="task-goal-config" class="goal-config" hidden>
+                  <summary>Configure goal</summary>
+                  <label class="field"><span>Goal objective</span><textarea id="task-goal-input" rows="3" maxlength="1600"></textarea></label>
+                  <label class="field"><span>Completion criteria</span><textarea id="task-goal-criteria-input" rows="4" maxlength="3207"></textarea><small>One measurable criterion per line, up to eight.</small></label>
+                  <div class="goal-limit-fields">
+                    <label class="field"><span>Additional turns</span><input id="task-goal-turn-limit" type="number" min="1" max="20" step="1" value="5"></label>
+                    <label class="field"><span>Delivery attempts</span><input id="task-goal-attempt-limit" type="number" min="1" max="40" step="1" value="8"></label>
+                    <label class="field"><span>Minutes</span><input id="task-goal-time-limit" type="number" min="5" max="240" step="1" value="30"></label>
+                  </div>
+                  <button id="task-goal-configure" class="button primary compact" type="button">Enable Goal Mode</button>
+                  <p class="panel-note">The time limit includes pauses. Existing manual conversations are not started automatically.</p>
+                </details>
+              </section>
               <section id="task-worker-section" class="worker-card" aria-labelledby="task-worker-heading" hidden>
                 <div class="managed-admission-heading"><h4 id="task-worker-heading">Workers</h4><span id="task-worker-status" class="badge neutral"></span></div>
                 <p id="task-worker-summary" class="panel-note"></p>
@@ -766,6 +797,13 @@
                 <div class="managed-admission-heading"><h5 id="assistant-admission-heading">Managed capacity</h5><span id="assistant-admission-badge" class="badge neutral"></span></div>
                 <p id="assistant-admission-note" class="panel-note"></p>
                 <button id="assistant-admission-review" class="button secondary compact" type="button">Manage task slot</button>
+              </section>
+              <section id="assistant-goal-section" class="worker-card goal-card" hidden aria-labelledby="assistant-goal-heading">
+                <div class="managed-admission-heading"><h5 id="assistant-goal-heading">Goal Mode</h5><span id="assistant-goal-status" class="badge neutral"></span></div>
+                <p id="assistant-goal-note" class="panel-note"></p>
+                <p id="assistant-goal-objective" class="worker-brief"></p>
+                <div id="assistant-goal-budget" class="goal-budget"></div>
+                <button id="assistant-goal-review" class="button secondary compact" type="button">Review goal</button>
               </section>
               <section id="assistant-worker-section" class="worker-card" hidden aria-labelledby="assistant-worker-heading">
                 <div class="managed-admission-heading"><h5 id="assistant-worker-heading">Workers</h5><span id="assistant-worker-status" class="badge neutral"></span></div>

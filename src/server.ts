@@ -2503,6 +2503,7 @@ async function getAssistantTaskSnapshot(){
       steering:task.steering??null,
       admission:task.admission??null,
       worker:task.worker??null,
+      goal:task.goal??null,
       recoveryHistory,
       analytics:taskAnalytics?{calls:taskAnalytics.calls,durationMs:taskAnalytics.durationMs,payloadBytes:taskAnalytics.payloadBytes,reportedFailures:taskAnalytics.reportedFailures,uncertain:taskAnalytics.uncertain,continuationCounts:taskAnalytics.continuationCounts,operations:taskAnalytics.operations.slice(0,3)}:null}:null,
     generationActive:same&&current?.state.generationActive===true,
@@ -2964,6 +2965,10 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
   updateTaskSteering:updateHumanTaskSteering,
   updateTaskAdmission:updateManagedTaskAdmission,
   updateTaskWorker:updateManagedWorker,
+  updateTaskGoal:(taskId,body)=>withMutationLocks(["agent-control","task:"+taskId],async()=>{
+    if(["configure","resume"].includes(body.action))agentControl.assertMutationAllowed("goal_mode");
+    return {task:await taskCapsuleStore.updateGoal({taskId,...body})};
+  }),
   completeTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.finish(taskId)),
   cancelTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.cancel(taskId)),
   deleteTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.remove(taskId)),

@@ -27,6 +27,7 @@ type ToolInputs = {
   task_checkpoint: TaskSnapshot & {auto_continue?: boolean;view?:TaskView};
   task_read: CancelInput & {view?:TaskView;section?:"completed"|"next"|"references";offset:number;limit:number};
   task_list: TaskListing;
+  task_goal_report:{task_id:TaskId;expected_revision:number;expected_goal_revision:number;decision:"continue"|"met"|"blocked"|"uncertain";findings:{status:"met"|"unmet"|"unknown";evidence:string}[];next:string};
   task_worker_request:{parent_task_id:TaskId;expected_revision:number;request_id:string;title:string;brief:string;model_choice?:string|undefined;effort_level?:number|undefined};
   task_workers:{parent_task_id:TaskId;offset:number;limit:number};
   task_worker_message_request:{parent_task_id:TaskId;expected_revision:number;worker_task_id:TaskId;expected_worker_revision:number;request_id:string;text:string};
@@ -59,6 +60,7 @@ type Store = {
   updatePlan: (input:{taskId:string;expectedRevision:number;expectedPlanRevision:number;steps:unknown})=>Promise<unknown>;
   read: (taskId: TaskId) => Promise<unknown>;
   list: (query: TaskListing) => Promise<unknown>;
+  reportGoal:(input:{taskId:string;expectedRevision:number;expectedGoalRevision:number;decision:"continue"|"met"|"blocked"|"uncertain";findings:unknown;next:unknown})=>Promise<unknown>;
   requestWorker:(input:{parentTaskId:string;expectedRevision:number;requestId:string;title:string;brief:string;modelChoice?:string|undefined;effortLevel?:number|undefined})=>Promise<unknown>;
   listWorkers:(parentTaskId:string)=>Promise<unknown>;
   requestWorkerMessage:(input:{parentTaskId:string;expectedRevision:number;taskId:string;expectedWorkerRevision:number;requestId:string;text:string})=>Promise<unknown>;
@@ -195,6 +197,12 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
       command:z.string().min(1).max(4096).optional(),project:z.string().min(1).max(100).optional(),cwd:z.string().min(1).max(1024).optional()},
     annotations:{title:"Request a human step",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
   },async input=>jsonResult(projectView(await requestHumanStep(input),"context")),{capabilityDomain:"runtime"});
+
+  registerRawTool("task_goal_report",{
+    description:"Report evidence against every human-defined criterion of an already configured goal, in saved criterion order. First save the current Task Capsule checkpoint without auto_continue, then read its current goal and checkpoint revisions. Continue requires a concrete next step and remaining work; met requires evidence for every criterion, not just a claim. Blocked or uncertain requests human review. This tool never starts a chat, accepts a goal, or changes its budget. Only explicitly arm the existing continuation after a valid continue report and while budget remains. Never bypass a refusal or provider restriction.",
+    inputSchema:{task_id:taskIdSchema,expected_revision:z.number().int().min(1),expected_goal_revision:z.number().int().min(1),decision:z.enum(["continue","met","blocked","uncertain"]),findings:z.array(z.object({status:z.enum(["met","unmet","unknown"]),evidence:z.string().min(1).max(500)}).strict()).min(1).max(8),next:z.string().max(800)},
+    annotations:{title:"Report goal evidence",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
+  },async input=>jsonResult(projectView(await store.reportGoal({taskId:input.task_id,expectedRevision:input.expected_revision,expectedGoalRevision:input.expected_goal_revision,decision:input.decision,findings:input.findings,next:input.next}),"context")),{capabilityDomain:"runtime"});
 
   registerRawTool("task_worker_request",{
     description:"Propose an independent advisory worker for an active bound root task. Does not launch or grant authority. Human reviews the immutable brief, model and browser in Tasks. Reuse request_id for a repeated proposal. Never use another worker to evade a refusal, provider limit, or perform concurrent local writes.",

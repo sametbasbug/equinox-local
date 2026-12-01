@@ -1,4 +1,4 @@
-import { normalizeGoal, createGoal, goalAction, recordGoalReport, assertGoalContinuation, reserveGoalContinuation, settleGoalContinuation } from "./task-goal.js";
+import { normalizeGoal, createGoal, goalAction, recordGoalReport, assertGoalContinuation, reserveGoalContinuation, settleGoalContinuation, pauseGoalForStop, goalExhausted } from "./task-goal.js";
 import { normalizeWorker, workerText } from "./task-worker.js";
 import { normalizeAdmission, admissionError } from "./task-admission.js";
 import { cloneSteering, normalizeSteering, steeringPending, steeringBlocked, steeringUncertain, enqueueSteering, decideSteering, reserveSteering, settleSteering, cancelQueuedSteering } from "./task-steering.js";
@@ -453,6 +453,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     const statePath = (taskId) => path.join(rootDir, `${normalizeTaskId(taskId)}.json`);
     const withMutation = (fn) => { const run = mutation.then(fn, fn); mutation = run.then(() => undefined, () => undefined); return run; };
     const persist = async (record) => {
+        if (record.status === "active" && record.goal?.status === "accepted" && record.goal.report?.checkpointRevision !== record.checkpointRevision)
+            record.goal = { ...record.goal, status: "review", revision: record.goal.revision + 1 };
         // Remove an automatic queue intent when its authoritative arm ends.
         // Explicit manual waiting survives until the human retries or sleeps.
         if (record.admission?.status === "queued" && (record.admission.queueReason === "continuation" && record.continuation?.status !== "armed" ||
@@ -840,13 +842,13 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         assertFreshResumeNotUnresolved(record, "change goal");
         let goal;
         if (action === "configure") {
-            if (!configuration || prior && !["stopped", "accepted", "exhausted"].includes(prior.status))
+            if (!configuration || prior && !["stopped", "accepted", "exhausted"].includes(prior.status) && !goalExhausted(prior, now()))
                 throw new Error("Stop the existing goal before configuring another.");
             assertUncertainDeliveryReviewed(record);
             goal = createGoal(configuration, now(), (prior?.revision ?? 0) + 1);
         }
         else if (action === "manual") {
-            if (prior?.status !== "stopped")
+            if (!prior || !["stopped", "accepted"].includes(prior.status))
                 throw new Error("Explicitly stop the goal before switching to manual mode.");
             goal = undefined;
         }
@@ -855,6 +857,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 throw new Error("No goal is configured.");
             if (action === "resume" || action === "accept")
                 assertUncertainDeliveryReviewed(record);
+            if (action === "resume" && record.admission?.status === "sleeping")
+                throw new Error("Wake the task before resuming its goal.");
             goal = goalAction(prior, action, record.checkpointRevision, now());
         }
         const updated = { ...record, goal, checkpointRevision: record.checkpointRevision + (action === "manual" ? 1 : 0), updatedAt: iso(now()) };
@@ -877,7 +881,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (goal.revision !== expectedGoalRevision)
             throw admissionError("Goal changed. Refresh first.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
         assertDeliveryNotCommitted(record, "report goal");
-        if (goal.report?.consumed && goal.report.checkpointRevision === record.checkpointRevision && decision === "continue")
+        if (decision === "continue" && ((goal.lastAttemptCheckpointRevision ?? 0) >= record.checkpointRevision || goal.report?.consumed && goal.report.checkpointRevision === record.checkpointRevision))
             throw new Error("Save a new checkpoint before proposing another goal continuation.");
         const updated = { ...record, goal: recordGoalReport(goal, record.checkpointRevision, { decision, findings, next }, now()), updatedAt: iso(now()) };
         const cancelled = clearContinuation(updated, "goal_report_changed");
@@ -1042,7 +1046,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw admissionError("Review uncertain steering before releasing capacity.", "TASK_ADMISSION_BLOCKED");
         if (record.admission?.status === "sleeping")
             return publicTask(record);
-        const updated = { ...record, admission: nextAdmission(record, "sleeping"), updatedAt: iso(now()) };
+        const updated = { ...record, admission: nextAdmission(record, "sleeping"), ...(record.goal ? { goal: pauseGoalForStop(record.goal) } : {}), updatedAt: iso(now()) };
         const cancelled = clearContinuation(updated, "task_sleeping"), resumeCancelled = clearPreparedFreshResume(updated, "task_sleeping");
         await persist(updated);
         records.set(taskId, updated);
@@ -1224,6 +1228,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (current && current.browserContext === normalized.browserContext && current.browserInstanceId === normalized.browserInstanceId && current.tabId === normalized.tabId && current.conversationId === normalized.conversationId && current.canonicalUrl === normalized.canonicalUrl) {
             return publicTask(record);
         }
+        if (record.goal)
+            throw new Error("Goal mode retains its saved conversation; use explicit rebind while paused.");
         record.chatBinding = normalized;
         await persist(record);
         emit({ component: "task-capsule", type: "task.chat_bound", severity: "info", status: "updated", message: "Task Capsule was bound to a ChatGPT conversation.", details: { taskId: record.taskId, browserContext: normalized.browserContext } });
@@ -1262,6 +1268,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         if (current && JSON.stringify(current) === JSON.stringify(normalized))
             return publicTask(record);
+        if (record.goal && (record.goal.status === "running" || prior?.conversationId !== normalized.conversationId))
+            throw new Error("Pause the goal before recovering its existing conversation; switch to manual mode to change conversations.");
         const continuationCancelled = clearContinuation(record, "chat_rebound");
         record.chatBinding = normalized;
         record.checkpointRevision += 1;
@@ -1373,12 +1381,16 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         await initialize();
         const changed = [];
         for (const record of records.values()) {
-            if (!clearContinuation(record, reason))
+            const cancelled = clearContinuation(record, reason);
+            const goal = record.goal && record.status === "active" ? pauseGoalForStop(record.goal) : record.goal;
+            if (!cancelled && goal === record.goal)
                 continue;
+            record.goal = goal;
             record.updatedAt = iso(now());
             await persist(record);
             changed.push(record.taskId);
-            emitContinuationState(record);
+            if (cancelled)
+                emitContinuationState(record);
         }
         if (changed.length)
             emit({ component: "task-capsule", type: "continuation.cancelled_all", severity: "warn", status: "cancelled", message: "Pending Auto Continue arms were cancelled.", details: { count: changed.length, reason } });
@@ -1626,8 +1638,16 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             emitContinuationState(updated);
             throw new Error("Continuation reservation no longer matches the saved task.");
         }
-        if (record.goal)
+        if (record.goal) {
+            if (goalExhausted(record.goal, now()) && record.goal.status === "running") {
+                const updated = { ...record, goal: { ...record.goal, status: "exhausted", revision: record.goal.revision + 1 }, continuation: { ...continuation, status: "cancelled", reason: "goal_budget_exhausted" }, updatedAt: iso(now()) };
+                await persist(updated);
+                records.set(taskId, updated);
+                emitContinuationState(updated);
+                throw new Error("Goal budget exhausted.");
+            }
             assertGoalContinuation(record.goal, record.checkpointRevision, now());
+        }
         const admittedRecord = await admitWork(record, false, "continuation");
         const started = iso(now());
         const updated = { ...admittedRecord, continuation: { ...continuation, status: "delivering", reason: null, deliveryStartedAt: started },

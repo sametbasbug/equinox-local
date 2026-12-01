@@ -7,6 +7,8 @@ export type GoalState={
   startedAt:string;deadline:string;turns:number;attempts:number;
   report?:{checkpointRevision:number;decision:GoalDecision;findings:{status:"met"|"unmet"|"unknown";evidence:string}[];next:string;savedAt:string;consumed?:boolean};
   pendingDelivery?:string;
+  lastAttemptCheckpointRevision?:number;
+  pauseAfterDelivery?:boolean;
 };
 const date=(v:unknown):v is string=>typeof v==="string"&&Number.isFinite(Date.parse(v));
 const integer=(v:unknown,min:number,max:number):v is number=>Number.isSafeInteger(v)&&Number(v)>=min&&Number(v)<=max;
@@ -48,9 +50,11 @@ export function normalizeGoal(value:unknown):GoalState|undefined{
   }
   if(g.pendingDelivery!==undefined&&(!/^cont-[a-z0-9-]{6,80}$/u.test(g.pendingDelivery)||!report?.consumed||g.status!=="running"||g.attempts<=g.turns))
     throw new Error("Goal delivery reservation is invalid.");
+  if(g.lastAttemptCheckpointRevision!==undefined&&!integer(g.lastAttemptCheckpointRevision,1,Number.MAX_SAFE_INTEGER))throw new Error("Invalid goal attempt checkpoint.");
+  if(g.pauseAfterDelivery!==undefined&&(!g.pendingDelivery||g.pauseAfterDelivery!==true))throw new Error("Invalid goal pause reservation.");
   if(g.status==="accepted"&&report?.decision!=="met")throw new Error("Accepted goal lacks completion evidence.");
   return {revision:g.revision,status:g.status,objective,criteria,maxTurns:g.maxTurns,maxAttempts:g.maxAttempts,minutes:g.minutes,
-    startedAt:g.startedAt,deadline:g.deadline,turns:g.turns,attempts:g.attempts,...(report?{report}:{}),...(g.pendingDelivery?{pendingDelivery:g.pendingDelivery}:{})};
+    startedAt:g.startedAt,deadline:g.deadline,turns:g.turns,attempts:g.attempts,...(report?{report}:{}),...(g.pendingDelivery?{pendingDelivery:g.pendingDelivery}:{}),...(g.lastAttemptCheckpointRevision?{lastAttemptCheckpointRevision:g.lastAttemptCheckpointRevision}:{}),...(g.pauseAfterDelivery?{pauseAfterDelivery:true}:{})};
 }
 const bump=(g:GoalState)=>{
   if(g.revision>=Number.MAX_SAFE_INTEGER)throw new Error("Goal revision limit reached.");
@@ -85,16 +89,21 @@ export function goalAction(g:GoalState,action:"pause"|"resume"|"stop"|"accept",c
 }
 export function assertGoalContinuation(g:GoalState,checkpointRevision:number,now:number){
   if(g.status!=="running"||goalExhausted(g,now)||g.pendingDelivery||g.report?.checkpointRevision!==checkpointRevision||
-     g.report.decision!=="continue"||g.report.consumed)
+     g.report.decision!=="continue"||g.report.consumed||(g.lastAttemptCheckpointRevision??0)>=checkpointRevision)
     throw new Error("Goal continuation requires remaining budget and a fresh evidence-based next step.");
 }
 export function reserveGoalContinuation(g:GoalState,checkpointRevision:number,continuationId:string,now:number):GoalState{
   assertGoalContinuation(g,checkpointRevision,now);
-  return normalizeGoal({...g,revision:bump(g),attempts:g.attempts+1,pendingDelivery:continuationId,report:{...g.report!,consumed:true}})!;
+  return normalizeGoal({...g,revision:bump(g),attempts:g.attempts+1,lastAttemptCheckpointRevision:checkpointRevision,pendingDelivery:continuationId,report:{...g.report!,consumed:true}})!;
 }
 export function settleGoalContinuation(g:GoalState,continuationId:string,confirmed:boolean,now:number):GoalState{
   if(g.pendingDelivery!==continuationId)throw new Error("Goal delivery reservation changed.");
-  const {pendingDelivery,...rest}=g;
+  const {pendingDelivery,pauseAfterDelivery,...rest}=g;
   const next={...rest,revision:bump(g),turns:g.turns+(confirmed?1:0)};
-  return normalizeGoal({...next,status:confirmed?(goalExhausted(next,now)?"exhausted":"running"):"review"})!;
+  return normalizeGoal({...next,status:confirmed?(goalExhausted(next,now)?"exhausted":pauseAfterDelivery?"paused":"running"):"review"})!;
+}
+
+export function pauseGoalForStop(g:GoalState):GoalState{
+  if(g.status!=="running")return g;
+  return normalizeGoal({...g,revision:bump(g),...(g.pendingDelivery?{pauseAfterDelivery:true}:{status:"paused"})})!;
 }
