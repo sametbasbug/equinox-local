@@ -175,7 +175,7 @@ export function createEquinoxLocalCliBridge({stateRoot, platform = process.platf
       if (!/^[a-z0-9-]{8,64}$/u.test(idempotency)) throw new Error("requestId must contain 8–64 lowercase alphanumeric/hyphen characters.");
       inflight.add(id);
       try {
-        const delivered = await chat.deliverText({binding: task.chatBinding, deliveryId: `tgb-${idempotency}`, text: message});
+        const delivered = await chat.deliverText({taskId:id,checkpointRevision:task.checkpointRevision,binding: task.chatBinding, deliveryId: `tgb-${idempotency}`, text: message});
         return {taskId: id, ...delivered};
       } finally { inflight.delete(id); }
     }

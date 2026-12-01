@@ -1364,6 +1364,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     const taskCapsuleStore = createTaskCapsuleStore({
         rootDir: workflowRuntimePaths.taskRoot,
         onEvent: recordRuntimeEvent,
+        getAdmissionLimit: () => turnBudgetController.snapshot().managedChatLimit,
     });
     await taskCapsuleStore.initialize();
     const autoContinueController = createAutoContinueController({
@@ -1430,6 +1431,89 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             }
         });
     }
+    // The existing bridge performs the actual browser mutation. Persist one
+    // shared task reservation first; unknown outcomes need explicit review.
+    async function startManagedTaskChat(input) {
+        const taskId = input.taskId, revision = input.checkpointRevision ?? 1;
+        agentControl.assertMutationAllowed("managed_chat_start");
+        const operationId = await taskCapsuleStore.reserveManagedChat({ taskId, expectedRevision: revision, expectedAdmissionRevision: input.expectedAdmissionRevision, kind: "start" });
+        let startedCall = false;
+        try {
+            agentControl.assertMutationAllowed("managed_chat_start");
+            startedCall = true;
+            const result = await telegramChatBridgeController.startTaskChat(input);
+            if (result?.confirmed !== true || !result.binding)
+                throw new Error("Managed chat start could not be confirmed.");
+            await taskCapsuleStore.settleManagedChat({ taskId, operationId, outcome: "confirmed", binding: result.binding });
+            return result;
+        }
+        catch (error) {
+            const notStarted = !startedCall || error?.code === "CHAT_BRIDGE_CREATE_NOT_STARTED";
+            await taskCapsuleStore.settleManagedChat({ taskId, operationId, outcome: notStarted ? "not_started" : "ambiguous" }).catch(() => { });
+            throw error;
+        }
+    }
+    async function deliverManagedTaskChat(input) {
+        // CLI provides the task ID explicitly; the paired Telegram controller uses
+        // its persisted sourceTaskId. Never derive ownership from an agent label.
+        const taskId = input.taskId ?? input.binding?.sourceTaskId;
+        if (!taskId)
+            throw Object.assign(new Error("A saved Task Capsule is required for a managed chat send."), { code: "CHAT_BRIDGE_NOT_READY" });
+        const task = await taskCapsuleStore.readInternal(taskId);
+        agentControl.assertMutationAllowed("managed_chat_send");
+        const operationId = await taskCapsuleStore.reserveManagedChat({ taskId, expectedRevision: input.checkpointRevision ?? task.checkpointRevision, kind: "send", binding: input.binding });
+        let startedCall = false;
+        try {
+            agentControl.assertMutationAllowed("managed_chat_send");
+            startedCall = true;
+            const result = await telegramChatBridgeController.deliverText(input);
+            if (result?.confirmed !== true) {
+                await taskCapsuleStore.settleManagedChat({ taskId, operationId, outcome: "ambiguous" });
+                return result;
+            }
+            const binding = { ...task.chatBinding, tabId: result.tabId ?? task.chatBinding.tabId };
+            await taskCapsuleStore.settleManagedChat({ taskId, operationId, outcome: "confirmed", binding });
+            return result;
+        }
+        catch (error) {
+            const notStarted = !startedCall || error?.code === "CHAT_BRIDGE_NOT_READY";
+            await taskCapsuleStore.settleManagedChat({ taskId, operationId, outcome: notStarted ? "not_started" : "ambiguous" }).catch(() => { });
+            throw error;
+        }
+    }
+    async function updateManagedTaskAdmission(taskId, body) {
+        return withMutationLocks([`task:${taskId}`], async () => {
+            const task = await taskCapsuleStore.readInternal(taskId);
+            if (task.checkpointRevision !== body.expectedRevision || (task.admission?.revision ?? 0) !== body.expectedAdmissionRevision)
+                throw Object.assign(new Error("The saved task or admission changed. Refresh first."), { code: TASK_CAPSULE_ERROR_CODES.revisionConflict });
+            if (body.action === "start") {
+                if (task.chatBinding)
+                    throw new Error("This task already owns a conversation.");
+                let started = false;
+                try {
+                    const result = await startManagedTaskChat({ taskId, checkpointRevision: task.checkpointRevision, expectedAdmissionRevision: body.expectedAdmissionRevision });
+                    started = result.confirmed === true;
+                }
+                catch (error) {
+                    if (error?.code !== "TASK_ADMISSION_QUEUED")
+                        throw error;
+                }
+                return { task: await taskCapsuleStore.read(taskId), admission: await taskCapsuleStore.admissionSnapshot(), started };
+            }
+            if (body.action === "sleep" && task.admission?.status === "admitted" && task.chatBinding) {
+                const binding = task.chatBinding;
+                const context = continuityBridge.snapshot()?.contexts?.[binding.browserContext];
+                if (!context?.ready || (context.extension?.instanceId || context.host?.instanceId) !== binding.browserInstanceId)
+                    throw new Error("The saved conversation must be available before releasing its managed slot.");
+                const observed = await continuityBridge.call("continuation.inspect", { tabId: binding.tabId }, { context: binding.browserContext, timeoutMs: 3000 });
+                if (observed?.generationActive !== false || observed.tabId !== binding.tabId || observed.conversationId !== binding.conversationId || observed.canonicalUrl !== binding.canonicalUrl)
+                    throw new Error("The saved conversation is busy or could not be verified. No slot was released.");
+            }
+            const updated = await taskCapsuleStore.updateAdmission({ taskId, expectedRevision: body.expectedRevision, expectedAdmissionRevision: body.expectedAdmissionRevision,
+                action: body.action, expectedBinding: task.chatBinding });
+            return { task: updated, admission: await taskCapsuleStore.admissionSnapshot() };
+        });
+    }
     const telegramTaskInboxController = createTelegramTaskInboxController({
         store: taskCapsuleStore,
         autoContinueController,
@@ -1461,10 +1545,10 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         pauseAgent: () => pauseAgentForHuman("telegram_emergency_stop"),
         resumeAgent: resumeAgentForHuman,
         requestRestart: requestTelegramRuntimeRestart,
-        deliverChatMessage: (input) => telegramChatBridgeController.deliverText(input),
+        deliverChatMessage: deliverManagedTaskChat,
         readChatResponse: (input) => telegramChatBridgeController.readFinal(input),
         inspectChatIdentity: (input) => telegramChatBridgeController.inspectTurnIdentity(input),
-        startTaskChat: (input) => telegramChatBridgeController.startTaskChat(input),
+        startTaskChat: startManagedTaskChat,
         onEvent: recordRuntimeEvent,
     });
     registerTaskCapsuleTools({
@@ -1893,6 +1977,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 freshResume: task.freshResume, humanInputPending: Boolean(task.humanInput),
                 humanStep: task.humanStep ?? null,
                 steering: task.steering ?? null,
+                admission: task.admission ?? null,
                 recoveryHistory,
                 analytics: taskAnalytics ? { calls: taskAnalytics.calls, durationMs: taskAnalytics.durationMs, payloadBytes: taskAnalytics.payloadBytes, reportedFailures: taskAnalytics.reportedFailures, uncertain: taskAnalytics.uncertain, continuationCounts: taskAnalytics.continuationCounts, operations: taskAnalytics.operations.slice(0, 3) } : null } : null,
             generationActive: same && current?.state.generationActive === true,
@@ -2312,6 +2397,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 },
                 agentControl: agentControl.snapshot(),
                 turnBudget,
+                taskAdmission: await taskCapsuleStore.admissionSnapshot(),
                 nativeChat: nativeChatChannel.status(),
                 capabilities: capabilityRegistry.summary(),
             };
@@ -2348,6 +2434,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         }))),
         resolveTaskHumanStep: (taskId, body) => resolveHumanTaskStep(taskId, body, "local"),
         updateTaskSteering: updateHumanTaskSteering,
+        updateTaskAdmission: updateManagedTaskAdmission,
         completeTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.finish(taskId)),
         cancelTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.cancel(taskId)),
         deleteTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.remove(taskId)),
@@ -2715,7 +2802,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 }) : null;
             return { ...exchange, budgetRemainingMs };
         },
-        chat: telegramChatBridgeController,
+        chat: { ...telegramChatBridgeController, startTaskChat: startManagedTaskChat, deliverText: deliverManagedTaskChat },
         assertMutationAllowed: (name) => agentControl.assertMutationAllowed(name),
     });
     let localShutdownStarted = false;

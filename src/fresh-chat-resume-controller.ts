@@ -24,12 +24,15 @@ type TaskRecord = {
   chatBinding?: {browserContext: string; conversationId: string} | null;
 };
 type BrowserState = {
+  ready?:boolean;
   nativeViewVisible?: boolean;
   extension?: {instanceId?: string; capabilityVersions?: {freshChatResume?: number}};
   host?: {instanceId?: string};
 };
 type BrowserResult = {
   conversationId?: string;
+  tabId?:number;
+  canonicalUrl?:string;
   userEpoch?: string | null;
   assistantTurnKey?: string | null;
   generationActive?: boolean;
@@ -152,7 +155,7 @@ export function createFreshChatResumeController({
   const resolveSource = async (taskId?: string): Promise<SourceTarget> => {
     const task = taskId ? await store.readInternal(taskId) : null;
     const bound = task?.chatBinding;
-    const target = bound?.browserContext === "native" && taskId ? await autoContinueController.resolveBoundTarget(taskId) : await autoContinueController.resolveTarget(bound?.browserContext === "agent" || bound?.browserContext === "user" ? bound.browserContext : undefined);
+    const target = bound && taskId ? await autoContinueController.resolveBoundTarget(taskId) : await autoContinueController.resolveTarget(bound?.browserContext === "agent" || bound?.browserContext === "user" ? bound.browserContext : undefined);
     if (bound && target.conversationId !== bound.conversationId) throw new Error("Fresh Chat Resume source differs from the bound task.");
     const contextState = browserBridge.snapshot()?.contexts?.[target.browserContext];
     const freshChatResumeVersion = extensionFreshResumeVersion(contextState);
@@ -215,10 +218,10 @@ export function createFreshChatResumeController({
     const source = freshResume.source;
     let state;
     try {
+      const context=browserBridge.snapshot()?.contexts?.[source.browserContext];
+      if(!context?.ready||(context.extension?.instanceId||context.host?.instanceId)!==source.browserInstanceId)throw new Error("Saved browser identity changed.");
       if (source.browserContext === "native") {
-        const native = browserBridge.snapshot()?.contexts?.native;
-        if (native?.extension?.instanceId !== source.browserInstanceId) throw new Error("Native view identity changed.");
-        if (native.nativeViewVisible === false) {
+        if (context.nativeViewVisible === false) {
           quietSince.delete(resumeId);
           schedule(taskId, resumeId);
           return;
@@ -229,7 +232,7 @@ export function createFreshChatResumeController({
       await cancelForReason(taskId, resumeId, "browser_source_unavailable");
       return;
     }
-    if (state?.conversationId !== source.conversationId) {
+    if (state?.conversationId !== source.conversationId||state.tabId!==source.tabId||state.canonicalUrl!==source.canonicalUrl) {
       await cancelForReason(taskId, resumeId, "conversation_changed");
       return;
     }
@@ -268,12 +271,13 @@ export function createFreshChatResumeController({
     }
 
     activeMutations.add(source.browserInstanceId);
-    clearMonitor(resumeId);
     let mutationReserved = false;
     try {
       agentControl.assertMutationAllowed("fresh_chat_resume");
       await store.reserveFreshResumeMutation(taskId, resumeId);
       mutationReserved = true;
+      clearMonitor(resumeId);
+      agentControl.assertMutationAllowed("fresh_chat_resume");
       emit({ component: "fresh-chat-resume", type: "fresh_resume.browser_started", severity: "info", status: "creating", message: "Fresh Chat Resume began one guarded browser transition.", details: { taskId, resumeId, browserContext: source.browserContext } });
 
       let result;
@@ -310,6 +314,15 @@ export function createFreshChatResumeController({
       }
     } catch (error) {
       const current = await store.readInternal(taskId).catch(() => null);
+      if((error as {code?:string})?.code==="TASK_ADMISSION_QUEUED"&&current?.freshResume?.resumeId===resumeId&&current.freshResume.status==="prepared"){
+        quietSince.delete(resumeId);
+        schedule(taskId,resumeId,Math.max(pollMs,1200));
+        return;
+      }
+      clearMonitor(resumeId);
+      if(!mutationReserved&&current?.freshResume?.resumeId===resumeId&&current.freshResume.status==="prepared"){
+        await store.cancelFreshResume(taskId,"resume_guard_failed").catch(()=>{});
+      }
       if (mutationReserved && current?.freshResume?.resumeId === resumeId && current.freshResume.status === "creating") {
         await store.settleFreshResume(taskId, resumeId, "ambiguous", { reason: "resume_guard_failed" }).catch(() => {});
       }

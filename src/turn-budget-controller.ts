@@ -11,6 +11,7 @@ type TurnBudgetSettings = Readonly<{
   checkpointMinutes: number;
   fallbackResetMinutes: number;
   autoContinueMaxHops: number;
+  managedChatLimit: number;
 }>;
 type TurnStage = "running" | "checkpoint" | "finalize" | "overdue";
 type BudgetSource = "browser" | "fallback";
@@ -90,6 +91,7 @@ export const TURN_BUDGET_DEFAULTS = Object.freeze({
   minCutoffMinutes: 5,
   fallbackResetMinutes: 2,
   autoContinueMaxHops: 20,
+  managedChatLimit: 3,
   minAutoContinueMaxHops: 1,
   maxAutoContinueMaxHops: 100,
   minFallbackResetMinutes: 1,
@@ -132,7 +134,10 @@ export function normalizeTurnBudgetSettings(value: unknown = {}, {legacy=false}=
   if (typeof autoContinueMaxHops !== "number" || !Number.isInteger(autoContinueMaxHops) || autoContinueMaxHops < TURN_BUDGET_DEFAULTS.minAutoContinueMaxHops || autoContinueMaxHops > TURN_BUDGET_DEFAULTS.maxAutoContinueMaxHops) {
     throw new Error(`Auto Continue max hops must be between ${TURN_BUDGET_DEFAULTS.minAutoContinueMaxHops} and ${TURN_BUDGET_DEFAULTS.maxAutoContinueMaxHops}.`);
   }
-  return Object.freeze({ enabled, warningMinutes, checkpointMinutes, cutoffMinutes, fallbackResetMinutes, autoContinueMaxHops });
+  const managedChatLimit=settingsInput.managedChatLimit??TURN_BUDGET_DEFAULTS.managedChatLimit;
+  if(typeof managedChatLimit!=="number"||!Number.isInteger(managedChatLimit)||managedChatLimit<1||managedChatLimit>12)
+    throw new Error("Managed chat limit must be between 1 and 12.");
+  return Object.freeze({ enabled, warningMinutes, checkpointMinutes, cutoffMinutes, fallbackResetMinutes, autoContinueMaxHops, managedChatLimit });
 }
 
 export function defaultTurnBudgetSettingsPath(homeDir = os.homedir(), { platform = process.platform, arch = process.arch, env = process.env }: BudgetSettingsPathOptions = {}): string {
@@ -359,7 +364,7 @@ export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSet
   function snapshot() {
     const timestamp = now();
     if (settings.enabled) expireStaleFallback(timestamp);
-    const base = { enabled: settings.enabled, cutoffMinutes: settings.cutoffMinutes, warningMinutes:settings.warningMinutes,checkpointMinutes:settings.checkpointMinutes,fallbackResetMinutes: settings.fallbackResetMinutes, autoContinueMaxHops: settings.autoContinueMaxHops };
+    const base = { enabled: settings.enabled, cutoffMinutes: settings.cutoffMinutes, warningMinutes:settings.warningMinutes,checkpointMinutes:settings.checkpointMinutes,fallbackResetMinutes: settings.fallbackResetMinutes, autoContinueMaxHops: settings.autoContinueMaxHops, managedChatLimit:settings.managedChatLimit };
     if (!settings.enabled) return Object.freeze({ ...base, active: null });
     if (!active) return Object.freeze({ ...base, active: null });
     const elapsedMs = Math.max(0, timestamp - active.startedAtMs);

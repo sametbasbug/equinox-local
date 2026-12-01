@@ -22,7 +22,7 @@ const reasons = new Set([
     "checkpoint_changed", "browser_delivery_ambiguous_error", "browser_delivery_unconfirmed",
     "duplicate_delivery_prevented", "delivery_guard_failed", "ttl_expired", "runtime_restart_ambiguous_delivery",
     "runtime_restart_ambiguous_resume", "emergency_stop", "emergency_stop_during_creating",
-    "agent_cancelled", "agent_abandoned", "task_completed", "task_cancelled", "chat_rebound", "human_input_received", "human_step_requested", "steering_cancelled", "steering_binding_changed",
+    "agent_cancelled", "agent_abandoned", "task_completed", "task_cancelled", "chat_rebound", "human_input_received", "human_step_requested", "steering_cancelled", "steering_binding_changed", "task_sleeping",
     "resume_guard_failed", "browser_transition_unconfirmed", "duplicate_transition_prevented",
 ]);
 function reasonCode(value) {

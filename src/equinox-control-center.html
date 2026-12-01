@@ -616,6 +616,13 @@
                 <div><div class="task-heading-line"><h3 id="task-detail-title" tabindex="-1">Task</h3><span id="task-status-badge" class="badge neutral">Active</span></div><code id="task-detail-id" class="task-detail-id">task—</code><p id="task-detail-meta" class="task-detail-meta">Checkpoint — · Updated —</p></div>
                 <div class="task-continuation-summary"><span>Auto Continue</span><strong id="task-continuation-state">Not armed</strong><small id="task-continuation-target">No browser target</small></div>
               </div>
+              <section id="task-admission-section" class="managed-admission-card" aria-labelledby="task-admission-heading" hidden>
+                <div class="managed-admission-heading"><h4 id="task-admission-heading">Managed capacity</h4><span id="task-admission-badge" class="badge neutral"></span></div>
+                <div class="managed-capacity-summary"><strong id="task-admission-usage"></strong><span id="task-admission-waiting" class="panel-note"></span></div>
+                <progress id="task-admission-meter" value="0" max="3" aria-label="Occupied managed chat slots"></progress>
+                <p id="task-admission-note" class="panel-note" role="status"></p>
+                <div class="managed-admission-actions"><button id="task-admission-request" class="button secondary compact" type="button">Request slot</button><button id="task-admission-sleep" class="button secondary compact" type="button">Sleep task</button><button id="task-admission-start" class="button primary compact" type="button">Start saved task</button><button id="task-admission-acknowledge" class="button secondary compact" type="button" hidden>Review complete</button></div>
+              </section>
               <section id="task-return-panel" class="task-return-panel" hidden aria-labelledby="task-return-heading">
                 <div class="task-return-heading"><div><h4 id="task-return-heading">Return to work</h4><p id="task-return-context"></p></div><span id="task-return-checkpoint" class="badge neutral"></span></div>
                 <div class="task-return-next"><span>Next saved step</span><p id="task-return-next"></p></div>
@@ -728,6 +735,11 @@
               <details id="assistant-task-context-section" class="assistant-task-context" hidden><summary>Working context</summary><p id="assistant-task-context"></p></details>
               <div class="assistant-task-continuation"><span>Auto Continue</span><span id="assistant-task-continuation" class="badge neutral"></span></div>
               <p id="assistant-task-continuation-note" class="panel-note" hidden></p>
+              <section id="assistant-admission-section" class="managed-admission-card" hidden aria-labelledby="assistant-admission-heading">
+                <div class="managed-admission-heading"><h5 id="assistant-admission-heading">Managed capacity</h5><span id="assistant-admission-badge" class="badge neutral"></span></div>
+                <p id="assistant-admission-note" class="panel-note"></p>
+                <button id="assistant-admission-review" class="button secondary compact" type="button">Manage task slot</button>
+              </section>
               <section id="assistant-human-step-section" class="human-step-card" aria-labelledby="assistant-human-step-heading" hidden>
                 <div class="human-step-heading"><h5 id="assistant-human-step-heading">Step for you</h5><span id="assistant-human-step-status" class="badge neutral"></span></div>
                 <strong id="assistant-human-step-purpose"></strong>
@@ -992,6 +1004,11 @@
             <span>Auto Continue maximum hops</span>
             <input id="auto-continue-max-hops" type="number" min="1" max="100" step="1" inputmode="numeric">
             <small>Default 20. Each hop must still be armed explicitly; this only changes the maximum chain length.</small>
+          </label>
+          <label class="field">
+            <span>Concurrent managed chats</span>
+            <input id="managed-chat-limit" type="number" min="1" max="12" step="1" inputmode="numeric">
+            <small>Default 3. Shared capacity for Equinox-managed tasks and workers; personal ChatGPT tabs are not controlled.</small>
           </label>
           <button id="save-turn-budget-button" class="button secondary full-width" type="button">Save Turn Budget</button>
         </article>

@@ -455,10 +455,10 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             return;
         }
         activeDeliveries.add(target.browserInstanceId);
-        clearMonitor(continuationId);
         try {
             agentControl.assertMutationAllowed("continuation_delivery");
             const reservation = await store.reserveContinuationDelivery(taskId, continuationId);
+            clearMonitor(continuationId);
             const instructions = reservation.steering?.items.filter(item => item.status === "reserved" && item.reservationId === continuationId) ?? [];
             const prompt = continuationPrompt(taskId, reservation.checkpointRevision) + (instructions.length
                 ? "\n\nAdditional instructions from the human (in order):\n" + instructions.map((item, index) => String(index + 1) + ". " + item.text).join("\n")
@@ -493,6 +493,15 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         }
         catch (error) {
             const current = await store.readInternal(taskId).catch(() => null);
+            if (error?.code === "TASK_ADMISSION_QUEUED" && current?.continuation?.continuationId === continuationId && current.continuation.status === "armed") {
+                quietSince.delete(continuationId);
+                schedule(taskId, continuationId, Math.max(pollMs, 1200));
+                return;
+            }
+            clearMonitor(continuationId);
+            if (current?.continuation?.continuationId === continuationId && current.continuation.status === "armed") {
+                await store.cancelContinuation(taskId, "delivery_guard_failed").catch(() => { });
+            }
             if (current?.continuation?.continuationId === continuationId && current.continuation.status === "delivering") {
                 await store.settleContinuationDelivery(taskId, continuationId, "failed", "delivery_guard_failed").catch(() => { });
             }

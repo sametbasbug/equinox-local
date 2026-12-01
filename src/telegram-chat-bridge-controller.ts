@@ -276,25 +276,25 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
       modelChoice?: string; effortLevel?: number;tool?:{name:string;kind:"tool"|"app"};
       file?:{path:string;name:string;size:number};
       files?:Array<{path:string;name:string;size:number}>} = {}) => {
-    if (typeof taskId !== "string" || !/^task-[a-z0-9-]{6,80}$/u.test(taskId)) throw new Error("Telegram new-task id is invalid.");
-    if (!Number.isInteger(checkpointRevision) || checkpointRevision < 1) throw new Error("Telegram new-task checkpoint revision is invalid.");
+    if (typeof taskId !== "string" || !/^task-[a-z0-9-]{6,80}$/u.test(taskId)) throw taskChatNotStarted("Telegram new-task id is invalid.");
+    if (!Number.isInteger(checkpointRevision) || checkpointRevision < 1) throw taskChatNotStarted("Telegram new-task checkpoint revision is invalid.");
     if (initialMessage !== undefined && (typeof initialMessage !== "string" || (!initialMessage.trim()&&!file&&!files) || initialMessage.length > 4000 || /[\r\0]/u.test(initialMessage))) {
-      throw new Error("Task chat initial message must be up to 4000 characters, or explicitly selected files.");
+      throw taskChatNotStarted("Task chat initial message must be up to 4000 characters, or explicitly selected files.");
     }
     if(modelChoice!==undefined&&(typeof modelChoice!=="string"||!modelChoice.trim()||modelChoice.length>80))
-      throw new Error("New Chat requested an invalid model name.");
+      throw taskChatNotStarted("New Chat requested an invalid model name.");
     if(effortLevel!==undefined&&(!Number.isInteger(effortLevel)||effortLevel<0||effortLevel>12))
-      throw new Error("New Chat requested an invalid effort level.");
+      throw taskChatNotStarted("New Chat requested an invalid effort level.");
     if(tool&&(!["tool","app"].includes(tool.kind)
       ||typeof tool.name!=="string"||!tool.name.trim()||tool.name.length>90
       ||(tool.kind==="tool"
         ?!/^(Web search|Web araması|Create image|Görsel oluştur|Deep research|Derin araştırma)$/iu.test(tool.name)
         :!/^(Gmail|Equinox Local)$/u.test(tool.name))))
-      throw new Error("New Chat requires an account-offered supported tool.");
+      throw taskChatNotStarted("New Chat requires an account-offered supported tool.");
     if(file&&(tool||typeof file.path!=="string"||!file.path
       ||typeof file.name!=="string"||!file.name.trim()||file.name.length>255
       ||!Number.isSafeInteger(file.size)||file.size<1||file.size>100*1024*1024))
-      throw new Error("New Chat requires an exact local file without an app tool.");
+      throw taskChatNotStarted("New Chat requires an exact local file without an app tool.");
     if(files&&(!Array.isArray(files)||files.length<2||files.length>4
       ||files.some(item=>!item||typeof item.path!=="string"
         ||!(item.path.startsWith("/")||/^[a-z]:[\\/]/iu.test(item.path))
@@ -304,19 +304,19 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
         ||!Number.isSafeInteger(item.size)||item.size<1||item.size>100*1024*1024)
       ||new Set(files.map(item=>item.name)).size!==files.length
       ||files.reduce((total,item)=>total+item.size,0)>100*1024*1024))
-      throw new Error("New Chat needs two to four distinct, bounded local files.");
-    if(files&&(file||tool))throw new Error("New Chat cannot combine file batches with a tool or single file.");
+      throw taskChatNotStarted("New Chat needs two to four distinct, bounded local files.");
+    if(files&&(file||tool))throw taskChatNotStarted("New Chat cannot combine file batches with a tool or single file.");
     const attachments=files??(file?[file]:[]);
     const prompt = initialMessage ?? `Start task ${taskId} from checkpoint ${checkpointRevision}. Read the latest Task Capsule from Equinox Local and carry out its objective.`;
 
-    agentControl.assertMutationAllowed("telegram_task_chat_create");
+    try{agentControl.assertMutationAllowed("telegram_task_chat_create");}catch(error){throw taskChatNotStarted(errorMessage(error));}
     const bridgeSnapshot = browserBridge.snapshot();
     const contextState = bridgeSnapshot?.contexts?.user;
-    if (!contextState?.ready) throw new Error("Your Browser is not connected.");
+    if (!contextState?.ready) throw taskChatNotStarted("Your Browser is not connected.");
     const instanceId = contextState.extension?.instanceId || contextState.host?.instanceId || null;
-    if (!instanceId) throw new Error("Your Browser instance identity is unavailable.");
+    if (!instanceId) throw taskChatNotStarted("Your Browser instance identity is unavailable.");
     if (chatBridgeVersion(contextState) < REQUIRED_CHAT_BRIDGE_VERSION) {
-      throw new Error("Your Browser needs a newer Equinox Browser Chat Bridge capability.");
+      throw taskChatNotStarted("Your Browser needs a newer Equinox Browser Chat Bridge capability.");
     }
 
     let createdTabId: number | null = null;

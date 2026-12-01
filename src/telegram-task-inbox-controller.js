@@ -438,6 +438,12 @@ function taskStatusLine(task) {
         return "✅ Completed";
     if (task.status === "cancelled")
         return "🛑 Cancelled";
+    if (task.admission?.bridge?.status === "ambiguous")
+        return "⚠️ Managed chat needs review";
+    if (task.admission?.status === "sleeping")
+        return "⏸ Sleeping";
+    if (task.admission?.status === "queued")
+        return "⏳ Capacity queued";
     if (task.humanStep?.status === "open")
         return "✋ Step for you";
     if (task.humanInput)
@@ -1155,6 +1161,15 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
             return "done";
         }
         catch (error) {
+            if (error?.code === "TASK_ADMISSION_QUEUED" && task?.taskId) {
+                state.taskCreation = null;
+                state.chatPickers = [];
+                await persist();
+                await syncTask(await store.readInternal(task.taskId)).catch(() => { });
+                await sendMessage({ message: "⏳ Task saved in the managed queue: " + task.taskId + ". No chat was opened. When a slot is available, use Tasks in Equinox Local to start it." }).catch(() => { });
+                await settleAction(action, "done", "managed_capacity_queued");
+                return "done";
+            }
             if (error?.code === "CHAT_BRIDGE_CREATE_NOT_STARTED" && task?.taskId) {
                 await store.cancel(task.taskId).catch(() => { });
                 if (typeof store.remove === "function")
@@ -1317,7 +1332,7 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
                 throw Object.assign(new Error("Chat Bridge delivery was not confirmed."), { code: "CHAT_BRIDGE_AMBIGUOUS" });
             }
             catch (error) {
-                if (error?.code === "CHAT_BRIDGE_NOT_READY") {
+                if (["CHAT_BRIDGE_NOT_READY", "TASK_ADMISSION_QUEUED", "TASK_ADMISSION_BLOCKED"].includes(error?.code ?? "")) {
                     if (state.chatBridgeAttachment?.sourceUpdateId === item.updateId) {
                         state.chatBridgeAttachment = null;
                         await persist();

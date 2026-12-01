@@ -83,7 +83,7 @@ function allowedUiOperation(method, route) {
         return true;
     if (UI_WRITE_PATHS[method]?.has(route))
         return true;
-    const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering))?$/u.exec(route);
+    const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission))?$/u.exec(route);
     return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
 }
 // Only dedicated native handlers can request the single-use launch URL.

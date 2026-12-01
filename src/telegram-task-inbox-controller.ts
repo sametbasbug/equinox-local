@@ -404,6 +404,9 @@ function taskNeedsAttention(task:TaskBoundary):boolean{
 function taskStatusLine(task:TaskBoundary):string {
   if (task.status === "completed") return "✅ Completed";
   if (task.status === "cancelled") return "🛑 Cancelled";
+  if(task.admission?.bridge?.status==="ambiguous")return "⚠️ Managed chat needs review";
+  if(task.admission?.status==="sleeping")return "⏸ Sleeping";
+  if(task.admission?.status==="queued")return "⏳ Capacity queued";
   if (task.humanStep?.status==="open") return "✋ Step for you";
   if (task.humanInput) return "📩 Human input waiting";
   if (["armed", "delivering"].includes(task.continuation?.status)) return "⏭️ Continue armed";
@@ -1088,6 +1091,13 @@ export function createTelegramTaskInboxController({
       await settleAction(action, "done");
       return "done";
     } catch (error) {
+      if ((error as TaskError)?.code === "TASK_ADMISSION_QUEUED" && task?.taskId) {
+        state!.taskCreation=null;state!.chatPickers=[];await persist();
+        await syncTask(await store.readInternal(task.taskId)).catch(()=>{});
+        await sendMessage({message:"⏳ Task saved in the managed queue: "+task.taskId+". No chat was opened. When a slot is available, use Tasks in Equinox Local to start it."}).catch(()=>{});
+        await settleAction(action,"done","managed_capacity_queued");
+        return "done";
+      }
       if ((error as TaskError)?.code === "CHAT_BRIDGE_CREATE_NOT_STARTED" && task?.taskId) {
         await store.cancel(task.taskId).catch(() => {});
         if (typeof store.remove === "function") await store.remove(task.taskId).catch(() => {});
@@ -1245,7 +1255,7 @@ export function createTelegramTaskInboxController({
         }
         throw Object.assign(new Error("Chat Bridge delivery was not confirmed."), { code: "CHAT_BRIDGE_AMBIGUOUS" });
       } catch (error) {
-        if ((error as TaskError)?.code === "CHAT_BRIDGE_NOT_READY") {
+        if (["CHAT_BRIDGE_NOT_READY","TASK_ADMISSION_QUEUED","TASK_ADMISSION_BLOCKED"].includes((error as TaskError)?.code??"")) {
           if (state!.chatBridgeAttachment?.sourceUpdateId === item.updateId) {
             state!.chatBridgeAttachment = null;
             await persist();

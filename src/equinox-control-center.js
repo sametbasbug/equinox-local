@@ -2387,6 +2387,12 @@ function renderTurnBudget() {
         autoContinueMaxHops.value = String(draft.autoContinueMaxHops || 20);
         autoContinueMaxHops.disabled = state.turnBudgetBusy;
     }
+    const managedLimit = $("managed-chat-limit");
+    if (managedLimit) {
+        if (document.activeElement !== managedLimit)
+            managedLimit.value = String(draft.managedChatLimit ?? 3);
+        managedLimit.disabled = state.turnBudgetBusy;
+    }
     if (enabled)
         enabled.disabled = state.turnBudgetBusy;
     if (save) {
@@ -2544,6 +2550,95 @@ function taskReturnReason(task) {
     if (c?.status === "delivered")
         return "The last continuation was delivered.";
     return "Continue manually from the saved checkpoint.";
+}
+function admissionPresentation(task) {
+    if (task?.continuation?.status === "failed" && !task.continuation.reviewedAt)
+        return ["Review required", "bad"];
+    if (task?.admission?.bridge?.status === "ambiguous")
+        return ["Review required", "bad"];
+    if (task?.admission?.bridge?.status === "reserved")
+        return ["Delivering", "warn"];
+    if (task?.admission?.status === "admitted")
+        return ["Slot admitted", "good"];
+    if (task?.admission?.status === "queued")
+        return ["Capacity queued", "warn"];
+    if (task?.admission?.status === "sleeping")
+        return ["Sleeping", "neutral"];
+    return ["No managed slot", "neutral"];
+}
+function renderAdmission(prefix, task, editable = false) {
+    const section = $(prefix + "-section"), active = task?.status === "active";
+    section.hidden = !active;
+    if (!active)
+        return;
+    const admission = task.admission, bridge = admission?.bridge;
+    const uncertain = bridge?.status === "ambiguous" || task.continuation?.status === "failed" && !task.continuation.reviewedAt;
+    const presentation = admissionPresentation(task);
+    setBadge(prefix + "-badge", presentation[0], presentation[1]);
+    const held = admission?.status === "admitted";
+    const sleeping = admission?.status === "sleeping";
+    const waiting = admission?.status === "queued";
+    const note = uncertain ? "A managed send or chat creation could not be confirmed. Inspect the conversation before acknowledging it; it will not be replayed." :
+        bridge?.status === "reserved" ? "A managed chat operation is reserved. Wait for confirmation." :
+            held ? "This task holds a slot until it finishes, is cancelled or you sleep it while idle." :
+                sleeping ? "Automatic work is paused for this task. Request a slot to wake it." :
+                    waiting ? "Waiting for shared managed capacity. Automatic work keeps its original safe target; manual work can be retried." :
+                        "Personal ChatGPT use is unaffected. This task acquires capacity before managed work starts.";
+    setText(prefix + "-note", note);
+    if (prefix === "task-admission") {
+        const capacity = state.status?.taskAdmission;
+        const usage = capacity && Number.isInteger(capacity.occupied) && Number.isInteger(capacity.limit);
+        $(prefix + "-usage").textContent = usage ? `${capacity.occupied} / ${capacity.limit} ${localizeUiText("slots occupied")}` : localizeUiText("Capacity unavailable");
+        $(prefix + "-waiting").textContent = usage ? `${capacity.queued} ${localizeUiText("waiting")}` : "";
+        const meter = $(prefix + "-meter");
+        meter.hidden = !usage;
+        if (usage) {
+            meter.max = capacity.limit;
+            meter.value = Math.min(capacity.limit, capacity.occupied);
+        }
+        if (capacity?.unreadable)
+            setText(prefix + "-note", "Capacity is blocked by unreadable saved tasks. Review runtime diagnostics.");
+        const request = $(prefix + "-request"), sleep = $(prefix + "-sleep"), start = $(prefix + "-start"), ack = $(prefix + "-acknowledge");
+        request.hidden = held || Boolean(bridge) || uncertain;
+        request.disabled = !editable || Boolean(capacity?.unreadable);
+        request.textContent = localizeUiText(sleeping ? "Wake task" : waiting ? "Retry admission" : "Request slot");
+        sleep.hidden = !held && !waiting;
+        sleep.disabled = !editable || Boolean(bridge) || uncertain || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
+        sleep.textContent = localizeUiText(waiting ? "Leave queue" : "Sleep task");
+        start.hidden = Boolean(task.chatBinding) || sleeping || Boolean(bridge) || uncertain;
+        start.disabled = !editable || Boolean(capacity?.unreadable) || waiting && capacity?.occupied >= capacity?.limit;
+        ack.hidden = !uncertain;
+        ack.disabled = !editable;
+    }
+}
+async function changeAdmission(action) {
+    const task = currentTaskRecord();
+    if (!task || task.status !== "active" || state.taskBusy || state.taskDraftDirty)
+        return;
+    const confirmation = action === "sleep" ? "Sleep this task? Pending automatic continuation stops and the slot is released only if the saved conversation is idle." : action === "acknowledge" ? "Have you reviewed the uncertain operation? Acknowledging does not retry or confirm a message." : action === "start" ? "Start this saved task in a new conversation in Your Browser?" : null;
+    if (confirmation && !window.confirm(localizeUiText(confirmation)))
+        return;
+    state.taskBusy = true;
+    state.taskReadGeneration += 1;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/admission", "POST", { action, expectedRevision: task.checkpointRevision, expectedAdmissionRevision: task.admission?.revision ?? 0 });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("The managed admission could not be confirmed.");
+        replaceTaskInState(result.task);
+        if (result.admission)
+            state.status = { ...(state.status || {}), taskAdmission: result.admission };
+        showToast(result.started ? "Saved task started." : result.task.admission?.status === "queued" ? "Task is waiting for managed capacity." : "Managed admission updated.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration += 1;
+        renderTasks();
+    }
 }
 const HUMAN_STEP_STATUS = { open: ["Waiting for you", "warn"], done: ["Done", "good"], skipped: ["Skipped", "neutral"], cancelled: ["Cancelled", "neutral"] };
 let humanStepDraftKey = "";
@@ -2824,6 +2919,7 @@ const TASK_HISTORY_REASONS = {
     human_step_requested: "Waiting for a human step.",
     steering_cancelled: "The human cancelled queued steering.",
     steering_binding_changed: "Steering could not verify the saved conversation.",
+    task_sleeping: "The human paused managed work for this task.",
     resume_guard_failed: "Fresh-chat handoff safety checks failed.",
     browser_transition_unconfirmed: "The browser handoff could not be confirmed.",
     duplicate_transition_prevented: "A duplicate handoff was prevented.",
@@ -2988,6 +3084,7 @@ function renderTasks() {
             task.taskId, task.title, task.status, task.checkpointRevision, task.updatedAt,
             continuationPresentation(task.continuation).label, taskTargetLabel(task.continuation),
             freshResumeRecoveryPresentation(task.freshResume)?.title,
+            task.admission?.revision,
         ]),
     ]);
     if (nextListKey !== taskListKey) {
@@ -3018,6 +3115,13 @@ function renderTasks() {
             statusBadge.className = `badge ${status.tone}`;
             statusBadge.textContent = localizeUiText(status.label);
             meta.append(statusBadge, document.createTextNode(`R${task.checkpointRevision} · ${formatDate(task.updatedAt)}`));
+            if (task.status === "active" && task.admission && task.admission.status !== "idle") {
+                const [label, tone] = admissionPresentation(task);
+                const capacityBadge = document.createElement("span");
+                capacityBadge.className = "badge " + tone;
+                capacityBadge.textContent = localizeUiText(label);
+                meta.append(capacityBadge);
+            }
             button.append(meta);
             const continuation = continuationPresentation(task.continuation);
             const continuationLine = document.createElement("span");
@@ -3053,6 +3157,7 @@ function renderTasks() {
     renderLiveTaskPlan("task-plan", latestTask ?? task);
     renderHumanStep("task-human-step", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderSteering("task-steering", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderAdmission("task-admission", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     if (!task)
         return;
     const current = currentTaskRecord();
@@ -3113,13 +3218,14 @@ function renderTasks() {
         $("task-next-input").value = (task.next || []).join("\n");
         $("task-references-input").value = formatTaskReferences(task.references);
     }
-    const editable = current?.status === "active" && !state.taskBusy && !recovery?.blocking;
+    const editable = current?.status === "active" && !state.taskBusy && !recovery?.blocking && !saved.admission?.bridge;
+    const uncertainContinuation = saved.continuation?.status === "failed" && !saved.continuation.reviewedAt;
     for (const id of ["task-title-input", "task-objective-input", "task-completed-input", "task-next-input", "task-references-input"])
         $(id).readOnly = !editable;
     $("task-save-button").disabled = !editable || revisionChanged;
-    $("task-complete-button").disabled = !editable || state.taskDraftDirty || saved.humanStep?.status === "open" ||
+    $("task-complete-button").disabled = !editable || state.taskDraftDirty || uncertainContinuation || saved.humanStep?.status === "open" ||
         Boolean(saved.steering?.items?.some((item) => item.status === "queued" || item.status === "reserved" || item.status === "ambiguous" && !item.acknowledgedAt));
-    $("task-cancel-button").disabled = !editable || state.taskDraftDirty;
+    $("task-cancel-button").disabled = !editable || state.taskDraftDirty || uncertainContinuation;
     const deletable = task.status === "completed" || task.status === "cancelled";
     $("task-delete-button").hidden = !deletable;
     $("task-delete-button").disabled = state.taskBusy || state.taskDraftDirty || !deletable;
@@ -3586,6 +3692,7 @@ function clearAssistantTaskRecord(message) {
     renderLiveTaskPlan("assistant-plan", null);
     renderHumanStep("assistant-human-step", null);
     renderSteering("assistant-steering", null);
+    renderAdmission("assistant-admission", null);
 }
 function closeAssistantTaskPanel() {
     if ($("assistant-task-panel").hidden)
@@ -3641,6 +3748,7 @@ function renderAssistantTaskPanel(panel) {
             renderLiveTaskPlan("assistant-plan", task);
             renderHumanStep("assistant-human-step", task);
             renderSteering("assistant-steering", task, task.status === "active");
+            renderAdmission("assistant-admission", task);
             assistantTaskList("assistant-task-next", task.next);
             $("assistant-task-no-next").hidden = Boolean(task.next?.length);
             assistantTaskList("assistant-task-completed", task.completed);
@@ -4116,6 +4224,7 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
                 checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
                 fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
                 autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
+                managedChatLimit: Number(state.turnBudget.managedChatLimit) || 3,
             };
         }
         state.config = clone(config.config);
@@ -4257,6 +4366,7 @@ async function refreshLiveState() {
                 checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
                 fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
                 autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
+                managedChatLimit: Number(state.turnBudget.managedChatLimit) || 3,
             };
         }
         if (activity?.events)
@@ -5380,6 +5490,11 @@ async function saveTurnBudgetSettings() {
     const checkpointMinutes = Number(state.turnBudgetDraft.checkpointMinutes);
     const fallbackResetMinutes = Number(state.turnBudgetDraft.fallbackResetMinutes);
     const autoContinueMaxHops = Number(state.turnBudgetDraft.autoContinueMaxHops);
+    const managedChatLimit = Number(state.turnBudgetDraft.managedChatLimit ?? 3);
+    if (!Number.isInteger(managedChatLimit) || managedChatLimit < 1 || managedChatLimit > 12) {
+        showError(new Error("Managed chat limit must be an integer between 1 and 12."));
+        return false;
+    }
     if (!Number.isInteger(cutoffMinutes) || cutoffMinutes < 5 || cutoffMinutes > 60) {
         showError(new Error("Turn Budget cutoff must be an integer between 5 and 60 minutes."));
         return false;
@@ -5405,11 +5520,11 @@ async function saveTurnBudgetSettings() {
             enabled: state.turnBudgetDraft.enabled !== false,
             warningMinutes, checkpointMinutes, cutoffMinutes,
             fallbackResetMinutes,
-            autoContinueMaxHops,
+            autoContinueMaxHops, managedChatLimit,
         });
         state.turnBudget = response.turnBudget;
         state.status = { ...(state.status || {}), turnBudget: response.turnBudget };
-        state.turnBudgetDraft = { enabled: response.turnBudget.enabled !== false, cutoffMinutes: response.turnBudget.cutoffMinutes, warningMinutes: response.turnBudget.warningMinutes, checkpointMinutes: response.turnBudget.checkpointMinutes, fallbackResetMinutes: response.turnBudget.fallbackResetMinutes, autoContinueMaxHops: response.turnBudget.autoContinueMaxHops };
+        state.turnBudgetDraft = { enabled: response.turnBudget.enabled !== false, cutoffMinutes: response.turnBudget.cutoffMinutes, warningMinutes: response.turnBudget.warningMinutes, checkpointMinutes: response.turnBudget.checkpointMinutes, fallbackResetMinutes: response.turnBudget.fallbackResetMinutes, autoContinueMaxHops: response.turnBudget.autoContinueMaxHops, managedChatLimit: response.turnBudget.managedChatLimit ?? 3 };
         state.turnBudgetDirty = false;
         showToast("Turn Budget updated immediately.");
         return true;
@@ -5734,6 +5849,12 @@ function bindEvents() {
         $("save-turn-budget-button").disabled = state.turnBudgetBusy;
         renderRuntimeRestartControl();
     });
+    $("managed-chat-limit").addEventListener("input", event => {
+        state.turnBudgetDraft = { ...(state.turnBudgetDraft || { enabled: true, warningMinutes: 18, checkpointMinutes: 20, cutoffMinutes: 22, fallbackResetMinutes: 2, autoContinueMaxHops: 20 }), managedChatLimit: Number(event.target.value) };
+        state.turnBudgetDirty = true;
+        $("save-turn-budget-button").disabled = state.turnBudgetBusy;
+        renderRuntimeRestartControl();
+    });
     $("save-turn-budget-button").addEventListener("click", saveTurnBudgetSettings);
     $("restart-runtime-button").addEventListener("click", restartRuntimeFromControlCenter);
     $("refresh-button").addEventListener("click", () => { void refreshAll(); });
@@ -5861,6 +5982,9 @@ function bindEvents() {
         $(prefix + "-enqueue").addEventListener("click", () => void changeSteering(prefix, "enqueue"));
         $(prefix + "-arm").addEventListener("click", () => void changeSteering(prefix, "arm"));
     }
+    for (const action of ["request", "sleep", "acknowledge", "start"])
+        $("task-admission-" + action).addEventListener("click", () => void changeAdmission(action));
+    $("assistant-admission-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("task-human-step-done").addEventListener("click", () => void resolveSelectedHumanStep("done"));
     $("task-human-step-skip").addEventListener("click", () => void resolveSelectedHumanStep("skipped"));
     $("task-human-step-copy").addEventListener("click", () => {
