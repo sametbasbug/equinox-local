@@ -2672,6 +2672,7 @@ const TASK_HISTORY_REASONS:Record<string,string>={
   task_cancelled:"Task cancelled.",
   chat_rebound:"Task conversation was rebound.",
   human_input_received:"Human input received.",
+  human_step_requested:"Waiting for a human step.",
   resume_guard_failed:"Fresh-chat handoff safety checks failed.",
   browser_transition_unconfirmed:"The browser handoff could not be confirmed.",
   duplicate_transition_prevented:"A duplicate handoff was prevented.",

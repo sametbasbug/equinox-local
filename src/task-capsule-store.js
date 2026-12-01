@@ -112,6 +112,49 @@ function normalizeStoredPlan(value) {
 function cloneTaskPlan(plan) {
     return plan ? { revision: plan.revision, updatedAt: plan.updatedAt, steps: plan.steps.map(step => ({ ...step })) } : undefined;
 }
+function normalizeHumanStepRequest(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new Error("Human step request is invalid.");
+    const input = value;
+    const command = input.command;
+    // This is a human-readable command, never an execution request. Preserve
+    // the exact text rather than trimming shell syntax or heredoc whitespace.
+    if (command !== undefined && (typeof command !== "string" || !command.trim() || Buffer.byteLength(command, "utf8") > 4096 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(command)))
+        throw new Error("Human step command is invalid or too large.");
+    const projectId = input.projectId === undefined ? undefined : boundedText(input.projectId, { label: "human step project", maxChars: 100, maxBytes: 300 });
+    const workingDirectory = input.workingDirectory === undefined ? undefined : boundedText(input.workingDirectory, { label: "human step working directory", maxBytes: 1024 });
+    if (command && (!projectId || !workingDirectory))
+        throw new Error("A command requires an explicitly approved project and working directory.");
+    if (workingDirectory && !projectId)
+        throw new Error("A working directory requires an approved project.");
+    return { purpose: boundedText(input.purpose, { label: "human step purpose", maxChars: 160, maxBytes: 480 }),
+        instructions: boundedText(input.instructions, { label: "human step instructions", maxBytes: 2048 }),
+        ...(command ? { command } : {}), ...(projectId ? { projectId } : {}), ...(workingDirectory ? { workingDirectory } : {}) };
+}
+function normalizeStoredHumanStep(value) {
+    if (value === undefined)
+        return undefined;
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new Error("Stored human step is invalid.");
+    const step = value;
+    if (typeof step.stepId !== "string" || !/^step-[a-z0-9-]{6,80}$/u.test(step.stepId) || !["open", "done", "skipped", "cancelled"].includes(step.status) ||
+        typeof step.requestedAt !== "string" || !Number.isFinite(Date.parse(step.requestedAt)))
+        throw new Error("Stored human step identity is invalid.");
+    const base = { ...normalizeHumanStepRequest(step), stepId: step.stepId, status: step.status, requestedAt: step.requestedAt };
+    if (step.status === "open") {
+        if (step.resolvedAt !== undefined || step.resolutionSource !== undefined || step.note !== undefined)
+            throw new Error("An open human step cannot have a resolution.");
+        return base;
+    }
+    if (typeof step.resolvedAt !== "string" || !Number.isFinite(Date.parse(step.resolvedAt)))
+        throw new Error("Stored human step resolution timestamp is invalid.");
+    if (step.status !== "cancelled" && step.resolutionSource !== "local" && step.resolutionSource !== "telegram")
+        throw new Error("Human step completion requires a human source.");
+    if (step.resolutionSource !== undefined && !["local", "telegram"].includes(step.resolutionSource))
+        throw new Error("Stored human step source is invalid.");
+    return { ...base, resolvedAt: step.resolvedAt, ...(step.resolutionSource ? { resolutionSource: step.resolutionSource } : {}),
+        ...(step.note === undefined ? {} : { note: boundedText(step.note, { label: "human step note", maxBytes: 2048, allowEmpty: true }) }) };
+}
 function normalizeTaskId(value) {
     if (typeof value !== "string" || !/^task-[a-z0-9-]{6,80}$/u.test(value))
         throw new Error("Task id is invalid.");
@@ -287,6 +330,7 @@ function cloneContinuationRecord(record) {
     return {
         ...record,
         ...(record.plan ? { plan: cloneTaskPlan(record.plan) } : {}),
+        ...(record.humanStep ? { humanStep: { ...record.humanStep } } : {}),
         completed: [...record.completed],
         next: [...record.next],
         references: record.references.map((item) => ({ ...item })),
@@ -310,6 +354,7 @@ function publicTask(record) {
     return Object.freeze({
         taskId: record.taskId, schemaVersion: record.schemaVersion, title: record.title, objective: record.objective,
         ...(record.plan ? { plan: cloneTaskPlan(record.plan) } : {}),
+        ...(record.humanStep ? { humanStep: { ...record.humanStep } } : {}),
         status: record.status, checkpointRevision: record.checkpointRevision, ...(record.context === undefined ? {} : { context: record.context, contextCoveredCompleted: record.contextCoveredCompleted ?? 0 }), completed: [...record.completed], next: [...record.next],
         references: record.references.map((item) => ({ ...item })), createdAt: record.createdAt, updatedAt: record.updatedAt,
         completedAt: record.completedAt, continuation: publicContinuation(record.continuation),
@@ -368,7 +413,8 @@ function validateStoredRecord(record) {
     // about this advisory field. Fall back to full history, not a lost task.
     const coverage = Number.isInteger(candidateCoverage) && candidateCoverage >= 0 && candidateCoverage <= normalized.completed.length ? candidateCoverage : 0;
     const plan = normalizeStoredPlan(record.plan);
-    return { ...record, ...normalized, ...(plan ? { plan } : {}), contextCoveredCompleted: normalized.context ? coverage : 0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
+    const humanStep = normalizeStoredHumanStep(record.humanStep);
+    return { ...record, ...normalized, ...(plan ? { plan } : {}), ...(humanStep ? { humanStep } : {}), contextCoveredCompleted: normalized.context ? coverage : 0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
 }
 export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), randomId = () => randomUUID().slice(0, 10), maxRetained = DEFAULT_MAX_RETAINED, maxStateBytes = DEFAULT_MAX_STATE_BYTES, onEvent = null } = {}) {
     if (typeof rootDir !== "string" || !path.isAbsolute(rootDir))
@@ -572,6 +618,58 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         emit({ component: "task-capsule", type: "task.plan_updated", severity: "info", status: "updated", message: "Task plan was updated.", details: { taskId: record.taskId, checkpointRevision: record.checkpointRevision, planRevision: prior + 1, stepCount: normalized.length } });
         return { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision, plan: cloneTaskPlan(updated.plan) };
     });
+    const requestHumanStep = ({ taskId, expectedRevision, request }) => withMutation(async () => {
+        await initialize();
+        const record = requireTask(taskId);
+        if (record.status !== "active")
+            throw new Error("Only active tasks can request a human step.");
+        if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== record.checkpointRevision)
+            throw revisionConflict(expectedRevision, record.checkpointRevision);
+        assertDeliveryNotCommitted(record, "request a human step");
+        assertFreshResumeNotUnresolved(record, "request a human step");
+        const normalized = normalizeHumanStepRequest(request);
+        if (record.humanStep?.status === "open") {
+            if (JSON.stringify(normalizeHumanStepRequest(record.humanStep)) === JSON.stringify(normalized))
+                return publicTask(record);
+            throw new Error("Resolve the existing human step before requesting another.");
+        }
+        const timestamp = iso(now());
+        const updated = { ...record, humanStep: { ...normalized, stepId: "step-" + randomId(), status: "open", requestedAt: timestamp },
+            checkpointRevision: record.checkpointRevision + 1, updatedAt: timestamp };
+        const continuationCancelled = clearContinuation(updated, "human_step_requested");
+        const resumeCancelled = clearPreparedFreshResume(updated, "human_step_requested");
+        await persist(updated);
+        records.set(updated.taskId, updated);
+        if (continuationCancelled)
+            emitContinuationState(updated);
+        if (resumeCancelled)
+            emitFreshResumeState(updated);
+        emit({ component: "task-capsule", type: "task.human_step_requested", severity: "info", status: "waiting", message: "A task is waiting for an explicit human step.", details: { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision } });
+        return publicTask(updated);
+    });
+    const resolveHumanStep = ({ taskId, stepId, expectedRevision, outcome, source, note }) => withMutation(async () => {
+        await initialize();
+        const record = requireTask(taskId);
+        if (record.status !== "active")
+            throw new Error("Only active tasks can resolve a human step.");
+        if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== record.checkpointRevision)
+            throw revisionConflict(expectedRevision, record.checkpointRevision);
+        const step = record.humanStep;
+        if (!step || step.stepId !== stepId || step.status !== "open")
+            throw new Error("The open human step changed. Refresh before responding.");
+        if (!["done", "skipped"].includes(outcome) || !["local", "telegram"].includes(source))
+            throw new Error("Human step resolution is invalid.");
+        assertDeliveryNotCommitted(record, "resolve a human step");
+        assertFreshResumeNotUnresolved(record, "resolve a human step");
+        const timestamp = iso(now());
+        const updated = { ...record, humanStep: { ...step, status: outcome, resolvedAt: timestamp, resolutionSource: source,
+                ...(note === undefined ? {} : { note: boundedText(note, { label: "human step note", maxBytes: 2048, allowEmpty: true }) }) },
+            checkpointRevision: record.checkpointRevision + 1, updatedAt: timestamp };
+        await persist(updated);
+        records.set(updated.taskId, updated);
+        emit({ component: "task-capsule", type: "task.human_step_resolved", severity: "info", status: outcome, message: "A human explicitly resolved a task step.", details: { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision, source } });
+        return publicTask(updated);
+    });
     const read = async (taskId) => { await initialize(); return publicTask(requireTask(taskId)); };
     const list = async ({ status = null, limit = 50 } = {}) => {
         await initialize();
@@ -588,6 +686,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error("A cancelled Task Capsule cannot be marked completed.");
         if (record.status === "completed")
             return publicTask(record);
+        if (record.humanStep?.status === "open")
+            throw new Error("Resolve the open human step before finishing the task.");
         assertDeliveryNotCommitted(record, "finish");
         assertFreshResumeNotUnresolved(record, "finish");
         const continuationCancelled = clearContinuation(record, "task_completed");
@@ -619,6 +719,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         record.humanInput = null;
         record.completedAt = iso(now());
         record.updatedAt = record.completedAt;
+        if (record.humanStep?.status === "open")
+            record.humanStep = { ...record.humanStep, status: "cancelled", resolvedAt: record.completedAt };
         await persist(record);
         if (continuationCancelled)
             emitContinuationState(record);
@@ -734,6 +836,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const record = requireTask(taskId);
         if (record.status !== "active")
             throw new Error("Only active Task Capsules can arm Auto Continue.");
+        if (record.humanStep?.status === "open")
+            throw new Error("Auto Continue is waiting for an explicit human step.");
         assertNoLiveFreshResume(record, "arm Auto Continue");
         if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > MAX_TTL_MINUTES)
             throw new Error(`Auto Continue TTL must be between 1 and ${MAX_TTL_MINUTES} minutes.`);
@@ -776,6 +880,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     const prepareFreshResume = ({ taskId, source } = {}) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId);
+        if (record.humanStep?.status === "open")
+            throw new Error("Fresh Chat Resume is waiting for an explicit human step.");
         if (record.status !== "active")
             throw new Error("Only active Task Capsules can prepare Fresh Chat Resume.");
         if (["armed", "delivering"].includes(record.continuation?.status))
@@ -1058,5 +1164,5 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         return { resumable, retired };
     });
-    return Object.freeze({ initialize, checkpoint, updatePlan, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+    return Object.freeze({ initialize, checkpoint, updatePlan, requestHumanStep, resolveHumanStep, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

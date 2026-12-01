@@ -10,6 +10,7 @@ export function localeForLanguage(language:unknown):"tr-TR"|"en-US" {
 }
 
 const TR_UI = Object.freeze({
+  "Waiting for a human step.": "Kullanıcının adımı bekleniyor.",
   "Live plan": "Canlı plan",
   "Pending": "Bekliyor",
   "Done": "Tamamlandı",
