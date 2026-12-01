@@ -23,7 +23,7 @@ type ControlApiOptions={
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
   getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
-  resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;updateTaskAdmission?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
+  resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;updateTaskAdmission?:Callback|null;updateTaskWorker?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
   cancelTaskContinuation?:Callback|null;cancelTaskFreshResume?:Callback|null;abandonTaskFreshResume?:Callback|null;
   checkForUpdates?:Callback|null;applyUpdate?:Callback|null;configureTunnel?:Callback|null;
   pauseAgent?:Callback|null;resumeAgent?:Callback|null;restartRuntime?:Callback|null;
@@ -178,7 +178,7 @@ function validateHttpProfileControlUpsert(body:JsonBoundary) {
 }
 
 function validateTurnBudgetRequest(body:JsonBoundary) {
-  const value = validateExactObject(body, ["enabled", "warningMinutes","checkpointMinutes","cutoffMinutes", "fallbackResetMinutes", "autoContinueMaxHops","managedChatLimit"], "Turn Budget settings");
+  const value = validateExactObject(body, ["enabled", "warningMinutes","checkpointMinutes","cutoffMinutes", "fallbackResetMinutes", "autoContinueMaxHops","managedChatLimit","workerLimit"], "Turn Budget settings");
   if(typeof value.enabled!=="boolean"||!Number.isInteger(value.cutoffMinutes))throw badRequest("Turn Budget enabled and integer cutoffMinutes are required.");
   try{return normalizeTurnBudgetSettings(value);}
   catch(error){throw badRequest(error instanceof Error?error.message:String(error));}
@@ -263,7 +263,7 @@ function validateUninstallRequest(body:JsonBoundary) {
 }
 
 function parseTaskRoute(pathname:string) {
-  const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission))?$/u.exec(pathname);
+  const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker))?$/u.exec(pathname);
   if (!match) return null;
   return Object.freeze({ taskId: match[1], action: match[2] || null });
 }
@@ -309,6 +309,7 @@ export function createEquinoxLocalControlApi({
   resolveTaskHumanStep = null,
   updateTaskSteering = null,
   updateTaskAdmission = null,
+  updateTaskWorker = null,
   completeTask = null,
   cancelTask = null,
   deleteTask = null,
@@ -494,6 +495,21 @@ export function createEquinoxLocalControlApi({
         state.mutationCount += 1;
         send(200, { ok: true, task });
         return;
+      }
+
+      if(method==="POST"&&taskRoute?.action==="worker"){
+        authorizeMutation();
+        if(typeof updateTaskWorker!=="function"){const error:ControlError=new Error("Worker controls are unavailable.");error.statusCode=503;throw error;}
+        const body=validateExactObject(await readBody(),["action","expectedRevision","expectedWorkerRevision","expectedAdmissionRevision","text","outcome"],"Worker action");
+        if(!["approve","handoff","message","dismiss_suggestion"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+          !Number.isSafeInteger(body.expectedWorkerRevision)||body.expectedWorkerRevision<1||
+          (["approve","dismiss_suggestion"].includes(body.action)?(body.text!==undefined||body.outcome!==undefined||body.expectedAdmissionRevision!==undefined):
+            typeof body.text!=="string"||!body.text.trim()||body.text.length>2400||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(body.text)||
+            (body.action==="handoff"?(!["done","blocked"].includes(body.outcome)||body.expectedAdmissionRevision!==undefined):
+              body.outcome!==undefined||!Number.isSafeInteger(body.expectedAdmissionRevision)||body.expectedAdmissionRevision<1)))
+          throw badRequest("Invalid worker action.");
+        const result=await updateTaskWorker(taskRoute.taskId,body);
+        state.mutationCount+=1;send(200,{ok:true,...result});return;
       }
 
       if(method==="POST"&&taskRoute?.action==="admission"){
@@ -1109,7 +1125,7 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
 function allowedDesktopUiOperation(method: string, route: string): boolean {
   if (method === "GET" && (UI_READ_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))) return true;
   if (UI_WRITE_PATHS[method]?.has(route)) return true;
-  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission))?$/u.exec(route);
+  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker))?$/u.exec(route);
   return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
 }
 

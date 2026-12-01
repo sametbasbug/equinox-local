@@ -124,7 +124,7 @@ function validateHttpProfileControlUpsert(body) {
     return { profile, ...(credential !== undefined ? { credential } : {}) };
 }
 function validateTurnBudgetRequest(body) {
-    const value = validateExactObject(body, ["enabled", "warningMinutes", "checkpointMinutes", "cutoffMinutes", "fallbackResetMinutes", "autoContinueMaxHops", "managedChatLimit"], "Turn Budget settings");
+    const value = validateExactObject(body, ["enabled", "warningMinutes", "checkpointMinutes", "cutoffMinutes", "fallbackResetMinutes", "autoContinueMaxHops", "managedChatLimit", "workerLimit"], "Turn Budget settings");
     if (typeof value.enabled !== "boolean" || !Number.isInteger(value.cutoffMinutes))
         throw badRequest("Turn Budget enabled and integer cutoffMinutes are required.");
     try {
@@ -204,7 +204,7 @@ function validateUninstallRequest(body) {
     return Object.freeze({ removeUserData: body.removeUserData });
 }
 function parseTaskRoute(pathname) {
-    const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission))?$/u.exec(pathname);
+    const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker))?$/u.exec(pathname);
     if (!match)
         return null;
     return Object.freeze({ taskId: match[1], action: match[2] || null });
@@ -244,7 +244,7 @@ function validateTaskUpdateRequest(body) {
     }
     return body;
 }
-export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskAdmission = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
+export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskAdmission = null, updateTaskWorker = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
     if (!configManager?.snapshot || !configManager?.replacePersisted) {
         throw new Error("Control Center API için configManager gerekli.");
     }
@@ -395,6 +395,26 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
                 const task = await updateTask(taskRoute.taskId, validateTaskUpdateRequest(await readBody()));
                 state.mutationCount += 1;
                 send(200, { ok: true, task });
+                return;
+            }
+            if (method === "POST" && taskRoute?.action === "worker") {
+                authorizeMutation();
+                if (typeof updateTaskWorker !== "function") {
+                    const error = new Error("Worker controls are unavailable.");
+                    error.statusCode = 503;
+                    throw error;
+                }
+                const body = validateExactObject(await readBody(), ["action", "expectedRevision", "expectedWorkerRevision", "expectedAdmissionRevision", "text", "outcome"], "Worker action");
+                if (!["approve", "handoff", "message", "dismiss_suggestion"].includes(body.action) || !Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 1 ||
+                    !Number.isSafeInteger(body.expectedWorkerRevision) || body.expectedWorkerRevision < 1 ||
+                    (["approve", "dismiss_suggestion"].includes(body.action) ? (body.text !== undefined || body.outcome !== undefined || body.expectedAdmissionRevision !== undefined) :
+                        typeof body.text !== "string" || !body.text.trim() || body.text.length > 2400 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(body.text) ||
+                            (body.action === "handoff" ? (!["done", "blocked"].includes(body.outcome) || body.expectedAdmissionRevision !== undefined) :
+                                body.outcome !== undefined || !Number.isSafeInteger(body.expectedAdmissionRevision) || body.expectedAdmissionRevision < 1)))
+                    throw badRequest("Invalid worker action.");
+                const result = await updateTaskWorker(taskRoute.taskId, body);
+                state.mutationCount += 1;
+                send(200, { ok: true, ...result });
                 return;
             }
             if (method === "POST" && taskRoute?.action === "admission") {
@@ -1085,7 +1105,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
             return true;
         if (UI_WRITE_PATHS[method]?.has(route))
             return true;
-        const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission))?$/u.exec(route);
+        const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker))?$/u.exec(route);
         return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
     }
     // This entrypoint is bound only to the existing current-user token-authenticated

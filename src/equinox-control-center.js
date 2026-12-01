@@ -2393,6 +2393,12 @@ function renderTurnBudget() {
             managedLimit.value = String(draft.managedChatLimit ?? 3);
         managedLimit.disabled = state.turnBudgetBusy;
     }
+    const workerLimit = $("worker-limit");
+    if (workerLimit) {
+        if (document.activeElement !== workerLimit)
+            workerLimit.value = String(draft.workerLimit ?? 2);
+        workerLimit.disabled = state.turnBudgetBusy;
+    }
     if (enabled)
         enabled.disabled = state.turnBudgetBusy;
     if (save) {
@@ -2599,13 +2605,13 @@ function renderAdmission(prefix, task, editable = false) {
         if (capacity?.unreadable)
             setText(prefix + "-note", "Capacity is blocked by unreadable saved tasks. Review runtime diagnostics.");
         const request = $(prefix + "-request"), sleep = $(prefix + "-sleep"), start = $(prefix + "-start"), ack = $(prefix + "-acknowledge");
-        request.hidden = held || Boolean(bridge) || uncertain;
+        request.hidden = held || Boolean(bridge) || uncertain || task.worker?.approval === "pending";
         request.disabled = !editable || Boolean(capacity?.unreadable);
         request.textContent = localizeUiText(sleeping ? "Wake task" : waiting ? "Retry admission" : "Request slot");
         sleep.hidden = !held && !waiting;
         sleep.disabled = !editable || Boolean(bridge) || uncertain || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
         sleep.textContent = localizeUiText(waiting ? "Leave queue" : "Sleep task");
-        start.hidden = Boolean(task.chatBinding) || sleeping || Boolean(bridge) || uncertain;
+        start.hidden = Boolean(task.chatBinding) || sleeping || Boolean(bridge) || uncertain || task.worker?.approval === "pending";
         start.disabled = !editable || Boolean(capacity?.unreadable) || waiting && capacity?.occupied >= capacity?.limit;
         ack.hidden = !uncertain;
         ack.disabled = !editable;
@@ -2633,6 +2639,153 @@ async function changeAdmission(action) {
     }
     catch (error) {
         showError(error);
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration += 1;
+        renderTasks();
+    }
+}
+function workerPresentation(task) {
+    if (task?.status === "completed")
+        return ["Completed", "good"];
+    if (task?.status === "cancelled")
+        return ["Cancelled", "neutral"];
+    if (task?.worker?.approval === "pending")
+        return ["Awaiting approval", "warn"];
+    if (task?.worker?.approval === "approved" && !task.chatBinding && !task.admission?.bridge && (!task.admission || task.admission.status === "idle"))
+        return ["Ready to start", "neutral"];
+    return admissionPresentation(task);
+}
+let workerDraftKey = "";
+const workerDrafts = new Map();
+function switchWorkerDraft(taskId) {
+    if (workerDraftKey === taskId)
+        return;
+    if (workerDraftKey) {
+        workerDrafts.set(workerDraftKey, { message: String($("task-worker-message").value ?? ""), handoff: String($("task-worker-handoff").value ?? ""), outcome: String($("task-worker-outcome").value ?? "done") });
+        for (const key of workerDrafts.keys())
+            if (!state.tasks.some((task) => task.taskId === key))
+                workerDrafts.delete(key);
+    }
+    workerDraftKey = taskId;
+    const draft = workerDrafts.get(taskId);
+    $("task-worker-message").value = draft?.message ?? "";
+    $("task-worker-handoff").value = draft?.handoff ?? "";
+    $("task-worker-outcome").value = draft?.outcome ?? "done";
+}
+function renderWorkers(prefix, task, editable = false) {
+    const section = $(prefix + "-section"), isDetail = prefix === "task-worker";
+    section.hidden = !task?.taskId;
+    if (!task?.taskId) {
+        if (isDetail)
+            switchWorkerDraft("");
+        return;
+    }
+    const worker = task.worker;
+    const children = state.tasks.filter((child) => child.worker?.parentTaskId === task.taskId);
+    const capacity = state.status?.taskAdmission;
+    const count = capacity && Number.isInteger(capacity.workersOccupied) && Number.isInteger(capacity.workerLimit) ?
+        String(capacity.workersOccupied) + " / " + String(capacity.workerLimit) + " " + localizeUiText("slots") : "";
+    setBadge(prefix + "-status", worker ? workerPresentation(task)[0] : (count || String(children.length)), worker ? workerPresentation(task)[1] : "neutral");
+    setText(prefix + "-summary", worker ? "Independent advisory worker in Your Browser." : children.length ? "Open a worker to review its brief, capacity and handoff." : "No worker proposals for this task.");
+    const list = $(prefix + "-list");
+    list.hidden = Boolean(worker) || !children.length;
+    // Rebuild only on changes to avoid taking keyboard focus from worker rows.
+    const key = JSON.stringify([state.language, state.taskBusy, children.map((child) => [child.taskId, child.worker?.title, workerPresentation(child)])]);
+    if (list.dataset.key !== key) {
+        list.dataset.key = key;
+        list.replaceChildren();
+        for (const child of children) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "worker-list-row";
+            button.disabled = state.taskBusy;
+            const name = document.createElement("span");
+            name.textContent = child.worker?.title ?? child.title;
+            const badge = document.createElement("span");
+            const [label, tone] = workerPresentation(child);
+            badge.className = "badge " + tone;
+            badge.textContent = localizeUiText(label);
+            button.append(name, badge);
+            button.addEventListener("click", () => { if (!isDetail) {
+                void selectTask(child.taskId).then(() => { if (state.selectedTaskId === child.taskId)
+                    switchSection("tasks", { remember: true }); }).catch(showError);
+                return;
+            } void selectTask(child.taskId); });
+            list.append(button);
+        }
+    }
+    if (!isDetail)
+        return;
+    $("task-worker-detail").hidden = !worker;
+    if (!worker) {
+        switchWorkerDraft("");
+        return;
+    }
+    switchWorkerDraft(task.taskId);
+    $("task-worker-brief").textContent = worker.brief;
+    $("task-worker-model").textContent = (worker.modelChoice || localizeUiText("Provider default")) + (worker.effortLevel !== undefined ? " · " + localizeUiText("Effort") + " " + worker.effortLevel : "") + " · " + localizeUiText("Your Browser");
+    const pending = worker.approval === "pending", active = task.status === "active", sleeping = task.admission?.status === "sleeping", bound = Boolean(task.chatBinding);
+    const uncertain = Boolean(task.admission?.bridge) || task.continuation?.status === "failed" && !task.continuation.reviewedAt;
+    setText("task-worker-note", pending ? "Review the brief and model. Approval does not start the chat." : !bound ? "Start the approved worker using managed capacity." : sleeping ? "This worker retains its conversation. Save a handoff or wake it to send another instruction." : "Worker messages stay in the saved conversation. Sleep it while idle before saving a reviewed handoff.");
+    $("task-worker-parent").disabled = state.taskBusy;
+    $("task-worker-approve").hidden = !pending || !active;
+    $("task-worker-approve").disabled = !editable;
+    $("task-worker-message-section").hidden = pending || !active || !bound || sleeping || task.admission?.status !== "admitted";
+    const suggestion = worker.suggestion?.status === "pending" ? worker.suggestion : null;
+    $("task-worker-suggestion-section").hidden = !active || !suggestion;
+    $("task-worker-suggestion").textContent = suggestion?.text ?? "";
+    $("task-worker-use-suggestion").disabled = !editable || uncertain || Boolean($("task-worker-message-section").hidden);
+    $("task-worker-dismiss-suggestion").disabled = !editable || uncertain;
+    $("task-worker-handoff-section").hidden = pending || !active || !bound || !sleeping;
+    $("task-worker-send").disabled = !editable || uncertain;
+    $("task-worker-save-handoff").disabled = !editable || uncertain;
+    $("task-worker-message").disabled = !editable || uncertain;
+    $("task-worker-handoff").disabled = !editable || uncertain;
+    $("task-worker-outcome").disabled = !editable || uncertain;
+    $("task-worker-saved-handoff").hidden = !worker.handoff;
+    $("task-worker-saved-handoff").textContent = worker.handoff ? localizeUiText(worker.handoff.outcome === "done" ? "Done" : "Blocked") + ": " + worker.handoff.text : "";
+}
+async function changeWorker(action) {
+    const task = currentTaskRecord(), worker = task?.worker;
+    if (!task || !worker || task.status !== "active" || state.taskBusy || state.taskDraftDirty)
+        return;
+    const text = action === "message" ? String($("task-worker-message").value).trim() : action === "handoff" ? String($("task-worker-handoff").value).trim() : undefined;
+    if ((action === "message" || action === "handoff") && !text) {
+        showError(new Error("Enter the worker instruction or handoff first."));
+        return;
+    }
+    if (!window.confirm(localizeUiText(action === "approve" ? "Approve this brief and model for an advisory worker in Your Browser?" : action === "message" ? "Send this instruction to the worker's saved conversation?" : action === "dismiss_suggestion" ? "Dismiss this proposed instruction without sending it?" : "Save this reviewed handoff for the parent task?")))
+        return;
+    state.taskBusy = true;
+    state.taskReadGeneration += 1;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/worker", "POST", {
+            action, expectedRevision: task.checkpointRevision, expectedWorkerRevision: worker.revision,
+            ...(text ? { text } : {}), ...(action === "message" ? { expectedAdmissionRevision: task.admission?.revision } : {}), ...(action === "handoff" ? { outcome: $("task-worker-outcome").value } : {})
+        });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("The worker update could not be confirmed.");
+        replaceTaskInState(result.task);
+        if (action === "message" && result.confirmed !== true)
+            throw new Error("Worker message was not confirmed. Inspect the saved conversation before any retry.");
+        if (action === "message")
+            $("task-worker-message").value = "";
+        if (action === "handoff")
+            $("task-worker-handoff").value = "";
+        showToast(action === "approve" ? "Worker approved." : action === "message" ? "Worker instruction sent." : action === "dismiss_suggestion" ? "Worker proposal dismissed." : "Worker handoff saved.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+        try {
+            const refreshed = await requestJson("/api/v1/tasks/" + encodeURIComponent(task.taskId));
+            if (refreshed.task?.taskId === task.taskId)
+                replaceTaskInState(refreshed.task);
+        }
+        catch { /* Keep the original error visible. */ }
     }
     finally {
         state.taskBusy = false;
@@ -3156,8 +3309,9 @@ function renderTasks() {
     const latestTask = task ? currentTaskRecord() : null;
     renderLiveTaskPlan("task-plan", latestTask ?? task);
     renderHumanStep("task-human-step", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
-    renderSteering("task-steering", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderSteering("task-steering", (latestTask ?? task)?.worker ? null : latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderAdmission("task-admission", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderWorkers("task-worker", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     if (!task)
         return;
     const current = currentTaskRecord();
@@ -3225,7 +3379,14 @@ function renderTasks() {
     $("task-save-button").disabled = !editable || revisionChanged;
     $("task-complete-button").disabled = !editable || state.taskDraftDirty || uncertainContinuation || saved.humanStep?.status === "open" ||
         Boolean(saved.steering?.items?.some((item) => item.status === "queued" || item.status === "reserved" || item.status === "ambiguous" && !item.acknowledgedAt));
-    $("task-cancel-button").disabled = !editable || state.taskDraftDirty || uncertainContinuation;
+    $("task-cancel-button").disabled = !editable || state.taskDraftDirty || uncertainContinuation || Boolean(current?.worker && current.chatBinding && current.admission?.status !== "sleeping") || state.tasks.some((child) => child.status === "active" && child.worker?.parentTaskId === task.taskId);
+    if (current?.worker) {
+        $("task-title-input").readOnly = true;
+        $("task-objective-input").readOnly = true;
+        $("task-complete-button").disabled ||= !current.worker.handoff || current.admission?.status !== "sleeping" || current.worker.suggestion?.status === "pending";
+    }
+    else if (state.tasks.some((child) => child.status === "active" && child.worker?.parentTaskId === task.taskId))
+        $("task-complete-button").disabled = true;
     const deletable = task.status === "completed" || task.status === "cancelled";
     $("task-delete-button").hidden = !deletable;
     $("task-delete-button").disabled = state.taskBusy || state.taskDraftDirty || !deletable;
@@ -3693,6 +3854,7 @@ function clearAssistantTaskRecord(message) {
     renderHumanStep("assistant-human-step", null);
     renderSteering("assistant-steering", null);
     renderAdmission("assistant-admission", null);
+    renderWorkers("assistant-worker", null);
 }
 function closeAssistantTaskPanel() {
     if ($("assistant-task-panel").hidden)
@@ -3747,8 +3909,9 @@ function renderAssistantTaskPanel(panel) {
             renderTaskHistory("assistant-history", task.recoveryHistory?.taskId === task.taskId ? task.recoveryHistory : null);
             renderLiveTaskPlan("assistant-plan", task);
             renderHumanStep("assistant-human-step", task);
-            renderSteering("assistant-steering", task, task.status === "active");
+            renderSteering("assistant-steering", task.worker ? null : task, task.status === "active");
             renderAdmission("assistant-admission", task);
+            renderWorkers("assistant-worker", task);
             assistantTaskList("assistant-task-next", task.next);
             $("assistant-task-no-next").hidden = Boolean(task.next?.length);
             assistantTaskList("assistant-task-completed", task.completed);
@@ -4225,6 +4388,7 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
                 fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
                 autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
                 managedChatLimit: Number(state.turnBudget.managedChatLimit) || 3,
+                workerLimit: Number(state.turnBudget.workerLimit) || 2,
             };
         }
         state.config = clone(config.config);
@@ -4367,6 +4531,7 @@ async function refreshLiveState() {
                 fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
                 autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
                 managedChatLimit: Number(state.turnBudget.managedChatLimit) || 3,
+                workerLimit: Number(state.turnBudget.workerLimit) || 2,
             };
         }
         if (activity?.events)
@@ -5491,6 +5656,11 @@ async function saveTurnBudgetSettings() {
     const fallbackResetMinutes = Number(state.turnBudgetDraft.fallbackResetMinutes);
     const autoContinueMaxHops = Number(state.turnBudgetDraft.autoContinueMaxHops);
     const managedChatLimit = Number(state.turnBudgetDraft.managedChatLimit ?? 3);
+    const workerLimit = Number(state.turnBudgetDraft.workerLimit ?? 2);
+    if (!Number.isInteger(workerLimit) || workerLimit < 1 || workerLimit > 8) {
+        showError(new Error("Worker limit must be an integer between 1 and 8."));
+        return false;
+    }
     if (!Number.isInteger(managedChatLimit) || managedChatLimit < 1 || managedChatLimit > 12) {
         showError(new Error("Managed chat limit must be an integer between 1 and 12."));
         return false;
@@ -5520,11 +5690,11 @@ async function saveTurnBudgetSettings() {
             enabled: state.turnBudgetDraft.enabled !== false,
             warningMinutes, checkpointMinutes, cutoffMinutes,
             fallbackResetMinutes,
-            autoContinueMaxHops, managedChatLimit,
+            autoContinueMaxHops, managedChatLimit, workerLimit,
         });
         state.turnBudget = response.turnBudget;
         state.status = { ...(state.status || {}), turnBudget: response.turnBudget };
-        state.turnBudgetDraft = { enabled: response.turnBudget.enabled !== false, cutoffMinutes: response.turnBudget.cutoffMinutes, warningMinutes: response.turnBudget.warningMinutes, checkpointMinutes: response.turnBudget.checkpointMinutes, fallbackResetMinutes: response.turnBudget.fallbackResetMinutes, autoContinueMaxHops: response.turnBudget.autoContinueMaxHops, managedChatLimit: response.turnBudget.managedChatLimit ?? 3 };
+        state.turnBudgetDraft = { enabled: response.turnBudget.enabled !== false, cutoffMinutes: response.turnBudget.cutoffMinutes, warningMinutes: response.turnBudget.warningMinutes, checkpointMinutes: response.turnBudget.checkpointMinutes, fallbackResetMinutes: response.turnBudget.fallbackResetMinutes, autoContinueMaxHops: response.turnBudget.autoContinueMaxHops, managedChatLimit: response.turnBudget.managedChatLimit ?? 3, workerLimit: response.turnBudget.workerLimit ?? 2 };
         state.turnBudgetDirty = false;
         showToast("Turn Budget updated immediately.");
         return true;
@@ -5855,6 +6025,12 @@ function bindEvents() {
         $("save-turn-budget-button").disabled = state.turnBudgetBusy;
         renderRuntimeRestartControl();
     });
+    $("worker-limit").addEventListener("input", event => {
+        state.turnBudgetDraft = { ...(state.turnBudgetDraft || { enabled: true, warningMinutes: 18, checkpointMinutes: 20, cutoffMinutes: 22, fallbackResetMinutes: 2, autoContinueMaxHops: 20 }), workerLimit: Number(event.target.value) };
+        state.turnBudgetDirty = true;
+        $("save-turn-budget-button").disabled = state.turnBudgetBusy;
+        renderRuntimeRestartControl();
+    });
     $("save-turn-budget-button").addEventListener("click", saveTurnBudgetSettings);
     $("restart-runtime-button").addEventListener("click", restartRuntimeFromControlCenter);
     $("refresh-button").addEventListener("click", () => { void refreshAll(); });
@@ -5985,6 +6161,22 @@ function bindEvents() {
     for (const action of ["request", "sleep", "acknowledge", "start"])
         $("task-admission-" + action).addEventListener("click", () => void changeAdmission(action));
     $("assistant-admission-review").addEventListener("click", () => $("assistant-task-open-record").click());
+    $("assistant-worker-review").addEventListener("click", () => $("assistant-task-open-record").click());
+    $("task-worker-parent").addEventListener("click", () => void selectTask(currentTaskRecord()?.worker?.parentTaskId));
+    $("task-worker-approve").addEventListener("click", () => void changeWorker("approve"));
+    $("task-worker-send").addEventListener("click", () => void changeWorker("message"));
+    $("task-worker-save-handoff").addEventListener("click", () => void changeWorker("handoff"));
+    $("task-worker-dismiss-suggestion").addEventListener("click", () => void changeWorker("dismiss_suggestion"));
+    $("task-worker-use-suggestion").addEventListener("click", () => {
+        const task = currentTaskRecord(), suggestion = task?.worker?.suggestion;
+        if (state.taskBusy || state.taskDraftDirty || suggestion?.status !== "pending" || task.admission?.status !== "admitted")
+            return;
+        const editor = $("task-worker-message");
+        if (editor.value.trim() && editor.value !== suggestion.text && !window.confirm(localizeUiText("Replace the unsent worker message draft?")))
+            return;
+        editor.value = suggestion.text;
+        editor.focus();
+    });
     $("task-human-step-done").addEventListener("click", () => void resolveSelectedHumanStep("done"));
     $("task-human-step-skip").addEventListener("click", () => void resolveSelectedHumanStep("skipped"));
     $("task-human-step-copy").addEventListener("click", () => {

@@ -1864,6 +1864,7 @@ const taskCapsuleStore:RuntimeBoundary = createTaskCapsuleStore({
   rootDir: workflowRuntimePaths.taskRoot,
   onEvent: recordRuntimeEvent,
   getAdmissionLimit:()=>turnBudgetController.snapshot().managedChatLimit,
+  getWorkerLimit:()=>turnBudgetController.snapshot().workerLimit,
 });
 await taskCapsuleStore.initialize();
 const autoContinueController:RuntimeBoundary = createAutoContinueController({
@@ -1924,15 +1925,20 @@ async function updateHumanTaskSteering(taskId:string,body:RuntimeBoundary){
 }
 // The existing bridge performs the actual browser mutation. Persist one
 // shared task reservation first; unknown outcomes need explicit review.
-async function startManagedTaskChat(input:RuntimeBoundary){
+async function startManagedTaskChat(input:RuntimeBoundary,localWorkerReview=false){
   const taskId=input.taskId,revision=input.checkpointRevision??1;
   agentControl.assertMutationAllowed("managed_chat_start");
-  const operationId=await taskCapsuleStore.reserveManagedChat({taskId,expectedRevision:revision,expectedAdmissionRevision:input.expectedAdmissionRevision,kind:"start"});
+  const task=await taskCapsuleStore.readInternal(taskId),worker=task.worker;
+  if(worker&&!localWorkerReview)throw Object.assign(new Error("Start workers from the local Tasks review."),{code:"CHAT_BRIDGE_CREATE_NOT_STARTED"});
+  const options=worker?{taskId,checkpointRevision:revision,
+    initialMessage:"Independent advisory worker for "+worker.parentTaskId+". Provide concise analysis, limitations and a handoff. Do not invoke local tools, modify files, or delegate. Approved brief:\n"+worker.brief,
+    ...(worker.modelChoice?{modelChoice:worker.modelChoice}:{}),...(worker.effortLevel!==undefined?{effortLevel:worker.effortLevel}:{})}:input;
+  const operationId=await taskCapsuleStore.reserveManagedChat({taskId,expectedRevision:revision,expectedAdmissionRevision:input.expectedAdmissionRevision,expectedWorkerRevision:worker?.revision,kind:"start"});
   let startedCall=false;
   try{
     agentControl.assertMutationAllowed("managed_chat_start");
     startedCall=true;
-    const result=await telegramChatBridgeController.startTaskChat(input);
+    const result=await telegramChatBridgeController.startTaskChat(options);
     if(result?.confirmed!==true||!result.binding)throw new Error("Managed chat start could not be confirmed.");
     await taskCapsuleStore.settleManagedChat({taskId,operationId,outcome:"confirmed",binding:result.binding});
     return result;
@@ -1942,14 +1948,15 @@ async function startManagedTaskChat(input:RuntimeBoundary){
     throw error;
   }
 }
-async function deliverManagedTaskChat(input:RuntimeBoundary){
+async function deliverManagedTaskChat(input:RuntimeBoundary,localWorkerReview=false){
   // CLI provides the task ID explicitly; the paired Telegram controller uses
   // its persisted sourceTaskId. Never derive ownership from an agent label.
   const taskId=input.taskId??input.binding?.sourceTaskId;
   if(!taskId)throw Object.assign(new Error("A saved Task Capsule is required for a managed chat send."),{code:"CHAT_BRIDGE_NOT_READY"});
   const task=await taskCapsuleStore.readInternal(taskId);
+  if(task.worker&&!localWorkerReview)throw Object.assign(new Error("Send worker messages from the local Tasks review."),{code:"CHAT_BRIDGE_NOT_READY"});
   agentControl.assertMutationAllowed("managed_chat_send");
-  const operationId=await taskCapsuleStore.reserveManagedChat({taskId,expectedRevision:input.checkpointRevision??task.checkpointRevision,kind:"send",binding:input.binding});
+  const operationId=await taskCapsuleStore.reserveManagedChat({taskId,expectedRevision:input.checkpointRevision??task.checkpointRevision,expectedAdmissionRevision:input.expectedAdmissionRevision,expectedWorkerRevision:input.expectedWorkerRevision,kind:"send",binding:input.binding,message:input.text});
   let startedCall=false;
   try{
     agentControl.assertMutationAllowed("managed_chat_send");
@@ -1977,7 +1984,7 @@ async function updateManagedTaskAdmission(taskId:string,body:RuntimeBoundary){
       if(task.chatBinding)throw new Error("This task already owns a conversation.");
       let started=false;
       try{
-        const result=await startManagedTaskChat({taskId,checkpointRevision:task.checkpointRevision,expectedAdmissionRevision:body.expectedAdmissionRevision});
+        const result=await startManagedTaskChat({taskId,checkpointRevision:task.checkpointRevision,expectedAdmissionRevision:body.expectedAdmissionRevision},true);
         started=result.confirmed===true;
       }catch(error){
         if((error as {code?:string})?.code!=="TASK_ADMISSION_QUEUED")throw error;
@@ -1996,6 +2003,20 @@ async function updateManagedTaskAdmission(taskId:string,body:RuntimeBoundary){
     const updated=await taskCapsuleStore.updateAdmission({taskId,expectedRevision:body.expectedRevision,expectedAdmissionRevision:body.expectedAdmissionRevision,
       action:body.action,expectedBinding:task.chatBinding});
     return {task:updated,admission:await taskCapsuleStore.admissionSnapshot()};
+  });
+}
+async function updateManagedWorker(taskId:string,body:RuntimeBoundary){
+  return withMutationLocks(["task:"+taskId],async()=>{
+    const task=await taskCapsuleStore.readInternal(taskId),worker=task.worker;
+    if(!worker||task.status!=="active"||task.checkpointRevision!==body.expectedRevision||worker.revision!==body.expectedWorkerRevision)
+      throw Object.assign(new Error("The saved worker changed. Refresh first."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
+    if(body.action!=="message")return {task:await taskCapsuleStore.updateWorker({taskId,...body})};
+    if(worker.approval!=="approved"||!task.chatBinding||task.chatBinding.browserContext!=="user"||task.admission?.status!=="admitted")
+      throw Object.assign(new Error("Wake the approved bound worker before sending a message."),{code:"TASK_ADMISSION_BLOCKED"});
+    const deliveryId="tgb-worker-"+crypto.randomUUID().replace(/-/g,"");
+    const result=await deliverManagedTaskChat({taskId,checkpointRevision:body.expectedRevision,expectedWorkerRevision:body.expectedWorkerRevision,
+      expectedAdmissionRevision:body.expectedAdmissionRevision,binding:task.chatBinding,deliveryId,text:body.text,requireExactTab:true},true);
+    return {task:await taskCapsuleStore.read(taskId),confirmed:result.confirmed===true};
   });
 }
 const telegramTaskInboxController:RuntimeBoundary = createTelegramTaskInboxController({
@@ -2029,10 +2050,10 @@ const telegramTaskInboxController:RuntimeBoundary = createTelegramTaskInboxContr
   pauseAgent: () => pauseAgentForHuman("telegram_emergency_stop"),
   resumeAgent: resumeAgentForHuman,
   requestRestart: requestTelegramRuntimeRestart,
-  deliverChatMessage: deliverManagedTaskChat,
+  deliverChatMessage: (input)=>deliverManagedTaskChat(input),
   readChatResponse: (input) => telegramChatBridgeController.readFinal(input),
   inspectChatIdentity: (input) => telegramChatBridgeController.inspectTurnIdentity(input),
-  startTaskChat: startManagedTaskChat,
+  startTaskChat: (input)=>startManagedTaskChat(input),
   onEvent: recordRuntimeEvent,
 });
 registerTaskCapsuleTools({
@@ -2481,6 +2502,7 @@ async function getAssistantTaskSnapshot(){
       humanStep:task.humanStep??null,
       steering:task.steering??null,
       admission:task.admission??null,
+      worker:task.worker??null,
       recoveryHistory,
       analytics:taskAnalytics?{calls:taskAnalytics.calls,durationMs:taskAnalytics.durationMs,payloadBytes:taskAnalytics.payloadBytes,reportedFailures:taskAnalytics.reportedFailures,uncertain:taskAnalytics.uncertain,continuationCounts:taskAnalytics.continuationCounts,operations:taskAnalytics.operations.slice(0,3)}:null}:null,
     generationActive:same&&current?.state.generationActive===true,
@@ -2941,6 +2963,7 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
   resolveTaskHumanStep:(taskId,body)=>resolveHumanTaskStep(taskId,body,"local"),
   updateTaskSteering:updateHumanTaskSteering,
   updateTaskAdmission:updateManagedTaskAdmission,
+  updateTaskWorker:updateManagedWorker,
   completeTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.finish(taskId)),
   cancelTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.cancel(taskId)),
   deleteTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.remove(taskId)),
@@ -3335,7 +3358,7 @@ const cliBridge = createEquinoxLocalCliBridge({
       }) : null;
     return {...exchange, budgetRemainingMs};
   },
-  chat: {...telegramChatBridgeController,startTaskChat:startManagedTaskChat,deliverText:deliverManagedTaskChat},
+  chat: {...telegramChatBridgeController,startTaskChat:(input:RuntimeBoundary)=>startManagedTaskChat(input),deliverText:(input:RuntimeBoundary)=>deliverManagedTaskChat(input)},
   assertMutationAllowed: (name: string) => agentControl.assertMutationAllowed(name),
 });
 

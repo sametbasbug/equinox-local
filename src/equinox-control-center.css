@@ -957,3 +957,18 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .managed-admission-card .panel-note { margin:0; line-height:1.5; font-size:11px; overflow-wrap:anywhere; }
 .managed-admission-actions { display:flex; flex-wrap:wrap; gap:7px; }
 .assistant-task-bound > .managed-admission-card { margin-top:0; padding:10px; }
+
+.worker-card { display:grid; gap:11px; margin-top:16px; padding:13px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface); min-width:0; }
+.worker-card[hidden],.worker-card [hidden] { display:none; }
+.worker-card :is(h4,h5) { margin:0; font-size:13px; font-weight:650; }
+.worker-card .panel-note { margin:0; line-height:1.5; font-size:11px; overflow-wrap:anywhere; }
+.worker-list,.worker-detail,.worker-form { display:grid; gap:8px; min-width:0; }
+.worker-list-row { display:flex; align-items:center; justify-content:space-between; gap:9px; padding:9px 10px; border:1px solid var(--line); border-radius:8px; text-align:left; color:var(--text); background:var(--surface-2); cursor:pointer; min-width:0; }
+.worker-list-row:hover { border-color:var(--accent); }
+.worker-list-row > span:first-child { overflow-wrap:anywhere; min-width:0; font-weight:550; font-size:12px; }
+.worker-list-row .badge { flex:none; white-space:normal; text-align:right; }
+.worker-meta { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.worker-brief { margin:0; padding:10px 11px; border-radius:8px; background:var(--surface-2); white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.55; }
+.worker-form { border-top:1px solid var(--line); padding-top:10px; }
+.worker-form .button,.worker-detail > .button { justify-self:start; }
+.assistant-task-bound > .worker-card { margin-top:0; padding:10px; }

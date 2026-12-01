@@ -623,6 +623,33 @@
                 <p id="task-admission-note" class="panel-note" role="status"></p>
                 <div class="managed-admission-actions"><button id="task-admission-request" class="button secondary compact" type="button">Request slot</button><button id="task-admission-sleep" class="button secondary compact" type="button">Sleep task</button><button id="task-admission-start" class="button primary compact" type="button">Start saved task</button><button id="task-admission-acknowledge" class="button secondary compact" type="button" hidden>Review complete</button></div>
               </section>
+              <section id="task-worker-section" class="worker-card" aria-labelledby="task-worker-heading" hidden>
+                <div class="managed-admission-heading"><h4 id="task-worker-heading">Workers</h4><span id="task-worker-status" class="badge neutral"></span></div>
+                <p id="task-worker-summary" class="panel-note"></p>
+                <div id="task-worker-list" class="worker-list" hidden></div>
+                <div id="task-worker-detail" class="worker-detail" hidden>
+                  <div class="worker-meta"><button id="task-worker-parent" class="button secondary compact" type="button">Open parent task</button><span id="task-worker-model" class="panel-note"></span></div>
+                  <p id="task-worker-brief" class="worker-brief"></p>
+                  <p id="task-worker-note" class="panel-note"></p>
+                  <button id="task-worker-approve" class="button primary compact" type="button" hidden>Approve worker</button>
+                  <div id="task-worker-suggestion-section" class="worker-form" hidden>
+                    <div class="managed-admission-heading"><h4>Proposed instruction</h4><span class="badge warn">Not sent</span></div>
+                    <p id="task-worker-suggestion" class="worker-brief"></p>
+                    <p class="panel-note">Review this agent-proposed draft. It is never sent automatically.</p>
+                    <div class="managed-admission-actions"><button id="task-worker-use-suggestion" class="button secondary compact" type="button">Use in message editor</button><button id="task-worker-dismiss-suggestion" class="button secondary compact" type="button">Dismiss proposal</button></div>
+                  </div>
+                  <div id="task-worker-message-section" class="worker-form" hidden>
+                    <label class="field"><span>Next worker instruction</span><textarea id="task-worker-message" maxlength="2400" rows="3"></textarea></label>
+                    <button id="task-worker-send" class="button primary compact" type="button">Send to saved worker</button>
+                  </div>
+                  <div id="task-worker-handoff-section" class="worker-form" hidden>
+                    <label class="field"><span>Reviewed worker handoff</span><textarea id="task-worker-handoff" maxlength="2400" rows="3"></textarea></label>
+                    <label class="field"><span>Handoff outcome</span><select id="task-worker-outcome"><option value="done">Done</option><option value="blocked">Blocked</option></select></label>
+                    <button id="task-worker-save-handoff" class="button secondary compact" type="button">Save reviewed handoff</button>
+                  </div>
+                  <p id="task-worker-saved-handoff" class="worker-brief" hidden></p>
+                </div>
+              </section>
               <section id="task-return-panel" class="task-return-panel" hidden aria-labelledby="task-return-heading">
                 <div class="task-return-heading"><div><h4 id="task-return-heading">Return to work</h4><p id="task-return-context"></p></div><span id="task-return-checkpoint" class="badge neutral"></span></div>
                 <div class="task-return-next"><span>Next saved step</span><p id="task-return-next"></p></div>
@@ -739,6 +766,12 @@
                 <div class="managed-admission-heading"><h5 id="assistant-admission-heading">Managed capacity</h5><span id="assistant-admission-badge" class="badge neutral"></span></div>
                 <p id="assistant-admission-note" class="panel-note"></p>
                 <button id="assistant-admission-review" class="button secondary compact" type="button">Manage task slot</button>
+              </section>
+              <section id="assistant-worker-section" class="worker-card" hidden aria-labelledby="assistant-worker-heading">
+                <div class="managed-admission-heading"><h5 id="assistant-worker-heading">Workers</h5><span id="assistant-worker-status" class="badge neutral"></span></div>
+                <p id="assistant-worker-summary" class="panel-note"></p>
+                <div id="assistant-worker-list" class="worker-list" hidden></div>
+                <button id="assistant-worker-review" class="button secondary compact" type="button">Manage workers</button>
               </section>
               <section id="assistant-human-step-section" class="human-step-card" aria-labelledby="assistant-human-step-heading" hidden>
                 <div class="human-step-heading"><h5 id="assistant-human-step-heading">Step for you</h5><span id="assistant-human-step-status" class="badge neutral"></span></div>
@@ -1009,6 +1042,11 @@
             <span>Concurrent managed chats</span>
             <input id="managed-chat-limit" type="number" min="1" max="12" step="1" inputmode="numeric">
             <small>Default 3. Shared capacity for Equinox-managed tasks and workers; personal ChatGPT tabs are not controlled.</small>
+          </label>
+          <label class="field">
+            <span>Concurrent workers</span>
+            <input id="worker-limit" type="number" min="1" max="8" step="1" inputmode="numeric">
+            <small>Default 2. Workers also count toward the shared managed chat limit.</small>
           </label>
           <button id="save-turn-budget-button" class="button secondary full-width" type="button">Save Turn Budget</button>
         </article>
