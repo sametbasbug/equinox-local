@@ -995,9 +995,14 @@ const SHELL_MAIN = ':is([data-app-shell-main-surface],main:has(form[data-chatgpt
 const SHELL_LAYER = ':is(div,section):has([data-app-shell-main-surface],main form[data-chatgpt-composer],[role="main"] form[data-chatgpt-composer]):not(:has(#app-shell-sidebar))';
 const HOME_SCOPE = 'html:root[data-equinox-surface="home"] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover],[data-composer-expanded])):has(form[data-chatgpt-composer][data-composer-placement="home"])';
 const HOME_BELOW = `${HOME_SCOPE} :is([data-home-below-composer],[class*="BelowComposer-"])`;
+// Personalized suggestions have a separate row activation button, content
+// (which can contain a real link) and a dismiss button. Style that row,
+// not the independent interactive descendants.
+const HOME_COMPOSITE_ROW = 'div:has(> button):has(> div > button):has(> div > div):not(:has(> :nth-child(3)))';
+const HOME_SIMPLE_BELOW = `${HOME_BELOW}:not(:has(div > button + div,div > div + button))`;
 const HOME_ACTION = ':is(button,a[href],[role="button"])';
 const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))`;
-const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION})))`;
+const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION}))):not(:has(> :is(div,li,[role="listitem"]) > :nth-child(2)))`;
 const LAYOUT_STYLE = String.raw`
 html:root[data-equinox-surface] form[data-chatgpt-composer] :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
   background: var(--eq-editor) !important;
@@ -1048,8 +1053,8 @@ ${HOME_SCOPE} form[data-composer-placement="home"] {
 ${HOME_BELOW} {
   min-height: 0 !important;
 }
-${HOME_BELOW}:is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}),
-${HOME_BELOW} :is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}):not(${HOME_ACTION} *) {
+${HOME_SIMPLE_BELOW}:is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}),
+${HOME_SIMPLE_BELOW} :is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}):not(${HOME_ACTION} *) {
   display: flex !important;
   flex-direction: row !important;
   flex-wrap: wrap !important;
@@ -1060,17 +1065,14 @@ ${HOME_BELOW} :is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}):not(${HOME_ACTION}
   max-width: var(--eq-home-width) !important;
   margin-inline: auto !important;
 }
-${HOME_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) {
+${HOME_SIMPLE_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) {
   flex: 0 1 auto !important;
   width: fit-content !important;
   min-width: 0 !important;
   max-width: 100% !important;
 }
-/* Preserve the native actions and nested links. Only style the outer
-   suggestion controls, never buttons inside dialogs, menus or forms. */
-${HOME_BELOW} ${HOME_DIRECT_GROUP} > ${HOME_ACTION},
-${HOME_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${HOME_ACTION},
-${HOME_BELOW} ${HOME_ACTION}:not(${HOME_ACTION} *):not(:is(dialog,[role="dialog"],[role="menu"],form) *):not([aria-haspopup]):not(:has(input,textarea,select)) {
+${HOME_SIMPLE_BELOW} ${HOME_DIRECT_GROUP} > ${HOME_ACTION},
+${HOME_SIMPLE_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${HOME_ACTION} {
   appearance: none !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -1082,20 +1084,36 @@ ${HOME_BELOW} ${HOME_ACTION}:not(${HOME_ACTION} *):not(:is(dialog,[role="dialog"
   min-height: 32px !important;
   height: auto !important;
   padding: 6px 10px !important;
-  border: 1px solid var(--eq-border, #e2e6ef) !important;
+  border: 1px solid var(--eq-border) !important;
   border-radius: 7px !important;
-  background: var(--eq-paper, #fff) !important;
-  color: var(--eq-muted, #61677b) !important;
+  background: var(--eq-paper) !important;
+  color: var(--eq-muted) !important;
   box-shadow: none !important;
   font-size: 12px !important;
   white-space: normal !important;
 }
-${HOME_BELOW} ${HOME_ACTION}:not(${HOME_ACTION} *) :is([class~="text-base"],[class~="text-sm"]) {
-  font-size: inherit !important;
+${HOME_SIMPLE_BELOW} ${HOME_DIRECT_GROUP} > ${HOME_ACTION}:hover,
+${HOME_SIMPLE_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${HOME_ACTION}:hover,
+${HOME_BELOW} ${HOME_COMPOSITE_ROW}:hover {
+  background: var(--eq-sidebar) !important;
+  color: var(--eq-text) !important;
 }
-${HOME_BELOW} ${HOME_ACTION}:hover:not(${HOME_ACTION} *):not([aria-disabled="true"]) {
-  background: var(--eq-sidebar, #f1f4fa) !important;
-  color: var(--eq-text, #181a29) !important;
+${HOME_BELOW} ${HOME_COMPOSITE_ROW} {
+  border-radius: 7px !important;
+  background: var(--eq-paper) !important;
+  box-shadow: inset 0 0 0 1px var(--eq-border) !important;
+  margin-block-end: 6px !important;
+  color: var(--eq-muted) !important;
+  font-size: 12px !important;
+}
+${HOME_BELOW} ${HOME_COMPOSITE_ROW}:hover {
+  background: var(--eq-sidebar) !important;
+}
+${HOME_BELOW} ${HOME_COMPOSITE_ROW} :is(a,span,[class~="text-base"],[class~="text-sm"]) {
+  font-size: 12px !important;
+}
+${HOME_BELOW} ${HOME_COMPOSITE_ROW} > div > button {
+  border-radius: 7px !important;
 }
 @media (min-width: 769px) and (min-height: 460px) {
   ${HOME_SCOPE} > :is([class*="StreamedComposer-"],[class~="sm:home-composer-centered"]) {
@@ -1150,7 +1168,8 @@ function inspectAssistantLayout() {
     for (let p=e.parentElement; p&&p!==below&&parents.length<5; p=p.parentElement) parents.push({tag:p.tagName,children:p.children.length,shape:shape(p)});
     return {self:shape(e),parents};
   }) : [];
-  return {surface,layers,composer:composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')!) : null,below:below?shape(below):null,actions};
+  const rows = below ? [...below.querySelectorAll('div:has(> button):has(> div > button):has(> div > div):not(:has(> :nth-child(3)))')].filter(visible).slice(0,4).map(e=>shape(e)) : [];
+  return {surface,layers,composer:composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')!) : null,below:below?shape(below):null,rows,actions};
 }
 
 // The provider is a child of the existing trusted Control Center window.
