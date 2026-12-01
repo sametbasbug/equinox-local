@@ -38,6 +38,10 @@ Use typed core tools directly for terminal execution, process output, Task Capsu
 > [!IMPORTANT]
 > **Local-first is not a sandbox.** Enabling Terminal allows an agent to run commands with the permissions of your signed-in operating-system account, potentially outside configured project folders. Review the [security model](docs/security-model.md) and use Agent Access controls or Emergency Stop when appropriate.
 
+### 8.0 workspace candidate
+
+The development candidate expands the existing Task Capsule workspace with recovery history, live plans, explicit human steps, queued steering, shared managed-chat capacity, persistent advisory workers, bounded Goal Mode, and optional independent API review. Review, Terminal Dock, usage receipts, Skills, scheduled instructions, reviewed MCP endpoints, connector refresh, and related folders extend the same local runtime. See the [8.0 roadmap and acceptance evidence](docs/plans/equinox-8.md) for supported boundaries and remaining validation. The candidate is not a public signed release; the installation commands below continue to select the published Main release.
+
 ## Install Equinox Local
 
 ### macOS — Apple silicon & Intel

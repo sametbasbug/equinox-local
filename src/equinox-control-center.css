@@ -392,6 +392,10 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .tasks-workspace.is-empty .task-list-pane { display: none; }
 .task-list-pane { min-width: 0; padding: 13px 11px; background: var(--surface-2); border-inline-end: 1px solid var(--line); }
 .task-detail-pane { min-width: 0; padding: var(--panel-padding); }
+@media (min-width:1001px) {
+  .task-list-inner { position:sticky; top:94px; }
+  .task-list-inner .task-list { max-height:min(670px,calc(100dvh - var(--navigation-height) - 158px)); }
+}
 .task-list-back { display: none; margin-block-end: 14px; }
 @media (max-width: 1000px) {
   .tasks-workspace { grid-template-columns: minmax(0, 1fr); }

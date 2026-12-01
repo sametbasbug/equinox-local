@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+- Add task recovery history, explicit live plans, human steps, and durable steering through the existing exact-conversation continuation owner. Never replay uncertain delivery.
+- Add shared managed-chat capacity, persistent advisory worker proposals and handoffs, bounded evidence-based Goal Mode, and optional independent tool-free API reviews of explicitly approved evidence.
+- Add read-only project Git review, an owned-session Terminal Dock, and a usage dashboard distinguishing retained local measurements, actual provider receipts, and unavailable quota data.
+- Add reviewed, scoped SKILL.md entry documents, related read-only folder associations, and opt-in one-time or recurring scheduled task instructions.
+- Add a scoped MCP Plugin Manager for reviewed Streamable HTTP endpoints and opt-in ChatGPT development connector metadata refresh with manual provider approval. No automatic package execution or additional account permissions.
+- Keep the Tasks list visible while scrolling long task detail, and refresh connector status only on the visible Plugins page without discarding enrollment drafts.
+
 - Restore managed Main uninstall access in setup and Safety, align onboarding credential fields, and restore the Assistant composer, compact home suggestions and square sidebar seam using the current ChatGPT layout and scoped user-origin geometry overrides.
 
 - Fix clean macOS installation without Xcode Command Line Tools by validating the signed Electron Mach-O architecture in Node; unify the macOS and Windows installer output into five concise stages with a verified completion result.

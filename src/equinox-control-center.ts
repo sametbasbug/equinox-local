@@ -3843,12 +3843,28 @@ function renderConnectorRefresh(){
   $("connector-refresh-disable").hidden=!r?.enabled;
   $("connector-refresh-disable").disabled=blocked;
 }
-async function refreshConnectorStatus(){
-  if(connectorRefreshBusy||state.setupMode)return;
-  connectorRefreshBusy=true;connectorRefreshError="";renderConnectorRefresh();
-  try{connectorRefreshState=(await requestJson("/api/v1/workspace/connector-refresh")).refresh;}
-  catch{connectorRefreshState=null;connectorRefreshError="Connector refresh is unavailable.";}
-  finally{connectorRefreshBusy=false;renderConnectorRefresh();}
+// A passive status refresh must not discard a draft or a human confirmation.
+function connectorRefreshEditing(){
+  const r=connectorRefreshState;
+  return ($("connector-refresh-config") as unknown as HTMLDetailsElement).open||
+    String($("connector-refresh-url").value??"")!==(r?.binding?.url??"")||
+    $("connector-refresh-context").value!==(r?.binding?.context??"user")||
+    ($("connector-refresh-enabled") as unknown as HTMLInputElement).checked!==(r?.enabled===true)||
+    ($("connector-refresh-consent") as unknown as HTMLInputElement).checked;
+}
+function connectorRefreshPollAllowed(){
+  return autoRefreshAllowed()&&state.activeSection==="plugins"&&!connectorRefreshEditing();
+}
+async function refreshConnectorStatus(background=false){
+  if(connectorRefreshBusy||state.setupMode||background&&!connectorRefreshPollAllowed())return;
+  connectorRefreshBusy=true;
+  if(!background){connectorRefreshError="";renderConnectorRefresh();}
+  try{
+    const refresh=(await requestJson("/api/v1/workspace/connector-refresh",{backgroundRefresh:background})).refresh;
+    if(!background||connectorRefreshPollAllowed()){connectorRefreshState=refresh;connectorRefreshError="";}
+  }catch{
+    if(!background){connectorRefreshState=null;connectorRefreshError="Connector refresh is unavailable.";}
+  }finally{connectorRefreshBusy=false;renderConnectorRefresh();}
 }
 async function saveConnectorRefresh(disable=false){
   if(connectorRefreshBusy||!connectorRefreshState)return;
@@ -5001,6 +5017,7 @@ async function refreshLiveState() {
 async function refreshMediumState() {
   if (!autoRefreshAllowed() || state.autoRefreshMediumBusy) return;
   state.autoRefreshMediumBusy = true;
+  if(state.activeSection==="plugins")void refreshConnectorStatus(true);
   try {
     // Full native fingerprinting costs >10 CPU-seconds on Windows.
     // Passive dashboard refreshes must never launch that scan.
