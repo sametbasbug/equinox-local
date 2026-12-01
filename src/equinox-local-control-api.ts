@@ -21,6 +21,7 @@ type ControlApiOptions={
   configManager:ConfigManagerBoundary;
   getStatus?:Callback;getTurnBudget?:Callback|null;updateTurnBudget?:Callback|null;
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
+  getConnectorRefresh?:Callback|null;configureConnectorRefresh?:Callback|null;disableConnectorRefresh?:Callback|null;
   getWorkspaceMcpPlugins?:Callback|null;previewWorkspaceMcpPlugin?:Callback|null;approveWorkspaceMcpPlugin?:Callback|null;dismissWorkspaceMcpPlugin?:Callback|null;changeWorkspaceMcpPlugin?:Callback|null;
   getWorkspaceSkills?:Callback|null;previewWorkspaceSkill?:Callback|null;readWorkspaceSkill?:Callback|null;importWorkspaceSkill?:Callback|null;enableWorkspaceSkill?:Callback|null;removeWorkspaceSkill?:Callback|null;
   getWorkspaceUsage?:Callback|null;getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
@@ -50,7 +51,7 @@ const REPAIR_RECIPE_ID_SET:ReadonlySet<string> = new Set(REPAIR_RECIPE_IDS);
 // IPC auto-refresh is read-only. It must not increment interactive request
 // counters, but it does not grant a broader action to the renderer.
 const CONTROL_CENTER_BACKGROUND_REFRESH_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins", "/api/v1/workspace/connector-refresh",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
   "/api/v1/files/import-settings", "/api/v1/integrations/telegram/pair",
@@ -302,6 +303,7 @@ export function createEquinoxLocalControlApi({
   getDoctorStatus = async () => ({}),
   getDoctorRepairs = null,
   applyDoctorRepair = null,
+  getConnectorRefresh = null,configureConnectorRefresh = null,disableConnectorRefresh = null,
   getWorkspaceMcpPlugins = null,previewWorkspaceMcpPlugin = null,approveWorkspaceMcpPlugin = null,dismissWorkspaceMcpPlugin = null,changeWorkspaceMcpPlugin = null,
   getWorkspaceSkills = null,previewWorkspaceSkill = null,readWorkspaceSkill = null,importWorkspaceSkill = null,enableWorkspaceSkill = null,removeWorkspaceSkill = null,
   getWorkspaceUsage = null,
@@ -407,6 +409,24 @@ export function createEquinoxLocalControlApi({
     send: ControlDispatchSend,
   ): Promise<void> => {
     try {
+      if(method==="GET"&&pathname==="/api/v1/workspace/connector-refresh"){
+        if(!getConnectorRefresh)throw Object.assign(new Error("Connector refresh is unavailable."),{statusCode:503});
+        send(200,{ok:true,refresh:await getConnectorRefresh()});return;
+      }
+      if(method==="POST"&&pathname==="/api/v1/workspace/connector-refresh"){
+        authorizeMutation();
+        const body=validateExactObject(await readBody(),["action","context","url","expectedRevision","expectedHash","enabled","confirmed"],"Connector refresh");
+        if(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0)throw badRequest("Invalid connector refresh revision.");
+        let result;
+        if(body.action==="configure"&&configureConnectorRefresh){
+          if(!["user","agent"].includes(body.context)||typeof body.url!=="string"||body.url.length>256||typeof body.expectedHash!=="string"||!/^[a-f0-9]{64}$/u.test(body.expectedHash)||typeof body.enabled!=="boolean"||body.confirmed!==true)throw badRequest("Invalid connector refresh configuration.");
+          result=await configureConnectorRefresh(body);
+        }else if(body.action==="disable"&&disableConnectorRefresh){
+          if(Object.keys(body).some(key=>!["action","expectedRevision"].includes(key)))throw badRequest("Invalid connector refresh disable.");
+          result=await disableConnectorRefresh(body.expectedRevision);
+        }else throw badRequest("Connector refresh action unavailable.");
+        state.mutationCount+=1;send(200,{ok:true,refresh:result});return;
+      }
       if(method==="GET"&&pathname==="/api/v1/workspace/mcp-plugins"){
         if(!getWorkspaceMcpPlugins)throw Object.assign(new Error("MCP Plugin Manager is unavailable."),{statusCode:503});
         send(200,{ok:true,manager:await getWorkspaceMcpPlugins()});return;
@@ -1245,7 +1265,7 @@ export function createEquinoxLocalControlApi({
   // A second permission boundary inside the private IPC server, independent
   // of the renderer and Electron main allowlist. Keep lists synchronized.
 const UI_READ_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins", "/api/v1/workspace/connector-refresh",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
@@ -1254,6 +1274,7 @@ const UI_READ_PATHS = new Set([
 ]);
 const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
   POST: new Set([
+    "/api/v1/workspace/connector-refresh",
     "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change", "/api/v1/workspace/mcp-plugins/dismiss",
     "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
     "/api/v1/workspace/usage", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { z as schemaZ } from "zod";
 import { AsyncLocalStorage } from "node:async_hooks";
 function createGuardedInvocation({ name, config, handler, options, exposeToMcp, beforeHandler, errorResult, runtimeRestartGuardError, agentControl, noteManagedAgentCommand, }) {
     return async (...args) => {
@@ -169,6 +171,20 @@ function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, onI
 }
 export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, onInvocation, onInvocationStart, resolveMetricOperation, } = {}) {
     let registeredToolCount = 0;
+    const publishedTools = new Map();
+    let publicationUnsupported = false;
+    function publicationHash(instructions) {
+        if (publicationUnsupported || !publishedTools.size)
+            return null;
+        function ordered(value) {
+            if (Array.isArray(value))
+                return value.map(ordered);
+            if (value && typeof value === "object")
+                return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, ordered(v)]));
+            return value;
+        }
+        return createHash("sha256").update(JSON.stringify(ordered({ instructions, tools: [...publishedTools.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, v]) => v) }))).digest("hex");
+    }
     const registerBoundary = ({ name, config, inputSchema, registeredConfig, options, wrappedHandler, }) => {
         const exposeToMcp = options.mcpExposed ?? false;
         const registerCapability = options.capability ?? true;
@@ -177,6 +193,14 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             : null;
         if (exposeToMcp) {
             registeredToolCount += 1;
+            try {
+                const { inputSchema, outputSchema, title, description, annotations, execution, _meta } = registeredConfig;
+                const schema = (shape, io) => schemaZ.toJSONSchema(schemaZ.object((shape ?? {})), { io });
+                publishedTools.set(name, { name, title, description, annotations, execution, _meta, inputSchema: schema(inputSchema, "input"), ...(outputSchema ? { outputSchema: schema(outputSchema, "output") } : {}) });
+            }
+            catch {
+                publicationUnsupported = true;
+            }
         }
         if (registerCapability) {
             capabilityRegistry.register({
@@ -314,6 +338,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
     return Object.freeze({
         registerTextTool,
         registerRawTool,
+        publicationHash,
         get registeredToolCount() {
             return registeredToolCount;
         },

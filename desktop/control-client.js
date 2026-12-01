@@ -52,7 +52,7 @@ export async function mutateControl(route) {
 // the preload bridge. The renderer connects to the existing current-user authenticated IPC socket
 // through Electron main, without a browser-accessible management route.
 const UI_READ_PATHS = new Set([
-    "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins",
+    "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins", "/api/v1/workspace/connector-refresh",
     "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
     "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
     "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
@@ -61,6 +61,7 @@ const UI_READ_PATHS = new Set([
 ]);
 const UI_WRITE_PATHS = {
     POST: new Set([
+        "/api/v1/workspace/connector-refresh",
         "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change", "/api/v1/workspace/mcp-plugins/dismiss",
         "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
         "/api/v1/workspace/usage", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",

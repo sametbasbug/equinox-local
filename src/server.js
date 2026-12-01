@@ -1,3 +1,4 @@
+import { createConnectorRefresh } from "./connector-refresh.js";
 import { createWorkspaceMcpPlugins } from "./workspace-mcp-plugins.js";
 import { createTaskScheduleController } from "./task-schedule-controller.js";
 import { createWorkspaceSkills } from "./workspace-skills.js";
@@ -1626,6 +1627,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         },
     });
     async function quiesceContinuityForRestart() {
+        await connectorRefresh.shutdown();
         await workspaceMcpPlugins.shutdown();
         await taskScheduleController.shutdown();
         await taskReviewerController.shutdown();
@@ -1637,6 +1639,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     }
     async function resumeContinuityAfterFailedRestart() {
         workspaceMcpPlugins.resume();
+        connectorRefresh.start();
         taskReviewerController.resume();
         await autoContinueController.start();
         taskScheduleController.start();
@@ -2350,6 +2353,20 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         },
         assertMutationAllowed: () => agentControl.assertMutationAllowed("reviewed_mcp_plugin"),
     });
+    const connectorRefresh = createConnectorRefresh({
+        stateRoot: runtimePlatformPaths.stateRoot,
+        publicationHash: () => toolRegistrar.publicationHash(HARNESS_INSTRUCTIONS),
+        browser: equinoxBrowserBridge,
+        isBusy: async () => {
+            if (liveInvocations.size > 0 || agentControl.snapshot().paused || nativeChatChannel.status().viewVisible === true || runtimeRestartPendingUntil > Date.now())
+                return true;
+            const manager = await workspaceMcpPlugins.list();
+            const admission = await taskCapsuleStore.admissionSnapshot();
+            return Boolean(manager.pendingReview) || manager.busy || admission.occupied > 0 || admission.queued > 0;
+        },
+        assertMutationAllowed: () => agentControl.assertMutationAllowed("connector_refresh"),
+        withBrowserLock: (context, action) => withMutationLocks(["browser:" + context], action),
+    });
     await workspaceMcpPlugins.initialize().catch(() => { void recordRuntimeEvent({ component: "mcp-plugins", type: "mcp_plugins.unavailable", severity: "warn", status: "failed", message: "MCP plugin state could not be recovered. Review its private settings." }); });
     equinoxLocalControlApi = createEquinoxLocalControlApi({
         configManager: equinoxLocalConfigManager,
@@ -2362,6 +2379,9 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         getWorkspaceReview: workspaceReview.review,
         getWorkspaceSkills: workspaceSkills.list,
         getWorkspaceMcpPlugins: workspaceMcpPlugins.list,
+        getConnectorRefresh: connectorRefresh.status,
+        configureConnectorRefresh: connectorRefresh.configure,
+        disableConnectorRefresh: connectorRefresh.disable,
         previewWorkspaceMcpPlugin: workspaceMcpPlugins.preview,
         approveWorkspaceMcpPlugin: workspaceMcpPlugins.approve,
         dismissWorkspaceMcpPlugin: workspaceMcpPlugins.dismiss,
@@ -2990,6 +3010,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             },
         });
         runtimeJanitor?.stopMaintenance();
+        await connectorRefresh.shutdown();
         await workspaceMcpPlugins.shutdown();
         await recoveryPolicyController?.shutdown();
         await taskScheduleController.shutdown();
@@ -3039,6 +3060,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         });
         if (equinoxBrowserIpc.implemented) {
             await equinoxBrowserBridge.start();
+            connectorRefresh.start();
         }
         // Independent controller initialization may overlap, but the management
         // IPC is not exposed until all required controllers have initialized.

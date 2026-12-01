@@ -1157,3 +1157,8 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .mcp-review-tool pre{font:11px/1.45 ui-monospace,monospace;max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);padding:8px;border-radius:6px;margin:8px 0 0;}
 .mcp-manager .skills-row{align-items:start;}
 .mcp-manager .skills-row-actions{max-width:310px;}
+
+.connector-refresh-card .goal-config>.field{margin:12px 0;min-width:0;}
+.connector-refresh-card .goal-config .human-step-resume{margin:12px 0;}
+.connector-refresh-card .skills-provenance{margin:4px 0 8px;}
+.connector-refresh-card .managed-admission-heading{justify-content:flex-start;}

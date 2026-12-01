@@ -643,7 +643,7 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
       else if (section === "integrations") renderIntegrations();
       else if (section === "dashboard") renderDoctor();
       else if (section === "permissions") renderAgentControl();
-      else if (section === "plugins" || section === "brain") {void refreshPlugins();if(section==="plugins"){void refreshSkillsLibrary();void refreshMcpManager();}}
+      else if (section === "plugins" || section === "brain") {void refreshPlugins();if(section==="plugins"){void refreshSkillsLibrary();void refreshMcpManager();void refreshConnectorStatus();}}
     }
   }
 }
@@ -3816,6 +3816,50 @@ function renderBrainInstruction() {
   $("brain-instruction-copy").disabled=!window.equinoxShell?.copyText;
 }
 
+let connectorRefreshState:UiRemoteData=null;
+let connectorRefreshBusy=false,connectorRefreshError="",connectorRefreshDraftKey="";
+function renderConnectorRefresh(){
+  const r=connectorRefreshState,blocked=connectorRefreshBusy||r?.busy===true;
+  const status=r?.status??"unavailable",labels:Record<string,string>={current:"Current tools confirmed",pending:"Refresh pending",review:"Manual review required",disabled:"Disabled",unconfigured:"Not configured",unavailable:"Unavailable"};
+  setBadge("connector-refresh-state",labels[status]??"Unknown",status==="current"?"good":status==="pending"||status==="review"?"warn":"neutral");
+  setText("connector-refresh-note",connectorRefreshBusy?"Reading connector status…":connectorRefreshError||r?.reason||({current:"The current Local metadata was confirmed by you.",pending:"Waiting for a safe idle browser boundary.",review:"Verify the provider's tools before confirming again.",disabled:"No automatic refresh will be attempted.",unconfigured:"Optional. Enroll one development plugin in its exact browser profile.",unavailable:"Local publication metadata is unavailable."} as Record<string,string>)[status]||"Unavailable");
+  $("connector-refresh-meta").hidden=!r?.publicationHash;
+  setText("connector-refresh-name",r?.binding?.name??"Not configured");
+  setText("connector-refresh-context-value",r?.binding?.context==="agent"?"Agent browser":r?.binding?.context==="user"?"Your browser":"None");
+  $("connector-refresh-publication").textContent=r?.publicationHash??"";
+  $("connector-refresh-confirmed").textContent=r?.confirmedHash??"";
+  const key=String(r?.revision??0)+":"+String(r?.publicationHash??"");
+  if(key!==connectorRefreshDraftKey){
+    connectorRefreshDraftKey=key;
+    $("connector-refresh-context").value=r?.binding?.context??"user";
+    $("connector-refresh-url").value=r?.binding?.url??"";
+    ($("connector-refresh-enabled") as unknown as HTMLInputElement).checked=r?.enabled===true;
+    ($("connector-refresh-consent") as unknown as HTMLInputElement).checked=false;
+  }
+  $("connector-refresh-reload").disabled=connectorRefreshBusy;
+  for(const id of ["context","url","enabled","consent"])$("connector-refresh-"+id).disabled=blocked||!r?.publicationHash;
+  $("connector-refresh-save").disabled=blocked||!r?.publicationHash||!String($("connector-refresh-url").value??"").trim()||!($("connector-refresh-consent") as unknown as HTMLInputElement).checked;
+  $("connector-refresh-disable").hidden=!r?.enabled;
+  $("connector-refresh-disable").disabled=blocked;
+}
+async function refreshConnectorStatus(){
+  if(connectorRefreshBusy||state.setupMode)return;
+  connectorRefreshBusy=true;connectorRefreshError="";renderConnectorRefresh();
+  try{connectorRefreshState=(await requestJson("/api/v1/workspace/connector-refresh")).refresh;}
+  catch{connectorRefreshState=null;connectorRefreshError="Connector refresh is unavailable.";}
+  finally{connectorRefreshBusy=false;renderConnectorRefresh();}
+}
+async function saveConnectorRefresh(disable=false){
+  if(connectorRefreshBusy||!connectorRefreshState)return;
+  const r=connectorRefreshState;
+  if(!disable&&($("connector-refresh-save") as unknown as HTMLButtonElement).disabled)return;
+  const body=disable?{action:"disable",expectedRevision:r.revision}:{action:"configure",expectedRevision:r.revision,expectedHash:r.publicationHash,context:$("connector-refresh-context").value,url:String($("connector-refresh-url").value??"").trim(),enabled:($("connector-refresh-enabled") as unknown as HTMLInputElement).checked,confirmed:true};
+  if(!disable&&!window.confirm(localizeUiText("Save this exact plugin binding and your confirmation of the current published metadata?")))return;
+  connectorRefreshBusy=true;connectorRefreshError="";renderConnectorRefresh();
+  try{connectorRefreshState=(await mutationJson("/api/v1/workspace/connector-refresh","POST",body)).refresh;connectorRefreshState.busy=false;connectorRefreshDraftKey="";($("connector-refresh-config") as unknown as HTMLDetailsElement).open=false;}
+  catch(error){connectorRefreshError=error instanceof Error?error.message:"Connector refresh is unavailable.";}
+  finally{connectorRefreshBusy=false;renderConnectorRefresh();}
+}
 let mcpManager:UiRemoteData=null;
 let mcpManagerBusy=false;
 let mcpManagerStatus="";
@@ -4044,6 +4088,7 @@ async function mutateSkill(action:string,body:UiRemoteData,expectedRevision=skil
   finally{skillsBusy=false;renderSkillsLibrary();}
 }
 function renderPlugins() {
+  renderConnectorRefresh();
   renderMcpManager();
   renderSkillsLibrary();
   renderBrainInstruction();
@@ -6272,6 +6317,11 @@ function bindEvents() {
   $("save-turn-budget-button").addEventListener("click", saveTurnBudgetSettings);
   $("restart-runtime-button").addEventListener("click", restartRuntimeFromControlCenter);
   $("refresh-button").addEventListener("click", () => { void refreshAll(); });
+  $("connector-refresh-reload").addEventListener("click",()=>void refreshConnectorStatus());
+  $("connector-refresh-save").addEventListener("click",()=>void saveConnectorRefresh());
+  $("connector-refresh-disable").addEventListener("click",()=>void saveConnectorRefresh(true));
+  for(const id of ["context","url","enabled"])$("connector-refresh-"+id).addEventListener("input",()=>{($("connector-refresh-consent") as unknown as HTMLInputElement).checked=false;renderConnectorRefresh();});
+  $("connector-refresh-consent").addEventListener("change",renderConnectorRefresh);
   $("mcp-manager-refresh").addEventListener("click",()=>void refreshMcpManager());
   $("mcp-manager-preview").addEventListener("click",()=>void previewMcpPlugin());
   $("mcp-review-close").addEventListener("click",()=>void dismissMcpReview());

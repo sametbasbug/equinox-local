@@ -1,3 +1,5 @@
+import {createHash} from "node:crypto";
+import {z as schemaZ} from "zod";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 type ToolAnnotations = {
@@ -266,6 +268,17 @@ export function createEquinoxLocalToolRegistrar({
   resolveMetricOperation,
 }: RegistrarDependencies = {} as RegistrarDependencies) {
   let registeredToolCount = 0;
+  const publishedTools=new Map<string,unknown>();
+  let publicationUnsupported=false;
+  function publicationHash(instructions:string){
+    if(publicationUnsupported||!publishedTools.size)return null;
+    function ordered(value:unknown):unknown{
+      if(Array.isArray(value))return value.map(ordered);
+      if(value&&typeof value==="object")return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,ordered(v)]));
+      return value;
+    }
+    return createHash("sha256").update(JSON.stringify(ordered({instructions,tools:[...publishedTools.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v)}))).digest("hex");
+  }
 
   const registerBoundary = ({
     name,
@@ -283,6 +296,12 @@ export function createEquinoxLocalToolRegistrar({
 
     if (exposeToMcp) {
       registeredToolCount += 1;
+      try{
+        const {inputSchema,outputSchema,title,description,annotations,execution,_meta}=registeredConfig;
+        const schema=(shape:unknown,io:"input"|"output")=>schemaZ.toJSONSchema(schemaZ.object((shape??{}) as never),{io});
+        publishedTools.set(name,{name,title,description,annotations,execution,_meta,inputSchema:schema(inputSchema,"input"),...(outputSchema?{outputSchema:schema(outputSchema,"output")}:{})});
+      }catch{publicationUnsupported=true;}
+
     }
 
     if (registerCapability) {
@@ -445,6 +464,7 @@ export function createEquinoxLocalToolRegistrar({
   return Object.freeze({
     registerTextTool,
     registerRawTool,
+    publicationHash,
     get registeredToolCount() {
       return registeredToolCount;
     },
