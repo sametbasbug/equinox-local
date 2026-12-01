@@ -65,7 +65,7 @@ const UI_WRITE_PATHS = {
         "/api/v1/workspace/connector-refresh",
         "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change", "/api/v1/workspace/mcp-plugins/dismiss",
         "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
-        "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
+        "/api/v1/workspace/assistant-project-context", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
         "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
         "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",
         "/api/v1/update/apply", "/api/v1/uninstall", "/api/v1/folder-picker",

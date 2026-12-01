@@ -1,3 +1,4 @@
+import path from "node:path";
 import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { bindReviewedMcpProfile } from "./authenticated-http-integration.js";
 const MAX_BYTES = 256 * 1024;
@@ -17,10 +18,131 @@ export function normalizeMcpEndpoint(value) {
         throw new Error("Use the canonical MCP endpoint URL (including its path).");
     return url.href;
 }
+export function normalizeMcpStdioLaunch(value) {
+    const config = object(value);
+    const validPath = (v) => typeof v === "string" && v.length <= 4096 &&
+        !/[\u0000-\u001f\u007f]/u.test(v) && path.isAbsolute(v) && path.normalize(v) === v &&
+        (process.platform !== "win32" || /^[a-z]:\\[^:]*$/iu.test(v));
+    if (Object.keys(config).length !== 3 || !validPath(config.executable) || !validPath(config.cwd) ||
+        (process.platform === "win32" && !/\.exe$/iu.test(config.executable)) ||
+        !Array.isArray(config.args) || config.args.length > 64 ||
+        config.args.some(arg => typeof arg !== "string" || arg.length > 4096 || arg.includes("\0")) ||
+        Buffer.byteLength(JSON.stringify(config.args)) > 8192)
+        throw new Error("Enter an absolute executable and working directory with a bounded argument list. Windows requires a local .exe.");
+    return { executable: config.executable, args: [...config.args], cwd: config.cwd };
+}
+function requestBody(id, method, params, notification) {
+    const body = JSON.stringify({ jsonrpc: "2.0", ...(notification ? {} : { id }), method, params });
+    if (Buffer.byteLength(body) > 64 * 1024)
+        throw new Error("MCP request exceeds its bound.");
+    return body;
+}
+function interpretResponse(raw, id, onChanged) {
+    const msg = object(JSON.parse(raw));
+    if (msg.jsonrpc !== "2.0")
+        throw new Error("MCP response protocol mismatch.");
+    if (typeof msg.method === "string") {
+        if (msg.id !== undefined)
+            throw new Error("Server-initiated MCP requests are unsupported.");
+        if (msg.method === "notifications/tools/list_changed")
+            onChanged();
+        return { matched: false };
+    }
+    if (id === undefined || msg.id !== id)
+        throw new Error("MCP response identity mismatch.");
+    if (Object.hasOwn(msg, "error"))
+        throw new Error("MCP server reported a protocol error.");
+    if (!Object.hasOwn(msg, "result"))
+        throw new Error("MCP response missing result.");
+    return { matched: true, value: msg.result };
+}
+async function openStdioSession(config, signal, openStdio) {
+    const channel = await openStdio(normalizeMcpStdioLaunch(config), signal);
+    const { stdin, stdout } = channel;
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const frame = Buffer.allocUnsafe(MAX_BYTES);
+    let size = 0, bytes = 0, frames = 0, sequence = 0, changed = false, closed = false;
+    let pending;
+    const closedError = () => new Error("MCP stdio session closed or returned an invalid response.");
+    const close = () => {
+        if (!closed) {
+            closed = true;
+            signal.removeEventListener("abort", fail);
+            stdout.off("data", read);
+            pending?.reject(closedError());
+            pending = undefined;
+        }
+        return channel.close();
+    };
+    const fail = () => { void close().catch(() => { }); };
+    function read(chunk) {
+        if (closed)
+            return;
+        bytes += chunk.length;
+        if (bytes > 12 * MAX_BYTES) {
+            fail();
+            return;
+        }
+        try {
+            for (let offset = 0; offset < chunk.length;) {
+                const newline = chunk.indexOf(10, offset);
+                const end = newline < 0 ? chunk.length : newline;
+                if (size + end - offset > MAX_BYTES)
+                    throw closedError();
+                size += chunk.copy(frame, size, offset, end);
+                if (newline < 0)
+                    return;
+                if (++frames > 128)
+                    throw closedError();
+                const response = interpretResponse(decoder.decode(frame.subarray(0, size)), pending?.id, () => { changed = true; });
+                size = 0;
+                offset = end + 1;
+                if (response.matched) {
+                    const current = pending;
+                    pending = undefined;
+                    current.resolve(response.value);
+                }
+            }
+        }
+        catch {
+            fail();
+        }
+    }
+    signal.addEventListener("abort", fail, { once: true });
+    stdin.once("error", fail);
+    stdout.once("error", fail).once("end", fail).once("close", fail).on("data", read);
+    if (signal.aborted || stdout.destroyed)
+        fail();
+    const send = async (method, params, notification = false) => {
+        signal.throwIfAborted();
+        if (closed || pending || method === "tools/call" && changed)
+            throw closedError();
+        const id = ++sequence;
+        const line = requestBody(id, method, params, notification) + "\n";
+        return new Promise((resolve, reject) => {
+            pending = { id: notification ? undefined : id, resolve, reject };
+            stdin.write(line, error => {
+                if (error) {
+                    fail();
+                }
+                else if (notification && !closed) {
+                    pending = undefined;
+                    resolve(null);
+                }
+            });
+        });
+    };
+    return initializeSession(send, close, () => changed, null);
+}
 // Only the client-initiated, bounded POST form of Streamable HTTP is supported.
 // No OAuth navigation, automatic reconnect, remote instructions, sampling,
 // roots, elicitation, subscriptions or server-initiated tool execution.
-export async function openMcpPluginSession(connection, signal, { fetchImpl = globalThis.fetch, bindProfile = bindReviewedMcpProfile } = {}) {
+export async function openMcpPluginSession(connection, signal, { fetchImpl = globalThis.fetch, bindProfile = bindReviewedMcpProfile, openStdio } = {}) {
+    if (connection.stdio) {
+        if (!openStdio || connection.profileId !== null || connection.endpoint !== undefined || connection.fingerprint !== undefined)
+            throw new Error("MCP stdio connection is unavailable or invalid.");
+        return openStdioSession(connection.stdio, signal, openStdio);
+    }
     const endpoint = normalizeMcpEndpoint(connection.endpoint);
     const auth = connection.profileId ? await bindProfile({ profileId: connection.profileId, endpoint, salt: connection.salt, ...(connection.fingerprint ? { expectedFingerprint: connection.fingerprint } : {}) }) : null;
     signal.throwIfAborted();
@@ -30,9 +152,7 @@ export async function openMcpPluginSession(connection, signal, { fetchImpl = glo
             throw new Error("MCP session closed.");
         signal.throwIfAborted();
         const id = ++sequence;
-        const body = JSON.stringify({ jsonrpc: "2.0", ...(notification ? {} : { id }), method, params });
-        if (Buffer.byteLength(body) > 64 * 1024)
-            throw new Error("MCP request exceeds its bound.");
+        const body = requestBody(id, method, params, notification);
         if (auth && connection.profileId)
             await bindProfile({ profileId: connection.profileId, endpoint, salt: connection.salt, expectedFingerprint: auth.fingerprint });
         signal.throwIfAborted();
@@ -66,25 +186,7 @@ export async function openMcpPluginSession(connection, signal, { fetchImpl = glo
             throw new Error("MCP response body missing.");
         const mime = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase(), reader = res.body.getReader(), decoder = new TextDecoder("utf-8", { fatal: true });
         let bytes = 0, buffer = "", eventData = [];
-        function interpret(raw) {
-            const msg = object(JSON.parse(raw));
-            if (msg.jsonrpc !== "2.0")
-                throw new Error("MCP response protocol mismatch.");
-            if (typeof msg.method === "string") {
-                if (msg.id !== undefined)
-                    throw new Error("Server-initiated MCP requests are unsupported.");
-                if (msg.method === "notifications/tools/list_changed")
-                    changed = true;
-                return { matched: false };
-            }
-            if (msg.id !== id)
-                throw new Error("MCP response identity mismatch.");
-            if (Object.hasOwn(msg, "error"))
-                throw new Error("MCP server reported a protocol error.");
-            if (!Object.hasOwn(msg, "result"))
-                throw new Error("MCP response missing result.");
-            return { matched: true, value: msg.result };
-        }
+        const interpret = (raw) => interpretResponse(raw, id, () => { changed = true; });
         try {
             if (mime !== "application/json" && mime !== "text/event-stream")
                 throw new Error("Unsupported MCP response content type.");
@@ -151,11 +253,14 @@ export async function openMcpPluginSession(connection, signal, { fetchImpl = glo
             catch { /* best effort session cleanup, never replay */ }
         }
     };
+    return initializeSession(send, close, () => changed, auth, v => { version = v; });
+}
+async function initializeSession(send, close, changed, auth, setVersion) {
     try {
         const init = object(await send("initialize", { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "Equinox Local MCP", version: "1" } }));
         if (typeof init.protocolVersion !== "string" || !SUPPORTED_PROTOCOL_VERSIONS.includes(init.protocolVersion) || !object(init.capabilities).tools)
             throw new Error("MCP server does not support a compatible tool catalog.");
-        version = init.protocolVersion;
+        setVersion?.(init.protocolVersion);
         const info = object(init.serverInfo);
         if (typeof info.name !== "string" || !info.name || info.name.length > 160 || typeof info.version !== "string" || info.version.length > 120)
             throw new Error("MCP server identity is invalid.");
@@ -179,7 +284,7 @@ export async function openMcpPluginSession(connection, signal, { fetchImpl = glo
             throw new Error("MCP tool catalog exceeds its pagination limit.");
         };
         return { server: { name: info.name, version: info.version }, fingerprint: auth?.fingerprint ?? null, redact: auth?.redact ?? ((text) => text),
-            list, call: (name, args) => send("tools/call", { name, arguments: args }), changed: () => changed, close };
+            list, call: (name, args) => send("tools/call", { name, arguments: args }), changed, close };
     }
     catch (error) {
         await close();

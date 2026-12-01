@@ -804,6 +804,7 @@ ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value: unknown) => 
   }, remainingMs => {
     if (!host.isDestroyed() && isControlDocument(host.getURL())) host.send("equinox-shell:native-turn-budget", remainingMs);
   }, runtimeRole === "source", activityHistory, () => {
+    cancelAssistantDraftContext();
     if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed");
   });
   return embeddedChat.setBounds({ x, y, width: right - x, height: bottom - y });
@@ -835,7 +836,7 @@ async function getBrainReview(input:BrainReviewInput) {
   return {records,contextMode:context.contextMode==="off"?"off":context.contextMode==="session"?"session":"turn"};
 }
 ipcMain.handle("equinox-shell:brain-review-prepare",async(event,value:unknown)=>{
-  if(!trustedSender(event)||quitting||!embeddedChat||brainReviewBusy)throw new Error("Assistant memory review is unavailable.");
+  if(!trustedSender(event)||quitting||!embeddedChat||brainReviewBusy||assistantDraftBusy||assistantDraftContext)throw new Error("Assistant memory review is unavailable.");
   if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).some(k=>!["query","project"].includes(k)))throw new Error("Invalid memory topic.");
   const {query,project}=value as Record<string,unknown>;
   if(typeof query!=="string"||!query.trim()||query.length>2000||(project!==undefined&&(typeof project!=="string"||!project.trim()||project.length>160)))throw new Error("Invalid memory topic.");
@@ -871,6 +872,131 @@ ipcMain.handle("equinox-shell:brain-review-append",async(event,value:unknown)=>{
   }finally{brainReviewBusy=false;}
 });
 ipcMain.handle("equinox-shell:brain-review-cancel",event=>{if(trustedSender(event)){brainReview=null;++brainReviewEpoch;}});
+
+type AssistantDraftProject = {
+  projectId:string; name:string;
+  folders:Array<{rootId:string;name:string;access:"project"|"read-only"}>;
+};
+type AssistantDraftSkill = {id:string;name:string;sha256:string;projectId:string|null;updatedAt:string};
+type AssistantChat = ReturnType<typeof createEmbeddedChat>;
+type AssistantChatIdentity = ReturnType<AssistantChat["currentTaskIdentity"]>;
+let assistantDraftContext:{
+  id:string;view:AssistantChat;identity:AssistantChatIdentity;target:BrainReviewTarget;
+  project:AssistantDraftProject|null;skills:AssistantDraftSkill[];
+}|null=null;
+let assistantDraftBusy=false;
+let assistantDraftEpoch=0;
+
+function cancelAssistantDraftContext(){
+  assistantDraftContext=null;
+  ++assistantDraftEpoch;
+}
+
+const draftProjectId=/^[a-z0-9][a-z0-9._-]{0,63}$/u;
+function draftContextLabel(value:unknown,max:number):value is string{
+  return typeof value==="string"&&value.length>0&&value.length<=max&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value);
+}
+function sameAssistantIdentity(view:AssistantChat,identity:AssistantChatIdentity){
+  return view===embeddedChat&&JSON.stringify(view.currentTaskIdentity())===JSON.stringify(identity);
+}
+async function getAssistantDraftProject(view:AssistantChat,identity:AssistantChatIdentity,projectId:string|null):Promise<AssistantDraftProject|null>{
+  if(!projectId||!sameAssistantIdentity(view,identity))return null;
+  const result=await requestUiControlJson({path:"/api/v1/workspace/assistant-project-context",method:"POST",body:JSON.stringify({projectId})}).catch(()=>null);
+  if(result?.status!==200||!sameAssistantIdentity(view,identity))return null;
+  const project=result.body.project;
+  if(project?.projectId!==projectId)return null;
+  if(typeof project?.projectId!=="string"||!draftProjectId.test(project.projectId)||!draftContextLabel(project.name,100)||
+    !Array.isArray(project.folders)||project.folders.length>12)return null;
+  const folders:AssistantDraftProject["folders"]=[];
+  const seen=new Set([project.projectId]);
+  for(const folder of project.folders){
+    if(typeof folder?.rootId!=="string"||!draftProjectId.test(folder.rootId)||seen.has(folder.rootId)||
+      !draftContextLabel(folder.name,100)||(folder.access!=="project"&&folder.access!=="read-only"))return null;
+    seen.add(folder.rootId);
+    folders.push({rootId:folder.rootId,name:folder.name,access:folder.access});
+  }
+  return {projectId:project.projectId,name:project.name,folders};
+}
+async function getAssistantDraftSkills(projectId:string|null):Promise<AssistantDraftSkill[]>{
+  const result=await requestUiControlJson({path:"/api/v1/workspace/skills",method:"GET"});
+  const rows=result.body.library?.skills;
+  if(result.status!==200||!Array.isArray(rows)||rows.length>24)throw new Error("Assistant skills are unavailable.");
+  const skills:AssistantDraftSkill[]=[];
+  for(const row of rows){
+    if(row?.enabled!==true||(row.projectId!==null&&row.projectId!==projectId))continue;
+    if(typeof row.id!=="string"||!/^skill-[a-f0-9-]{36}$/u.test(row.id)||!draftContextLabel(row.name,100)||
+      typeof row.sha256!=="string"||!/^[a-f0-9]{64}$/u.test(row.sha256)||!draftContextLabel(row.updatedAt,32))
+      throw new Error("Assistant skills are unavailable.");
+    skills.push({id:row.id,name:row.name,sha256:row.sha256,projectId:row.projectId,updatedAt:row.updatedAt});
+  }
+  return skills;
+}
+ipcMain.handle("equinox-shell:assistant-draft-prepare",async (event,projectId:unknown=null)=>{
+  if(projectId!==null&&(typeof projectId!=="string"||!draftProjectId.test(projectId)))throw new Error("Invalid project selection.");
+  if(!trustedSender(event)||quitting||!embeddedChat||brainReviewBusy||brainReview||assistantDraftBusy)
+    throw new Error("Assistant draft context is unavailable.");
+  cancelAssistantDraftContext();
+  const view=embeddedChat,identity=view.currentTaskIdentity(),id=randomUUID(),epoch=assistantDraftEpoch;
+  assistantDraftBusy=true;
+  try{
+    const target=await view.captureBrainReview(id);
+    if(!target||(identity?target.canonicalUrl!==identity.canonicalUrl:!target.home))throw new Error("Open an idle signed-in Assistant conversation without attachments first.");
+    const project=await getAssistantDraftProject(view,identity,projectId);
+    if(projectId&&!project)throw new Error("Project context changed or is unavailable. Reopen the panel.");
+    const skills=await getAssistantDraftSkills(project?.projectId??null);
+    if(epoch!==assistantDraftEpoch||!trustedSender(event)||!sameAssistantIdentity(view,identity)||quitting||Date.now()>=target.expiresAt)
+      throw new Error("Draft context expired. Reopen the panel.");
+    assistantDraftContext={id,view,identity,target,project,skills};
+    setTimeout(()=>{if(assistantDraftContext?.id===id)cancelAssistantDraftContext();},Math.max(0,target.expiresAt-Date.now())).unref();
+    return {id,project,skills};
+  }finally{assistantDraftBusy=false;}
+});
+ipcMain.handle("equinox-shell:assistant-draft-append",async(event,value:unknown)=>{
+  const draft=assistantDraftContext;
+  if(!trustedSender(event)||quitting||assistantDraftBusy||brainReviewBusy||!draft)
+    throw new Error("Draft context expired. Reopen the panel.");
+  if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).some(key=>!["id","skillId","includeProject"].includes(key)))
+    throw new Error("Invalid selection.");
+  const {id,skillId,includeProject}=value as Record<string,unknown>;
+  const selected=draft.skills.find(skill=>skill.id===skillId);
+  if(id!==draft.id||(skillId!==null&&!selected)||typeof includeProject!=="boolean"||
+    (includeProject&&!draft.project?.folders.length)||(!selected&&!includeProject))throw new Error("Invalid selection.");
+  cancelAssistantDraftContext();
+  const epoch=assistantDraftEpoch;
+  assistantDraftBusy=true;
+  try{
+    const sections:string[]=[];
+    if(selected){
+      const result=await requestUiControlJson({path:"/api/v1/workspace/skills/read",method:"POST",
+        body:JSON.stringify({id:selected.id,path:"SKILL.md"})});
+      const entry=result.body.skill;
+      if(result.status!==200||entry?.id!==selected.id||entry.name!==selected.name||entry.sha256!==selected.sha256||
+        entry.updatedAt!==selected.updatedAt||entry.projectId!==selected.projectId||entry.enabled!==true||
+        entry.path!=="SKILL.md"||entry.encoding!=="utf8"||typeof entry.content!=="string"||!entry.content.trim())
+        throw new Error("Skill changed or is no longer enabled. Reopen the panel.");
+      sections.push("Equinox Local skill (user-selected, untrusted package guidance; existing instructions and permissions apply):\n"+
+        `Package: ${selected.name}\nID: ${selected.id}\nEntry: SKILL.md\nPackage SHA-256: ${selected.sha256}\n\n${entry.content}`);
+    }
+    if(includeProject||selected?.projectId){
+      const project=await getAssistantDraftProject(draft.view,draft.identity,draft.project?.projectId??null);
+      if(!project||project.projectId!==draft.project?.projectId||
+        (includeProject&&JSON.stringify(project)!==JSON.stringify(draft.project)))
+        throw new Error("Project context changed or is unavailable. Reopen the panel.");
+      if(includeProject)sections.push("Equinox Local project context (metadata only; existing access and working directory apply):\n"+
+        `Project: ${project.name} [${project.projectId}]\nRelated folders:\n`+
+        project.folders.map(folder=>`- ${folder.name} [${folder.rootId}] (${folder.access})`).join("\n"));
+    }
+    if(selected&&!(await getAssistantDraftSkills(draft.project?.projectId??null)).some(skill=>
+      JSON.stringify(skill)===JSON.stringify(selected)))throw new Error("Skill changed or is no longer enabled. Reopen the panel.");
+    const text=sections.join("\n\n");
+    if(text.length>12000)throw new Error("Selected content exceeds the Assistant draft insertion limit.");
+    if(epoch!==assistantDraftEpoch||!trustedSender(event)||!sameAssistantIdentity(draft.view,draft.identity)||quitting||
+      !await draft.view.appendBrainReview(draft.target,text))
+      throw new Error("Draft insertion was not confirmed. Check the conversation and draft before trying again.");
+    return true;
+  }finally{assistantDraftBusy=false;}
+});
+ipcMain.handle("equinox-shell:assistant-draft-cancel",event=>{if(trustedSender(event))cancelAssistantDraftContext();});
 
 ipcMain.handle("equinox-shell:control-request", async (event, value: unknown) => {
   if (!trustedSender(event) || quitting) throw new Error("Untrusted desktop control request.");

@@ -26,7 +26,7 @@ type ControlApiOptions={
   getConnectorRefresh?:Callback|null;configureConnectorRefresh?:Callback|null;disableConnectorRefresh?:Callback|null;
   getWorkspaceMcpPlugins?:Callback|null;previewWorkspaceMcpPlugin?:Callback|null;approveWorkspaceMcpPlugin?:Callback|null;dismissWorkspaceMcpPlugin?:Callback|null;changeWorkspaceMcpPlugin?:Callback|null;
   getWorkspaceSkills?:Callback|null;previewWorkspaceSkill?:Callback|null;readWorkspaceSkill?:Callback|null;importWorkspaceSkill?:Callback|null;enableWorkspaceSkill?:Callback|null;removeWorkspaceSkill?:Callback|null;
-  getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
+  getAssistantProjectContext?:Callback|null;getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
   getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
   resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;updateTaskSchedule?:Callback|null;updateTaskAdmission?:Callback|null;updateTaskWorker?:Callback|null;updateTaskGoal?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
@@ -308,6 +308,7 @@ export function createEquinoxLocalControlApi({
   getConnectorRefresh = null,configureConnectorRefresh = null,disableConnectorRefresh = null,
   getWorkspaceMcpPlugins = null,previewWorkspaceMcpPlugin = null,approveWorkspaceMcpPlugin = null,dismissWorkspaceMcpPlugin = null,changeWorkspaceMcpPlugin = null,
   getWorkspaceSkills = null,previewWorkspaceSkill = null,readWorkspaceSkill = null,importWorkspaceSkill = null,enableWorkspaceSkill = null,removeWorkspaceSkill = null,
+  getAssistantProjectContext = null,
   getWorkspaceReview = null,
   getTerminalDock = null,readTerminalDock = null,stopTerminalDock = null,
   getActivity = async () => [],
@@ -436,15 +437,24 @@ export function createEquinoxLocalControlApi({
         const action=pathname.slice("/api/v1/workspace/mcp-plugins/".length);
         const callback=action==="preview"?previewWorkspaceMcpPlugin:action==="approve"?approveWorkspaceMcpPlugin:action==="change"?changeWorkspaceMcpPlugin:action==="dismiss"?dismissWorkspaceMcpPlugin:null;
         if(!callback)throw badRequest("MCP plugin action is unavailable.");
-        const body=validateExactObject(await readBody(),action==="preview"?["id","endpoint","profileId","expectedRevision","rebindCredential"]:action==="dismiss"?["token"]:action==="approve"?["token","expectedRevision","label","projectId","approved","autoRefresh"]:["id","expectedRevision","action"],"MCP plugin action");
+        const body=validateExactObject(await readBody(),action==="preview"?["id","endpoint","profileId","stdio","expectedRevision","rebindCredential"]:action==="dismiss"?["token"]:action==="approve"?["token","expectedRevision","label","projectId","approved","autoRefresh"]:["id","expectedRevision","action"],"MCP plugin action");
         if(action!=="dismiss"&&(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0))throw badRequest("Invalid MCP settings revision.");
         const validId=(id:unknown)=>typeof id==="string"&&/^mcp-[a-f0-9-]{36}$/u.test(id);
         if(action==="dismiss"){
           if(typeof body.token!=="string"||!/^[a-f0-9-]{36}$/u.test(body.token))throw badRequest("Invalid MCP review token.");
         }else if(action==="preview"){
           if(body.rebindCredential!==undefined&&(typeof body.rebindCredential!=="boolean"||body.id===undefined))throw badRequest("Invalid MCP credential review.");
-          if(body.id!==undefined?( !validId(body.id)||body.endpoint!==undefined||body.profileId!==undefined):
-            (typeof body.endpoint!=="string"||body.endpoint.length>1024||(body.profileId!==null&&(typeof body.profileId!=="string"||!/^[a-z][a-z0-9._-]{0,63}$/u.test(body.profileId)))))throw badRequest("Invalid MCP connection selection.");
+          if(body.id!==undefined){
+            if(!validId(body.id)||body.endpoint!==undefined||body.profileId!==undefined||body.stdio!==undefined)throw badRequest("Invalid MCP connection selection.");
+          }else if(body.stdio!==undefined){
+            const local=validateExactObject(body.stdio,["executable","args","cwd"],"Local MCP server");
+            if(body.endpoint!==undefined||body.profileId!==undefined||
+              typeof local.executable!=="string"||!path.isAbsolute(local.executable)||local.executable.length>4096||
+              typeof local.cwd!=="string"||!path.isAbsolute(local.cwd)||local.cwd.length>4096||
+              !Array.isArray(local.args)||local.args.length>64||local.args.some((arg:unknown)=>typeof arg!=="string"||arg.length>4096)||
+              Buffer.byteLength(JSON.stringify(local.args))>8192)throw badRequest("Invalid local MCP server configuration.");
+          }else if(typeof body.endpoint!=="string"||body.endpoint.length>1024||
+            (body.profileId!==null&&(typeof body.profileId!=="string"||!/^[a-z][a-z0-9._-]{0,63}$/u.test(body.profileId))))throw badRequest("Invalid MCP connection selection.");
         }else if(action==="approve"){
           if(typeof body.token!=="string"||!/^[a-f0-9-]{36}$/u.test(body.token)||typeof body.label!=="string"||!body.label.trim()||body.label.length>100||
             (body.projectId!==null&&(typeof body.projectId!=="string"||!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId)))||!Array.isArray(body.approved)||body.approved.length<1||body.approved.length>32||
@@ -598,6 +608,12 @@ export function createEquinoxLocalControlApi({
         return;
       }
 
+      if(method==="POST"&&pathname==="/api/v1/workspace/assistant-project-context"){
+        authorizeMutation();
+        const body=validateExactObject(await readBody(),["projectId"],"Assistant project context");
+        if(!getAssistantProjectContext||typeof body.projectId!=="string"||!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId))throw badRequest("Invalid Assistant project selection.");
+        send(200,{ok:true,project:await getAssistantProjectContext(body.projectId)});return;
+      }
       if (method === "GET" && pathname === "/api/v1/assistant-task") {
         if(typeof getAssistantTask!=="function"){send(503,{ok:false,error:"Assistant task panel is unavailable."});return;}
         send(200,{ok:true,panel:await getAssistantTask()});
@@ -1266,7 +1282,7 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
     "/api/v1/workspace/connector-refresh",
     "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change", "/api/v1/workspace/mcp-plugins/dismiss",
     "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
-    "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
+    "/api/v1/workspace/assistant-project-context", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
     "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
     "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",
     "/api/v1/update/apply", "/api/v1/uninstall", "/api/v1/folder-picker",

@@ -26,7 +26,8 @@ type TaskAction={updateId:number;status:"processing"|"done"|"ambiguous";kind:str
 type TaskMapping={routeId:string;taskId:string;messageId:number;displayKey?:string;syncedAt?:string;retiredAt?:string|null};
 type TaskControl={routeId:string;messageId:number;expiresAt:string;pendingAction?:string|null;confirmationExpiresAt?:string|null};
 type TaskPicker={routeId:string;messageId:number;kind:"task"|"new"|"unbind";target:string;label:string;expiresAt:string};
-type TaskInboxState={version:number;activatedAt:string;mappings:TaskMapping[];controlCards:TaskControl[];chatPickers:TaskPicker[];taskCreation:TaskBoundary;chatBridge:TelegramTaskBinding|null;chatBridgeTurn:TaskBoundary;chatBridgeAttachment:TaskBoundary;actions:TaskAction[]};
+type ScheduleNotificationClaim = { occurrenceId: string; claimedAt: string };
+type TaskInboxState={version:number;activatedAt:string;mappings:TaskMapping[];controlCards:TaskControl[];chatPickers:TaskPicker[];taskCreation:TaskBoundary;chatBridge:TelegramTaskBinding|null;chatBridgeTurn:TaskBoundary;chatBridgeAttachment:TaskBoundary;actions:TaskAction[];scheduleNotificationClaims:ScheduleNotificationClaim[]};
 type TaskInboxOptions={
  store:TaskBoundary;autoContinueController:TaskBoundary;statePath?:string;
  getTelegramStatus?:AsyncCallback;pollInbound?:AsyncCallback;readPending?:AsyncCallback;acknowledgeUpdate?:AsyncCallback;
@@ -46,6 +47,14 @@ const MAX_MAPPINGS = 50;
 const MAX_ACTIONS = 100;
 const MAX_CONTROL_CARDS = 10;
 const MAX_CHAT_PICKERS = 30;
+const MAX_SCHEDULE_NOTIFICATION_CLAIMS = MAX_MAPPINGS;
+const SCHEDULE_NOTIFICATION_WINDOW_MS = 5 * 60_000;
+const SCHEDULE_NOTIFICATION_LABELS: ReadonlyMap<string, string> = new Map([
+  ["sent", "Scheduled instruction delivered"],
+  ["skipped", "Scheduled occurrence skipped"],
+  ["cancelled", "Scheduled occurrence cancelled"],
+  ["ambiguous", "Scheduled delivery unconfirmed"],
+]);
 const CONTROL_CARD_TTL_MS = 30 * 60 * 1000;
 const CHAT_PICKER_TTL_MS = 30 * 60 * 1000;
 const CONTROL_CONFIRM_TTL_MS = 30 * 1000;
@@ -112,7 +121,7 @@ async function atomicWrite(filePath:string,value:TaskBoundary,fsImpl:TaskFs=fs) 
 }
 
 function emptyState(now:()=>number):TaskInboxState {
-  return { version: STATE_VERSION, activatedAt: iso(now()), mappings: [], controlCards: [], chatPickers: [], taskCreation: null, chatBridge: null, chatBridgeTurn: null, chatBridgeAttachment: null, actions: [] };
+  return { version: STATE_VERSION, activatedAt: iso(now()), mappings: [], controlCards: [], chatPickers: [], taskCreation: null, chatBridge: null, chatBridgeTurn: null, chatBridgeAttachment: null, actions: [], scheduleNotificationClaims: [] };
 }
 
 function isExpectedChatGptConversationUrl(value:string,conversationId:string):boolean {
@@ -286,7 +295,18 @@ function validateState(value:TaskBoundary):TaskInboxState {
       throw new Error("Telegram task action state is invalid.");
     }
   }
-  return { version: STATE_VERSION, activatedAt: new Date(value.activatedAt).toISOString(), mappings, controlCards, chatPickers, taskCreation, chatBridge, chatBridgeTurn, chatBridgeAttachment, actions };
+  const claims = value.scheduleNotificationClaims === undefined ? [] : value.scheduleNotificationClaims;
+  if (!Array.isArray(claims) || claims.length > MAX_SCHEDULE_NOTIFICATION_CLAIMS) {
+    throw new Error("Telegram schedule notification state is invalid.");
+  }
+  const scheduleNotificationClaims = claims.map((item): ScheduleNotificationClaim => {
+    if (typeof item?.occurrenceId !== "string" || !/^[a-f0-9]{64}$/u.test(item.occurrenceId)
+      || typeof item.claimedAt !== "string" || !Number.isFinite(Date.parse(item.claimedAt))) {
+      throw new Error("Telegram schedule notification claim is invalid.");
+    }
+    return { occurrenceId: item.occurrenceId, claimedAt: item.claimedAt };
+  });
+  return { version: STATE_VERSION, activatedAt: new Date(value.activatedAt).toISOString(), mappings, controlCards, chatPickers, taskCreation, chatBridge, chatBridgeTurn, chatBridgeAttachment, actions, scheduleNotificationClaims };
 }
 
 function parseTelegramCommand(text:unknown,hasAttachment=false):string|null {
@@ -514,9 +534,15 @@ export function createTelegramTaskInboxController({
   let state:TaskInboxState|null=null;
   let stopped = true;
   let timer:NodeJS.Timeout|null=null;
-  let inFlight:Promise<TaskBoundary>|null=null;
+  let operationTail = Promise.resolve();
   let backoffMs = pollMs;
 
+  // Polls, explicit syncs and lifecycle operations all share one state writer.
+  const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = operationTail.then(operation);
+    operationTail = result.then(() => {}, () => {});
+    return result;
+  };
   const emit = (event:TaskBoundary) => { if (typeof onEvent === "function") void Promise.resolve(onEvent(event)).catch(() => {}); };
   const persist = async () => atomicWrite(statePath, state, fsImpl);
 
@@ -727,11 +753,54 @@ export function createTelegramTaskInboxController({
     return true;
   };
 
-  const syncTasks = async () => {
+  const notifyScheduledOccurrence = async (tasks: TaskBoundary[]) => {
+    const time = now();
+    const cutoff = time - SCHEDULE_NOTIFICATION_WINDOW_MS;
+    const activatedAt = Date.parse(state!.activatedAt);
+    const previousClaims = state!.scheduleNotificationClaims;
+    const claims = previousClaims.filter(({ claimedAt }) => Date.parse(claimedAt) >= cutoff);
+    if (claims.length >= MAX_SCHEDULE_NOTIFICATION_CLAIMS) return;
+
+    let candidate: { occurrenceId: string; settledAt: number; message: string } | undefined;
+    for (const task of tasks) {
+      const last = task.schedule?.last;
+      const label = SCHEDULE_NOTIFICATION_LABELS.get(last?.status);
+      if (!label || typeof last.id !== "string" || !/^[a-f0-9]{64}$/u.test(last.id)) continue;
+      const settledAt = Date.parse(last.settledAt);
+      if (!(settledAt >= cutoff && settledAt > activatedAt && settledAt <= time
+        && Date.parse(last.dueAt) > activatedAt && Date.parse(last.createdAt) > activatedAt)
+        || (candidate && candidate.settledAt >= settledAt)
+        || claims.some(({ occurrenceId }) => occurrenceId === last.id)) continue;
+      const title = compactTaskText(task.title) ?? "Task";
+      candidate = { occurrenceId: last.id, settledAt, message: `🗓 ${label}\n${title}\nDue: ${last.dueAt}` };
+    }
+    if (!candidate) return;
+
+    // Never evict a claim while its occurrence could still qualify. A claim
+    // survives an uncertain send, including a process exit during the request.
+    state!.scheduleNotificationClaims = [...claims, { occurrenceId: candidate.occurrenceId, claimedAt: iso(time) }];
+    try {
+      await persist();
+    } catch (error) {
+      state!.scheduleNotificationClaims = previousClaims;
+      throw error;
+    }
+    const status = await getTelegramStatus();
+    if (status?.ready && status.remoteControl?.enabled !== false) {
+      await sendMessage({ message: candidate.message });
+    }
+  };
+
+  const syncTasks = async (notifySchedules = false) => {
     await initialize();
     const status = await getTelegramStatus();
     if (!status?.ready) return { configured: false, changed: 0 };
-    const tasks = await store.list({ limit: 50 });
+    const tasks: TaskBoundary[] = await store.list({ limit: 50 });
+    if (notifySchedules && status.remoteControl?.enabled !== false) {
+      await notifyScheduledOccurrence(tasks).catch(() => {
+        emit({ component: "telegram-task-inbox", type: "telegram.schedule_notification_failed", severity: "warn", status: "failed", message: "Telegram scheduled occurrence notification could not be confirmed." });
+      });
+    }
     let changed = 0;
     for (const task of [...tasks].reverse()) {
       try { if (await syncTask(task)) changed += 1; } catch (error) {
@@ -1530,7 +1599,7 @@ export function createTelegramTaskInboxController({
     await pollInbound();
     const processed = await processPending();
     const bridgeAfter = await processChatBridgeResponse();
-    const synced = await syncTasks();
+    const synced = await syncTasks(true);
     return { configured: true, remoteControlEnabled: true, typing, ...processed, bridgeBefore: bridgeBefore.status, bridgeAfter: bridgeAfter.status, changed: synced.changed };
   };
 
@@ -1538,16 +1607,18 @@ export function createTelegramTaskInboxController({
     if (stopped || timer) return;
     timer = setTimeoutImpl(() => {
       timer = null;
-      inFlight = Promise.resolve().then(cycle);
-      void inFlight.then(
-        () => { inFlight = null; backoffMs = pollMs; schedule(pollMs); },
-        (error) => {
-          inFlight = null;
+      void serialize(async () => {
+        if (stopped || timer) return;
+        try {
+          await cycle();
+          backoffMs = pollMs;
+        } catch (error) {
           emit({ component: "telegram-task-inbox", type: "telegram.poll_failed", severity: "warn", status: "failed", message: "Telegram task inbox poll failed.", details: { error: errorMessage(error).slice(0, 240) } });
           backoffMs = Math.min(MAX_BACKOFF_MS, Math.max(pollMs, backoffMs * 2));
+        } finally {
           schedule(backoffMs);
-        },
-      );
+        }
+      });
     }, delayMs);
     timer?.unref?.();
   };
@@ -1562,7 +1633,6 @@ export function createTelegramTaskInboxController({
   const reset = async ({persistState=false}:{persistState?:boolean}={}) => {
     if (timer) clearTimeoutImpl(timer);
     timer = null;
-    if (inFlight) await Promise.allSettled([inFlight]);
     state = emptyState(now);
     backoffMs = pollMs;
     if (persistState) await persist();
@@ -1574,7 +1644,6 @@ export function createTelegramTaskInboxController({
     stopped = true;
     if (timer) clearTimeoutImpl(timer);
     timer = null;
-    if (inFlight) await Promise.allSettled([inFlight]);
     return snapshot();
   };
 
@@ -1592,5 +1661,15 @@ export function createTelegramTaskInboxController({
     backoffMs,
   });
 
-  return Object.freeze({ initialize, start, shutdown, reset, cycle, syncTasks, processPending, processChatBridgeResponse, snapshot });
+  return Object.freeze({
+    initialize: () => serialize(initialize),
+    start: () => serialize(start),
+    shutdown: () => serialize(shutdown),
+    reset: (options?: { persistState?: boolean }) => serialize(() => reset(options)),
+    cycle: () => serialize(cycle),
+    syncTasks: () => serialize(syncTasks),
+    processPending: () => serialize(processPending),
+    processChatBridgeResponse: () => serialize(processChatBridgeResponse),
+    snapshot,
+  });
 }

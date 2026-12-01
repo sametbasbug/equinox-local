@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawn as nodeSpawn } from "node:child_process";
+import { once } from "node:events";
 import { createConnection } from "node:net";
 import { assertProcessOwnershipImplemented, createBackgroundProcessOwnershipAdapter } from "./equinox-local-process-ownership.js";
 const DEFAULT_MAX_ACTIVE_PROCESSES = 12;
@@ -117,6 +118,7 @@ function defaultProcessGroupExists(pid) {
 }
 export function createProcessManager({ platform = process.platform, arch = process.arch, spawnImpl = nodeSpawn, killImpl = process.kill.bind(process), groupExistsImpl = defaultProcessGroupExists, ownershipAdapter = null, now = () => Date.now(), randomId = () => randomUUID().slice(0, 8), maxActiveProcesses = DEFAULT_MAX_ACTIVE_PROCESSES, maxRetainedProcesses = DEFAULT_MAX_RETAINED_PROCESSES, maxBufferChars = DEFAULT_MAX_BUFFER_CHARS, groupPollMs = DEFAULT_GROUP_POLL_MS, onEvent = null, } = {}) {
     const sessions = new Map();
+    const mcpChannels = new Set();
     const processOwnership = (ownershipAdapter ?? createBackgroundProcessOwnershipAdapter({
         platform,
         arch,
@@ -339,11 +341,106 @@ export function createProcessManager({ platform = process.platform, arch = proce
             session.waiters.add(waiter);
         });
     };
-    const start = async ({ projectId, projectName, cwd, command, args = [], purpose = "background", env = process.env, label, expectedPorts = [], }) => {
-        const activeCount = [...sessions.values()].filter((session) => session.running).length;
+    const assertProcessCapacity = () => {
+        const activeCount = mcpChannels.size + [...sessions.values()].filter(session => session.running).length;
         if (activeCount >= maxActiveProcesses) {
             throw new Error(`Aynı anda en fazla ${maxActiveProcesses} yönetilen süreç açık olabilir.`);
         }
+    };
+    // Only the human-configured MCP transport uses these private pipes. They
+    // never enter the public process list, terminal buffers or event stream.
+    const openMcpStdio = async ({ executable, args, cwd, }, signal) => {
+        signal.throwIfAborted();
+        assertProcessCapacity();
+        assertProcessOwnershipImplemented(processOwnership, "MCP stdio");
+        const stop = new AbortController();
+        const lifecycle = AbortSignal.any([signal, stop.signal]);
+        const windows = processOwnership.kind === "job-object";
+        const env = windows ? {} : { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
+        for (const key of windows ?
+            ["SystemRoot", "SystemDrive", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] :
+            ["HOME", "TMPDIR", "LANG", "LC_CTYPE"]) {
+            if (process.env[key] !== undefined)
+                env[key] = process.env[key];
+        }
+        let child;
+        let ownedSet;
+        let released = false;
+        const launch = async () => {
+            const spec = windows ? processOwnership.spawnSpec(executable, args, env, true) : { command: executable, args, env };
+            if (windows)
+                ownedSet = await processOwnership.createOwnedSet();
+            lifecycle.throwIfAborted();
+            const spawned = child = spawnImpl(spec.command, spec.args, {
+                cwd, env: spec.env, detached: processOwnership.detached, shell: false, windowsHide: windows,
+                stdio: ["pipe", "pipe", "ignore"],
+            });
+            spawned.on("error", () => { });
+            const { stdin, stdout } = spawned;
+            if (!stdin || !stdout)
+                throw new Error("MCP stdio pipes are unavailable.");
+            stdin.on("error", () => { });
+            stdout.on("error", () => { });
+            await once(spawned, "spawn");
+            lifecycle.throwIfAborted();
+            if (windows)
+                await processOwnership.attachAndRelease(ownedSet, spawned, lifecycle);
+            released = true;
+            lifecycle.throwIfAborted();
+            return { stdin, stdout };
+        };
+        let cleanup;
+        const close = () => {
+            stop.abort();
+            return cleanup ??= startup.catch(() => { }).then(async () => {
+                try {
+                    child?.stdin?.destroy();
+                    child?.stdout?.destroy();
+                    if (windows) {
+                        try {
+                            if (!released)
+                                child?.kill();
+                        }
+                        finally {
+                            if (ownedSet)
+                                await processOwnership.closeOwnedSet(ownedSet);
+                        }
+                    }
+                    else if (child?.pid) {
+                        try {
+                            await processOwnership.signalOwnedSet(child.pid, "SIGKILL");
+                        }
+                        catch (error) {
+                            if (error?.code !== "ESRCH")
+                                throw error;
+                        }
+                    }
+                }
+                catch {
+                    throw new Error("MCP stdio process cleanup could not be confirmed.");
+                }
+                finally {
+                    signal.removeEventListener("abort", abort);
+                    mcpChannels.delete(close);
+                }
+            });
+        };
+        const abort = () => { void close().catch(() => { }); };
+        mcpChannels.add(close);
+        const startup = launch();
+        signal.addEventListener("abort", abort, { once: true });
+        try {
+            const pipes = await startup;
+            lifecycle.throwIfAborted();
+            return { ...pipes, close };
+        }
+        catch {
+            await close().catch(() => { });
+            throw new Error("MCP stdio executable could not be started.");
+        }
+    };
+    const start = async ({ projectId, projectName, cwd, command, args = [], purpose = "background", env = process.env, label, expectedPorts = [], }) => {
+        assertProcessCapacity();
         if (typeof command !== "string" || !command.trim()) {
             throw new Error("Başlatılacak komut gerekli.");
         }
@@ -739,15 +836,19 @@ export function createProcessManager({ platform = process.platform, arch = proce
         .map(publicProcess);
     const shutdown = async () => {
         const running = [...sessions.values()].filter((session) => session.running);
-        await Promise.all(running.map((session) => stop({
-            processId: session.id,
-            force: false,
-            timeoutMs: 1000,
-            remove: false,
-        }).catch(() => { })));
+        await Promise.allSettled([
+            ...Array.from(mcpChannels, close => close()),
+            ...running.map((session) => stop({
+                processId: session.id,
+                force: false,
+                timeoutMs: 1000,
+                remove: false,
+            })),
+        ]);
     };
     return Object.freeze({
         start,
+        openMcpStdio,
         list,
         readLogs,
         searchLogs,

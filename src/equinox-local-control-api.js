@@ -245,7 +245,7 @@ function validateTaskUpdateRequest(body) {
     }
     return body;
 }
-export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getConnectorRefresh = null, configureConnectorRefresh = null, disableConnectorRefresh = null, getWorkspaceMcpPlugins = null, previewWorkspaceMcpPlugin = null, approveWorkspaceMcpPlugin = null, dismissWorkspaceMcpPlugin = null, changeWorkspaceMcpPlugin = null, getWorkspaceSkills = null, previewWorkspaceSkill = null, readWorkspaceSkill = null, importWorkspaceSkill = null, enableWorkspaceSkill = null, removeWorkspaceSkill = null, getWorkspaceReview = null, getTerminalDock = null, readTerminalDock = null, stopTerminalDock = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskSchedule = null, updateTaskAdmission = null, updateTaskWorker = null, updateTaskGoal = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
+export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getConnectorRefresh = null, configureConnectorRefresh = null, disableConnectorRefresh = null, getWorkspaceMcpPlugins = null, previewWorkspaceMcpPlugin = null, approveWorkspaceMcpPlugin = null, dismissWorkspaceMcpPlugin = null, changeWorkspaceMcpPlugin = null, getWorkspaceSkills = null, previewWorkspaceSkill = null, readWorkspaceSkill = null, importWorkspaceSkill = null, enableWorkspaceSkill = null, removeWorkspaceSkill = null, getAssistantProjectContext = null, getWorkspaceReview = null, getTerminalDock = null, readTerminalDock = null, stopTerminalDock = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskSchedule = null, updateTaskAdmission = null, updateTaskWorker = null, updateTaskGoal = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
     if (!configManager?.snapshot || !configManager?.replacePersisted) {
         throw new Error("Control Center API için configManager gerekli.");
     }
@@ -322,7 +322,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
                 const callback = action === "preview" ? previewWorkspaceMcpPlugin : action === "approve" ? approveWorkspaceMcpPlugin : action === "change" ? changeWorkspaceMcpPlugin : action === "dismiss" ? dismissWorkspaceMcpPlugin : null;
                 if (!callback)
                     throw badRequest("MCP plugin action is unavailable.");
-                const body = validateExactObject(await readBody(), action === "preview" ? ["id", "endpoint", "profileId", "expectedRevision", "rebindCredential"] : action === "dismiss" ? ["token"] : action === "approve" ? ["token", "expectedRevision", "label", "projectId", "approved", "autoRefresh"] : ["id", "expectedRevision", "action"], "MCP plugin action");
+                const body = validateExactObject(await readBody(), action === "preview" ? ["id", "endpoint", "profileId", "stdio", "expectedRevision", "rebindCredential"] : action === "dismiss" ? ["token"] : action === "approve" ? ["token", "expectedRevision", "label", "projectId", "approved", "autoRefresh"] : ["id", "expectedRevision", "action"], "MCP plugin action");
                 if (action !== "dismiss" && (!Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0))
                     throw badRequest("Invalid MCP settings revision.");
                 const validId = (id) => typeof id === "string" && /^mcp-[a-f0-9-]{36}$/u.test(id);
@@ -333,8 +333,21 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
                 else if (action === "preview") {
                     if (body.rebindCredential !== undefined && (typeof body.rebindCredential !== "boolean" || body.id === undefined))
                         throw badRequest("Invalid MCP credential review.");
-                    if (body.id !== undefined ? (!validId(body.id) || body.endpoint !== undefined || body.profileId !== undefined) :
-                        (typeof body.endpoint !== "string" || body.endpoint.length > 1024 || (body.profileId !== null && (typeof body.profileId !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/u.test(body.profileId)))))
+                    if (body.id !== undefined) {
+                        if (!validId(body.id) || body.endpoint !== undefined || body.profileId !== undefined || body.stdio !== undefined)
+                            throw badRequest("Invalid MCP connection selection.");
+                    }
+                    else if (body.stdio !== undefined) {
+                        const local = validateExactObject(body.stdio, ["executable", "args", "cwd"], "Local MCP server");
+                        if (body.endpoint !== undefined || body.profileId !== undefined ||
+                            typeof local.executable !== "string" || !path.isAbsolute(local.executable) || local.executable.length > 4096 ||
+                            typeof local.cwd !== "string" || !path.isAbsolute(local.cwd) || local.cwd.length > 4096 ||
+                            !Array.isArray(local.args) || local.args.length > 64 || local.args.some((arg) => typeof arg !== "string" || arg.length > 4096) ||
+                            Buffer.byteLength(JSON.stringify(local.args)) > 8192)
+                            throw badRequest("Invalid local MCP server configuration.");
+                    }
+                    else if (typeof body.endpoint !== "string" || body.endpoint.length > 1024 ||
+                        (body.profileId !== null && (typeof body.profileId !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/u.test(body.profileId))))
                         throw badRequest("Invalid MCP connection selection.");
                 }
                 else if (action === "approve") {
@@ -519,6 +532,14 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
             }
             if (method === "GET" && pathname === "/api/v1/onboarding") {
                 send(200, { ok: true, onboarding: await getOnboardingStatus() });
+                return;
+            }
+            if (method === "POST" && pathname === "/api/v1/workspace/assistant-project-context") {
+                authorizeMutation();
+                const body = validateExactObject(await readBody(), ["projectId"], "Assistant project context");
+                if (!getAssistantProjectContext || typeof body.projectId !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId))
+                    throw badRequest("Invalid Assistant project selection.");
+                send(200, { ok: true, project: await getAssistantProjectContext(body.projectId) });
                 return;
             }
             if (method === "GET" && pathname === "/api/v1/assistant-task") {
@@ -1293,7 +1314,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
             "/api/v1/workspace/connector-refresh",
             "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change", "/api/v1/workspace/mcp-plugins/dismiss",
             "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
-            "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
+            "/api/v1/workspace/assistant-project-context", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
             "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
             "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",
             "/api/v1/update/apply", "/api/v1/uninstall", "/api/v1/folder-picker",

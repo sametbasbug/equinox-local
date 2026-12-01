@@ -45,6 +45,9 @@
       </nav>
 
       <div class="rail-bottom">
+        <button id="assistant-draft-toggle" class="rail-button brain-review-toggle" type="button" aria-label="Skills and project context" title="Skills and project context" aria-expanded="false" aria-controls="assistant-draft-panel" hidden>
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h7v7H4zm9 0h7v7h-7zM4 15h7v5H4zm9 2.5h7m-3.5-3.5v7"/></svg>
+        </button>
         <button id="brain-review-toggle" class="rail-button brain-review-toggle" type="button" aria-label="Brain context" title="Brain context" aria-expanded="false" aria-controls="brain-review-panel" hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 18V5a3 3 0 0 0-5.8-1.1A4 4 0 0 0 4 10a4.5 4.5 0 0 0 1 7.7A3.5 3.5 0 0 0 12 18Zm0 0V5a3 3 0 0 1 5.8-1.1A4 4 0 0 1 20 10a4.5 4.5 0 0 1-1 7.7A3.5 3.5 0 0 1 12 18ZM7 9a3 3 0 0 0 3 3m4 0a3 3 0 0 0 3-3M8 16a3 3 0 0 0 2-2m4 0a3 3 0 0 0 2 2"/></svg>
         </button>
@@ -768,6 +771,28 @@
       </section>
 
       <section id="section-chat" class="page-section" aria-labelledby="section-title" hidden>
+        <section id="assistant-draft-panel" class="brain-review-panel assistant-draft-panel" aria-labelledby="assistant-draft-heading" hidden>
+          <header class="brain-review-heading">
+            <h3 id="assistant-draft-heading">Skills and project context</h3>
+            <button id="assistant-draft-close" class="button secondary compact" type="button">Close</button>
+          </header>
+          <label class="field"><span>Local project (optional)</span><select id="assistant-draft-project-select"></select></label>
+          <div id="assistant-draft-fields" class="assistant-draft-fields" hidden>
+            <div>
+              <label class="field"><span>Skill</span><select id="assistant-draft-skill" aria-describedby="assistant-draft-skill-detail"></select></label>
+              <p id="assistant-draft-skill-detail" class="panel-note assistant-draft-detail"></p>
+            </div>
+            <div>
+              <label class="assistant-draft-project-choice"><input id="assistant-draft-project" type="checkbox" aria-describedby="assistant-draft-project-detail"><span>Include related folders</span></label>
+              <p id="assistant-draft-project-detail" class="panel-note assistant-draft-detail"></p>
+              <ul id="assistant-draft-folders" class="assistant-draft-folders"></ul>
+            </div>
+          </div>
+          <div class="brain-review-actions">
+            <button id="assistant-draft-add" class="button primary compact" type="button" disabled>Add to draft</button>
+            <p id="assistant-draft-status" class="panel-note" role="status"></p>
+          </div>
+        </section>
         <div id="brain-review-panel" class="brain-review-panel" hidden>
           <div class="brain-review-heading"><div><h3>Review memory context</h3><p>Search a topic locally. Choose the sources you want to include. Nothing is sent automatically.</p></div><button id="brain-review-close" class="button secondary compact" type="button">Close</button></div>
           <form id="brain-review-form" class="brain-review-form" novalidate>
@@ -1211,25 +1236,34 @@
           </details>
         </section>
         <section class="plugin-card skills-library mcp-manager" aria-labelledby="mcp-manager-heading">
-          <div class="skills-header"><div><h3 id="mcp-manager-heading">MCP Plugin Manager</h3><p class="panel-note">Connect reviewed tools from running MCP servers.</p></div><button id="mcp-manager-refresh" class="button secondary compact" type="button">Refresh</button></div>
-          <p class="panel-note">Supports Streamable HTTP over HTTPS or loopback HTTP. No package installation, local command execution or OAuth login. Brain remains separate.</p>
+          <div class="skills-header"><div><h3 id="mcp-manager-heading">MCP Plugin Manager</h3><p class="panel-note">Connect reviewed tools from local or remote MCP servers.</p></div><button id="mcp-manager-refresh" class="button secondary compact" type="button">Refresh</button></div>
+          <p class="panel-note">Supports Streamable HTTP and explicitly configured local stdio servers. No package installation or OAuth login. Brain remains separate.</p>
           <p id="mcp-manager-status" class="panel-note" role="status"></p>
           <div id="mcp-pending-review" class="worker-detail" hidden>
-            <p class="panel-note">An MCP catalog review is pending. Tool calls and catalog updates are deferred until approval, dismissal or expiry.</p>
+            <p class="panel-note">An MCP catalog review is pending. Other installed connections remain available.</p>
             <button id="mcp-dismiss-pending" class="button secondary compact" type="button">Dismiss pending review</button>
           </div>
           <div id="mcp-manager-list" class="skills-list"></div>
           <details id="mcp-manager-connect" class="goal-config">
             <summary>Connect MCP server</summary>
-            <label class="field"><span>Exact MCP endpoint</span><input id="mcp-manager-endpoint" type="url" maxlength="1024" autocomplete="off" placeholder="https://example.com/mcp"></label>
-            <label class="field"><span>Credential profile</span><select id="mcp-manager-profile"></select><small>Use an existing matching HTTPS profile from Integrations, or no authentication. Never paste credentials into the endpoint.</small></label>
+            <label class="field"><span>Transport</span><select id="mcp-manager-transport"><option value="http">Streamable HTTP</option><option value="stdio">Local stdio</option></select></label>
+            <div id="mcp-manager-http-fields" class="goal-config">
+              <label class="field"><span>Exact MCP endpoint</span><input id="mcp-manager-endpoint" type="url" maxlength="1024" autocomplete="off" placeholder="https://example.com/mcp"></label>
+              <label class="field"><span>Credential profile</span><select id="mcp-manager-profile"></select><small>Use an existing matching HTTPS profile from Integrations, or no authentication. Never paste credentials into the endpoint.</small></label>
+            </div>
+            <div id="mcp-manager-stdio-fields" class="goal-config" hidden>
+              <p class="panel-note">Inspecting starts the selected local program. Only use software you trust. Arguments are passed directly, without shell expansion. Do not put credentials in arguments.</p>
+              <label class="field"><span>Executable (absolute path)</span><input id="mcp-manager-executable" type="text" maxlength="4096" autocomplete="off"></label>
+              <label class="field"><span>Working directory (absolute path)</span><input id="mcp-manager-cwd" type="text" maxlength="4096" autocomplete="off"></label>
+              <label class="field"><span>Arguments (JSON array of strings)</span><textarea id="mcp-manager-args" rows="3" maxlength="8192" autocomplete="off">[]</textarea></label>
+            </div>
             <button id="mcp-manager-preview" class="button primary compact" type="button">Inspect tool catalog</button>
           </details>
           <section id="mcp-manager-review" class="skills-preview" hidden aria-labelledby="mcp-review-heading">
             <div class="skills-header"><h4 id="mcp-review-heading">Review MCP connection</h4><button id="mcp-review-close" class="button secondary compact" type="button">Dismiss review</button></div>
-            <p id="mcp-credential-changed" class="panel-note" hidden>Credential binding changed. Verify the intended account and select tool permissions again.</p><dl class="skills-provenance"><dt>Server</dt><dd id="mcp-review-server"></dd><dt>Endpoint</dt><dd id="mcp-review-endpoint"></dd><dt>Credential profile</dt><dd id="mcp-review-profile"></dd><dt>Catalog SHA-256</dt><dd id="mcp-review-hash"></dd></dl>
+            <p id="mcp-credential-changed" class="panel-note" hidden>Credential binding changed. Verify the intended account and select tool permissions again.</p><dl class="skills-provenance"><dt>Server</dt><dd id="mcp-review-server"></dd><dt>Connection</dt><dd id="mcp-review-endpoint"></dd><dt>Credential profile</dt><dd id="mcp-review-profile"></dd><dt>Catalog SHA-256</dt><dd id="mcp-review-hash"></dd></dl>
             <div class="skills-fields"><label class="field"><span>Plugin name</span><input id="mcp-review-label" maxlength="100" autocomplete="off"></label><label class="field"><span>Project scope</span><select id="mcp-review-project"></select></label></div>
-            <p class="panel-note">Select individual tools. All calls may change remote state, even if a provider claims read-only access. Arguments are sent to this exact endpoint.</p>
+            <p class="panel-note">Select individual tools. Calls may change local or remote state, even if a provider claims read-only access. Arguments are sent to the configured server.</p>
             <div id="mcp-review-tools" class="mcp-review-tools"></div>
             <label class="toggle-field compact-toggle"><div><span>Automatic catalog refresh</span><small>Refresh on an observed catalog change only if existing approved tools remain identical. New or changed grants require review. No periodic connection loop.</small></div><input id="mcp-review-auto" type="checkbox"></label>
             <button id="mcp-review-approve" class="button primary" type="button" disabled>Approve selected tools</button>

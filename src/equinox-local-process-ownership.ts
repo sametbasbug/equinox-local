@@ -75,16 +75,17 @@ export function createBackgroundProcessOwnershipAdapter({
     async createOwnedSet(): Promise<WindowsOwnedSet> {
       return createWindowsJobObjectLease({ platform });
     },
-    spawnSpec(command: string, args: readonly string[], env: ProcessEnv) {
+    spawnSpec(command: string, args: readonly string[], env: ProcessEnv, bidirectional = false) {
       const nativeGate: string | null = resolveWindowsNativeOwnedProcessGatePath();
       if (nativeGate) {
         return Object.freeze({
           command: nativeGate,
-          args: Object.freeze(["--owned-process-gate", command, ...args]),
+          args: Object.freeze([bidirectional ? "--owned-stdio-gate" : "--owned-process-gate", command, ...args]),
           env: Object.freeze({ ...env }),
           stdin: "pipe",
         });
       }
+      if (bidirectional) throw new Error("MCP stdio requires the packaged Windows native process gate.");
       return Object.freeze({
         command: equinoxLocalWindowsPowerShellPath(env),
         args: Object.freeze([
@@ -97,16 +98,17 @@ export function createBackgroundProcessOwnershipAdapter({
         stdin: "pipe",
       });
     },
-    async attachAndRelease(ownedSet: WindowsOwnedSet, child: OwnedChild) {
+    async attachAndRelease(ownedSet: WindowsOwnedSet, child: OwnedChild, stdioSignal?: AbortSignal) {
       const pid = child?.pid;
       if (!ownedSet || typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
         throw new Error("Windows owned process could not be attached before gate release.");
       }
       await ownedSet.assign(pid);
+      stdioSignal?.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
         child.stdin.write("EQUINOX_GO\n", (error) => error ? reject(error) : resolve());
       });
-      child.stdin.end();
+      if (!stdioSignal) child.stdin.end();
     },
     async ownedSetExists(ownedSet: WindowsOwnedSet | null | undefined) {
       if (!ownedSet) return false;

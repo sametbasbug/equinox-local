@@ -38,16 +38,18 @@ export function createBackgroundProcessOwnershipAdapter({ platform = process.pla
         async createOwnedSet() {
             return createWindowsJobObjectLease({ platform });
         },
-        spawnSpec(command, args, env) {
+        spawnSpec(command, args, env, bidirectional = false) {
             const nativeGate = resolveWindowsNativeOwnedProcessGatePath();
             if (nativeGate) {
                 return Object.freeze({
                     command: nativeGate,
-                    args: Object.freeze(["--owned-process-gate", command, ...args]),
+                    args: Object.freeze([bidirectional ? "--owned-stdio-gate" : "--owned-process-gate", command, ...args]),
                     env: Object.freeze({ ...env }),
                     stdin: "pipe",
                 });
             }
+            if (bidirectional)
+                throw new Error("MCP stdio requires the packaged Windows native process gate.");
             return Object.freeze({
                 command: equinoxLocalWindowsPowerShellPath(env),
                 args: Object.freeze([
@@ -60,16 +62,18 @@ export function createBackgroundProcessOwnershipAdapter({ platform = process.pla
                 stdin: "pipe",
             });
         },
-        async attachAndRelease(ownedSet, child) {
+        async attachAndRelease(ownedSet, child, stdioSignal) {
             const pid = child?.pid;
             if (!ownedSet || typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
                 throw new Error("Windows owned process could not be attached before gate release.");
             }
             await ownedSet.assign(pid);
+            stdioSignal?.throwIfAborted();
             await new Promise((resolve, reject) => {
                 child.stdin.write("EQUINOX_GO\n", (error) => error ? reject(error) : resolve());
             });
-            child.stdin.end();
+            if (!stdioSignal)
+                child.stdin.end();
         },
         async ownedSetExists(ownedSet) {
             if (!ownedSet)

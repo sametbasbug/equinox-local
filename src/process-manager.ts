@@ -6,8 +6,8 @@ type Waiter={resolve:()=>void;timer:ReturnType<typeof setTimeout>};
 type OwnerSet={assign?:(pid:number)=>Promise<unknown>;status?:()=>Promise<unknown>;terminate?:(n:number)=>Promise<unknown>;close?:()=>Promise<unknown>};
 type Owner={
  kind:string;implemented:boolean;detached:boolean;
- createOwnedSet?:(()=>Promise<OwnerSet>);spawnSpec?:(command:string,args:readonly string[],env:NodeJS.ProcessEnv)=>{command:string;args:readonly string[];env:NodeJS.ProcessEnv;stdin?:string};
- attachAndRelease?:(set:OwnerSet,child:ChildProcess)=>Promise<unknown>;
+ createOwnedSet?:(()=>Promise<OwnerSet>);spawnSpec?:(command:string,args:readonly string[],env:NodeJS.ProcessEnv,bidirectional?:boolean)=>{command:string;args:readonly string[];env:NodeJS.ProcessEnv;stdin?:string};
+ attachAndRelease?:(set:OwnerSet,child:ChildProcess,stdioSignal?:AbortSignal)=>Promise<unknown>;
  ownedSetExists:(target:OwnerSet|number)=>Promise<boolean>|boolean;
  signalOwnedSet:(target:OwnerSet|number,signal:string)=>Promise<unknown>|unknown;
  closeOwnedSet?:(set:OwnerSet)=>Promise<unknown>;
@@ -47,6 +47,7 @@ type LsofRow={pid:number|null;command:string;endpoint:string};
 
 import { randomUUID } from "node:crypto";
 import { spawn as nodeSpawn } from "node:child_process";
+import { once } from "node:events";
 import { createConnection } from "node:net";
 
 import { assertProcessOwnershipImplemented, createBackgroundProcessOwnershipAdapter } from "./equinox-local-process-ownership.js";
@@ -193,6 +194,7 @@ export function createProcessManager({
   onEvent = null,
 }:ProcessManagerOptions={}) {
   const sessions = new Map<string,Session>();
+  const mcpChannels = new Set<() => Promise<void>>();
   const processOwnership:Owner = (ownershipAdapter ?? createBackgroundProcessOwnershipAdapter({
     platform,
     arch,
@@ -449,6 +451,91 @@ export function createProcessManager({
     });
   };
 
+  const assertProcessCapacity = () => {
+    const activeCount = mcpChannels.size + [...sessions.values()].filter(session => session.running).length;
+    if (activeCount >= maxActiveProcesses) {
+      throw new Error(
+        `Aynı anda en fazla ${maxActiveProcesses} yönetilen süreç açık olabilir.`,
+      );
+    }
+  };
+
+  // Only the human-configured MCP transport uses these private pipes. They
+  // never enter the public process list, terminal buffers or event stream.
+  const openMcpStdio = async ({
+    executable, args, cwd,
+  }:{executable:string;args:readonly string[];cwd:string}, signal:AbortSignal) => {
+    signal.throwIfAborted();
+    assertProcessCapacity();
+    assertProcessOwnershipImplemented(processOwnership, "MCP stdio");
+    const stop = new AbortController();
+    const lifecycle = AbortSignal.any([signal, stop.signal]);
+    const windows = processOwnership.kind === "job-object";
+    const env:NodeJS.ProcessEnv = windows ? {} : {PATH:"/usr/bin:/bin:/usr/sbin:/sbin"};
+    for (const key of windows ?
+      ["SystemRoot","SystemDrive","WINDIR","USERPROFILE","APPDATA","LOCALAPPDATA","TEMP","TMP"] :
+      ["HOME","TMPDIR","LANG","LC_CTYPE"]) {
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
+    let child:ChildProcess|undefined;
+    let ownedSet:OwnerSet|undefined;
+    let released = false;
+    const launch = async () => {
+      const spec = windows ? processOwnership.spawnSpec!(executable,args,env,true) : {command:executable,args,env};
+      if (windows) ownedSet = await processOwnership.createOwnedSet!();
+      lifecycle.throwIfAborted();
+      const spawned = child = spawnImpl(spec.command,spec.args,{
+        cwd,env:spec.env,detached:processOwnership.detached,shell:false,windowsHide:windows,
+        stdio:["pipe","pipe","ignore"],
+      });
+      spawned.on("error",()=>{});
+      const {stdin,stdout} = spawned;
+      if (!stdin || !stdout) throw new Error("MCP stdio pipes are unavailable.");
+      stdin.on("error",()=>{});
+      stdout.on("error",()=>{});
+      await once(spawned,"spawn");
+      lifecycle.throwIfAborted();
+      if (windows) await processOwnership.attachAndRelease!(ownedSet!,spawned,lifecycle);
+      released = true;
+      lifecycle.throwIfAborted();
+      return {stdin,stdout};
+    };
+    let cleanup:Promise<void>|undefined;
+    const close = () => {
+      stop.abort();
+      return cleanup ??= startup.catch(()=>{}).then(async()=>{
+        try {
+          child?.stdin?.destroy();
+          child?.stdout?.destroy();
+          if (windows) {
+            try { if (!released) child?.kill(); }
+            finally { if (ownedSet) await processOwnership.closeOwnedSet!(ownedSet); }
+          } else if (child?.pid) {
+            try { await processOwnership.signalOwnedSet(child.pid,"SIGKILL"); }
+            catch (error) { if ((error as CodedError)?.code !== "ESRCH") throw error; }
+          }
+        } catch {
+          throw new Error("MCP stdio process cleanup could not be confirmed.");
+        } finally {
+          signal.removeEventListener("abort",abort);
+          mcpChannels.delete(close);
+        }
+      });
+    };
+    const abort = () => {void close().catch(()=>{});};
+    mcpChannels.add(close);
+    const startup = launch();
+    signal.addEventListener("abort",abort,{once:true});
+    try {
+      const pipes = await startup;
+      lifecycle.throwIfAborted();
+      return {...pipes,close};
+    } catch {
+      await close().catch(()=>{});
+      throw new Error("MCP stdio executable could not be started.");
+    }
+  };
+
   const start = async ({
     projectId,
     projectName,
@@ -460,15 +547,7 @@ export function createProcessManager({
     label,
     expectedPorts = [],
   }:StartOptions):Promise<PublicProcess> => {
-    const activeCount = [...sessions.values()].filter(
-      (session) => session.running,
-    ).length;
-
-    if (activeCount >= maxActiveProcesses) {
-      throw new Error(
-        `Aynı anda en fazla ${maxActiveProcesses} yönetilen süreç açık olabilir.`,
-      );
-    }
+    assertProcessCapacity();
 
     if (typeof command !== "string" || !command.trim()) {
       throw new Error("Başlatılacak komut gerekli.");
@@ -938,20 +1017,22 @@ export function createProcessManager({
       (session) => session.running,
     );
 
-    await Promise.all(
-      running.map((session) =>
+    await Promise.allSettled([
+      ...Array.from(mcpChannels,close=>close()),
+      ...running.map((session) =>
         stop({
           processId: session.id,
           force: false,
           timeoutMs: 1000,
           remove: false,
-        }).catch(() => {}),
+        }),
       ),
-    );
+    ]);
   };
 
   return Object.freeze({
     start,
+    openMcpStdio,
     list,
     readLogs,
     searchLogs,

@@ -14,9 +14,14 @@ type UiRemoteData = any;
 type UiDomControl = HTMLInputElement & HTMLSelectElement & HTMLDialogElement & HTMLMetaElement & HTMLAnchorElement;
 type ChatLoadState = "loading" | "ready" | "offline" | "failed";
 type UiState = Record<string, UiRemoteData>;
+type AssistantDraftSelection = {
+  id:string;
+  project:{projectId:string;name:string;folders:Array<{rootId:string;name:string;access:"project"|"read-only"}>}|null;
+  skills:Array<{id:string;name:string;sha256:string;projectId:string|null;updatedAt:string}>;
+};
 declare global {
   interface Window {
-    equinoxShell?: {returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<boolean>;cancelBrainReview:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:()=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean})=>Promise<{status:number;body:UiRemoteData}>};
+    equinoxShell?: {returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<boolean>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<boolean>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:()=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean})=>Promise<{status:number;body:UiRemoteData}>};
   }
 }
 const $ = (id:string) => document.getElementById(id) as UiDomControl;
@@ -566,7 +571,10 @@ function bindEmbeddedChatLayout() {
     renderChatLoadState(value);
   });
   const unsubscribeBudget = window.equinoxShell?.onNativeTurnBudget(renderNativeTurnBudget);
-  const unsubscribeTaskIdentity = window.equinoxShell?.onAssistantConversationChanged(invalidateAssistantTaskPanel);
+  const unsubscribeTaskIdentity = window.equinoxShell?.onAssistantConversationChanged(()=>{
+    invalidateAssistantTaskPanel();
+    closeAssistantDraftPanel();
+  });
   $("chat-provider-retry").addEventListener("click", () => {
     if (lastEmbeddedLayout) void window.equinoxShell?.retryEmbeddedChat().catch(() => renderChatLoadState("failed"));
     else syncEmbeddedChatLayout();
@@ -594,7 +602,7 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
   if (section === "brain" && state.pluginsLoaded && !state.plugins?.brain) return;
   const changed = state.activeSection !== section;
   state.activeSection = section;
-  if(section!=="chat"){closeBrainReview();closeAssistantTaskPanel();closeWorkspaceReview();closeTerminalDock();}
+  if(section!=="chat"){closeBrainReview();closeAssistantDraftPanel();closeAssistantTaskPanel();closeWorkspaceReview();closeTerminalDock();}
   const chatActive = section === "chat";
   const pluginsActive = section === "plugins";
   const localActive = !chatActive && !pluginsActive && section !== "setup";
@@ -604,6 +612,7 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
   $("control-center-nav").hidden = !localActive;
   $("chat-microphone-button").hidden = !chatActive;
   $("assistant-task-toggle").hidden = !chatActive || state.setupMode;
+  $("assistant-draft-toggle").hidden = !chatActive || state.setupMode || !window.equinoxShell?.prepareAssistantDraft;
   $("workspace-review-toggle").hidden=!chatActive||state.setupMode;
   $("terminal-dock-toggle").hidden=!chatActive||state.setupMode;
   renderBrainReviewAvailability();
@@ -3800,7 +3809,10 @@ function renderMcpManager(){
   $("mcp-dismiss-pending").disabled=blocked;
   $("mcp-manager-refresh").disabled=mcpManagerBusy;
   $("mcp-manager-preview").disabled=blocked||pending||!mcpManager;
-  $("mcp-manager-endpoint").disabled=blocked||pending;$("mcp-manager-profile").disabled=blocked||pending;
+  const local=$("mcp-manager-transport").value==="stdio";
+  $("mcp-manager-http-fields").hidden=local;
+  $("mcp-manager-stdio-fields").hidden=!local;
+  for(const id of ["transport","endpoint","profile","executable","cwd","args"])$("mcp-manager-"+id).disabled=blocked||pending;
   setText("mcp-manager-status",mcpManagerBusy?"Reading MCP connection…":mcpManagerStatus||(mcpManager?.busy?"MCP manager is busy. Refresh after the current call.":""));
   const list=$("mcp-manager-list");list.replaceChildren();
   for(const p of mcpManager?.plugins??[]){
@@ -3809,7 +3821,7 @@ function renderMcpManager(){
     const name=document.createElement("strong");name.textContent=p.label;
     const status=document.createElement("small"),labels:Record<string,string>={ready:p.enabled?"Enabled":"Disabled",review:"Needs review",unavailable:"Unavailable",uncertain:"Uncertain call"};
     status.textContent=[localizeUiText(labels[p.status]??"Unknown"),p.projectId??localizeUiText("All projects"),p.catalog.approvedCount+"/"+p.catalog.toolCount+" "+localizeUiText("approved tools"),localizeUiText(p.autoRefresh?"Auto refresh on":"Auto refresh off")].join(" · ");
-    const server=document.createElement("small");server.textContent=p.catalog.server.name+" "+p.catalog.server.version+" · "+p.endpoint+" · "+(p.profileId??localizeUiText("No authentication"));
+    const server=document.createElement("small");server.textContent=p.catalog.server.name+" "+p.catalog.server.version+" · "+(p.transport==="stdio"?localizeUiText("Local stdio")+" · "+p.executableName:p.endpoint+" · "+(p.profileId??localizeUiText("No authentication")));
     info.append(name,status,server);
     const observed=document.createElement("small");observed.textContent=localizeUiText("Observed")+": "+formatDate(p.observedAt);info.append(observed);
     if(p.last){const last=document.createElement("small");last.textContent=localizeUiText("Last call")+": "+p.last.tool+" #"+p.last.sequence+" · "+localizeUiText(({reserved:"Reserved",returned:"Returned",returned_error:"Returned error",ambiguous:"Unconfirmed"} as Record<string,string>)[p.last.status]??"Unknown");info.append(last);}
@@ -3853,7 +3865,7 @@ function showMcpReview(data:UiRemoteData,prior:UiRemoteData,revision:number){
   mcpReview=data;mcpReviewRevision=revision;
   $("mcp-credential-changed").hidden=!data.credentialChanged;
   $("mcp-review-server").textContent=data.catalog.server.name+" "+data.catalog.server.version;
-  $("mcp-review-endpoint").textContent=data.endpoint;
+  $("mcp-review-endpoint").textContent=data.transport==="stdio"?localizeUiText("Local stdio")+" · "+data.executableName:data.endpoint;
   setText("mcp-review-profile",data.profileId??"No authentication");$("mcp-review-hash").textContent=data.catalog.hash;
   $("mcp-review-label").value=prior?.label??data.catalog.server.name.slice(0,100);
   const project=$("mcp-review-project");project.replaceChildren();const all=document.createElement("option");all.value="";all.textContent=localizeUiText("All projects");project.append(all);
@@ -3868,7 +3880,7 @@ function showMcpReview(data:UiRemoteData,prior:UiRemoteData,revision:number){
     const row=document.createElement("div");row.className="mcp-review-tool";
     const label=document.createElement("label"),input=document.createElement("input"),name=document.createElement("strong");input.type="checkbox";input.value=tool.hash;input.dataset.supported=String(tool.supported);input.disabled=!tool.supported;input.checked=tool.supported&&data.approved.includes(tool.hash);name.textContent=tool.name;label.append(input,name);row.append(label);
     const desc=document.createElement("p");desc.textContent=tool.description||localizeUiText("No description supplied.");row.append(desc);
-    const hint=document.createElement("p");hint.textContent=localizeUiText(!tool.supported?"Unsupported schema; cannot grant this tool.":tool.annotations?.readOnlyHint===true?"Provider declares read-only; not independently verified.":"May modify remote state.");row.append(hint);
+    const hint=document.createElement("p");hint.textContent=localizeUiText(!tool.supported?"Unsupported schema; cannot grant this tool.":tool.annotations?.readOnlyHint===true?"Provider declares read-only; not independently verified.":"May modify local or remote state.");row.append(hint);
     const details=document.createElement("details"),summary=document.createElement("summary"),pre=document.createElement("pre");summary.textContent=localizeUiText("Tool schemas and annotations");pre.textContent=JSON.stringify({inputSchema:tool.inputSchema,outputSchema:tool.outputSchema,annotations:tool.annotations},null,2);details.append(summary,pre);row.append(details);list.append(row);
     input.addEventListener("change",updateMcpReviewApproval);
   }
@@ -3877,11 +3889,21 @@ function showMcpReview(data:UiRemoteData,prior:UiRemoteData,revision:number){
 async function previewMcpPlugin(prior:UiRemoteData=null,rebindCredential=false){
   if(mcpManagerBusy||!mcpManager||mcpManager.pendingReview||mcpReview)return;
   const endpoint=String($("mcp-manager-endpoint").value??"").trim(),profileId=String($("mcp-manager-profile").value??"")||null;
-  if(!prior&&!endpoint){setText("mcp-manager-status","Enter an exact MCP endpoint.");return;}
+  let connection:UiRemoteData={endpoint,profileId};
+  if(!prior&&$("mcp-manager-transport").value==="stdio"){
+    const executable=String($("mcp-manager-executable").value??"").trim();
+    const cwd=String($("mcp-manager-cwd").value??"").trim();
+    let args:unknown;
+    try{args=JSON.parse(String($("mcp-manager-args").value??"[]"));}catch{}
+    if(!executable||!cwd||!Array.isArray(args)||args.some(arg=>typeof arg!=="string")){
+      setText("mcp-manager-status","Enter the executable, working directory and a JSON array of strings.");return;
+    }
+    connection={stdio:{executable,args,cwd}};
+  }else if(!prior&&!endpoint){setText("mcp-manager-status","Enter an exact MCP endpoint.");return;}
   if(rebindCredential&&!window.confirm(localizeUiText("Inspect the current credential profile for this same endpoint? The account may have changed. Review the new binding and permissions before enabling.")))return;
   const revision=mcpManager.revision;mcpManagerBusy=true;mcpReview=null;mcpManagerStatus="";renderMcpManager();
   try{
-    const result=await mutationJson("/api/v1/workspace/mcp-plugins/preview","POST",{expectedRevision:revision,...(prior?{id:prior.id,...(rebindCredential?{rebindCredential:true}:{})}:{endpoint,profileId})});
+    const result=await mutationJson("/api/v1/workspace/mcp-plugins/preview","POST",{expectedRevision:revision,...(prior?{id:prior.id,...(rebindCredential?{rebindCredential:true}:{})}:connection)});
     mcpManager.pendingReview={token:result.preview.token,pluginId:prior?.id??null};
     showMcpReview(result.preview,prior,revision);
   }catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
@@ -3892,7 +3914,7 @@ async function approveMcpPlugin(){
   const approved=Array.from($("mcp-review-tools").querySelectorAll<HTMLInputElement>("input:checked")).map(i=>i.value);
   const payload={token:mcpReview.token,expectedRevision:mcpReviewRevision,label:String($("mcp-review-label").value??"").trim(),projectId:String($("mcp-review-project").value??"")||null,approved,autoRefresh:($("mcp-review-auto") as unknown as HTMLInputElement).checked};
   mcpManagerBusy=true;renderMcpManager();
-  try{mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/approve","POST",payload)).manager;mcpReview=null;$("mcp-review-tools").replaceChildren();mcpManagerStatus="Reviewed MCP tools enabled.";}
+  try{mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/approve","POST",payload)).manager;mcpReview=null;$("mcp-review-tools").replaceChildren();mcpManagerStatus="Reviewed MCP tools enabled."; $("mcp-manager-executable").value=""; $("mcp-manager-cwd").value=""; $("mcp-manager-args").value="[]";}
   catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
   finally{mcpManagerBusy=false;renderMcpManager();}
 }
@@ -4521,6 +4543,139 @@ function invalidateAssistantTaskPanel(){
   ++assistantTaskEpoch;
   if(!$("assistant-task-panel").hidden){clearAssistantTaskRecord("Checking task binding…");void refreshAssistantTaskPanel();}
 }
+
+let assistantDraftSelection:AssistantDraftSelection|null=null;
+let assistantDraftRevision=0;
+let assistantDraftPending=false;
+const assistantDraftUnconfirmed="Draft insertion was not confirmed. Check the conversation and draft before trying again.";
+const assistantDraftErrors=[
+  "Assistant draft context is unavailable.","Assistant skills are unavailable.",
+  "Open an idle signed-in Assistant conversation without attachments first.",
+  "Draft context expired. Reopen the panel.","Skill changed or is no longer enabled. Reopen the panel.",
+  "Project context changed or is unavailable. Reopen the panel.","Selected content exceeds the Assistant draft insertion limit.",
+  assistantDraftUnconfirmed,
+];
+function assistantDraftError(error:unknown){
+  const message=error instanceof Error?error.message:"";
+  return assistantDraftErrors.find(known=>message.endsWith(known))??"Assistant draft context is unavailable.";
+}
+function renderAssistantDraftSelection(){
+  const skill=assistantDraftSelection?.skills.find(item=>item.id===$("assistant-draft-skill").value);
+  const project=assistantDraftSelection?.project;
+  $("assistant-draft-project-select").disabled=assistantDraftPending;
+  $("assistant-draft-skill").disabled=assistantDraftPending||!assistantDraftSelection?.skills.length;
+  $("assistant-draft-project").disabled=assistantDraftPending||!project?.folders.length;
+  $("assistant-draft-add").disabled=assistantDraftPending||!assistantDraftSelection||(!skill&&!$("assistant-draft-project").checked);
+  if(skill){
+    const scope=skill.projectId?project?.name??skill.projectId:localizeUiText("All conversations");
+    $("assistant-draft-skill-detail").textContent=`${scope} · SKILL.md · SHA-256 ${skill.sha256.slice(0,12)}`;
+    $("assistant-draft-skill-detail").title=skill.sha256;
+  }else{
+    setText("assistant-draft-skill-detail",assistantDraftSelection?.skills.length?"":"No enabled skills for this conversation.");
+    $("assistant-draft-skill-detail").title="";
+  }
+}
+function closeAssistantDraftPanel(){
+  if($("assistant-draft-panel").hidden)return;
+  ++assistantDraftRevision;
+  assistantDraftSelection=null;
+  assistantDraftPending=false;
+  $("assistant-draft-panel").hidden=true;
+  $("assistant-draft-toggle").setAttribute("aria-expanded","false");
+  $("assistant-draft-fields").hidden=true;
+  $("assistant-draft-skill").replaceChildren();
+  $("assistant-draft-project").checked=false;
+  $("assistant-draft-folders").replaceChildren();
+  setText("assistant-draft-status","");
+  renderAssistantDraftSelection();
+  void window.equinoxShell?.cancelAssistantDraft().catch(()=>{});
+  syncEmbeddedChatLayout();
+}
+async function toggleAssistantDraftPanel(){
+  if(!$("assistant-draft-panel").hidden){closeAssistantDraftPanel();return;}
+  const bridge=window.equinoxShell;
+  if($("assistant-draft-toggle").hidden||!bridge?.prepareAssistantDraft)return;
+  closeBrainReview();
+  $("assistant-draft-panel").hidden=false;
+  $("assistant-draft-toggle").setAttribute("aria-expanded","true");
+  const select=$("assistant-draft-project-select");
+  select.replaceChildren(new Option(localizeUiText("No project"),""));
+  for(const [id,project] of Object.entries((state.config?.projects??{}) as Record<string,UiRemoteData>))
+    select.append(new Option(project.name+" ("+id+")",id));
+  $("assistant-draft-close").focus();
+  await loadAssistantDraftContext();
+}
+async function loadAssistantDraftContext(){
+  const bridge=window.equinoxShell;
+  if(!bridge?.prepareAssistantDraft||$("assistant-draft-panel").hidden)return;
+  const revision=++assistantDraftRevision;
+  assistantDraftSelection=null;
+  assistantDraftPending=true;
+  $("assistant-draft-fields").hidden=true;
+  $("assistant-draft-skill").replaceChildren();
+  $("assistant-draft-folders").replaceChildren();
+  $("assistant-draft-project").checked=false;
+  renderAssistantDraftSelection();
+  setText("assistant-draft-status","Checking available skills and project context…");
+  syncEmbeddedChatLayout();
+  try{
+    const selection=await bridge.prepareAssistantDraft(String($("assistant-draft-project-select").value)||null);
+    if(revision!==assistantDraftRevision)return;
+    assistantDraftSelection=selection;
+    const project=selection.project;
+    $("assistant-draft-skill").append(new Option(localizeUiText("Choose a skill"),""),
+      ...selection.skills.map(skill=>new Option(
+        selection.skills.some(other=>other!==skill&&other.name===skill.name)
+          ?`${skill.name} · ${skill.projectId??localizeUiText("All conversations")} · ${skill.id.slice(-8)}`:skill.name,
+        skill.id)));
+    if(project?.folders.length){
+      $("assistant-draft-project-detail").textContent=`${project.name} [${project.projectId}]`;
+      for(const folder of project.folders){
+        const item=document.createElement("li");
+        item.textContent=`${folder.name} [${folder.rootId}] · ${localizeUiText(folder.access==="project"?"Project":"Read only")}`;
+        $("assistant-draft-folders").append(item);
+      }
+    }else{
+      setText("assistant-draft-project-detail",project?"No related folders for this project.":"Project context is unavailable for this conversation.");
+    }
+    $("assistant-draft-fields").hidden=false;
+    setText("assistant-draft-status",selection.skills.length||project?.folders.length?"Review the resulting draft before sending.":"");
+  }catch(error){
+    if(revision===assistantDraftRevision)setText("assistant-draft-status",assistantDraftError(error));
+  }finally{
+    if(revision===assistantDraftRevision){
+      assistantDraftPending=false;
+      renderAssistantDraftSelection();
+      syncEmbeddedChatLayout();
+    }
+  }
+}
+async function appendAssistantDraft(){
+  const bridge=window.equinoxShell;
+  if(!bridge||!assistantDraftSelection||$("assistant-draft-add").disabled)return;
+  const revision=assistantDraftRevision;
+  const request={id:assistantDraftSelection.id,skillId:$("assistant-draft-skill").value||null,includeProject:$("assistant-draft-project").checked};
+  assistantDraftPending=true;
+  renderAssistantDraftSelection();
+  setText("assistant-draft-status","Checking selected context…");
+  try{
+    if(!await bridge.appendAssistantDraft(request))throw new Error(assistantDraftUnconfirmed);
+    if(revision===assistantDraftRevision){
+      closeAssistantDraftPanel();
+      showToast("Context added to draft. Review before sending.");
+    }
+  }catch(error){
+    if(revision===assistantDraftRevision){
+      assistantDraftSelection=null;
+      assistantDraftPending=false;
+      $("assistant-draft-fields").hidden=true;
+      renderAssistantDraftSelection();
+      setText("assistant-draft-status",assistantDraftError(error));
+      syncEmbeddedChatLayout();
+    }
+  }
+}
+
 let brainReviewId:string|null=null;
 let brainReviewRevision=0;
 let brainReviewBusy=false;
@@ -4552,6 +4707,7 @@ function toggleBrainReview(){
   closeWorkspaceReview();
   if(!$("brain-review-panel").hidden){closeBrainReview();return;}
   if($("brain-review-toggle").hidden)return;
+  closeAssistantDraftPanel();
   $("brain-review-panel").hidden=false;$("brain-review-toggle").setAttribute("aria-expanded","true");
   $("brain-review-query").focus();syncEmbeddedChatLayout();
 }
@@ -6259,6 +6415,7 @@ function bindEvents() {
   $("connector-refresh-disable").addEventListener("click",()=>void saveConnectorRefresh(true));
   for(const id of ["context","url","enabled"])$("connector-refresh-"+id).addEventListener("input",renderConnectorRefresh);
   $("mcp-manager-refresh").addEventListener("click",()=>void refreshMcpManager());
+  $("mcp-manager-transport").addEventListener("change",renderMcpManager);
   $("mcp-manager-preview").addEventListener("click",()=>void previewMcpPlugin());
   $("mcp-review-close").addEventListener("click",()=>void dismissMcpReview());
   $("mcp-dismiss-pending").addEventListener("click",()=>void dismissMcpReview());
@@ -6282,6 +6439,12 @@ function bindEvents() {
   $("brain-write").addEventListener("click", () => { void changeBrainWrite(); });
   $("brain-vault-form").addEventListener("submit",submitBrainVault);
   $("brain-review-toggle").addEventListener("click",toggleBrainReview);
+  $("assistant-draft-toggle").addEventListener("click",()=>void toggleAssistantDraftPanel());
+  $("assistant-draft-close").addEventListener("click",()=>{closeAssistantDraftPanel();$("assistant-draft-toggle").focus();});
+  $("assistant-draft-project-select").addEventListener("change",()=>void loadAssistantDraftContext());
+  $("assistant-draft-skill").addEventListener("change",renderAssistantDraftSelection);
+  $("assistant-draft-project").addEventListener("change",renderAssistantDraftSelection);
+  $("assistant-draft-add").addEventListener("click",()=>void appendAssistantDraft());
   $("task-history-details").addEventListener("toggle",()=>{void refreshTaskHistory();});
   $("task-history-refresh").addEventListener("click",()=>{void refreshTaskHistory();});
   $("terminal-dock-toggle").addEventListener("click",toggleTerminalDock);

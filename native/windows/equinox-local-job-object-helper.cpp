@@ -408,17 +408,35 @@ bool EnsureInheritedWindowlessConsole() {
   return SUCCEEDED(hr) && (result == 1 || result == 2);
 }
 
+// Read exactly the gate token. Buffered console/CRT reads could consume
+// protocol bytes from the pipe inherited by the child.
+bool ReadStdioGateSignal() {
+  const char token[] = "EQUINOX_GO\n";
+  HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+  for (size_t i = 0; i < sizeof(token) - 1; ++i) {
+    char byte{};
+    DWORD read{};
+    if (!ReadFile(input, &byte, 1, &read, nullptr) || read != 1 || byte != token[i]) return false;
+  }
+  return true;
+}
+
 // The GUI-subsystem helper is assigned to the Job Object before it receives GO.
 // A child created here cannot escape the owned job and needs no console window.
-int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false) {
+int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, bool stdioGate = false) {
   if (argc < 3) return 127;
-  std::string signal;
-  if (!std::getline(std::cin, signal) || signal != "EQUINOX_GO") return 125;
-  std::wstring command = ResolveGateCommand(argv[2]);
+  if (stdioGate) {
+    if (!ReadStdioGateSignal()) return 125;
+  } else {
+    std::string signal;
+    if (!std::getline(std::cin, signal) || signal != "EQUINOX_GO") return 125;
+  }
+  std::wstring command = stdioGate ? argv[2] : ResolveGateCommand(argv[2]);
   if (command.empty()) { std::cerr << "Native gate executable not found.\n"; return 127; }
   auto dot = command.find_last_of(L'.');
   std::wstring extension = dot == std::wstring::npos ? L"" : command.substr(dot);
   for (auto& ch : extension) ch = static_cast<wchar_t>(towlower(ch));
+  if (stdioGate && extension != L".exe") return 127;
   const bool batch = extension == L".cmd" || extension == L".bat";
   std::wstring line;
   if (batch) {
@@ -452,9 +470,15 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false) {
     }
   }
   SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-  HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                             &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (input == INVALID_HANDLE_VALUE) {
+  HANDLE input = INVALID_HANDLE_VALUE;
+  if (stdioGate) {
+    if (!DuplicateHandle(current, GetStdHandle(STD_INPUT_HANDLE), current, &input, 0, TRUE, DUPLICATE_SAME_ACCESS))
+      input = INVALID_HANDLE_VALUE;
+  } else {
+    input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  }
+  if (input == INVALID_HANDLE_VALUE || !input) {
     std::cerr << "Native gate cannot open stdin.\n";
     for (HANDLE handle : streams) if (handle) CloseHandle(handle);
     return 127;
@@ -471,7 +495,7 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false) {
   // Unsupported Windows builds retain the previous no-window fallback.
   const DWORD creationFlags = EnsureInheritedWindowlessConsole() ? 0 : CREATE_NO_WINDOW;
   PROCESS_INFORMATION child{};
-  const BOOL created = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
+  const BOOL created = CreateProcessW(stdioGate ? command.c_str() : nullptr, line.data(), nullptr, nullptr, TRUE,
                                       creationFlags, nullptr, nullptr, &startup, &child);
   DWORD createError = created ? ERROR_SUCCESS : GetLastError();
   CloseHandle(input);
@@ -502,6 +526,7 @@ int wmain(int argc, wchar_t* argv[]) {
   if (argc == 2 && std::wstring(argv[1]) == L"--inspect-owned-wpf") return InspectOwnedWpfProcess();
   if (argc >= 2 && std::wstring(argv[1]) == L"--owned-process-gate") return RunOwnedProcessGate(argc, argv);
   if (argc >= 2 && std::wstring(argv[1]) == L"--owned-runtime-gate") return RunOwnedProcessGate(argc, argv, true);
+  if (argc >= 2 && std::wstring(argv[1]) == L"--owned-stdio-gate") return RunOwnedProcessGate(argc, argv, false, true);
   if (argc >= 2 && std::wstring(argv[1]) == L"--verify-private-state") return VerifyPrivateStateAcl(argc, argv);
   if (argc != 1) return 12;
   HANDLE job = CreateJobObjectW(nullptr, nullptr);

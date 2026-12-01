@@ -2368,6 +2368,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             return Object.hasOwn(PROJECT_DEFINITIONS, id) && Object.hasOwn(saved, id) && saved[id].root === PROJECT_DEFINITIONS[id]?.root;
         },
         assertMutationAllowed: () => agentControl.assertMutationAllowed("reviewed_mcp_plugin"),
+        openStdio: (config, signal) => processManager.openMcpStdio(config, signal),
     });
     const connectorRefresh = createConnectorRefresh({
         stateRoot: runtimePlatformPaths.stateRoot,
@@ -2549,6 +2550,18 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         applyDoctorRepair: applyControlCenterDoctorRepair,
         getActivity: getControlCenterActivity,
         getAssistantTask: getAssistantTaskSnapshot,
+        getAssistantProjectContext: async (id) => {
+            const live = Object.hasOwn(PROJECT_DEFINITIONS, id) ? PROJECT_DEFINITIONS[id] : undefined;
+            const saved = equinoxLocalConfigManager.snapshot().config;
+            if (!live || !Object.hasOwn(saved.projects, id) || saved.projects[id]?.root !== live.root)
+                return null;
+            const project = await resolveProjectContext(id);
+            if (isProtectedAgentPath(project.rootRealPath))
+                return null;
+            const related = await inspectRelatedFolders({ project, activeProjects: PROJECT_DEFINITIONS, savedProjects: saved.projects,
+                activeRoots: FILE_ROOT_DEFINITIONS, savedRoots: saved.fileRoots, resolveRoot: resolveFileRootContext, isProtectedPath: isProtectedAgentPath });
+            return { projectId: id, name: live.name, folders: related.folders.flatMap(row => row.status === "available" && "name" in row ? [{ rootId: row.rootId, name: row.name, access: row.access }] : []) };
+        },
         getUpdateStatus: async () => getCombinedUpdateStatus(),
         getOnboardingStatus: getControlCenterOnboardingStatus,
         getTasks: async () => taskCapsuleStore.list({ limit: 50 }),
