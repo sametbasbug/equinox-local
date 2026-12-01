@@ -29,6 +29,7 @@ type Continuation = {
   target: BrowserTarget | null;
   chainId: string | null;
   hop: number;
+  goalDirected?: boolean;
 };
 type Task = {
   taskId: string;
@@ -62,7 +63,7 @@ type CapsuleStore = {
   read: (taskId: string) => Promise<unknown>;
   bindChat: (args: {taskId: string; binding: BoundChat}) => Promise<unknown>;
   rebindChat: (args: {taskId: string; expectedBinding: BoundChat | null; binding: BoundChat}) => Promise<unknown>;
-  armContinuation: (args: {taskId: string; ttlMinutes: number; chainId: string | null; hop: number; target: BrowserTarget; expectedRevision?: number|undefined; steeringOnly?:boolean;scheduledOccurrenceId?:string|undefined}) => Promise<Task>;
+  armContinuation: (args: {taskId: string; ttlMinutes: number; chainId: string | null; hop: number; target: BrowserTarget; expectedRevision?: number|undefined; steeringOnly?:boolean;goalDirected?:boolean;scheduledOccurrenceId?:string|undefined}) => Promise<Task>;
   queuedSteeringTasks: () => Promise<string[]>;
   cancelContinuation: (taskId: string, reason: string, expectedContinuationId?: string) => Promise<unknown>;
   expireContinuation: (taskId: string, continuationId: string) => Promise<unknown>;
@@ -96,7 +97,7 @@ type ControllerOptions = {
 };
 type AutoContinueController = {
   arm: (args: {taskId: string; ttlMinutes?: number}) => Promise<Task>;
-  armBound: (args: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext; expectedRevision?: number|undefined; expectedBinding?: BoundChat; steeringOnly?:boolean; scheduledOccurrenceId?:string}) => Promise<Task>;
+  armBound: (args: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext; expectedRevision?: number|undefined; expectedBinding?: BoundChat; steeringOnly?:boolean; goalDirected?:boolean; scheduledOccurrenceId?:string}) => Promise<Task>;
   cancel: (taskId: string, reason?: string) => Promise<unknown>;
   pollSteering: () => Promise<void>;
   start: () => Promise<{resumed: number; retired: number}>;
@@ -571,7 +572,7 @@ export function createAutoContinueController({
       const instructions=reservation.steering?.items.filter(item=>item.status==="reserved"&&item.reservationId===continuationId)??[];
       // Read the authoritative objective from the Capsule, not a
       // second copy in the prompt; preserve the 2000-character sender bound.
-      const goalInstruction=reservation.goal?.pendingDelivery===continuationId?"\n\nGoal mode: read the saved goal/report. Follow its next step and limits. Save a checkpoint without auto_continue, then task_goal_report. Arm only if permitted; stop if met, blocked, uncertain or exhausted.":"";
+      const goalInstruction=reservation.goal?.pendingDelivery===continuationId?"\n\nGoal Mode: work toward the human-defined objective saved in this task. Save a checkpoint with remaining work if another turn is needed. Finish the task when the objective is met. If blocked or uncertain, explain why and wait for the human.":"";
       const prompt=continuationPrompt(taskId,reservation.checkpointRevision)+goalInstruction+(instructions.length
         ? "\n\nAdditional instructions from the human (in order):\n"+instructions.map((item,index)=>String(index+1)+". "+item.text).join("\n")
         : "");
@@ -602,10 +603,6 @@ export function createAutoContinueController({
     } catch (error) {
       const current = await store.readInternal(taskId).catch(() => null);
       if((error as {code?:string})?.code==="TASK_ADMISSION_QUEUED"&&current?.continuation?.continuationId===continuationId&&current.continuation.status==="armed"){
-        if(queuedSteeringArm){
-          await cancelForReason(taskId,continuationId,"chat_capacity_waiting");
-          return;
-        }
         quietSince.delete(continuationId);
         schedule(taskId,continuationId,Math.max(pollMs,1200));
         return;
@@ -623,13 +620,13 @@ export function createAutoContinueController({
     }
   };
 
-  const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision, steeringOnly=false, scheduledOccurrenceId }: {taskId: string; ttlMinutes?: number; resolver: (taskId: string) => Promise<BrowserTarget>; expectedRevision?:number|undefined;steeringOnly?:boolean;scheduledOccurrenceId?:string|undefined}): Promise<Task> => {
+  const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision, steeringOnly=false, goalDirected=false, scheduledOccurrenceId }: {taskId: string; ttlMinutes?: number; resolver: (taskId: string) => Promise<BrowserTarget>; expectedRevision?:number|undefined;steeringOnly?:boolean;goalDirected?:boolean;scheduledOccurrenceId?:string|undefined}): Promise<Task> => {
     agentControl.assertMutationAllowed("continuation_arm");
     const task = await store.readInternal(taskId);
     if (task.status !== "active") throw new Error("Only an active Task Capsule can arm Auto Continue.");
     if(expectedRevision!==undefined&&task.checkpointRevision!==expectedRevision)throw new Error("The checkpoint changed before continuation was armed.");
     const previous = task.continuation;
-    const continuingChain = !scheduledOccurrenceId && previous?.status === "delivered" && previous.chainId;
+    const continuingChain = !scheduledOccurrenceId && previous?.status === "delivered" && Boolean(previous.goalDirected)===goalDirected && previous.chainId;
     const hop = continuingChain ? previous.hop + 1 : 1;
     const maxChainHops = getMaxChainHops();
     if (!Number.isInteger(maxChainHops) || maxChainHops < 1 || maxChainHops > 100) throw new Error("Auto Continue max-hop setting is invalid.");
@@ -637,15 +634,15 @@ export function createAutoContinueController({
     const target = await resolver(taskId);
     if(stopped)throw new Error("Auto Continue is stopped.");
     agentControl.assertMutationAllowed("continuation_arm");
-    const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision, steeringOnly, scheduledOccurrenceId });
+    const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision, steeringOnly, goalDirected, scheduledOccurrenceId });
     schedule(taskId, armed.continuation!.continuationId);
     return armed;
   };
   const arm = async ({ taskId, ttlMinutes = 15 }: {taskId: string; ttlMinutes?: number} = {} as {taskId:string}) => armWithResolver({ taskId, ttlMinutes, resolver: async () => resolveTarget() });
-  const armBound: AutoContinueController["armBound"] = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, expectedBinding, steeringOnly=false, scheduledOccurrenceId }) => {
-    const exact=expectedRevision!==undefined||steeringOnly;
-    return armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, scheduledOccurrenceId, resolver: async id=>{
-      const target=await resolveBoundTarget(id,preferredContext,exact,exact);
+  const armBound: AutoContinueController["armBound"] = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, expectedBinding, steeringOnly=false, goalDirected=false, scheduledOccurrenceId }) => {
+    const exact=expectedRevision!==undefined||steeringOnly||goalDirected;
+    return armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, goalDirected, scheduledOccurrenceId, resolver: async id=>{
+      const target=await resolveBoundTarget(id,preferredContext,exact,exact&&!goalDirected);
       if(expectedBinding&&(target.browserContext!==expectedBinding.browserContext||target.browserInstanceId!==expectedBinding.browserInstanceId||
           target.tabId!==expectedBinding.tabId||target.conversationId!==expectedBinding.conversationId||target.canonicalUrl!==expectedBinding.canonicalUrl))
         throw new Error("The saved conversation changed before continuation was armed.");

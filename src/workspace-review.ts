@@ -58,12 +58,25 @@ export function createWorkspaceReview({resolveProject,gitPath,isProtectedPath}:{
       }
       if(filters.size>32)throw new Error("Git filter configuration exceeds the review limit.");
       for(const name of filters)for(const property of ["clean","smudge","process","required"])config.push("-c","filter."+name+"."+property+"="+(property==="required"?"false":""));
-      const top=await run(["rev-parse","--show-toplevel"],4096);
-      if(path.relative(root,await fs.realpath(top.trim()))!=="")throw new Error("Git project root changed.");
-      const getHead=async()=>{const head=(await run(["rev-parse","--verify","HEAD"],4096)).trim();if(!hex.test(head))throw new Error("Review needs a committed Git baseline.");return head;};
-      const head=await getHead(),base=input.base||head;
-      if(!hex.test(base)||(await run(["cat-file","-t",base],4096)).trim()!=="commit")throw new Error("Review baseline must be an exact local commit.");
-      const flags=["--no-ext-diff","--no-textconv","--no-renames","--ignore-submodules=all","--no-color"];
+      const top=await fs.realpath((await run(["rev-parse","--show-toplevel"],4096)).trim());
+      const relative=path.relative(top,root);
+      if(relative===".."||relative.startsWith(".."+path.sep)||path.isAbsolute(relative))throw new Error("Git project root changed.");
+      const prefix=relative?relative.split(path.sep).join("/")+"/":"";
+      const resolveCommit=async(ref:string):Promise<string|null>=>{
+        if(!ref||ref.length>200||/[\u0000-\u0020\u007f]/u.test(ref)||ref.startsWith("-"))throw new Error("Choose a local Git branch or commit.");
+        try{
+          const commit=(await run(["rev-parse","--verify","--quiet","--end-of-options",ref+"^{commit}"],4096)).trim();
+          return hex.test(commit)?commit:null;
+        }catch(error){
+          if((error as {code?:unknown}).code===1)return null;
+          throw error;
+        }
+      };
+      const getHead=()=>resolveCommit("HEAD");
+      const head=await getHead(),base=input.base?await resolveCommit(input.base):head;
+      if(input.base&&!base)throw new Error("The selected local Git branch or commit is unavailable.");
+      const compare=base?[base]:["--cached"];
+      const flags=["--no-ext-diff","--no-textconv","--no-renames","--ignore-submodules=all","--no-color","--relative"];
       const safePath=async(file:string):Promise<{absolute:string;stamp:string;exists:boolean}|null>=>{
         if(invalidPath(file)||sensitivePath(file))return null;
         let absolute=root;
@@ -90,12 +103,13 @@ export function createWorkspaceReview({resolveProject,gitPath,isProtectedPath}:{
         return null;
       };
       async function snapshot(){
-        const status=await run(["status","--porcelain=v1","-z","--untracked-files=all","--no-renames","--ignore-submodules=all"]);
-        const stats=await run(["diff",...flags,"--numstat","-z",base,"--"]);
+        const status=await run(["status","--porcelain=v1","-z","--untracked-files=all","--no-renames","--ignore-submodules=all","--","."]);
+        const stats=await run(["diff",...flags,"--numstat","-z",...compare,"--","."]);
         const statuses=new Map<string,string>(),counts=new Map<string,[number|null,number|null]>();
         for(const entry of status.split("\0").filter(Boolean)){
           if(entry.length<4||entry[2]!==" ")throw new Error("Git status could not be interpreted safely.");
-          statuses.set(entry.slice(3),entry.slice(0,2));
+          const name=entry.slice(3);
+          if(name.startsWith(prefix))statuses.set(name.slice(prefix.length),entry.slice(0,2));
         }
         for(const entry of stats.split("\0").filter(Boolean)){
           const match=/^([0-9]+|-)\t([0-9]+|-)\t([\s\S]+)$/u.exec(entry);
@@ -133,7 +147,7 @@ export function createWorkspaceReview({resolveProject,gitPath,isProtectedPath}:{
         const {data}=await readBoundedNormalFile(file.absolute,{maxBytes:MAX_PATCH_BYTES/2,encoding:"utf8",requireSingleLink:true,label:"Review file"});
         patch="Untracked file (not in Git baseline)\n"+data.split("\n").map(line=>"+"+line).join("\n");
       }else{
-        patch=await run(["diff",...flags,"--unified=3",base,"--",row.path],MAX_PATCH_BYTES);
+        patch=await run(["diff",...flags,"--unified=3",...compare,"--",row.path],MAX_PATCH_BYTES);
       }
       const after=await snapshot();
       if(after.snapshot!==before.snapshot)return {...scope,...after,stale:true,patch:null};

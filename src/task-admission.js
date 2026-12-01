@@ -1,9 +1,9 @@
 const validDate = (value) => typeof value === "string" && Number.isFinite(Date.parse(value));
 function normalizeBridge(bridge) {
     if (!bridge || typeof bridge !== "object" || !/^chatop-[a-z0-9-]{6,80}$/u.test(bridge.id) ||
-        !["start", "send"].includes(bridge.kind) || !["reserved", "ambiguous"].includes(bridge.status) || !validDate(bridge.reservedAt))
+        !["start", "send"].includes(bridge.kind) || !["reserved", "ambiguous"].includes(bridge.status) || !validDate(bridge.reservedAt) || (bridge.waking !== undefined && (bridge.waking !== true || bridge.kind !== "send")))
         throw new Error("Stored managed chat reservation is invalid.");
-    return { id: bridge.id, kind: bridge.kind, status: bridge.status, reservedAt: bridge.reservedAt };
+    return { id: bridge.id, kind: bridge.kind, status: bridge.status, reservedAt: bridge.reservedAt, ...(bridge.waking ? { waking: true } : {}) };
 }
 export function admissionError(message, code) { return Object.assign(new Error(message), { code }); }
 export function normalizeAdmission(value) {

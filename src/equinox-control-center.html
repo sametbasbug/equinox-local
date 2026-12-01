@@ -628,7 +628,6 @@
                 <div class="managed-admission-actions">
                   <button id="task-admission-start" class="button primary compact" type="button" hidden>Start worker</button>
                   <button id="task-admission-sleep" class="button secondary compact" type="button">Sleep worker</button>
-                  <button id="task-admission-wake" class="button secondary compact" type="button">Wake worker</button>
                 </div>
                 <p id="task-admission-note" class="panel-note" role="status"></p>
               </section>
@@ -660,7 +659,6 @@
                   <div id="task-goal-budget" class="goal-budget"></div>
                   <p id="task-goal-next" class="worker-brief" hidden></p>
                   <div class="managed-admission-actions">
-                    <button id="task-goal-copy" class="button secondary compact" type="button">Copy goal instructions</button>
                     <button id="task-goal-pause" class="button secondary compact" type="button">Pause goal</button>
                     <button id="task-goal-resume" class="button secondary compact" type="button">Resume goal</button>
                     <button id="task-goal-stop" class="button secondary compact" type="button">Stop goal</button>
@@ -669,13 +667,8 @@
                 <details id="task-goal-config" class="goal-config" hidden>
                   <summary>Configure goal</summary>
                   <label class="field"><span>Goal objective</span><textarea id="task-goal-input" rows="3" maxlength="1600"></textarea></label>
-                  <div class="goal-limit-fields">
-                    <label class="field"><span>Additional turns</span><input id="task-goal-turn-limit" type="number" min="1" max="20" step="1" value="5"></label>
-                    <label class="field"><span>Delivery attempts</span><input id="task-goal-attempt-limit" type="number" min="1" max="40" step="1" value="8"></label>
-                    <label class="field"><span>Minutes</span><input id="task-goal-time-limit" type="number" min="5" max="240" step="1" value="30"></label>
-                  </div>
                   <button id="task-goal-configure" class="button primary compact" type="button">Enable Goal Mode</button>
-                  <p class="panel-note">The time limit includes pauses. Existing manual conversations are not started automatically.</p>
+                  <p class="panel-note">Goal follow-ups use the saved conversation and Auto Continue limits.</p>
                 </details>
               </section>
               <section id="task-worker-section" class="worker-card" aria-labelledby="task-worker-heading" hidden>
@@ -822,7 +815,7 @@
             <p class="panel-note">Project-wide changes, not attributed to this conversation. Custom Git filters are disabled.</p>
             <label class="field"><span>Git project</span><select id="workspace-review-project"></select></label>
             <details class="workspace-review-baseline"><summary>Comparison baseline</summary>
-              <label class="field"><span>Local commit SHA (optional)</span><input id="workspace-review-base" maxlength="64" autocomplete="off" placeholder="HEAD"></label>
+              <label class="field"><span>Local branch or commit (optional)</span><input id="workspace-review-base" maxlength="200" autocomplete="off" placeholder="HEAD"></label>
               <p class="panel-note">Blank compares with current HEAD. Include a full commit SHA to inspect older changes.</p>
             </details>
             <button id="workspace-review-refresh" class="button primary compact" type="button">Refresh changes</button>
@@ -1132,8 +1125,9 @@
           </label>
           <label class="field">
             <span>Concurrent managed chats</span>
-            <input id="managed-chat-limit" type="number" min="0" max="12" step="1" inputmode="numeric">
-            <small>Default 3. Limits automatic sends while saved chats are working. Set to 0 to turn the limit off.</small>
+            <input id="managed-chat-limit" type="number" min="0" max="10" step="1" inputmode="numeric">
+            <small>Default 0 (off). Limits automatic deliveries and worker sends while chats are working.</small>
+            <small id="managed-chat-occupancy"></small>
           </label>
           <label class="field">
             <span>Concurrent workers</span>

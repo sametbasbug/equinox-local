@@ -1852,20 +1852,57 @@ const workflowManager:RuntimeBoundary = createWorkflowManager({
   onEvent: recordRuntimeEvent,
 });
 await workflowManager.initialize();
+// Observe open chats through the existing bridge. A failed or stale read is
+// incomplete coverage, and cannot turn an unknown chat into an observed idle one.
+let chatActivityRead: ReturnType<typeof readChatActivity> | undefined;
+async function readChatActivity(){
+  const working=new Set<string>();
+  const snapshot=continuityBridge.snapshot();
+  const native=nativeChatChannel.current();
+  const nativeContext=snapshot.contexts?.native;
+  const nativeInstance=nativeContext?.extension?.instanceId??nativeContext?.host?.instanceId;
+  if(nativeInstance&&native?.state.generationActive===true&&native.state.conversationId)
+    working.add(JSON.stringify(["native",nativeInstance,native.state.conversationId]));
+  const coverage=await Promise.all((["agent","user"] as const).map(async browserContext=>{
+    const context=snapshot.contexts?.[browserContext];
+    const instance=context?.extension?.instanceId??context?.host?.instanceId;
+    if(!context?.ready||!instance)return false;
+    try{
+      const tabs=await continuityBridge.call("tabs.list",{},{context:browserContext,timeoutMs:1500}) as RuntimeBoundary[];
+      const candidates=tabs.flatMap(tab=>{
+        const route=typeof tab.url==="string"&&tab.url.match(/^https:\/\/chatgpt\.com\/(?:g\/[A-Za-z0-9_-]+\/)?c\/([A-Za-z0-9_-]+)\/?$/u);
+        const tabId=tab.id??tab.tabId;
+        return route&&Number.isSafeInteger(tabId)?[{tabId,conversationId:route[1],canonicalUrl:tab.url.replace(/\/$/u,"")}]:[];
+      });
+      const observed=await Promise.all(candidates.slice(0,30).map(async tab=>{
+        try{
+          const state=await continuityBridge.call("continuation.inspect",{tabId:tab.tabId},{context:browserContext,timeoutMs:1500}) as RuntimeBoundary;
+          return state?.tabId===tab.tabId&&state.conversationId===tab.conversationId&&state.canonicalUrl===tab.canonicalUrl
+            ? state.generationActive : undefined;
+        }catch{return undefined;}
+      }));
+      const current=continuityBridge.snapshot().contexts?.[browserContext];
+      if(!current?.ready||current.connectedAt!==context.connectedAt||
+        (current.extension?.instanceId??current.host?.instanceId)!==instance)return false;
+      observed.forEach((active,index)=>{
+        if(active===true)working.add(JSON.stringify([browserContext,instance,candidates[index]!.conversationId]));
+      });
+      return candidates.length===observed.length&&observed.every(active=>typeof active==="boolean");
+    }catch{return false;}
+  }));
+  return {working,partial:coverage.some(complete=>!complete)||Boolean(nativeContext?.nativeViewVisible&&!native)};
+}
+function observeChatActivity(){
+  chatActivityRead??=readChatActivity().finally(()=>{chatActivityRead=undefined;});
+  return chatActivityRead;
+}
 const taskCapsuleStore:RuntimeBoundary = createTaskCapsuleStore({
   rootDir: workflowRuntimePaths.taskRoot,
   onEvent: recordRuntimeEvent,
   getAdmissionLimit:()=>turnBudgetController.snapshot().managedChatLimit,
   getWorkerLimit:()=>turnBudgetController.snapshot().workerLimit,
-  isChatWorking:async binding=>{
-    const context=continuityBridge.snapshot()?.contexts?.[binding.browserContext];
-    if(!context?.ready||(context.extension?.instanceId||context.host?.instanceId)!==binding.browserInstanceId)return false;
-    try{
-      const state=await continuityBridge.call("continuation.inspect",{tabId:binding.tabId},{context:binding.browserContext,timeoutMs:1000}) as RuntimeBoundary;
-      return state?.generationActive===true&&state.tabId===binding.tabId&&
-        state.conversationId===binding.conversationId&&state.canonicalUrl===binding.canonicalUrl;
-    }catch{return false;}
-  },
+  getGoalTurnLimit:()=>turnBudgetController.snapshot().autoContinueMaxHops,
+  observeChatActivity,
 });
 await taskCapsuleStore.initialize();
 const autoContinueController:RuntimeBoundary = createAutoContinueController({
@@ -1994,7 +2031,7 @@ async function updateManagedTaskAdmission(taskId:string,body:RuntimeBoundary){
       const result=await startManagedTaskChat({taskId,checkpointRevision:task.checkpointRevision,expectedAdmissionRevision:body.expectedAdmissionRevision},true);
       return {task:await taskCapsuleStore.read(taskId),started:result.confirmed===true};
     }
-    if(!task.worker||!task.chatBinding)throw new Error("Only a bound worker can sleep or wake.");
+    if(!task.worker||!task.chatBinding)throw new Error("Only a bound worker can sleep.");
     if(body.action==="sleep"&&task.admission?.status!=="sleeping"){
       const binding=task.chatBinding;
       const context=continuityBridge.snapshot()?.contexts?.[binding.browserContext];
@@ -2004,8 +2041,8 @@ async function updateManagedTaskAdmission(taskId:string,body:RuntimeBoundary){
       if(observed?.generationActive!==false||observed.tabId!==binding.tabId||observed.conversationId!==binding.conversationId||observed.canonicalUrl!==binding.canonicalUrl)
         throw new Error("The worker conversation is working or its identity changed.");
     }
-    const updated=await taskCapsuleStore.updateAdmission({taskId,expectedRevision:body.expectedRevision,expectedAdmissionRevision:body.expectedAdmissionRevision,
-      action:body.action,expectedBinding:task.chatBinding});
+    const updated=await taskCapsuleStore.sleepWorker({taskId,expectedRevision:body.expectedRevision,expectedAdmissionRevision:body.expectedAdmissionRevision,
+      expectedBinding:task.chatBinding});
     return {task:updated};
   });
 }
@@ -2014,8 +2051,8 @@ async function updateManagedWorker(taskId:string,body:RuntimeBoundary){
     const task=await taskCapsuleStore.readInternal(taskId),worker=task.worker;
     if(!worker||task.status!=="active"||task.checkpointRevision!==body.expectedRevision||worker.revision!==body.expectedWorkerRevision)
       throw Object.assign(new Error("The saved worker changed. Refresh first."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
-    if(!task.chatBinding||task.chatBinding.browserContext!=="user"||task.admission?.status==="sleeping")
-      throw Object.assign(new Error("Wake the bound worker before sending a message."),{code:"TASK_ADMISSION_BLOCKED"});
+    if(!task.chatBinding||task.chatBinding.browserContext!=="user")
+      throw Object.assign(new Error("The worker must have a saved Your Browser conversation."),{code:"TASK_ADMISSION_BLOCKED"});
     const deliveryId="tgb-worker-"+crypto.randomUUID().replace(/-/g,"");
     const result=await deliverManagedTaskChat({taskId,checkpointRevision:body.expectedRevision,expectedWorkerRevision:body.expectedWorkerRevision,
       expectedAdmissionRevision:body.expectedAdmissionRevision,binding:task.chatBinding,deliveryId,text:body.text,requireExactTab:true},true);
@@ -2839,7 +2876,7 @@ const connectorRefresh=createConnectorRefresh({
   isBusy:async()=>{
     if(liveInvocations.size>0||agentControl.snapshot().paused||nativeChatChannel.status().viewVisible===true||runtimeRestartPendingUntil>Date.now())return true;
     const manager=await workspaceMcpPlugins.list();
-    const admission=await taskCapsuleStore.admissionSnapshot();
+    const admission=await taskCapsuleStore.admissionSnapshot({observe:false});
     return Boolean(manager.pendingReview)||manager.busy||admission.occupied>0||admission.queued>0;
   },
   assertMutationAllowed:()=>agentControl.assertMutationAllowed("connector_refresh"),
@@ -3044,7 +3081,14 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
   updateTaskWorker:updateManagedWorker,
   updateTaskGoal:(taskId,body)=>withMutationLocks(["agent-control","task:"+taskId],async()=>{
     if(["configure","resume"].includes(body.action))agentControl.assertMutationAllowed("goal_mode");
-    return {task:await taskCapsuleStore.updateGoal({taskId,...body})};
+    const task=await taskCapsuleStore.updateGoal({taskId,...body});
+    if(task.goal?.status!=="running"||task.continuation?.status==="armed")return {task};
+    try{
+      await autoContinueController.armBound({taskId,expectedRevision:task.checkpointRevision,goalDirected:true});
+      return {task:await taskCapsuleStore.read(taskId),followUp:"armed"};
+    }catch{
+      return {task:await taskCapsuleStore.read(taskId),followUp:"not_armed"};
+    }
   }),
   completeTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.finish(taskId)),
   cancelTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.cancel(taskId)),

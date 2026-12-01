@@ -13,9 +13,9 @@ export function normalizeGoal(value) {
     const g = value;
     const status = g.status === "accepted" ? "reached" : g.status === "review" ? "paused" : g.status;
     if (!integer(g.revision, 1, Number.MAX_SAFE_INTEGER) || !["running", "paused", "reached", "stopped", "exhausted"].includes(status) ||
-        !integer(g.maxTurns, 1, 20) || !integer(g.maxAttempts, 1, 40) || g.maxAttempts < g.maxTurns || !integer(g.minutes, 5, 240) ||
-        !integer(g.turns, 0, g.maxTurns) || !integer(g.attempts, g.turns, g.maxAttempts) || !date(g.startedAt) || !date(g.deadline) ||
-        Date.parse(g.deadline) - Date.parse(g.startedAt) !== g.minutes * 60_000)
+        (g.maxTurns !== undefined && !integer(g.maxTurns, 1, 20)) || !integer(g.turns, 0, Number.MAX_SAFE_INTEGER) || !date(g.startedAt) ||
+        (g.minutes === undefined ? g.deadline !== undefined : !integer(g.minutes, 5, 240) || !date(g.deadline) ||
+            Date.parse(g.deadline) - Date.parse(g.startedAt) !== g.minutes * 60_000))
         throw new Error("Stored goal limits are invalid.");
     const objective = text(g.objective, 1600, "Goal objective");
     const r = g.report;
@@ -27,16 +27,17 @@ export function normalizeGoal(value) {
         const next = text(r.next, 800, "Goal next work", r.decision !== "continue");
         report = { ...r, next };
     }
-    if (g.pendingDelivery !== undefined && (!/^cont-[a-z0-9-]{6,80}$/u.test(g.pendingDelivery) || !report?.consumed || g.status !== "running" || g.attempts <= g.turns))
+    if (g.pendingDelivery !== undefined && (!/^cont-[a-z0-9-]{6,80}$/u.test(g.pendingDelivery) || status !== "running"))
         throw new Error("Goal delivery reservation is invalid.");
-    if (g.lastAttemptCheckpointRevision !== undefined && !integer(g.lastAttemptCheckpointRevision, 1, Number.MAX_SAFE_INTEGER))
-        throw new Error("Invalid goal attempt checkpoint.");
     if (g.pauseAfterDelivery !== undefined && (!g.pendingDelivery || g.pauseAfterDelivery !== true))
         throw new Error("Invalid goal pause reservation.");
     if (status === "reached" && report?.decision !== "met")
         throw new Error("Reached goal lacks a met report.");
-    return { ...g, revision: g.revision, status, objective, maxTurns: g.maxTurns, maxAttempts: g.maxAttempts, minutes: g.minutes,
-        startedAt: g.startedAt, deadline: g.deadline, turns: g.turns, attempts: g.attempts, ...(report ? { report } : {}), ...(g.pendingDelivery ? { pendingDelivery: g.pendingDelivery } : {}), ...(g.lastAttemptCheckpointRevision ? { lastAttemptCheckpointRevision: g.lastAttemptCheckpointRevision } : {}), ...(g.pauseAfterDelivery ? { pauseAfterDelivery: true } : {}) };
+    return { revision: g.revision, status, objective, startedAt: g.startedAt, turns: g.turns,
+        ...(g.maxTurns !== undefined ? { maxTurns: g.maxTurns } : {}),
+        ...(g.minutes !== undefined && g.deadline ? { minutes: g.minutes, deadline: g.deadline } : {}),
+        ...(report ? { report } : {}), ...(g.pendingDelivery ? { pendingDelivery: g.pendingDelivery } : {}),
+        ...(g.pauseAfterDelivery ? { pauseAfterDelivery: true } : {}) };
 }
 const bump = (g) => {
     if (g.revision >= Number.MAX_SAFE_INTEGER)
@@ -44,10 +45,10 @@ const bump = (g) => {
     return g.revision + 1;
 };
 export function createGoal(input, now, revision = 1) {
-    return normalizeGoal({ ...input, revision, status: "running", startedAt: new Date(now).toISOString(), deadline: new Date(now + input.minutes * 60_000).toISOString(), turns: 0, attempts: 0 });
+    return normalizeGoal({ ...input, revision, status: "running", startedAt: new Date(now).toISOString(), turns: 0 });
 }
-export function goalExhausted(g, now) {
-    return now >= Date.parse(g.deadline) || g.turns >= g.maxTurns || g.attempts >= g.maxAttempts;
+export function goalExhausted(g, now, turnLimit = Infinity) {
+    return (g.deadline !== undefined && now >= Date.parse(g.deadline)) || g.turns >= Math.min(g.maxTurns ?? Infinity, turnLimit);
 }
 export function recordGoalReport(g, checkpointRevision, input, now) {
     if (g.pendingDelivery || !["running", "paused", "exhausted"].includes(g.status))
@@ -55,7 +56,7 @@ export function recordGoalReport(g, checkpointRevision, input, now) {
     const status = input.decision === "continue" ? (goalExhausted(g, now) ? "exhausted" : g.status === "running" ? "running" : "paused") : input.decision === "met" ? "reached" : "paused";
     return normalizeGoal({ ...g, revision: bump(g), status, report: { checkpointRevision, ...input, savedAt: new Date(now).toISOString() } });
 }
-export function goalAction(g, action, now) {
+export function goalAction(g, action, now, turnLimit = Infinity) {
     if (g.pendingDelivery)
         throw new Error("A goal delivery is still in progress.");
     if (["reached", "stopped"].includes(g.status))
@@ -66,7 +67,7 @@ export function goalAction(g, action, now) {
     else if (action === "pause")
         status = "paused";
     else if (action === "resume") {
-        if (goalExhausted(g, now))
+        if (goalExhausted(g, now, turnLimit))
             throw new Error("Goal budget is exhausted.");
         status = "running";
     }
@@ -74,21 +75,20 @@ export function goalAction(g, action, now) {
         throw new Error("Invalid goal action.");
     return normalizeGoal({ ...g, revision: bump(g), status });
 }
-export function assertGoalContinuation(g, checkpointRevision, now) {
-    if (g.status !== "running" || goalExhausted(g, now) || g.pendingDelivery || g.report?.checkpointRevision !== checkpointRevision ||
-        g.report.decision !== "continue" || g.report.consumed || (g.lastAttemptCheckpointRevision ?? 0) >= checkpointRevision)
-        throw new Error("Goal continuation requires remaining budget and a fresh next step.");
+export function assertGoalContinuation(g, now, turnLimit) {
+    if (!g || g.status !== "running" || goalExhausted(g, now, turnLimit) || g.pendingDelivery)
+        throw new Error("Goal continuation is paused, stopped or out of budget.");
 }
-export function reserveGoalContinuation(g, checkpointRevision, continuationId, now) {
-    assertGoalContinuation(g, checkpointRevision, now);
-    return normalizeGoal({ ...g, revision: bump(g), attempts: g.attempts + 1, lastAttemptCheckpointRevision: checkpointRevision, pendingDelivery: continuationId, report: { ...g.report, consumed: true } });
+export function reserveGoalContinuation(g, continuationId, now, turnLimit) {
+    assertGoalContinuation(g, now, turnLimit);
+    return normalizeGoal({ ...g, revision: bump(g), pendingDelivery: continuationId });
 }
-export function settleGoalContinuation(g, continuationId, confirmed, now) {
+export function settleGoalContinuation(g, continuationId, confirmed, now, turnLimit) {
     if (g.pendingDelivery !== continuationId)
         throw new Error("Goal delivery reservation changed.");
     const { pendingDelivery, pauseAfterDelivery, ...rest } = g;
     const next = { ...rest, revision: bump(g), turns: g.turns + (confirmed ? 1 : 0) };
-    return normalizeGoal({ ...next, status: confirmed ? (goalExhausted(next, now) ? "exhausted" : pauseAfterDelivery ? "paused" : "running") : "paused" });
+    return normalizeGoal({ ...next, status: confirmed ? (goalExhausted(next, now, turnLimit) ? "exhausted" : pauseAfterDelivery ? "paused" : "running") : "paused" });
 }
 export function pauseGoalForStop(g) {
     if (g.status !== "running")

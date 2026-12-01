@@ -1,3 +1,4 @@
+import { goalExhausted } from "./task-goal.js";
 export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep } = {}) {
     if (typeof registerRawTool !== "function" || !z || !store || !autoContinueController || !freshChatResumeController)
         throw new Error("Task Capsule tool registration dependencies are missing.");
@@ -80,7 +81,7 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
             nextOffset: start + selected.length < items.length ? start + selected.length : null };
     };
     registerRawTool("task_checkpoint", {
-        description: "Save a durable checkpoint for long-running work. For existing tasks use mode=delta, task_id, expected_revision, newly completed items, updated context and next steps; do not resend old history. If work remains when ending this turn, set auto_continue=true to arm the next hop on the exact task/chat binding, then send a normal final response. Updating invalidates older pending continuations. The saved checkpoint survives a failed arm.",
+        description: "Save a durable checkpoint for long-running work. For existing tasks use mode=delta, task_id, expected_revision, newly completed items, updated context and next steps; do not resend old history. If work remains when ending this turn, set auto_continue=true to arm the next hop on the exact task/chat binding, then send a normal final response. With active Goal Mode, saving remaining work queues the next goal turn automatically. If blocked or uncertain, save with no next steps. Updating invalidates older pending continuations. The saved checkpoint survives a failed arm.",
         inputSchema: { task_id: taskIdSchema.optional(), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Use native inside Equinox Local Assistant, user in Your Browser, agent in Agent Browser; checkpointing never transfers an existing task to another context."), ...snapshotSchema, view: viewSchema, auto_continue: z.boolean().default(false).describe("Arm one bounded Auto Continue hop after saving this checkpoint; use only when work remains at turn end.") },
         annotations: { title: "Save task checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     }, async (input) => {
@@ -89,10 +90,12 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
             throw new Error("Auto Continue requires remaining work in next.");
         const task = await store.checkpoint({ ...snapshot, taskId: snapshot.task_id });
         const bound = await autoContinueController.captureBinding(task.taskId, snapshot.chat_context);
-        if (!auto_continue)
+        const goalTask = bound;
+        const goalDirected = Boolean(goalTask.goal?.status === "running" && !goalExhausted(goalTask.goal, Date.now()) && snapshot.next?.length);
+        if (!auto_continue && !goalDirected)
             return jsonResult(projectView(bound, view));
         try {
-            return jsonResult(projectView(await autoContinueController.armBound({ taskId: task.taskId, ttlMinutes: 15, ...(snapshot.chat_context ? { preferredContext: snapshot.chat_context } : {}) }), view));
+            return jsonResult(projectView(await autoContinueController.armBound({ taskId: task.taskId, ttlMinutes: 15, ...(goalDirected ? { goalDirected, expectedRevision: goalTask.checkpointRevision } : {}), ...(snapshot.chat_context ? { preferredContext: snapshot.chat_context } : {}) }), view));
         }
         catch (error) {
             return jsonResult({ checkpoint: projectView(await store.read(task.taskId), view), autoContinue: { status: "check_saved_state", error: (error instanceof Error ? error.message : String(error)).slice(0, 500) } });
@@ -116,7 +119,7 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         annotations: { title: "Request a human step", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     }, async (input) => jsonResult(projectView(await requestHumanStep(input), "context")), { capabilityDomain: "runtime" });
     registerRawTool("task_goal_report", {
-        description: "Report progress on the saved goal using its current task and goal revisions. Report met when the objective is reached. Blocked or uncertain pauses the goal. Continue requires a concrete next step and remaining budget before arming another turn.",
+        description: "Optionally record a goal outcome using the current task and goal revisions. Met ends goal automation. Blocked or uncertain pauses it.",
         inputSchema: { task_id: taskIdSchema, expected_revision: z.number().int().min(1), expected_goal_revision: z.number().int().min(1), decision: z.enum(["continue", "met", "blocked", "uncertain"]), next: z.string().max(800).default("") },
         annotations: { title: "Report goal progress", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     }, async (input) => jsonResult(projectView(await store.reportGoal({ taskId: input.task_id, expectedRevision: input.expected_revision, expectedGoalRevision: input.expected_goal_revision, decision: input.decision, next: input.next }), "context")), { capabilityDomain: "runtime" });

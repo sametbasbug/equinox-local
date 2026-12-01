@@ -1,12 +1,12 @@
 // Persist worker sleep, automatic capacity waits and in-flight chat receipts.
-type BridgeReservation={id:string;kind:"start"|"send";status:"reserved"|"ambiguous";reservedAt:string};
+type BridgeReservation={id:string;kind:"start"|"send";status:"reserved"|"ambiguous";reservedAt:string;waking?:true};
 export type TaskAdmission={status:"idle"|"queued"|"sleeping";queueReason?:"continuation"|"fresh_resume";revision:number;requestedAt:string;updatedAt:string;bridge?:BridgeReservation;lastUncertainBridge?:BridgeReservation};
 const validDate=(value:unknown):value is string=>typeof value==="string"&&Number.isFinite(Date.parse(value));
 function normalizeBridge(bridge:BridgeReservation):BridgeReservation {
   if(!bridge||typeof bridge!=="object"||!/^chatop-[a-z0-9-]{6,80}$/u.test(bridge.id)||
-      !["start","send"].includes(bridge.kind)||!["reserved","ambiguous"].includes(bridge.status)||!validDate(bridge.reservedAt))
+      !["start","send"].includes(bridge.kind)||!["reserved","ambiguous"].includes(bridge.status)||!validDate(bridge.reservedAt)||(bridge.waking!==undefined&&(bridge.waking!==true||bridge.kind!=="send")))
     throw new Error("Stored managed chat reservation is invalid.");
-  return {id:bridge.id,kind:bridge.kind,status:bridge.status,reservedAt:bridge.reservedAt};
+  return {id:bridge.id,kind:bridge.kind,status:bridge.status,reservedAt:bridge.reservedAt,...(bridge.waking?{waking:true}:{})};
 }
 export function admissionError(message:string,code:string){return Object.assign(new Error(message),{code});}
 export function normalizeAdmission(value:unknown):TaskAdmission|undefined{

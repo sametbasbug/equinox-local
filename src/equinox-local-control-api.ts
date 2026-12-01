@@ -497,7 +497,7 @@ export function createEquinoxLocalControlApi({
         if(typeof getWorkspaceReview!=="function")throw Object.assign(new Error("Workspace review is unavailable."),{statusCode:503});
         const body=validateExactObject(await readBody(),["projectId","base","file","snapshot"],"Workspace review");
         if(typeof body.projectId!=="string"||!/^[a-zA-Z0-9._-]{1,64}$/u.test(body.projectId)||
-          (body.base!==undefined&&(typeof body.base!=="string"||!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(body.base)))||
+          (body.base!==undefined&&(typeof body.base!=="string"||!body.base||body.base.length>200||/[\u0000-\u0020\u007f]/u.test(body.base)||body.base.startsWith("-")))||
           (body.file!==undefined&&(typeof body.file!=="string"||body.file.length<1||body.file.length>512||typeof body.snapshot!=="string"||!/^[a-f0-9]{64}$/u.test(body.snapshot)))||
           (body.file===undefined&&body.snapshot!==undefined))throw badRequest("Invalid workspace review selection.");
         send(200,{ok:true,review:await getWorkspaceReview(body)});return;
@@ -610,10 +610,8 @@ export function createEquinoxLocalControlApi({
         if(!["configure","pause","resume","stop"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
           !Number.isSafeInteger(body.expectedGoalRevision)||body.expectedGoalRevision<0)throw badRequest("Invalid goal action.");
         if(body.action==="configure"){
-          const c=validateExactObject(body.configuration,["objective","maxTurns","maxAttempts","minutes"],"Goal configuration");
-          if(typeof c.objective!=="string"||!c.objective.trim()||c.objective.length>1600||
-            !Number.isInteger(c.maxTurns)||c.maxTurns<1||c.maxTurns>20||!Number.isInteger(c.maxAttempts)||c.maxAttempts<c.maxTurns||c.maxAttempts>40||
-            !Number.isInteger(c.minutes)||c.minutes<5||c.minutes>240)throw badRequest("Invalid goal configuration.");
+          const c=validateExactObject(body.configuration,["objective"],"Goal configuration");
+          if(typeof c.objective!=="string"||!c.objective.trim()||c.objective.length>1600)throw badRequest("Invalid goal configuration.");
         }else if(body.configuration!==undefined)throw badRequest("Goal configuration is only allowed when configuring.");
         const result=await updateTaskGoal(taskRoute.taskId,body);
         state.mutationCount+=1;send(200,{ok:true,...result});return;
@@ -636,7 +634,7 @@ export function createEquinoxLocalControlApi({
         authorizeMutation();
         if(typeof updateTaskAdmission!=="function"){const error:ControlError=new Error("Managed admission controls are unavailable.");error.statusCode=503;throw error;}
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedAdmissionRevision"],"Managed admission");
-        if(!["wake","sleep","start"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+        if(!["sleep","start"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
            !Number.isSafeInteger(body.expectedAdmissionRevision)||body.expectedAdmissionRevision<0)throw badRequest("Invalid managed admission action.");
         const result=await updateTaskAdmission(taskRoute.taskId,body);
         state.mutationCount+=1;send(200,{ok:true,...result});return;

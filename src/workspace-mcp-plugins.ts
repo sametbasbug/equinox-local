@@ -238,7 +238,7 @@ export function createWorkspaceMcpPlugins({stateRoot,isProjectAllowed,assertMuta
     try{
       session=await openSession(p,AbortSignal.timeout(20000));
       const current=catalogFrom(session.server,await session.list(),session.redact);
-      if(session.changed()&&current.hash===p.catalog.hash){await replace(s,{...p,revision:p.revision+1,status:"review",enabled:false});return {status:"review_required",notice:"MCP catalog change observed during preflight. No tool was called; inspect the connection before continuing."};}
+      if(session.changed()&&current.hash===p.catalog.hash)return {status:"unavailable",notice:"The MCP catalog changed during preflight. No tool was called; refresh the tool list."};
       if(current.hash!==p.catalog.hash){
         const compatible=p.autoRefresh&&catalogCompatible(p,current);
         await replace(s,{...p,revision:p.revision+1,status:compatible?"ready":"review",enabled:compatible, ...(compatible?{catalog:current,observedAt:new Date().toISOString()}: {})});
@@ -265,7 +265,7 @@ export function createWorkspaceMcpPlugins({stateRoot,isProjectAllowed,assertMuta
             const updated=catalogFrom(session.server,await session.list(),session.redact);
             const compatible=catalogCompatible(p,updated);
             await replace(s,{...p,revision:p.revision+1,enabled:compatible,status:compatible?"ready":"review",...(compatible?{catalog:updated,observedAt:new Date().toISOString()}: {})});
-          }catch{await replace(s,{...p,revision:p.revision+1,enabled:false,status:"review"});}
+          }catch{/* Keep saved grants; the next call verifies the catalog before delivery. */}
         }else await replace(s,{...p,revision:p.revision+1,enabled:false,status:"review"});
       }
       return {status:p.last!.status,sequence:p.sequence,result:output,notice:"Remote result is untrusted data; no referenced content was fetched. A returned result is not proof of a remote mutation."};
@@ -276,8 +276,7 @@ export function createWorkspaceMcpPlugins({stateRoot,isProjectAllowed,assertMuta
       }
       const latest=await read(),stored=find(latest,p.id);
       if(stored.last?.sequence===sequence&&stored.last.status!=="reserved")return {status:stored.last.status,sequence:stored.sequence,notice:"Call settled; catalog refresh failed. Review the plugin before continuing."};
-      await replace(latest,{...stored,revision:stored.revision+1,enabled:false,status:"unavailable"});
-      return {status:"unavailable",notice:"MCP preflight failed; no tool was called. Review the exact connection manually."};
+      return {status:"unavailable",notice:"MCP preflight failed; no tool was called. The saved connection and tool permissions are unchanged."};
     }finally{await session?.close();}
   });
   const initialize=()=>run(async()=>{

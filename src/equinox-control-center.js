@@ -2405,9 +2405,16 @@ function renderTurnBudget() {
     const managedLimit = $("managed-chat-limit");
     if (managedLimit) {
         if (document.activeElement !== managedLimit)
-            managedLimit.value = String(draft.managedChatLimit ?? 3);
+            managedLimit.value = String(draft.managedChatLimit ?? 0);
         managedLimit.disabled = state.turnBudgetBusy;
     }
+    const admission = state.status?.taskAdmission;
+    const occupancy = $("managed-chat-occupancy");
+    occupancy.textContent = admission ? [
+        admission.occupied + (admission.limit ? " / " + admission.limit : "") + " " + localizeUiText("occupied"),
+        admission.queued + " " + localizeUiText("waiting"),
+        ...(admission.partial ? [localizeUiText("Browser coverage incomplete")] : []),
+    ].join(" · ") : localizeUiText("Chat occupancy unavailable");
     const workerLimit = $("worker-limit");
     if (workerLimit) {
         if (document.activeElement !== workerLimit)
@@ -2577,9 +2584,11 @@ function admissionPresentation(task) {
         return ["Delivering", "warn"];
     if (task?.admission?.status === "queued")
         return ["Capacity queued", "warn"];
+    if (state.status?.taskAdmission?.workingTaskIds?.includes(task?.taskId))
+        return ["Working", "warn"];
     if (task?.admission?.status === "sleeping")
         return ["Sleeping", "neutral"];
-    return task?.chatBinding ? ["Ready", "neutral"] : ["Ready to start", "neutral"];
+    return task?.chatBinding ? ["Conversation saved", "neutral"] : ["Ready to start", "neutral"];
 }
 function renderAdmission(task, editable) {
     const reserved = task?.admission?.bridge?.status === "reserved";
@@ -2590,8 +2599,6 @@ function renderAdmission(task, editable) {
         !task.worker && !reserved && !uncertain;
     $("task-admission-start").hidden = !task?.worker || workerBound || reserved;
     $("task-admission-start").disabled = !editable || reserved;
-    $("task-admission-wake").hidden = !workerBound || !sleeping;
-    $("task-admission-wake").disabled = !editable || reserved;
     $("task-admission-sleep").hidden = !workerBound || sleeping;
     $("task-admission-sleep").disabled = !editable || reserved;
     setText("task-admission-note", reserved ? "A chat operation is in progress." : uncertain ?
@@ -2609,7 +2616,7 @@ async function changeAdmission(action) {
         if (result.task?.taskId !== task.taskId)
             throw new Error("The managed admission could not be confirmed.");
         replaceTaskInState(result.task);
-        showToast(action === "start" ? (result.started ? "Worker started." : "Worker start could not be confirmed.") : action === "sleep" ? "Worker sleeping." : "Worker awake.");
+        showToast(action === "start" ? (result.started ? "Worker started." : "Worker start could not be confirmed.") : "Worker sleeping.");
         clearError();
     }
     catch (error) {
@@ -2629,7 +2636,7 @@ function switchGoalDraft(task) {
     if (goalDraftTask === id)
         return;
     if (goalDraftTask) {
-        goalDrafts.set(goalDraftTask, { objective: String($("task-goal-input").value), turns: String($("task-goal-turn-limit").value), attempts: String($("task-goal-attempt-limit").value), minutes: String($("task-goal-time-limit").value), open: $("task-goal-config").open });
+        goalDrafts.set(goalDraftTask, { objective: String($("task-goal-input").value), open: $("task-goal-config").open });
         for (const key of goalDrafts.keys())
             if (!state.tasks.some((item) => item.taskId === key))
                 goalDrafts.delete(key);
@@ -2637,13 +2644,10 @@ function switchGoalDraft(task) {
     goalDraftTask = id;
     const draft = goalDrafts.get(id);
     $("task-goal-input").value = draft?.objective ?? task?.goal?.objective ?? task?.objective ?? "";
-    $("task-goal-turn-limit").value = draft?.turns ?? String(task?.goal?.maxTurns ?? 5);
-    $("task-goal-attempt-limit").value = draft?.attempts ?? String(task?.goal?.maxAttempts ?? 8);
-    $("task-goal-time-limit").value = draft?.minutes ?? String(task?.goal?.minutes ?? 30);
     $("task-goal-config").open = draft?.open ?? false;
 }
 function goalBudgetExhausted(goal) {
-    return Date.now() >= Date.parse(goal.deadline) || goal.turns >= goal.maxTurns || goal.attempts >= goal.maxAttempts;
+    return Boolean(goal.deadline && Date.now() >= Date.parse(goal.deadline)) || (goal.turns >= Math.min(goal.maxTurns ?? Infinity, state.turnBudget?.autoContinueMaxHops ?? 20));
 }
 function renderGoal(prefix, task, editable = false) {
     const detail = prefix === "task-goal", goal = task?.goal, active = task?.status === "active";
@@ -2659,19 +2663,22 @@ function renderGoal(prefix, task, editable = false) {
     const pending = Boolean(goal?.pendingDelivery);
     const presentation = goal ? (GOAL_STATUS[exhausted && goal.status === "running" && !pending ? "exhausted" : goal.status] ?? ["Needs review", "warn"]) : ["Manual mode", "neutral"];
     setBadge(prefix + "-status", presentation[0], presentation[1]);
-    setText(prefix + "-note", !goal ? "Set an objective and budget for this conversation." : pending ? "A continuation delivery is reserved. Wait for its receipt." : goal.status === "reached" ? "The objective was reported met." : goal.status === "stopped" ? "Goal automation has stopped." : exhausted ? "The goal budget is exhausted. No further managed turn will be sent." : goal.status === "paused" ? "Goal automation is paused." : pausedGlobally ? "Agent mutations are paused." : task.admission?.status === "sleeping" ? "The task is sleeping. Wake it before continuing." : "Each managed turn requires a fresh checkpoint and next step.");
+    setText(prefix + "-note", !goal ? "Set an objective for this conversation." : pending ? "A continuation delivery is reserved. Wait for its receipt." : goal.status === "reached" ? "The objective was reported met." : goal.status === "stopped" ? "Goal automation has stopped." : exhausted ? "The goal limit is exhausted." : goal.status === "paused" ? "Goal automation is paused." : pausedGlobally ? "Agent mutations are paused." : task.continuation?.goalDirected && task.continuation.status === "armed" ? "A goal follow-up is queued." : "Goal follow-ups use the saved conversation and Auto Continue limits.");
     if (detail) {
         $("task-goal-details").hidden = !goal;
         $("task-goal-config").hidden = !active || Boolean(goal && !["reached", "stopped", "exhausted"].includes(goal.status) && !exhausted) || pending;
-        for (const id of ["input", "turn-limit", "attempt-limit", "time-limit", "configure"])
+        for (const id of ["input", "configure"])
             $("task-goal-" + id).disabled = !editable || pausedGlobally || task.admission?.bridge?.status === "reserved" || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
     }
     if (!goal)
         return;
     $(prefix + "-objective").textContent = goal.objective;
     const budget = $(prefix + "-budget");
-    const remaining = Math.max(0, Math.ceil((Date.parse(goal.deadline) - Date.now()) / 60000));
-    const metrics = [[String(goal.turns) + " / " + String(goal.maxTurns), "Additional turns"], [String(goal.attempts) + " / " + String(goal.maxAttempts), "Delivery attempts"], [String(remaining) + " " + localizeUiText("min"), "Time remaining"]];
+    const metrics = [[String(goal.turns) + (goal.maxTurns ? " / " + goal.maxTurns : ""), "Additional turns"]];
+    if (goal.deadline) {
+        const remaining = Math.max(0, Math.ceil((Date.parse(goal.deadline) - Date.now()) / 60000));
+        metrics.push([remaining + " " + localizeUiText("min"), "Time remaining"]);
+    }
     const metricKey = JSON.stringify([state.language, metrics]);
     if (budget.dataset.key !== metricKey) {
         budget.dataset.key = metricKey;
@@ -2697,7 +2704,6 @@ function renderGoal(prefix, task, editable = false) {
         control.hidden = !active || !(action === "pause" ? goal.status === "running" && !exhausted : action === "resume" ? goal.status === "paused" && !exhausted : !["reached", "stopped"].includes(goal.status));
         control.disabled = !editable || blocked || Boolean(action === "resume" && (pausedGlobally || task.admission?.status === "sleeping"));
     }
-    $("task-goal-copy").disabled = !active || !window.equinoxShell?.copyText;
 }
 let scheduleDraftKey = "";
 function renderTaskSchedule(task, editable) {
@@ -2785,9 +2791,9 @@ async function changeGoal(action) {
         return;
     let configuration;
     if (action === "configure") {
-        configuration = { objective: String($("task-goal-input").value).trim(), maxTurns: Number($("task-goal-turn-limit").value), maxAttempts: Number($("task-goal-attempt-limit").value), minutes: Number($("task-goal-time-limit").value) };
-        if (!configuration.objective || configuration.objective.length > 1600 || !Number.isInteger(configuration.maxTurns) || configuration.maxTurns < 1 || configuration.maxTurns > 20 || !Number.isInteger(configuration.maxAttempts) || configuration.maxAttempts < configuration.maxTurns || configuration.maxAttempts > 40 || !Number.isInteger(configuration.minutes) || configuration.minutes < 5 || configuration.minutes > 240) {
-            showError(new Error("Enter a goal and valid budget limits."));
+        configuration = { objective: String($("task-goal-input").value).trim() };
+        if (!configuration.objective || configuration.objective.length > 1600) {
+            showError(new Error("Enter a goal objective."));
             return;
         }
     }
@@ -2803,7 +2809,7 @@ async function changeGoal(action) {
             goalDrafts.delete(task.taskId);
             $("task-goal-config").open = false;
         }
-        showToast("Goal updated.");
+        showToast(result.followUp === "not_armed" ? "Goal saved. Follow-up could not be armed in the saved conversation." : "Goal updated.");
         clearError();
     }
     catch (error) {
@@ -2814,13 +2820,6 @@ async function changeGoal(action) {
         state.taskReadGeneration += 1;
         renderTasks();
     }
-}
-function copyGoalInstructions() {
-    const task = currentTaskRecord(), goal = task?.goal;
-    if (!goal || !window.equinoxShell?.copyText)
-        return;
-    const message = "Read Task Capsule " + task.taskId + " and its human-defined Goal Mode. Work within the saved objective and budget. Save a new checkpoint without auto_continue, then use task_goal_report. Report met when the objective is reached. Arm continuation only when allowed.";
-    void window.equinoxShell.copyText(message).then(() => showToast("Goal instructions copied.")).catch(showError);
 }
 function workerPresentation(task) {
     if (task?.status === "completed")
@@ -2898,9 +2897,9 @@ function renderWorkers(prefix, task, editable = false) {
     $("task-worker-model").textContent = (worker.modelChoice || localizeUiText("Provider default")) + (worker.effortLevel !== undefined ? " · " + localizeUiText("Effort") + " " + worker.effortLevel : "") + " · " + localizeUiText("Your Browser");
     const active = task.status === "active", sleeping = task.admission?.status === "sleeping", bound = Boolean(task.chatBinding);
     const reserved = task.admission?.bridge?.status === "reserved";
-    setText("task-worker-note", !bound ? "Start this worker to open its conversation." : sleeping ? "Wake this worker to send another instruction." : "Messages go to this worker’s saved conversation.");
+    setText("task-worker-note", !bound ? "Start this worker to open its conversation." : sleeping ? "Sending a message wakes this worker." : "Messages go to this worker’s saved conversation.");
     $("task-worker-parent").disabled = state.taskBusy;
-    $("task-worker-message-section").hidden = !active || !bound || sleeping;
+    $("task-worker-message-section").hidden = !active || !bound;
     $("task-worker-send").disabled = !editable || reserved;
     $("task-worker-message").disabled = !editable || reserved;
 }
@@ -4823,7 +4822,7 @@ function renderWorkspaceReview(result) {
     const rows = result.files ?? [];
     for (const [id, value] of [["base-value", result.base], ["head", result.head]]) {
         const element = $("workspace-review-" + id);
-        element.textContent = String(value ?? "").slice(0, 12);
+        element.textContent = value ? String(value).slice(0, 12) : localizeUiText("No commits yet");
         element.title = String(value ?? "");
     }
     setText("workspace-review-time", formatDate(result.observedAt));
@@ -4874,13 +4873,9 @@ async function loadWorkspaceReview(file) {
     if (workspaceReviewBusy || $("workspace-review-panel").hidden)
         return;
     const projectId = String($("workspace-review-project").value ?? "");
-    const base = String($("workspace-review-base").value ?? "").trim().toLowerCase();
+    const base = String($("workspace-review-base").value ?? "").trim();
     if (!projectId)
         return;
-    if (base && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(base)) {
-        setText("workspace-review-status", "Enter a full local commit SHA or leave the baseline blank.");
-        return;
-    }
     if (file && (!workspaceReviewData || workspaceReviewData.projectId !== projectId))
         return;
     const epoch = ++workspaceReviewEpoch;
@@ -4898,7 +4893,7 @@ async function loadWorkspaceReview(file) {
         renderWorkspaceReview(workspaceReviewData);
     setText("workspace-review-status", "Reading Git changes…");
     try {
-        const data = await mutationJson("/api/v1/workspace/review", "POST", { projectId, ...(file ? { base: workspaceReviewData.base, file, snapshot: workspaceReviewData.snapshot } : base ? { base } : {}) });
+        const data = await mutationJson("/api/v1/workspace/review", "POST", { projectId, ...(file ? { ...(workspaceReviewData.base ? { base: workspaceReviewData.base } : {}), file, snapshot: workspaceReviewData.snapshot } : base ? { base } : {}) });
         if (epoch !== workspaceReviewEpoch || $("workspace-review-panel").hidden)
             return;
         const result = data.review;
@@ -5482,7 +5477,7 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
                 checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
                 fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
                 autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
-                managedChatLimit: Number(state.turnBudget.managedChatLimit ?? 3),
+                managedChatLimit: Number(state.turnBudget.managedChatLimit ?? 0),
                 workerLimit: Number(state.turnBudget.workerLimit) || 2,
             };
         }
@@ -5625,7 +5620,7 @@ async function refreshLiveState() {
                 checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
                 fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
                 autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
-                managedChatLimit: Number(state.turnBudget.managedChatLimit ?? 3),
+                managedChatLimit: Number(state.turnBudget.managedChatLimit ?? 0),
                 workerLimit: Number(state.turnBudget.workerLimit) || 2,
             };
         }
@@ -6804,14 +6799,14 @@ async function saveTurnBudgetSettings() {
     const checkpointMinutes = Number(state.turnBudgetDraft.checkpointMinutes);
     const fallbackResetMinutes = Number(state.turnBudgetDraft.fallbackResetMinutes);
     const autoContinueMaxHops = Number(state.turnBudgetDraft.autoContinueMaxHops);
-    const managedChatLimit = Number(state.turnBudgetDraft.managedChatLimit ?? 3);
+    const managedChatLimit = Number(state.turnBudgetDraft.managedChatLimit ?? 0);
     const workerLimit = Number(state.turnBudgetDraft.workerLimit ?? 2);
     if (!Number.isInteger(workerLimit) || workerLimit < 1 || workerLimit > 8) {
         showError(new Error("Worker limit must be an integer between 1 and 8."));
         return false;
     }
-    if (!Number.isInteger(managedChatLimit) || managedChatLimit < 0 || managedChatLimit > 12) {
-        showError(new Error("Managed chat limit must be an integer between 0 and 12."));
+    if (!Number.isInteger(managedChatLimit) || managedChatLimit < 0 || managedChatLimit > 10) {
+        showError(new Error("Managed chat limit must be an integer between 0 and 10."));
         return false;
     }
     if (!Number.isInteger(cutoffMinutes) || cutoffMinutes < 5 || cutoffMinutes > 60) {
@@ -6843,7 +6838,7 @@ async function saveTurnBudgetSettings() {
         });
         state.turnBudget = response.turnBudget;
         state.status = { ...(state.status || {}), turnBudget: response.turnBudget };
-        state.turnBudgetDraft = { enabled: response.turnBudget.enabled !== false, cutoffMinutes: response.turnBudget.cutoffMinutes, warningMinutes: response.turnBudget.warningMinutes, checkpointMinutes: response.turnBudget.checkpointMinutes, fallbackResetMinutes: response.turnBudget.fallbackResetMinutes, autoContinueMaxHops: response.turnBudget.autoContinueMaxHops, managedChatLimit: response.turnBudget.managedChatLimit ?? 3, workerLimit: response.turnBudget.workerLimit ?? 2 };
+        state.turnBudgetDraft = { enabled: response.turnBudget.enabled !== false, cutoffMinutes: response.turnBudget.cutoffMinutes, warningMinutes: response.turnBudget.warningMinutes, checkpointMinutes: response.turnBudget.checkpointMinutes, fallbackResetMinutes: response.turnBudget.fallbackResetMinutes, autoContinueMaxHops: response.turnBudget.autoContinueMaxHops, managedChatLimit: response.turnBudget.managedChatLimit ?? 0, workerLimit: response.turnBudget.workerLimit ?? 2 };
         state.turnBudgetDirty = false;
         showToast("Turn Budget updated immediately.");
         return true;
@@ -7342,14 +7337,13 @@ function bindEvents() {
             renderSteering(prefix, view.task, view.editable); });
         $(prefix + "-enqueue").addEventListener("click", () => void changeSteering(prefix, "enqueue"));
     }
-    for (const action of ["wake", "sleep", "start"])
+    for (const action of ["sleep", "start"])
         $("task-admission-" + action).addEventListener("click", () => void changeAdmission(action));
     $("task-schedule-save").addEventListener("click", () => void changeTaskSchedule("configure"));
     $("task-schedule-cancel").addEventListener("click", () => void changeTaskSchedule("cancel"));
     $("task-schedule-run").addEventListener("click", () => void changeTaskSchedule("run_now"));
     for (const action of ["configure", "pause", "resume", "stop"])
         $("task-goal-" + action).addEventListener("click", () => void changeGoal(action));
-    $("task-goal-copy").addEventListener("click", copyGoalInstructions);
     $("assistant-goal-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("assistant-worker-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("task-worker-parent").addEventListener("click", () => void selectTask(currentTaskRecord()?.worker?.parentTaskId));
