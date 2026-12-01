@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Fix clean macOS installation without Xcode Command Line Tools by validating the signed Electron Mach-O architecture in Node; unify the macOS and Windows installer output into five concise stages with a verified completion result.
+
 - Save default desktop screenshots in runtime-owned Workspace capture directories, with one-hour Janitor retention; preserve explicit destinations and user downloads.
 
 - Restore live tool-call and managed-session visibility in Activity; show canonical operation names, duration and outcomes without exposing arguments or output.

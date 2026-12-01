@@ -325,9 +325,29 @@ async function validateDesktopHost(appPath:string,metadata:DesktopAppMetadata,fs
   if (executable !== "applet") throw new Error("Electron executable must preserve the installed applet contract.");
   const executablePath = path.join(appPath,"Contents","MacOS",executable);
   await assertNormalFile(executablePath,"Electron executable",fsImpl);
-  const {stdout} = await execFileImpl("/usr/bin/lipo",["-archs",executablePath],{encoding:"utf8",timeout:5000,maxBuffer:16384});
-  if (String(stdout).trim() !== (metadata.target === "darwin-arm64" ? "arm64" : "x86_64")) throw new Error("Electron executable architecture mismatch.");
-  await execFileImpl("/usr/bin/codesign",["--verify","--deep","--strict",appPath],{timeout:60000,maxBuffer:1024*1024});
+  // The system lipo stub requests Xcode Command Line Tools on clean Macs.
+  // Inspect the fixed-size thin Mach-O header with the already verified Node
+  // runtime instead; universal, malformed and wrong-architecture files fail closed.
+  const handle = await fsImpl.open(executablePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const header = Buffer.alloc(32);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    const expectedCpu = metadata.target === "darwin-arm64" ? 0x0100000c : 0x01000007;
+    const expectedSubtype = metadata.target === "darwin-arm64" ? 0 : 3;
+    if (bytesRead !== header.length || header.readUInt32LE(0) !== 0xfeedfacf ||
+        header.readUInt32LE(4) !== expectedCpu ||
+        (header.readUInt32LE(8) & 0x00ffffff) !== expectedSubtype ||
+        header.readUInt32LE(12) !== 2) {
+      throw new Error("Electron executable architecture mismatch.");
+    }
+  } finally {
+    await handle.close();
+  }
+  try {
+    await execFileImpl("/usr/bin/codesign",["--verify","--deep","--strict",appPath],{timeout:60000,maxBuffer:1024*1024});
+  } catch (cause) {
+    throw new Error("Electron strict code signature verification failed.", {cause});
+  }
   return executablePath;
 }
 
@@ -405,7 +425,15 @@ export async function synchronizeEquinoxLocalNativeAppHost({
   const selected = await readEquinoxLocalNativeAppMetadata(releaseDir!, fsImpl);
   if (isDesktopMetadata(selected)) {
     try { return await synchronizeDesktopHost(homeDir,releaseDir!,selected,fsImpl,execFileImpl); }
-    catch (cause) { throw new Error("Electron sealed payload synchronization failed; legacy fallback is forbidden.", {cause}); }
+    catch (cause) {
+      const detail = cause instanceof Error && [
+        "Electron executable architecture mismatch.",
+        "Electron strict code signature verification failed.",
+        "Electron bundle identity mismatch.",
+        "Unsafe Electron bundle directory.",
+      ].includes(cause.message) ? ` ${cause.message}` : "";
+      throw new Error(`Electron sealed payload synchronization failed.${detail} Legacy fallback is forbidden.`, {cause});
+    }
   }
   const { paths, metadata } = await readNativeMetadata(releaseDir!, fsImpl);
   const payloadSha256 = nativePayloadIdentity(metadata);
