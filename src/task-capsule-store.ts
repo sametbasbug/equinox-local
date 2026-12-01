@@ -14,7 +14,9 @@ type Continuation = {continuationId:string;status:string;checkpointRevision:numb
 type Resume = {resumeId:string;status:string;checkpointRevision:number;preparedAt:string;mutationStartedAt:string|null;completedAt:string|null;source:Source|null;destination:Binding|null;reason:string|null};
 type Attachment = {attachmentId:string;kind:string;fileName:string;mimeType:string;bytes:number;sha256:string;storagePath:string};
 type HumanInput = {inputId:string;source:string;sourceId:string;text:string;attachments:Attachment[];receivedAt:string};
-type Capsule = Snapshot & {contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
+type PlanStep = {id:string;title:string;status:"pending"|"in_progress"|"done"|"blocked";detail?:string};
+type TaskPlan = {revision:number;updatedAt:string;steps:PlanStep[]};
+type Capsule = Snapshot & {plan?:TaskPlan|undefined;contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
 type TaskError = Error & {code?:string};
 type StoreEvent = {component:string;type:string;severity:string;status:string;message:string;details:Record<string,unknown>};
 type StoreOptions = {rootDir:string;now?:()=>number;randomId?:()=>string;maxRetained?:number;maxStateBytes?:number;onEvent?:((value:StoreEvent)=>unknown)|null};
@@ -77,6 +79,32 @@ function normalizeSnapshot(input:SnapshotInput):Snapshot {
     next: normalizeItems(input.next ?? [], "next"),
     references: normalizeReferences(input.references ?? []),
   };
+}
+function normalizePlanSteps(value:unknown):PlanStep[]{
+  if(!Array.isArray(value)||value.length>16)throw new Error("A task plan accepts at most 16 steps.");
+  const ids=new Set<string>();
+  let active=0;
+  return value.map((raw,index)=>{
+    if(!raw||typeof raw!=="object"||Array.isArray(raw)||Object.keys(raw).some(k=>!["id","title","status","detail"].includes(k)))throw new Error("Invalid task plan step.");
+    const id=raw.id;
+    if(typeof id!=="string"||! /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/u.test(id)||ids.has(id))throw new Error("Task plan step IDs must be unique and stable.");
+    ids.add(id);
+    const status=raw.status;
+    if(!["pending","in_progress","done","blocked"].includes(status))throw new Error("Task plan step status is invalid.");
+    if(status==="in_progress"&&++active>1)throw new Error("Only one task plan step may be in progress.");
+    return {id,title:boundedText(raw.title,{label:"plan step "+(index+1),maxChars:120,maxBytes:360}),status,
+      ...(raw.detail===undefined?{}:{detail:boundedText(raw.detail,{label:"plan detail",maxChars:240,maxBytes:720,allowEmpty:true})})};
+  });
+}
+function normalizeStoredPlan(value:unknown):TaskPlan|undefined{
+  if(value===undefined)return undefined;
+  if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("Stored task plan is invalid.");
+  const plan=value as TaskPlan;
+  if(!Number.isSafeInteger(plan.revision)||plan.revision<1||typeof plan.updatedAt!=="string"||!Number.isFinite(Date.parse(plan.updatedAt)))throw new Error("Stored task plan revision or timestamp is invalid.");
+  return {revision:plan.revision,updatedAt:plan.updatedAt,steps:normalizePlanSteps(plan.steps)};
+}
+function cloneTaskPlan(plan:TaskPlan|undefined):TaskPlan|undefined{
+  return plan?{revision:plan.revision,updatedAt:plan.updatedAt,steps:plan.steps.map(step=>({...step}))}:undefined;
 }
 function normalizeTaskId(value:unknown):string {
   if (typeof value !== "string" || !/^task-[a-z0-9-]{6,80}$/u.test(value)) throw new Error("Task id is invalid.");
@@ -218,6 +246,7 @@ function cloneContinuation(value:Continuation|null|undefined):Continuation|null 
 function cloneContinuationRecord(record:Capsule):Capsule {
   return {
     ...record,
+    ...(record.plan?{plan:cloneTaskPlan(record.plan)}:{}),
     completed: [...record.completed],
     next: [...record.next],
     references: record.references.map((item) => ({ ...item })),
@@ -239,6 +268,7 @@ function publicContinuation(value:Continuation|null|undefined) {
 function publicTask(record:Capsule) {
   return Object.freeze({
     taskId: record.taskId, schemaVersion: record.schemaVersion, title: record.title, objective: record.objective,
+    ...(record.plan?{plan:cloneTaskPlan(record.plan)}:{}),
     status: record.status, checkpointRevision: record.checkpointRevision, ...(record.context === undefined ? {} : {context:record.context,contextCoveredCompleted:record.contextCoveredCompleted??0}), completed: [...record.completed], next: [...record.next],
     references: record.references.map((item) => ({ ...item })), createdAt: record.createdAt, updatedAt: record.updatedAt,
     completedAt: record.completedAt, continuation: publicContinuation(record.continuation),
@@ -282,7 +312,8 @@ function validateStoredRecord(record:Capsule):Capsule {
   // A historical client may have replaced the completed list without knowing
   // about this advisory field. Fall back to full history, not a lost task.
   const coverage=Number.isInteger(candidateCoverage)&&candidateCoverage>=0&&candidateCoverage<=normalized.completed.length?candidateCoverage:0;
-  return { ...record, ...normalized, contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
+  const plan=normalizeStoredPlan(record.plan);
+  return { ...record, ...normalized, ...(plan?{plan}:{}), contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
 }
 
 export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>randomUUID().slice(0,10),maxRetained=DEFAULT_MAX_RETAINED,maxStateBytes=DEFAULT_MAX_STATE_BYTES,onEvent=null}:StoreOptions={} as StoreOptions) {
@@ -429,6 +460,26 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     records.set(taskId, record);
     emit({ component: "task-capsule", type: "task.created", severity: "info", status: "active", message: "Task Capsule was created.", details: { taskId, checkpointRevision: 1 } });
     return publicTask(record);
+  });
+  const updatePlan = ({taskId,expectedRevision,expectedPlanRevision,steps}:{taskId:string;expectedRevision:number;expectedPlanRevision:number;steps:unknown})=>withMutation(async()=>{
+    await initialize();
+    const record=requireTask(taskId);
+    if(record.status!=="active")throw new Error("Only active Task Capsules can update their plan.");
+    if(!Number.isSafeInteger(expectedRevision)||expectedRevision!==record.checkpointRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    const prior=record.plan?.revision??0;
+    if(!Number.isSafeInteger(expectedPlanRevision)||expectedPlanRevision!==prior)throw new Error("Task plan revision changed. Read the task before updating its plan.");
+    assertDeliveryNotCommitted(record,"update task plan");
+    assertFreshResumeNotUnresolved(record,"update task plan");
+    const normalized=normalizePlanSteps(steps);
+    if(prior>=Number.MAX_SAFE_INTEGER)throw new Error("Task plan revision limit reached.");
+    // A cleared plan retains its revision, so old writers cannot recreate it.
+    if(record.plan&&JSON.stringify(record.plan.steps)===JSON.stringify(normalized))return {taskId:record.taskId,checkpointRevision:record.checkpointRevision,plan:cloneTaskPlan(record.plan)};
+    const timestamp=iso(now());
+    const updated:Capsule={...record,plan:{revision:prior+1,updatedAt:timestamp,steps:normalized},updatedAt:timestamp};
+    await persist(updated);
+    records.set(updated.taskId,updated);
+    emit({component:"task-capsule",type:"task.plan_updated",severity:"info",status:"updated",message:"Task plan was updated.",details:{taskId:record.taskId,checkpointRevision:record.checkpointRevision,planRevision:prior+1,stepCount:normalized.length}});
+    return {taskId:updated.taskId,checkpointRevision:updated.checkpointRevision,plan:cloneTaskPlan(updated.plan)};
   });
   const read = async (taskId:string) => { await initialize(); return publicTask(requireTask(taskId)); };
   const list = async ({status=null,limit=50}:{status?:string|null;limit?:number}={}) => {
@@ -850,5 +901,5 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     }
     return { resumable, retired };
   });
-  return Object.freeze({ initialize, checkpoint, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+  return Object.freeze({ initialize, checkpoint, updatePlan, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

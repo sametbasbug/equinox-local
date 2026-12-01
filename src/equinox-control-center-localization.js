@@ -7,6 +7,10 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "Live plan": "Canlı plan",
+    "Pending": "Bekliyor",
+    "Done": "Tamamlandı",
+    "Blocked": "Engellendi",
     "Last observed event": "Son gözlemlenen olay",
     "Unconfirmed": "Doğrulanamadı",
     "Prepared": "Hazırlandı",

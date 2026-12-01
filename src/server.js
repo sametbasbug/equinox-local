@@ -1819,7 +1819,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         const task = same ? candidate : null;
         return { identity: same ? identity : null, match: !same ? "unavailable" : candidates.length > 1 ? "ambiguous" : task ? "bound" : "none",
             task: task ? { taskId: task.taskId, title: task.title, objective: task.objective, context: task.context ?? null, status: task.status,
-                checkpointRevision: task.checkpointRevision, next: task.next, completed: task.completed.slice(-8),
+                checkpointRevision: task.checkpointRevision, plan: task.plan ?? null, next: task.next, completed: task.completed.slice(-8),
                 completedCount: task.completed.length, updatedAt: task.updatedAt, continuation: task.continuation,
                 freshResume: task.freshResume, humanInputPending: Boolean(task.humanInput),
                 recoveryHistory,

@@ -385,7 +385,7 @@ export const HARNESS_INSTRUCTIONS = "Equinox Local is the local execution harnes
     "Use capabilities only for unfamiliar operations or exact schemas; no catalog call is required before a known valid call. Respect runtime permissions, task bindings and Turn Budget.";
 const CORE_DIRECT_OPERATIONS = [
     ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"],
-    ["runtime", "task_checkpoint"], ["runtime", "task_read"], ["runtime", "task_finish"],
+    ["runtime", "task_checkpoint"], ["runtime", "task_read"], ["runtime", "task_plan_update"], ["runtime", "task_finish"],
     ["runtime", "continuation_arm"], ["runtime", "task_resume_fresh"],
     ["files", "list_projects"], ["files", "project_context"], ["integrations", "brain_context"],
     ["integrations", "brain_search"], ["integrations", "brain_create"],
@@ -395,7 +395,7 @@ const CORE_DIRECT_OPERATIONS = [
 const CORE_CATALOG_OPERATIONS = {
     runtime: new Set(["terminal_exec", "process_wait", "process_logs", "process_stop", "process_start", "process_list",
         "terminal_start", "terminal_write", "terminal_read", "terminal_stop",
-        "task_checkpoint", "task_read", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
+        "task_checkpoint", "task_read", "task_plan_update", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
         "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "restart_runtime", "update_runtime"]),
     browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill",
         "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),

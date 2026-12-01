@@ -103,6 +103,12 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         inputSchema: { task_id: taskIdSchema, view: viewSchema, section: z.enum(["completed", "next", "references"]).optional().describe("Page one exact stored section, including older history."), offset: z.number().int().min(0).max(128).default(0), limit: z.number().int().min(1).max(16).default(16) },
         annotations: { title: "Read task checkpoint", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async ({ task_id, view, section, offset, limit }) => { const value = await store.read(task_id); return jsonResult(section ? sectionView(value, section, offset, limit) : projectView(value, view)); }, { capabilityDomain: "runtime" });
+    registerRawTool("task_plan_update", {
+        description: "Set the explicit live plan for an existing active Task Capsule. Use stable unique step IDs, at most one in-progress step and concise details. Send the complete ordered plan, with expected_revision and expected_plan_revision from task_read (0 if absent). Empty steps clears the plan without resetting its revision. This only changes display progress; it does not execute, advance or arm work, consume human input or replace the checkpoint.",
+        inputSchema: { task_id: taskIdSchema, expected_revision: z.number().int().min(1), expected_plan_revision: z.number().int().min(0),
+            steps: z.array(z.object({ id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/u), title: z.string().min(1).max(120), status: z.enum(["pending", "in_progress", "done", "blocked"]), detail: z.string().max(240).optional() }).strict()).max(16) },
+        annotations: { title: "Update live task plan", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    }, async ({ task_id, expected_revision, expected_plan_revision, steps }) => jsonResult(await store.updatePlan({ taskId: task_id, expectedRevision: expected_revision, expectedPlanRevision: expected_plan_revision, steps })), { capabilityDomain: "runtime" });
     registerRawTool("task_list", {
         description: "List bounded recent Task Capsules, newest first.",
         inputSchema: { status: z.enum(["active", "completed", "cancelled"]).optional(), limit: z.number().int().min(1).max(100).default(50) },

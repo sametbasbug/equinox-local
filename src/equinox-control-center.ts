@@ -2597,6 +2597,40 @@ function taskReturnReason(task:UiRemoteData):string {
   return "Continue manually from the saved checkpoint.";
 }
 
+const LIVE_PLAN_STATUS:Record<string,[string,string]>={
+  pending:["Pending","·"],in_progress:["In progress","→"],done:["Done","✓"],blocked:["Blocked","!"],
+};
+const livePlanKeys=new Map<string,string>();
+function renderLiveTaskPlan(prefix:string,task:UiRemoteData){
+  const plan=task?.plan;
+  const steps=Array.isArray(plan?.steps)?plan.steps:[];
+  const key=JSON.stringify([task?.taskId??null,plan?.revision??null,state.language,steps]);
+  if(livePlanKeys.get(prefix)===key)return;
+  livePlanKeys.set(prefix,key);
+  const section=$(prefix+"-section"),list=$(prefix+"-steps");
+  const scrollTop=list.scrollTop;
+  section.hidden=steps.length===0;
+  list.replaceChildren();
+  if(!steps.length){
+    setText(prefix+"-count","");setText(prefix+"-updated","");return;
+  }
+  const done=steps.filter((step:UiRemoteData)=>step.status==="done").length;
+  setText(prefix+"-count",String(done)+"/"+String(steps.length)+" "+localizeUiText("Done"));
+  setText(prefix+"-updated",localizeUiText("Last updated")+" "+formatDate(plan.updatedAt));
+  for(const step of steps){
+    const entry=LIVE_PLAN_STATUS[step.status];
+    if(!entry)continue;
+    const row=document.createElement("li");row.dataset.status=step.status;
+    const marker=document.createElement("span");marker.className="live-plan-icon";marker.setAttribute("aria-hidden","true");marker.textContent=entry[1]!;
+    const copy=document.createElement("div");copy.className="live-plan-copy";
+    const title=document.createElement("strong");title.className="live-plan-title";title.textContent=step.title;
+    const status=document.createElement("span");status.className="live-plan-status";status.textContent=localizeUiText(entry[0]);
+    copy.append(title,status);
+    if(step.detail){const detail=document.createElement("span");detail.className="live-plan-detail";detail.textContent=step.detail;copy.append(detail);}
+    row.append(marker,copy);list.append(row);
+  }
+  list.scrollTop=scrollTop;
+}
 const TASK_HISTORY_LABELS:Record<string,[string,string]>={
   "continuation.armed":["Continuation armed","neutral"],
   "continuation.cancelled":["Continuation cancelled","neutral"],
@@ -2850,6 +2884,7 @@ function renderTasks() {
   $("task-detail-empty").hidden = Boolean(task);
   $("task-form").hidden = !task;
   syncTaskHistory(task?.taskId??null);
+  renderLiveTaskPlan("task-plan",task?(currentTaskRecord()??task):null);
   if (!task) return;
 
   const current = currentTaskRecord();
@@ -3256,6 +3291,7 @@ function clearAssistantTaskRecord(message:string){
   ($("assistant-task-context-section") as unknown as HTMLDetailsElement).open=false;
   ($("assistant-history-details") as unknown as HTMLDetailsElement).open=false;
   renderTaskHistory("assistant-history",null);
+  renderLiveTaskPlan("assistant-plan",null);
 }
 function closeAssistantTaskPanel(){
   if($("assistant-task-panel").hidden)return;
@@ -3295,6 +3331,7 @@ function renderAssistantTaskPanel(panel:UiRemoteData){
       const note=task.humanInputPending?"A human reply is saved for the next continuation.":task.freshResume?.status==="prepared"?"Fresh Chat Resume is prepared.":task.continuation?.reason?taskReturnReason(task):"";
       $("assistant-task-continuation-note").hidden=!note;setText("assistant-task-continuation-note",note);
       renderTaskHistory("assistant-history",task.recoveryHistory?.taskId===task.taskId?task.recoveryHistory:null);
+      renderLiveTaskPlan("assistant-plan",task);
       assistantTaskList("assistant-task-next",task.next);
       $("assistant-task-no-next").hidden=Boolean(task.next?.length);
       assistantTaskList("assistant-task-completed",task.completed);

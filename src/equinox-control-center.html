@@ -632,6 +632,11 @@
                   <button id="task-abandon-fresh-resume-button" class="button secondary" type="button">Clear blocked transition</button>
                 </div>
               </section>
+              <section id="task-plan-section" class="live-task-plan" aria-labelledby="task-plan-heading" hidden>
+                <div class="live-task-plan-heading"><h4 id="task-plan-heading">Live plan</h4><span id="task-plan-count" class="panel-note"></span></div>
+                <ol id="task-plan-steps" class="live-task-plan-steps"></ol>
+                <p id="task-plan-updated" class="panel-note"></p>
+              </section>
               <details id="task-history-details" class="task-history-details">
                 <summary>Recovery history</summary>
                 <div class="task-history-summary"><p id="task-history-summary" class="panel-note" role="status"></p><button id="task-history-refresh" class="button secondary compact" type="button">Refresh</button></div>
@@ -697,6 +702,11 @@
               <details id="assistant-task-context-section" class="assistant-task-context" hidden><summary>Working context</summary><p id="assistant-task-context"></p></details>
               <div class="assistant-task-continuation"><span>Auto Continue</span><span id="assistant-task-continuation" class="badge neutral"></span></div>
               <p id="assistant-task-continuation-note" class="panel-note" hidden></p>
+              <section id="assistant-plan-section" class="live-task-plan" aria-labelledby="assistant-plan-heading" hidden>
+                <div class="live-task-plan-heading"><h5 id="assistant-plan-heading">Live plan</h5><span id="assistant-plan-count" class="panel-note"></span></div>
+                <ol id="assistant-plan-steps" class="live-task-plan-steps"></ol>
+                <p id="assistant-plan-updated" class="panel-note"></p>
+              </section>
               <details id="assistant-history-details" class="task-history-details">
                 <summary>Recovery history</summary>
                 <p id="assistant-history-summary" class="panel-note"></p>
