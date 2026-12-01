@@ -201,7 +201,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             throw new Error("The reacquired ChatGPT tab id is invalid.");
         return { tabId, canonicalUrl: String(matches[0]?.url || "") };
     };
-    const resolveBoundTarget = async (taskId, preferredContext, requireBinding = false) => {
+    const resolveBoundTarget = async (taskId, preferredContext, requireBinding = false, exactOnly = false) => {
         const task = await store.readInternal(taskId);
         const binding = requireBinding ? task.chatBinding : task.chatBinding || task.continuation?.target || null;
         if (!binding) {
@@ -233,6 +233,8 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             inspected = null;
         }
         if (inspected?.conversationId !== binding.conversationId) {
+            if (exactOnly)
+                throw new Error("The scheduled conversation must retain its exact saved tab and instance.");
             if (binding.browserContext === "native")
                 throw new Error("The bound native Chat conversation is not open.");
             const reacquired = await reacquireBoundTab({ context: binding.browserContext, conversationId: binding.conversationId });
@@ -514,7 +516,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             activeDeliveries.delete(target.browserInstanceId);
         }
     };
-    const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision, steeringOnly = false }) => {
+    const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision, steeringOnly = false, scheduledOccurrenceId }) => {
         agentControl.assertMutationAllowed("continuation_arm");
         const task = await store.readInternal(taskId);
         if (task.status !== "active")
@@ -522,7 +524,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         if (expectedRevision !== undefined && task.checkpointRevision !== expectedRevision)
             throw new Error("The checkpoint changed before continuation was armed.");
         const previous = task.continuation;
-        const continuingChain = previous?.status === "delivered" && previous.chainId;
+        const continuingChain = !scheduledOccurrenceId && previous?.status === "delivered" && previous.chainId;
         const hop = continuingChain ? previous.hop + 1 : 1;
         const maxChainHops = getMaxChainHops();
         if (!Number.isInteger(maxChainHops) || maxChainHops < 1 || maxChainHops > 100)
@@ -531,12 +533,12 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             throw new Error(`Auto Continue chain reached the ${maxChainHops}-turn safety limit. Arm a new task/checkpoint chain explicitly.`);
         const target = await resolver(taskId);
         agentControl.assertMutationAllowed("continuation_arm");
-        const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision, steeringOnly });
+        const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision, steeringOnly, scheduledOccurrenceId });
         schedule(taskId, armed.continuation.continuationId);
         return armed;
     };
     const arm = async ({ taskId, ttlMinutes = 15 } = {}) => armWithResolver({ taskId, ttlMinutes, resolver: async () => resolveTarget() });
-    const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, steeringOnly = false } = {}) => armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, resolver: id => resolveBoundTarget(id, preferredContext, expectedRevision !== undefined || steeringOnly) });
+    const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, steeringOnly = false, scheduledOccurrenceId } = {}) => armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, scheduledOccurrenceId, resolver: id => resolveBoundTarget(id, preferredContext, expectedRevision !== undefined || steeringOnly, Boolean(scheduledOccurrenceId)) });
     const cancel = async (taskId, reason = "agent_cancelled") => {
         const current = await store.readInternal(taskId);
         if (current.continuation?.continuationId)

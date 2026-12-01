@@ -3056,6 +3056,92 @@ function renderGoal(prefix, task, editable = false) {
     }
     $("task-goal-copy").disabled = !active || !window.equinoxShell?.copyText;
 }
+let scheduleDraftKey = "";
+function renderTaskSchedule(task, editable) {
+    const section = $("task-schedule-section"), schedule = task?.schedule;
+    section.hidden = !task?.taskId || Boolean(task.worker) || (!schedule && (task.status !== "active" || !task.chatBinding || task.goal));
+    if (section.hidden) {
+        scheduleDraftKey = "";
+        return;
+    }
+    const pending = Boolean(schedule?.last && ["queued", "reserved"].includes(schedule.last.status));
+    const status = schedule?.last?.status === "ambiguous" ? ["Needs review", "warn"] : schedule?.enabled ? [pending ? "Waiting for delivery" : "Scheduled", "good"] : schedule?.last?.status === "sent" ? ["Sent", "neutral"] : ["Disabled", "neutral"];
+    setBadge("task-schedule-status", status[0], status[1]);
+    setText("task-schedule-note", !schedule ? "Schedule an instruction in this saved conversation." : schedule.last?.status === "ambiguous" ? "Delivery is uncertain. Review steering before configuring another schedule." : schedule.last?.status === "queued" && schedule.last.armId ? "Waiting behind the current browser turn or admission." : schedule.last?.status === "queued" ? "Waiting for the exact bound conversation." : schedule.last?.status === "reserved" ? "Delivery is reserved; cancellation cannot recall an already started request." : schedule.enabled ? "Scheduled instructions use the existing Auto Continue controls." : "No further scheduled occurrence will be started.");
+    $("task-schedule-details").hidden = !schedule;
+    const config = $("task-schedule-config");
+    config.hidden = task.status !== "active" || Boolean(task.goal) || !task.chatBinding || pending;
+    const key = task.taskId + ":" + (schedule?.id ?? "new");
+    if (scheduleDraftKey !== key) {
+        scheduleDraftKey = key;
+        config.open = false;
+        const now = new Date(Date.now() + 600000), local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+        $("task-schedule-start").value = schedule?.localStart ?? local;
+        $("task-schedule-zone").value = schedule?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
+        $("task-schedule-repeat").value = schedule?.repeat ?? "once";
+        $("task-schedule-missed").value = schedule?.missed ?? "skip";
+        $("task-schedule-instruction").value = schedule?.text ?? "";
+        $("task-schedule-telegram").checked = schedule?.notifyTelegram === true;
+    }
+    const paused = state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED";
+    for (const id of ["start", "zone", "repeat", "missed", "instruction", "telegram", "save"])
+        $("task-schedule-" + id).disabled = !editable || paused || pending;
+    if (schedule) {
+        const scheduleDate = (value) => new Intl.DateTimeFormat(state.language === "tr" ? "tr-TR" : "en-US", { timeZone: schedule.timeZone, dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+        setText("task-schedule-next", schedule.nextDueAt ? scheduleDate(schedule.nextDueAt) : "None");
+        setText("task-schedule-recurrence", schedule.repeat === "daily" ? "Daily" : schedule.repeat === "weekly" ? "Weekly" : "Once");
+        $("task-schedule-zone-value").textContent = schedule.timeZone;
+        const labels = { queued: "Waiting for delivery", reserved: "Reserved", sent: "Sent", skipped: "Skipped", cancelled: "Cancelled", ambiguous: "Needs review" };
+        setText("task-schedule-last", schedule.last ? localizeUiText(labels[schedule.last.status] ?? "Unknown") + " · " + scheduleDate(schedule.last.dueAt) : "None");
+        $("task-schedule-text").textContent = schedule.text;
+        $("task-schedule-run").hidden = !schedule.enabled;
+        $("task-schedule-run").disabled = !editable || paused || pending || task.admission?.status === "sleeping";
+        $("task-schedule-cancel").hidden = !schedule.enabled && !pending;
+        $("task-schedule-cancel").disabled = !editable;
+    }
+}
+async function changeTaskSchedule(action) {
+    const task = currentTaskRecord();
+    if (!task || task.status !== "active" || task.worker || task.goal || state.taskBusy || state.taskDraftDirty)
+        return;
+    let configuration;
+    if (action === "configure") {
+        configuration = { localStart: String($("task-schedule-start").value), timeZone: String($("task-schedule-zone").value).trim(), repeat: String($("task-schedule-repeat").value), missed: String($("task-schedule-missed").value), text: String($("task-schedule-instruction").value).trim(), notifyTelegram: $("task-schedule-telegram").checked };
+        if (!configuration.localStart || !configuration.timeZone || !configuration.text) {
+            showError(new Error("Enter a start time, time zone and instruction."));
+            return;
+        }
+        try {
+            new Intl.DateTimeFormat("en", { timeZone: configuration.timeZone });
+        }
+        catch {
+            showError(new Error("Choose a valid IANA time zone."));
+            return;
+        }
+    }
+    const message = action === "configure" ? "Allow automatic delivery of this instruction to the saved conversation according to this schedule?" : action === "cancel" ? "Cancel future occurrences and any instruction not yet reserved?" : "Queue one occurrence in the saved conversation now?";
+    if (!window.confirm(localizeUiText(message)))
+        return;
+    state.taskBusy = true;
+    state.taskReadGeneration++;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/schedule", "POST", { action, expectedRevision: task.checkpointRevision, expectedScheduleRevision: task.schedule?.revision ?? 0, ...(configuration ? { configuration } : {}) });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("Schedule update could not be confirmed.");
+        replaceTaskInState(result.task);
+        showToast(result.outcome === "blocked" ? "Schedule is blocked by current task state." : result.outcome === "waiting" ? "No new occurrence was queued." : "Schedule updated.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration++;
+        renderTasks();
+    }
+}
 async function changeGoal(action) {
     const task = currentTaskRecord();
     if (!task || task.status !== "active" || task.worker || state.taskBusy || state.taskDraftDirty)
@@ -3768,6 +3854,7 @@ function renderTasks() {
     renderSteering("task-steering", (latestTask ?? task)?.worker ? null : latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderAdmission("task-admission", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderReviewer("task-reviewer", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderTaskSchedule(latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderGoal("task-goal", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderWorkers("task-worker", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     if (!task)
@@ -7311,6 +7398,9 @@ function bindEvents() {
     for (const action of ["request", "sleep", "acknowledge", "start"])
         $("task-admission-" + action).addEventListener("click", () => void changeAdmission(action));
     $("assistant-admission-review").addEventListener("click", () => $("assistant-task-open-record").click());
+    $("task-schedule-save").addEventListener("click", () => void changeTaskSchedule("configure"));
+    $("task-schedule-cancel").addEventListener("click", () => void changeTaskSchedule("cancel"));
+    $("task-schedule-run").addEventListener("click", () => void changeTaskSchedule("run_now"));
     for (const action of ["configure", "pause", "resume", "stop", "accept", "manual"])
         $("task-goal-" + action).addEventListener("click", () => void changeGoal(action));
     $("task-goal-copy").addEventListener("click", copyGoalInstructions);

@@ -1,3 +1,4 @@
+import {createTaskScheduleController} from "./task-schedule-controller.js";
 import {createWorkspaceSkills} from "./workspace-skills.js";
 import {summarizeReviewerUsage} from "./workspace-usage.js";
 import {createWorkspaceTerminalDock} from "./workspace-terminal-dock.js";
@@ -1884,6 +1885,15 @@ const autoContinueController:RuntimeBoundary = createAutoContinueController({
   onEvent: recordRuntimeEvent,
   getMaxChainHops: () => turnBudgetController.snapshot().autoContinueMaxHops,
 });
+const taskScheduleController=createTaskScheduleController({
+  store:taskCapsuleStore,isPaused:()=>agentControl.snapshot().paused,
+  withTaskLock:(taskId,action)=>withMutationLocks(["agent-control","task:"+taskId],action),
+  arm:(taskId,expectedRevision,scheduledOccurrenceId)=>autoContinueController.armBound({taskId,expectedRevision,scheduledOccurrenceId,steeringOnly:true,ttlMinutes:15}),
+  notify:async notice=>{
+    await recordRuntimeEvent({component:"task-scheduler",type:"schedule."+notice.status,severity:notice.status==="ambiguous"?"warn":"info",status:notice.status,message:"Scheduled instruction: "+notice.status,details:{taskId:notice.taskId}});
+    if(notice.notifyTelegram)await sendTelegramMessage({message:"Equinox Local scheduled instruction: "+notice.status+" ("+notice.taskId+")"});
+  }
+});
 const freshChatResumeController:RuntimeBoundary = createFreshChatResumeController({
   store: taskCapsuleStore,
   browserBridge: continuityBridge,
@@ -2093,6 +2103,7 @@ registerTaskCapsuleTools({
 });
 
 async function quiesceContinuityForRestart() {
+  await taskScheduleController.shutdown();
   await taskReviewerController.shutdown();
   await telegramTaskInboxController.shutdown();
   await Promise.all([
@@ -2104,6 +2115,7 @@ async function quiesceContinuityForRestart() {
 async function resumeContinuityAfterFailedRestart() {
   taskReviewerController.resume();
   await autoContinueController.start();
+  taskScheduleController.start();
   await freshChatResumeController.start();
   await telegramTaskInboxController.start();
 }
@@ -2517,6 +2529,7 @@ async function getAssistantTaskSnapshot(){
       admission:task.admission??null,
       worker:task.worker??null,
       goal:task.goal??null,
+      schedule:task.schedule??null,
       reviewer:task.reviewer?{reviewerId:task.reviewer.reviewerId,revision:task.reviewer.revision,status:task.reviewer.status,checkpointRevision:task.reviewer.checkpointRevision,purpose:task.reviewer.purpose,result:task.reviewer.result?{summary:task.reviewer.result.summary,findings:task.reviewer.result.findings.map((item:RuntimeBoundary)=>({severity:item.severity,title:item.title})),limitations:task.reviewer.result.limitations,reportedModel:task.reviewer.result.reportedModel}:null,disposition:task.reviewer.disposition??null}:null,
       recoveryHistory,
       analytics:taskAnalytics?{calls:taskAnalytics.calls,durationMs:taskAnalytics.durationMs,payloadBytes:taskAnalytics.payloadBytes,reportedFailures:taskAnalytics.reportedFailures,uncertain:taskAnalytics.uncertain,continuationCounts:taskAnalytics.continuationCounts,operations:taskAnalytics.operations.slice(0,3)}:null}:null,
@@ -3012,6 +3025,15 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
   )),
   resolveTaskHumanStep:(taskId,body)=>resolveHumanTaskStep(taskId,body,"local"),
   updateTaskSteering:updateHumanTaskSteering,
+  updateTaskSchedule:(taskId,body)=>withMutationLocks(["agent-control","task:"+taskId],async()=>{
+    const identity={taskId,expectedRevision:body.expectedRevision,expectedScheduleRevision:body.expectedScheduleRevision};
+    if(body.action==="cancel")return {task:await taskCapsuleStore.cancelSchedule(identity)};
+    agentControl.assertMutationAllowed("schedule_"+body.action);
+    if(body.action==="configure")return {task:await taskCapsuleStore.configureSchedule({...identity,input:body.configuration})};
+    const result=await taskCapsuleStore.queueScheduledOccurrence({...identity,runNow:true});
+    return result;
+  }),
+
   updateTaskAdmission:updateManagedTaskAdmission,
   updateTaskWorker:updateManagedWorker,
   updateTaskReviewer:(taskId,body)=>withMutationLocks(["agent-control","task:"+taskId],async()=>{
@@ -3465,6 +3487,7 @@ async function shutdownLocalResources({ reason = "api" } = {}) {
 
   runtimeJanitor?.stopMaintenance();
   await recoveryPolicyController?.shutdown();
+  await taskScheduleController.shutdown();
   await telegramTaskInboxController.shutdown();
   await freshChatResumeController.shutdown();
   await autoContinueController.shutdown();
@@ -3521,7 +3544,7 @@ async function start({ transport = new StdioServerTransport() } = {}) {
   // Keep the recovery policy after its repair engine and the janitor after
   // recovery initialization (their state/ownership contracts are preserved).
   await Promise.all([
-    (async () => { await autoContinueController.start(); await freshChatResumeController.start(); })(),
+    (async () => { await autoContinueController.start(); taskScheduleController.start(); await freshChatResumeController.start(); })(),
     telegramTaskInboxController.start(),
     (async () => { await repairEngine.initialize(); await recoveryPolicyController.initialize(); await runtimeJanitor.initialize(); })(),
   ]);

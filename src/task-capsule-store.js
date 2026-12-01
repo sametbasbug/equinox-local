@@ -474,6 +474,13 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 }
                 schedule = disableSchedule(schedule);
             }
+            const last = schedule.last;
+            if (last?.status === "queued" && last.armId && (record.continuation?.continuationId !== last.armId || !["armed", "delivering"].includes(record.continuation.status))) {
+                const item = record.steering?.items.find(item => item.id === last.steeringId);
+                if (item?.status === "queued")
+                    record.steering = decideSteering(record.steering, item.id, "cancel", iso(now()));
+                schedule = disableSchedule(schedule);
+            }
             record.schedule = reconcileSchedule(schedule, record.steering, now());
         }
         if (record.status === "active" && record.goal?.status === "accepted" && record.goal.report?.checkpointRevision !== record.checkpointRevision)
@@ -1169,7 +1176,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw Object.assign(new Error("Schedule changed. Refresh first."), { code: TASK_CAPSULE_ERROR_CODES.revisionConflict });
         if (record.status !== "active" || !record.chatBinding || record.worker || record.goal || schedule.bindingHash !== scheduleBindingHash(record.chatBinding))
             throw new Error("Scheduled task binding or mode changed.");
-        if (!schedule.enabled || schedulePending(schedule))
+        if (!schedule.enabled || schedulePending(schedule) || schedule.last?.settledAt && !schedule.last.noticeAt)
             return { task: publicTask(record), outcome: "waiting" };
         const prepared = prepareScheduleOccurrence(schedule, now(), runNow);
         if (!prepared)
@@ -1193,8 +1200,18 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     });
     const scheduledTasks = async () => {
         await initialize();
-        return [...records.values()].filter(record => record.status === "active" && record.schedule && (record.schedule.enabled || schedulePending(record.schedule))).map(publicTask);
+        return [...records.values()].filter(record => record.schedule && (record.status === "active" && (record.schedule.enabled || schedulePending(record.schedule)) || record.schedule.last?.settledAt && !record.schedule.last.noticeAt)).map(publicTask);
     };
+    const claimScheduleNotice = (taskId, occurrenceId) => withMutation(async () => {
+        await initialize();
+        const record = requireTask(taskId), schedule = record.schedule, last = schedule?.last;
+        if (!schedule || !last || last.id !== occurrenceId || !last.settledAt || last.noticeAt)
+            return null;
+        const updated = { ...record, schedule: { ...schedule, revision: schedule.revision + 1, last: { ...last, noticeAt: iso(now()) } }, updatedAt: iso(now()) };
+        await persist(updated);
+        records.set(taskId, updated);
+        return { taskId, status: last.status, notifyTelegram: schedule.notifyTelegram === true };
+    });
     const admissionSnapshot = async () => {
         await initialize();
         return { limit: limit(), occupied: occupied(), queued: queued().length,
@@ -1517,7 +1534,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         emit({ component: "task-capsule", type: "task.human_input", severity: "info", status: "updated", message: "Task Capsule received bounded human input.", details: { taskId: record.taskId, source: normalizedSource, checkpointRevision: record.checkpointRevision } });
         return publicTask(record);
     });
-    const armContinuation = ({ taskId, ttlMinutes = 15, chainId = null, hop = 1, target = null, expectedRevision, steeringOnly = false } = {}) => withMutation(async () => {
+    const armContinuation = ({ taskId, ttlMinutes = 15, chainId = null, hop = 1, target = null, expectedRevision, steeringOnly = false, scheduledOccurrenceId } = {}) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId);
         if (record.status !== "active")
@@ -1541,6 +1558,13 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error("Steering requires the exact saved conversation.");
         if (steeringOnly && !steeringPending(record.steering))
             throw new Error("No queued steering remains.");
+        const scheduled = record.schedule?.last;
+        if (scheduled?.status === "queued") {
+            if (!steeringOnly || scheduled.id !== scheduledOccurrenceId || scheduled.armId || !record.schedule?.enabled || record.humanInput || record.reviewer?.status === "running")
+                throw new Error("The scheduled occurrence requires its exact delivery owner.");
+        }
+        else if (scheduledOccurrenceId)
+            throw new Error("Scheduled occurrence changed.");
         if (steeringUncertain(record.steering))
             throw new Error("Acknowledge the uncertain steering delivery before continuing.");
         assertNoLiveFreshResume(record, "arm Auto Continue");
@@ -1561,6 +1585,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (normalizedTarget && !record.chatBinding)
             record.chatBinding = normalizeChatBinding(normalizedTarget);
         record.continuation = { ...(steeringOnly ? { steeringOnly: true } : {}), continuationId: `cont-${randomId()}`, status: "armed", checkpointRevision: record.checkpointRevision, armedAt: iso(armedAtMs), expiresAt: iso(armedAtMs + ttlMinutes * 60_000), chainId: chainId || `chain-${randomId()}`, hop, target: normalizedTarget, reason: null };
+        if (scheduledOccurrenceId && record.schedule && scheduled)
+            record.schedule = { ...record.schedule, revision: record.schedule.revision + 1, last: { ...scheduled, armId: record.continuation.continuationId } };
         record.updatedAt = iso(now());
         await persist(record);
         emit({ component: "task-capsule", type: "continuation.armed", severity: "info", status: "armed", message: "Auto Continue was armed for a Task Capsule.", details: { taskId: record.taskId, continuationId: record.continuation.continuationId, checkpointRevision: record.checkpointRevision, hop } });
@@ -1844,6 +1870,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             emitContinuationState(updated);
             throw new Error("Continuation reservation no longer matches the saved task.");
         }
+        if (record.schedule?.last?.armId === continuationId && (record.humanInput || record.reviewer?.status === "running"))
+            throw new Error("Scheduled delivery is waiting for human input or review.");
         if (record.goal) {
             if (goalExhausted(record.goal, now()) && record.goal.status === "running") {
                 const updated = { ...record, goal: { ...record.goal, status: "exhausted", revision: record.goal.revision + 1 }, continuation: { ...continuation, status: "cancelled", reason: "goal_budget_exhausted" }, updatedAt: iso(now()) };
@@ -1941,5 +1969,5 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         return { resumable, retired };
     });
-    return Object.freeze({ initialize, checkpoint, requestReviewer, reserveReviewer, settleReviewer, dismissReviewer, recordReviewerDisposition, updateGoal, reportGoal, requestWorker, requestWorkerMessage, listWorkers, updateWorker, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, configureSchedule, cancelSchedule, queueScheduledOccurrence, scheduledTasks, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+    return Object.freeze({ initialize, checkpoint, requestReviewer, reserveReviewer, settleReviewer, dismissReviewer, recordReviewerDisposition, updateGoal, reportGoal, requestWorker, requestWorkerMessage, listWorkers, updateWorker, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, configureSchedule, cancelSchedule, queueScheduledOccurrence, scheduledTasks, claimScheduleNotice, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

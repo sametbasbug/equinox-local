@@ -661,6 +661,28 @@
                   <p id="task-reviewer-saved-disposition" class="worker-brief" hidden></p>
                 </div>
               </section>
+              <section id="task-schedule-section" class="worker-card" aria-labelledby="task-schedule-heading" hidden>
+                <div class="managed-admission-heading"><h4 id="task-schedule-heading">Scheduled tasks</h4><span id="task-schedule-status" class="badge neutral"></span></div>
+                <p id="task-schedule-note" class="panel-note" role="status"></p>
+                <div id="task-schedule-details" class="worker-detail" hidden>
+                  <dl class="schedule-meta"><dt>Next occurrence</dt><dd id="task-schedule-next"></dd><dt>Recurrence</dt><dd id="task-schedule-recurrence"></dd><dt>Time zone</dt><dd id="task-schedule-zone-value"></dd><dt>Last occurrence</dt><dd id="task-schedule-last"></dd></dl>
+                  <p id="task-schedule-text" class="worker-brief"></p>
+                  <div class="managed-admission-actions"><button id="task-schedule-run" class="button secondary compact" type="button">Run now</button><button id="task-schedule-cancel" class="button secondary compact" type="button">Cancel schedule</button></div>
+                </div>
+                <details id="task-schedule-config" class="goal-config" hidden>
+                  <summary>Configure schedule</summary>
+                  <div class="schedule-fields">
+                    <label class="field"><span>Local start</span><input id="task-schedule-start" type="datetime-local" required></label>
+                    <label class="field"><span>IANA time zone</span><input id="task-schedule-zone" type="text" maxlength="100" autocomplete="off" placeholder="Europe/Istanbul"></label>
+                    <label class="field"><span>Recurrence</span><select id="task-schedule-repeat"><option value="once">Once</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label>
+                    <label class="field"><span>Missed occurrences</span><select id="task-schedule-missed"><option value="skip">Skip missed</option><option value="run-once">Run one missed occurrence</option></select></label>
+                  </div>
+                  <label class="field"><span>Scheduled instruction</span><textarea id="task-schedule-instruction" rows="4" maxlength="1200"></textarea></label>
+                  <label class="human-step-resume"><input id="task-schedule-telegram" type="checkbox"><span>Send outcome to paired Telegram account</span></label>
+                  <p class="panel-note">While Local is running, the saved conversation may receive this instruction automatically. Busy turns wait; an unavailable or changed conversation is never replaced. No new chat is created. Ambiguous delivery stops recurrence.</p>
+                  <button id="task-schedule-save" class="button primary compact" type="button">Save and enable schedule</button>
+                </details>
+              </section>
               <section id="task-goal-section" class="worker-card goal-card" aria-labelledby="task-goal-heading" hidden>
                 <div class="managed-admission-heading"><h4 id="task-goal-heading">Goal Mode</h4><span id="task-goal-status" class="badge neutral"></span></div>
                 <p id="task-goal-note" class="panel-note" role="status"></p>

@@ -25,7 +25,7 @@ type ControlApiOptions={
   getWorkspaceUsage?:Callback|null;getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
   getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
-  resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;updateTaskAdmission?:Callback|null;updateTaskWorker?:Callback|null;updateTaskGoal?:Callback|null;updateTaskReviewer?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
+  resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;updateTaskSchedule?:Callback|null;updateTaskAdmission?:Callback|null;updateTaskWorker?:Callback|null;updateTaskGoal?:Callback|null;updateTaskReviewer?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
   cancelTaskContinuation?:Callback|null;cancelTaskFreshResume?:Callback|null;abandonTaskFreshResume?:Callback|null;
   checkForUpdates?:Callback|null;applyUpdate?:Callback|null;configureTunnel?:Callback|null;
   pauseAgent?:Callback|null;resumeAgent?:Callback|null;restartRuntime?:Callback|null;
@@ -265,7 +265,7 @@ function validateUninstallRequest(body:JsonBoundary) {
 }
 
 function parseTaskRoute(pathname:string) {
-  const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|reviewer))?$/u.exec(pathname);
+  const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|reviewer|schedule))?$/u.exec(pathname);
   if (!match) return null;
   return Object.freeze({ taskId: match[1], action: match[2] || null });
 }
@@ -314,6 +314,7 @@ export function createEquinoxLocalControlApi({
   updateTask = null,
   resolveTaskHumanStep = null,
   updateTaskSteering = null,
+  updateTaskSchedule = null,
   updateTaskAdmission = null,
   updateTaskWorker = null,
   updateTaskGoal = null,
@@ -624,6 +625,22 @@ export function createEquinoxLocalControlApi({
         if(!["request","sleep","acknowledge","start"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
            !Number.isSafeInteger(body.expectedAdmissionRevision)||body.expectedAdmissionRevision<0)throw badRequest("Invalid managed admission action.");
         const result=await updateTaskAdmission(taskRoute.taskId,body);
+        state.mutationCount+=1;send(200,{ok:true,...result});return;
+      }
+
+      if(method==="POST"&&taskRoute?.action==="schedule"){
+        authorizeMutation();
+        if(!updateTaskSchedule)throw Object.assign(new Error("Scheduled tasks are unavailable."),{statusCode:503});
+        const body=validateExactObject(await readBody(),["action","expectedRevision","expectedScheduleRevision","configuration"],"Schedule action");
+        if(!["configure","cancel","run_now"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+          !Number.isSafeInteger(body.expectedScheduleRevision)||body.expectedScheduleRevision<0)throw badRequest("Invalid schedule action.");
+        if(body.action==="configure"){
+          const c=validateExactObject(body.configuration,["localStart","timeZone","repeat","missed","text","notifyTelegram"],"Schedule configuration");
+          if(typeof c.localStart!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u.test(c.localStart)||typeof c.timeZone!=="string"||c.timeZone.length>100||
+            !["once","daily","weekly"].includes(c.repeat)||!["skip","run-once"].includes(c.missed)||typeof c.text!=="string"||!c.text.trim()||c.text.length>1200||typeof c.notifyTelegram!=="boolean")
+            throw badRequest("Invalid schedule configuration.");
+        }else if(body.configuration!==undefined)throw badRequest("Configuration is only allowed when scheduling.");
+        const result=await updateTaskSchedule(taskRoute.taskId,body);
         state.mutationCount+=1;send(200,{ok:true,...result});return;
       }
 
@@ -1232,7 +1249,7 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
 function allowedDesktopUiOperation(method: string, route: string): boolean {
   if (method === "GET" && (UI_READ_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))) return true;
   if (UI_WRITE_PATHS[method]?.has(route)) return true;
-  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|reviewer))?$/u.exec(route);
+  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|reviewer|schedule))?$/u.exec(route);
   return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
 }
 

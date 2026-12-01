@@ -1132,3 +1132,11 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 
 #root-dialog form{gap:16px;}
 #root-dialog .dialog-actions{position:sticky;bottom:0;background:var(--surface);padding-bottom:4px;z-index:1;}
+
+.schedule-meta{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:0;font-size:12px;line-height:1.5;}
+.schedule-meta dt{color:var(--muted);}.schedule-meta dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;}
+.schedule-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:10px;margin-bottom:10px;}
+.schedule-fields .field{margin:0;min-width:0;}.schedule-fields input,.schedule-fields select{width:100%;min-width:0;}
+#task-schedule-config .human-step-resume{margin:8px 0;align-items:flex-start;}
+
+#task-schedule-save{margin-top:10px;}
