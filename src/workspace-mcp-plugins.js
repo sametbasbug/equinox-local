@@ -82,7 +82,7 @@ function toolFrom(raw, redact) {
     return { ...payload, hash: digest(encoded), supported };
 }
 function catalogFrom(server, raw, redact) {
-    if (!text(server.name, 160) || !text(server.version, 120) || redact(JSON.stringify(server)) !== JSON.stringify(server) || raw.length > 32)
+    if (!text(server.name, 160) || !text(server.version, 120) || redact(server.name) !== server.name || redact(server.version) !== server.version || redact(JSON.stringify(server)) !== JSON.stringify(server) || raw.length > 32)
         throw invalid("MCP server metadata exceeds its bounds.");
     const tools = raw.map(item => toolFrom(item, redact)).sort((a, b) => a.name.localeCompare(b.name));
     if (new Set(tools.map(t => t.name)).size !== tools.length)
@@ -113,9 +113,9 @@ function publicPlugin(p) {
 function connectionKey(p) {
     if (!p.stdio)
         return "http\0" + p.endpoint + "\0" + (p.profileId ?? "");
-    const { executable, args, cwd } = p.stdio;
+    const { executable, args, cwd, env } = p.stdio;
     const pathKey = (v) => process.platform === "win32" ? v.toLowerCase() : v;
-    return "stdio\0" + JSON.stringify([pathKey(executable), args, pathKey(cwd)]);
+    return "stdio\0" + JSON.stringify([pathKey(executable), args, pathKey(cwd), digest(JSON.stringify(Object.entries(env ?? {}).map(([key, value]) => [process.platform === "win32" ? key.toUpperCase() : key, value]).sort(([a], [b]) => a.localeCompare(b))))]);
 }
 function redactValues(value, redact) {
     if (typeof value === "string")
@@ -164,7 +164,13 @@ export function createWorkspaceMcpPlugins({ stateRoot, isProjectAllowed, assertM
         if (!security.safe)
             throw invalid("MCP plugin settings are unsafe or unavailable.");
         const { data } = await readBoundedNormalFile(file, { maxBytes: 2 * 1024 * 1024, encoding: "utf8", requireSingleLink: true });
-        const s = JSON.parse(data);
+        let s;
+        try {
+            s = JSON.parse(data);
+        }
+        catch {
+            throw invalid("MCP plugin settings are invalid.");
+        }
         if (s?.schema !== 1 || !int(s.revision) || !Array.isArray(s.plugins) || s.plugins.length > 12)
             throw invalid("MCP plugin settings are invalid.");
         const ids = new Set(), endpoints = new Set();

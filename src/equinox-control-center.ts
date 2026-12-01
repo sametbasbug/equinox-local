@@ -3812,7 +3812,7 @@ function renderMcpManager(){
   const local=$("mcp-manager-transport").value==="stdio";
   $("mcp-manager-http-fields").hidden=local;
   $("mcp-manager-stdio-fields").hidden=!local;
-  for(const id of ["transport","endpoint","profile","executable","cwd","args"])$("mcp-manager-"+id).disabled=blocked||pending;
+  for(const id of ["transport","endpoint","profile","executable","cwd","args","env"])$("mcp-manager-"+id).disabled=blocked||pending;
   setText("mcp-manager-status",mcpManagerBusy?"Reading MCP connection…":mcpManagerStatus||(mcpManager?.busy?"MCP manager is busy. Refresh after the current call.":""));
   const list=$("mcp-manager-list");list.replaceChildren();
   for(const p of mcpManager?.plugins??[]){
@@ -3893,17 +3893,21 @@ async function previewMcpPlugin(prior:UiRemoteData=null,rebindCredential=false){
   if(!prior&&$("mcp-manager-transport").value==="stdio"){
     const executable=String($("mcp-manager-executable").value??"").trim();
     const cwd=String($("mcp-manager-cwd").value??"").trim();
-    let args:unknown;
-    try{args=JSON.parse(String($("mcp-manager-args").value??"[]"));}catch{}
+    let args:unknown,env:unknown;
+    try{args=JSON.parse(String($("mcp-manager-args").value??"[]"));env=JSON.parse(String($("mcp-manager-env").value??"").trim()||"{}");}catch{}
     if(!executable||!cwd||!Array.isArray(args)||args.some(arg=>typeof arg!=="string")){
       setText("mcp-manager-status","Enter the executable, working directory and a JSON array of strings.");return;
     }
-    connection={stdio:{executable,args,cwd}};
+    if(!env||typeof env!=="object"||Array.isArray(env)||Object.values(env).some(value=>typeof value!=="string")){
+      setText("mcp-manager-status","Enter environment variables as a JSON object of strings.");return;
+    }
+    connection={stdio:{executable,args,cwd,env}};
   }else if(!prior&&!endpoint){setText("mcp-manager-status","Enter an exact MCP endpoint.");return;}
   if(rebindCredential&&!window.confirm(localizeUiText("Inspect the current credential profile for this same endpoint? The account may have changed. Review the new binding and permissions before enabling.")))return;
   const revision=mcpManager.revision;mcpManagerBusy=true;mcpReview=null;mcpManagerStatus="";renderMcpManager();
   try{
     const result=await mutationJson("/api/v1/workspace/mcp-plugins/preview","POST",{expectedRevision:revision,...(prior?{id:prior.id,...(rebindCredential?{rebindCredential:true}:{})}:connection)});
+    $("mcp-manager-env").value="";
     mcpManager.pendingReview={token:result.preview.token,pluginId:prior?.id??null};
     showMcpReview(result.preview,prior,revision);
   }catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
@@ -3914,7 +3918,7 @@ async function approveMcpPlugin(){
   const approved=Array.from($("mcp-review-tools").querySelectorAll<HTMLInputElement>("input:checked")).map(i=>i.value);
   const payload={token:mcpReview.token,expectedRevision:mcpReviewRevision,label:String($("mcp-review-label").value??"").trim(),projectId:String($("mcp-review-project").value??"")||null,approved,autoRefresh:($("mcp-review-auto") as unknown as HTMLInputElement).checked};
   mcpManagerBusy=true;renderMcpManager();
-  try{mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/approve","POST",payload)).manager;mcpReview=null;$("mcp-review-tools").replaceChildren();mcpManagerStatus="Reviewed MCP tools enabled."; $("mcp-manager-executable").value=""; $("mcp-manager-cwd").value=""; $("mcp-manager-args").value="[]";}
+  try{mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/approve","POST",payload)).manager;mcpReview=null;$("mcp-review-tools").replaceChildren();mcpManagerStatus="Reviewed MCP tools enabled."; $("mcp-manager-executable").value=""; $("mcp-manager-cwd").value=""; $("mcp-manager-args").value="[]"; $("mcp-manager-env").value="";}
   catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
   finally{mcpManagerBusy=false;renderMcpManager();}
 }

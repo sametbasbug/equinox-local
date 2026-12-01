@@ -74,7 +74,7 @@ function toolFrom(raw:unknown,redact:(v:string)=>string):Tool{
   return {...payload,hash:digest(encoded),supported};
 }
 function catalogFrom(server:Catalog["server"],raw:unknown[],redact:(v:string)=>string):Catalog{
-  if(!text(server.name,160)||!text(server.version,120)||redact(JSON.stringify(server))!==JSON.stringify(server)||raw.length>32)throw invalid("MCP server metadata exceeds its bounds.");
+  if(!text(server.name,160)||!text(server.version,120)||redact(server.name)!==server.name||redact(server.version)!==server.version||redact(JSON.stringify(server))!==JSON.stringify(server)||raw.length>32)throw invalid("MCP server metadata exceeds its bounds.");
   const tools=raw.map(item=>toolFrom(item,redact)).sort((a,b)=>a.name.localeCompare(b.name));
   if(new Set(tools.map(t=>t.name)).size!==tools.length)throw invalid("MCP catalog has duplicate tool names.");
   return {server,tools,hash:digest(canonical({server,tools},256*1024))};
@@ -99,9 +99,9 @@ function publicPlugin(p:Plugin){
 }
 function connectionKey(p:McpConnection){
   if(!p.stdio)return "http\0"+p.endpoint+"\0"+(p.profileId??"");
-  const {executable,args,cwd}=p.stdio;
+  const {executable,args,cwd,env}=p.stdio;
   const pathKey=(v:string)=>process.platform==="win32"?v.toLowerCase():v;
-  return "stdio\0"+JSON.stringify([pathKey(executable),args,pathKey(cwd)]);
+  return "stdio\0"+JSON.stringify([pathKey(executable),args,pathKey(cwd),digest(JSON.stringify(Object.entries(env??{}).map(([key,value])=>[process.platform==="win32"?key.toUpperCase():key,value] as const).sort(([a],[b])=>a.localeCompare(b))))]);
 }
 function redactValues(value:unknown,redact:(v:string)=>string):unknown{
   if(typeof value==="string")return sanitizeWorkflowOutput(redact(value)).replace(/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/gu,"[REDACTED_API_KEY]");
@@ -142,7 +142,8 @@ export function createWorkspaceMcpPlugins({stateRoot,isProjectAllowed,assertMuta
     if(security.reason==="missing")return {schema:1,revision:0,plugins:[]};
     if(!security.safe)throw invalid("MCP plugin settings are unsafe or unavailable.");
     const {data}=await readBoundedNormalFile(file,{maxBytes:2*1024*1024,encoding:"utf8",requireSingleLink:true});
-    const s=JSON.parse(data) as State;
+    let s:State;
+    try{s=JSON.parse(data) as State;}catch{throw invalid("MCP plugin settings are invalid.");}
     if(s?.schema!==1||!int(s.revision)||!Array.isArray(s.plugins)||s.plugins.length>12)throw invalid("MCP plugin settings are invalid.");
     const ids=new Set<string>(),endpoints=new Set<string>();
     for(const p of s.plugins){

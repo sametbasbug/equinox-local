@@ -447,12 +447,15 @@ export function createEquinoxLocalControlApi({
           if(body.id!==undefined){
             if(!validId(body.id)||body.endpoint!==undefined||body.profileId!==undefined||body.stdio!==undefined)throw badRequest("Invalid MCP connection selection.");
           }else if(body.stdio!==undefined){
-            const local=validateExactObject(body.stdio,["executable","args","cwd"],"Local MCP server");
+            const local=validateExactObject(body.stdio,["executable","args","cwd","env"],"Local MCP server");
             if(body.endpoint!==undefined||body.profileId!==undefined||
               typeof local.executable!=="string"||!path.isAbsolute(local.executable)||local.executable.length>4096||
               typeof local.cwd!=="string"||!path.isAbsolute(local.cwd)||local.cwd.length>4096||
               !Array.isArray(local.args)||local.args.length>64||local.args.some((arg:unknown)=>typeof arg!=="string"||arg.length>4096)||
-              Buffer.byteLength(JSON.stringify(local.args))>8192)throw badRequest("Invalid local MCP server configuration.");
+              Buffer.byteLength(JSON.stringify(local.args))>8192||
+              (local.env!==undefined&&(local.env===null||typeof local.env!=="object"||Array.isArray(local.env)||
+                Object.keys(local.env).length>64||Object.values(local.env).some(value=>typeof value!=="string")||
+                Buffer.byteLength(JSON.stringify(local.env))>16384)))throw badRequest("Invalid local MCP server configuration.");
           }else if(typeof body.endpoint!=="string"||body.endpoint.length>1024||
             (body.profileId!==null&&(typeof body.profileId!=="string"||!/^[a-z][a-z0-9._-]{0,63}$/u.test(body.profileId))))throw badRequest("Invalid MCP connection selection.");
         }else if(action==="approve"){

@@ -4056,7 +4056,7 @@ function renderMcpManager() {
     const local = $("mcp-manager-transport").value === "stdio";
     $("mcp-manager-http-fields").hidden = local;
     $("mcp-manager-stdio-fields").hidden = !local;
-    for (const id of ["transport", "endpoint", "profile", "executable", "cwd", "args"])
+    for (const id of ["transport", "endpoint", "profile", "executable", "cwd", "args", "env"])
         $("mcp-manager-" + id).disabled = blocked || pending;
     setText("mcp-manager-status", mcpManagerBusy ? "Reading MCP connection…" : mcpManagerStatus || (mcpManager?.busy ? "MCP manager is busy. Refresh after the current call." : ""));
     const list = $("mcp-manager-list");
@@ -4219,16 +4219,21 @@ async function previewMcpPlugin(prior = null, rebindCredential = false) {
     if (!prior && $("mcp-manager-transport").value === "stdio") {
         const executable = String($("mcp-manager-executable").value ?? "").trim();
         const cwd = String($("mcp-manager-cwd").value ?? "").trim();
-        let args;
+        let args, env;
         try {
             args = JSON.parse(String($("mcp-manager-args").value ?? "[]"));
+            env = JSON.parse(String($("mcp-manager-env").value ?? "").trim() || "{}");
         }
         catch { }
         if (!executable || !cwd || !Array.isArray(args) || args.some(arg => typeof arg !== "string")) {
             setText("mcp-manager-status", "Enter the executable, working directory and a JSON array of strings.");
             return;
         }
-        connection = { stdio: { executable, args, cwd } };
+        if (!env || typeof env !== "object" || Array.isArray(env) || Object.values(env).some(value => typeof value !== "string")) {
+            setText("mcp-manager-status", "Enter environment variables as a JSON object of strings.");
+            return;
+        }
+        connection = { stdio: { executable, args, cwd, env } };
     }
     else if (!prior && !endpoint) {
         setText("mcp-manager-status", "Enter an exact MCP endpoint.");
@@ -4243,6 +4248,7 @@ async function previewMcpPlugin(prior = null, rebindCredential = false) {
     renderMcpManager();
     try {
         const result = await mutationJson("/api/v1/workspace/mcp-plugins/preview", "POST", { expectedRevision: revision, ...(prior ? { id: prior.id, ...(rebindCredential ? { rebindCredential: true } : {}) } : connection) });
+        $("mcp-manager-env").value = "";
         mcpManager.pendingReview = { token: result.preview.token, pluginId: prior?.id ?? null };
         showMcpReview(result.preview, prior, revision);
     }
@@ -4269,6 +4275,7 @@ async function approveMcpPlugin() {
         $("mcp-manager-executable").value = "";
         $("mcp-manager-cwd").value = "";
         $("mcp-manager-args").value = "[]";
+        $("mcp-manager-env").value = "";
     }
     catch (error) {
         mcpManagerStatus = error instanceof Error ? error.message : "MCP Plugin Manager is unavailable.";

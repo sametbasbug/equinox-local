@@ -5,7 +5,7 @@ import type {createProcessManager} from "./process-manager.js";
 
 const MAX_BYTES=256*1024;
 type JsonObject=Record<string,unknown>;
-export type McpStdioLaunch={executable:string;args:string[];cwd:string};
+export type McpStdioLaunch={executable:string;args:string[];cwd:string;env?:Record<string,string>};
 export type McpConnection=
   | {endpoint:string;stdio?:never;profileId:string|null;salt:string;fingerprint?:string}
   | {endpoint?:never;stdio:McpStdioLaunch;profileId:null;salt:string;fingerprint?:never};
@@ -31,13 +31,28 @@ export function normalizeMcpStdioLaunch(value:unknown):McpStdioLaunch{
   const validPath=(v:unknown):v is string=>typeof v==="string"&&v.length<=4096&&
     !/[\u0000-\u001f\u007f]/u.test(v)&&path.isAbsolute(v)&&path.normalize(v)===v&&
     (process.platform!=="win32"||/^[a-z]:\\[^:]*$/iu.test(v));
-  if(Object.keys(config).length!==3||!validPath(config.executable)||!validPath(config.cwd)||
+  if(Object.keys(config).some(key=>!["executable","args","cwd","env"].includes(key))||!validPath(config.executable)||!validPath(config.cwd)||
     (process.platform==="win32"&&!/\.exe$/iu.test(config.executable))||
     !Array.isArray(config.args)||config.args.length>64||
     config.args.some(arg=>typeof arg!=="string"||arg.length>4096||arg.includes("\0"))||
     Buffer.byteLength(JSON.stringify(config.args))>8192)
     throw new Error("Enter an absolute executable and working directory with a bounded argument list. Windows requires a local .exe.");
-  return {executable:config.executable,args:[...config.args],cwd:config.cwd};
+  const env:Record<string,string>=Object.create(null);
+  const names=new Set<string>();
+  if(config.env!==undefined){
+    const entries=Object.entries(object(config.env));
+    if(entries.length>64||Buffer.byteLength(JSON.stringify(config.env))>16384)
+      throw new Error("MCP environment exceeds its bounds.");
+    for(const [key,value] of entries){
+      const name=process.platform==="win32"?key.toUpperCase():key;
+      if(!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u.test(key)||names.has(name)||
+        /^EQUINOX_LOCAL_/iu.test(key)||typeof value!=="string"||value.includes("\0")||value.length>8192)
+        throw new Error("Invalid MCP environment variable.");
+      names.add(name);env[key]=value;
+    }
+  }
+  return {executable:config.executable,args:[...config.args],cwd:config.cwd,
+    ...(Object.keys(env).length?{env}:{})};
 }
 
 function requestBody(id:number,method:string,params:unknown,notification:boolean){
@@ -61,7 +76,8 @@ function interpretResponse(raw:string,id:number|undefined,onChanged:()=>void):{m
 }
 
 async function openStdioSession(config:McpStdioLaunch,signal:AbortSignal,openStdio:OpenMcpStdio){
-  const channel=await openStdio(normalizeMcpStdioLaunch(config),signal);
+  const launch=normalizeMcpStdioLaunch(config);
+  const channel=await openStdio(launch,signal);
   const {stdin,stdout}=channel;
   const decoder=new TextDecoder("utf-8",{fatal:true});
   const frame=Buffer.allocUnsafe(MAX_BYTES);
@@ -119,7 +135,15 @@ async function openStdioSession(config:McpStdioLaunch,signal:AbortSignal,openStd
       });
     });
   };
-  return initializeSession(send,close,()=>changed,null);
+  // Environment values stay private; redact literal occurrences in catalog
+  // and result strings. Short ordinary flags must not match every digit in
+  // version numbers or every character in a tool description.
+  const entries=Object.entries(launch.env??{}).filter(([,value])=>value);
+  const secrets=[...new Set(entries.filter(([key,value])=>value.length>=8||
+    /(?:KEY|TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIAL|AUTH)/iu.test(key)).map(([,value])=>value))].sort((a,b)=>b.length-a.length);
+  const exact=new Set(entries.map(([,value])=>value));
+  const redact=(text:string)=>exact.has(text)?"[REDACTED]":secrets.reduce((result,value)=>result.split(value).join("[REDACTED]"),text);
+  return initializeSession(send,close,()=>changed,{fingerprint:null,redact});
 }
 
 // Only the client-initiated, bounded POST form of Streamable HTTP is supported.
@@ -201,7 +225,7 @@ export async function openMcpPluginSession(connection:McpConnection,signal:Abort
 }
 
 async function initializeSession(send:Send,close:()=>Promise<void>,changed:()=>boolean,
-  auth:{fingerprint:string;redact:(text:string)=>string}|null,setVersion?:(version:string)=>void){
+  auth:{fingerprint:string|null;redact:(text:string)=>string}|null,setVersion?:(version:string)=>void){
   try{
     const init=object(await send("initialize",{protocolVersion:LATEST_PROTOCOL_VERSION,capabilities:{},clientInfo:{name:"Equinox Local MCP",version:"1"}}));
     if(typeof init.protocolVersion!=="string"||!SUPPORTED_PROTOCOL_VERSIONS.includes(init.protocolVersion)||!object(init.capabilities).tools)throw new Error("MCP server does not support a compatible tool catalog.");

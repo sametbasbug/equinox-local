@@ -843,7 +843,7 @@
             <label class="field"><span>Git project</span><select id="workspace-review-project"></select></label>
             <details class="workspace-review-baseline"><summary>Comparison baseline</summary>
               <label class="field"><span>Local branch or commit (optional)</span><input id="workspace-review-base" maxlength="200" autocomplete="off" placeholder="HEAD"></label>
-              <p class="panel-note">Blank compares with current HEAD. Include a full commit SHA to inspect older changes.</p>
+              <p class="panel-note">Blank compares with current HEAD. Enter a local branch, commit or revision such as HEAD~1 to inspect older changes.</p>
             </details>
             <button id="workspace-review-refresh" class="button primary compact" type="button">Refresh changes</button>
             <p id="workspace-review-status" class="panel-note" role="status"></p>
@@ -1256,6 +1256,7 @@
               <label class="field"><span>Executable (absolute path)</span><input id="mcp-manager-executable" type="text" maxlength="4096" autocomplete="off"></label>
               <label class="field"><span>Working directory (absolute path)</span><input id="mcp-manager-cwd" type="text" maxlength="4096" autocomplete="off"></label>
               <label class="field"><span>Arguments (JSON array of strings)</span><textarea id="mcp-manager-args" rows="3" maxlength="8192" autocomplete="off">[]</textarea></label>
+              <label class="field"><span>Environment variables (JSON object, optional)</span><input id="mcp-manager-env" type="password" maxlength="16384" autocomplete="off" spellcheck="false" placeholder="{}"><small>Values are kept in private MCP settings and passed only to this server. Results use best-effort redaction.</small></label>
             </div>
             <button id="mcp-manager-preview" class="button primary compact" type="button">Inspect tool catalog</button>
           </details>

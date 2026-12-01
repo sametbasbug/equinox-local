@@ -23,13 +23,29 @@ export function normalizeMcpStdioLaunch(value) {
     const validPath = (v) => typeof v === "string" && v.length <= 4096 &&
         !/[\u0000-\u001f\u007f]/u.test(v) && path.isAbsolute(v) && path.normalize(v) === v &&
         (process.platform !== "win32" || /^[a-z]:\\[^:]*$/iu.test(v));
-    if (Object.keys(config).length !== 3 || !validPath(config.executable) || !validPath(config.cwd) ||
+    if (Object.keys(config).some(key => !["executable", "args", "cwd", "env"].includes(key)) || !validPath(config.executable) || !validPath(config.cwd) ||
         (process.platform === "win32" && !/\.exe$/iu.test(config.executable)) ||
         !Array.isArray(config.args) || config.args.length > 64 ||
         config.args.some(arg => typeof arg !== "string" || arg.length > 4096 || arg.includes("\0")) ||
         Buffer.byteLength(JSON.stringify(config.args)) > 8192)
         throw new Error("Enter an absolute executable and working directory with a bounded argument list. Windows requires a local .exe.");
-    return { executable: config.executable, args: [...config.args], cwd: config.cwd };
+    const env = Object.create(null);
+    const names = new Set();
+    if (config.env !== undefined) {
+        const entries = Object.entries(object(config.env));
+        if (entries.length > 64 || Buffer.byteLength(JSON.stringify(config.env)) > 16384)
+            throw new Error("MCP environment exceeds its bounds.");
+        for (const [key, value] of entries) {
+            const name = process.platform === "win32" ? key.toUpperCase() : key;
+            if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u.test(key) || names.has(name) ||
+                /^EQUINOX_LOCAL_/iu.test(key) || typeof value !== "string" || value.includes("\0") || value.length > 8192)
+                throw new Error("Invalid MCP environment variable.");
+            names.add(name);
+            env[key] = value;
+        }
+    }
+    return { executable: config.executable, args: [...config.args], cwd: config.cwd,
+        ...(Object.keys(env).length ? { env } : {}) };
 }
 function requestBody(id, method, params, notification) {
     const body = JSON.stringify({ jsonrpc: "2.0", ...(notification ? {} : { id }), method, params });
@@ -57,7 +73,8 @@ function interpretResponse(raw, id, onChanged) {
     return { matched: true, value: msg.result };
 }
 async function openStdioSession(config, signal, openStdio) {
-    const channel = await openStdio(normalizeMcpStdioLaunch(config), signal);
+    const launch = normalizeMcpStdioLaunch(config);
+    const channel = await openStdio(launch, signal);
     const { stdin, stdout } = channel;
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const frame = Buffer.allocUnsafe(MAX_BYTES);
@@ -132,7 +149,15 @@ async function openStdioSession(config, signal, openStdio) {
             });
         });
     };
-    return initializeSession(send, close, () => changed, null);
+    // Environment values stay private; redact literal occurrences in catalog
+    // and result strings. Short ordinary flags must not match every digit in
+    // version numbers or every character in a tool description.
+    const entries = Object.entries(launch.env ?? {}).filter(([, value]) => value);
+    const secrets = [...new Set(entries.filter(([key, value]) => value.length >= 8 ||
+            /(?:KEY|TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIAL|AUTH)/iu.test(key)).map(([, value]) => value))].sort((a, b) => b.length - a.length);
+    const exact = new Set(entries.map(([, value]) => value));
+    const redact = (text) => exact.has(text) ? "[REDACTED]" : secrets.reduce((result, value) => result.split(value).join("[REDACTED]"), text);
+    return initializeSession(send, close, () => changed, { fingerprint: null, redact });
 }
 // Only the client-initiated, bounded POST form of Streamable HTTP is supported.
 // No OAuth navigation, automatic reconnect, remote instructions, sampling,

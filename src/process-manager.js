@@ -349,19 +349,26 @@ export function createProcessManager({ platform = process.platform, arch = proce
     };
     // Only the human-configured MCP transport uses these private pipes. They
     // never enter the public process list, terminal buffers or event stream.
-    const openMcpStdio = async ({ executable, args, cwd, }, signal) => {
+    const openMcpStdio = async ({ executable, args, cwd, env: configuredEnv, }, signal) => {
         signal.throwIfAborted();
         assertProcessCapacity();
         assertProcessOwnershipImplemented(processOwnership, "MCP stdio");
         const stop = new AbortController();
         const lifecycle = AbortSignal.any([signal, stop.signal]);
         const windows = processOwnership.kind === "job-object";
-        const env = windows ? {} : { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
+        const env = Object.assign(Object.create(null), windows ? {} : { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" });
         for (const key of windows ?
             ["SystemRoot", "SystemDrive", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] :
             ["HOME", "TMPDIR", "LANG", "LC_CTYPE"]) {
             if (process.env[key] !== undefined)
                 env[key] = process.env[key];
+        }
+        for (const [key, value] of Object.entries(configuredEnv ?? {})) {
+            if (windows)
+                for (const existing of Object.keys(env))
+                    if (existing.toUpperCase() === key.toUpperCase())
+                        delete env[existing];
+            env[key] = value;
         }
         let child;
         let ownedSet;
