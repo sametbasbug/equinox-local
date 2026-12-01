@@ -48,3 +48,5 @@ Reference only: [Chat On Steroids](https://github.com/totec448-spec/chat-on-ster
 ## Implementation checkpoints
 
 - Plan approved; implementation starting with read-only recovery history, followed by bounded lifecycle diagnostics and human/plan/steering surfaces. No feature is marked complete until its acceptance evidence is recorded.
+
+- Recovery history first slice: exact-task filtering before the limit, fixed lifecycle-event projection, saved current state, observed reservations (not retry counts), cancellation/expiry/restart events and bounded EN/TR timeline in existing Assistant/Tasks surfaces. Local typed runtime, 153-file generated parity, typecheck and static checks passed. Isolated manual invocation of the real store and event projection confirmed independent task scopes, seven expected events, one reservation, bounded lookahead, and persisted expiry after reopening. Actual installed UI and connector validation, transient recovery policy review and human-attention notifications remain open; the feature is not marked accepted.

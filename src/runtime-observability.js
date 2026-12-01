@@ -273,7 +273,7 @@ export function createRuntimeObservability({ rootDir, now = () => Date.now(), ra
             (!severity || event.severity === severity) &&
             (!type || event.type === type));
     };
-    const query = async ({ sinceMs = null, untilMs = null, limit = 100, component = null, severity = null, type = null, newestFirst = true, } = {}) => {
+    const query = async ({ sinceMs = null, untilMs = null, limit = 100, component = null, severity = null, type = null, newestFirst = true, taskId, types, } = {}) => {
         if (!Number.isInteger(limit) || limit < 1 || limit > DEFAULT_MAX_QUERY_LIMIT) {
             throw new Error(`Observability event limit 1-${DEFAULT_MAX_QUERY_LIMIT} arasında olmalı.`);
         }
@@ -286,7 +286,10 @@ export function createRuntimeObservability({ rootDir, now = () => Date.now(), ra
                 (untilMs === null || event.timestampMs <= untilMs) &&
                 (!component || event.component === component) &&
                 (!severity || event.severity === severity) &&
-                (!type || event.type === type);
+                (!type || event.type === type) &&
+                (!types || types.includes(event.type)) &&
+                (taskId === undefined || (event.details !== null && typeof event.details === "object" &&
+                    "taskId" in event.details && event.details.taskId === taskId));
             const segments = await listSegments();
             const sources = newestFirst
                 ? [{ current: true }, ...segments.toReversed()]

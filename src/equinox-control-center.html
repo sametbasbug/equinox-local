@@ -632,6 +632,12 @@
                   <button id="task-abandon-fresh-resume-button" class="button secondary" type="button">Clear blocked transition</button>
                 </div>
               </section>
+              <details id="task-history-details" class="task-history-details">
+                <summary>Recovery history</summary>
+                <div class="task-history-summary"><p id="task-history-summary" class="panel-note" role="status"></p><button id="task-history-refresh" class="button secondary compact" type="button">Refresh</button></div>
+                <ol id="task-history-events" class="task-history-events"></ol>
+                <p id="task-history-note" class="panel-note"></p>
+              </details>
               <div id="task-draft-panel" class="task-draft-panel" hidden>
                 <p id="task-draft-note" role="status"></p>
                 <button id="task-discard-draft" class="button secondary compact" type="button">Discard draft</button>
@@ -691,6 +697,12 @@
               <details id="assistant-task-context-section" class="assistant-task-context" hidden><summary>Working context</summary><p id="assistant-task-context"></p></details>
               <div class="assistant-task-continuation"><span>Auto Continue</span><span id="assistant-task-continuation" class="badge neutral"></span></div>
               <p id="assistant-task-continuation-note" class="panel-note" hidden></p>
+              <details id="assistant-history-details" class="task-history-details">
+                <summary>Recovery history</summary>
+                <p id="assistant-history-summary" class="panel-note"></p>
+                <ol id="assistant-history-events" class="task-history-events"></ol>
+                <p id="assistant-history-note" class="panel-note"></p>
+              </details>
               <div class="assistant-task-section"><h5>Next steps</h5><ol id="assistant-task-next" class="assistant-task-steps"></ol><p id="assistant-task-no-next" class="panel-note" hidden>No remaining steps saved.</p></div>
               <div class="assistant-task-section"><div class="assistant-task-section-heading"><h5>Completed work</h5><span id="assistant-task-completed-count" class="panel-note"></span></div><ul id="assistant-task-completed" class="assistant-task-steps completed"></ul></div>
               <div class="assistant-task-section">

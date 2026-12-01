@@ -396,7 +396,7 @@ const CORE_CATALOG_OPERATIONS = {
     runtime: new Set(["terminal_exec", "process_wait", "process_logs", "process_stop", "process_start", "process_list",
         "terminal_start", "terminal_write", "terminal_read", "terminal_stop",
         "task_checkpoint", "task_read", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
-        "system_doctor", "runtime_health", "harness_metrics", "restart_runtime", "update_runtime"]),
+        "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "restart_runtime", "update_runtime"]),
     browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill",
         "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
     integrations: new Set(["brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",

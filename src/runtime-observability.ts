@@ -29,7 +29,7 @@ type ParsedFile = {events: StoredEvent[]; malformedCount: number};
 type CachedSegment = Pick<Segment, "size" | "mtimeMs"> & {parsed: ParsedFile};
 type Filter = {sinceMs?: number | null; untilMs?: number | null; component?: string | null;
   severity?: string | null; type?: string | null};
-type Query = Filter & {limit?: number; newestFirst?: boolean};
+type Query = Filter & {limit?: number; newestFirst?: boolean; taskId?: string; types?: readonly string[]};
 type RuntimeOptions = {rootDir: string; now?: () => number; randomId?: () => string;
   maxSegmentBytes?: number; maxSegments?: number; maxEventBytes?: number};
 type RuntimeResult = {
@@ -365,6 +365,8 @@ export function createRuntimeObservability({
     severity = null,
     type = null,
     newestFirst = true,
+    taskId,
+    types,
   }: Query = {}): Promise<StoredEvent[]> => {
     if (!Number.isInteger(limit) || limit < 1 || limit > DEFAULT_MAX_QUERY_LIMIT) {
       throw new Error(`Observability event limit 1-${DEFAULT_MAX_QUERY_LIMIT} arasında olmalı.`);
@@ -380,7 +382,10 @@ export function createRuntimeObservability({
         (untilMs === null || event.timestampMs <= untilMs) &&
         (!component || event.component === component) &&
         (!severity || event.severity === severity) &&
-        (!type || event.type === type);
+        (!type || event.type === type) &&
+        (!types || types.includes(event.type)) &&
+        (taskId === undefined || (event.details !== null && typeof event.details === "object" &&
+          "taskId" in event.details && event.details.taskId === taskId));
 
       const segments = await listSegments();
       const sources: Array<Segment | {current: true}> = newestFirst

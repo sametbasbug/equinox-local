@@ -2543,6 +2543,153 @@ function taskReturnReason(task) {
         return "The last continuation was delivered.";
     return "Continue manually from the saved checkpoint.";
 }
+const TASK_HISTORY_LABELS = {
+    "continuation.armed": ["Continuation armed", "neutral"],
+    "continuation.cancelled": ["Continuation cancelled", "neutral"],
+    "continuation.expired": ["Continuation expired", "warn"],
+    "continuation.delivery_reserved": ["Continuation delivery reserved", "warn"],
+    "continuation.delivered": ["Continuation delivered", "good"],
+    "continuation.delivery_failed": ["Continuation delivery unconfirmed", "bad"],
+    "continuation.identity_missing": ["Waiting for original turn identity", "warn"],
+    "continuation.identity_restored": ["Original turn identity restored", "good"],
+    "continuation.identity_changed": ["Observed turn identity changed", "neutral"],
+    "fresh_resume.prepared": ["Fresh-chat handoff prepared", "neutral"],
+    "fresh_resume.mutation_reserved": ["Fresh-chat handoff reserved", "warn"],
+    "fresh_resume.confirmed": ["Fresh-chat handoff confirmed", "good"],
+    "fresh_resume.cancelled": ["Fresh-chat handoff cancelled", "neutral"],
+    "fresh_resume.ambiguous": ["Fresh-chat handoff unconfirmed", "bad"],
+};
+const TASK_HISTORY_REASONS = {
+    composer_not_empty: "A draft or attachment prevented Auto Continue.",
+    human_interruption: "The observed user turn identity changed; Auto Continue stopped.",
+    turn_identity_unavailable: "The original turn identity could not be verified.",
+    conversation_changed: "The bound conversation changed.",
+    assistant_turn_changed: "The assistant turn changed.",
+    browser_target_unavailable: "The bound browser was unavailable.",
+    missing_browser_target: "No verified browser target was available.",
+    agent_paused: "Agent execution was paused.",
+    checkpoint_changed: "The checkpoint changed.",
+    browser_delivery_ambiguous_error: "Continuation delivery could not be confirmed.",
+    browser_delivery_unconfirmed: "Continuation delivery could not be confirmed.",
+    duplicate_delivery_prevented: "A duplicate continuation was prevented.",
+    delivery_guard_failed: "Continuation safety checks failed.",
+    ttl_expired: "The continuation window expired.",
+    runtime_restart_ambiguous_delivery: "Runtime restarted after continuation delivery was reserved.",
+    runtime_restart_ambiguous_resume: "Runtime restarted after the handoff was reserved.",
+    emergency_stop: "Emergency Stop",
+    emergency_stop_during_creating: "Emergency Stop interrupted the handoff.",
+    agent_cancelled: "Cancelled by the agent.",
+    agent_abandoned: "Recovery state cleared.",
+    task_completed: "Task completed.",
+    task_cancelled: "Task cancelled.",
+    chat_rebound: "Task conversation was rebound.",
+    human_input_received: "Human input received.",
+    resume_guard_failed: "Fresh-chat handoff safety checks failed.",
+    browser_transition_unconfirmed: "The browser handoff could not be confirmed.",
+    duplicate_transition_prevented: "A duplicate handoff was prevented.",
+    other_reason: "Another recorded reason.",
+};
+function renderTaskHistory(prefix, history, emptyMessage = "Recovery history unavailable.") {
+    const list = $(prefix + "-events");
+    const scrollTop = list.scrollTop;
+    list.replaceChildren();
+    setText(prefix + "-note", "");
+    if (!history || !Array.isArray(history.events)) {
+        setText(prefix + "-summary", emptyMessage);
+        return;
+    }
+    const count = history.reservationCount ?? 0;
+    const stateLines = [];
+    for (const [label, current] of [["Auto Continue", history.continuation], ["Fresh Chat Resume", history.freshResume]]) {
+        if (!current)
+            continue;
+        const status = current.status === "prepared" ? "Prepared" : current.status === "creating" ? "Delivering" : current.status === "confirmed" ? "Confirmed" : current.status === "ambiguous" ? "Unconfirmed" : continuationPresentation(current).label;
+        const reason = TASK_HISTORY_REASONS[current.reason];
+        const elapsed = typeof current.elapsedMs === "number" ? " · " + formatTurnBudgetDuration(current.elapsedMs) : "";
+        stateLines.push(localizeUiText(label) + ": " + localizeUiText(status) + elapsed + (reason ? " · " + localizeUiText(reason) : ""));
+    }
+    setText(prefix + "-summary", [...stateLines, history.events.length
+            ? localizeUiText("Recorded delivery reservations") + ": " + String(count) + " · " + localizeUiText("Last observed event") + " " + formatDate(history.lastEventAt)
+            : localizeUiText("No recovery events retained.")].join("\n"));
+    for (const event of history.events) {
+        const presentation = TASK_HISTORY_LABELS[event.type];
+        if (!presentation)
+            continue;
+        const row = document.createElement("li");
+        row.dataset.tone = presentation[1];
+        const title = document.createElement("strong");
+        title.textContent = localizeUiText(presentation[0]);
+        const time = document.createElement("time");
+        time.textContent = formatDate(event.at);
+        if (typeof event.at === "string")
+            time.dateTime = event.at;
+        row.append(title, time);
+        if (event.reason && TASK_HISTORY_REASONS[event.reason]) {
+            const reason = document.createElement("small");
+            reason.textContent = localizeUiText(TASK_HISTORY_REASONS[event.reason]);
+            row.append(reason);
+        }
+        if (typeof event.checkpointRevision === "number") {
+            const revision = document.createElement("small");
+            revision.textContent = localizeUiText("Checkpoint") + " " + String(event.checkpointRevision);
+            row.append(revision);
+        }
+        list.append(row);
+    }
+    list.scrollTop = scrollTop;
+    setText(prefix + "-note", history.more
+        ? "Showing the latest retained events; older events are omitted. Reservations are not retries."
+        : "Retained events from the last seven days, where available. Reservations are not retries.");
+}
+let taskHistoryId = null;
+let taskHistoryEpoch = 0;
+let taskHistoryBusy = false;
+let taskHistoryData = null;
+let taskHistoryLanguage = "";
+function syncTaskHistory(taskId) {
+    if (taskHistoryId !== taskId) {
+        taskHistoryId = taskId;
+        taskHistoryData = null;
+        ++taskHistoryEpoch;
+        $("task-history-details").open = false;
+        renderTaskHistory("task-history", null, "Open to load recovery history.");
+        $("task-history-refresh").disabled = false;
+    }
+    else if (taskHistoryData && taskHistoryLanguage !== state.language) {
+        taskHistoryLanguage = state.language;
+        renderTaskHistory("task-history", taskHistoryData);
+    }
+}
+async function refreshTaskHistory() {
+    const taskId = taskHistoryId;
+    if (!taskId || state.selectedTaskId !== taskId || state.activeSection !== "tasks" || taskHistoryBusy || !$("task-history-details").open)
+        return;
+    taskHistoryBusy = true;
+    const epoch = taskHistoryEpoch;
+    $("task-history-refresh").disabled = true;
+    if (!taskHistoryData)
+        renderTaskHistory("task-history", null, "Loading recovery history…");
+    try {
+        const result = await requestJson("/api/v1/tasks/" + encodeURIComponent(taskId), { backgroundRefresh: true });
+        if (epoch !== taskHistoryEpoch || state.selectedTaskId !== taskId || state.activeSection !== "tasks")
+            return;
+        taskHistoryData = result.task?.taskId === taskId && result.task?.recoveryHistory?.taskId === taskId ? result.task.recoveryHistory : null;
+        taskHistoryLanguage = state.language;
+        renderTaskHistory("task-history", taskHistoryData);
+    }
+    catch {
+        if (epoch === taskHistoryEpoch) {
+            taskHistoryData = null;
+            renderTaskHistory("task-history", null);
+        }
+    }
+    finally {
+        taskHistoryBusy = false;
+        $("task-history-refresh").disabled = false;
+        if (epoch !== taskHistoryEpoch && state.activeSection === "tasks" && $("task-history-details").open)
+            void refreshTaskHistory();
+    }
+}
 function taskLines(value) {
     return String(value || "").split(/\r?\n/u).map((item) => item.trim()).filter(Boolean);
 }
@@ -2660,6 +2807,7 @@ function renderTasks() {
     const task = state.taskDraft?.taskId === state.selectedTaskId ? state.taskDraft : null;
     $("task-detail-empty").hidden = Boolean(task);
     $("task-form").hidden = !task;
+    syncTaskHistory(task?.taskId ?? null);
     if (!task)
         return;
     const current = currentTaskRecord();
@@ -3187,6 +3335,8 @@ function clearAssistantTaskRecord(message) {
     $("assistant-task-next").replaceChildren();
     $("assistant-task-completed").replaceChildren();
     $("assistant-task-context-section").open = false;
+    $("assistant-history-details").open = false;
+    renderTaskHistory("assistant-history", null);
 }
 function closeAssistantTaskPanel() {
     if ($("assistant-task-panel").hidden)
@@ -3217,8 +3367,10 @@ function renderAssistantTaskPanel(panel) {
     else {
         const key = JSON.stringify([task, state.language, panel.generationActive]);
         if (key !== assistantTaskViewKey) {
-            if (assistantTaskRecordId !== task.taskId)
+            if (assistantTaskRecordId !== task.taskId) {
                 $("assistant-task-context-section").open = false;
+                $("assistant-history-details").open = false;
+            }
             assistantTaskViewKey = key;
             assistantTaskRecordId = task.taskId;
             $("assistant-task-empty").hidden = true;
@@ -3236,6 +3388,7 @@ function renderAssistantTaskPanel(panel) {
             const note = task.humanInputPending ? "A human reply is saved for the next continuation." : task.freshResume?.status === "prepared" ? "Fresh Chat Resume is prepared." : task.continuation?.reason ? taskReturnReason(task) : "";
             $("assistant-task-continuation-note").hidden = !note;
             setText("assistant-task-continuation-note", note);
+            renderTaskHistory("assistant-history", task.recoveryHistory?.taskId === task.taskId ? task.recoveryHistory : null);
             assistantTaskList("assistant-task-next", task.next);
             $("assistant-task-no-next").hidden = Boolean(task.next?.length);
             assistantTaskList("assistant-task-completed", task.completed);
@@ -5340,6 +5493,8 @@ function bindEvents() {
     $("brain-write").addEventListener("click", () => { void changeBrainWrite(); });
     $("brain-vault-form").addEventListener("submit", submitBrainVault);
     $("brain-review-toggle").addEventListener("click", toggleBrainReview);
+    $("task-history-details").addEventListener("toggle", () => { void refreshTaskHistory(); });
+    $("task-history-refresh").addEventListener("click", () => { void refreshTaskHistory(); });
     $("assistant-task-toggle").addEventListener("click", toggleAssistantTaskPanel);
     $("assistant-task-close").addEventListener("click", () => { closeAssistantTaskPanel(); $("assistant-task-toggle").focus(); });
     $("assistant-task-open-record").addEventListener("click", () => {

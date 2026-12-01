@@ -267,6 +267,7 @@ function publicContinuation(value) {
     return {
         continuationId: value.continuationId, status: value.status, checkpointRevision: value.checkpointRevision,
         armedAt: value.armedAt, expiresAt: value.expiresAt, chainId: value.chainId, hop: value.hop, reason: value.reason ?? null,
+        deliveryStartedAt: value.deliveryStartedAt ?? null, deliveryCompletedAt: value.deliveryCompletedAt ?? null,
         target: value.target ? { browserContext: value.target.browserContext, mode: value.target.mode, tabId: value.target.tabId, title: value.target.title } : null,
     };
 }
@@ -376,6 +377,21 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         record.continuation = { ...record.continuation, status: "cancelled", reason };
         return true;
     };
+    const emitContinuationState = (record) => {
+        const c = record.continuation;
+        if (!c || !["cancelled", "expired", "failed"].includes(c.status))
+            return;
+        const type = c.status === "failed" ? "continuation.delivery_failed" : "continuation." + c.status;
+        emit({ component: "task-capsule", type, severity: c.status === "failed" ? "warn" : "info", status: c.status,
+            message: "Auto Continue reached a recorded terminal state.", details: { taskId: record.taskId, continuationId: c.continuationId, reason: c.reason } });
+    };
+    const emitFreshResumeState = (record) => {
+        const r = record.freshResume;
+        if (!r || !["cancelled", "ambiguous"].includes(r.status))
+            return;
+        emit({ component: "task-capsule", type: "fresh_resume." + r.status, severity: r.status === "ambiguous" ? "warn" : "info", status: r.status,
+            message: "Fresh Chat Resume reached a recorded terminal state.", details: { taskId: record.taskId, resumeId: r.resumeId, reason: r.reason } });
+    };
     const clearPreparedFreshResume = (record, reason) => {
         if (!record.freshResume || record.freshResume.status !== "prepared")
             return false;
@@ -470,12 +486,16 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             const contextCoveredCompleted = !snapshot.context ? 0 : input.context !== undefined ? snapshot.completed.length :
                 input.mode === "delta" || sameHistory ? record.contextCoveredCompleted ?? 0 : 0;
             const updated = { ...record, ...snapshot, contextCoveredCompleted };
-            clearContinuation(updated, "checkpoint_changed");
-            clearPreparedFreshResume(updated, "checkpoint_changed");
+            const continuationCancelled = clearContinuation(updated, "checkpoint_changed");
+            const resumeCancelled = clearPreparedFreshResume(updated, "checkpoint_changed");
             updated.humanInput = null;
             updated.checkpointRevision += 1;
             updated.updatedAt = iso(now());
             await persist(updated);
+            if (continuationCancelled)
+                emitContinuationState(updated);
+            if (resumeCancelled)
+                emitFreshResumeState(updated);
             records.set(updated.taskId, updated);
             emit({ component: "task-capsule", type: "task.checkpointed", severity: "info", status: "updated", message: "Task Capsule checkpoint was updated.", details: { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision } });
             return publicTask(updated);
@@ -508,13 +528,17 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             return publicTask(record);
         assertDeliveryNotCommitted(record, "finish");
         assertFreshResumeNotUnresolved(record, "finish");
-        clearContinuation(record, "task_completed");
-        clearPreparedFreshResume(record, "task_completed");
+        const continuationCancelled = clearContinuation(record, "task_completed");
+        const resumeCancelled = clearPreparedFreshResume(record, "task_completed");
         record.status = "completed";
         record.humanInput = null;
         record.completedAt = iso(now());
         record.updatedAt = record.completedAt;
         await persist(record);
+        if (continuationCancelled)
+            emitContinuationState(record);
+        if (resumeCancelled)
+            emitFreshResumeState(record);
         emit({ component: "task-capsule", type: "task.completed", severity: "info", status: "completed", message: "Task Capsule was completed.", details: { taskId: record.taskId } });
         return publicTask(record);
     });
@@ -527,13 +551,17 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             return publicTask(record);
         assertDeliveryNotCommitted(record, "cancel");
         assertFreshResumeNotUnresolved(record, "cancel");
-        clearContinuation(record, "task_cancelled");
-        clearPreparedFreshResume(record, "task_cancelled");
+        const continuationCancelled = clearContinuation(record, "task_cancelled");
+        const resumeCancelled = clearPreparedFreshResume(record, "task_cancelled");
         record.status = "cancelled";
         record.humanInput = null;
         record.completedAt = iso(now());
         record.updatedAt = record.completedAt;
         await persist(record);
+        if (continuationCancelled)
+            emitContinuationState(record);
+        if (resumeCancelled)
+            emitFreshResumeState(record);
         emit({ component: "task-capsule", type: "task.cancelled", severity: "info", status: "cancelled", message: "Task Capsule was cancelled.", details: { taskId: record.taskId } });
         return publicTask(record);
     });
@@ -593,11 +621,13 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         if (current && JSON.stringify(current) === JSON.stringify(normalized))
             return publicTask(record);
-        clearContinuation(record, "chat_rebound");
+        const continuationCancelled = clearContinuation(record, "chat_rebound");
         record.chatBinding = normalized;
         record.checkpointRevision += 1;
         record.updatedAt = iso(now());
         await persist(record);
+        if (continuationCancelled)
+            emitContinuationState(record);
         emit({ component: "task-capsule", type: "task.chat_rebound", severity: "info", status: "updated",
             message: "Active Task Capsule was explicitly rebound to a verified ChatGPT conversation.",
             details: { taskId: record.taskId, browserContext: normalized.browserContext, checkpointRevision: record.checkpointRevision } });
@@ -616,8 +646,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             return publicTask(record);
         assertDeliveryNotCommitted(record, "receive human input");
         assertFreshResumeNotUnresolved(record, "receive human input");
-        clearContinuation(record, "human_input_received");
-        clearPreparedFreshResume(record, "human_input_received");
+        const continuationCancelled = clearContinuation(record, "human_input_received");
+        const resumeCancelled = clearPreparedFreshResume(record, "human_input_received");
         record.humanInput = {
             inputId: `input-${randomId()}`,
             source: normalizedSource,
@@ -630,6 +660,10 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         record.checkpointRevision += 1;
         record.updatedAt = record.humanInput.receivedAt;
         await persist(record);
+        if (continuationCancelled)
+            emitContinuationState(record);
+        if (resumeCancelled)
+            emitFreshResumeState(record);
         emit({ component: "task-capsule", type: "task.human_input", severity: "info", status: "updated", message: "Task Capsule received bounded human input.", details: { taskId: record.taskId, source: normalizedSource, checkpointRevision: record.checkpointRevision } });
         return publicTask(record);
     });
@@ -647,7 +681,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         record.continuation = { continuationId: `cont-${randomId()}`, status: "armed", checkpointRevision: record.checkpointRevision, armedAt: iso(armedAtMs), expiresAt: iso(armedAtMs + ttlMinutes * 60_000), chainId: chainId || `chain-${randomId()}`, hop, target: normalizeContinuationTarget(target), reason: null };
         record.updatedAt = iso(now());
         await persist(record);
-        emit({ component: "task-capsule", type: "continuation.armed", severity: "info", status: "armed", message: "Auto Continue was armed for a Task Capsule.", details: { taskId: record.taskId, checkpointRevision: record.checkpointRevision, hop } });
+        emit({ component: "task-capsule", type: "continuation.armed", severity: "info", status: "armed", message: "Auto Continue was armed for a Task Capsule.", details: { taskId: record.taskId, continuationId: record.continuation.continuationId, checkpointRevision: record.checkpointRevision, hop } });
         return publicTask(record);
     });
     const cancelContinuation = (taskId, reason = "cancelled") => withMutation(async () => {
@@ -659,7 +693,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             return publicTask(record);
         record.updatedAt = iso(now());
         await persist(record);
-        emit({ component: "task-capsule", type: "continuation.cancelled", severity: "info", status: "cancelled", message: "Auto Continue was cancelled for a Task Capsule.", details: { taskId: record.taskId } });
+        emitContinuationState(record);
         return publicTask(record);
     });
     const cancelAllContinuations = (reason = "emergency_stop") => withMutation(async () => {
@@ -671,6 +705,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             record.updatedAt = iso(now());
             await persist(record);
             changed.push(record.taskId);
+            emitContinuationState(record);
         }
         if (changed.length)
             emit({ component: "task-capsule", type: "continuation.cancelled_all", severity: "warn", status: "cancelled", message: "Pending Auto Continue arms were cancelled.", details: { count: changed.length, reason } });
@@ -811,6 +846,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 freshResume.completedAt = timestamp;
                 record.updatedAt = timestamp;
                 await persist(record);
+                emitFreshResumeState(record);
                 cancelled.push(record.taskId);
             }
             else if (freshResume.status === "creating") {
@@ -819,6 +855,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 freshResume.completedAt = timestamp;
                 record.updatedAt = timestamp;
                 await persist(record);
+                emitFreshResumeState(record);
                 ambiguous.push(record.taskId);
             }
         }
@@ -840,6 +877,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 freshResume.completedAt = iso(now());
                 record.updatedAt = freshResume.completedAt;
                 await persist(record);
+                emitFreshResumeState(record);
                 retired.push(record.taskId);
             }
             else if (freshResume.status === "prepared") {
@@ -881,6 +919,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             continuation.reason = "ttl_expired";
             record.updatedAt = iso(now());
             await persist(record);
+            emitContinuationState(record);
             throw new Error("Auto Continue expired before delivery reservation.");
         }
         continuation.status = "delivering";
@@ -922,6 +961,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         continuation.reason = "ttl_expired";
         record.updatedAt = iso(now());
         await persist(record);
+        emitContinuationState(record);
         return publicTask(record);
     });
     const reconcileContinuationsAfterRestart = () => withMutation(async () => {
@@ -938,6 +978,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 continuation.deliveryCompletedAt = iso(now());
                 record.updatedAt = continuation.deliveryCompletedAt;
                 await persist(record);
+                emitContinuationState(record);
                 retired.push(record.taskId);
                 continue;
             }
@@ -946,6 +987,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 continuation.reason = "ttl_expired";
                 record.updatedAt = iso(now());
                 await persist(record);
+                emitContinuationState(record);
                 retired.push(record.taskId);
                 continue;
             }

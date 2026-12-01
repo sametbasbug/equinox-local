@@ -215,6 +215,7 @@ import { createNativeChatChannel } from "./native-chat-channel.js";
 import { createAutoContinueController } from "./auto-continue-controller.js";
 import { createFreshChatResumeController } from "./fresh-chat-resume-controller.js";
 import { registerTaskCapsuleTools } from "./task-capsule-tools.js";
+import { taskRecoveryHistory } from "./task-recovery-history.js";
 import { startRuntimeLifecycle } from "./equinox-local-runtime-lifecycle.js";
 import { createTurnBudgetController } from "./turn-budget-controller.js";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
@@ -2306,6 +2307,17 @@ async function assistantTaskAnalytics(taskId:string){
   assistantTaskAnalyticsCache={taskId,at:Date.now(),value};
   return value;
 }
+async function getTaskRecoveryHistory(taskId:string,limit=40){
+  const task=await taskCapsuleStore.read(taskId);
+  return taskRecoveryHistory(task,options=>runtimeObservability.query(options),Date.now(),limit);
+}
+let assistantRecoveryCache:{taskId:string;at:number;value:Awaited<ReturnType<typeof getTaskRecoveryHistory>>}|null=null;
+async function assistantRecoveryHistory(taskId:string){
+  if(assistantRecoveryCache?.taskId===taskId&&Date.now()-assistantRecoveryCache.at<15_000)return assistantRecoveryCache.value;
+  const value=await getTaskRecoveryHistory(taskId);
+  assistantRecoveryCache={taskId,at:Date.now(),value};
+  return value;
+}
 async function getAssistantTaskSnapshot(){
   const view=nativeChatChannel.current();
   const identity=view?.viewVisible?{browserContext:"native",browserInstanceId:view.instanceId,
@@ -2317,7 +2329,10 @@ async function getAssistantTaskSnapshot(){
   const active=matches.filter((task:RuntimeBoundary)=>task.status==="active");
   const candidates=active.length?active:matches;
   const candidate=candidates.length===1?candidates[0]:null;
-  const taskAnalytics=candidate?await assistantTaskAnalytics(candidate.taskId).catch(()=>null):null;
+  const [taskAnalytics,recoveryHistory]=candidate?await Promise.all([
+    assistantTaskAnalytics(candidate.taskId).catch(()=>null),
+    assistantRecoveryHistory(candidate.taskId).catch(()=>null),
+  ]):[null,null];
   const current=nativeChatChannel.current();
   // Recheck after asynchronous reads. Electron main also compares the
   // observed identity with the actual live provider route before rendering.
@@ -2329,6 +2344,7 @@ async function getAssistantTaskSnapshot(){
       checkpointRevision:task.checkpointRevision,next:task.next,completed:task.completed.slice(-8),
       completedCount:task.completed.length,updatedAt:task.updatedAt,continuation:task.continuation,
       freshResume:task.freshResume,humanInputPending:Boolean(task.humanInput),
+      recoveryHistory,
       analytics:taskAnalytics?{calls:taskAnalytics.calls,durationMs:taskAnalytics.durationMs,payloadBytes:taskAnalytics.payloadBytes,reportedFailures:taskAnalytics.reportedFailures,uncertain:taskAnalytics.uncertain,continuationCounts:taskAnalytics.continuationCounts,operations:taskAnalytics.operations.slice(0,3)}:null}:null,
     generationActive:same&&current?.state.generationActive===true,
     local:{activeProcesses:processManager.list().filter((item:RuntimeBoundary)=>item.running).length,
@@ -2769,7 +2785,10 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
   getUpdateStatus: async () => getCombinedUpdateStatus(),
   getOnboardingStatus: getControlCenterOnboardingStatus,
   getTasks: async () => taskCapsuleStore.list({ limit: 50 }),
-  getTask: async (taskId) => taskCapsuleStore.read(taskId),
+  getTask: async (taskId) => {
+    const task=await taskCapsuleStore.read(taskId);
+    return {...task,recoveryHistory:await taskRecoveryHistory(task,options=>runtimeObservability.query(options)).catch(()=>null)};
+  },
   updateTask: async (taskId, body) => withMutationLocks([`task:${taskId}`], async () => (
     taskCapsuleStore.checkpoint({
       taskId,
@@ -3115,6 +3134,12 @@ registerAuthenticatedHttpTools({
   textResult,
   errorResult,
 });
+
+registerTextTool("task_recovery_history",{
+  description:"Read the current saved continuation/fresh-resume state and bounded retained recovery events for an exact Task Capsule. No browser mutations, transcript or arbitrary log details. Reservation count is not a retry count.",
+  inputSchema:{task_id:z.string().regex(/^task-[a-z0-9-]{6,80}$/u),limit:z.number().int().min(1).max(100).default(40)},
+  annotations:{title:"Task recovery history",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+},async({task_id,limit}:RuntimeBoundary)=>textResult(JSON.stringify(await getTaskRecoveryHistory(task_id,limit))),{projectAware:false,capabilityDomain:"runtime"});
 
 registerTextTool("harness_metrics",{
   description:"Read bounded local MCP execution metrics, response payload bytes, replay suppression, continuation events and completed task duration. Optional task_id filters exact observed task associations; unknown or ambiguous calls remain global. Not authenticated caller identity or model tokens.",

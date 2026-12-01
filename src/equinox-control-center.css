@@ -858,3 +858,27 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .brain-update-trust { margin-block: 16px; border:1px solid var(--line); border-radius:10px; padding:14px; }
 .brain-update-trust h4 { margin:0 0 8px; font-size:14px; }
 .brain-update-trust ul { margin:8px 0 0; padding-left:20px; max-height:150px; overflow:auto; overflow-wrap:anywhere; font-size:12px; }
+
+
+/* Recovery history is a bounded task projection, not a second activity log. */
+.task-history-details { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.task-history-details > summary { cursor: pointer; color: var(--text-2); font-size: 13px; font-weight: 650; line-height: 1.5; }
+.task-history-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 3px; }
+.task-history-details[open] > summary { margin-bottom: 11px; }
+.task-history-summary { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; }
+.task-history-summary .button { flex:none; }
+.task-history-details .panel-note { margin: 0; font-size: 11px; line-height: 1.5; overflow-wrap:anywhere; }
+.task-history-events { list-style:none; margin:10px 0; padding:0; display:grid; gap:0; max-height:340px; overflow:auto; overscroll-behavior:contain; }
+.task-history-events:empty { display:none; }
+.task-history-events li { position:relative; padding:0 8px 12px 17px; border-inline-start:1px solid var(--line); margin-inline-start:4px; min-width:0; }
+.task-history-events li:last-child { padding-bottom:2px; border-color:transparent; }
+.task-history-events li::before { content:""; position:absolute; inset-inline-start:-4px; top:5px; width:7px;height:7px;border-radius:50%; background:var(--muted); }
+.task-history-events li[data-tone="good"]::before { background:var(--success); }
+.task-history-events li[data-tone="warn"]::before { background:var(--warning); }
+.task-history-events li[data-tone="bad"]::before { background:var(--danger); }
+.task-history-events strong { display:block; font-size:12px;font-weight:620;line-height:1.4; color:var(--text-2);overflow-wrap:anywhere; }
+.task-history-events time,.task-history-events small { display:block; margin-top:3px;font-size:11px;line-height:1.4;color:var(--muted); overflow-wrap:anywhere; }
+.assistant-task-bound > .task-history-details { margin-top:0; padding:10px; }
+.assistant-task-bound .task-history-events { max-height:240px; }
+
+#task-history-summary,#assistant-history-summary { white-space:pre-line; }
