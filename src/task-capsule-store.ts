@@ -1,3 +1,4 @@
+import {createTaskSchedule,disableSchedule,normalizeTaskSchedule,prepareScheduleOccurrence,reconcileSchedule,scheduleBindingHash,schedulePending,type TaskSchedule,type ScheduleInput} from "./task-schedule.js";
 import {normalizeReviewer,normalizeReviewResult,normalizeReviewDisposition,reviewText,assertReviewPacketSafe,reviewerNeedsDisposition,type TaskReviewer,type ReviewStatus} from "./task-reviewer.js";
 import {normalizeGoal,createGoal,goalAction,recordGoalReport,assertGoalContinuation,reserveGoalContinuation,settleGoalContinuation,pauseGoalForStop,goalExhausted,type GoalState,type GoalDecision} from "./task-goal.js";
 import {normalizeWorker,workerText,type TaskWorker} from "./task-worker.js";
@@ -23,7 +24,7 @@ type PlanStep = {id:string;title:string;status:"pending"|"in_progress"|"done"|"b
 type TaskPlan = {revision:number;updatedAt:string;steps:PlanStep[]};
 type HumanStepRequest = {purpose:string;instructions:string;command?:string;projectId?:string;workingDirectory?:string};
 type HumanStep = HumanStepRequest & {stepId:string;status:"open"|"done"|"skipped"|"cancelled";requestedAt:string;resolvedAt?:string;resolutionSource?:"local"|"telegram";note?:string};
-type Capsule = Snapshot & {reviewer?:TaskReviewer|undefined;goal?:GoalState|undefined;worker?:TaskWorker|undefined;admission?:TaskAdmission|undefined;steering?:SteeringState|undefined;humanStep?:HumanStep|undefined;plan?:TaskPlan|undefined;contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
+type Capsule = Snapshot & {schedule?:TaskSchedule|undefined;reviewer?:TaskReviewer|undefined;goal?:GoalState|undefined;worker?:TaskWorker|undefined;admission?:TaskAdmission|undefined;steering?:SteeringState|undefined;humanStep?:HumanStep|undefined;plan?:TaskPlan|undefined;contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
 type TaskError = Error & {code?:string};
 type StoreEvent = {component:string;type:string;severity:string;status:string;message:string;details:Record<string,unknown>};
 type StoreOptions = {rootDir:string;now?:()=>number;randomId?:()=>string;maxRetained?:number;maxStateBytes?:number;getAdmissionLimit?:()=>number;getWorkerLimit?:()=>number;onEvent?:((value:StoreEvent)=>unknown)|null};
@@ -285,6 +286,7 @@ function cloneContinuation(value:Continuation|null|undefined):Continuation|null 
 function cloneContinuationRecord(record:Capsule):Capsule {
   return {
     ...record,
+    ...(record.schedule?{schedule:normalizeTaskSchedule(record.schedule)}:{}),
     ...(record.plan?{plan:cloneTaskPlan(record.plan)}:{}),
     ...(record.worker?{worker:normalizeWorker(record.worker)}:{}),
     ...(record.goal?{goal:normalizeGoal(record.goal)}:{}),
@@ -314,6 +316,7 @@ function publicContinuation(value:Continuation|null|undefined) {
 function publicTask(record:Capsule) {
   return Object.freeze({
     taskId: record.taskId, schemaVersion: record.schemaVersion, title: record.title, objective: record.objective,
+    ...(record.schedule?{schedule:normalizeTaskSchedule(record.schedule)}:{}),
     ...(record.plan?{plan:cloneTaskPlan(record.plan)}:{}),
     ...(record.worker?{worker:normalizeWorker(record.worker)}:{}),
     ...(record.goal?{goal:normalizeGoal(record.goal)}:{}),
@@ -368,6 +371,7 @@ function validateStoredRecord(record:Capsule):Capsule {
   const plan=normalizeStoredPlan(record.plan);
   const humanStep=normalizeStoredHumanStep(record.humanStep);
   const steering=normalizeSteering(record.steering,continuation);
+  const schedule=normalizeTaskSchedule(record.schedule);
   const admission=normalizeAdmission(record.admission);
   const reviewer=normalizeReviewer(record.reviewer);
   const goal=normalizeGoal(record.goal);
@@ -376,7 +380,7 @@ function validateStoredRecord(record:Capsule):Capsule {
   if(reviewer?.status==="running"&&record.status!=="active")throw new Error("Terminal task cannot have a running reviewer.");
   if(goal?.pendingDelivery&&(continuation?.status!=="delivering"||continuation.continuationId!==goal.pendingDelivery))throw new Error("Goal reservation does not match its continuation.");
   if(worker?.parentTaskId===record.taskId)throw new Error("Worker cannot be its own parent.");
-  return { ...record, ...normalized, ...(plan?{plan}:{}), ...(humanStep?{humanStep}:{}), ...(steering?{steering}:{}), ...(admission?{admission}:{}), ...(worker?{worker}:{}), ...(goal?{goal}:{}), ...(reviewer?{reviewer}:{}), contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
+  return { ...record, ...normalized, ...(plan?{plan}:{}), ...(humanStep?{humanStep}:{}), ...(steering?{steering}:{}), ...(schedule?{schedule}:{}), ...(admission?{admission}:{}), ...(worker?{worker}:{}), ...(goal?{goal}:{}), ...(reviewer?{reviewer}:{}), contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
 }
 
 export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>randomUUID().slice(0,10),maxRetained=DEFAULT_MAX_RETAINED,maxStateBytes=DEFAULT_MAX_STATE_BYTES,getAdmissionLimit=()=>3,getWorkerLimit=()=>2,onEvent=null}:StoreOptions={} as StoreOptions) {
@@ -389,6 +393,19 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
   const statePath = (taskId:string):string => path.join(rootDir, `${normalizeTaskId(taskId)}.json`);
   const withMutation = <T>(fn:()=>Promise<T>):Promise<T> => { const run = mutation.then(fn, fn); mutation = run.then(() => undefined, () => undefined); return run; };
   const persist = async (record:Capsule):Promise<void> => {
+    if(record.schedule){
+      let schedule=record.schedule;
+      if(record.status!=="active"||scheduleBindingHash(record.chatBinding)!==schedule.bindingHash||record.worker||record.goal){
+        const queued=schedule.last?.status==="queued"&&record.steering?.items.some(item=>item.id===schedule.last?.steeringId&&item.status==="queued");
+        if(queued){
+          record.steering=decideSteering(record.steering,schedule.last!.steeringId!,"cancel",iso(now()));
+          if(record.continuation?.steeringOnly&&!steeringPending(record.steering))clearContinuation(record,"scheduled_occurrence_cancelled");
+        }
+        schedule=disableSchedule(schedule);
+      }
+      record.schedule=reconcileSchedule(schedule,record.steering,now());
+    }
+
     if(record.status==="active"&&record.goal?.status==="accepted"&&record.goal.report?.checkpointRevision!==record.checkpointRevision)
       record.goal={...record.goal,status:"review",revision:record.goal.revision+1};
     // Remove an automatic queue intent when its authoritative arm ends.
@@ -892,6 +909,54 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     emit({component:"task-capsule",type:"task.steering_updated",severity:"info",status:"updated",message:"Human steering queue changed.",details:{taskId,steeringRevision:steering.revision}});
     return publicTask(updated);
   });
+  // The human-owned scheduler will call these internal operations through the
+  // same Capsule mutation owner. No independent chat sender or model writer.
+  const configureSchedule=({taskId,expectedRevision,expectedScheduleRevision,input}:{taskId:string;expectedRevision:number;expectedScheduleRevision:number;input:ScheduleInput})=>withMutation(async()=>{
+    await initialize();const record=requireTask(taskId);
+    if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    if((record.schedule?.revision??0)!==expectedScheduleRevision)throw Object.assign(new Error("Schedule changed. Refresh first."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
+    if(record.status!=="active"||!record.chatBinding||record.worker||record.goal)throw new Error("Scheduling requires an active bound root task in manual mode.");
+    if(schedulePending(record.schedule)||(record.schedule?.last?.status==="ambiguous"&&steeringUncertain(record.steering)))throw new Error("Resolve the existing scheduled occurrence before replacing its schedule.");
+    assertDeliveryNotCommitted(record,"configure schedule");assertUncertainDeliveryReviewed(record);assertFreshResumeNotUnresolved(record,"configure schedule");
+    const schedule=createTaskSchedule(input,"schedule-"+randomUUID(),scheduleBindingHash(record.chatBinding),expectedScheduleRevision+1);
+    const updated:Capsule={...record,schedule,updatedAt:iso(now())};
+    await persist(updated);records.set(taskId,updated);return publicTask(updated);
+  });
+  const cancelSchedule=({taskId,expectedRevision,expectedScheduleRevision}:{taskId:string;expectedRevision:number;expectedScheduleRevision:number})=>withMutation(async()=>{
+    await initialize();const record=requireTask(taskId);
+    if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    if(!record.schedule||record.schedule.revision!==expectedScheduleRevision)throw Object.assign(new Error("Schedule changed. Refresh first."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
+    const updated:Capsule={...record,schedule:disableSchedule(record.schedule),updatedAt:iso(now())};
+    const item=updated.steering?.items.find(item=>item.id===record.schedule!.last?.steeringId);
+    if(item?.status==="queued"){
+      updated.steering=decideSteering(updated.steering,item.id,"cancel",updated.updatedAt);
+      if(updated.continuation?.steeringOnly&&!steeringPending(updated.steering))clearContinuation(updated,"scheduled_occurrence_cancelled");
+    }
+    await persist(updated);records.set(taskId,updated);return publicTask(updated);
+  });
+  const queueScheduledOccurrence=({taskId,expectedRevision,expectedScheduleRevision,runNow=false}:{taskId:string;expectedRevision:number;expectedScheduleRevision:number;runNow?:boolean})=>withMutation(async()=>{
+    await initialize();const record=requireTask(taskId),schedule=record.schedule;
+    if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    if(!schedule||schedule.revision!==expectedScheduleRevision)throw Object.assign(new Error("Schedule changed. Refresh first."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
+    if(record.status!=="active"||!record.chatBinding||record.worker||record.goal||schedule.bindingHash!==scheduleBindingHash(record.chatBinding))throw new Error("Scheduled task binding or mode changed.");
+    if(!schedule.enabled||schedulePending(schedule))return {task:publicTask(record),outcome:"waiting"};
+    const prepared=prepareScheduleOccurrence(schedule,now(),runNow);
+    if(!prepared)return {task:publicTask(record),outcome:"waiting"};
+    if(prepared.last?.status!=="skipped"){
+      if(record.humanStep?.status==="open"||record.humanInput||record.reviewer?.status==="running"||record.continuation?.status==="armed"||steeringBlocked(record.steering))return {task:publicTask(record),outcome:"blocked"};
+      assertAdmissionAwake(record);assertDeliveryNotCommitted(record,"schedule occurrence");assertUncertainDeliveryReviewed(record);assertNoLiveFreshResume(record,"schedule occurrence");
+    }
+    const updated:Capsule={...record,schedule:prepared,updatedAt:iso(now())};
+    if(prepared.last?.status==="queued")updated.steering=enqueueSteering(record.steering,schedule.text,prepared.last.steeringId!,updated.updatedAt);
+    // Occurrence identity and exact steering item commit together. A restart
+    // may resume the existing item but cannot enqueue the same occurrence.
+    await persist(updated);records.set(taskId,updated);
+    return {task:publicTask(updated),outcome:prepared.last?.status==="skipped"?"skipped":"queued"};
+  });
+  const scheduledTasks=async()=>{
+    await initialize();
+    return [...records.values()].filter(record=>record.status==="active"&&record.schedule&&(record.schedule.enabled||schedulePending(record.schedule))).map(publicTask);
+  };
   const admissionSnapshot=async()=>{
     await initialize();
     return {limit:limit(),occupied:occupied(),queued:queued().length,
@@ -1193,7 +1258,11 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     for (const record of records.values()) {
       const cancelled=clearContinuation(record,reason);
       const goal=record.goal&&record.status==="active"?pauseGoalForStop(record.goal):record.goal;
-      if(!cancelled&&goal===record.goal)continue;
+      const schedule=reason==="emergency_stop"&&record.schedule?disableSchedule(record.schedule):record.schedule;
+      const scheduledItem=reason==="emergency_stop"&&record.schedule?.last?.steeringId?record.steering?.items.find(item=>item.id===record.schedule!.last!.steeringId&&item.status==="queued"):undefined;
+      if(!cancelled&&goal===record.goal&&schedule===record.schedule&&!scheduledItem)continue;
+      if(scheduledItem)record.steering=decideSteering(record.steering,scheduledItem.id,"cancel",iso(now()));
+      record.schedule=schedule;
       record.goal=goal;
       record.updatedAt=iso(now());await persist(record);changed.push(record.taskId);if(cancelled)emitContinuationState(record);
     }
@@ -1488,5 +1557,5 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     }
     return { resumable, retired };
   });
-  return Object.freeze({ initialize, checkpoint, requestReviewer,reserveReviewer,settleReviewer,dismissReviewer,recordReviewerDisposition,updateGoal, reportGoal, requestWorker, requestWorkerMessage, listWorkers, updateWorker, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+  return Object.freeze({ initialize, checkpoint, requestReviewer,reserveReviewer,settleReviewer,dismissReviewer,recordReviewerDisposition,updateGoal, reportGoal, requestWorker, requestWorkerMessage, listWorkers, updateWorker, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, configureSchedule,cancelSchedule,queueScheduledOccurrence,scheduledTasks, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }
