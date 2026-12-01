@@ -469,6 +469,12 @@ ${WORKSPACE_ROOT} [data-app-shell-main-surface] {
   border-radius: 0 !important;
   border: 0 !important;
   --app-shell-main-content-border-width: 0px !important;
+  /* The feature-navigation surface now clips with logical corner variables,
+     independently of border-radius. Keep the native workspace seam square. */
+  --app-shell-main-surface-clip-start-radius: 0px !important;
+  --app-shell-main-surface-clip-end-radius: 0px !important;
+  --app-shell-main-surface-clip-radius: 0px !important;
+  --app-shell-main-surface-end-radius: 0px !important;
   background: var(--eq-canvas) !important;
 }
 ${WORKSPACE_ROOT} [data-app-shell-titlebar] {
@@ -628,8 +634,10 @@ html:root[data-equinox-surface] [data-message-author-role="user"] :is(div,sectio
   align-items: flex-end !important;
 }
 /* The same native input, attachment and action controls stay mounted. A
-   two-row editor matches the Codex reference in both new and ongoing chats. */
-html:root[data-equinox-surface] form[data-chatgpt-composer] [class*="ComposerSurface-"] {
+   two-row editor matches the Codex reference in both new and ongoing chats.
+   Recent provider rollouts use hashed CSS modules; match the semantic body
+   and the direct footer child containing its real editable input instead. */
+html:root[data-equinox-surface] form[data-chatgpt-composer] :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
   background: var(--eq-editor) !important;
   border: 1px solid var(--eq-border) !important;
   border-radius: 17px !important;
@@ -648,7 +656,7 @@ html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-foote
   padding: 9px 10px !important;
   height: auto !important;
 }
-html:root[data-equinox-surface] [data-composer-footer-responsive][data-composer-rows="responsive"] > [class*="FooterInput-"] {
+html:root[data-equinox-surface] [data-composer-footer-responsive][data-composer-rows="responsive"] > :is([class*="FooterInput-"], [data-composer-input], :has([data-composer-input])) {
   grid-column: 1 / -1 !important;
   grid-row: 1 !important;
   align-self: stretch;
@@ -1018,7 +1026,7 @@ ${WORKSPACE_ROOT} #app-shell-sidebar .sidebar-navigation nav :is(a,button):focus
   outline: 2px solid var(--eq-accent);
   outline-offset: -1px;
 }
-html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within [class*="ComposerSurface-"] {
+html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
   border-color: color-mix(in srgb, var(--eq-accent) 58%, var(--eq-border)) !important;
 }
 @media (max-width: 700px) {

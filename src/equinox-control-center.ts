@@ -1539,13 +1539,22 @@ function renderPermissions() {
   }
 }
 
+function hasManagedUninstall(): boolean {
+  // Status arrives before Doctor on first launch. Signed Main is a managed
+  // installation too; never depend on an optional background health check.
+  const kind = state.status?.installation?.kind ?? state.doctor?.installationKind;
+  return kind == null ? state.doctor?.managed === true
+    : ["managed-main", "managed-source", "managed"].includes(kind);
+}
+
 function renderUninstall() {
   const card = $("uninstall-card");
   if (!card) return;
-  const managed = state.doctor?.managed === true ||
-    ["managed-source", "managed"].includes(state.status?.installation?.kind);
+  const managed = hasManagedUninstall();
   card.hidden = !managed;
   $("permissions-uninstall-slot").hidden = !managed;
+  $("setup-uninstall-details").hidden = !managed;
+  $("setup-uninstall-nav").hidden = !managed;
   if (!managed) return;
 
   const removeData = $("uninstall-remove-data");
@@ -4463,7 +4472,7 @@ async function submitTunnelOnboarding(event: UiRemoteData) {
 async function submitUninstall(event: UiRemoteData) {
   event.preventDefault();
   if (state.uninstallBusy || state.uninstallScheduled ||
-    !(state.doctor?.managed === true || ["managed-source", "managed"].includes(state.status?.installation?.kind))) return;
+    !hasManagedUninstall()) return;
 
   const confirmation = $("uninstall-confirmation");
   const removeData = $("uninstall-remove-data");
