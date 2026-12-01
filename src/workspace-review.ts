@@ -1,0 +1,150 @@
+import {execFile as execFileCallback} from "node:child_process";
+import {promisify} from "node:util";
+import {createHash} from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import {readBoundedNormalFile} from "./equinox-local-safe-file.js";
+import {sanitizeWorkflowOutput} from "./workflow-security.js";
+import {equinoxLocalGitExecutionEnvironment} from "./equinox-local-toolchain-contract.js";
+import {buildGenericExecutionEnvironment} from "./equinox-local-generic-execution.js";
+
+const execFile=promisify(execFileCallback);
+const MAX_FILES=80, MAX_PATCH_BYTES=96*1024;
+type Project={id:string;name:string;rootRealPath:string;kind:string;configured:boolean};
+type ReviewRequest={projectId:string;base?:string;file?:string;snapshot?:string};
+type FileRow={path:string;status:string;additions:number|null;deletions:number|null;preview:boolean;untracked:boolean};
+const digest=(value:string|Buffer)=>createHash("sha256").update(value).digest("hex");
+const hex=/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
+const invalidPath=(value:string)=>!value||value.length>512||/[\u0000-\u001f\u007f\\:]/u.test(value)||/[\ufffd\u202a-\u202e\u2066-\u2069]/u.test(value)||value.startsWith("/")||value.split("/").some(part=>!part||part==="."||part===".."||part.toLowerCase()===".git");
+const sensitivePath=(value:string)=>value.split("/").some(part=>/^(?:\.env(?:\.|$)|\.netrc$|\.npmrc$|\.pypirc$|\.ssh$|\.aws$|\.gnupg$|\.kube$|credentials?(?:\.|$)|secrets?(?:\.|$)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$))|(?:\.(?:pem|key|p12|pfx|jks|kdbx))$/iu.test(part));
+function patchSafe(value:string):boolean{
+  if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)||value.includes("\ufffd"))return false;
+  const content=value.split("\n").map(line=>/^[+ -]/u.test(line)?line.slice(1):line).join("\n");
+  return sanitizeWorkflowOutput(content)===content&&!/-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}|\b\d{6,}:[A-Za-z0-9_-]{20,}/u.test(content);
+}
+function numeric(value:string):number|null{
+  return /^\d+$/u.test(value)&&Number.isSafeInteger(Number(value))?Number(value):null;
+}
+export function createWorkspaceReview({resolveProject,gitPath,isProtectedPath}:{resolveProject:(id:string)=>Promise<Project>;gitPath:()=>string|null;isProtectedPath:(absolute:string)=>boolean}){
+  let busy=false;
+  async function review(input:ReviewRequest){
+    if(busy)throw new Error("A workspace review is already running.");
+    busy=true;
+    try{
+      const project=await resolveProject(input.projectId);
+      if(!project.configured||project.kind!=="git"||isProtectedPath(project.rootRealPath))throw new Error("Review requires a configured Git project.");
+      const root=project.rootRealPath,git=gitPath();
+      if(!git||!path.isAbsolute(git))throw new Error("Git review is unavailable on this installation.");
+      let env=buildGenericExecutionEnvironment({runtimeEnv:process.env,projectId:project.id,projectRoot:root});
+      for(const key of Object.keys(env))if(/^GIT_/iu.test(key))delete env[key];
+      const nullFile=process.platform==="win32"?"NUL":"/dev/null";
+      Object.assign(env,{GIT_OPTIONAL_LOCKS:"0",GIT_TERMINAL_PROMPT:"0",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:nullFile,GIT_NO_LAZY_FETCH:"1",GIT_NO_REPLACE_OBJECTS:"1",LC_ALL:"C"});
+      env=Object.fromEntries(Object.entries(equinoxLocalGitExecutionEnvironment(git,env)).filter((entry):entry is [string,string]=>typeof entry[1]==="string"));
+      const config=["--no-pager","--no-optional-locks","--literal-pathspecs","-c","core.fsmonitor=false","-c","core.untrackedCache=false","-c","core.hooksPath="+nullFile,"-c","core.attributesFile="+nullFile,"-c","core.quotePath=false","-c","diff.renames=false","-c","protocol.allow=never","-c","protocol.file.allow=never","-c","submodule.recurse=false"];
+      const run=async(args:string[],maxBuffer=512*1024)=>{
+        const result=await execFile(git,[...config,...args],{cwd:root,env,timeout:5000,maxBuffer,windowsHide:true,encoding:"utf8"});
+        return result.stdout;
+      };
+      // Disable repository-defined clean/smudge/process filters before any
+      // operation that reads the worktree. No custom command may be invoked.
+      let filterNames="";
+      try{filterNames=await run(["config","--null","--name-only","--get-regexp","^filter\\..*\\.(clean|smudge|process|required)$"],64*1024);}
+      catch(error){if((error as {code?:unknown}).code!==1)throw new Error("Git filter configuration could not be inspected.");}
+      const filters=new Set<string>();
+      for(const entry of filterNames.split("\0").filter(Boolean)){
+        const match=/^filter\.([a-zA-Z0-9._-]{1,80})\.(?:clean|smudge|process|required)$/u.exec(entry);
+        if(!match)throw new Error("Git filter configuration is unsupported for safe review.");
+        filters.add(match[1]!);
+      }
+      if(filters.size>32)throw new Error("Git filter configuration exceeds the review limit.");
+      for(const name of filters)for(const property of ["clean","smudge","process","required"])config.push("-c","filter."+name+"."+property+"="+(property==="required"?"false":""));
+      const top=await run(["rev-parse","--show-toplevel"],4096);
+      if(path.relative(root,await fs.realpath(top.trim()))!=="")throw new Error("Git project root changed.");
+      const getHead=async()=>{const head=(await run(["rev-parse","--verify","HEAD"],4096)).trim();if(!hex.test(head))throw new Error("Review needs a committed Git baseline.");return head;};
+      const head=await getHead(),base=input.base||head;
+      if(!hex.test(base)||(await run(["cat-file","-t",base],4096)).trim()!=="commit")throw new Error("Review baseline must be an exact local commit.");
+      const flags=["--no-ext-diff","--no-textconv","--no-renames","--ignore-submodules=all","--no-color"];
+      const safePath=async(file:string):Promise<{absolute:string;stamp:string;exists:boolean}|null>=>{
+        if(invalidPath(file)||sensitivePath(file))return null;
+        let absolute=root;
+        for(const [i,part] of file.split("/").entries()){
+          absolute=path.join(absolute,part);
+          if(isProtectedPath(absolute))return null;
+          try{
+            const stat=await fs.lstat(absolute);
+            if(stat.isSymbolicLink())return null;
+            if(i===file.split("/").length-1){
+              if(!stat.isFile()||stat.nlink>1)return null;
+              if(path.relative(absolute,await fs.realpath(absolute))!=="")return null;
+              return {absolute,stamp:[stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(":"),exists:true};
+            }
+            if(!stat.isDirectory())return null;
+          }catch(error){
+            if((error as {code?:unknown}).code==="ENOENT"){
+              const missing=path.join(root,...file.split("/"));
+              return isProtectedPath(missing)?null:{absolute:missing,stamp:"missing",exists:false};
+            }
+            return null;
+          }
+        }
+        return null;
+      };
+      async function snapshot(){
+        const status=await run(["status","--porcelain=v1","-z","--untracked-files=all","--no-renames","--ignore-submodules=all"]);
+        const stats=await run(["diff",...flags,"--numstat","-z",base,"--"]);
+        const statuses=new Map<string,string>(),counts=new Map<string,[number|null,number|null]>();
+        for(const entry of status.split("\0").filter(Boolean)){
+          if(entry.length<4||entry[2]!==" ")throw new Error("Git status could not be interpreted safely.");
+          statuses.set(entry.slice(3),entry.slice(0,2));
+        }
+        for(const entry of stats.split("\0").filter(Boolean)){
+          const match=/^([0-9]+|-)\t([0-9]+|-)\t([\s\S]+)$/u.exec(entry);
+          if(!match)throw new Error("Git change counts could not be interpreted safely.");
+          counts.set(match[3]!,[numeric(match[1]!),numeric(match[2]!)]);
+        }
+        const names=[...new Set([...counts.keys(),...statuses.keys()])].sort();
+        if(names.length>5000)throw new Error("Project has too many changes for bounded review.");
+        const rows:FileRow[]=[],stamps:string[]=[];
+        let hidden=0;
+        for(const name of names){
+          if(invalidPath(name)||sensitivePath(name)||isProtectedPath(path.join(root,...name.split("/")))){hidden++;continue;}
+          if(rows.length>=MAX_FILES)continue;
+          const file=await safePath(name),count=counts.get(name),status=statuses.get(name)??"commit",untracked=status==="??";
+          // Tracked counts compare baseline to the working tree. Untracked
+          // files are listed separately; their additions are not invented.
+          rows.push({path:name,status,additions:count?.[0]??null,deletions:count?.[1]??null,preview:Boolean(file&&(untracked?file.exists:count?.[0]!==null&&count?.[1]!==null&&count!==undefined)),untracked});
+          stamps.push(name+"\0"+(file?.stamp??"unavailable"));
+        }
+        const currentHead=await getHead();
+        return {head:currentHead,base,files:rows,hidden,omitted:Math.max(0,names.length-hidden-rows.length),
+          snapshot:digest(JSON.stringify([root,currentHead,base,status,stats,stamps]))};
+      }
+      const before=await snapshot();
+      if(before.head!==head)throw new Error("Git HEAD changed. Refresh the review.");
+      const scope={projectId:project.id,projectName:project.name,scope:"project" as const,observedAt:new Date().toISOString()};
+      if(input.file===undefined)return {...scope,...before};
+      if(input.snapshot!==before.snapshot)return {...scope,...before,stale:true,patch:null};
+      const row=before.files.find(item=>item.path===input.file);
+      if(!row||!row.preview)throw new Error("File preview is unavailable or protected.");
+      const file=await safePath(row.path);
+      if(!file)throw new Error("File preview is unavailable or protected.");
+      let patch:string;
+      if(row.untracked){
+        const {data}=await readBoundedNormalFile(file.absolute,{maxBytes:MAX_PATCH_BYTES/2,encoding:"utf8",requireSingleLink:true,label:"Review file"});
+        patch="Untracked file (not in Git baseline)\n"+data.split("\n").map(line=>"+"+line).join("\n");
+      }else{
+        patch=await run(["diff",...flags,"--unified=3",base,"--",row.path],MAX_PATCH_BYTES);
+      }
+      const after=await snapshot();
+      if(after.snapshot!==before.snapshot)return {...scope,...after,stale:true,patch:null};
+      const allowed=patchSafe(patch)&&patch.split("\n").length<=2400;
+      return {...scope,...after,stale:false,patch:allowed?{path:row.path,text:patch,untracked:row.untracked}:null,protected:!allowed};
+    }catch(error){
+      // Git failures include arbitrary paths, configuration or file content.
+      // Do not forward raw child-process diagnostics to the renderer.
+      if(error&&typeof error==="object"&&("cmd" in error||"stderr" in error))throw new Error("Git review failed or exceeded its size/time limit.");
+      throw error;
+    }finally{busy=false;}
+  }
+  return Object.freeze({review});
+}

@@ -244,7 +244,7 @@ function validateTaskUpdateRequest(body) {
     }
     return body;
 }
-export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskAdmission = null, updateTaskWorker = null, updateTaskGoal = null, updateTaskReviewer = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
+export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getWorkspaceReview = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskAdmission = null, updateTaskWorker = null, updateTaskGoal = null, updateTaskReviewer = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
     if (!configManager?.snapshot || !configManager?.replacePersisted) {
         throw new Error("Control Center API için configManager gerekli.");
     }
@@ -281,6 +281,19 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
     });
     const dispatchControlOperation = async (method, pathname, readBody, authorizeMutation, send) => {
         try {
+            if (method === "POST" && pathname === "/api/v1/workspace/review") {
+                authorizeMutation();
+                if (typeof getWorkspaceReview !== "function")
+                    throw Object.assign(new Error("Workspace review is unavailable."), { statusCode: 503 });
+                const body = validateExactObject(await readBody(), ["projectId", "base", "file", "snapshot"], "Workspace review");
+                if (typeof body.projectId !== "string" || !/^[a-zA-Z0-9._-]{1,64}$/u.test(body.projectId) ||
+                    (body.base !== undefined && (typeof body.base !== "string" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(body.base))) ||
+                    (body.file !== undefined && (typeof body.file !== "string" || body.file.length < 1 || body.file.length > 512 || typeof body.snapshot !== "string" || !/^[a-f0-9]{64}$/u.test(body.snapshot))) ||
+                    (body.file === undefined && body.snapshot !== undefined))
+                    throw badRequest("Invalid workspace review selection.");
+                send(200, { ok: true, review: await getWorkspaceReview(body) });
+                return;
+            }
             if (method === "GET" && pathname === "/api/v1/health") {
                 send(200, { ok: true, controlCenter: snapshot() });
                 return;
@@ -1141,6 +1154,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
     ]);
     const UI_WRITE_PATHS = {
         POST: new Set([
+            "/api/v1/workspace/review",
             "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
             "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",
             "/api/v1/update/apply", "/api/v1/uninstall", "/api/v1/folder-picker",

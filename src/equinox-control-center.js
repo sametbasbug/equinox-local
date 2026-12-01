@@ -593,6 +593,7 @@ function switchSection(section, { remember = false } = {}) {
     if (section !== "chat") {
         closeBrainReview();
         closeAssistantTaskPanel();
+        closeWorkspaceReview();
     }
     const chatActive = section === "chat";
     const pluginsActive = section === "plugins";
@@ -604,6 +605,7 @@ function switchSection(section, { remember = false } = {}) {
     $("control-center-nav").hidden = !localActive;
     $("chat-microphone-button").hidden = !chatActive;
     $("assistant-task-toggle").hidden = !chatActive || state.setupMode;
+    $("workspace-review-toggle").hidden = !chatActive || state.setupMode;
     renderBrainReviewAvailability();
     if (remember && section !== "setup") {
         try {
@@ -4245,6 +4247,204 @@ function clearAssistantTaskRecord(message) {
     renderGoal("assistant-goal", null);
     renderReviewer("assistant-reviewer", null);
 }
+let workspaceReviewEpoch = 0;
+let workspaceReviewBusy = false;
+let workspaceReviewData = null;
+let workspaceReviewSelected = "";
+function resetWorkspaceReview() {
+    workspaceReviewEpoch++;
+    workspaceReviewBusy = false;
+    workspaceReviewData = null;
+    workspaceReviewSelected = "";
+    $("workspace-review-project").disabled = false;
+    $("workspace-review-base").disabled = false;
+    $("workspace-review-result").hidden = true;
+    $("workspace-review-preview").hidden = true;
+    $("workspace-review-files").replaceChildren();
+    $("workspace-review-diff").replaceChildren();
+    setText("workspace-review-status", "");
+    $("workspace-review-refresh").disabled = !$("workspace-review-project").value;
+}
+function closeWorkspaceReview() {
+    if ($("workspace-review-panel").hidden)
+        return;
+    resetWorkspaceReview();
+    $("workspace-review-panel").hidden = true;
+    $("workspace-review-toggle").setAttribute("aria-expanded", "false");
+    syncEmbeddedChatLayout();
+}
+function populateWorkspaceReviewProjects() {
+    const select = $("workspace-review-project"), previous = String(select.value ?? "");
+    select.replaceChildren();
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = localizeUiText("Choose Git project");
+    select.append(option);
+    const projects = Object.entries((state.config?.projects ?? {}));
+    for (const [id, p] of projects) {
+        const item = document.createElement("option");
+        item.value = id;
+        item.textContent = p.name + " (" + id + ")";
+        select.append(item);
+    }
+    select.value = projects.some(([id]) => id === previous) ? previous : "";
+    $("workspace-review-refresh").disabled = !select.value;
+}
+function toggleWorkspaceReview() {
+    if (!$("workspace-review-panel").hidden) {
+        closeWorkspaceReview();
+        return;
+    }
+    if ($("workspace-review-toggle").hidden)
+        return;
+    closeAssistantTaskPanel();
+    closeBrainReview();
+    populateWorkspaceReviewProjects();
+    resetWorkspaceReview();
+    $("workspace-review-panel").hidden = false;
+    $("workspace-review-toggle").setAttribute("aria-expanded", "true");
+    setText("workspace-review-status", "Choose a project and refresh to inspect its changes.");
+    syncEmbeddedChatLayout();
+}
+function workspaceReviewStatusLabel(status) {
+    if (status === "commit")
+        return "C";
+    return status === "??" ? "?" : status;
+}
+function renderWorkspaceReview(result) {
+    workspaceReviewData = result;
+    $("workspace-review-result").hidden = !result;
+    if (!result)
+        return;
+    const rows = result.files ?? [];
+    for (const [id, value] of [["base-value", result.base], ["head", result.head]]) {
+        const element = $("workspace-review-" + id);
+        element.textContent = String(value ?? "").slice(0, 12);
+        element.title = String(value ?? "");
+    }
+    setText("workspace-review-time", formatDate(result.observedAt));
+    const additions = rows.reduce((sum, row) => sum + (row.additions ?? 0), 0), deletions = rows.reduce((sum, row) => sum + (row.deletions ?? 0), 0);
+    setText("workspace-review-count", String(rows.length) + " " + localizeUiText("shown files"));
+    setText("workspace-review-additions", "+" + additions);
+    setText("workspace-review-deletions", "−" + deletions);
+    const omissions = [result.hidden ? String(result.hidden) + " " + localizeUiText("protected files hidden") : null, result.omitted ? String(result.omitted) + " " + localizeUiText("additional files omitted") : null, rows.some((row) => row.additions === null || row.deletions === null) ? localizeUiText("Counts exclude unavailable and untracked changes.") : null].filter(Boolean);
+    $("workspace-review-omitted").hidden = !omissions.length;
+    setText("workspace-review-omitted", omissions.join(" · "));
+    const list = $("workspace-review-files");
+    list.replaceChildren();
+    for (const row of rows) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "workspace-review-file";
+        button.disabled = !row.preview || workspaceReviewBusy;
+        button.setAttribute("aria-pressed", String(workspaceReviewSelected === row.path));
+        button.title = row.path;
+        const status = document.createElement("span");
+        status.className = "workspace-review-file-status";
+        status.textContent = workspaceReviewStatusLabel(row.status);
+        const file = document.createElement("span");
+        file.className = "workspace-review-path";
+        file.textContent = row.path;
+        const counts = document.createElement("span");
+        counts.className = "workspace-review-file-counts";
+        for (const [value, kind] of [[row.additions, "added"], [row.deletions, "removed"]]) {
+            if (value === null)
+                continue;
+            const part = document.createElement("span");
+            part.className = "review-" + kind;
+            part.textContent = (kind === "added" ? "+" : "−") + String(value);
+            counts.append(part);
+        }
+        if (!row.preview) {
+            const note = document.createElement("span");
+            note.textContent = localizeUiText("No preview");
+            counts.append(note);
+        }
+        button.append(status, file, counts);
+        button.addEventListener("click", () => void loadWorkspaceReview(row.path));
+        list.append(button);
+    }
+    list.hidden = rows.length === 0;
+}
+async function loadWorkspaceReview(file) {
+    if (workspaceReviewBusy || $("workspace-review-panel").hidden)
+        return;
+    const projectId = String($("workspace-review-project").value ?? "");
+    const base = String($("workspace-review-base").value ?? "").trim().toLowerCase();
+    if (!projectId)
+        return;
+    if (base && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(base)) {
+        setText("workspace-review-status", "Enter a full local commit SHA or leave the baseline blank.");
+        return;
+    }
+    if (file && (!workspaceReviewData || workspaceReviewData.projectId !== projectId))
+        return;
+    const epoch = ++workspaceReviewEpoch;
+    workspaceReviewBusy = true;
+    $("workspace-review-refresh").disabled = true;
+    $("workspace-review-project").disabled = true;
+    $("workspace-review-base").disabled = true;
+    workspaceReviewSelected = file ?? "";
+    $("workspace-review-preview").hidden = !file;
+    $("workspace-review-diff").replaceChildren();
+    setText("workspace-review-preview-note", "");
+    if (file)
+        $("workspace-review-file-name").textContent = file;
+    if (workspaceReviewData)
+        renderWorkspaceReview(workspaceReviewData);
+    setText("workspace-review-status", "Reading Git changes…");
+    try {
+        const data = await mutationJson("/api/v1/workspace/review", "POST", { projectId, ...(file ? { base: workspaceReviewData.base, file, snapshot: workspaceReviewData.snapshot } : base ? { base } : {}) });
+        if (epoch !== workspaceReviewEpoch || $("workspace-review-panel").hidden)
+            return;
+        const result = data.review;
+        if (result?.projectId !== projectId)
+            throw new Error("The review could not be confirmed.");
+        workspaceReviewData = result;
+        if (result.stale) {
+            workspaceReviewSelected = "";
+            $("workspace-review-preview").hidden = true;
+            setText("workspace-review-status", "The project changed. Review the refreshed list before opening a diff.");
+        }
+        else {
+            setText("workspace-review-status", result.files.length || result.hidden || result.omitted ? "Snapshot of project changes. Refresh after editing." : "No visible changes in this comparison.");
+            if (file) {
+                if (result.protected || !result.patch)
+                    setText("workspace-review-preview-note", "Preview unavailable: protected, binary or unsupported content.");
+                else {
+                    const fragment = document.createDocumentFragment();
+                    for (const line of String(result.patch.text).split("\n")) {
+                        const span = document.createElement("span");
+                        span.textContent = line || " ";
+                        span.className = line.startsWith("@@") ? "diff-hunk" : line.startsWith("+") && !line.startsWith("+++") ? "diff-add" : line.startsWith("-") && !line.startsWith("---") ? "diff-remove" : "";
+                        fragment.append(span);
+                    }
+                    $("workspace-review-diff").append(fragment);
+                    if (result.patch.untracked)
+                        setText("workspace-review-preview-note", "Untracked file. This preview is not a tracked Git patch.");
+                }
+            }
+        }
+    }
+    catch (error) {
+        if (epoch === workspaceReviewEpoch) {
+            workspaceReviewData = null;
+            workspaceReviewSelected = "";
+            $("workspace-review-result").hidden = true;
+            $("workspace-review-preview").hidden = true;
+            setText("workspace-review-status", error instanceof Error ? error.message : "Review unavailable.");
+        }
+    }
+    finally {
+        if (epoch === workspaceReviewEpoch) {
+            workspaceReviewBusy = false;
+            $("workspace-review-project").disabled = false;
+            $("workspace-review-base").disabled = false;
+            $("workspace-review-refresh").disabled = !projectId;
+            renderWorkspaceReview(workspaceReviewData);
+        }
+    }
+}
 function closeAssistantTaskPanel() {
     if ($("assistant-task-panel").hidden)
         return;
@@ -4261,6 +4461,7 @@ function toggleAssistantTaskPanel() {
     }
     if ($("assistant-task-toggle").hidden)
         return;
+    closeWorkspaceReview();
     $("assistant-task-panel").hidden = false;
     $("assistant-task-toggle").setAttribute("aria-expanded", "true");
     syncEmbeddedChatLayout();
@@ -4404,6 +4605,7 @@ function invalidateBrainReview() {
     syncEmbeddedChatLayout();
 }
 function toggleBrainReview() {
+    closeWorkspaceReview();
     if (!$("brain-review-panel").hidden) {
         closeBrainReview();
         return;
@@ -6435,6 +6637,13 @@ function bindEvents() {
     $("brain-review-toggle").addEventListener("click", toggleBrainReview);
     $("task-history-details").addEventListener("toggle", () => { void refreshTaskHistory(); });
     $("task-history-refresh").addEventListener("click", () => { void refreshTaskHistory(); });
+    $("workspace-review-toggle").addEventListener("click", toggleWorkspaceReview);
+    $("workspace-review-close").addEventListener("click", () => { closeWorkspaceReview(); $("workspace-review-toggle").focus(); });
+    $("workspace-review-refresh").addEventListener("click", () => void loadWorkspaceReview());
+    $("workspace-review-project").addEventListener("change", () => { resetWorkspaceReview(); setText("workspace-review-status", "Choose a project and refresh to inspect its changes."); });
+    $("workspace-review-base").addEventListener("input", () => { resetWorkspaceReview(); setText("workspace-review-status", "Refresh to compare with the selected baseline."); });
+    $("workspace-review-preview-close").addEventListener("click", () => { $("workspace-review-preview").hidden = true; $("workspace-review-diff").replaceChildren(); workspaceReviewSelected = ""; if (workspaceReviewData)
+        renderWorkspaceReview(workspaceReviewData); });
     $("assistant-task-toggle").addEventListener("click", toggleAssistantTaskPanel);
     $("assistant-task-close").addEventListener("click", () => { closeAssistantTaskPanel(); $("assistant-task-toggle").focus(); });
     $("assistant-task-open-record").addEventListener("click", () => {

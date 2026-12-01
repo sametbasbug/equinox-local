@@ -1,3 +1,4 @@
+import { createWorkspaceReview } from "./workspace-review.js";
 import { createTaskReviewerController } from "./task-reviewer-controller.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -2303,8 +2304,19 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             ? equinoxLocalMainApplyController.apply()
             : equinoxLocalUpdateCoordinator.apply();
     });
+    const workspaceReview = createWorkspaceReview({
+        resolveProject: async (id) => {
+            const saved = equinoxLocalConfigManager.snapshot().config.projects[id];
+            if (!Object.hasOwn(PROJECT_DEFINITIONS, id) || !saved || saved.root !== PROJECT_DEFINITIONS[id]?.root)
+                throw new Error("Review project configuration changed. Restart the runtime first.");
+            return resolveProjectContext(id);
+        },
+        gitPath: () => equinoxLocalInstallation.gitPath ?? (equinoxLocalInstallation.kind === "source" && platform === "darwin" ? "/usr/bin/git" : null),
+        isProtectedPath: isProtectedAgentPath,
+    });
     equinoxLocalControlApi = createEquinoxLocalControlApi({
         configManager: equinoxLocalConfigManager,
+        getWorkspaceReview: workspaceReview.review,
         getStatus: async () => {
             const browser = equinoxBrowserBridge.snapshot();
             const browserSettingsByContext = { agent: null, user: null };
