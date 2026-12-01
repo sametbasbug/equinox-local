@@ -21,6 +21,7 @@ type ControlApiOptions={
   configManager:ConfigManagerBoundary;
   getStatus?:Callback;getTurnBudget?:Callback|null;updateTurnBudget?:Callback|null;
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
+  getWorkspaceSkills?:Callback|null;previewWorkspaceSkill?:Callback|null;readWorkspaceSkill?:Callback|null;importWorkspaceSkill?:Callback|null;enableWorkspaceSkill?:Callback|null;removeWorkspaceSkill?:Callback|null;
   getWorkspaceUsage?:Callback|null;getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
   getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
@@ -48,7 +49,7 @@ const REPAIR_RECIPE_ID_SET:ReadonlySet<string> = new Set(REPAIR_RECIPE_IDS);
 // IPC auto-refresh is read-only. It must not increment interactive request
 // counters, but it does not grant a broader action to the renderer.
 const CONTROL_CENTER_BACKGROUND_REFRESH_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
   "/api/v1/files/import-settings", "/api/v1/integrations/telegram/pair",
@@ -300,6 +301,7 @@ export function createEquinoxLocalControlApi({
   getDoctorStatus = async () => ({}),
   getDoctorRepairs = null,
   applyDoctorRepair = null,
+  getWorkspaceSkills = null,previewWorkspaceSkill = null,readWorkspaceSkill = null,importWorkspaceSkill = null,enableWorkspaceSkill = null,removeWorkspaceSkill = null,
   getWorkspaceUsage = null,
   getWorkspaceReview = null,
   getTerminalDock = null,readTerminalDock = null,stopTerminalDock = null,
@@ -402,6 +404,29 @@ export function createEquinoxLocalControlApi({
     send: ControlDispatchSend,
   ): Promise<void> => {
     try {
+      if(method==="GET"&&pathname==="/api/v1/workspace/skills"){
+        if(!getWorkspaceSkills)throw Object.assign(new Error("Skill library is unavailable."),{statusCode:503});
+        send(200,{ok:true,library:await getWorkspaceSkills()});return;
+      }
+      if(method==="POST"&&pathname.startsWith("/api/v1/workspace/skills/")){
+        authorizeMutation();
+        const action=pathname.slice("/api/v1/workspace/skills/".length);
+        const callbacks:Record<string,Callback|null>={preview:previewWorkspaceSkill,read:readWorkspaceSkill,import:importWorkspaceSkill,enable:enableWorkspaceSkill,remove:removeWorkspaceSkill};
+        if(!Object.hasOwn(callbacks,action)||!callbacks[action])throw badRequest("Skill action is unavailable.");
+        const body=validateExactObject(await readBody(),action==="preview"?["source"]:action==="read"?["id"]:action==="import"?["source","sha256","name","projectId","id","expectedRevision"]:action==="enable"?["id","enabled","expectedRevision"]:["id","expectedRevision"],"Skill library");
+        if(action==="preview"||action==="import"){
+          if(typeof body.source!=="string"||body.source.length>1024||!path.isAbsolute(body.source))throw badRequest("Choose an absolute skill folder.");
+        }
+        if(action!=="preview"&&(action!=="import"||body.id!==undefined)&&
+          (typeof body.id!=="string"||!/^skill-[a-f0-9-]{36}$/u.test(body.id)))throw badRequest("Invalid skill selection.");
+        if(["import","enable","remove"].includes(action)&&(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0))throw badRequest("Invalid skill revision.");
+        if(action==="import"&&(typeof body.name!=="string"||!body.name.trim()||body.name.length>100||typeof body.sha256!=="string"||!/^[a-f0-9]{64}$/u.test(body.sha256)||
+          (body.projectId!==null&&(typeof body.projectId!=="string"||!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId)))))throw badRequest("Invalid skill import.");
+        if(action==="enable"&&typeof body.enabled!=="boolean")throw badRequest("Invalid skill permission.");
+        const result=await callbacks[action]!(action==="preview"?body.source:action==="read"?body.id:body);
+        if(["import","enable","remove"].includes(action))state.mutationCount+=1;
+        send(200,{ok:true,...(["preview","read"].includes(action)?{skill:result}:{library:result})});return;
+      }
       if(method==="POST"&&pathname==="/api/v1/workspace/usage"){
         authorizeMutation();
         if(typeof getWorkspaceUsage!=="function")throw Object.assign(new Error("Usage dashboard is unavailable."),{statusCode:503});
@@ -1175,7 +1200,7 @@ export function createEquinoxLocalControlApi({
   // A second permission boundary inside the private IPC server, independent
   // of the renderer and Electron main allowlist. Keep lists synchronized.
 const UI_READ_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
@@ -1184,6 +1209,7 @@ const UI_READ_PATHS = new Set([
 ]);
 const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
   POST: new Set([
+    "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
     "/api/v1/workspace/usage", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
     "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
     "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",

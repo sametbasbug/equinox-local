@@ -643,7 +643,7 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
       else if (section === "integrations") renderIntegrations();
       else if (section === "dashboard") renderDoctor();
       else if (section === "permissions") renderAgentControl();
-      else if (section === "plugins" || section === "brain") void refreshPlugins();
+      else if (section === "plugins" || section === "brain") {void refreshPlugins();if(section==="plugins")void refreshSkillsLibrary();}
     }
   }
 }
@@ -3752,7 +3752,102 @@ function renderBrainInstruction() {
   $("brain-instruction-copy").disabled=!window.equinoxShell?.copyText;
 }
 
+let skillsLibrary:UiRemoteData=null;
+let skillsBusy=false;
+let skillsPreview:UiRemoteData=null;
+let skillsPreviewMode:"read"|"import"|"update"="read";
+let skillsPreviewRevision=0;
+let skillsStatus="";
+function renderSkillsLibrary(){
+  $("skills-refresh").disabled=skillsBusy;
+  $("skills-import").disabled=skillsBusy||!skillsLibrary;
+  setText("skills-status",skillsBusy?"Loading skill library…":skillsStatus);
+  const list=$("skills-list");
+  list.replaceChildren();
+  for(const skill of skillsLibrary?.skills??[]){
+    const row=document.createElement("div");row.className="skills-row";
+    const info=document.createElement("div");info.className="skills-row-info";
+    const title=document.createElement("strong"),scope=document.createElement("small"),source=document.createElement("small");
+    title.textContent=skill.name;scope.textContent=[localizeUiText(skill.enabled?"Enabled":"Disabled"),skill.projectId?skill.projectId:localizeUiText("All projects"),skill.sha256.slice(0,12)].join(" · ");
+    source.textContent=skill.source;info.append(title,scope,source);
+    const actions=document.createElement("div");actions.className="skills-row-actions";
+    for(const [label,action] of [["View entry",()=>void openInstalledSkill(skill,false)],[skill.enabled?"Disable":"Enable",()=>void mutateSkill("enable",{id:skill.id,enabled:!skill.enabled})],["Review update",()=>void openInstalledSkill(skill,true)],["Remove",()=>{if(window.confirm(localizeUiText("Remove the pinned copy? The original folder will not be changed.")))void mutateSkill("remove",{id:skill.id});}]] as const){
+      const button=document.createElement("button");button.type="button";button.className="button secondary compact";button.textContent=localizeUiText(label);button.disabled=skillsBusy;button.addEventListener("click",action);actions.append(button);
+    }
+    row.append(info,actions);list.append(row);
+  }
+  if(skillsLibrary&&!skillsLibrary.skills?.length){const empty=document.createElement("p");empty.className="panel-note";empty.textContent=localizeUiText("No skills imported. Choose a local folder containing SKILL.md.");list.append(empty);}
+  $("skills-preview").hidden=!skillsPreview;
+  $("skills-close").disabled=skillsBusy;
+  const editing=Boolean(skillsPreview&&skillsPreviewMode!=="read");
+  $("skills-consent-field").hidden=!editing;
+  $("skills-approve").hidden=!editing;
+  $("skills-copy").hidden=!skillsPreview||editing;
+  $("skills-name").disabled=!editing||skillsBusy;
+  $("skills-project").disabled=!editing||skillsBusy;
+  $("skills-consent").disabled=skillsBusy;
+  $("skills-approve").disabled=!editing||skillsBusy||!($("skills-consent") as unknown as HTMLInputElement).checked||!String($("skills-name").value??"").trim();
+}
+function showSkillPreview(data:UiRemoteData,mode:"read"|"import"|"update",revision:number){
+  skillsPreview=data;skillsPreviewMode=mode;skillsPreviewRevision=revision;
+  $("skills-name").value=data.name;
+  const select=$("skills-project");select.replaceChildren();
+  const all=document.createElement("option");all.value="";all.textContent=localizeUiText("All projects");select.append(all);
+  for(const [id,p] of Object.entries((state.config?.projects??{}) as Record<string,UiRemoteData>)){
+    const item=document.createElement("option");item.value=id;item.textContent=p.name+" ("+id+")";select.append(item);
+  }
+  if(data.projectId&&!Array.from((select as unknown as HTMLSelectElement).options).some(o=>o.value===data.projectId)){
+    const item=document.createElement("option");item.value=data.projectId;item.textContent=data.projectId+" ("+localizeUiText("Unavailable")+")";select.append(item);
+  }
+  select.value=data.projectId??"";
+  $("skills-source").textContent=data.source;$("skills-hash").textContent=data.sha256;$("skills-content").textContent=data.content;
+  ($("skills-consent") as unknown as HTMLInputElement).checked=false;
+  setText("skills-preview-heading",mode==="read"?"Pinned skill entry":mode==="update"?"Review skill update":"Review skill");
+  setText("skills-preview-note",mode==="read"?"This is the pinned copy, not a live read of the source folder.":mode==="update"?"Saving replaces only the reviewed pinned entry and disables it until you enable it again. The source is unchanged.":"Saving pins this exact entry. Enable it separately after review.");
+  renderSkillsLibrary();
+}
+async function refreshSkillsLibrary(){
+  if(skillsBusy||state.setupMode)return;
+  skillsBusy=true;skillsStatus="";renderSkillsLibrary();
+  try{const response=await requestJson("/api/v1/workspace/skills");skillsLibrary=response.library;}
+  catch{skillsLibrary=null;skillsPreview=null;skillsStatus="Skill library is unavailable.";}
+  finally{skillsBusy=false;renderSkillsLibrary();}
+}
+async function openInstalledSkill(skill:UiRemoteData,update:boolean){
+  if(skillsBusy||!skillsLibrary)return;
+  const revision=skillsLibrary.revision;
+  skillsBusy=true;skillsStatus="";renderSkillsLibrary();
+  try{
+    const result=await mutationJson("/api/v1/workspace/skills/"+(update?"preview":"read"),"POST",update?{source:skill.source}:{id:skill.id});
+    if(update&&result.skill.sha256===skill.sha256){skillsStatus="The source entry has not changed.";skillsPreview=null;}
+    else showSkillPreview(update?{...result.skill,id:skill.id,name:skill.name,projectId:skill.projectId}:result.skill,update?"update":"read",revision);
+  }catch(error){skillsStatus=error instanceof Error?error.message:"Skill library is unavailable.";skillsPreview=null;}
+  finally{skillsBusy=false;renderSkillsLibrary();}
+}
+async function importSkillFolder(){
+  if(skillsBusy||!skillsLibrary)return;
+  const revision=skillsLibrary.revision;
+  skillsBusy=true;skillsStatus="";renderSkillsLibrary();
+  try{
+    const selected=await pickLocalFolder();
+    if(selected.cancelled||!selected.path)return;
+    const result=await mutationJson("/api/v1/workspace/skills/preview","POST",{source:selected.path});
+    showSkillPreview(result.skill,"import",revision);
+  }catch(error){skillsStatus=error instanceof Error?error.message:"Skill library is unavailable.";skillsPreview=null;}
+  finally{skillsBusy=false;renderSkillsLibrary();}
+}
+async function mutateSkill(action:string,body:UiRemoteData,expectedRevision=skillsLibrary?.revision){
+  if(skillsBusy||!skillsLibrary)return;
+  skillsBusy=true;skillsStatus="";renderSkillsLibrary();
+  try{
+    const result=await mutationJson("/api/v1/workspace/skills/"+action,"POST",{...body,expectedRevision});
+    skillsLibrary=result.library;skillsPreview=null;$("skills-content").textContent="";
+    skillsStatus=localizeUiText(action==="import"?"Reviewed skill saved. Enable it when ready.":"Skill library updated.");
+  }catch(error){skillsStatus=error instanceof Error?error.message:"Skill library is unavailable.";skillsPreview=null;try{skillsLibrary=(await requestJson("/api/v1/workspace/skills")).library;}catch{skillsLibrary=null;}}
+  finally{skillsBusy=false;renderSkillsLibrary();}
+}
 function renderPlugins() {
+  renderSkillsLibrary();
   renderBrainInstruction();
   const brain = state.plugins?.brain;
   const loaded = state.pluginsLoaded;
@@ -5944,6 +6039,16 @@ function bindEvents() {
   $("save-turn-budget-button").addEventListener("click", saveTurnBudgetSettings);
   $("restart-runtime-button").addEventListener("click", restartRuntimeFromControlCenter);
   $("refresh-button").addEventListener("click", () => { void refreshAll(); });
+  $("skills-refresh").addEventListener("click",()=>{skillsPreview=null;$("skills-content").textContent="";void refreshSkillsLibrary();});
+  $("skills-import").addEventListener("click",()=>void importSkillFolder());
+  $("skills-close").addEventListener("click",()=>{skillsPreview=null;$("skills-content").textContent="";renderSkillsLibrary();});
+  $("skills-name").addEventListener("input",renderSkillsLibrary);
+  $("skills-consent").addEventListener("change",renderSkillsLibrary);
+  $("skills-copy").addEventListener("click",()=>{if(skillsPreview&&skillsPreviewMode==="read")void window.equinoxShell?.copyText(skillsPreview.content).then(()=>showToast("Skill entry copied.")).catch(showError);});
+  $("skills-approve").addEventListener("click",()=>{
+    if(!skillsPreview||skillsPreviewMode==="read"||!($("skills-consent") as unknown as HTMLInputElement).checked)return;
+    void mutateSkill("import",{...(skillsPreview.id?{id:skillsPreview.id}:{}),source:skillsPreview.source,sha256:skillsPreview.sha256,name:String($("skills-name").value??"").trim(),projectId:String($("skills-project").value??"")||null},skillsPreviewRevision);
+  });
   $("brain-connect").addEventListener("click", () => { void connectBrain(); });
   $("brain-install").addEventListener("click", () => { void connectBrain(true); });
   $("brain-disconnect").addEventListener("click", () => { void disconnectBrain(); });

@@ -546,7 +546,7 @@ const CORE_CATALOG_OPERATIONS: Record<string, ReadonlySet<string>> = {
     "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "restart_runtime", "update_runtime"]),
   browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill",
     "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
-  integrations: new Set(["brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
+  integrations: new Set(["skills_list","skill_read","brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
     "telegram_send_message", "telegram_send_file", "http_profiles", "authenticated_http_request"]),
 };
 
@@ -763,7 +763,7 @@ export function registerStableCapabilityGateways({
           `Bilinen operation'ı doğrudan çağır; bilinmeyenler için capabilities({domain: "${domain}", operation: "..."}) veya domain kataloğunu kullan. ` +
           "Operation adları serbest string'dir; yeni operation'lar connector refresh gerektirmez." +
           (domain === "runtime" ? " Long tasks: task_checkpoint saves progress; set auto_continue=true when work remains at turn end, then final. Read task_read on resume, task_resume_fresh for a fresh chat, task_finish when done. Use terminal_exec for commands; process_wait/process_logs for an existing process; system_doctor for health, update_runtime/restart_runtime for runtime lifecycle." : "") +
-          (domain === "integrations" ? " Use brain_context/brain_search for relevant shared memory, brain_read/brain_edit for exact records, brain_create for durable authorized notes, telegram_send_message for human updates." : "") +
+          (domain === "integrations" ? " Use skills_list/skill_read for explicitly selected reviewed skill entries; use brain_context/brain_search for relevant shared memory, brain_read/brain_edit for exact records, brain_create for durable authorized notes, telegram_send_message for human updates." : "") +
           (stableDomainDefinitions[domain]!.usageHint ? ` ${stableDomainDefinitions[domain]!.usageHint}` : ""),
         inputSchema: callInputSchema,
         annotations: {

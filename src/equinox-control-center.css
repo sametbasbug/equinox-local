@@ -1091,3 +1091,26 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .usage-quota-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;}
 .usage-quota-list>div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px;border:1px solid var(--line);border-radius:8px;padding:9px 10px;font-size:11px;}
 .usage-quota-list span{color:var(--muted);}
+
+.skills-library{max-width:790px;margin-top:18px;gap:14px;}
+.skills-library h3,.skills-library h4{margin:0;font-size:15px;}
+.skills-header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.skills-header>div,.skills-header>h4{flex:1;min-width:160px;}
+.skills-header .panel-note{margin:4px 0 0;}
+.skills-library .panel-note{margin:0;font-size:12px;line-height:1.5;}
+.skills-list{display:grid;gap:8px;}
+.skills-row{border:1px solid var(--line);border-radius:10px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:12px;align-items:center;}
+.skills-row-info{display:grid;gap:4px;min-width:0;}
+.skills-row-info strong{font-size:13px;overflow-wrap:anywhere;}
+.skills-row-info small{font-size:11px;color:var(--muted);overflow-wrap:anywhere;}
+.skills-row-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;}
+.skills-preview{display:grid;gap:12px;border-top:1px solid var(--line);padding-top:14px;min-width:0;}
+.skills-preview[hidden]{display:none;}
+.skills-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.skills-fields .field{margin:0;min-width:0;}
+.skills-provenance{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 12px;margin:0;font-size:11px;}
+.skills-provenance dt{color:var(--muted);}
+.skills-provenance dd{margin:0;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;}
+.skills-content{margin:0;padding:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:320px;font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;}
+.skills-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;}
+@media(max-width:600px){.skills-row,.skills-fields{grid-template-columns:1fr;}.skills-row-actions{justify-content:flex-start;}}
