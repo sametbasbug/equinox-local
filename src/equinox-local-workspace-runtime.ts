@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import {constants} from "node:fs";
 import path from "node:path";
 
 // This reserved namespace is shared by the desktop gateway and Janitor.
@@ -19,11 +20,20 @@ export async function isOwnedDesktopCapture(directory:string):Promise<boolean>{
   try{
     const parent=await fs.lstat(directory);
     if(!parent.isDirectory()||parent.isSymbolicLink())return false;
-    const stat=await fs.lstat(marker);
-    return stat.isFile()&&!stat.isSymbolicLink()&&stat.size===Buffer.byteLength(DESKTOP_CAPTURE_MARKER_CONTENT)&&
-      await fs.readFile(marker,"utf8")===DESKTOP_CAPTURE_MARKER_CONTENT;
+    const handle=await fs.open(marker,constants.O_RDONLY|(process.platform==="win32"?0:constants.O_NOFOLLOW));
+    try{
+      const before=await handle.stat();
+      const expected=Buffer.from(DESKTOP_CAPTURE_MARKER_CONTENT);
+      if(!before.isFile()||before.size!==expected.length)return false;
+      const actual=Buffer.alloc(expected.length);
+      const {bytesRead}=await handle.read(actual,0,actual.length,0);
+      const after=await handle.stat();
+      // The marker is read on the same open handle; Janitor independently
+      // rejects symlinks anywhere in the capture tree before deletion.
+      return bytesRead===expected.length&&after.size===before.size&&after.mtimeMs===before.mtimeMs&&actual.equals(expected);
+    }finally{await handle.close();}
   }catch(error){
-    if((error as NodeJS.ErrnoException).code==="ENOENT")return false;
+    if(["ENOENT","ELOOP"].includes((error as NodeJS.ErrnoException).code??""))return false;
     throw error;
   }
 }
