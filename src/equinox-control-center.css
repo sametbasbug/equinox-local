@@ -777,7 +777,7 @@ body.chat-workspace-active { overflow: hidden; }
 .assistant-draft-fields > div { min-width:0; }
 .assistant-draft-panel .assistant-draft-detail { margin-top:6px; overflow-wrap:anywhere; }
 .assistant-draft-project-choice { display:flex; align-items:center; gap:8px; font-size:13px; }
-.assistant-draft-project-choice input { margin:0; accent-color:var(--accent); }
+.assistant-draft-project-choice input { flex:0 0 16px; width:16px; height:16px; min-height:0; padding:0; margin:0; accent-color:var(--accent); }
 .assistant-draft-folders { margin:5px 0 0; padding-inline-start:19px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 @media(max-width:760px){.brain-review-form{grid-template-columns:1fr 1fr}.brain-review-form button{grid-column:1/-1}.brain-review-panel{padding:12px;}}
 .chat-provider-host { min-width: 0; min-height: 0; flex: 1; display: grid; place-items: center; margin: 0; background: var(--bg); color: var(--muted); }
