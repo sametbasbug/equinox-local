@@ -1046,6 +1046,11 @@
       </section>
 
       <section id="section-activity" class="page-section" aria-labelledby="section-title" hidden>
+        <section class="activity-panel live-activity-panel" aria-labelledby="live-activity-heading">
+          <div class="panel-header"><h3 id="live-activity-heading">Live activity</h3><span id="live-activity-count" class="mini-badge">—</span></div>
+          <p class="panel-note">Running tool calls and managed sessions. Command arguments and output are not shown here.</p>
+          <div id="live-activity-timeline" class="activity-timeline" aria-live="polite"></div>
+        </section>
         <dl class="activity-summary" aria-label="Activity summary">
           <div>
             <dt>Control Center requests</dt>

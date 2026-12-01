@@ -589,6 +589,17 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         onEvent: recordRuntimeEvent,
     });
     const capabilityRegistry = createCapabilityRegistry();
+    // Live calls are transient, owned by the replay-guard execution, and contain
+    // only canonical registered names. No argument, command line, or result data.
+    const liveInvocations = new Map();
+    let liveInvocationSequence = 0;
+    function beginLiveInvocation(entry) {
+        const id = ++liveInvocationSequence;
+        if (liveInvocations.size >= 128)
+            liveInvocations.delete(liveInvocations.keys().next().value);
+        liveInvocations.set(id, { ...entry, startedAt: Date.now() });
+        return () => { liveInvocations.delete(id); };
+    }
     const toolRegistrar = createEquinoxLocalToolRegistrar({
         server: server,
         capabilityRegistry,
@@ -616,6 +627,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             // Canonical known operation only; no schema serialization or caller data.
             return capabilityRegistry.metricOperation(operation, domains[name]) ?? name;
         },
+        onInvocationStart: beginLiveInvocation,
         onInvocation: (metric) => runtimeObservability.record({
             component: "harness", type: "harness.invocation", severity: "info", status: metric.outcome,
             message: "MCP invocation measurement", details: metric,
@@ -1808,14 +1820,36 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             limit: 30,
             newestFirst: true,
         });
-        return events.map((event) => ({
-            timestamp: event.timestamp,
-            component: sanitizeControlCenterEventText(event.component).slice(0, 80),
-            type: sanitizeControlCenterEventText(event.type).slice(0, 120),
-            severity: event.severity,
-            status: event.status ?? null,
-            message: sanitizeControlCenterEventText(event.message),
-        }));
+        const now = Date.now();
+        const operationName = (value) => typeof value === "string" && /^[a-zA-Z0-9_.-]{1,160}$/u.test(value) ? value : null;
+        const elapsed = (timestamp) => typeof timestamp === "string" && Number.isFinite(Date.parse(timestamp)) ? Math.max(0, now - Date.parse(timestamp)) : null;
+        const active = [
+            ...[...liveInvocations.values()].map(entry => ({
+                live: true, timestamp: new Date(entry.startedAt).toISOString(), component: "mcp", type: "mcp.active",
+                severity: "info", status: "running", message: operationName(entry.operation) ?? "MCP call", durationMs: Math.max(0, now - entry.startedAt),
+            })),
+            ...processManager.list().filter((entry) => entry.running).map((entry) => ({
+                live: true, timestamp: entry.startedAt, component: "process", type: "process.active", severity: "info",
+                status: "running", message: "Managed process", durationMs: elapsed(entry.startedAt),
+            })),
+            ...terminalManager.list().filter((entry) => entry.running).map((entry) => ({
+                live: true, timestamp: entry.createdAt, component: "terminal", type: "terminal.active", severity: "info",
+                status: "running", message: "Terminal session", durationMs: elapsed(entry.createdAt),
+            })),
+        ].sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp))).slice(0, 30);
+        const recent = events.map((event) => {
+            const invocation = event.type === "harness.invocation";
+            const operation = invocation ? operationName(event.details?.operation) ?? operationName(event.details?.tool) : null;
+            return {
+                timestamp: event.timestamp,
+                component: sanitizeControlCenterEventText(event.component).slice(0, 80),
+                type: sanitizeControlCenterEventText(event.type).slice(0, 120),
+                severity: event.severity, status: event.status ?? null,
+                message: operation ?? sanitizeControlCenterEventText(event.message),
+                ...(invocation && Number.isFinite(event.details?.durationMs) ? { durationMs: Math.max(0, event.details.durationMs) } : {}),
+            };
+        });
+        return [...active, ...recent];
     }
     function publicPeekabooVersion(value) {
         const match = String(value ?? "").match(/(?:Peekaboo\s+)?(\d+\.\d+\.\d+)/u);
