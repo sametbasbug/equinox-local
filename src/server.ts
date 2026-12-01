@@ -1883,9 +1883,26 @@ const telegramChatBridgeController:RuntimeBoundary = createTelegramChatBridgeCon
   browserBridge: equinoxBrowserBridge,
   agentControl,
 });
+// Human resolution is deliberately not a model-callable capability. Both
+// trusted desktop and the paired Telegram action use the same store owner.
+async function resolveHumanTaskStep(taskId:string,body:RuntimeBoundary,source:"local"|"telegram"){
+  return withMutationLocks([`task:${taskId}`],async()=>{
+    const task=await taskCapsuleStore.resolveHumanStep({taskId,stepId:body.stepId,expectedRevision:body.expectedRevision,outcome:body.outcome,source,...(body.note===undefined?{}:{note:body.note})});
+    if(!body.resume)return {task,resume:"manual"};
+    try{
+      await autoContinueController.armBound({taskId,ttlMinutes:15,expectedRevision:task.checkpointRevision});
+      return {task:await taskCapsuleStore.read(taskId),resume:"armed"};
+    }catch{
+      // The human decision was already committed. Never replay it or send
+      // into a different conversation to compensate for an unconfirmed arm.
+      return {task:await taskCapsuleStore.read(taskId),resume:"not_confirmed"};
+    }
+  });
+}
 const telegramTaskInboxController:RuntimeBoundary = createTelegramTaskInboxController({
   store: taskCapsuleStore,
   autoContinueController,
+  resolveHumanStep:(taskId: string, body:RuntimeBoundary)=>resolveHumanTaskStep(taskId,body,"telegram"),
   statePath: defaultTelegramTaskStatePath(runtimeHomeDir, { platform, arch, env: runtimeEnv }),
   getRemoteStatus: async () => {
     const [tasks, health] = await Promise.all([
@@ -1901,7 +1918,7 @@ const telegramTaskInboxController:RuntimeBoundary = createTelegramTaskInboxContr
       agentBrowserReady: Boolean(browser.contexts?.agent?.ready),
       userBrowserReady: Boolean(browser.contexts?.user?.ready),
       activeTasks: active.length,
-      waitingTasks: active.filter((task:RuntimeBoundary) => Boolean(task.humanInput)).length,
+      waitingTasks: active.filter((task:RuntimeBoundary) => Boolean(task.humanInput)||task.humanStep?.status==="open").length,
       continuingTasks: active.filter((task:RuntimeBoundary) => ["armed", "delivering"].includes(task.continuation?.status)).length,
     };
   },
@@ -1925,6 +1942,24 @@ registerTaskCapsuleTools({
   store: taskCapsuleStore,
   autoContinueController,
   freshChatResumeController,
+  requestHumanStep: async ({task_id,expected_revision,purpose,instructions,command,project,cwd}) => {
+    if((command!==undefined||cwd!==undefined)&&project===undefined)throw new Error("A command or working directory requires an explicit project.");
+    const request:RuntimeBoundary={purpose,instructions};
+    if(project!==undefined){
+      const context=await resolveProjectContext(project);
+      const directory=await projectContextStorage.run(context,async()=>{
+        const resolved=await safeResolve(cwd??".");
+        if(!(await fs.stat(resolved)).isDirectory())throw new Error("Human step working directory must be a directory.");
+        return displayPath(resolved);
+      });
+      request.projectId=context.id;request.workingDirectory=directory;
+    }
+    if(command!==undefined)request.command=command;
+    return withMutationLocks([`task:${task_id}`],async()=>{
+      agentControl.assertMutationAllowed("task_human_step_request");
+      return taskCapsuleStore.requestHumanStep({taskId:task_id,expectedRevision:expected_revision,request});
+    });
+  },
 });
 
 async function quiesceContinuityForRestart() {
@@ -2344,6 +2379,7 @@ async function getAssistantTaskSnapshot(){
       checkpointRevision:task.checkpointRevision,plan:task.plan??null,next:task.next,completed:task.completed.slice(-8),
       completedCount:task.completed.length,updatedAt:task.updatedAt,continuation:task.continuation,
       freshResume:task.freshResume,humanInputPending:Boolean(task.humanInput),
+      humanStep:task.humanStep??null,
       recoveryHistory,
       analytics:taskAnalytics?{calls:taskAnalytics.calls,durationMs:taskAnalytics.durationMs,payloadBytes:taskAnalytics.payloadBytes,reportedFailures:taskAnalytics.reportedFailures,uncertain:taskAnalytics.uncertain,continuationCounts:taskAnalytics.continuationCounts,operations:taskAnalytics.operations.slice(0,3)}:null}:null,
     generationActive:same&&current?.state.generationActive===true,
@@ -2800,6 +2836,7 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
       references: body.references,
     })
   )),
+  resolveTaskHumanStep:(taskId,body)=>resolveHumanTaskStep(taskId,body,"local"),
   completeTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.finish(taskId)),
   cancelTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.cancel(taskId)),
   deleteTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.remove(taskId)),

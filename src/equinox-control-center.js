@@ -2509,6 +2509,8 @@ function freshResumeRecoveryPresentation(freshResume) {
     return null;
 }
 function taskReturnReason(task) {
+    if (task.humanStep?.status === "open")
+        return "Waiting for a human step.";
     if (task.humanInput)
         return "A human reply is saved for the next continuation.";
     const c = task.continuation;
@@ -2542,6 +2544,74 @@ function taskReturnReason(task) {
     if (c?.status === "delivered")
         return "The last continuation was delivered.";
     return "Continue manually from the saved checkpoint.";
+}
+const HUMAN_STEP_STATUS = { open: ["Waiting for you", "warn"], done: ["Done", "good"], skipped: ["Skipped", "neutral"], cancelled: ["Cancelled", "neutral"] };
+let humanStepDraftKey = "";
+function renderHumanStep(prefix, task, editable = false) {
+    const step = task?.humanStep;
+    const presentation = step ? HUMAN_STEP_STATUS[step.status] : null;
+    const section = $(prefix + "-section");
+    section.hidden = !presentation;
+    if (!presentation) {
+        $(prefix + "-purpose").textContent = "";
+        $(prefix + "-instructions").textContent = "";
+        $(prefix + "-result").textContent = "";
+    }
+    else {
+        section.dataset.status = step.status;
+        setBadge(prefix + "-status", presentation[0], presentation[1]);
+        $(prefix + "-purpose").textContent = step.purpose;
+        $(prefix + "-instructions").textContent = step.instructions;
+        const result = $(prefix + "-result");
+        result.hidden = step.status === "open";
+        result.textContent = step.status === "open" ? "" : [localizeUiText(presentation[0]), formatDate(step.resolvedAt), step.note ?? ""].filter(Boolean).join(" · ");
+    }
+    if (prefix === "task-human-step") {
+        const key = presentation ? task.taskId + ":" + step.stepId : "";
+        if (humanStepDraftKey !== key) {
+            humanStepDraftKey = key;
+            $("task-human-step-note").value = "";
+            $("task-human-step-resume").checked = true;
+        }
+        const command = typeof step?.command === "string" ? step.command : "";
+        $("task-human-step-command-wrap").hidden = !command;
+        $("task-human-step-command").textContent = command;
+        $("task-human-step-directory").textContent = command ? [step.projectId, step.workingDirectory].filter(Boolean).join(" / ") : "";
+        $("task-human-step-copy").disabled = !command || !window.equinoxShell?.copyText;
+        $("task-human-step-actions").hidden = step?.status !== "open";
+        for (const id of ["task-human-step-done", "task-human-step-skip", "task-human-step-note", "task-human-step-resume"])
+            $(id).disabled = !editable || step?.status !== "open";
+    }
+    else
+        $("assistant-human-step-review").hidden = !presentation || step.status !== "open";
+}
+async function resolveSelectedHumanStep(outcome) {
+    const task = currentTaskRecord(), step = task?.humanStep;
+    if (!task || task.status !== "active" || step?.status !== "open" || state.taskBusy || state.taskDraftDirty)
+        return;
+    if (!window.confirm(localizeUiText(outcome === "done" ? "Confirm that you completed this step?" : "Skip this requested step?")))
+        return;
+    const note = $("task-human-step-note").value;
+    const resume = $("task-human-step-resume").checked;
+    state.taskBusy = true;
+    state.taskReadGeneration += 1;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/human-step/resolve", "POST", { stepId: step.stepId, expectedRevision: task.checkpointRevision, outcome, note, resume });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("The saved decision could not be confirmed.");
+        replaceTaskInState(result.task);
+        showToast(result.resume === "armed" ? "Decision saved. Continuation armed." : result.resume === "manual" ? "Decision saved. Continue manually." : "Decision saved. Continuation was not confirmed.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration += 1;
+        renderTasks();
+    }
 }
 const LIVE_PLAN_STATUS = {
     pending: ["Pending", "·"], in_progress: ["In progress", "→"], done: ["Done", "✓"], blocked: ["Blocked", "!"],
@@ -2862,7 +2932,9 @@ function renderTasks() {
     $("task-detail-empty").hidden = Boolean(task);
     $("task-form").hidden = !task;
     syncTaskHistory(task?.taskId ?? null);
-    renderLiveTaskPlan("task-plan", task ? (currentTaskRecord() ?? task) : null);
+    const latestTask = task ? currentTaskRecord() : null;
+    renderLiveTaskPlan("task-plan", latestTask ?? task);
+    renderHumanStep("task-human-step", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     if (!task)
         return;
     const current = currentTaskRecord();
@@ -2888,7 +2960,7 @@ function renderTasks() {
         setText("task-return-reason", revisionChanged ? "A newer checkpoint is available. Load it before returning." : taskReturnReason(saved));
         $("task-return-button").disabled = !current || !context || state.taskBusy || revisionChanged ||
             saved.continuation?.status === "delivering" || saved.freshResume?.status === "creating" || !window.equinoxShell?.returnToTask;
-        $("task-copy-resume").disabled = !current || state.taskBusy || revisionChanged || !window.equinoxShell?.copyText;
+        $("task-copy-resume").disabled = !current || state.taskBusy || revisionChanged || saved.humanStep?.status === "open" || !window.equinoxShell?.copyText;
     }
     $("task-draft-panel").hidden = !state.taskDraftDirty;
     $("task-discard-draft").disabled = state.taskBusy;
@@ -2927,7 +2999,7 @@ function renderTasks() {
     for (const id of ["task-title-input", "task-objective-input", "task-completed-input", "task-next-input", "task-references-input"])
         $(id).readOnly = !editable;
     $("task-save-button").disabled = !editable || revisionChanged;
-    $("task-complete-button").disabled = !editable || state.taskDraftDirty;
+    $("task-complete-button").disabled = !editable || state.taskDraftDirty || saved.humanStep?.status === "open";
     $("task-cancel-button").disabled = !editable || state.taskDraftDirty;
     const deletable = task.status === "completed" || task.status === "cancelled";
     $("task-delete-button").hidden = !deletable;
@@ -3393,6 +3465,7 @@ function clearAssistantTaskRecord(message) {
     $("assistant-history-details").open = false;
     renderTaskHistory("assistant-history", null);
     renderLiveTaskPlan("assistant-plan", null);
+    renderHumanStep("assistant-human-step", null);
 }
 function closeAssistantTaskPanel() {
     if ($("assistant-task-panel").hidden)
@@ -3446,6 +3519,7 @@ function renderAssistantTaskPanel(panel) {
             setText("assistant-task-continuation-note", note);
             renderTaskHistory("assistant-history", task.recoveryHistory?.taskId === task.taskId ? task.recoveryHistory : null);
             renderLiveTaskPlan("assistant-plan", task);
+            renderHumanStep("assistant-human-step", task);
             assistantTaskList("assistant-task-next", task.next);
             $("assistant-task-no-next").hidden = Boolean(task.next?.length);
             assistantTaskList("assistant-task-completed", task.completed);
@@ -5660,6 +5734,14 @@ function bindEvents() {
             renderTasks();
         });
     }
+    $("task-human-step-done").addEventListener("click", () => void resolveSelectedHumanStep("done"));
+    $("task-human-step-skip").addEventListener("click", () => void resolveSelectedHumanStep("skipped"));
+    $("task-human-step-copy").addEventListener("click", () => {
+        const command = currentTaskRecord()?.humanStep?.command;
+        if (typeof command === "string" && command && window.equinoxShell?.copyText)
+            void window.equinoxShell.copyText(command).then(() => showToast("Command copied.")).catch(showError);
+    });
+    $("assistant-human-step-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("task-return-button").addEventListener("click", () => void returnToSelectedTask());
     $("task-copy-resume").addEventListener("click", () => void copySelectedContinuation());
     $("task-cancel-continuation-button").addEventListener("click", () => void runTaskAction("continuation"));

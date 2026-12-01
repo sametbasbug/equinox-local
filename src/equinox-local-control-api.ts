@@ -23,7 +23,7 @@ type ControlApiOptions={
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
   getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
-  completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
+  resolveTaskHumanStep?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
   cancelTaskContinuation?:Callback|null;cancelTaskFreshResume?:Callback|null;abandonTaskFreshResume?:Callback|null;
   checkForUpdates?:Callback|null;applyUpdate?:Callback|null;configureTunnel?:Callback|null;
   pauseAgent?:Callback|null;resumeAgent?:Callback|null;restartRuntime?:Callback|null;
@@ -263,7 +263,7 @@ function validateUninstallRequest(body:JsonBoundary) {
 }
 
 function parseTaskRoute(pathname:string) {
-  const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon))?$/u.exec(pathname);
+  const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve))?$/u.exec(pathname);
   if (!match) return null;
   return Object.freeze({ taskId: match[1], action: match[2] || null });
 }
@@ -306,6 +306,7 @@ export function createEquinoxLocalControlApi({
   getTasks = null,
   getTask = null,
   updateTask = null,
+  resolveTaskHumanStep = null,
   completeTask = null,
   cancelTask = null,
   deleteTask = null,
@@ -490,6 +491,20 @@ export function createEquinoxLocalControlApi({
         const task = await updateTask(taskRoute.taskId, validateTaskUpdateRequest(await readBody()));
         state.mutationCount += 1;
         send(200, { ok: true, task });
+        return;
+      }
+
+      if(method==="POST"&&taskRoute?.action==="human-step/resolve"){
+        authorizeMutation();
+        if(typeof resolveTaskHumanStep!=="function"){const error:ControlError=new Error("Human step controls are unavailable.");error.statusCode=503;throw error;}
+        const body=await readBody();
+        if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(key=>!["stepId","expectedRevision","outcome","note","resume"].includes(key))||
+            typeof body.stepId!=="string"||!/^step-[a-z0-9-]{6,80}$/u.test(body.stepId)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+            !["done","skipped"].includes(body.outcome)||typeof body.resume!=="boolean"||
+            (body.note!==undefined&&(typeof body.note!=="string"||Buffer.byteLength(body.note,"utf8")>2048)))throw badRequest("Invalid human step resolution.");
+        const result=await resolveTaskHumanStep(taskRoute.taskId,body);
+        state.mutationCount+=1;
+        send(200,{ok:true,...result});
         return;
       }
 
@@ -1067,7 +1082,7 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
 function allowedDesktopUiOperation(method: string, route: string): boolean {
   if (method === "GET" && (UI_READ_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))) return true;
   if (UI_WRITE_PATHS[method]?.has(route)) return true;
-  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon))?$/u.exec(route);
+  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve))?$/u.exec(route);
   return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
 }
 

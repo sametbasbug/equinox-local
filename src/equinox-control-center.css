@@ -904,3 +904,24 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .assistant-task-bound > .live-task-plan { margin-top:0; padding:10px; gap:10px; }
 
 .assistant-task-bound .live-task-plan-steps { max-height:320px; overflow:auto; overscroll-behavior:contain; }
+
+
+/* Explicit human decisions are distinct from agent progress. */
+.human-step-card { display:grid; gap:10px; min-width:0; padding:15px; border:1px solid var(--line-strong); border-inline-start:3px solid var(--warning); border-radius:10px; background:var(--surface); margin-top:16px; }
+.human-step-card[hidden],.human-step-card [hidden] { display:none; }
+.human-step-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.human-step-heading :is(h4,h5) { margin:0; font-size:13px; font-weight:650; }
+.human-step-card > strong { font-size:13px; line-height:1.45; color:var(--text); overflow-wrap:anywhere; }
+.human-step-instructions { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; color:var(--text-2); font-size:12px; line-height:1.55; }
+.human-step-card .panel-note { margin:0; font-size:11px; line-height:1.5; overflow-wrap:anywhere; }
+.human-step-card[data-status="done"] { border-inline-start-color:var(--success); }
+.human-step-card[data-status="skipped"],.human-step-card[data-status="cancelled"] { border-inline-start-color:var(--line-strong); }
+.human-step-command-wrap { display:grid; gap:7px; min-width:0; }
+.human-step-command-wrap pre { margin:0; padding:10px; background:var(--surface-2); border:1px solid var(--line); border-radius:7px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:180px; overflow:auto; font-size:12px; line-height:1.5; }
+.human-step-command-wrap .button { justify-self:start; }
+.human-step-actions { border-top:1px solid var(--line); padding-top:11px; display:grid; gap:10px; }
+.human-step-resume { display:flex; align-items:flex-start; gap:8px; font-size:12px; color:var(--text-2); line-height:1.45; }
+.human-step-resume input[type="checkbox"] { flex:0 0 16px; width:16px; min-width:16px; height:16px; min-height:16px; padding:0; margin:1px 0 0; accent-color:var(--accent); }
+.human-step-resume span { min-width:0; overflow-wrap:anywhere; }
+.human-step-buttons { display:flex; flex-wrap:wrap; gap:8px; }
+.assistant-task-bound > .human-step-card { margin-top:0; padding:11px; }

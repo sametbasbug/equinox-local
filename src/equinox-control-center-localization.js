@@ -7,6 +7,21 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "Step for you": "Sizin adımınız",
+    "Waiting for you": "Siz bekleniyorsunuz",
+    "Review the command yourself. Equinox does not run it.": "Komutu kendiniz inceleyin. Equinox komutu çalıştırmaz.",
+    "Note for the agent (optional)": "Ajana not (isteğe bağlı)",
+    "Continue in the saved conversation after my decision": "Kararımdan sonra kayıtlı sohbette devam et",
+    "Mark done": "Tamamlandı işaretle",
+    "Skip step": "Adımı atla",
+    "Your decision is saved even if continuation cannot be confirmed.": "Devam doğrulanamasa bile kararınız kaydedilir.",
+    "Review request": "Talebi incele",
+    "Confirm that you completed this step?": "Bu adımı tamamladığınızı onaylıyor musunuz?",
+    "Skip this requested step?": "İstenen adım atlansın mı?",
+    "The saved decision could not be confirmed.": "Kaydedilen karar doğrulanamadı.",
+    "Decision saved. Continuation armed.": "Karar kaydedildi. Devam hazırlandı.",
+    "Decision saved. Continue manually.": "Karar kaydedildi. Elle devam edin.",
+    "Decision saved. Continuation was not confirmed.": "Karar kaydedildi. Devam doğrulanamadı.",
     "Waiting for a human step.": "Kullanıcının adımı bekleniyor.",
     "Live plan": "Canlı plan",
     "Pending": "Bekliyor",

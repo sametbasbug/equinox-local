@@ -632,6 +632,24 @@
                   <button id="task-abandon-fresh-resume-button" class="button secondary" type="button">Clear blocked transition</button>
                 </div>
               </section>
+              <section id="task-human-step-section" class="human-step-card" aria-labelledby="task-human-step-heading" hidden>
+                <div class="human-step-heading"><h4 id="task-human-step-heading">Step for you</h4><span id="task-human-step-status" class="badge neutral"></span></div>
+                <strong id="task-human-step-purpose"></strong>
+                <p id="task-human-step-instructions" class="human-step-instructions"></p>
+                <div id="task-human-step-command-wrap" class="human-step-command-wrap" hidden>
+                  <span id="task-human-step-directory" class="panel-note"></span>
+                  <pre id="task-human-step-command"></pre>
+                  <button id="task-human-step-copy" class="button secondary compact" type="button">Copy command</button>
+                  <p class="panel-note">Review the command yourself. Equinox does not run it.</p>
+                </div>
+                <p id="task-human-step-result" class="panel-note" hidden></p>
+                <div id="task-human-step-actions" class="human-step-actions">
+                  <label class="field"><span>Note for the agent (optional)</span><textarea id="task-human-step-note" rows="2" maxlength="500"></textarea></label>
+                  <label class="human-step-resume"><input id="task-human-step-resume" type="checkbox" checked><span>Continue in the saved conversation after my decision</span></label>
+                  <div class="human-step-buttons"><button id="task-human-step-done" class="button primary" type="button">Mark done</button><button id="task-human-step-skip" class="button secondary" type="button">Skip step</button></div>
+                  <p class="panel-note">Your decision is saved even if continuation cannot be confirmed.</p>
+                </div>
+              </section>
               <section id="task-plan-section" class="live-task-plan" aria-labelledby="task-plan-heading" hidden>
                 <div class="live-task-plan-heading"><h4 id="task-plan-heading">Live plan</h4><span id="task-plan-count" class="panel-note"></span></div>
                 <ol id="task-plan-steps" class="live-task-plan-steps"></ol>
@@ -702,6 +720,13 @@
               <details id="assistant-task-context-section" class="assistant-task-context" hidden><summary>Working context</summary><p id="assistant-task-context"></p></details>
               <div class="assistant-task-continuation"><span>Auto Continue</span><span id="assistant-task-continuation" class="badge neutral"></span></div>
               <p id="assistant-task-continuation-note" class="panel-note" hidden></p>
+              <section id="assistant-human-step-section" class="human-step-card" aria-labelledby="assistant-human-step-heading" hidden>
+                <div class="human-step-heading"><h5 id="assistant-human-step-heading">Step for you</h5><span id="assistant-human-step-status" class="badge neutral"></span></div>
+                <strong id="assistant-human-step-purpose"></strong>
+                <p id="assistant-human-step-instructions" class="human-step-instructions"></p>
+                <p id="assistant-human-step-result" class="panel-note" hidden></p>
+                <button id="assistant-human-step-review" class="button secondary compact" type="button">Review request</button>
+              </section>
               <section id="assistant-plan-section" class="live-task-plan" aria-labelledby="assistant-plan-heading" hidden>
                 <div class="live-task-plan-heading"><h5 id="assistant-plan-heading">Live plan</h5><span id="assistant-plan-count" class="panel-note"></span></div>
                 <ol id="assistant-plan-steps" class="live-task-plan-steps"></ol>

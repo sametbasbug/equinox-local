@@ -831,13 +831,24 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         emit({ component: "task-capsule", type: "task.human_input", severity: "info", status: "updated", message: "Task Capsule received bounded human input.", details: { taskId: record.taskId, source: normalizedSource, checkpointRevision: record.checkpointRevision } });
         return publicTask(record);
     });
-    const armContinuation = ({ taskId, ttlMinutes = 15, chainId = null, hop = 1, target = null } = {}) => withMutation(async () => {
+    const armContinuation = ({ taskId, ttlMinutes = 15, chainId = null, hop = 1, target = null, expectedRevision } = {}) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId);
         if (record.status !== "active")
             throw new Error("Only active Task Capsules can arm Auto Continue.");
         if (record.humanStep?.status === "open")
             throw new Error("Auto Continue is waiting for an explicit human step.");
+        if (expectedRevision !== undefined) {
+            if (record.checkpointRevision !== expectedRevision)
+                throw revisionConflict(expectedRevision, record.checkpointRevision);
+            const binding = record.chatBinding;
+            if (!binding || !target || binding.browserContext !== target.browserContext || binding.browserInstanceId !== target.browserInstanceId ||
+                binding.tabId !== target.tabId || binding.conversationId !== target.conversationId || binding.canonicalUrl !== target.canonicalUrl)
+                throw new Error("The saved task conversation binding changed before continuation was armed.");
+            if (record.continuation?.status === "armed")
+                throw new Error("A continuation is already armed for this checkpoint.");
+        }
+        assertDeliveryNotCommitted(record, "arm Auto Continue");
         assertNoLiveFreshResume(record, "arm Auto Continue");
         if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > MAX_TTL_MINUTES)
             throw new Error(`Auto Continue TTL must be between 1 and ${MAX_TTL_MINUTES} minutes.`);

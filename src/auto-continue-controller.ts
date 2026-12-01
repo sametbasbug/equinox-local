@@ -29,6 +29,7 @@ type Continuation = {
 };
 type Task = {
   taskId: string;
+  checkpointRevision: number;
   status: string;
   title: string;
   chatBinding: BoundChat | null;
@@ -57,7 +58,7 @@ type CapsuleStore = {
   read: (taskId: string) => Promise<unknown>;
   bindChat: (args: {taskId: string; binding: BoundChat}) => Promise<unknown>;
   rebindChat: (args: {taskId: string; expectedBinding: BoundChat | null; binding: BoundChat}) => Promise<unknown>;
-  armContinuation: (args: {taskId: string; ttlMinutes: number; chainId: string | null; hop: number; target: BrowserTarget}) => Promise<Task>;
+  armContinuation: (args: {taskId: string; ttlMinutes: number; chainId: string | null; hop: number; target: BrowserTarget; expectedRevision?: number|undefined}) => Promise<Task>;
   cancelContinuation: (taskId: string, reason: string) => Promise<unknown>;
   expireContinuation: (taskId: string, continuationId: string) => Promise<unknown>;
   reserveContinuationDelivery: (taskId: string, continuationId: string) => Promise<unknown>;
@@ -90,7 +91,7 @@ type ControllerOptions = {
 };
 type AutoContinueController = {
   arm: (args: {taskId: string; ttlMinutes?: number}) => Promise<Task>;
-  armBound: (args: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext}) => Promise<Task>;
+  armBound: (args: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext; expectedRevision?: number|undefined}) => Promise<Task>;
   cancel: (taskId: string, reason?: string) => Promise<unknown>;
   start: () => Promise<{resumed: number; retired: number}>;
   shutdown: () => Promise<void>;
@@ -300,10 +301,13 @@ export function createAutoContinueController({
     return { tabId, canonicalUrl: String(matches[0]?.url || "") };
   };
 
-  const resolveBoundTarget = async (taskId: string, preferredContext?: BrowserContext): Promise<BrowserTarget> => {
+  const resolveBoundTarget = async (taskId: string, preferredContext?: BrowserContext, requireBinding=false): Promise<BrowserTarget> => {
     const task = await store.readInternal(taskId);
-    const binding = task.chatBinding || task.continuation?.target || null;
-    if (!binding) return resolveTarget(preferredContext);
+    const binding = requireBinding ? task.chatBinding : task.chatBinding || task.continuation?.target || null;
+    if (!binding) {
+      if(requireBinding)throw new Error("The task has no verified conversation binding.");
+      return resolveTarget(preferredContext);
+    }
     if (preferredContext && binding.browserContext !== preferredContext)
       throw new Error("The task is bound to another ChatGPT context. Use task_rebind_chat with the explicit context while the intended conversation is generating, then arm again.");
     const snapshot = browserBridge.snapshot();
@@ -556,10 +560,11 @@ export function createAutoContinueController({
     }
   };
 
-  const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver }: {taskId: string; ttlMinutes?: number; resolver: (taskId: string) => Promise<BrowserTarget>}): Promise<Task> => {
+  const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision }: {taskId: string; ttlMinutes?: number; resolver: (taskId: string) => Promise<BrowserTarget>; expectedRevision?:number|undefined}): Promise<Task> => {
     agentControl.assertMutationAllowed("continuation_arm");
     const task = await store.readInternal(taskId);
     if (task.status !== "active") throw new Error("Only an active Task Capsule can arm Auto Continue.");
+    if(expectedRevision!==undefined&&task.checkpointRevision!==expectedRevision)throw new Error("The checkpoint changed before continuation was armed.");
     const previous = task.continuation;
     const continuingChain = previous?.status === "delivered" && previous.chainId;
     const hop = continuingChain ? previous.hop + 1 : 1;
@@ -567,12 +572,13 @@ export function createAutoContinueController({
     if (!Number.isInteger(maxChainHops) || maxChainHops < 1 || maxChainHops > 100) throw new Error("Auto Continue max-hop setting is invalid.");
     if (hop > maxChainHops) throw new Error(`Auto Continue chain reached the ${maxChainHops}-turn safety limit. Arm a new task/checkpoint chain explicitly.`);
     const target = await resolver(taskId);
-    const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target });
+    agentControl.assertMutationAllowed("continuation_arm");
+    const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision });
     schedule(taskId, armed.continuation!.continuationId);
     return armed;
   };
   const arm = async ({ taskId, ttlMinutes = 15 }: {taskId: string; ttlMinutes?: number} = {} as {taskId:string}) => armWithResolver({ taskId, ttlMinutes, resolver: async () => resolveTarget() });
-  const armBound = async ({ taskId, ttlMinutes = 15, preferredContext }: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext} = {} as {taskId:string}) => armWithResolver({ taskId, ttlMinutes, resolver: id => resolveBoundTarget(id, preferredContext) });
+  const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision }: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext; expectedRevision?:number|undefined} = {} as {taskId:string}) => armWithResolver({ taskId, ttlMinutes, expectedRevision, resolver: id => resolveBoundTarget(id, preferredContext, expectedRevision!==undefined) });
 
   const cancel = async (taskId: string, reason = "agent_cancelled"): Promise<unknown> => {
     const current = await store.readInternal(taskId);

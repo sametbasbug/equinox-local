@@ -1,4 +1,4 @@
-export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController } = {}) {
+export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep } = {}) {
     if (typeof registerRawTool !== "function" || !z || !store || !autoContinueController || !freshChatResumeController)
         throw new Error("Task Capsule tool registration dependencies are missing.");
     const referenceSchema = z.object({
@@ -109,6 +109,12 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
             steps: z.array(z.object({ id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/u), title: z.string().min(1).max(120), status: z.enum(["pending", "in_progress", "done", "blocked"]), detail: z.string().max(240).optional() }).strict()).max(16) },
         annotations: { title: "Update live task plan", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     }, async ({ task_id, expected_revision, expected_plan_revision, steps }) => jsonResult(await store.updatePlan({ taskId: task_id, expectedRevision: expected_revision, expectedPlanRevision: expected_plan_revision, steps })), { capabilityDomain: "runtime" });
+    registerRawTool("task_human_step_request", {
+        description: "Ask the human to perform a legitimate manual action for an active exact Task Capsule. Explain why it is necessary; optionally include a human-readable command with explicit accessible project and relative cwd. No execution occurs. Never use this to route a refused action, evade a security restriction, request secrets or bypass user consent. An open step holds continuation and completion until the human resolves it. Save remaining work first; then request and end normally. Read task_read to see the human's resolution.",
+        inputSchema: { task_id: taskIdSchema, expected_revision: z.number().int().min(1), purpose: z.string().min(1).max(160), instructions: z.string().min(1).max(2048),
+            command: z.string().min(1).max(4096).optional(), project: z.string().min(1).max(100).optional(), cwd: z.string().min(1).max(1024).optional() },
+        annotations: { title: "Request a human step", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    }, async (input) => jsonResult(projectView(await requestHumanStep(input), "context")), { capabilityDomain: "runtime" });
     registerRawTool("task_list", {
         description: "List bounded recent Task Capsules, newest first.",
         inputSchema: { status: z.enum(["active", "completed", "cancelled"]).optional(), limit: z.number().int().min(1).max(100).default(50) },

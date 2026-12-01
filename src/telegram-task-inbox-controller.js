@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
@@ -16,6 +16,12 @@ const CONTROL_CONFIRM_TTL_MS = 30 * 1000;
 const DEFAULT_POLL_MS = 2_500;
 const MAX_BACKOFF_MS = 30_000;
 const CALLBACK_RE = /^eqx:([abcdfxpurentq]):([a-z0-9-]{6,40})$/u;
+const HUMAN_STEP_CALLBACK_RE = /^eqx:([hk]):([a-z0-9-]{6,40}):([a-f0-9]{16})$/u;
+// The existing paired-human, route and message-ID checks remain authoritative.
+// This fingerprint additionally binds the button to the exact step revision.
+function humanStepToken(task, routeId, outcome) {
+    return createHash("sha256").update(JSON.stringify([task.taskId, task.humanStep?.stepId, task.checkpointRevision, routeId, outcome])).digest("hex").slice(0, 16);
+}
 function iso(now) { return new Date(now).toISOString(); }
 function errorMessage(error) { return error instanceof Error ? error.message : String(error); }
 async function inspectWindowsTaskState(target, type, fsImpl) {
@@ -423,6 +429,8 @@ function taskStatusLine(task) {
         return "✅ Completed";
     if (task.status === "cancelled")
         return "🛑 Cancelled";
+    if (task.humanStep?.status === "open")
+        return "✋ Step for you";
     if (task.humanInput)
         return "📩 Human input waiting";
     if (["armed", "delivering"].includes(task.continuation?.status))
@@ -444,7 +452,14 @@ function taskCardText(task) {
         `${task.taskId} · Checkpoint ${task.checkpointRevision}`,
     ];
     if (task.status === "active") {
-        if (task.humanInput)
+        if (task.humanStep?.status === "open") {
+            const step = task.humanStep;
+            lines.push("", String(step.purpose), String(step.instructions));
+            if (step.command !== undefined)
+                lines.push("Command and working directory: review the full request in Equinox Local. This bot never executes it.");
+            lines.push("Done or Skip records your decision and requests a guarded continuation. A reply alone does not resolve this step.");
+        }
+        else if (task.humanInput)
             lines.push("📩 Your Telegram reply is saved for the agent.");
         else if (["armed", "delivering"].includes(task.continuation?.status))
             lines.push("⏭️ Continuing in ChatGPT.");
@@ -475,12 +490,20 @@ function taskDisplayKey(task, canonicalUrl, chatBindable, chatSelected = false) 
 function taskKeyboard(task, routeId, canonicalUrl, chatBindable, chatSelected = false) {
     const rows = [];
     if (task.status === "active") {
-        const primary = [];
-        if (!["armed", "delivering"].includes(task.continuation?.status)) {
-            primary.push({ text: "▶ Continue", callbackData: `eqx:c:${routeId}` });
+        if (task.humanStep?.status === "open") {
+            rows.push([
+                { text: "✅ Done & continue", callbackData: `eqx:h:${routeId}:${humanStepToken(task, routeId, "done")}` },
+                { text: "Skip & continue", callbackData: `eqx:k:${routeId}:${humanStepToken(task, routeId, "skipped")}` },
+            ]);
         }
-        primary.push({ text: "✅ Mark complete", callbackData: `eqx:f:${routeId}` });
-        rows.push(primary);
+        else {
+            const primary = [];
+            if (!["armed", "delivering"].includes(task.continuation?.status)) {
+                primary.push({ text: "▶ Continue", callbackData: `eqx:c:${routeId}` });
+            }
+            primary.push({ text: "✅ Mark complete", callbackData: `eqx:f:${routeId}` });
+            rows.push(primary);
+        }
         const secondary = [{ text: "⛔ Cancel task", callbackData: `eqx:x:${routeId}` }];
         if (chatBindable)
             secondary.push(chatSelected
@@ -492,7 +515,7 @@ function taskKeyboard(task, routeId, canonicalUrl, chatBindable, chatSelected = 
         rows.push([{ text: "↗ Open in ChatGPT", url: canonicalUrl }]);
     return rows.length ? rows : null;
 }
-export function createTelegramTaskInboxController({ store, autoContinueController, statePath = defaultTelegramTaskStatePath(), getTelegramStatus = getTelegramIntegrationStatus, pollInbound = pollTelegramInboundOnce, readPending = readTelegramInboundPending, acknowledgeUpdate = acknowledgeTelegramInboundUpdate, downloadAttachment = downloadTelegramAttachment, sendCard = sendTelegramTaskCard, editCard = editTelegramTaskCard, answerCallback = answerTelegramTaskCallback, sendMessage = sendTelegramMessage, sendTyping = sendTelegramTyping, getRemoteStatus = null, getAgentActivity = null, pauseAgent = null, resumeAgent = null, requestRestart = null, deliverChatMessage = null, readChatResponse = null, inspectChatIdentity = null, startTaskChat = null, fsImpl = fs, now = () => Date.now(), randomId = () => randomUUID().slice(0, 10), setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout, pollMs = DEFAULT_POLL_MS, onEvent = null, }) {
+export function createTelegramTaskInboxController({ store, autoContinueController, resolveHumanStep = null, statePath = defaultTelegramTaskStatePath(), getTelegramStatus = getTelegramIntegrationStatus, pollInbound = pollTelegramInboundOnce, readPending = readTelegramInboundPending, acknowledgeUpdate = acknowledgeTelegramInboundUpdate, downloadAttachment = downloadTelegramAttachment, sendCard = sendTelegramTaskCard, editCard = editTelegramTaskCard, answerCallback = answerTelegramTaskCallback, sendMessage = sendTelegramMessage, sendTyping = sendTelegramTyping, getRemoteStatus = null, getAgentActivity = null, pauseAgent = null, resumeAgent = null, requestRestart = null, deliverChatMessage = null, readChatResponse = null, inspectChatIdentity = null, startTaskChat = null, fsImpl = fs, now = () => Date.now(), randomId = () => randomUUID().slice(0, 10), setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout, pollMs = DEFAULT_POLL_MS, onEvent = null, }) {
     if (!store?.list || !store?.readInternal || !store?.checkpoint || !store?.bindChat || !store?.queueHumanInput || !store?.finish || !store?.cancel || !autoContinueController?.armBound || typeof pauseAgent !== "function" || typeof resumeAgent !== "function" || typeof requestRestart !== "function" || typeof deliverChatMessage !== "function" || typeof readChatResponse !== "function" || typeof inspectChatIdentity !== "function" || typeof startTaskChat !== "function")
         throw new Error("Telegram task inbox controller dependencies are missing.");
     let state = null;
@@ -689,9 +712,10 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
         if (!mapping) {
             // Existing capsules may be checkpointed after Telegram activation.
             // Never announce them as NEW tasks merely because their status changed.
+            const attentionAt = task.humanStep?.status === "open" ? task.humanStep.requestedAt : task.createdAt;
             if (task.status !== "active" ||
-                !Number.isFinite(Date.parse(task.createdAt ?? "")) ||
-                Date.parse(task.createdAt) <= Date.parse(state.activatedAt))
+                !Number.isFinite(Date.parse(attentionAt ?? "")) ||
+                Date.parse(attentionAt) <= Date.parse(state.activatedAt))
                 return false;
             const routeId = `r-${randomId()}`.toLowerCase().replace(/[^a-z0-9-]/gu, "").slice(0, 40);
             const sent = await sendCard({ text: taskCardText(task), keyboard: taskKeyboard(task, routeId, canonicalUrl, chatBindable, chatSelected) });
@@ -882,6 +906,32 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
             await settleAction(action, "ambiguous", errorMessage(error).slice(0, 180));
             if (command === "tasks")
                 await sendMessage({ message: "⚠️ Task list could not be opened. Check the Telegram connection and try /tasks again." }).catch(() => { });
+            return "ambiguous";
+        }
+    };
+    const processHumanStepCallback = async (item, mapping, routeId, actionCode, token) => {
+        const outcome = actionCode === "h" ? "done" : "skipped";
+        const action = await reserveAction(item, mapping, `human-step:${outcome}`);
+        if (action.status !== "processing")
+            return action.status;
+        try {
+            if (typeof resolveHumanStep !== "function")
+                throw new Error("Human step controls are unavailable.");
+            const task = await store.readInternal(mapping.taskId);
+            if (task.status !== "active" || task.humanStep?.status !== "open" || humanStepToken(task, routeId, outcome) !== token)
+                throw new Error("The step changed. Open the current task card again.");
+            const result = await resolveHumanStep(mapping.taskId, { stepId: task.humanStep.stepId, expectedRevision: task.checkpointRevision, outcome, resume: true });
+            await settleAction(action, "done", result.resume === "armed" ? null : "saved_without_confirmed_continue");
+            // The decision is already durable; card or acknowledgement errors must
+            // not cause the human action to be replayed.
+            if (item.callbackQueryId)
+                await answerCallback({ callbackQueryId: item.callbackQueryId, text: result.resume === "armed" ? "Decision saved. Continue armed." : "Decision saved. Continue manually if needed." }).catch(() => { });
+            return "done";
+        }
+        catch (error) {
+            await settleAction(action, "ambiguous", errorMessage(error).slice(0, 180));
+            if (item.callbackQueryId)
+                await answerCallback({ callbackQueryId: item.callbackQueryId, text: "Step was not confirmed. Refresh the task before trying again." }).catch(() => { });
             return "ambiguous";
         }
     };
@@ -1493,6 +1543,29 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
                 }
             }
             if (item.kind === "callback") {
+                const humanStepMatch = typeof item.data === "string" ? item.data.match(HUMAN_STEP_CALLBACK_RE) : null;
+                if (humanStepMatch) {
+                    const [, code, route, token] = humanStepMatch;
+                    const mapping = mappingForRoute(route);
+                    const picker = pickerForRoute(route);
+                    if (mapping && mapping.messageId === item.messageId) {
+                        await processHumanStepCallback(item, mapping, route, code, token);
+                    }
+                    else if (picker && picker.messageId === item.messageId && picker.kind === "task" && Date.parse(picker.expiresAt) > now()) {
+                        await processHumanStepCallback(item, { taskId: picker.target, messageId: picker.messageId }, route, code, token);
+                        const task = await store.readInternal(picker.target).catch(() => null);
+                        if (task) {
+                            const info = await chatInfoForTask(picker.target).catch(() => ({ canonicalUrl: null, chatBindable: false, chatSelected: false }));
+                            await editCard({ messageId: picker.messageId, text: taskCardText(task), keyboard: taskKeyboard(task, picker.routeId, info.canonicalUrl, info.chatBindable, info.chatSelected) }).catch(() => { });
+                        }
+                    }
+                    else if (item.callbackQueryId) {
+                        await answerCallback({ callbackQueryId: item.callbackQueryId, text: "This step control has expired." }).catch(() => { });
+                    }
+                    await acknowledgeUpdate(item.updateId);
+                    handled += 1;
+                    continue;
+                }
                 const match = typeof item.data === "string" ? item.data.match(CALLBACK_RE) : null;
                 const actionCode = match?.[1] ?? null;
                 const routeId = match?.[2] ?? null;
