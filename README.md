@@ -40,7 +40,7 @@ Use typed core tools directly for terminal execution, process output, Task Capsu
 
 ### 8.0 workspace candidate
 
-The development candidate expands the existing Task Capsule workspace with recovery history, live plans, explicit human steps, queued steering, shared managed-chat capacity, persistent advisory workers, bounded Goal Mode, and optional independent API review. Review, Terminal Dock, usage receipts, Skills, scheduled instructions, reviewed MCP endpoints, connector refresh, and related folders extend the same local runtime. See the [8.0 roadmap and acceptance evidence](docs/plans/equinox-8.md) for supported boundaries and remaining validation. The candidate is not a public signed release; the installation commands below continue to select the published Main release.
+The development candidate expands the existing Task Capsule workspace with recovery history, live plans, explicit human steps, queued steering, shared managed-chat capacity, persistent advisory workers, bounded Goal Mode. Git review, Terminal Dock, Skills, scheduled instructions, reviewed MCP endpoints, connector refresh, and related folders extend the same local runtime. See the [8.0 roadmap and acceptance evidence](docs/plans/equinox-8.md) for supported boundaries and remaining validation. The candidate is not a public signed release; the installation commands below continue to select the published Main release.
 
 ## Install Equinox Local
 

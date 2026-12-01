@@ -901,48 +901,35 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Task list limit must be between 1 and 100.");
     return [...records.values()].filter((record) => status === null || record.status === status).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, limit).map(publicTask);
   };
-  const finish = (taskId:string) => withMutation(async () => {
-    await initialize();
-    const record = requireTask(taskId);
-    if (record.status === "cancelled") throw new Error("A cancelled Task Capsule cannot be marked completed.");
-    if (record.status === "completed") return publicTask(record);
-    if(childWorkers(taskId).some(child=>child.status==="active"))throw new Error("Finish or cancel active workers before finishing their parent.");
-    if(record.worker&&record.chatBinding&&record.admission?.status!=="sleeping")throw new Error("Sleep the bound worker before finishing.");
-    if(steeringBlocked(record.steering))throw new Error("Resolve pending human steering before finishing the task.");
-    assertDeliveryNotCommitted(record, "finish");
-    assertFreshResumeNotUnresolved(record, "finish");
-    const continuationCancelled = clearContinuation(record, "task_completed");
-    const resumeCancelled = clearPreparedFreshResume(record, "task_completed");
+  const terminateRecord = async (record:Capsule,status:"completed"|"cancelled") => {
+    const reason="task_"+status;
+    const continuationCancelled=clearContinuation(record,reason);
+    const resumeCancelled=clearPreparedFreshResume(record,reason);
     if(record.goal&&!["stopped","reached"].includes(record.goal.status))record.goal=goalAction(record.goal,"stop",now());
-    record.status = "completed"; record.humanInput = null; record.completedAt = iso(now()); record.updatedAt = record.completedAt;
-    if(record.humanStep?.status==="open")record.humanStep={...record.humanStep,status:"cancelled",resolvedAt:record.completedAt};
-    await persist(record);
-    if (continuationCancelled) emitContinuationState(record);
-    if (resumeCancelled) emitFreshResumeState(record);
-    emit({ component: "task-capsule", type: "task.completed", severity: "info", status: "completed", message: "Task Capsule was completed.", details: { taskId: record.taskId } });
-    return publicTask(record);
-  });
-  const cancel = (taskId:string) => withMutation(async () => {
-    await initialize();
-    const record = requireTask(taskId);
-    if (record.status === "completed") throw new Error("A completed Task Capsule cannot be cancelled.");
-    if (record.status === "cancelled") return publicTask(record);
-    if(childWorkers(taskId).some(child=>child.status==="active"))throw new Error("Cancel or finish active workers before cancelling their parent.");
-    if(record.worker&&record.chatBinding&&record.admission?.status!=="sleeping")throw new Error("Sleep the bound worker before cancelling.");
-    assertDeliveryNotCommitted(record, "cancel");
-    assertFreshResumeNotUnresolved(record, "cancel");
-    const continuationCancelled = clearContinuation(record, "task_cancelled");
-    const resumeCancelled = clearPreparedFreshResume(record, "task_cancelled");
-    if(record.goal&&!["stopped","reached"].includes(record.goal.status))record.goal=goalAction(record.goal,"stop",now());
-    record.status = "cancelled"; record.humanInput = null; record.completedAt = iso(now()); record.updatedAt = record.completedAt;
+    record.status=status;record.humanInput=null;record.completedAt=iso(now());record.updatedAt=record.completedAt;
     if(record.humanStep?.status==="open")record.humanStep={...record.humanStep,status:"cancelled",resolvedAt:record.completedAt};
     record.steering=cancelQueuedSteering(record.steering,record.completedAt);
     await persist(record);
-    if (continuationCancelled) emitContinuationState(record);
-    if (resumeCancelled) emitFreshResumeState(record);
-    emit({ component: "task-capsule", type: "task.cancelled", severity: "info", status: "cancelled", message: "Task Capsule was cancelled.", details: { taskId: record.taskId } });
+    if(continuationCancelled)emitContinuationState(record);
+    if(resumeCancelled)emitFreshResumeState(record);
+    emit({component:"task-capsule",type:reason.replace("_","."),severity:"info",status,message:"Task Capsule was "+status+".",details:{taskId:record.taskId}});
+  };
+  const terminateTask=(taskId:string,status:"completed"|"cancelled")=>withMutation(async()=>{
+    await initialize();
+    const record=requireTask(taskId);
+    if(record.status===status)return publicTask(record);
+    if(record.status!=="active")throw new Error("A "+record.status+" Task Capsule cannot be marked "+status+".");
+    const children=childWorkers(taskId).filter(child=>child.status==="active");
+    for(const item of [record,...children]){
+      assertDeliveryNotCommitted(item,status);
+      assertFreshResumeNotUnresolved(item,status);
+    }
+    for(const child of children)await terminateRecord(child,"cancelled");
+    await terminateRecord(record,status);
     return publicTask(record);
   });
+  const finish=(taskId:string)=>terminateTask(taskId,"completed");
+  const cancel=(taskId:string)=>terminateTask(taskId,"cancelled");
   const remove = (taskId:string) => withMutation(async () => {
     await initialize();
     const record = requireTask(taskId);
@@ -951,7 +938,6 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       error.code = TASK_CAPSULE_ERROR_CODES.terminalRequired;
       throw error;
     }
-    if(record.worker&&records.get(record.worker.parentTaskId)?.status==="active")throw new Error("Worker history is retained until its parent is terminal.");
     await fs.rm(statePath(record.taskId), { force: true });
     records.delete(record.taskId);
     emit({ component: "task-capsule", type: "task.deleted", severity: "info", status: "deleted", message: "Terminal Task Capsule was deleted.", details: { taskId: record.taskId, previousStatus: record.status } });

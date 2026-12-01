@@ -3524,16 +3524,12 @@ function renderTasks() {
     for (const id of ["task-title-input", "task-objective-input", "task-completed-input", "task-next-input", "task-references-input"])
         $(id).readOnly = !editable;
     $("task-save-button").disabled = !editable || revisionChanged;
-    $("task-complete-button").disabled = !editable || state.taskDraftDirty ||
-        Boolean(saved.steering?.items?.some((item) => item.status === "queued" || item.status === "reserved"));
-    $("task-cancel-button").disabled = !editable || state.taskDraftDirty || Boolean(current?.worker && current.chatBinding && current.admission?.status !== "sleeping") || state.tasks.some((child) => child.status === "active" && child.worker?.parentTaskId === task.taskId);
+    $("task-complete-button").disabled = !editable || state.taskDraftDirty;
+    $("task-cancel-button").disabled = !editable || state.taskDraftDirty;
     if (current?.worker) {
         $("task-title-input").readOnly = true;
         $("task-objective-input").readOnly = true;
-        $("task-complete-button").disabled ||= Boolean(current.chatBinding && current.admission?.status !== "sleeping");
     }
-    else if (state.tasks.some((child) => child.status === "active" && child.worker?.parentTaskId === task.taskId))
-        $("task-complete-button").disabled = true;
     const deletable = task.status === "completed" || task.status === "cancelled";
     $("task-delete-button").hidden = !deletable;
     $("task-delete-button").disabled = state.taskBusy || state.taskDraftDirty || !deletable;
@@ -7213,7 +7209,6 @@ function bindEvents() {
     $("brain-review-toggle").addEventListener("click", toggleBrainReview);
     $("task-history-details").addEventListener("toggle", () => { void refreshTaskHistory(); });
     $("task-history-refresh").addEventListener("click", () => { void refreshTaskHistory(); });
-    $("assistant-usage-open").addEventListener("click", () => switchSection("activity", { remember: true }));
     $("terminal-dock-toggle").addEventListener("click", toggleTerminalDock);
     $("terminal-dock-close").addEventListener("click", () => { closeTerminalDock(); $("terminal-dock-toggle").focus(); });
     $("terminal-dock-refresh").addEventListener("click", () => void refreshTerminalDock());

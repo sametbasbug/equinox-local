@@ -61,7 +61,7 @@ export function recordGoalReport(g:GoalState,checkpointRevision:number,input:{de
   return normalizeGoal({...g,revision:bump(g),status,report:{checkpointRevision,...input,savedAt:new Date(now).toISOString()}})!;
 }
 export function goalAction(g:GoalState,action:"pause"|"resume"|"stop",now:number):GoalState{
-  if(g.pendingDelivery)throw new Error("Review the pending delivery before changing the goal.");
+  if(g.pendingDelivery)throw new Error("A goal delivery is still in progress.");
   if(["reached","stopped"].includes(g.status))throw new Error("Goal is terminal.");
   let status:GoalState["status"];
   if(action==="stop")status="stopped";

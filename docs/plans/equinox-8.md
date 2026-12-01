@@ -13,7 +13,7 @@ Keep the existing Equinox architecture, permission boundaries, exact chat identi
 | Human steps | `src/main/mcp/user-request-tools.ts` | Local request and resolution; independent work is not locked. |
 | Steering | `src/main/session/input.ts` | Queue instructions and settle individual deliveries; no mandatory acknowledgement. |
 | Chat limit | `src/main/chats-at-once.ts` | Limit concurrent work, not lifetime root tasks. |
-| Workers | Worker controls and execution | Keep explicit start, message and sleep; no separate approval or manual handoff requirement. |
+| Workers | Worker controls and execution | Keep explicit start, message and sleep; no separate approval, manual handoff or sleep-before-finish requirement. Closing the parent retires its pending child tasks using the existing cancellation path. |
 | Goal | `src/main/goal.ts` | Objective, bounded continuation, stop/pause and reached status; no evidence acceptance ceremony. |
 | Reviewer | `src/main/goal-reviewer.ts` | Remove the non-equivalent external API implementation; do not replace it with a new subsystem. |
 | Git review | `src/main/project-git.ts` | Keep actual project Git changes. |

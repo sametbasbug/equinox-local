@@ -57,7 +57,7 @@ export function recordGoalReport(g, checkpointRevision, input, now) {
 }
 export function goalAction(g, action, now) {
     if (g.pendingDelivery)
-        throw new Error("Review the pending delivery before changing the goal.");
+        throw new Error("A goal delivery is still in progress.");
     if (["reached", "stopped"].includes(g.status))
         throw new Error("Goal is terminal.");
     let status;
