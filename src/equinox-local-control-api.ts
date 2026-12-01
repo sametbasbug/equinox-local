@@ -21,7 +21,7 @@ type ControlApiOptions={
   configManager:ConfigManagerBoundary;
   getStatus?:Callback;getTurnBudget?:Callback|null;updateTurnBudget?:Callback|null;
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
-  getWorkspaceReview?:Callback|null;
+  getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
   getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
   resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;updateTaskAdmission?:Callback|null;updateTaskWorker?:Callback|null;updateTaskGoal?:Callback|null;updateTaskReviewer?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
@@ -48,7 +48,7 @@ const REPAIR_RECIPE_ID_SET:ReadonlySet<string> = new Set(REPAIR_RECIPE_IDS);
 // IPC auto-refresh is read-only. It must not increment interactive request
 // counters, but it does not grant a broader action to the renderer.
 const CONTROL_CENTER_BACKGROUND_REFRESH_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
   "/api/v1/files/import-settings", "/api/v1/integrations/telegram/pair",
@@ -301,6 +301,7 @@ export function createEquinoxLocalControlApi({
   getDoctorRepairs = null,
   applyDoctorRepair = null,
   getWorkspaceReview = null,
+  getTerminalDock = null,readTerminalDock = null,stopTerminalDock = null,
   getActivity = async () => [],
   getAssistantTask = null,
   getUpdateStatus = async () => ({}),
@@ -400,6 +401,24 @@ export function createEquinoxLocalControlApi({
     send: ControlDispatchSend,
   ): Promise<void> => {
     try {
+      if(method==="GET"&&pathname==="/api/v1/workspace/terminals"){
+        if(typeof getTerminalDock!=="function")throw Object.assign(new Error("Terminal Dock is unavailable."),{statusCode:503});
+        send(200,{ok:true,dock:await getTerminalDock()});return;
+      }
+      if(method==="POST"&&["/api/v1/workspace/terminal-output","/api/v1/workspace/terminal-stop"].includes(pathname)){
+        authorizeMutation();
+        const stop=pathname.endsWith("/terminal-stop");
+        const callback=stop?stopTerminalDock:readTerminalDock;
+        if(typeof callback!=="function")throw Object.assign(new Error("Terminal Dock is unavailable."),{statusCode:503});
+        const body=validateExactObject(await readBody(),stop?["kind","id","createdAt"]:["kind","id","createdAt","cursor","fromStart"],"Managed session");
+        if(!["process","terminal"].includes(body.kind)||typeof body.id!=="string"||!/^[a-zA-Z0-9_-]{1,80}$/u.test(body.id)||
+          typeof body.createdAt!=="string"||body.createdAt.length>40||!Number.isFinite(Date.parse(body.createdAt))||
+          (body.cursor!==undefined&&(!Number.isSafeInteger(body.cursor)||body.cursor<0))||
+          (body.fromStart!==undefined&&(typeof body.fromStart!=="boolean"||body.cursor!==undefined)))throw badRequest("Invalid managed session selection.");
+        const result=await callback(body);
+        if(stop)state.mutationCount+=1;
+        send(200,{ok:true,dock:result});return;
+      }
       if(method==="POST"&&pathname==="/api/v1/workspace/review"){
         authorizeMutation();
         if(typeof getWorkspaceReview!=="function")throw Object.assign(new Error("Workspace review is unavailable."),{statusCode:503});
@@ -1148,7 +1167,7 @@ export function createEquinoxLocalControlApi({
   // A second permission boundary inside the private IPC server, independent
   // of the renderer and Electron main allowlist. Keep lists synchronized.
 const UI_READ_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
@@ -1157,7 +1176,7 @@ const UI_READ_PATHS = new Set([
 ]);
 const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
   POST: new Set([
-    "/api/v1/workspace/review",
+    "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
     "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
     "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",
     "/api/v1/update/apply", "/api/v1/uninstall", "/api/v1/folder-picker",

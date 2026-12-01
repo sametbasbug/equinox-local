@@ -54,6 +54,9 @@
         <button id="workspace-review-toggle" class="rail-button" type="button" aria-label="Review changes" title="Review changes" aria-expanded="false" aria-controls="workspace-review-panel" hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M12 9v6M9 18h6"/></svg>
         </button>
+        <button id="terminal-dock-toggle" class="rail-button" type="button" aria-label="Terminal Dock" title="Terminal Dock" aria-expanded="false" aria-controls="terminal-dock" hidden>
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>
+        </button>
         <span id="native-turn-budget" class="native-turn-budget" hidden></span>
         <button id="settings-open-button" type="button" class="rail-button" aria-label="Settings" title="Settings" aria-haspopup="dialog" aria-controls="settings-dialog">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3h4l.6 2.7 2 .9 2.4-1.5 2 3.4-1.9 2v2.2l1.9 2-2 3.4-2.4-1.5-2 .9L14 21h-4l-.6-2.7-2-.9L5 18.9l-2-3.4 1.9-2v-2.2L3 9.3l2-3.4 2.4 1.5 2-.9L10 3Z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -809,11 +812,34 @@
           <div class="brain-review-actions"><button id="brain-review-append" class="button primary" type="button" disabled>Insert selected into draft</button><span class="panel-note">Review the resulting draft before sending.</span></div>
         </div>
         <div class="assistant-workspace">
+          <div class="assistant-chat-column">
           <div id="chat-provider-host" class="chat-provider-host">
             <div id="chat-provider-fallback" class="chat-provider-fallback">
               <p id="chat-provider-status" role="status">Loading ChatGPT…</p>
               <button id="chat-provider-retry" class="button secondary" type="button" hidden>Try again</button>
             </div>
+          </div>
+          <section id="terminal-dock" class="terminal-dock" aria-labelledby="terminal-dock-heading" hidden>
+            <header class="terminal-dock-header">
+              <div class="terminal-dock-title"><h3 id="terminal-dock-heading">Terminal Dock</h3><span id="terminal-dock-scope" class="panel-note">All conversations · Owned sessions</span></div>
+              <span id="terminal-dock-active" class="panel-note"></span>
+              <button id="terminal-dock-refresh" class="button secondary compact" type="button">Refresh</button>
+              <button id="terminal-dock-close" class="rail-button" type="button" aria-label="Close" title="Close"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+            </header>
+            <div class="terminal-dock-body">
+              <nav id="terminal-dock-list" class="terminal-dock-list" aria-label="Managed sessions"></nav>
+              <div class="terminal-dock-content">
+                <div class="terminal-dock-toolbar">
+                  <div class="terminal-dock-selection"><strong id="terminal-dock-name"></strong><span id="terminal-dock-detail" class="panel-note"></span></div>
+                  <button id="terminal-dock-start-output" class="button secondary compact" type="button" hidden>Read retained output</button>
+                  <button id="terminal-dock-stop" class="button secondary compact" type="button" hidden>Stop session</button>
+                </div>
+                <p id="terminal-dock-status" class="panel-note" role="status">Choose a managed session to inspect its output.</p>
+                <pre id="terminal-dock-output" class="terminal-dock-output" tabindex="0" aria-label="Managed session output" hidden></pre>
+              </div>
+            </div>
+            <footer class="terminal-dock-footer"><span>Read-only text · Best-effort redaction · No shell input</span><span id="terminal-dock-cursor"></span></footer>
+          </section>
           </div>
           <aside id="workspace-review-panel" class="assistant-task-panel workspace-review-panel" aria-labelledby="workspace-review-heading" hidden>
             <header class="assistant-task-header">

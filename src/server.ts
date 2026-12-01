@@ -1,3 +1,4 @@
+import {createWorkspaceTerminalDock} from "./workspace-terminal-dock.js";
 import {createWorkspaceReview} from "./workspace-review.js";
 import {createTaskReviewerController} from "./task-reviewer-controller.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -2817,9 +2818,13 @@ const workspaceReview=createWorkspaceReview({
   gitPath:()=>equinoxLocalInstallation.gitPath??(equinoxLocalInstallation.kind==="source"&&platform==="darwin"?"/usr/bin/git":null),
   isProtectedPath:isProtectedAgentPath,
 });
+const workspaceTerminalDock=createWorkspaceTerminalDock({processManager,terminalManager});
 equinoxLocalControlApi = createEquinoxLocalControlApi({
   configManager: equinoxLocalConfigManager,
   getWorkspaceReview:workspaceReview.review,
+  getTerminalDock:workspaceTerminalDock.list,
+  readTerminalDock:workspaceTerminalDock.read,
+  stopTerminalDock:input=>withMutationLocks(["global"],()=>workspaceTerminalDock.stop(input)),
   getStatus: async () => {
     const browser = equinoxBrowserBridge.snapshot();
     const browserSettingsByContext:Record<"agent"|"user",RuntimeBoundary> = { agent: null, user: null };

@@ -594,6 +594,7 @@ function switchSection(section, { remember = false } = {}) {
         closeBrainReview();
         closeAssistantTaskPanel();
         closeWorkspaceReview();
+        closeTerminalDock();
     }
     const chatActive = section === "chat";
     const pluginsActive = section === "plugins";
@@ -606,6 +607,7 @@ function switchSection(section, { remember = false } = {}) {
     $("chat-microphone-button").hidden = !chatActive;
     $("assistant-task-toggle").hidden = !chatActive || state.setupMode;
     $("workspace-review-toggle").hidden = !chatActive || state.setupMode;
+    $("terminal-dock-toggle").hidden = !chatActive || state.setupMode;
     renderBrainReviewAvailability();
     if (remember && section !== "setup") {
         try {
@@ -4247,6 +4249,220 @@ function clearAssistantTaskRecord(message) {
     renderGoal("assistant-goal", null);
     renderReviewer("assistant-reviewer", null);
 }
+let terminalDockEpoch = 0;
+let terminalDockBusy = false;
+let terminalDockStopping = false;
+let terminalDockRows = [];
+let terminalDockSelected = null;
+let terminalDockCursor;
+let terminalDockText = "";
+let terminalDockSkipped = 0;
+let terminalDockUiTrimmed = 0;
+let terminalDockInitialFromStart = false;
+let terminalDockListKey = "";
+let terminalDockNotice = "";
+const terminalIdentity = (row) => row ? { kind: row.kind, id: row.id, createdAt: row.createdAt } : null;
+const sameTerminal = (a, b) => Boolean(a && b && a.kind === b.kind && a.id === b.id && a.createdAt === b.createdAt);
+function terminalDockDuration(row) {
+    const start = Date.parse(row?.startedAt ?? row?.createdAt), end = row?.running ? Date.now() : Date.parse(row?.exitedAt);
+    return Number.isFinite(start) && Number.isFinite(end) ? formatTurnBudgetDuration(Math.max(0, end - start)) : "—";
+}
+function renderTerminalDock() {
+    const active = terminalDockRows.filter(row => row.running).length;
+    setText("terminal-dock-active", String(active) + " " + localizeUiText("running sessions"));
+    const key = JSON.stringify([state.language, terminalDockRows.map(row => [row.kind, row.id, row.createdAt, row.label, row.projectName, row.running, row.exitCode]), terminalIdentity(terminalDockSelected)]);
+    if (key !== terminalDockListKey) {
+        terminalDockListKey = key;
+        const list = $("terminal-dock-list");
+        list.replaceChildren();
+        for (const row of terminalDockRows) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "terminal-dock-row";
+            button.setAttribute("aria-pressed", String(sameTerminal(row, terminalDockSelected)));
+            button.title = row.label + " · " + row.projectName;
+            const dot = document.createElement("span");
+            dot.className = "terminal-dock-dot" + (row.running ? " running" : row.exitCode !== null && row.exitCode !== 0 ? " failed" : "");
+            const text = document.createElement("span"), strong = document.createElement("strong"), sub = document.createElement("small");
+            strong.textContent = row.label || row.id;
+            sub.textContent = (row.kind === "terminal" ? localizeUiText("PTY terminal") : localizeUiText("Managed process")) + " · " + (row.projectName || row.projectId);
+            text.append(strong, sub);
+            button.append(dot, text);
+            button.addEventListener("click", () => selectTerminalDock(row));
+            list.append(button);
+        }
+        if (!terminalDockRows.length) {
+            const empty = document.createElement("p");
+            empty.className = "panel-note";
+            empty.textContent = localizeUiText("No retained sessions.");
+            list.append(empty);
+        }
+    }
+    const row = terminalDockSelected;
+    $("terminal-dock-name").textContent = row?.label || row?.id || "";
+    setText("terminal-dock-detail", row ? [row.projectName || row.projectId, row.running ? localizeUiText("Running") : row.exitCode === null ? localizeUiText("Ended") : localizeUiText("Exit code") + " " + row.exitCode, terminalDockDuration(row)].join(" · ") : "");
+    $("terminal-dock-stop").hidden = !row?.running;
+    $("terminal-dock-stop").disabled = terminalDockBusy || terminalDockStopping;
+    $("terminal-dock-start-output").hidden = !row;
+    $("terminal-dock-start-output").disabled = terminalDockBusy || terminalDockStopping;
+    $("terminal-dock-refresh").disabled = terminalDockBusy || terminalDockStopping;
+    $("terminal-dock-output").hidden = !row;
+    const notices = [];
+    if (row) {
+        if (terminalDockNotice)
+            notices.push(terminalDockNotice);
+        if (row.droppedChars)
+            notices.push(String(row.droppedChars) + " " + localizeUiText("characters dropped by session buffer"));
+        if (terminalDockSkipped)
+            notices.push(String(terminalDockSkipped) + " " + localizeUiText("earlier retained characters skipped"));
+        if (terminalDockUiTrimmed)
+            notices.push(localizeUiText("Older displayed output was trimmed."));
+        if (row.kind === "terminal" && !row.running && row.cleanupVerified === false)
+            notices.push(localizeUiText("Terminal cleanup was not confirmed."));
+    }
+    setText("terminal-dock-status", row ? notices.join(" · ") || localizeUiText("Output follows the selected session.") : terminalDockNotice || "Choose a managed session to inspect its output.");
+    setText("terminal-dock-cursor", row && terminalDockCursor !== undefined ? localizeUiText("Cursor") + " " + terminalDockCursor + " / " + row.cursor : "");
+}
+function updateTerminalDockText(value, replace = false) {
+    const pre = $("terminal-dock-output");
+    const follow = replace || pre.scrollHeight - pre.scrollTop - pre.clientHeight < 45;
+    if (replace) {
+        terminalDockText = "";
+        terminalDockUiTrimmed = 0;
+    }
+    terminalDockText += value;
+    if (terminalDockText.length > 64000) {
+        terminalDockUiTrimmed += terminalDockText.length - 64000;
+        terminalDockText = terminalDockText.slice(-64000);
+    }
+    pre.textContent = terminalDockText;
+    if (follow)
+        pre.scrollTop = pre.scrollHeight;
+}
+function selectTerminalDock(row, fromStart = false) {
+    if (terminalDockStopping)
+        return;
+    terminalDockEpoch++;
+    terminalDockBusy = false;
+    terminalDockSelected = row;
+    terminalDockCursor = undefined;
+    terminalDockSkipped = 0;
+    terminalDockInitialFromStart = fromStart;
+    terminalDockNotice = "";
+    updateTerminalDockText("", true);
+    renderTerminalDock();
+    void refreshTerminalDock();
+}
+function closeTerminalDock() {
+    if ($("terminal-dock").hidden)
+        return;
+    terminalDockEpoch++;
+    terminalDockBusy = false;
+    terminalDockRows = [];
+    terminalDockSelected = null;
+    terminalDockCursor = undefined;
+    terminalDockNotice = "";
+    terminalDockListKey = "";
+    updateTerminalDockText("", true);
+    $("terminal-dock-list").replaceChildren();
+    $("terminal-dock").hidden = true;
+    $("terminal-dock-toggle").setAttribute("aria-expanded", "false");
+    syncEmbeddedChatLayout();
+}
+function toggleTerminalDock() {
+    if (!$("terminal-dock").hidden) {
+        closeTerminalDock();
+        return;
+    }
+    if ($("terminal-dock-toggle").hidden)
+        return;
+    $("terminal-dock").hidden = false;
+    $("terminal-dock-toggle").setAttribute("aria-expanded", "true");
+    renderTerminalDock();
+    syncEmbeddedChatLayout();
+    void refreshTerminalDock();
+}
+async function refreshTerminalDock() {
+    if ($("terminal-dock").hidden || document.hidden || state.activeSection !== "chat" || terminalDockBusy || terminalDockStopping)
+        return;
+    terminalDockBusy = true;
+    const epoch = terminalDockEpoch;
+    try {
+        const response = await requestJson("/api/v1/workspace/terminals", { backgroundRefresh: true });
+        if (epoch !== terminalDockEpoch || $("terminal-dock").hidden)
+            return;
+        terminalDockRows = response.dock?.sessions ?? [];
+        if (terminalDockSelected) {
+            const row = terminalDockRows.find(row => sameTerminal(row, terminalDockSelected));
+            if (!row) {
+                terminalDockNotice = localizeUiText("Session is no longer retained.");
+                terminalDockSelected = null;
+                terminalDockCursor = undefined;
+                updateTerminalDockText("", true);
+            }
+            else {
+                terminalDockSelected = row;
+                if (terminalDockCursor === undefined || terminalDockCursor < row.cursor) {
+                    const data = await mutationJson("/api/v1/workspace/terminal-output", "POST", { ...terminalIdentity(row), ...(terminalDockCursor !== undefined ? { cursor: terminalDockCursor } : terminalDockInitialFromStart ? { fromStart: true } : {}) });
+                    if (epoch !== terminalDockEpoch || $("terminal-dock").hidden)
+                        return;
+                    const result = data.dock;
+                    if (!sameTerminal(result.session, row))
+                        throw new Error("Managed output identity changed.");
+                    terminalDockSelected = result.session;
+                    terminalDockSkipped += result.initialSkipped ?? 0;
+                    if (result.cursorWasDropped) {
+                        updateTerminalDockText("\n[" + localizeUiText("Output gap: older characters were dropped.") + "]\n");
+                    }
+                    updateTerminalDockText(String(result.output ?? ""));
+                    terminalDockCursor = result.nextCursor;
+                    terminalDockInitialFromStart = false;
+                    terminalDockNotice = result.hasMore ? localizeUiText("More retained output is available.") : "";
+                }
+            }
+        }
+        else if (response.dock?.omitted)
+            terminalDockNotice = String(response.dock.omitted) + " " + localizeUiText("additional sessions omitted");
+    }
+    catch (error) {
+        if (epoch === terminalDockEpoch)
+            terminalDockNotice = error instanceof Error ? error.message : localizeUiText("Terminal Dock is unavailable.");
+    }
+    finally {
+        if (epoch === terminalDockEpoch) {
+            terminalDockBusy = false;
+            renderTerminalDock();
+        }
+    }
+}
+async function stopTerminalDock() {
+    const row = terminalDockSelected;
+    if (!row?.running || terminalDockBusy || terminalDockStopping)
+        return;
+    if (!window.confirm(localizeUiText("Stop this owned session? Running work may be interrupted.") + "\n\n" + (row.label || row.id)))
+        return;
+    terminalDockStopping = true;
+    const epoch = terminalDockEpoch;
+    renderTerminalDock();
+    try {
+        const result = await mutationJson("/api/v1/workspace/terminal-stop", "POST", terminalIdentity(row));
+        if (epoch === terminalDockEpoch && sameTerminal(result.dock?.session, row)) {
+            terminalDockSelected = result.dock.session;
+            terminalDockNotice = localizeUiText(result.dock.confirmed ? "Session stopped." : "Stop was not confirmed. Check the session before retrying.");
+        }
+    }
+    catch {
+        if (epoch === terminalDockEpoch)
+            terminalDockNotice = localizeUiText("Stop was not confirmed. Check the session before retrying.");
+    }
+    finally {
+        terminalDockStopping = false;
+        if (epoch === terminalDockEpoch) {
+            renderTerminalDock();
+            void refreshTerminalDock();
+        }
+    }
+}
 let workspaceReviewEpoch = 0;
 let workspaceReviewBusy = false;
 let workspaceReviewData = null;
@@ -6637,6 +6853,12 @@ function bindEvents() {
     $("brain-review-toggle").addEventListener("click", toggleBrainReview);
     $("task-history-details").addEventListener("toggle", () => { void refreshTaskHistory(); });
     $("task-history-refresh").addEventListener("click", () => { void refreshTaskHistory(); });
+    $("terminal-dock-toggle").addEventListener("click", toggleTerminalDock);
+    $("terminal-dock-close").addEventListener("click", () => { closeTerminalDock(); $("terminal-dock-toggle").focus(); });
+    $("terminal-dock-refresh").addEventListener("click", () => void refreshTerminalDock());
+    $("terminal-dock-stop").addEventListener("click", () => void stopTerminalDock());
+    $("terminal-dock-start-output").addEventListener("click", () => { if (terminalDockSelected)
+        selectTerminalDock(terminalDockSelected, true); });
     $("workspace-review-toggle").addEventListener("click", toggleWorkspaceReview);
     $("workspace-review-close").addEventListener("click", () => { closeWorkspaceReview(); $("workspace-review-toggle").focus(); });
     $("workspace-review-refresh").addEventListener("click", () => void loadWorkspaceReview());
@@ -6891,7 +7113,7 @@ bindEvents();
 switchSection(state.activeSection);
 renderLastRefreshed();
 setInterval(renderTurnBudgetLive, 1_000);
-setInterval(() => { void refreshLiveState(); void refreshAssistantTaskPanel(); }, AUTO_REFRESH_LIVE_MS);
+setInterval(() => { void refreshLiveState(); void refreshAssistantTaskPanel(); void refreshTerminalDock(); }, AUTO_REFRESH_LIVE_MS);
 setInterval(() => { void refreshMediumState(); }, AUTO_REFRESH_MEDIUM_MS);
 setInterval(() => { void refreshTelegramPairing(); }, 2_500);
 setInterval(() => { void refreshSlowState(); }, AUTO_REFRESH_SLOW_MS);
