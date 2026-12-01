@@ -7,6 +7,12 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "Plugin": "Eklenti",
+    "Browser context": "Tarayıcı profili",
+    "Your browser": "Kendi tarayıcınız",
+    "Agent browser": "Ajan tarayıcısı",
+    "None": "Yok",
+    "Technical details": "Teknik ayrıntılar",
     "ChatGPT connector refresh": "ChatGPT bağlayıcı yenileme",
     "Refresh the exact enrolled development plugin when Local's published tool metadata changes.": "Local'ın yayımlanan araç bilgileri değiştiğinde kaydedilmiş geliştirme eklentisini yenileyin.",
     "Refresh status": "Durumu yenile",

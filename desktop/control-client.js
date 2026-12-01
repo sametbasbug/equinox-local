@@ -15,7 +15,7 @@ const MUTATION_PATHS = new Set([
 export function isControlDocument(value) {
     try {
         const url = new URL(value);
-        const sections = new Set(["dashboard", "projects", "tasks", "browser", "chat", "permissions", "integrations", "activity"]);
+        const sections = new Set(["dashboard", "projects", "tasks", "browser", "chat", "permissions", "integrations", "activity", "plugins", "brain"]);
         const section = url.searchParams.get("section");
         const task = url.searchParams.get("task");
         return url.protocol === "equinox:" && url.host === "control" && !url.username && !url.password && !url.port && !url.hash

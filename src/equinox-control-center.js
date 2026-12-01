@@ -4176,10 +4176,11 @@ function renderConnectorRefresh() {
     setBadge("connector-refresh-state", labels[status] ?? "Unknown", status === "current" ? "good" : status === "pending" || status === "review" ? "warn" : "neutral");
     setText("connector-refresh-note", connectorRefreshBusy ? "Reading connector status…" : connectorRefreshError || r?.reason || { current: "The current Local metadata was confirmed by you.", pending: "Waiting for a safe idle browser boundary.", review: "Verify the provider's tools before confirming again.", disabled: "No automatic refresh will be attempted.", unconfigured: "Optional. Enroll one development plugin in its exact browser profile.", unavailable: "Local publication metadata is unavailable." }[status] || "Unavailable");
     $("connector-refresh-meta").hidden = !r?.publicationHash;
+    $("connector-refresh-binding").hidden = !r?.binding;
     setText("connector-refresh-name", r?.binding?.name ?? "Not configured");
     setText("connector-refresh-context-value", r?.binding?.context === "agent" ? "Agent browser" : r?.binding?.context === "user" ? "Your browser" : "None");
     $("connector-refresh-publication").textContent = r?.publicationHash ?? "";
-    $("connector-refresh-confirmed").textContent = r?.confirmedHash ?? "";
+    $("connector-refresh-confirmed").textContent = r?.confirmedHash ?? localizeUiText("Not configured");
     const key = String(r?.revision ?? 0) + ":" + String(r?.publicationHash ?? "");
     if (key !== connectorRefreshDraftKey) {
         connectorRefreshDraftKey = key;
