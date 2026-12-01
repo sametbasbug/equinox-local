@@ -22,6 +22,8 @@ Both platform installers show the same five installation stages, verified versio
 
 The installer preserves **user-owned configuration, tunnel credentials, workspaces, browser profiles and personal state**. Only product-owned executable/program paths are replaced. First installation has no previous executable release to restore. If installation fails, follow the installer diagnostic/recovery instructions instead of deleting application state or restarting a half-finished update blindly.
 
+To remove a managed installation, use **Uninstall** during initial setup or the **Uninstall Equinox Local** card at the bottom of Control Center → Safety. The default preserves the Equinox Workspace and saved Control Center configuration; deleting local user data is an explicit separate option. Source/Factory installations are not eligible for this managed uninstall action.
+
 ## Source SHA and verification
 
 1. CI builds complete native candidates for `darwin-arm64`, `darwin-x64`, `win32-arm64` and `win32-x64` from one canonical Git source commit.

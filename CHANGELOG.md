@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Restore managed Main uninstall access in setup and Safety, align onboarding credential fields, and keep the Assistant composer and sidebar seam consistent with current ChatGPT layout.
+
 - Fix clean macOS installation without Xcode Command Line Tools by validating the signed Electron Mach-O architecture in Node; unify the macOS and Windows installer output into five concise stages with a verified completion result.
 
 - Save default desktop screenshots in runtime-owned Workspace capture directories, with one-hour Janitor retention; preserve explicit destinations and user downloads.

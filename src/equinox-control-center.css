@@ -310,7 +310,9 @@ body.setup-mode #agent-control-button { display: none; }
 .setup-instructions code, .setup-copy-row code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
 .setup-form { display: grid; gap: 17px; padding: 22px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2); }
 .setup-inline-form { margin: 18px 0 0 43px; }
-#onboarding-tunnel-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#onboarding-tunnel-form { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+#onboarding-tunnel-form > .field { grid-template-rows: auto 40px auto; align-content: start; }
+#onboarding-tunnel-form > .field > input { height: 40px; }
 #onboarding-tunnel-form > :is(button,p) { grid-column: 1 / -1; }
 #onboarding-tunnel-form > button { width: auto; justify-self: start; }
 .setup-verify-step > p:not(.setup-status-detail) { margin-inline-start: 43px; color: var(--text-2); font-size: 13px; }
@@ -497,9 +499,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .permission-card p { margin: 9px 0 0; color: var(--text-2); font-size: 12px; line-height: 1.55; }
 .danger-panel { border-color: color-mix(in srgb, var(--danger) 25%, var(--line)); }
 .danger-panel .eyebrow { color: var(--danger); }
-.maintenance-disclosure { margin-top: 18px; padding: 12px 0; border-top: 1px solid var(--line); }
-.maintenance-disclosure summary { color: var(--danger); }
-.uninstall-card { margin-top: 12px; }
+.uninstall-card { margin-top: 20px; }
 .uninstall-form { display: grid; gap: 18px; max-width: 680px; margin-top: 21px; }
 .danger-toggle { padding: 14px; border: 1px solid color-mix(in srgb, var(--danger) 24%, var(--line)); border-radius: 9px; background: var(--danger-soft); }
 .uninstall-status { margin: 0; color: var(--warning); font-size: 12px; }

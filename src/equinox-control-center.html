@@ -38,7 +38,7 @@
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6Z"/><path d="m8 12 3 3 5-6"/></svg>
           <span>Setup</span>
         </button>
-        <button id="setup-uninstall-nav" class="nav-item workspace-tab" type="button" aria-label="Uninstall" title="Uninstall">
+        <button id="setup-uninstall-nav" class="nav-item workspace-tab" type="button" hidden aria-label="Uninstall" title="Uninstall">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13"/></svg>
           <span>Uninstall</span>
         </button>
@@ -407,7 +407,7 @@
           </article>
         </div>
 
-        <details id="setup-uninstall-details" class="setup-uninstall-details">
+        <details id="setup-uninstall-details" class="setup-uninstall-details" hidden>
           <summary>Need to remove Equinox Local instead?</summary>
           <div id="setup-uninstall-slot"></div>
         </details>
@@ -940,35 +940,34 @@
           <div id="permissions-list" class="permissions-list"></div>
         </details>
 
-        <details id="permissions-uninstall-slot" class="maintenance-disclosure" hidden>
-          <summary>Uninstall Equinox Local</summary>
-        <article id="uninstall-card" class="panel-card danger-panel uninstall-card" hidden>
-          <div class="panel-header">
-            <div>
-              <p class="eyebrow">Managed installation</p>
-              <h3>Uninstall Equinox Local</h3>
-            </div>
-            <span id="uninstall-badge" class="badge neutral">Managed only</span>
-          </div>
-          <p class="health-copy">Remove the managed runtime, startup registration, tunnel credentials and Equinox Browser Native Messaging host from this computer. By default, your Equinox Workspace and Control Center configuration are preserved.</p>
-          <form id="uninstall-form" class="uninstall-form">
-            <label class="toggle-field compact-toggle danger-toggle">
+        <div id="permissions-uninstall-slot" hidden>
+          <article id="uninstall-card" class="panel-card danger-panel uninstall-card" hidden>
+            <div class="panel-header">
               <div>
-                <span>Also delete local user data</span>
-                <small>This permanently removes the Equinox Workspace and saved Control Center configuration in addition to the managed runtime.</small>
+                <p class="eyebrow">Managed installation</p>
+                <h3>Uninstall Equinox Local</h3>
               </div>
-              <input id="uninstall-remove-data" type="checkbox" role="switch">
-            </label>
-            <label class="field">
-              <span>Type <code>UNINSTALL</code> to confirm</span>
-              <input id="uninstall-confirmation" type="text" autocomplete="off" spellcheck="false" maxlength="9" placeholder="UNINSTALL">
-              <small id="uninstall-confirmation-help">Workspace and configuration will be preserved unless the option above is enabled.</small>
-            </label>
-            <button id="uninstall-button" class="button danger full-width" type="submit" disabled>Uninstall Equinox Local</button>
-            <p id="uninstall-status" class="uninstall-status" hidden>Uninstall scheduled. Equinox Local will stop and this page will disconnect.</p>
-          </form>
-        </article>
-        </details>
+              <span id="uninstall-badge" class="badge neutral">Managed only</span>
+            </div>
+            <p class="health-copy">Remove the managed runtime, startup registration, tunnel credentials and Equinox Browser Native Messaging host from this computer. By default, your Equinox Workspace and Control Center configuration are preserved.</p>
+            <form id="uninstall-form" class="uninstall-form">
+              <label class="toggle-field compact-toggle danger-toggle">
+                <div>
+                  <span>Also delete local user data</span>
+                  <small>This permanently removes the Equinox Workspace and saved Control Center configuration in addition to the managed runtime.</small>
+                </div>
+                <input id="uninstall-remove-data" type="checkbox" role="switch">
+              </label>
+              <label class="field">
+                <span>Type <code>UNINSTALL</code> to confirm</span>
+                <input id="uninstall-confirmation" type="text" autocomplete="off" spellcheck="false" maxlength="9" placeholder="UNINSTALL">
+                <small id="uninstall-confirmation-help">Workspace and configuration will be preserved unless the option above is enabled.</small>
+              </label>
+              <button id="uninstall-button" class="button danger full-width" type="submit" disabled>Uninstall Equinox Local</button>
+              <p id="uninstall-status" class="uninstall-status" hidden>Uninstall scheduled. Equinox Local will stop and this page will disconnect.</p>
+            </form>
+          </article>
+        </div>
       </section>
 
       <section id="section-plugins" class="page-section" aria-labelledby="section-title" hidden>
