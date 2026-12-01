@@ -992,3 +992,13 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .goal-limit-fields .field { min-width:0; }
 .goal-limit-fields input { min-width:0; width:100%; }
 @media(max-width:390px) { .goal-budget { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+.reviewer-evidence { border:1px solid var(--line); border-radius:8px; padding:10px; min-width:0; }
+.reviewer-evidence summary { cursor:pointer; font-size:12px; font-weight:600; }
+.reviewer-evidence pre { max-height:280px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:9px 0 0; padding:9px; border-radius:6px; background:var(--surface-2); font:11px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; }
+.reviewer-card .worker-form > .managed-admission-heading strong { font-size:12px; }
+.reviewer-card .human-step-resume { align-items:flex-start; }
+.reviewer-card .goal-criteria li > .field { margin:0; }
+.reviewer-decision { border:1px solid var(--line); padding:9px 10px; border-radius:8px; display:grid; gap:8px; min-width:0; }
+.reviewer-decision > strong { font-size:12px; overflow-wrap:anywhere; }
+.reviewer-decision .field { margin:0; min-width:0; }

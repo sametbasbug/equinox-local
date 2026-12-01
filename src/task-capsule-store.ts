@@ -1,3 +1,4 @@
+import {normalizeReviewer,normalizeReviewResult,normalizeReviewDisposition,reviewText,assertReviewPacketSafe,reviewerNeedsDisposition,type TaskReviewer,type ReviewStatus} from "./task-reviewer.js";
 import {normalizeGoal,createGoal,goalAction,recordGoalReport,assertGoalContinuation,reserveGoalContinuation,settleGoalContinuation,pauseGoalForStop,goalExhausted,type GoalState,type GoalDecision} from "./task-goal.js";
 import {normalizeWorker,workerText,type TaskWorker} from "./task-worker.js";
 import {normalizeAdmission, admissionError, type TaskAdmission} from "./task-admission.js";
@@ -22,7 +23,7 @@ type PlanStep = {id:string;title:string;status:"pending"|"in_progress"|"done"|"b
 type TaskPlan = {revision:number;updatedAt:string;steps:PlanStep[]};
 type HumanStepRequest = {purpose:string;instructions:string;command?:string;projectId?:string;workingDirectory?:string};
 type HumanStep = HumanStepRequest & {stepId:string;status:"open"|"done"|"skipped"|"cancelled";requestedAt:string;resolvedAt?:string;resolutionSource?:"local"|"telegram";note?:string};
-type Capsule = Snapshot & {goal?:GoalState|undefined;worker?:TaskWorker|undefined;admission?:TaskAdmission|undefined;steering?:SteeringState|undefined;humanStep?:HumanStep|undefined;plan?:TaskPlan|undefined;contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
+type Capsule = Snapshot & {reviewer?:TaskReviewer|undefined;goal?:GoalState|undefined;worker?:TaskWorker|undefined;admission?:TaskAdmission|undefined;steering?:SteeringState|undefined;humanStep?:HumanStep|undefined;plan?:TaskPlan|undefined;contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
 type TaskError = Error & {code?:string};
 type StoreEvent = {component:string;type:string;severity:string;status:string;message:string;details:Record<string,unknown>};
 type StoreOptions = {rootDir:string;now?:()=>number;randomId?:()=>string;maxRetained?:number;maxStateBytes?:number;getAdmissionLimit?:()=>number;getWorkerLimit?:()=>number;onEvent?:((value:StoreEvent)=>unknown)|null};
@@ -287,6 +288,7 @@ function cloneContinuationRecord(record:Capsule):Capsule {
     ...(record.plan?{plan:cloneTaskPlan(record.plan)}:{}),
     ...(record.worker?{worker:normalizeWorker(record.worker)}:{}),
     ...(record.goal?{goal:normalizeGoal(record.goal)}:{}),
+    ...(record.reviewer?{reviewer:normalizeReviewer(record.reviewer)}:{}),
     ...(record.admission?{admission:{...record.admission,...(record.admission.bridge?{bridge:{...record.admission.bridge}}:{})}}:{}),
     ...(record.humanStep?{humanStep:{...record.humanStep}}:{}),
     ...(record.steering?{steering:cloneSteering(record.steering)}:{}),
@@ -315,6 +317,7 @@ function publicTask(record:Capsule) {
     ...(record.plan?{plan:cloneTaskPlan(record.plan)}:{}),
     ...(record.worker?{worker:normalizeWorker(record.worker)}:{}),
     ...(record.goal?{goal:normalizeGoal(record.goal)}:{}),
+    ...(record.reviewer?{reviewer:normalizeReviewer(record.reviewer)}:{}),
     ...(record.admission?{admission:{...record.admission,...(record.admission.bridge?{bridge:{...record.admission.bridge}}:{})}}:{}),
     ...(record.humanStep?{humanStep:{...record.humanStep}}:{}),
     ...(record.steering?{steering:cloneSteering(record.steering)}:{}),
@@ -366,12 +369,14 @@ function validateStoredRecord(record:Capsule):Capsule {
   const humanStep=normalizeStoredHumanStep(record.humanStep);
   const steering=normalizeSteering(record.steering,continuation);
   const admission=normalizeAdmission(record.admission);
+  const reviewer=normalizeReviewer(record.reviewer);
   const goal=normalizeGoal(record.goal);
   const worker=normalizeWorker(record.worker);
-  if(goal&&worker)throw new Error("Goal mode is only for root tasks.");
+  if((goal||reviewer)&&worker)throw new Error("Goal and reviewer modes are only for root tasks.");
+  if(reviewer?.status==="running"&&record.status!=="active")throw new Error("Terminal task cannot have a running reviewer.");
   if(goal?.pendingDelivery&&(continuation?.status!=="delivering"||continuation.continuationId!==goal.pendingDelivery))throw new Error("Goal reservation does not match its continuation.");
   if(worker?.parentTaskId===record.taskId)throw new Error("Worker cannot be its own parent.");
-  return { ...record, ...normalized, ...(plan?{plan}:{}), ...(humanStep?{humanStep}:{}), ...(steering?{steering}:{}), ...(admission?{admission}:{}), ...(worker?{worker}:{}), ...(goal?{goal}:{}), contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
+  return { ...record, ...normalized, ...(plan?{plan}:{}), ...(humanStep?{humanStep}:{}), ...(steering?{steering}:{}), ...(admission?{admission}:{}), ...(worker?{worker}:{}), ...(goal?{goal}:{}), ...(reviewer?{reviewer}:{}), contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
 }
 
 export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>randomUUID().slice(0,10),maxRetained=DEFAULT_MAX_RETAINED,maxStateBytes=DEFAULT_MAX_STATE_BYTES,getAdmissionLimit=()=>3,getWorkerLimit=()=>2,onEvent=null}:StoreOptions={} as StoreOptions) {
@@ -471,6 +476,9 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     return value;
   }
   const admitted=()=>[...records.values()].filter(record=>record.status==="active"&&record.admission?.status==="admitted");
+  const runningReviewers=()=>[...records.values()].filter(record=>record.status==="active"&&record.reviewer?.status==="running");
+  const occupied=()=>admitted().length+runningReviewers().length;
+  const workersOccupied=()=>admitted().filter(record=>Boolean(record.worker)).length+runningReviewers().length;
   const workerLimit=()=>{
     const value=getWorkerLimit();
     if(!Number.isInteger(value)||value<1||value>8)throw new Error("Worker limit must be between 1 and 8.");
@@ -483,7 +491,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(record.worker.approval!=="approved"||!parent||parent.worker||parent.status!=="active")
       throw admissionError("Worker proposal requires human approval and an active root task.","TASK_ADMISSION_BLOCKED");
   };
-  const workerSlotAvailable=(record:Capsule)=>!record.worker||admitted().filter(other=>Boolean(other.worker)).length<workerLimit();
+  const workerSlotAvailable=(record:Capsule)=>!record.worker||workersOccupied()<workerLimit();
   const queued=()=>[...records.values()].filter(record=>record.status==="active"&&record.admission?.status==="queued")
     .sort((a,b)=>Date.parse(a.admission!.requestedAt)-Date.parse(b.admission!.requestedAt)||a.taskId.localeCompare(b.taskId));
   const checkConversationOwner=(record:Capsule,binding:Binding|null|undefined)=>{
@@ -516,7 +524,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const waiting=queued().filter(other=>other.taskId!==record.taskId&&workerSlotAvailable(other));
     const ahead=record.admission?.status==="queued"?waiting.filter(other=>Date.parse(other.admission!.requestedAt)<Date.parse(record.admission!.requestedAt)||
       (other.admission!.requestedAt===record.admission!.requestedAt&&other.taskId<record.taskId)):waiting;
-    if(admitted().length>=limit()||!workerSlotAvailable(record)||ahead.length){
+    if(occupied()>=limit()||!workerSlotAvailable(record)||ahead.length){
       if(record.admission?.status!=="queued"||explicit&&record.admission.queueReason!=="manual")
         record=await persistAdmission(record,nextAdmission(record,"queued",undefined,queueReason));
       if(explicit)return record;
@@ -551,6 +559,10 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
         if(record.admission?.bridge?.status==="reserved"){
           const bridge={...record.admission.bridge,status:"ambiguous" as const};
           record={...record,admission:nextAdmission(record,"admitted",bridge),updatedAt:iso(now())};
+          await persist(record);
+        }
+        if(record.reviewer?.status==="running"){
+          record={...record,reviewer:{...record.reviewer,revision:record.reviewer.revision+1,status:"interrupted",finishedAt:iso(now())},updatedAt:iso(now())};
           await persist(record);
         }
         records.set(record.taskId, record);
@@ -689,6 +701,66 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     await persist(updated);records.set(taskId,updated);return publicTask(updated);
   });
   // Internal only until the human review UI and agent report tool are wired.
+  const requestReviewer=({taskId,expectedRevision,requestId,purpose,evidence}:{taskId:string;expectedRevision:number;requestId:string;purpose:string;evidence:string})=>withMutation(async()=>{
+    await initialize();
+    const record=requireTask(taskId),prior=record.reviewer;
+    if(record.status!=="active"||record.worker||!record.chatBinding)throw new Error("Reviewer needs an active bound root task.");
+    if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    const proposal={purpose:reviewText(purpose,800,"Review purpose"),evidence:reviewText(evidence,16000,"Review evidence")};
+    assertReviewPacketSafe(proposal.purpose,proposal.evidence);
+    if(prior?.requestId===requestId){
+      if(prior.purpose!==proposal.purpose||prior.evidence!==proposal.evidence||prior.checkpointRevision!==expectedRevision)throw new Error("Review request ID already has different evidence.");
+      return publicTask(record);
+    }
+    if(prior?.requestIds.includes(requestId))throw new Error("Review request ID was already used.");
+    if(reviewerNeedsDisposition(prior))throw new Error("Resolve the previous review before proposing another.");
+    if((prior?.requestIds.length??0)>=32)throw new Error("Reviewer request history is full.");
+    const reviewer=normalizeReviewer({reviewerId:prior?.reviewerId??"reviewer-"+randomId(),revision:(prior?.revision??0)+1,requestId,
+      requestIds:[...(prior?.requestIds??[]),requestId],checkpointRevision:record.checkpointRevision,...proposal,status:"pending",proposedAt:iso(now()),...(prior?.profileId&&prior.model?{previousProvider:{profileId:prior.profileId,model:prior.model}}:prior?.previousProvider?{previousProvider:prior.previousProvider}:{})})!;
+    const updated:Capsule={...record,reviewer,updatedAt:iso(now())};
+    await persist(updated);records.set(taskId,updated);return publicTask(updated);
+  });
+  const reserveReviewer=({taskId,expectedRevision,expectedReviewerRevision,profileId,model}:{taskId:string;expectedRevision:number;expectedReviewerRevision:number;profileId:string;model:string})=>withMutation(async()=>{
+    await initialize();
+    const record=requireTask(taskId),prior=record.reviewer;
+    if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    if(prior?.revision!==expectedReviewerRevision)throw admissionError("Reviewer changed. Refresh first.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
+    if(record.status!=="active"||record.worker||prior.status!=="pending"||prior.checkpointRevision!==record.checkpointRevision)
+      throw new Error("A current pending review is required.");
+    if(record.admission?.status==="sleeping"||loadErrors.length)throw admissionError("Reviewer capacity is unavailable for this task.","TASK_ADMISSION_BLOCKED");
+    if(occupied()>=limit()||workersOccupied()>=workerLimit()||queued().some(workerSlotAvailable))
+      throw admissionError("Reviewer capacity is busy. Retry from the reviewed proposal when a slot is free.","TASK_ADMISSION_QUEUED");
+    const reviewer=normalizeReviewer({...prior,revision:prior.revision+1,status:"running",profileId,model,startedAt:iso(now())})!;
+    const updated:Capsule={...record,reviewer,updatedAt:iso(now())};
+    await persist(updated);records.set(taskId,updated);return reviewer;
+  });
+  const settleReviewer=({taskId,requestId,status,result}:{taskId:string;requestId:string;status:Exclude<ReviewStatus,"pending"|"running"|"dismissed">;result?:unknown})=>withMutation(async()=>{
+    await initialize();
+    const record=requireTask(taskId),prior=record.reviewer;
+    if(!prior||prior.status!=="running"||prior.requestId!==requestId)throw admissionError("Review reservation changed.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
+    if(!["completed","unavailable","timeout","interrupted"].includes(status))throw new Error("Invalid reviewer outcome.");
+    const reviewer=normalizeReviewer({...prior,revision:prior.revision+1,status,finishedAt:iso(now()),...(status==="completed"?{result:normalizeReviewResult(result)}:{})})!;
+    const updated:Capsule={...record,reviewer,updatedAt:iso(now())};await persist(updated);records.set(taskId,updated);return publicTask(updated);
+  });
+  const dismissReviewer=({taskId,expectedRevision,expectedReviewerRevision}:{taskId:string;expectedRevision:number;expectedReviewerRevision:number})=>withMutation(async()=>{
+    await initialize();
+    const record=requireTask(taskId),prior=record.reviewer;
+    if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    if(prior?.revision!==expectedReviewerRevision)throw admissionError("Reviewer changed. Refresh first.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
+    if(prior.status!=="pending"||record.status!=="active")throw new Error("Only pending review proposals can be dismissed.");
+    const updated:Capsule={...record,reviewer:normalizeReviewer({...prior,revision:prior.revision+1,status:"dismissed",finishedAt:iso(now())}),updatedAt:iso(now())};
+    await persist(updated);records.set(taskId,updated);return publicTask(updated);
+  });
+  const recordReviewerDisposition=({taskId,expectedRevision,expectedReviewerRevision,note,decisions}:{taskId:string;expectedRevision:number;expectedReviewerRevision:number;note:string;decisions:unknown})=>withMutation(async()=>{
+    await initialize();
+    const record=requireTask(taskId),prior=record.reviewer;
+    if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    if(prior?.revision!==expectedReviewerRevision)throw admissionError("Reviewer changed. Refresh first.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
+    if(record.status!=="active"||!["completed","unavailable","timeout","interrupted"].includes(prior.status))throw new Error("Review has no outcome to record.");
+    const disposition=normalizeReviewDisposition({note,decisions,checkpointRevision:record.checkpointRevision,savedAt:iso(now())},prior.result?.findings.length??0);
+    const updated:Capsule={...record,reviewer:normalizeReviewer({...prior,revision:prior.revision+1,disposition}),updatedAt:iso(now())};
+    await persist(updated);records.set(taskId,updated);return publicTask(updated);
+  });
   const updateGoal=({taskId,expectedRevision,expectedGoalRevision,action,configuration}:{taskId:string;expectedRevision:number;expectedGoalRevision:number;action:"configure"|"pause"|"resume"|"stop"|"accept"|"manual";configuration?:{objective:unknown;criteria:unknown;maxTurns:number;maxAttempts:number;minutes:number}})=>withMutation(async()=>{
     await initialize();
     const record=requireTask(taskId),prior=record.goal;
@@ -822,9 +894,9 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
   });
   const admissionSnapshot=async()=>{
     await initialize();
-    return {limit:limit(),occupied:admitted().length,queued:queued().length,
-      waiting:queued().map(record=>record.taskId),workerLimit:workerLimit(),workersOccupied:admitted().filter(record=>Boolean(record.worker)).length,unreadable:loadErrors.length,
-      scope:"managed_tasks",overLimit:admitted().length>limit()};
+    return {limit:limit(),occupied:occupied(),queued:queued().length,
+      waiting:queued().map(record=>record.taskId),workerLimit:workerLimit(),workersOccupied:workersOccupied(),reviewersOccupied:runningReviewers().length,unreadable:loadErrors.length,
+      scope:"managed_tasks",overLimit:occupied()>limit()};
   };
   const updateAdmission=({taskId,expectedRevision,expectedAdmissionRevision,action,expectedBinding}:{taskId:string;expectedRevision:number;expectedAdmissionRevision:number;action:"request"|"sleep"|"acknowledge";expectedBinding?:Binding|null})=>withMutation(async()=>{
     await initialize();
@@ -850,6 +922,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(action!=="sleep")throw new Error("Invalid admission action.");
     if(JSON.stringify(record.chatBinding)!==JSON.stringify(expectedBinding??null))throw admissionError("The task conversation changed. Refresh first.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
     assertDeliveryNotCommitted(record,"sleep");
+    if(record.reviewer?.status==="running")throw new Error("Stop the running reviewer before sleeping its parent.");
     assertUncertainDeliveryReviewed(record);
     assertFreshResumeNotUnresolved(record,"sleep");
     if(steeringUncertain(record.steering))throw admissionError("Review uncertain steering before releasing capacity.","TASK_ADMISSION_BLOCKED");
@@ -921,6 +994,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const record = requireTask(taskId);
     if (record.status === "cancelled") throw new Error("A cancelled Task Capsule cannot be marked completed.");
     if (record.status === "completed") return publicTask(record);
+    if(reviewerNeedsDisposition(record.reviewer))throw new Error("Resolve the reviewer proposal or record its outcome before finishing.");
     if(record.goal&&(record.goal.status!=="accepted"||record.goal.report?.checkpointRevision!==record.checkpointRevision))throw new Error("Goal completion requires current evidence accepted by the human; stop and switch to manual mode if needed.");
     if(childWorkers(taskId).some(child=>child.status==="active"))throw new Error("Finish or cancel active workers before finishing their parent.");
     if(record.worker&&(!record.worker.handoff||record.admission?.status!=="sleeping"||record.worker.suggestion?.status==="pending"))throw new Error("Sleep the worker and save a reviewed handoff before finishing.");
@@ -943,6 +1017,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const record = requireTask(taskId);
     if (record.status === "completed") throw new Error("A completed Task Capsule cannot be cancelled.");
     if (record.status === "cancelled") return publicTask(record);
+    if(record.reviewer?.status==="running")throw new Error("Stop the running reviewer before cancelling its parent.");
     if(childWorkers(taskId).some(child=>child.status==="active"))throw new Error("Cancel or finish active workers before cancelling their parent.");
     if(record.worker&&record.chatBinding&&record.admission?.status!=="sleeping")throw new Error("Sleep the bound worker before cancelling.");
     assertDeliveryNotCommitted(record, "cancel");
@@ -951,6 +1026,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const continuationCancelled = clearContinuation(record, "task_cancelled");
     const resumeCancelled = clearPreparedFreshResume(record, "task_cancelled");
     if(record.goal&&!["stopped","accepted"].includes(record.goal.status))record.goal=goalAction(record.goal,"stop",record.checkpointRevision,now());
+    if(record.reviewer?.status==="pending")record.reviewer=normalizeReviewer({...record.reviewer,revision:record.reviewer.revision+1,status:"dismissed",finishedAt:iso(now())});
     record.status = "cancelled"; record.humanInput = null; record.completedAt = iso(now()); record.updatedAt = record.completedAt;
     if(record.humanStep?.status==="open")record.humanStep={...record.humanStep,status:"cancelled",resolvedAt:record.completedAt};
     record.steering=cancelQueuedSteering(record.steering,record.completedAt);
@@ -1412,5 +1488,5 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     }
     return { resumable, retired };
   });
-  return Object.freeze({ initialize, checkpoint, updateGoal, reportGoal, requestWorker, requestWorkerMessage, listWorkers, updateWorker, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+  return Object.freeze({ initialize, checkpoint, requestReviewer,reserveReviewer,settleReviewer,dismissReviewer,recordReviewerDisposition,updateGoal, reportGoal, requestWorker, requestWorkerMessage, listWorkers, updateWorker, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

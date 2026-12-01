@@ -1,3 +1,4 @@
+import { createTaskReviewerController } from "./task-reviewer-controller.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import * as z from "zod/v4";
@@ -1368,6 +1369,10 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         getWorkerLimit: () => turnBudgetController.snapshot().workerLimit,
     });
     await taskCapsuleStore.initialize();
+    const taskReviewerController = createTaskReviewerController({
+        store: taskCapsuleStore, agentControl,
+        onError: () => { void recordRuntimeEvent({ component: "task-reviewer", type: "reviewer.receipt_failed", severity: "warn", status: "failed", message: "Reviewer receipt could not be saved; runtime recovery is required." }); }
+    });
     const autoContinueController = createAutoContinueController({
         store: taskCapsuleStore,
         browserBridge: continuityBridge,
@@ -1605,6 +1610,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         },
     });
     async function quiesceContinuityForRestart() {
+        await taskReviewerController.shutdown();
         await telegramTaskInboxController.shutdown();
         await Promise.all([
             freshChatResumeController.shutdown(),
@@ -1612,6 +1618,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         ]);
     }
     async function resumeContinuityAfterFailedRestart() {
+        taskReviewerController.resume();
         await autoContinueController.start();
         await freshChatResumeController.start();
         await telegramTaskInboxController.start();
@@ -1619,6 +1626,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     async function pauseAgentForHuman(reason = "human_emergency_stop") {
         return withMutationLocks(["agent-control"], async () => {
             const paused = await agentControl.pause({ reason });
+            await taskReviewerController.stopAll();
             await taskCapsuleStore.cancelAllContinuations("emergency_stop");
             await freshChatResumeController.cancelAll("emergency_stop");
             return paused;
@@ -2004,6 +2012,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 admission: task.admission ?? null,
                 worker: task.worker ?? null,
                 goal: task.goal ?? null,
+                reviewer: task.reviewer ? { reviewerId: task.reviewer.reviewerId, revision: task.reviewer.revision, status: task.reviewer.status, checkpointRevision: task.reviewer.checkpointRevision, purpose: task.reviewer.purpose, result: task.reviewer.result ? { summary: task.reviewer.result.summary, findings: task.reviewer.result.findings.map((item) => ({ severity: item.severity, title: item.title })), limitations: task.reviewer.result.limitations, reportedModel: task.reviewer.result.reportedModel } : null, disposition: task.reviewer.disposition ?? null } : null,
                 recoveryHistory,
                 analytics: taskAnalytics ? { calls: taskAnalytics.calls, durationMs: taskAnalytics.durationMs, payloadBytes: taskAnalytics.payloadBytes, reportedFailures: taskAnalytics.reportedFailures, uncertain: taskAnalytics.uncertain, continuationCounts: taskAnalytics.continuationCounts, operations: taskAnalytics.operations.slice(0, 3) } : null } : null,
             generationActive: same && current?.state.generationActive === true,
@@ -2462,6 +2471,18 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         updateTaskSteering: updateHumanTaskSteering,
         updateTaskAdmission: updateManagedTaskAdmission,
         updateTaskWorker: updateManagedWorker,
+        updateTaskReviewer: (taskId, body) => withMutationLocks(["agent-control", "task:" + taskId], async () => {
+            const identity = { taskId, expectedRevision: body.expectedRevision, expectedReviewerRevision: body.expectedReviewerRevision };
+            if (body.action === "start")
+                return { task: await taskReviewerController.start({ ...identity, profileId: body.profileId, model: body.model }) };
+            if (body.action === "stop")
+                return { task: await taskReviewerController.stop(identity) };
+            if (body.action === "dismiss")
+                return { task: await taskCapsuleStore.dismissReviewer(identity) };
+            if (body.action === "disposition")
+                return { task: await taskCapsuleStore.recordReviewerDisposition({ ...identity, note: body.note, decisions: body.decisions }) };
+            throw new Error("Invalid reviewer action.");
+        }),
         updateTaskGoal: (taskId, body) => withMutationLocks(["agent-control", "task:" + taskId], async () => {
             if (["configure", "resume"].includes(body.action))
                 agentControl.assertMutationAllowed("goal_mode");
@@ -2862,6 +2883,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         await telegramTaskInboxController.shutdown();
         await freshChatResumeController.shutdown();
         await autoContinueController.shutdown();
+        await taskReviewerController.shutdown();
         await workflowManager.shutdown();
         await Promise.all([
             cliBridge.close(),

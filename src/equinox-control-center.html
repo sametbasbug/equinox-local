@@ -623,6 +623,38 @@
                 <p id="task-admission-note" class="panel-note" role="status"></p>
                 <div class="managed-admission-actions"><button id="task-admission-request" class="button secondary compact" type="button">Request slot</button><button id="task-admission-sleep" class="button secondary compact" type="button">Sleep task</button><button id="task-admission-start" class="button primary compact" type="button">Start saved task</button><button id="task-admission-acknowledge" class="button secondary compact" type="button" hidden>Review complete</button></div>
               </section>
+              <section id="task-reviewer-section" class="worker-card reviewer-card" aria-labelledby="task-reviewer-heading" hidden>
+                <div class="managed-admission-heading"><h4 id="task-reviewer-heading">Reviewer</h4><span id="task-reviewer-status" class="badge neutral"></span></div>
+                <p id="task-reviewer-note" class="panel-note" role="status"></p>
+                <div id="task-reviewer-details" class="worker-detail" hidden>
+                  <p id="task-reviewer-purpose" class="worker-brief"></p>
+                  <details id="task-reviewer-evidence-details" class="reviewer-evidence">
+                    <summary>Evidence packet</summary><pre id="task-reviewer-evidence"></pre>
+                  </details>
+                  <p id="task-reviewer-provider-label" class="panel-note" hidden></p>
+                  <div id="task-reviewer-launch" class="worker-form" hidden>
+                    <div class="managed-admission-heading"><strong>Provider</strong><button id="task-reviewer-refresh-profiles" class="button secondary compact" type="button">Refresh profiles</button></div>
+                    <label class="field"><span>OpenAI API profile</span><select id="task-reviewer-profile"></select></label>
+                    <label class="field"><span>Exact API model ID</span><input id="task-reviewer-model" type="text" maxlength="120" autocomplete="off"></label>
+                    <p id="task-reviewer-profile-note" class="panel-note"></p>
+                    <p class="panel-note">Only this evidence packet is sent. The reviewer has no shell, file, browser or plugin tools. API billing is separate from ChatGPT subscriptions.</p>
+                    <label class="human-step-resume"><input id="task-reviewer-consent" type="checkbox"><span>I reviewed the entire packet and approve sending it to the selected API model. It contains no secrets or unrelated private data.</span></label>
+                    <div class="managed-admission-actions"><button id="task-reviewer-start" class="button primary compact" type="button">Start independent review</button><button id="task-reviewer-dismiss" class="button secondary compact" type="button">Dismiss review</button></div>
+                  </div>
+                  <button id="task-reviewer-stop" class="button secondary compact" type="button" hidden>Stop review</button>
+                  <div id="task-reviewer-result" class="worker-detail" hidden>
+                    <p id="task-reviewer-summary" class="worker-brief"></p>
+                    <ol id="task-reviewer-findings" class="goal-criteria"></ol>
+                    <p id="task-reviewer-limitations" class="panel-note"></p>
+                  </div>
+                  <div id="task-reviewer-disposition-section" class="worker-form" hidden>
+                    <label class="field"><span>Review outcome and remediation</span><textarea id="task-reviewer-disposition-note" rows="3" maxlength="800"></textarea></label>
+                    <div id="task-reviewer-decisions" class="worker-detail"></div>
+                    <button id="task-reviewer-record" class="button secondary compact" type="button">Record review outcome</button>
+                  </div>
+                  <p id="task-reviewer-saved-disposition" class="worker-brief" hidden></p>
+                </div>
+              </section>
               <section id="task-goal-section" class="worker-card goal-card" aria-labelledby="task-goal-heading" hidden>
                 <div class="managed-admission-heading"><h4 id="task-goal-heading">Goal Mode</h4><span id="task-goal-status" class="badge neutral"></span></div>
                 <p id="task-goal-note" class="panel-note" role="status"></p>
@@ -797,6 +829,12 @@
                 <div class="managed-admission-heading"><h5 id="assistant-admission-heading">Managed capacity</h5><span id="assistant-admission-badge" class="badge neutral"></span></div>
                 <p id="assistant-admission-note" class="panel-note"></p>
                 <button id="assistant-admission-review" class="button secondary compact" type="button">Manage task slot</button>
+              </section>
+              <section id="assistant-reviewer-section" class="worker-card" hidden aria-labelledby="assistant-reviewer-heading">
+                <div class="managed-admission-heading"><h5 id="assistant-reviewer-heading">Reviewer</h5><span id="assistant-reviewer-status" class="badge neutral"></span></div>
+                <p id="assistant-reviewer-note" class="panel-note"></p>
+                <p id="assistant-reviewer-purpose" class="worker-brief"></p>
+                <button id="assistant-reviewer-review" class="button secondary compact" type="button">Open review</button>
               </section>
               <section id="assistant-goal-section" class="worker-card goal-card" hidden aria-labelledby="assistant-goal-heading">
                 <div class="managed-admission-heading"><h5 id="assistant-goal-heading">Goal Mode</h5><span id="assistant-goal-status" class="badge neutral"></span></div>

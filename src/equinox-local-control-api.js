@@ -204,7 +204,7 @@ function validateUninstallRequest(body) {
     return Object.freeze({ removeUserData: body.removeUserData });
 }
 function parseTaskRoute(pathname) {
-    const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal))?$/u.exec(pathname);
+    const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|reviewer))?$/u.exec(pathname);
     if (!match)
         return null;
     return Object.freeze({ taskId: match[1], action: match[2] || null });
@@ -244,7 +244,7 @@ function validateTaskUpdateRequest(body) {
     }
     return body;
 }
-export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskAdmission = null, updateTaskWorker = null, updateTaskGoal = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
+export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskAdmission = null, updateTaskWorker = null, updateTaskGoal = null, updateTaskReviewer = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, checkGitHub = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
     if (!configManager?.snapshot || !configManager?.replacePersisted) {
         throw new Error("Control Center API için configManager gerekli.");
     }
@@ -395,6 +395,38 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
                 const task = await updateTask(taskRoute.taskId, validateTaskUpdateRequest(await readBody()));
                 state.mutationCount += 1;
                 send(200, { ok: true, task });
+                return;
+            }
+            if (method === "POST" && taskRoute?.action === "reviewer") {
+                authorizeMutation();
+                if (typeof updateTaskReviewer !== "function") {
+                    const error = new Error("Reviewer controls are unavailable.");
+                    error.statusCode = 503;
+                    throw error;
+                }
+                const body = validateExactObject(await readBody(), ["action", "expectedRevision", "expectedReviewerRevision", "profileId", "model", "note", "decisions"], "Reviewer action");
+                if (!["start", "stop", "dismiss", "disposition"].includes(body.action) || !Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 1 ||
+                    !Number.isSafeInteger(body.expectedReviewerRevision) || body.expectedReviewerRevision < 1)
+                    throw badRequest("Invalid reviewer action.");
+                if (body.action === "start") {
+                    if (typeof body.profileId !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/u.test(body.profileId) || typeof body.model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/u.test(body.model) || body.note !== undefined || body.decisions !== undefined)
+                        throw badRequest("A specific reviewer profile and model are required.");
+                }
+                else if (body.action === "disposition") {
+                    if (body.profileId !== undefined || body.model !== undefined || typeof body.note !== "string" || !body.note.trim() || body.note.length > 800 ||
+                        !Array.isArray(body.decisions) || body.decisions.length > 6)
+                        throw badRequest("Invalid reviewer disposition.");
+                    for (const raw of body.decisions) {
+                        const item = validateExactObject(raw, ["decision", "note"], "Reviewer decision");
+                        if (!["addressed", "deferred", "not_applicable"].includes(item.decision) || typeof item.note !== "string" || !item.note.trim() || item.note.length > 400)
+                            throw badRequest("Invalid reviewer finding decision.");
+                    }
+                }
+                else if (body.profileId !== undefined || body.model !== undefined || body.note !== undefined || body.decisions !== undefined)
+                    throw badRequest("Unexpected reviewer action fields.");
+                const result = await updateTaskReviewer(taskRoute.taskId, body);
+                state.mutationCount += 1;
+                send(200, { ok: true, ...result });
                 return;
             }
             if (method === "POST" && taskRoute?.action === "goal") {
@@ -1131,7 +1163,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
             return true;
         if (UI_WRITE_PATHS[method]?.has(route))
             return true;
-        const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal))?$/u.exec(route);
+        const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|reviewer))?$/u.exec(route);
         return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
     }
     // This entrypoint is bound only to the existing current-user token-authenticated

@@ -2609,7 +2609,7 @@ function renderAdmission(prefix, task, editable = false) {
         request.disabled = !editable || Boolean(capacity?.unreadable);
         request.textContent = localizeUiText(sleeping ? "Wake task" : waiting ? "Retry admission" : "Request slot");
         sleep.hidden = !held && !waiting;
-        sleep.disabled = !editable || Boolean(bridge) || uncertain || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
+        sleep.disabled = !editable || task.reviewer?.status === "running" || Boolean(bridge) || uncertain || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
         sleep.textContent = localizeUiText(waiting ? "Leave queue" : "Sleep task");
         start.hidden = Boolean(task.chatBinding) || sleeping || Boolean(bridge) || uncertain || task.worker?.approval === "pending";
         start.disabled = !editable || Boolean(capacity?.unreadable) || waiting && capacity?.occupied >= capacity?.limit;
@@ -2644,6 +2644,236 @@ async function changeAdmission(action) {
         state.taskBusy = false;
         state.taskReadGeneration += 1;
         renderTasks();
+    }
+}
+const REVIEWER_STATUS = { pending: ["Awaiting approval", "warn"], running: ["Reviewing", "good"], completed: ["Findings ready", "neutral"], unavailable: ["Provider unavailable", "warn"], timeout: ["Timed out", "warn"], interrupted: ["Interrupted", "warn"], dismissed: ["Dismissed", "neutral"] };
+let reviewerDraftKey = "";
+let reviewerProfileKey = "";
+let reviewerDecisionsKey = "";
+const reviewerDrafts = new Map();
+function availableReviewerProfiles() {
+    return (state.httpProfiles?.profiles ?? []).filter((p) => {
+        const path = p.basePath === "/" ? "/v1/responses" : "/responses";
+        return p.ready && p.origin === "https://api.openai.com" && p.authType === "bearer" && ["/", "/v1"].includes(p.basePath) && p.allowedMethods?.includes("POST") && p.allowedPathPrefixes?.some((prefix) => prefix === "/" || path === prefix || path.startsWith(prefix + "/"));
+    });
+}
+function readReviewerDecisions() {
+    return Array.from($("task-reviewer-decisions").querySelectorAll(".reviewer-decision")).map(row => ({ decision: row.querySelector("select")?.value ?? "", note: row.querySelector("textarea")?.value ?? "" }));
+}
+function saveReviewerDraft() {
+    if (!reviewerDraftKey)
+        return;
+    reviewerDrafts.set(reviewerDraftKey, { profile: String($("task-reviewer-profile").value ?? ""), model: String($("task-reviewer-model").value ?? ""), note: String($("task-reviewer-disposition-note").value ?? ""), decisions: readReviewerDecisions() });
+    for (const key of reviewerDrafts.keys())
+        if (!state.tasks.some((task) => key.startsWith(task.taskId + ":")))
+            reviewerDrafts.delete(key);
+}
+function renderReviewer(prefix, task, editable = false) {
+    const detail = prefix === "task-reviewer", review = task?.reviewer, active = task?.status === "active", section = $(prefix + "-section");
+    section.hidden = !review || Boolean(task.worker);
+    if (section.hidden) {
+        if (detail && reviewerDraftKey) {
+            saveReviewerDraft();
+            reviewerDraftKey = "";
+            reviewerProfileKey = "";
+            reviewerDecisionsKey = "";
+        }
+        return;
+    }
+    const [label, tone] = REVIEWER_STATUS[review.status] ?? ["Needs review", "warn"];
+    setBadge(prefix + "-status", label, tone);
+    const stale = review.checkpointRevision !== task.checkpointRevision;
+    setText(prefix + "-note", review.status === "pending" ? (stale ? "The evidence packet is from an older checkpoint. Dismiss it and request a current review." : "A proposed evidence packet needs your explicit approval. No request has been sent.") : review.status === "running" ? "Independent tool-free review is running; it occupies a managed worker slot." : review.status === "completed" ? (stale ? "Findings refer to an older checkpoint. Record actual remediation and remaining limitations." : "Review findings are advisory, not proof of correctness.") : review.status === "dismissed" ? "The proposed review was dismissed without sending." : review.status === "interrupted" ? "Local review was interrupted. The remote request may already have been accepted; do not replay automatically." : review.status === "timeout" ? "Review timed out. No valid findings were received." : "Provider unavailable or incomplete output. No valid findings were received.");
+    $(prefix + "-purpose").textContent = review.purpose;
+    if (!detail)
+        return;
+    $("task-reviewer-details").hidden = false;
+    const key = task.taskId + ":" + review.requestId;
+    const switched = reviewerDraftKey !== key;
+    if (switched) {
+        saveReviewerDraft();
+        reviewerDraftKey = key;
+        reviewerProfileKey = "";
+        reviewerDecisionsKey = "";
+        const draft = reviewerDrafts.get(key);
+        $("task-reviewer-model").value = draft?.model ?? review.previousProvider?.model ?? review.model ?? "";
+        $("task-reviewer-disposition-note").value = draft?.note ?? review.disposition?.note ?? "";
+        $("task-reviewer-consent").checked = false;
+        $("task-reviewer-evidence-details").open = review.status === "pending";
+        $("task-reviewer-evidence").textContent = review.evidence ?? "";
+    }
+    const pending = review.status === "pending", running = review.status === "running";
+    $("task-reviewer-provider-label").hidden = !review.profileId;
+    $("task-reviewer-provider-label").textContent = review.profileId ? review.profileId + " · " + review.model + (review.result?.reportedModel && review.result.reportedModel !== review.model ? " → " + review.result.reportedModel : "") : "";
+    $("task-reviewer-launch").hidden = !active || !pending;
+    const profiles = availableReviewerProfiles();
+    const profileSelect = $("task-reviewer-profile");
+    const profileKey = JSON.stringify([state.language, profiles.map((p) => [p.id, p.label, p.basePath, p.allowedPathPrefixes, p.timeoutMs])]);
+    if (reviewerProfileKey !== profileKey) {
+        const selected = switched ? (reviewerDrafts.get(key)?.profile ?? review.previousProvider?.profileId ?? "") : String(profileSelect.value ?? "");
+        reviewerProfileKey = profileKey;
+        profileSelect.replaceChildren();
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = localizeUiText("Choose API profile");
+        profileSelect.append(option);
+        for (const profile of profiles) {
+            const item = document.createElement("option");
+            item.value = profile.id;
+            item.textContent = profile.label + " (" + profile.id + ")";
+            profileSelect.append(item);
+        }
+        profileSelect.value = profiles.some((p) => p.id === selected) ? selected : "";
+        $("task-reviewer-consent").checked = false;
+    }
+    setText("task-reviewer-profile-note", profiles.length ? "Choose a configured profile and an exact supported API model. No automatic fallback." : "No compatible ready profile. In Integrations, configure an OpenAI HTTPS bearer profile allowing POST /v1/responses, then refresh.");
+    const consent = $("task-reviewer-consent");
+    const validModel = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/u.test(String($("task-reviewer-model").value ?? "").trim());
+    const globalPause = state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED";
+    const capacity = state.status?.taskAdmission;
+    const full = capacity && (capacity.occupied >= capacity.limit || capacity.workersOccupied >= capacity.workerLimit);
+    const disabled = !editable || globalPause || stale || task.admission?.status === "sleeping";
+    $("task-reviewer-profile").disabled = disabled || !profiles.length;
+    $("task-reviewer-model").disabled = disabled || !profiles.length;
+    consent.disabled = disabled || !profiles.length;
+    $("task-reviewer-start").disabled = disabled || Boolean(full) || !consent.checked || !validModel || !profiles.some((p) => p.id === profileSelect.value);
+    $("task-reviewer-dismiss").disabled = !editable;
+    $("task-reviewer-refresh-profiles").disabled = state.taskBusy;
+    $("task-reviewer-stop").hidden = !running || !active;
+    $("task-reviewer-stop").disabled = !editable;
+    if (pending && full)
+        setText("task-reviewer-note", "Managed worker capacity is full. The evidence packet has not been sent.");
+    const result = review.result;
+    $("task-reviewer-result").hidden = !result;
+    if (result) {
+        $("task-reviewer-summary").textContent = result.summary;
+        $("task-reviewer-limitations").textContent = localizeUiText("Limitations") + ": " + result.limitations;
+    }
+    const findings = $("task-reviewer-findings"), findingKey = JSON.stringify([state.language, result]);
+    if (findings.dataset.key !== findingKey) {
+        findings.dataset.key = findingKey;
+        findings.replaceChildren();
+        for (const finding of result?.findings ?? []) {
+            const item = document.createElement("li"), heading = document.createElement("div"), title = document.createElement("strong"), badge = document.createElement("span");
+            title.textContent = finding.title;
+            badge.className = "badge " + (finding.severity === "high" ? "bad" : finding.severity === "medium" ? "warn" : "neutral");
+            badge.textContent = localizeUiText({ high: "High", medium: "Medium", low: "Low", info: "Info" }[finding.severity] ?? "Unknown");
+            heading.append(title, badge);
+            item.append(heading);
+            const evidence = document.createElement("p"), recommendation = document.createElement("p");
+            evidence.textContent = localizeUiText("Evidence") + ": " + finding.evidence;
+            recommendation.textContent = localizeUiText("Recommendation") + ": " + finding.recommendation;
+            item.append(evidence, recommendation);
+            findings.append(item);
+        }
+        if (result && !result.findings.length) {
+            const item = document.createElement("li");
+            item.textContent = localizeUiText("No findings in this packet; this is not proof of correctness.");
+            findings.append(item);
+        }
+    }
+    const settled = ["completed", "unavailable", "timeout", "interrupted"].includes(review.status);
+    $("task-reviewer-disposition-section").hidden = !settled || !active || Boolean(review.disposition);
+    $("task-reviewer-saved-disposition").hidden = !review.disposition;
+    $("task-reviewer-saved-disposition").textContent = review.disposition ? localizeUiText("Recorded outcome") + ": " + review.disposition.note + "\n" + (review.disposition.decisions ?? []).map((item, i) => String(i + 1) + ". " + localizeUiText({ addressed: "Addressed", deferred: "Deferred", not_applicable: "Not applicable" }[item.decision] ?? item.decision) + ": " + item.note).join("\n") : "";
+    const decisionKey = JSON.stringify([key, state.language, result?.findings?.map((item) => item.title)]);
+    if (reviewerDecisionsKey !== decisionKey) {
+        const prior = reviewerDrafts.get(key)?.decisions ?? [];
+        const current = reviewerDecisionsKey ? readReviewerDecisions() : prior;
+        reviewerDecisionsKey = decisionKey;
+        const box = $("task-reviewer-decisions");
+        box.replaceChildren();
+        for (const [i, finding] of (result?.findings ?? []).entries()) {
+            const row = document.createElement("div");
+            row.className = "reviewer-decision";
+            const heading = document.createElement("strong");
+            heading.textContent = String(i + 1) + ". " + finding.title;
+            const label = document.createElement("label");
+            label.className = "field";
+            const text = document.createElement("span");
+            text.textContent = localizeUiText("Finding decision");
+            const select = document.createElement("select");
+            for (const [value, title] of [["", "Choose decision"], ["addressed", "Addressed"], ["deferred", "Deferred"], ["not_applicable", "Not applicable"]]) {
+                const option = document.createElement("option");
+                option.value = value ?? "";
+                option.textContent = localizeUiText(title);
+                select.append(option);
+            }
+            select.value = current[i]?.decision ?? "";
+            label.append(text, select);
+            const noteLabel = document.createElement("label");
+            noteLabel.className = "field";
+            const noteText = document.createElement("span");
+            noteText.textContent = localizeUiText("Rationale");
+            const note = document.createElement("textarea");
+            note.maxLength = 400;
+            note.rows = 2;
+            note.value = current[i]?.note ?? "";
+            noteLabel.append(noteText, note);
+            row.append(heading, label, noteLabel);
+            box.append(row);
+        }
+    }
+    $("task-reviewer-disposition-note").disabled = !editable;
+    $("task-reviewer-record").disabled = !editable;
+    for (const el of $("task-reviewer-decisions").querySelectorAll("select,textarea"))
+        el.disabled = !editable;
+}
+async function changeReviewer(action) {
+    const task = currentTaskRecord(), review = task?.reviewer;
+    if (!task || !review || task.status !== "active" || state.taskBusy || state.taskDraftDirty)
+        return;
+    let extra = {};
+    if (action === "start") {
+        const profileId = String($("task-reviewer-profile").value ?? ""), model = String($("task-reviewer-model").value ?? "").trim();
+        if (!$("task-reviewer-consent").checked || review.checkpointRevision !== task.checkpointRevision || !availableReviewerProfiles().some((p) => p.id === profileId) || !model)
+            return;
+        extra = { profileId, model };
+    }
+    else if (action === "disposition") {
+        const note = String($("task-reviewer-disposition-note").value ?? "").trim(), decisions = readReviewerDecisions().map(item => ({ ...item, note: item.note.trim() }));
+        if (!note || decisions.some(item => !item.decision || !item.note)) {
+            showError(new Error("Record the outcome and a rationale for every finding."));
+            return;
+        }
+        extra = { note, decisions };
+    }
+    const message = action === "start" ? "Send the reviewed evidence packet to the selected API model? This can incur API charges." : action === "stop" ? "Stop the local review? The provider may already have accepted the request." : action === "dismiss" ? "Dismiss this review without sending it?" : null;
+    if (message && !window.confirm(localizeUiText(message)))
+        return;
+    state.taskBusy = true;
+    state.taskReadGeneration += 1;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/reviewer", "POST", { action, expectedRevision: task.checkpointRevision, expectedReviewerRevision: review.revision, ...extra });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("The reviewer update could not be confirmed.");
+        replaceTaskInState(result.task);
+        $("task-reviewer-consent").checked = false;
+        showToast("Review state updated.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration += 1;
+        renderTasks();
+    }
+}
+async function refreshReviewerProfiles() {
+    if (state.taskBusy)
+        return;
+    try {
+        const data = await requestJson("/api/v1/integrations/http-profiles");
+        state.httpProfiles = data.httpProfiles ?? null;
+        reviewerProfileKey = "";
+        $("task-reviewer-consent").checked = false;
+        renderTasks();
+    }
+    catch (error) {
+        showError(error);
     }
 }
 const GOAL_STATUS = { running: ["Running", "good"], paused: ["Paused", "neutral"], review: ["Needs review", "warn"], accepted: ["Accepted", "good"], stopped: ["Stopped", "neutral"], exhausted: ["Budget exhausted", "warn"] };
@@ -3460,6 +3690,7 @@ function renderTasks() {
     renderHumanStep("task-human-step", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderSteering("task-steering", (latestTask ?? task)?.worker ? null : latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderAdmission("task-admission", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderReviewer("task-reviewer", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderGoal("task-goal", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     renderWorkers("task-worker", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     if (!task)
@@ -3537,6 +3768,10 @@ function renderTasks() {
     }
     else if (state.tasks.some((child) => child.status === "active" && child.worker?.parentTaskId === task.taskId))
         $("task-complete-button").disabled = true;
+    if (current?.reviewer && current.reviewer.status !== "dismissed" && !current.reviewer.disposition)
+        $("task-complete-button").disabled = true;
+    if (current?.reviewer?.status === "running")
+        $("task-cancel-button").disabled = true;
     if (current?.goal)
         $("task-complete-button").disabled ||= current.goal.status !== "accepted" || current.goal.report?.checkpointRevision !== current.checkpointRevision;
     const deletable = task.status === "completed" || task.status === "cancelled";
@@ -4008,6 +4243,7 @@ function clearAssistantTaskRecord(message) {
     renderAdmission("assistant-admission", null);
     renderWorkers("assistant-worker", null);
     renderGoal("assistant-goal", null);
+    renderReviewer("assistant-reviewer", null);
 }
 function closeAssistantTaskPanel() {
     if ($("assistant-task-panel").hidden)
@@ -4066,6 +4302,7 @@ function renderAssistantTaskPanel(panel) {
             renderAdmission("assistant-admission", task);
             renderWorkers("assistant-worker", task);
             renderGoal("assistant-goal", task);
+            renderReviewer("assistant-reviewer", task);
             assistantTaskList("assistant-task-next", task.next);
             $("assistant-task-no-next").hidden = Boolean(task.next?.length);
             assistantTaskList("assistant-task-completed", task.completed);
@@ -6318,6 +6555,19 @@ function bindEvents() {
     for (const action of ["configure", "pause", "resume", "stop", "accept", "manual"])
         $("task-goal-" + action).addEventListener("click", () => void changeGoal(action));
     $("task-goal-copy").addEventListener("click", copyGoalInstructions);
+    $("assistant-reviewer-review").addEventListener("click", () => $("assistant-task-open-record").click());
+    $("task-reviewer-refresh-profiles").addEventListener("click", () => void refreshReviewerProfiles());
+    $("task-reviewer-start").addEventListener("click", () => void changeReviewer("start"));
+    $("task-reviewer-stop").addEventListener("click", () => void changeReviewer("stop"));
+    $("task-reviewer-dismiss").addEventListener("click", () => void changeReviewer("dismiss"));
+    $("task-reviewer-record").addEventListener("click", () => void changeReviewer("disposition"));
+    for (const id of ["task-reviewer-profile", "task-reviewer-model"])
+        $(id).addEventListener("input", () => {
+            $("task-reviewer-consent").checked = false;
+            saveReviewerDraft();
+            renderTasks();
+        });
+    $("task-reviewer-consent").addEventListener("change", () => renderTasks());
     $("assistant-goal-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("assistant-worker-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("task-worker-parent").addEventListener("click", () => void selectTask(currentTaskRecord()?.worker?.parentTaskId));

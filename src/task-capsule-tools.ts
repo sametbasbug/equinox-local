@@ -27,6 +27,8 @@ type ToolInputs = {
   task_checkpoint: TaskSnapshot & {auto_continue?: boolean;view?:TaskView};
   task_read: CancelInput & {view?:TaskView;section?:"completed"|"next"|"references";offset:number;limit:number};
   task_list: TaskListing;
+  task_reviewer_request:{task_id:TaskId;expected_revision:number;request_id:string;purpose:string;evidence:string};
+  task_reviewer_disposition:{task_id:TaskId;expected_revision:number;expected_reviewer_revision:number;note:string;decisions:{decision:"addressed"|"deferred"|"not_applicable";note:string}[]};
   task_goal_report:{task_id:TaskId;expected_revision:number;expected_goal_revision:number;decision:"continue"|"met"|"blocked"|"uncertain";findings:{status:"met"|"unmet"|"unknown";evidence:string}[];next:string};
   task_worker_request:{parent_task_id:TaskId;expected_revision:number;request_id:string;title:string;brief:string;model_choice?:string|undefined;effort_level?:number|undefined};
   task_workers:{parent_task_id:TaskId;offset:number;limit:number};
@@ -60,6 +62,8 @@ type Store = {
   updatePlan: (input:{taskId:string;expectedRevision:number;expectedPlanRevision:number;steps:unknown})=>Promise<unknown>;
   read: (taskId: TaskId) => Promise<unknown>;
   list: (query: TaskListing) => Promise<unknown>;
+  requestReviewer:(input:{taskId:string;expectedRevision:number;requestId:string;purpose:string;evidence:string})=>Promise<unknown>;
+  recordReviewerDisposition:(input:{taskId:string;expectedRevision:number;expectedReviewerRevision:number;note:string;decisions:unknown})=>Promise<unknown>;
   reportGoal:(input:{taskId:string;expectedRevision:number;expectedGoalRevision:number;decision:"continue"|"met"|"blocked"|"uncertain";findings:unknown;next:unknown})=>Promise<unknown>;
   requestWorker:(input:{parentTaskId:string;expectedRevision:number;requestId:string;title:string;brief:string;modelChoice?:string|undefined;effortLevel?:number|undefined})=>Promise<unknown>;
   listWorkers:(parentTaskId:string)=>Promise<unknown>;
@@ -197,6 +201,17 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
       command:z.string().min(1).max(4096).optional(),project:z.string().min(1).max(100).optional(),cwd:z.string().min(1).max(1024).optional()},
     annotations:{title:"Request a human step",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
   },async input=>jsonResult(projectView(await requestHumanStep(input),"context")),{capabilityDomain:"runtime"});
+
+  registerRawTool("task_reviewer_request",{
+    description:"Propose a bounded independent review of explicitly supplied evidence for an active root Task Capsule. The human reviews the exact packet and chooses an API profile/model before any request. Do not include secrets, credentials, unrelated personal information, or evidence outside authorized scope. No provider call or additional tool access is granted by this proposal. Reuse request_id for retries. Read task_read to see the review outcome.",
+    inputSchema:{task_id:taskIdSchema,expected_revision:z.number().int().min(1),request_id:z.string().regex(/^[a-z0-9-]{8,64}$/u),purpose:z.string().min(1).max(800),evidence:z.string().min(1).max(16000)},
+    annotations:{title:"Propose independent review",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
+  },async input=>jsonResult(projectView(await store.requestReviewer({taskId:input.task_id,expectedRevision:input.expected_revision,requestId:input.request_id,purpose:input.purpose,evidence:input.evidence}),"context")),{capabilityDomain:"runtime"});
+  registerRawTool("task_reviewer_disposition",{
+    description:"Record the main agent's response to a saved reviewer outcome. Read current task and reviewer revisions; give one decision and rationale for every finding in saved order, or an empty decisions array with an explicit limitation if review was unavailable, interrupted, or timed out. Do not interpret unavailable review or zero findings as approval. Record actual remediation, unresolved risks and stale evidence; no code execution or reviewer call occurs.",
+    inputSchema:{task_id:taskIdSchema,expected_revision:z.number().int().min(1),expected_reviewer_revision:z.number().int().min(1),note:z.string().min(1).max(800),decisions:z.array(z.object({decision:z.enum(["addressed","deferred","not_applicable"]),note:z.string().min(1).max(400)}).strict()).max(6)},
+    annotations:{title:"Record review disposition",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
+  },async input=>jsonResult(projectView(await store.recordReviewerDisposition({taskId:input.task_id,expectedRevision:input.expected_revision,expectedReviewerRevision:input.expected_reviewer_revision,note:input.note,decisions:input.decisions}),"context")),{capabilityDomain:"runtime"});
 
   registerRawTool("task_goal_report",{
     description:"Report evidence against every human-defined criterion of an already configured goal, in saved criterion order. First save the current Task Capsule checkpoint without auto_continue, then read its current goal and checkpoint revisions. Continue requires a concrete next step and remaining work; met requires evidence for every criterion, not just a claim. Blocked or uncertain requests human review. This tool never starts a chat, accepts a goal, or changes its budget. Only explicitly arm the existing continuation after a valid continue report and while budget remains. Never bypass a refusal or provider restriction.",
