@@ -925,3 +925,22 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .human-step-resume span { min-width:0; overflow-wrap:anywhere; }
 .human-step-buttons { display:flex; flex-wrap:wrap; gap:8px; }
 .assistant-task-bound > .human-step-card { margin-top:0; padding:11px; }
+
+
+.steering-card { min-width:0; margin-top:16px; padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface); }
+.steering-card[hidden] { display:none; }
+.steering-card > summary { display:flex; align-items:center; gap:8px; cursor:pointer; color:var(--text-2); font-size:13px; font-weight:650; list-style:none; }
+.steering-card > summary::before { content:"▸"; color:var(--muted); font-size:12px; }
+.steering-card[open] > summary::before { content:"▾"; }
+.steering-card > summary > .panel-note { margin-inline-start:auto; font-weight:400; }
+.steering-card > summary:focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
+.steering-card > p { margin:10px 0 0; font-size:11px; line-height:1.5; }
+.steering-card .field { margin-top:11px; }
+.steering-card .field textarea { min-width:0; min-height:64px; font-size:12px; }
+.steering-items { list-style:none; display:grid; gap:7px; margin:10px 0 0; padding:0; max-height:240px; overflow:auto; overscroll-behavior:contain; }
+.steering-items:empty { display:none; }
+.steering-items > li { display:grid; gap:5px; min-width:0; padding:9px; border:1px solid var(--line); border-radius:7px; background:var(--surface-2); }
+.steering-item-head { display:flex; align-items:center; justify-content:space-between; gap:7px; flex-wrap:wrap; }
+.steering-item-text { color:var(--text-2); font-size:12px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; }
+.steering-actions { display:flex; flex-wrap:wrap; gap:7px; margin-top:10px; }
+.assistant-task-bound > .steering-card { margin-top:0; padding:10px; }

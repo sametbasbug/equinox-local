@@ -1,3 +1,4 @@
+import {cloneSteering,normalizeSteering,steeringPending,steeringBlocked,steeringUncertain,enqueueSteering,decideSteering,reserveSteering,settleSteering,cancelQueuedSteering,type SteeringState} from "./task-steering.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -10,7 +11,7 @@ type SnapshotInput = Partial<Snapshot> & {taskId?:string;task_id?:string;expecte
 type Binding = {browserContext:string;browserInstanceId:string;tabId:number;conversationId:string;canonicalUrl:string};
 type Source = Binding & {mode:string;title:string;userEpoch:string;assistantTurnKey:string;freshChatResumeVersion:number};
 type Target = Binding & {mode:string;title:string;userEpoch:string;assistantTurnKey:string;autoContinueVersion:number};
-type Continuation = {continuationId:string;status:string;checkpointRevision:number;armedAt:string;expiresAt:string;chainId:string;hop:number;reason:string|null;target:Target|null;deliveryStartedAt?:string;deliveryCompletedAt?:string};
+type Continuation = {steeringOnly?:boolean;continuationId:string;status:string;checkpointRevision:number;armedAt:string;expiresAt:string;chainId:string;hop:number;reason:string|null;target:Target|null;deliveryStartedAt?:string;deliveryCompletedAt?:string};
 type Resume = {resumeId:string;status:string;checkpointRevision:number;preparedAt:string;mutationStartedAt:string|null;completedAt:string|null;source:Source|null;destination:Binding|null;reason:string|null};
 type Attachment = {attachmentId:string;kind:string;fileName:string;mimeType:string;bytes:number;sha256:string;storagePath:string};
 type HumanInput = {inputId:string;source:string;sourceId:string;text:string;attachments:Attachment[];receivedAt:string};
@@ -18,7 +19,7 @@ type PlanStep = {id:string;title:string;status:"pending"|"in_progress"|"done"|"b
 type TaskPlan = {revision:number;updatedAt:string;steps:PlanStep[]};
 type HumanStepRequest = {purpose:string;instructions:string;command?:string;projectId?:string;workingDirectory?:string};
 type HumanStep = HumanStepRequest & {stepId:string;status:"open"|"done"|"skipped"|"cancelled";requestedAt:string;resolvedAt?:string;resolutionSource?:"local"|"telegram";note?:string};
-type Capsule = Snapshot & {humanStep?:HumanStep|undefined;plan?:TaskPlan|undefined;contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
+type Capsule = Snapshot & {steering?:SteeringState|undefined;humanStep?:HumanStep|undefined;plan?:TaskPlan|undefined;contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
 type TaskError = Error & {code?:string};
 type StoreEvent = {component:string;type:string;severity:string;status:string;message:string;details:Record<string,unknown>};
 type StoreOptions = {rootDir:string;now?:()=>number;randomId?:()=>string;maxRetained?:number;maxStateBytes?:number;onEvent?:((value:StoreEvent)=>unknown)|null};
@@ -282,6 +283,7 @@ function cloneContinuationRecord(record:Capsule):Capsule {
     ...record,
     ...(record.plan?{plan:cloneTaskPlan(record.plan)}:{}),
     ...(record.humanStep?{humanStep:{...record.humanStep}}:{}),
+    ...(record.steering?{steering:cloneSteering(record.steering)}:{}),
     completed: [...record.completed],
     next: [...record.next],
     references: record.references.map((item) => ({ ...item })),
@@ -295,6 +297,7 @@ function publicContinuation(value:Continuation|null|undefined) {
   if (!value) return null;
   return {
     continuationId: value.continuationId, status: value.status, checkpointRevision: value.checkpointRevision,
+    steeringOnly:value.steeringOnly===true,
     armedAt: value.armedAt, expiresAt: value.expiresAt, chainId: value.chainId, hop: value.hop, reason: value.reason ?? null,
     deliveryStartedAt: value.deliveryStartedAt ?? null, deliveryCompletedAt: value.deliveryCompletedAt ?? null,
     target: value.target ? { browserContext: value.target.browserContext, mode: value.target.mode, tabId: value.target.tabId, title: value.target.title } : null,
@@ -305,6 +308,7 @@ function publicTask(record:Capsule) {
     taskId: record.taskId, schemaVersion: record.schemaVersion, title: record.title, objective: record.objective,
     ...(record.plan?{plan:cloneTaskPlan(record.plan)}:{}),
     ...(record.humanStep?{humanStep:{...record.humanStep}}:{}),
+    ...(record.steering?{steering:cloneSteering(record.steering)}:{}),
     status: record.status, checkpointRevision: record.checkpointRevision, ...(record.context === undefined ? {} : {context:record.context,contextCoveredCompleted:record.contextCoveredCompleted??0}), completed: [...record.completed], next: [...record.next],
     references: record.references.map((item) => ({ ...item })), createdAt: record.createdAt, updatedAt: record.updatedAt,
     completedAt: record.completedAt, continuation: publicContinuation(record.continuation),
@@ -350,7 +354,8 @@ function validateStoredRecord(record:Capsule):Capsule {
   const coverage=Number.isInteger(candidateCoverage)&&candidateCoverage>=0&&candidateCoverage<=normalized.completed.length?candidateCoverage:0;
   const plan=normalizeStoredPlan(record.plan);
   const humanStep=normalizeStoredHumanStep(record.humanStep);
-  return { ...record, ...normalized, ...(plan?{plan}:{}), ...(humanStep?{humanStep}:{}), contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
+  const steering=normalizeSteering(record.steering,continuation);
+  return { ...record, ...normalized, ...(plan?{plan}:{}), ...(humanStep?{humanStep}:{}), ...(steering?{steering}:{}), contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
 }
 
 export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>randomUUID().slice(0,10),maxRetained=DEFAULT_MAX_RETAINED,maxStateBytes=DEFAULT_MAX_STATE_BYTES,onEvent=null}:StoreOptions={} as StoreOptions) {
@@ -383,6 +388,11 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       throw error;
     }
     return record;
+  };
+  const exactTarget=(record:Capsule,target:Target|null|undefined):boolean=>{
+    const binding=record.chatBinding;
+    return Boolean(binding&&target&&binding.browserContext===target.browserContext&&binding.browserInstanceId===target.browserInstanceId&&
+      binding.tabId===target.tabId&&binding.conversationId===target.conversationId&&binding.canonicalUrl===target.canonicalUrl);
   };
   const clearContinuation = (record:Capsule,reason:string):boolean => {
     if (!record.continuation || record.continuation.status !== "armed") return false;
@@ -476,10 +486,14 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       const contextCoveredCompleted=!snapshot.context?0:input.context!==undefined?snapshot.completed.length:
         input.mode==="delta"||sameHistory?record.contextCoveredCompleted??0:0;
       const updated:Capsule = {...record,...snapshot,contextCoveredCompleted};
-      const continuationCancelled = clearContinuation(updated, "checkpoint_changed");
+      // Human steering already armed against the same turn survives ordinary
+      // checkpoint progress; the eventual reservation reads the newest revision.
+      const keepSteeringArm=record.continuation?.status==="armed"&&steeringPending(record.steering)&&exactTarget(record,record.continuation.target);
+      const continuationCancelled = keepSteeringArm?false:clearContinuation(updated, "checkpoint_changed");
       const resumeCancelled = clearPreparedFreshResume(updated, "checkpoint_changed");
       updated.humanInput = null;
       updated.checkpointRevision += 1;
+      if(keepSteeringArm&&record.continuation)updated.continuation={...record.continuation,checkpointRevision:updated.checkpointRevision};
       updated.updatedAt = iso(now());
       await persist(updated);
       if (continuationCancelled) emitContinuationState(updated);
@@ -561,6 +575,32 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     emit({component:"task-capsule",type:"task.human_step_resolved",severity:"info",status:outcome,message:"A human explicitly resolved a task step.",details:{taskId:updated.taskId,checkpointRevision:updated.checkpointRevision,source}});
     return publicTask(updated);
   });
+  const updateSteering = ({taskId,expectedRevision,expectedSteeringRevision,action,text,itemId}:{taskId:string;expectedRevision:number;expectedSteeringRevision:number;action:"enqueue"|"cancel"|"acknowledge";text?:unknown;itemId?:string})=>withMutation(async()=>{
+    await initialize();
+    const record=requireTask(taskId);
+    if(record.status!=="active")throw new Error("Only active tasks can change steering.");
+    if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    if((record.steering?.revision??0)!==expectedSteeringRevision){
+      const error:TaskError=new Error("The steering queue changed; refresh before responding.");
+      error.code=TASK_CAPSULE_ERROR_CODES.revisionConflict;throw error;
+    }
+    if(!["enqueue","cancel","acknowledge"].includes(action))throw new Error("Steering action is invalid.");
+    assertDeliveryNotCommitted(record,"change steering");
+    assertFreshResumeNotUnresolved(record,"change steering");
+    if(action==="enqueue"){
+      assertNoLiveFreshResume(record,"queue steering");
+      if(!record.chatBinding)throw new Error("Steering requires an exact saved conversation.");
+      if(steeringUncertain(record.steering))throw new Error("Acknowledge the uncertain steering delivery first.");
+    }
+    const timestamp=iso(now());
+    const steering=action==="enqueue"?enqueueSteering(record.steering,text,"steer-"+randomId(),timestamp):decideSteering(record.steering,itemId??"",action,timestamp);
+    const updated:Capsule={...record,steering,updatedAt:timestamp};
+    const cancelled=updated.continuation?.steeringOnly===true&&!steeringPending(steering)&&clearContinuation(updated,"steering_cancelled");
+    await persist(updated);records.set(updated.taskId,updated);
+    if(cancelled)emitContinuationState(updated);
+    emit({component:"task-capsule",type:"task.steering_updated",severity:"info",status:"updated",message:"Human steering queue changed.",details:{taskId,steeringRevision:steering.revision}});
+    return publicTask(updated);
+  });
   const read = async (taskId:string) => { await initialize(); return publicTask(requireTask(taskId)); };
   const list = async ({status=null,limit=50}:{status?:string|null;limit?:number}={}) => {
     await initialize();
@@ -574,6 +614,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if (record.status === "cancelled") throw new Error("A cancelled Task Capsule cannot be marked completed.");
     if (record.status === "completed") return publicTask(record);
     if(record.humanStep?.status==="open")throw new Error("Resolve the open human step before finishing the task.");
+    if(steeringBlocked(record.steering))throw new Error("Resolve pending or uncertain human steering before finishing the task.");
     assertDeliveryNotCommitted(record, "finish");
     assertFreshResumeNotUnresolved(record, "finish");
     const continuationCancelled = clearContinuation(record, "task_completed");
@@ -596,6 +637,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const resumeCancelled = clearPreparedFreshResume(record, "task_cancelled");
     record.status = "cancelled"; record.humanInput = null; record.completedAt = iso(now()); record.updatedAt = record.completedAt;
     if(record.humanStep?.status==="open")record.humanStep={...record.humanStep,status:"cancelled",resolvedAt:record.completedAt};
+    record.steering=cancelQueuedSteering(record.steering,record.completedAt);
     await persist(record);
     if (continuationCancelled) emitContinuationState(record);
     if (resumeCancelled) emitFreshResumeState(record);
@@ -622,6 +664,9 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const normalized = normalizeChatBinding(binding);
     if (!normalized) throw new Error("Task chat binding is required.");
     const current = record.chatBinding;
+    if(steeringBlocked(record.steering)&&(!current||current.browserContext!==normalized.browserContext||
+      current.browserInstanceId!==normalized.browserInstanceId||current.conversationId!==normalized.conversationId||current.canonicalUrl!==normalized.canonicalUrl))
+      throw new Error("Pending steering belongs to the saved conversation.");
     if (current && current.browserContext === normalized.browserContext && current.browserInstanceId === normalized.browserInstanceId && current.tabId === normalized.tabId && current.conversationId === normalized.conversationId && current.canonicalUrl === normalized.canonicalUrl) {
       return publicTask(record);
     }
@@ -638,6 +683,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const record = requireTask(taskId);
     if (record.status !== "active") throw new Error("Only active Task Capsules can be rebound to a conversation.");
     assertDeliveryNotCommitted(record, "rebind task chat");
+    if(steeringBlocked(record.steering))throw new Error("Resolve steering before rebinding this task.");
     assertNoLiveFreshResume(record, "rebind task chat");
     const normalized = normalizeChatBinding(binding);
     const expected = normalizeChatBinding(expectedBinding);
@@ -693,7 +739,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     return publicTask(record);
   });
 
-  const armContinuation = ({taskId,ttlMinutes=15,chainId=null,hop=1,target=null,expectedRevision}:{taskId:string;ttlMinutes?:number;chainId?:string|null;hop?:number;target?:Target|null;expectedRevision?:number|undefined}={} as {taskId:string}) => withMutation(async () => {
+  const armContinuation = ({taskId,ttlMinutes=15,chainId=null,hop=1,target=null,expectedRevision,steeringOnly=false}:{taskId:string;ttlMinutes?:number;chainId?:string|null;hop?:number;target?:Target|null;expectedRevision?:number|undefined;steeringOnly?:boolean}={} as {taskId:string}) => withMutation(async () => {
     await initialize();
     const record = requireTask(taskId);
     if (record.status !== "active") throw new Error("Only active Task Capsules can arm Auto Continue.");
@@ -707,11 +753,14 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       if(record.continuation?.status==="armed")throw new Error("A continuation is already armed for this checkpoint.");
     }
     assertDeliveryNotCommitted(record,"arm Auto Continue");
+    if((steeringPending(record.steering)||steeringOnly)&&!exactTarget(record,target))throw new Error("Steering requires the exact saved conversation.");
+    if(steeringOnly&&!steeringPending(record.steering))throw new Error("No queued steering remains.");
+    if(steeringUncertain(record.steering))throw new Error("Acknowledge the uncertain steering delivery before continuing.");
     assertNoLiveFreshResume(record, "arm Auto Continue");
     if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > MAX_TTL_MINUTES) throw new Error(`Auto Continue TTL must be between 1 and ${MAX_TTL_MINUTES} minutes.`);
     if (!Number.isInteger(hop) || hop < 1 || hop > 100) throw new Error("Auto Continue hop must be between 1 and 100.");
     const armedAtMs = now();
-    record.continuation = { continuationId: `cont-${randomId()}`, status: "armed", checkpointRevision: record.checkpointRevision, armedAt: iso(armedAtMs), expiresAt: iso(armedAtMs + ttlMinutes * 60_000), chainId: chainId || `chain-${randomId()}`, hop, target: normalizeContinuationTarget(target), reason: null };
+    record.continuation = { ...(steeringOnly?{steeringOnly:true}:{}), continuationId: `cont-${randomId()}`, status: "armed", checkpointRevision: record.checkpointRevision, armedAt: iso(armedAtMs), expiresAt: iso(armedAtMs + ttlMinutes * 60_000), chainId: chainId || `chain-${randomId()}`, hop, target: normalizeContinuationTarget(target), reason: null };
     record.updatedAt = iso(now());
     await persist(record);
     emit({ component: "task-capsule", type: "continuation.armed", severity: "info", status: "armed", message: "Auto Continue was armed for a Task Capsule.", details: { taskId: record.taskId, continuationId: record.continuation.continuationId, checkpointRevision: record.checkpointRevision, hop } });
@@ -742,6 +791,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     await initialize();
     const record = requireTask(taskId);
     if(record.humanStep?.status==="open")throw new Error("Fresh Chat Resume is waiting for an explicit human step.");
+    if(steeringBlocked(record.steering))throw new Error("Resolve steering before handing off to a fresh chat.");
     if (record.status !== "active") throw new Error("Only active Task Capsules can prepare Fresh Chat Resume.");
     if (["armed", "delivering"].includes(record.continuation?.status as string)) throw new Error("Fresh Chat Resume cannot start while Auto Continue is pending.");
     if (["prepared", "creating"].includes(record.freshResume?.status as string)) throw new Error(`Fresh Chat Resume is already ${record.freshResume!.status}.`);
@@ -926,13 +976,19 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       emitContinuationState(record);
       throw new Error("Auto Continue expired before delivery reservation.");
     }
-    continuation.status = "delivering";
-    continuation.reason = null;
-    continuation.deliveryStartedAt = iso(now());
-    record.updatedAt = continuation.deliveryStartedAt;
-    await persist(record);
+    if(record.status!=="active"||continuation.checkpointRevision!==record.checkpointRevision||record.humanStep?.status==="open"||
+        ((steeringPending(record.steering)||continuation.steeringOnly)&&!exactTarget(record,continuation.target))||
+        (continuation.steeringOnly&&!steeringPending(record.steering))||steeringUncertain(record.steering)){
+      const updated:Capsule={...record,continuation:{...continuation,status:"cancelled",reason:"steering_binding_changed"},updatedAt:iso(now())};
+      await persist(updated);records.set(taskId,updated);emitContinuationState(updated);
+      throw new Error("Continuation reservation no longer matches the saved task.");
+    }
+    const started=iso(now());
+    const updated:Capsule={...record,continuation:{...continuation,status:"delivering",reason:null,deliveryStartedAt:started},
+      steering:reserveSteering(record.steering,continuationId),updatedAt:started};
+    await persist(updated);records.set(taskId,updated);
     emit({ component: "task-capsule", type: "continuation.delivery_reserved", severity: "info", status: "delivering", message: "Auto Continue delivery was reserved before browser mutation.", details: { taskId: record.taskId, continuationId } });
-    return publicTask(record);
+    return publicTask(updated);
   });
   const settleContinuationDelivery = (taskId:string,continuationId:string,status:string,reason:string|null=null) => withMutation(async () => {
     await initialize();
@@ -944,13 +1000,13 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       if (continuation.status === status) return publicTask(record);
       throw new Error(`Auto Continue cannot settle delivery from state ${continuation.status}.`);
     }
-    continuation.status = status;
-    continuation.reason = reason === null ? null : boundedText(String(reason), { label: "delivery reason", maxChars: 120 });
-    continuation.deliveryCompletedAt = iso(now());
-    record.updatedAt = continuation.deliveryCompletedAt;
-    await persist(record);
-    emit({ component: "task-capsule", type: status === "delivered" ? "continuation.delivered" : "continuation.delivery_failed", severity: status === "delivered" ? "info" : "warn", status, message: status === "delivered" ? "Auto Continue delivery was confirmed." : "Auto Continue delivery failed without retry.", details: { taskId: record.taskId, continuationId, reason: continuation.reason } });
-    return publicTask(record);
+    const settled=iso(now());
+    const finalReason=reason===null?null:boundedText(String(reason),{label:"delivery reason",maxChars:120});
+    const updated:Capsule={...record,continuation:{...continuation,status,reason:finalReason,deliveryCompletedAt:settled},
+      steering:settleSteering(record.steering,continuationId,status==="delivered"?"sent":"ambiguous",settled),updatedAt:settled};
+    await persist(updated);records.set(taskId,updated);
+    emit({ component: "task-capsule", type: status === "delivered" ? "continuation.delivered" : "continuation.delivery_failed", severity: status === "delivered" ? "info" : "warn", status, message: status === "delivered" ? "Auto Continue delivery was confirmed." : "Auto Continue delivery failed without retry.", details: { taskId: record.taskId, continuationId, reason: finalReason } });
+    return publicTask(updated);
   });
   const expireContinuation = (taskId:string,continuationId:string) => withMutation(async () => {
     await initialize();
@@ -976,6 +1032,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
         continuation.reason = "runtime_restart_ambiguous_delivery";
         continuation.deliveryCompletedAt = iso(now());
         record.updatedAt = continuation.deliveryCompletedAt;
+        record.steering=settleSteering(record.steering,continuation.continuationId,"ambiguous",record.updatedAt);
         await persist(record);
         emitContinuationState(record);
         retired.push(record.taskId);
@@ -994,5 +1051,5 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     }
     return { resumable, retired };
   });
-  return Object.freeze({ initialize, checkpoint, updatePlan, requestHumanStep, resolveHumanStep, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+  return Object.freeze({ initialize, checkpoint, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

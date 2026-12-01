@@ -1,3 +1,4 @@
+import type {SteeringState} from "./task-steering.js";
 type BrowserContext = "agent" | "user" | "native";
 type BrowserInstance = {
   ready?: boolean;
@@ -34,6 +35,7 @@ type Task = {
   title: string;
   chatBinding: BoundChat | null;
   continuation: Continuation | null;
+  steering?: SteeringState;
 };
 type TargetResponse = {
   mode?: string;
@@ -58,10 +60,10 @@ type CapsuleStore = {
   read: (taskId: string) => Promise<unknown>;
   bindChat: (args: {taskId: string; binding: BoundChat}) => Promise<unknown>;
   rebindChat: (args: {taskId: string; expectedBinding: BoundChat | null; binding: BoundChat}) => Promise<unknown>;
-  armContinuation: (args: {taskId: string; ttlMinutes: number; chainId: string | null; hop: number; target: BrowserTarget; expectedRevision?: number|undefined}) => Promise<Task>;
+  armContinuation: (args: {taskId: string; ttlMinutes: number; chainId: string | null; hop: number; target: BrowserTarget; expectedRevision?: number|undefined; steeringOnly?:boolean}) => Promise<Task>;
   cancelContinuation: (taskId: string, reason: string) => Promise<unknown>;
   expireContinuation: (taskId: string, continuationId: string) => Promise<unknown>;
-  reserveContinuationDelivery: (taskId: string, continuationId: string) => Promise<unknown>;
+  reserveContinuationDelivery: (taskId: string, continuationId: string) => Promise<{checkpointRevision:number;steering?:SteeringState}>;
   settleContinuationDelivery: (taskId: string, continuationId: string, status: string, reason?: string) => Promise<unknown>;
   reconcileContinuationsAfterRestart: () => Promise<{resumable: Task[]; retired: unknown[]}>;
 };
@@ -91,7 +93,7 @@ type ControllerOptions = {
 };
 type AutoContinueController = {
   arm: (args: {taskId: string; ttlMinutes?: number}) => Promise<Task>;
-  armBound: (args: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext; expectedRevision?: number|undefined}) => Promise<Task>;
+  armBound: (args: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext; expectedRevision?: number|undefined; steeringOnly?:boolean}) => Promise<Task>;
   cancel: (taskId: string, reason?: string) => Promise<unknown>;
   start: () => Promise<{resumed: number; retired: number}>;
   shutdown: () => Promise<void>;
@@ -548,7 +550,13 @@ export function createAutoContinueController({
     clearMonitor(continuationId);
     try {
       agentControl.assertMutationAllowed("continuation_delivery");
-      await store.reserveContinuationDelivery(taskId, continuationId);
+      const reservation=await store.reserveContinuationDelivery(taskId, continuationId);
+      const instructions=reservation.steering?.items.filter(item=>item.status==="reserved"&&item.reservationId===continuationId)??[];
+      const prompt=continuationPrompt(taskId,reservation.checkpointRevision)+(instructions.length
+        ? "\n\nAdditional instructions from the human (in order):\n"+instructions.map((item,index)=>String(index+1)+". "+item.text).join("\n")
+        : "");
+      if(prompt.length>2000)throw new Error("Reserved continuation prompt exceeds the supported size.");
+      agentControl.assertMutationAllowed("continuation_delivery");
       emit({ component: "auto-continue", type: "continuation.delivery_started", severity: "info", status: "delivering", message: "Auto Continue began a guarded ChatGPT delivery.", details: { taskId, browserContext: target.browserContext } });
       let result: {confirmed?: boolean; duplicatePrevented?: boolean};
       try {
@@ -559,7 +567,7 @@ export function createAutoContinueController({
           conversationId: target.conversationId!,
           userEpoch: target.userEpoch!,
           assistantTurnKey: target.assistantTurnKey!,
-          prompt: continuationPrompt(taskId, continuation.checkpointRevision),
+          prompt,
         }, 10_000) as {confirmed?: boolean; duplicatePrevented?: boolean};
       } catch (error) {
         await store.settleContinuationDelivery(taskId, continuationId, "failed", "browser_delivery_ambiguous_error");
@@ -582,7 +590,7 @@ export function createAutoContinueController({
     }
   };
 
-  const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision }: {taskId: string; ttlMinutes?: number; resolver: (taskId: string) => Promise<BrowserTarget>; expectedRevision?:number|undefined}): Promise<Task> => {
+  const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision, steeringOnly=false }: {taskId: string; ttlMinutes?: number; resolver: (taskId: string) => Promise<BrowserTarget>; expectedRevision?:number|undefined;steeringOnly?:boolean}): Promise<Task> => {
     agentControl.assertMutationAllowed("continuation_arm");
     const task = await store.readInternal(taskId);
     if (task.status !== "active") throw new Error("Only an active Task Capsule can arm Auto Continue.");
@@ -595,12 +603,12 @@ export function createAutoContinueController({
     if (hop > maxChainHops) throw new Error(`Auto Continue chain reached the ${maxChainHops}-turn safety limit. Arm a new task/checkpoint chain explicitly.`);
     const target = await resolver(taskId);
     agentControl.assertMutationAllowed("continuation_arm");
-    const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision });
+    const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision, steeringOnly });
     schedule(taskId, armed.continuation!.continuationId);
     return armed;
   };
   const arm = async ({ taskId, ttlMinutes = 15 }: {taskId: string; ttlMinutes?: number} = {} as {taskId:string}) => armWithResolver({ taskId, ttlMinutes, resolver: async () => resolveTarget() });
-  const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision }: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext; expectedRevision?:number|undefined} = {} as {taskId:string}) => armWithResolver({ taskId, ttlMinutes, expectedRevision, resolver: id => resolveBoundTarget(id, preferredContext, expectedRevision!==undefined) });
+  const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, steeringOnly=false }: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext; expectedRevision?:number|undefined;steeringOnly?:boolean} = {} as {taskId:string}) => armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, resolver: id => resolveBoundTarget(id, preferredContext, expectedRevision!==undefined||steeringOnly) });
 
   const cancel = async (taskId: string, reason = "agent_cancelled"): Promise<unknown> => {
     const current = await store.readInternal(taskId);

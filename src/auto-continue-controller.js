@@ -458,7 +458,14 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         clearMonitor(continuationId);
         try {
             agentControl.assertMutationAllowed("continuation_delivery");
-            await store.reserveContinuationDelivery(taskId, continuationId);
+            const reservation = await store.reserveContinuationDelivery(taskId, continuationId);
+            const instructions = reservation.steering?.items.filter(item => item.status === "reserved" && item.reservationId === continuationId) ?? [];
+            const prompt = continuationPrompt(taskId, reservation.checkpointRevision) + (instructions.length
+                ? "\n\nAdditional instructions from the human (in order):\n" + instructions.map((item, index) => String(index + 1) + ". " + item.text).join("\n")
+                : "");
+            if (prompt.length > 2000)
+                throw new Error("Reserved continuation prompt exceeds the supported size.");
+            agentControl.assertMutationAllowed("continuation_delivery");
             emit({ component: "auto-continue", type: "continuation.delivery_started", severity: "info", status: "delivering", message: "Auto Continue began a guarded ChatGPT delivery.", details: { taskId, browserContext: target.browserContext } });
             let result;
             try {
@@ -469,7 +476,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
                     conversationId: target.conversationId,
                     userEpoch: target.userEpoch,
                     assistantTurnKey: target.assistantTurnKey,
-                    prompt: continuationPrompt(taskId, continuation.checkpointRevision),
+                    prompt,
                 }, 10_000);
             }
             catch (error) {
@@ -495,7 +502,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             activeDeliveries.delete(target.browserInstanceId);
         }
     };
-    const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision }) => {
+    const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision, steeringOnly = false }) => {
         agentControl.assertMutationAllowed("continuation_arm");
         const task = await store.readInternal(taskId);
         if (task.status !== "active")
@@ -512,12 +519,12 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             throw new Error(`Auto Continue chain reached the ${maxChainHops}-turn safety limit. Arm a new task/checkpoint chain explicitly.`);
         const target = await resolver(taskId);
         agentControl.assertMutationAllowed("continuation_arm");
-        const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision });
+        const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision, steeringOnly });
         schedule(taskId, armed.continuation.continuationId);
         return armed;
     };
     const arm = async ({ taskId, ttlMinutes = 15 } = {}) => armWithResolver({ taskId, ttlMinutes, resolver: async () => resolveTarget() });
-    const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision } = {}) => armWithResolver({ taskId, ttlMinutes, expectedRevision, resolver: id => resolveBoundTarget(id, preferredContext, expectedRevision !== undefined) });
+    const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, steeringOnly = false } = {}) => armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, resolver: id => resolveBoundTarget(id, preferredContext, expectedRevision !== undefined || steeringOnly) });
     const cancel = async (taskId, reason = "agent_cancelled") => {
         const current = await store.readInternal(taskId);
         if (current.continuation?.continuationId)

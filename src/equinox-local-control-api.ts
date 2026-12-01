@@ -23,7 +23,7 @@ type ControlApiOptions={
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
   getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
-  resolveTaskHumanStep?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
+  resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
   cancelTaskContinuation?:Callback|null;cancelTaskFreshResume?:Callback|null;abandonTaskFreshResume?:Callback|null;
   checkForUpdates?:Callback|null;applyUpdate?:Callback|null;configureTunnel?:Callback|null;
   pauseAgent?:Callback|null;resumeAgent?:Callback|null;restartRuntime?:Callback|null;
@@ -263,7 +263,7 @@ function validateUninstallRequest(body:JsonBoundary) {
 }
 
 function parseTaskRoute(pathname:string) {
-  const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve))?$/u.exec(pathname);
+  const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering))?$/u.exec(pathname);
   if (!match) return null;
   return Object.freeze({ taskId: match[1], action: match[2] || null });
 }
@@ -307,6 +307,7 @@ export function createEquinoxLocalControlApi({
   getTask = null,
   updateTask = null,
   resolveTaskHumanStep = null,
+  updateTaskSteering = null,
   completeTask = null,
   cancelTask = null,
   deleteTask = null,
@@ -492,6 +493,21 @@ export function createEquinoxLocalControlApi({
         state.mutationCount += 1;
         send(200, { ok: true, task });
         return;
+      }
+
+      if(method==="POST"&&taskRoute?.action==="steering"){
+        authorizeMutation();
+        if(typeof updateTaskSteering!=="function"){const error:ControlError=new Error("Steering controls are unavailable.");error.statusCode=503;throw error;}
+        const body=await readBody();
+        if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(key=>!["action","expectedRevision","expectedSteeringRevision","text","itemId"].includes(key))||
+            !["enqueue","cancel","acknowledge","arm"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+            !Number.isSafeInteger(body.expectedSteeringRevision)||body.expectedSteeringRevision<0||
+            (body.action==="enqueue"?(typeof body.text!=="string"||!body.text.trim()||body.text.length>1200||body.itemId!==undefined):
+              body.action==="arm"?(body.text!==undefined||body.itemId!==undefined):
+              (body.text!==undefined||typeof body.itemId!=="string"||!/^steer-[a-z0-9-]{6,80}$/u.test(body.itemId))))throw badRequest("Invalid steering action.");
+        const result=await updateTaskSteering(taskRoute.taskId,body);
+        state.mutationCount+=1;
+        send(200,{ok:true,...result});return;
       }
 
       if(method==="POST"&&taskRoute?.action==="human-step/resolve"){
@@ -1082,7 +1098,7 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
 function allowedDesktopUiOperation(method: string, route: string): boolean {
   if (method === "GET" && (UI_READ_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))) return true;
   if (UI_WRITE_PATHS[method]?.has(route)) return true;
-  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve))?$/u.exec(route);
+  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering))?$/u.exec(route);
   return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
 }
 

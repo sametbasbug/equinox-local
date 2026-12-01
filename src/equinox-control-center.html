@@ -650,6 +650,14 @@
                   <p class="panel-note">Your decision is saved even if continuation cannot be confirmed.</p>
                 </div>
               </section>
+              <details id="task-steering-section" class="steering-card" hidden>
+                <summary><span>Steering</span><span id="task-steering-count" class="panel-note"></span></summary>
+                <p class="panel-note">Queue extra instructions for the next safe turn in this task's saved conversation.</p>
+                <ol id="task-steering-items" class="steering-items"></ol>
+                <label class="field"><span>Additional instruction</span><textarea id="task-steering-input" rows="3" maxlength="1200"></textarea></label>
+                <div class="steering-actions"><button id="task-steering-enqueue" class="button primary compact" type="button">Queue instruction</button><button id="task-steering-arm" class="button secondary compact" type="button">Send pending</button></div>
+                <p id="task-steering-note" class="panel-note" role="status"></p>
+              </details>
               <section id="task-plan-section" class="live-task-plan" aria-labelledby="task-plan-heading" hidden>
                 <div class="live-task-plan-heading"><h4 id="task-plan-heading">Live plan</h4><span id="task-plan-count" class="panel-note"></span></div>
                 <ol id="task-plan-steps" class="live-task-plan-steps"></ol>
@@ -727,6 +735,14 @@
                 <p id="assistant-human-step-result" class="panel-note" hidden></p>
                 <button id="assistant-human-step-review" class="button secondary compact" type="button">Review request</button>
               </section>
+              <details id="assistant-steering-section" class="steering-card" hidden>
+                <summary><span>Steering</span><span id="assistant-steering-count" class="panel-note"></span></summary>
+                <p class="panel-note">Queue extra instructions for the next safe turn in this task's saved conversation.</p>
+                <ol id="assistant-steering-items" class="steering-items"></ol>
+                <label class="field"><span>Additional instruction</span><textarea id="assistant-steering-input" rows="3" maxlength="1200"></textarea></label>
+                <div class="steering-actions"><button id="assistant-steering-enqueue" class="button primary compact" type="button">Queue instruction</button><button id="assistant-steering-arm" class="button secondary compact" type="button">Send pending</button></div>
+                <p id="assistant-steering-note" class="panel-note" role="status"></p>
+              </details>
               <section id="assistant-plan-section" class="live-task-plan" aria-labelledby="assistant-plan-heading" hidden>
                 <div class="live-task-plan-heading"><h5 id="assistant-plan-heading">Live plan</h5><span id="assistant-plan-count" class="panel-note"></span></div>
                 <ol id="assistant-plan-steps" class="live-task-plan-steps"></ol>

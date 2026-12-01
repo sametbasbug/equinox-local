@@ -2649,6 +2649,83 @@ async function resolveSelectedHumanStep(outcome:"done"|"skipped"){
   }catch(error){showError(error);}
   finally{state.taskBusy=false;state.taskReadGeneration+=1;renderTasks();}
 }
+const STEERING_STATUS:Record<string,[string,string]>={queued:["Queued","neutral"],reserved:["Delivering","warn"],sent:["Sent","good"],cancelled:["Cancelled","neutral"],ambiguous:["Unconfirmed","bad"]};
+const steeringViews=new Map<string,{task:UiRemoteData;editable:boolean}>();
+const steeringBusy=new Set<string>();
+const steeringKeys=new Map<string,string>();
+function renderSteering(prefix:string,task:UiRemoteData,editable=false){
+  const section=$(prefix+"-section"),list=$(prefix+"-items"),input=$(prefix+"-input");
+  const prior=steeringViews.get(prefix)?.task;
+  if(prior?.taskId!==task?.taskId){
+    input.value="";(section as unknown as HTMLDetailsElement).open=false;
+    steeringKeys.delete(prefix);
+  }
+  steeringViews.set(prefix,{task,editable});
+  const items=Array.isArray(task?.steering?.items)?task.steering.items:[];
+  const active=task?.status==="active";
+  section.hidden=!task||(!active&&!items.length);
+  const queued=items.filter((i:UiRemoteData)=>i.status==="queued");
+  const uncertain=items.filter((i:UiRemoteData)=>i.status==="ambiguous"&&!i.acknowledgedAt);
+  const reserved=items.some((i:UiRemoteData)=>i.status==="reserved");
+  const writable=Boolean(active&&editable&&!reserved&&!steeringBusy.has(prefix));
+  const canQueue=writable&&!uncertain.length&&Boolean(task.chatBinding||prefix==="assistant-steering");
+  setText(prefix+"-count",queued.length?String(queued.length)+" "+localizeUiText("Queued"):uncertain.length?localizeUiText("Unconfirmed"):"");
+  const key=JSON.stringify([task?.taskId,task?.steering?.revision,state.language,writable]);
+  if(steeringKeys.get(prefix)!==key){
+    steeringKeys.set(prefix,key);
+    const scrollTop=list.scrollTop;list.replaceChildren();
+    for(const item of items){
+      const status=STEERING_STATUS[item.status];if(!status)continue;
+      const row=document.createElement("li"),head=document.createElement("div");
+      head.className="steering-item-head";
+      const badge=document.createElement("span");badge.className="badge "+status[1];
+      badge.textContent=localizeUiText(status[0])+(item.acknowledgedAt?" · "+localizeUiText("Acknowledged"):"");
+      head.append(badge);
+      const action=item.status==="queued"?"cancel":item.status==="ambiguous"&&!item.acknowledgedAt?"acknowledge":null;
+      if(action){
+        const button=document.createElement("button");button.type="button";button.className="button secondary compact";
+        button.textContent=localizeUiText(action==="cancel"?"Cancel":"Acknowledge");
+        button.disabled=!writable;button.addEventListener("click",()=>void changeSteering(prefix,action,item.id));head.append(button);
+      }
+      const copy=document.createElement("div");copy.className="steering-item-text";copy.textContent=item.text;
+      row.append(head,copy);list.append(row);
+    }
+    list.scrollTop=scrollTop;
+  }
+  input.disabled=!canQueue;
+  $(prefix+"-enqueue").disabled=!canQueue||!input.value.trim();
+  $(prefix+"-arm").disabled=!writable||!queued.length||Boolean(uncertain.length)||task.continuation?.status==="armed"||task.humanStep?.status==="open";
+  setText(prefix+"-note",reserved?"Delivery reserved. Wait for confirmation.":uncertain.length?"An uncertain send will not be retried. Review the conversation before acknowledging it.":queued.length&&task.continuation?.status==="armed"?"Waiting for the saved turn to finish.":queued.length?"Instructions saved. Send pending when the conversation is ready.":!canQueue&&active?"Open a verified saved conversation to queue instructions.":"Up to 1,200 characters per instruction; 1,400 pending in total.");
+}
+async function changeSteering(prefix:string,action:"enqueue"|"cancel"|"acknowledge"|"arm",itemId?:string){
+  const view=steeringViews.get(prefix),task=view?.task;
+  if(!task||!view?.editable||task.status!=="active"||steeringBusy.has(prefix))return;
+  if(prefix==="task-steering"&&(state.selectedTaskId!==task.taskId||state.taskBusy||state.taskDraftDirty))return;
+  if(prefix==="assistant-steering"&&(assistantTaskRecordId!==task.taskId||state.activeSection!=="chat"||$("assistant-task-panel").hidden))return;
+  const text=$(prefix+"-input").value;
+  if(action==="enqueue"&&!text.trim())return;
+  if(action==="acknowledge"&&!window.confirm(localizeUiText("Acknowledge the uncertain send? It will not be retried.")))return;
+  steeringBusy.add(prefix);
+  if(prefix==="task-steering"){state.taskBusy=true;state.taskReadGeneration+=1;}
+  renderSteering(prefix,task,view.editable);
+  try{
+    const result=await mutationJson("/api/v1/tasks/"+encodeURIComponent(task.taskId)+"/steering","POST",
+      {action,expectedRevision:task.checkpointRevision,expectedSteeringRevision:task.steering?.revision??0,...(action==="enqueue"?{text}:itemId?{itemId}:{})});
+    if(result.task?.taskId!==task.taskId)throw new Error("The steering action could not be confirmed. Refresh before retrying.");
+    if(steeringViews.get(prefix)?.task?.taskId===task.taskId){
+      if(action==="enqueue")$(prefix+"-input").value="";
+      if(prefix==="task-steering"&&state.selectedTaskId===task.taskId)replaceTaskInState(result.task);
+      else renderSteering(prefix,result.task,true);
+    }
+    showToast(result.delivery==="armed"?"Instructions queued for the next safe turn.":result.delivery==="queued"?"Instructions saved; continuation was not confirmed.":"Steering updated.");
+    clearError();
+  }catch(error){showError(error);}
+  finally{
+    steeringBusy.delete(prefix);
+    if(prefix==="task-steering"){state.taskBusy=false;state.taskReadGeneration+=1;renderTasks();}
+    else {const current=steeringViews.get(prefix);if(current)renderSteering(prefix,current.task,current.editable);void refreshAssistantTaskPanel();}
+  }
+}
 const LIVE_PLAN_STATUS:Record<string,[string,string]>={
   pending:["Pending","·"],in_progress:["In progress","→"],done:["Done","✓"],blocked:["Blocked","!"],
 };
@@ -2727,6 +2804,8 @@ const TASK_HISTORY_REASONS:Record<string,string>={
   chat_rebound:"Task conversation was rebound.",
   human_input_received:"Human input received.",
   human_step_requested:"Waiting for a human step.",
+  steering_cancelled:"The human cancelled queued steering.",
+  steering_binding_changed:"Steering could not verify the saved conversation.",
   resume_guard_failed:"Fresh-chat handoff safety checks failed.",
   browser_transition_unconfirmed:"The browser handoff could not be confirmed.",
   duplicate_transition_prevented:"A duplicate handoff was prevented.",
@@ -2943,6 +3022,7 @@ function renderTasks() {
   const latestTask=task?currentTaskRecord():null;
   renderLiveTaskPlan("task-plan",latestTask??task);
   renderHumanStep("task-human-step",latestTask??task,Boolean(latestTask?.status==="active"&&!state.taskBusy&&!state.taskDraftDirty));
+  renderSteering("task-steering",latestTask??task,Boolean(latestTask?.status==="active"&&!state.taskBusy&&!state.taskDraftDirty));
   if (!task) return;
 
   const current = currentTaskRecord();
@@ -3008,7 +3088,8 @@ function renderTasks() {
   const editable = current?.status === "active" && !state.taskBusy && !recovery?.blocking;
   for (const id of ["task-title-input", "task-objective-input", "task-completed-input", "task-next-input", "task-references-input"]) $(id).readOnly = !editable;
   $("task-save-button").disabled = !editable || revisionChanged;
-  $("task-complete-button").disabled = !editable || state.taskDraftDirty || saved.humanStep?.status==="open";
+  $("task-complete-button").disabled = !editable || state.taskDraftDirty || saved.humanStep?.status==="open"||
+    Boolean(saved.steering?.items?.some((item:UiRemoteData)=>item.status==="queued"||item.status==="reserved"||item.status==="ambiguous"&&!item.acknowledgedAt));
   $("task-cancel-button").disabled = !editable || state.taskDraftDirty;
   const deletable = task.status === "completed" || task.status === "cancelled";
   $("task-delete-button").hidden = !deletable;
@@ -3351,6 +3432,7 @@ function clearAssistantTaskRecord(message:string){
   renderTaskHistory("assistant-history",null);
   renderLiveTaskPlan("assistant-plan",null);
   renderHumanStep("assistant-human-step",null);
+  renderSteering("assistant-steering",null);
 }
 function closeAssistantTaskPanel(){
   if($("assistant-task-panel").hidden)return;
@@ -3392,6 +3474,7 @@ function renderAssistantTaskPanel(panel:UiRemoteData){
       renderTaskHistory("assistant-history",task.recoveryHistory?.taskId===task.taskId?task.recoveryHistory:null);
       renderLiveTaskPlan("assistant-plan",task);
       renderHumanStep("assistant-human-step",task);
+      renderSteering("assistant-steering",task,task.status==="active");
       assistantTaskList("assistant-task-next",task.next);
       $("assistant-task-no-next").hidden=Boolean(task.next?.length);
       assistantTaskList("assistant-task-completed",task.completed);
@@ -5203,6 +5286,11 @@ function bindEvents() {
       state.taskDraftDirty = true;
       renderTasks();
     });
+  }
+  for(const prefix of ["task-steering","assistant-steering"]){
+    $(prefix+"-input").addEventListener("input",()=>{const view=steeringViews.get(prefix);if(view)renderSteering(prefix,view.task,view.editable);});
+    $(prefix+"-enqueue").addEventListener("click",()=>void changeSteering(prefix,"enqueue"));
+    $(prefix+"-arm").addEventListener("click",()=>void changeSteering(prefix,"arm"));
   }
   $("task-human-step-done").addEventListener("click",()=>void resolveSelectedHumanStep("done"));
   $("task-human-step-skip").addEventListener("click",()=>void resolveSelectedHumanStep("skipped"));

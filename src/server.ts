@@ -209,7 +209,7 @@ import {
   registerStableCapabilityGateways,
   HARNESS_INSTRUCTIONS,
 } from "./capability-registry.js";
-import { createTaskCapsuleStore } from "./task-capsule-store.js";
+import { createTaskCapsuleStore, TASK_CAPSULE_ERROR_CODES } from "./task-capsule-store.js";
 import { deriveEquinoxLocalPresentationState } from "./equinox-local-presentation-state.js";
 import { createNativeChatChannel } from "./native-chat-channel.js";
 import { createAutoContinueController } from "./auto-continue-controller.js";
@@ -1899,6 +1899,28 @@ async function resolveHumanTaskStep(taskId:string,body:RuntimeBoundary,source:"l
     }
   });
 }
+async function updateHumanTaskSteering(taskId:string,body:RuntimeBoundary){
+  return withMutationLocks([`task:${taskId}`],async()=>{
+    let task;
+    if(body.action==="arm"){
+      task=await taskCapsuleStore.read(taskId);
+      if(task.status!=="active"||task.checkpointRevision!==body.expectedRevision||(task.steering?.revision??0)!==body.expectedSteeringRevision)
+        throw Object.assign(new Error("The saved task or steering queue changed. Refresh before continuing."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
+    }else task=await taskCapsuleStore.updateSteering({taskId,expectedRevision:body.expectedRevision,expectedSteeringRevision:body.expectedSteeringRevision,
+      action:body.action,text:body.text,itemId:body.itemId});
+    if(!["enqueue","arm"].includes(body.action))return {task,delivery:"saved"};
+    if(!task.steering?.items.some((item:RuntimeBoundary)=>item.status==="queued"))return {task,delivery:"saved"};
+    // An existing arm will reserve the queue atomically, provided the exact
+    // binding remains valid. A stopped/draft/paused task is not forced.
+    if(task.continuation?.status==="armed")return {task,delivery:"armed"};
+    try{
+      await autoContinueController.armBound({taskId,expectedRevision:task.checkpointRevision,ttlMinutes:15,steeringOnly:true});
+      return {task:await taskCapsuleStore.read(taskId),delivery:"armed"};
+    }catch{
+      return {task:await taskCapsuleStore.read(taskId),delivery:"queued"};
+    }
+  });
+}
 const telegramTaskInboxController:RuntimeBoundary = createTelegramTaskInboxController({
   store: taskCapsuleStore,
   autoContinueController,
@@ -2380,6 +2402,7 @@ async function getAssistantTaskSnapshot(){
       completedCount:task.completed.length,updatedAt:task.updatedAt,continuation:task.continuation,
       freshResume:task.freshResume,humanInputPending:Boolean(task.humanInput),
       humanStep:task.humanStep??null,
+      steering:task.steering??null,
       recoveryHistory,
       analytics:taskAnalytics?{calls:taskAnalytics.calls,durationMs:taskAnalytics.durationMs,payloadBytes:taskAnalytics.payloadBytes,reportedFailures:taskAnalytics.reportedFailures,uncertain:taskAnalytics.uncertain,continuationCounts:taskAnalytics.continuationCounts,operations:taskAnalytics.operations.slice(0,3)}:null}:null,
     generationActive:same&&current?.state.generationActive===true,
@@ -2837,6 +2860,7 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
     })
   )),
   resolveTaskHumanStep:(taskId,body)=>resolveHumanTaskStep(taskId,body,"local"),
+  updateTaskSteering:updateHumanTaskSteering,
   completeTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.finish(taskId)),
   cancelTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.cancel(taskId)),
   deleteTask: async (taskId) => withMutationLocks([`task:${taskId}`], async () => taskCapsuleStore.remove(taskId)),
