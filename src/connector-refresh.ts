@@ -95,7 +95,7 @@ export function createConnectorRefresh({stateRoot,publicationHash,browser,isBusy
   const status=async()=>{
     const e=await read(),hash=publicationHash();
     return {revision:e?.revision??0,enabled:e?.enabled??false,binding:e?.binding??null,publicationHash:hash,confirmedHash:e?.confirmedHash??null,
-      status:!hash?"unavailable":!e?"unconfigured":!e.enabled?"disabled":e.phase==="reserved"||e.phase==="review"?"review":e.confirmedHash===hash?"current":"pending",reason:waiting||e?.reason||"",busy:Boolean(running),observedAt:e?.at??null};
+      status:!hash?"unavailable":!e?"unconfigured":!e.enabled?"disabled":e.confirmedHash===hash?"current":e.attemptedHash===hash&&(e.phase==="reserved"||e.phase==="review")?"review":"pending",reason:waiting||(e?.attemptedHash===hash?e?.reason:"")||"",busy:Boolean(running),observedAt:e?.at??null};
   };
   const configure=(input:{context:Context;url:string;expectedRevision:number;expectedHash:string;enabled:boolean;confirmed:boolean})=>run(async()=>{
     if(!input.confirmed||!["user","agent"].includes(input.context)||typeof input.enabled!=="boolean")throw invalid("Confirm the current plugin tools before enabling refresh.");
@@ -120,7 +120,7 @@ export function createConnectorRefresh({stateRoot,publicationHash,browser,isBusy
   });
   async function advance(){
     const e=await read(),hash=publicationHash();
-    if(!e?.enabled||!hash||e.confirmedHash===hash||e.phase==="review"||e.phase==="reserved")return;
+    if(!e?.enabled||!hash||e.confirmedHash===hash||e.attemptedHash===hash&&(e.phase==="review"||e.phase==="reserved"))return;
     const b=e.binding;
     await withBrowserLock(b.context,async()=>{
       const eligible=await idle(b);
@@ -128,7 +128,7 @@ export function createConnectorRefresh({stateRoot,publicationHash,browser,isBusy
       assertMutationAllowed();
       let current=e;
       if(!eligible.length){
-        if(e.phase==="opened"){waiting="Open the enrolled plugin settings to continue.";return;}
+        if(e.phase==="opened"&&e.attemptedHash===hash){waiting="Open the enrolled plugin settings to continue.";return;}
         current={...e,revision:e.revision+1,phase:"opened",attemptedHash:hash,at:new Date().toISOString()};
         await save(current);
         // Open at most one inactive settings tab for this publication.
@@ -140,7 +140,7 @@ export function createConnectorRefresh({stateRoot,publicationHash,browser,isBusy
       if(!observed||observed.name!==b.name||observed.versionId!==b.versionId){
         // A loading tab gets one bounded grace period; otherwise stop and
         // require manual review, including version changed outside Local.
-        if(current.phase==="opened"&&Date.now()-Date.parse(current.at)<60000){waiting="Waiting for the enrolled plugin settings to load.";return;}
+        if(current.phase==="opened"&&current.attemptedHash===hash&&Date.now()-Date.parse(current.at)<60000){waiting="Waiting for the enrolled plugin settings to load.";return;}
         await save({...current,revision:current.revision+1,phase:"review",attemptedHash:hash,reason:"Plugin identity, version or Refresh tools control could not be verified. Review manually.",at:new Date().toISOString()});waiting="";return;
       }
       if(!(await idle(b))?.some(t=>t.id===eligible[0]!.id)){waiting="Waiting for the exact browser and an idle ChatGPT session.";return;}
@@ -149,7 +149,7 @@ export function createConnectorRefresh({stateRoot,publicationHash,browser,isBusy
       const exact=await settings(b.context,eligible[0]!,b.appId);
       if(!exact||exact.name!==b.name||exact.versionId!==b.versionId||await isBusy()||instance(b.context)!==b.instanceId)return;
       assertMutationAllowed();
-      const reserved={...current,revision:current.revision+1,phase:"reserved" as const,attemptedHash:hash,reason:"Refresh request reserved; verify the result manually before another attempt.",at:new Date().toISOString()};
+      const reserved={...current,revision:current.revision+1,phase:"reserved" as const,attemptedHash:hash,reason:"Refresh requested; this publication will not be retried.",at:new Date().toISOString()};
       await save(reserved);
       let reason="Refresh outcome could not be confirmed. Check the plugin settings manually.";
       try{
@@ -157,7 +157,7 @@ export function createConnectorRefresh({stateRoot,publicationHash,browser,isBusy
         if(!(await idle(b))?.some(t=>t.id===eligible[0]!.id)||publicationHash()!==hash)throw Error();
         assertMutationAllowed();
         const result=await call(b.context,"click",{tabId:eligible[0]!.id,ref:exact.ref});
-        if(result?.actionDispatched===true&&result?.primaryActionSucceeded===true&&!result.outcomeUncertain)reason="Refresh requested. Complete any provider review and verify the advertised tools before confirming.";
+        if(result?.actionDispatched===true&&result?.primaryActionSucceeded===true&&!result.outcomeUncertain)reason="Refresh requested. Check the provider if its tools do not update.";
       }catch{/* reserved operation is never replayed */}
       await save({...reserved,revision:reserved.revision+1,phase:"review",reason,at:new Date().toISOString()});waiting="";
     });

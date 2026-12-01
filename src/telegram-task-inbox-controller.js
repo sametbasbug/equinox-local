@@ -438,8 +438,6 @@ function taskStatusLine(task) {
         return "✅ Completed";
     if (task.status === "cancelled")
         return "🛑 Cancelled";
-    if (task.admission?.bridge?.status === "ambiguous")
-        return "⚠️ Managed chat needs review";
     if (task.admission?.status === "sleeping")
         return "⏸ Sleeping";
     if (task.admission?.status === "queued")
@@ -448,6 +446,8 @@ function taskStatusLine(task) {
         return "✋ Step for you";
     if (task.humanInput)
         return "📩 Human input waiting";
+    if (task.admission?.bridge?.status === "reserved")
+        return "⏳ Managed chat operation in progress";
     if (["armed", "delivering"].includes(task.continuation?.status))
         return "⏭️ Continue armed";
     if (taskNeedsAttention(task))
@@ -482,7 +482,7 @@ function taskCardText(task) {
             lines.push("⏭️ Continuing in ChatGPT.");
         else {
             if (taskNeedsAttention(task))
-                lines.push("Continuation or handoff stopped. Inspect the saved task and recovery history before continuing; an uncertain send is never replayed automatically.");
+                lines.push("Continuation or handoff stopped. See the saved task for recovery history. An uncertain send is never replayed automatically.");
             const next = compactTaskText(Array.isArray(task.next) ? task.next[0] : null);
             if (next)
                 lines.push(`Next: ${next}`);
@@ -492,6 +492,8 @@ function taskCardText(task) {
     else {
         lines.push(`Finished ${task.updatedAt}`);
     }
+    if (task.admission?.lastUncertainBridge)
+        lines.push("⚠️ An earlier managed chat operation was unconfirmed and will not be replayed.");
     return lines.join("\n");
 }
 function taskDisplayKey(task, canonicalUrl, chatBindable, chatSelected = false) {

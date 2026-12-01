@@ -125,9 +125,9 @@ export function createWorkspaceSkills({ stateRoot, isProtectedPath, isProjectAll
             throw invalid("This skill source is already installed.");
         const at = new Date().toISOString();
         const row = { id: prior?.id ?? "skill-" + randomUUID(), name: input.name, source: fresh.source, sha256: fresh.sha256, content: fresh.content,
-            projectId: input.projectId, enabled: false, importedAt: prior?.importedAt ?? at, updatedAt: at };
-        // Imports and revisions are disabled until explicitly enabled; the source
-        // folder and user edits are never modified. Only reviewed entry text is copied.
+            projectId: input.projectId, enabled: prior?.enabled ?? true, importedAt: prior?.importedAt ?? at, updatedAt: at };
+        // Explicit import enables a new skill; updates preserve its enabled state.
+        // The source folder and user edits are never modified.
         const next = { schema: 1, revision: s.revision + 1, skills: prior ? s.skills.map(item => item.id === prior.id ? row : item) : [...s.skills, row] };
         await save(next);
         return publicState(next);

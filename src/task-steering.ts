@@ -9,11 +9,8 @@ const MAX_ITEMS=16;
 export function steeringPending(value:SteeringState|undefined):boolean {
   return Boolean(value?.items.some(item=>item.status==="queued"));
 }
-export function steeringUncertain(value:SteeringState|undefined):boolean {
-  return Boolean(value?.items.some(item=>item.status==="ambiguous"&&!item.acknowledgedAt));
-}
 export function steeringBlocked(value:SteeringState|undefined):boolean {
-  return Boolean(value?.items.some(item=>item.status==="queued"||item.status==="reserved"||(item.status==="ambiguous"&&!item.acknowledgedAt)));
+  return Boolean(value?.items.some(item=>item.status==="queued"||item.status==="reserved"));
 }
 export function cloneSteering(value:SteeringState):SteeringState{
   return {revision:value.revision,items:value.items.map(item=>({...item}))};
@@ -53,20 +50,20 @@ export function enqueueSteering(value:SteeringState|undefined,text:unknown,id:st
   if(!validText(text))throw new Error("Steering text must contain 1–1200 characters.");
   const items=value?.items.map(item=>({...item}))??[];
   if(items.filter(i=>i.status==="queued").length>=8||pendingChars(items)+text.length>MAX_PENDING_CHARS)throw new Error("The steering queue is full. Deliver or cancel pending instructions first.");
-  // Retain only a small history; never evict unresolved or uncertain items.
+  // Keep bounded terminal history without evicting queued or reserved items.
   while(items.length>=MAX_ITEMS){
-    const index=items.findIndex(i=>i.status==="sent"||i.status==="cancelled"||(i.status==="ambiguous"&&i.acknowledgedAt));
-    if(index<0)throw new Error("Resolve the uncertain steering history first.");
+    const index=items.findIndex(i=>i.status==="sent"||i.status==="cancelled"||i.status==="ambiguous");
+    if(index<0)throw new Error("The steering queue is full.");
     items.splice(index,1);
   }
   items.push({id,text,status:"queued",queuedAt:at});
   return updated(value,items);
 }
-export function decideSteering(value:SteeringState|undefined,id:string,action:"cancel"|"acknowledge",at:string):SteeringState{
+export function cancelSteering(value:SteeringState|undefined,id:string,at:string):SteeringState{
   if(!value)throw new Error("No steering queue exists.");
   const item=value.items.find(i=>i.id===id);
-  if(!item||(action==="cancel"?item.status!=="queued":item.status!=="ambiguous"||item.acknowledgedAt))throw new Error("The steering item changed; refresh before responding.");
-  return updated(value,value.items.map(i=>i.id!==id?{...i}:action==="cancel"?{...i,status:"cancelled",settledAt:at}:{...i,acknowledgedAt:at}));
+  if(item?.status!=="queued")throw new Error("The steering item changed; refresh before responding.");
+  return updated(value,value.items.map(i=>i.id===id?{...i,status:"cancelled",settledAt:at}:{...i}));
 }
 export function reserveSteering(value:SteeringState|undefined,id:string):SteeringState|undefined{
   if(!value||!steeringPending(value))return value;

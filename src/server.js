@@ -1455,7 +1455,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         });
     }
     // The existing bridge performs the actual browser mutation. Persist one
-    // shared task reservation first; unknown outcomes need explicit review.
+    // shared task reservation first; an unknown outcome leaves an unconfirmed receipt.
     async function startManagedTaskChat(input, localWorkerReview = false) {
         const taskId = input.taskId, revision = input.checkpointRevision ?? 1;
         agentControl.assertMutationAllowed("managed_chat_start");

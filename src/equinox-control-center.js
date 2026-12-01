@@ -2638,10 +2638,6 @@ function taskReturnReason(task) {
     return "Continue manually from the saved checkpoint.";
 }
 function admissionPresentation(task) {
-    if (task?.continuation?.status === "failed" && !task.continuation.reviewedAt)
-        return ["Review required", "bad"];
-    if (task?.admission?.bridge?.status === "ambiguous")
-        return ["Review required", "bad"];
     if (task?.admission?.bridge?.status === "reserved")
         return ["Delivering", "warn"];
     if (task?.admission?.status === "admitted")
@@ -2657,15 +2653,15 @@ function renderAdmission(prefix, task, editable = false) {
     section.hidden = !active;
     if (!active)
         return;
-    const admission = task.admission, bridge = admission?.bridge;
-    const uncertain = bridge?.status === "ambiguous" || task.continuation?.status === "failed" && !task.continuation.reviewedAt;
+    const admission = task.admission;
+    const reserved = admission?.bridge?.status === "reserved";
     const presentation = admissionPresentation(task);
     setBadge(prefix + "-badge", presentation[0], presentation[1]);
     const held = admission?.status === "admitted";
     const sleeping = admission?.status === "sleeping";
     const waiting = admission?.status === "queued";
-    const note = uncertain ? "A managed send or chat creation could not be confirmed. Inspect the conversation before acknowledging it; it will not be replayed." :
-        bridge?.status === "reserved" ? "A managed chat operation is reserved. Wait for confirmation." :
+    const note = reserved ? "A managed chat operation is reserved. Wait for confirmation." :
+        admission?.lastUncertainBridge ? "An earlier managed send or chat creation could not be confirmed. It will not be replayed." :
             held ? "This task holds a slot until it finishes, is cancelled or you sleep it while idle." :
                 sleeping ? "Automatic work is paused for this task. Request a slot to wake it." :
                     waiting ? "Waiting for shared managed capacity. Automatic work keeps its original safe target; manual work can be retried." :
@@ -2684,24 +2680,22 @@ function renderAdmission(prefix, task, editable = false) {
         }
         if (capacity?.unreadable)
             setText(prefix + "-note", "Capacity is blocked by unreadable saved tasks. Review runtime diagnostics.");
-        const request = $(prefix + "-request"), sleep = $(prefix + "-sleep"), start = $(prefix + "-start"), ack = $(prefix + "-acknowledge");
-        request.hidden = held || Boolean(bridge) || uncertain || task.worker?.approval === "pending";
+        const request = $(prefix + "-request"), sleep = $(prefix + "-sleep"), start = $(prefix + "-start");
+        request.hidden = held || reserved || task.worker?.approval === "pending";
         request.disabled = !editable || Boolean(capacity?.unreadable);
         request.textContent = localizeUiText(sleeping ? "Wake task" : waiting ? "Retry admission" : "Request slot");
         sleep.hidden = !held && !waiting;
-        sleep.disabled = !editable || task.reviewer?.status === "running" || Boolean(bridge) || uncertain || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
+        sleep.disabled = !editable || task.reviewer?.status === "running" || reserved || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
         sleep.textContent = localizeUiText(waiting ? "Leave queue" : "Sleep task");
-        start.hidden = Boolean(task.chatBinding) || sleeping || Boolean(bridge) || uncertain || task.worker?.approval === "pending";
+        start.hidden = Boolean(task.chatBinding) || sleeping || reserved || task.worker?.approval === "pending";
         start.disabled = !editable || Boolean(capacity?.unreadable) || waiting && capacity?.occupied >= capacity?.limit;
-        ack.hidden = !uncertain;
-        ack.disabled = !editable;
     }
 }
 async function changeAdmission(action) {
     const task = currentTaskRecord();
     if (!task || task.status !== "active" || state.taskBusy || state.taskDraftDirty)
         return;
-    const confirmation = action === "sleep" ? "Sleep this task? Pending automatic continuation stops and the slot is released only if the saved conversation is idle." : action === "acknowledge" ? "Have you reviewed the uncertain operation? Acknowledging does not retry or confirm a message." : action === "start" ? "Start this saved task in a new conversation in Your Browser?" : null;
+    const confirmation = action === "sleep" ? "Sleep this task? Pending automatic continuation stops and the slot is released only if the saved conversation is idle." : action === "start" ? "Start this saved task in a new conversation in Your Browser?" : null;
     if (confirmation && !window.confirm(localizeUiText(confirmation)))
         return;
     state.taskBusy = true;
@@ -3000,7 +2994,7 @@ function renderGoal(prefix, task, editable = false) {
         $("task-goal-details").hidden = !goal;
         $("task-goal-config").hidden = !active || Boolean(goal && !["accepted", "stopped", "exhausted"].includes(goal.status) && !exhausted) || pending;
         for (const id of ["input", "criteria-input", "turn-limit", "attempt-limit", "time-limit", "configure"])
-            $("task-goal-" + id).disabled = !editable || pausedGlobally || Boolean(task.admission?.bridge) || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
+            $("task-goal-" + id).disabled = !editable || pausedGlobally || task.admission?.bridge?.status === "reserved" || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
     }
     if (!goal)
         return;
@@ -3050,12 +3044,11 @@ function renderGoal(prefix, task, editable = false) {
     }
     $("task-goal-next").hidden = !report?.next;
     $("task-goal-next").textContent = report?.next ? localizeUiText("Reported next step") + ": " + report.next : "";
-    const blocked = Boolean(task.admission?.bridge) || task.continuation?.status === "delivering" || pending || ["creating", "ambiguous"].includes(task.freshResume?.status);
-    const uncertain = task.continuation?.status === "failed" && !task.continuation.reviewedAt;
+    const blocked = task.admission?.bridge?.status === "reserved" || task.continuation?.status === "delivering" || pending || ["creating", "ambiguous"].includes(task.freshResume?.status);
     for (const action of ["pause", "resume", "stop", "accept", "manual"]) {
         const control = $("task-goal-" + action);
         control.hidden = !active || !(action === "pause" ? goal.status === "running" && !exhausted : action === "resume" ? ["paused", "review"].includes(goal.status) && !exhausted : action === "stop" ? !["accepted", "stopped"].includes(goal.status) : action === "accept" ? goal.status === "review" && report?.decision === "met" && !stale : ["accepted", "stopped"].includes(goal.status));
-        control.disabled = !editable || blocked || Boolean((action === "resume" || action === "accept") && uncertain) || Boolean(action === "resume" && (pausedGlobally || task.admission?.status === "sleeping"));
+        control.disabled = !editable || blocked || Boolean(action === "resume" && (pausedGlobally || task.admission?.status === "sleeping"));
     }
     $("task-goal-copy").disabled = !active || !window.equinoxShell?.copyText;
 }
@@ -3068,9 +3061,9 @@ function renderTaskSchedule(task, editable) {
         return;
     }
     const pending = Boolean(schedule?.last && ["queued", "reserved"].includes(schedule.last.status));
-    const status = schedule?.last?.status === "ambiguous" ? ["Needs review", "warn"] : schedule?.enabled ? [pending ? "Waiting for delivery" : "Scheduled", "good"] : schedule?.last?.status === "sent" ? ["Sent", "neutral"] : ["Disabled", "neutral"];
+    const status = schedule?.last?.status === "ambiguous" ? ["Unconfirmed", "warn"] : schedule?.enabled ? [pending ? "Waiting for delivery" : "Scheduled", "good"] : schedule?.last?.status === "sent" ? ["Sent", "neutral"] : ["Disabled", "neutral"];
     setBadge("task-schedule-status", status[0], status[1]);
-    setText("task-schedule-note", !schedule ? "Schedule an instruction in this saved conversation." : schedule.last?.status === "ambiguous" ? "Delivery is uncertain. Review steering before configuring another schedule." : schedule.last?.status === "queued" && schedule.last.armId ? "Waiting behind the current browser turn or admission." : schedule.last?.status === "queued" ? "Waiting for the exact bound conversation." : schedule.last?.status === "reserved" ? "Delivery is reserved; cancellation cannot recall an already started request." : schedule.enabled ? "Scheduled instructions use the existing Auto Continue controls." : "No further scheduled occurrence will be started.");
+    setText("task-schedule-note", !schedule ? "Schedule an instruction in this saved conversation." : schedule.last?.status === "ambiguous" ? "Scheduled delivery could not be confirmed. This occurrence will not be replayed." : schedule.last?.status === "queued" && schedule.last.armId ? "Waiting behind the current browser turn or admission." : schedule.last?.status === "queued" ? "Waiting for the exact bound conversation." : schedule.last?.status === "reserved" ? "Delivery is reserved; cancellation cannot recall an already started request." : schedule.enabled ? "Scheduled instructions use the existing Auto Continue controls." : "No further scheduled occurrence will be started.");
     $("task-schedule-details").hidden = !schedule;
     const config = $("task-schedule-config");
     config.hidden = task.status !== "active" || Boolean(task.goal) || !task.chatBinding || pending;
@@ -3087,18 +3080,19 @@ function renderTaskSchedule(task, editable) {
         $("task-schedule-telegram").checked = schedule?.notifyTelegram === true;
     }
     const paused = state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED";
+    const reserved = task.admission?.bridge?.status === "reserved" || task.continuation?.status === "delivering";
     for (const id of ["start", "zone", "repeat", "missed", "instruction", "telegram", "save"])
-        $("task-schedule-" + id).disabled = !editable || paused || pending;
+        $("task-schedule-" + id).disabled = !editable || paused || pending || reserved;
     if (schedule) {
         const scheduleDate = (value) => new Intl.DateTimeFormat(state.language === "tr" ? "tr-TR" : "en-US", { timeZone: schedule.timeZone, dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
         setText("task-schedule-next", schedule.nextDueAt ? scheduleDate(schedule.nextDueAt) : "None");
         setText("task-schedule-recurrence", schedule.repeat === "daily" ? "Daily" : schedule.repeat === "weekly" ? "Weekly" : "Once");
         $("task-schedule-zone-value").textContent = schedule.timeZone;
-        const labels = { queued: "Waiting for delivery", reserved: "Reserved", sent: "Sent", skipped: "Skipped", cancelled: "Cancelled", ambiguous: "Needs review" };
+        const labels = { queued: "Waiting for delivery", reserved: "Reserved", sent: "Sent", skipped: "Skipped", cancelled: "Cancelled", ambiguous: "Unconfirmed" };
         setText("task-schedule-last", schedule.last ? localizeUiText(labels[schedule.last.status] ?? "Unknown") + " · " + scheduleDate(schedule.last.dueAt) : "None");
         $("task-schedule-text").textContent = schedule.text;
         $("task-schedule-run").hidden = !schedule.enabled;
-        $("task-schedule-run").disabled = !editable || paused || pending || task.admission?.status === "sleeping";
+        $("task-schedule-run").disabled = !editable || paused || pending || reserved || task.admission?.status === "sleeping";
         $("task-schedule-cancel").hidden = !schedule.enabled && !pending;
         $("task-schedule-cancel").disabled = !editable;
     }
@@ -3198,7 +3192,7 @@ function workerPresentation(task) {
         return ["Cancelled", "neutral"];
     if (task?.worker?.approval === "pending")
         return ["Awaiting approval", "warn"];
-    if (task?.worker?.approval === "approved" && !task.chatBinding && !task.admission?.bridge && (!task.admission || task.admission.status === "idle"))
+    if (task?.worker?.approval === "approved" && !task.chatBinding && task.admission?.bridge?.status !== "reserved" && (!task.admission || task.admission.status === "idle"))
         return ["Ready to start", "neutral"];
     return admissionPresentation(task);
 }
@@ -3272,7 +3266,7 @@ function renderWorkers(prefix, task, editable = false) {
     $("task-worker-brief").textContent = worker.brief;
     $("task-worker-model").textContent = (worker.modelChoice || localizeUiText("Provider default")) + (worker.effortLevel !== undefined ? " · " + localizeUiText("Effort") + " " + worker.effortLevel : "") + " · " + localizeUiText("Your Browser");
     const pending = worker.approval === "pending", active = task.status === "active", sleeping = task.admission?.status === "sleeping", bound = Boolean(task.chatBinding);
-    const uncertain = Boolean(task.admission?.bridge) || task.continuation?.status === "failed" && !task.continuation.reviewedAt;
+    const reserved = task.admission?.bridge?.status === "reserved";
     setText("task-worker-note", pending ? "Review the brief and model. Approval does not start the chat." : !bound ? "Start the approved worker using managed capacity." : sleeping ? "This worker retains its conversation. Save a handoff or wake it to send another instruction." : "Worker messages stay in the saved conversation. Sleep it while idle before saving a reviewed handoff.");
     $("task-worker-parent").disabled = state.taskBusy;
     $("task-worker-approve").hidden = !pending || !active;
@@ -3281,14 +3275,14 @@ function renderWorkers(prefix, task, editable = false) {
     const suggestion = worker.suggestion?.status === "pending" ? worker.suggestion : null;
     $("task-worker-suggestion-section").hidden = !active || !suggestion;
     $("task-worker-suggestion").textContent = suggestion?.text ?? "";
-    $("task-worker-use-suggestion").disabled = !editable || uncertain || Boolean($("task-worker-message-section").hidden);
-    $("task-worker-dismiss-suggestion").disabled = !editable || uncertain;
+    $("task-worker-use-suggestion").disabled = !editable || reserved || Boolean($("task-worker-message-section").hidden);
+    $("task-worker-dismiss-suggestion").disabled = !editable || reserved;
     $("task-worker-handoff-section").hidden = pending || !active || !bound || !sleeping;
-    $("task-worker-send").disabled = !editable || uncertain;
-    $("task-worker-save-handoff").disabled = !editable || uncertain;
-    $("task-worker-message").disabled = !editable || uncertain;
-    $("task-worker-handoff").disabled = !editable || uncertain;
-    $("task-worker-outcome").disabled = !editable || uncertain;
+    $("task-worker-send").disabled = !editable || reserved;
+    $("task-worker-save-handoff").disabled = !editable || reserved;
+    $("task-worker-message").disabled = !editable || reserved;
+    $("task-worker-handoff").disabled = !editable || reserved;
+    $("task-worker-outcome").disabled = !editable || reserved;
     $("task-worker-saved-handoff").hidden = !worker.handoff;
     $("task-worker-saved-handoff").textContent = worker.handoff ? localizeUiText(worker.handoff.outcome === "done" ? "Done" : "Blocked") + ": " + worker.handoff.text : "";
 }
@@ -3423,10 +3417,10 @@ function renderSteering(prefix, task, editable = false) {
     const active = task?.status === "active";
     section.hidden = !task || (!active && !items.length);
     const queued = items.filter((i) => i.status === "queued");
-    const uncertain = items.filter((i) => i.status === "ambiguous" && !i.acknowledgedAt);
-    const reserved = items.some((i) => i.status === "reserved");
+    const uncertain = items.filter((i) => i.status === "ambiguous");
+    const reserved = task?.admission?.bridge?.status === "reserved" || task?.continuation?.status === "delivering" || items.some((i) => i.status === "reserved");
     const writable = Boolean(active && editable && !reserved && !steeringBusy.has(prefix));
-    const canQueue = writable && !uncertain.length && Boolean(task.chatBinding || prefix === "assistant-steering");
+    const canQueue = writable && Boolean(task.chatBinding || prefix === "assistant-steering");
     setText(prefix + "-count", queued.length ? String(queued.length) + " " + localizeUiText("Queued") : uncertain.length ? localizeUiText("Unconfirmed") : "");
     const key = JSON.stringify([task?.taskId, task?.steering?.revision, state.language, writable]);
     if (steeringKeys.get(prefix) !== key) {
@@ -3441,16 +3435,15 @@ function renderSteering(prefix, task, editable = false) {
             head.className = "steering-item-head";
             const badge = document.createElement("span");
             badge.className = "badge " + status[1];
-            badge.textContent = localizeUiText(status[0]) + (item.acknowledgedAt ? " · " + localizeUiText("Acknowledged") : "");
+            badge.textContent = localizeUiText(status[0]);
             head.append(badge);
-            const action = item.status === "queued" ? "cancel" : item.status === "ambiguous" && !item.acknowledgedAt ? "acknowledge" : null;
-            if (action) {
+            if (item.status === "queued") {
                 const button = document.createElement("button");
                 button.type = "button";
                 button.className = "button secondary compact";
-                button.textContent = localizeUiText(action === "cancel" ? "Cancel" : "Acknowledge");
+                button.textContent = localizeUiText("Cancel");
                 button.disabled = !writable;
-                button.addEventListener("click", () => void changeSteering(prefix, action, item.id));
+                button.addEventListener("click", () => void changeSteering(prefix, "cancel", item.id));
                 head.append(button);
             }
             const copy = document.createElement("div");
@@ -3463,8 +3456,8 @@ function renderSteering(prefix, task, editable = false) {
     }
     input.disabled = !canQueue;
     $(prefix + "-enqueue").disabled = !canQueue || !input.value.trim();
-    $(prefix + "-arm").disabled = !writable || !queued.length || Boolean(uncertain.length) || task.continuation?.status === "armed" || task.humanStep?.status === "open";
-    setText(prefix + "-note", reserved ? "Delivery reserved. Wait for confirmation." : uncertain.length ? "An uncertain send will not be retried. Review the conversation before acknowledging it." : queued.length && task.continuation?.status === "armed" ? "Waiting for the saved turn to finish." : queued.length ? "Instructions saved. Send pending when the conversation is ready." : !canQueue && active ? "Open a verified saved conversation to queue instructions." : "Up to 1,200 characters per instruction; 1,400 pending in total.");
+    $(prefix + "-arm").disabled = !writable || !queued.length || task.continuation?.status === "armed" || task.humanStep?.status === "open";
+    setText(prefix + "-note", reserved ? "Delivery reserved. Wait for confirmation." : queued.length && task.continuation?.status === "armed" ? "Waiting for the saved turn to finish." : queued.length ? "Instructions saved. Send pending when the conversation is ready." : uncertain.length ? "An earlier steering send could not be confirmed. It will not be replayed." : !canQueue && active ? "Open a verified saved conversation to queue instructions." : "Up to 1,200 characters per instruction; 1,400 pending in total.");
 }
 async function changeSteering(prefix, action, itemId) {
     const view = steeringViews.get(prefix), task = view?.task;
@@ -3476,8 +3469,6 @@ async function changeSteering(prefix, action, itemId) {
         return;
     const text = $(prefix + "-input").value;
     if (action === "enqueue" && !text.trim())
-        return;
-    if (action === "acknowledge" && !window.confirm(localizeUiText("Acknowledge the uncertain send? It will not be retried.")))
         return;
     steeringBusy.add(prefix);
     if (prefix === "task-steering") {
@@ -3920,14 +3911,13 @@ function renderTasks() {
         $("task-next-input").value = (task.next || []).join("\n");
         $("task-references-input").value = formatTaskReferences(task.references);
     }
-    const editable = current?.status === "active" && !state.taskBusy && !recovery?.blocking && !saved.admission?.bridge;
-    const uncertainContinuation = saved.continuation?.status === "failed" && !saved.continuation.reviewedAt;
+    const editable = current?.status === "active" && !state.taskBusy && !recovery?.blocking && saved.admission?.bridge?.status !== "reserved" && saved.continuation?.status !== "delivering";
     for (const id of ["task-title-input", "task-objective-input", "task-completed-input", "task-next-input", "task-references-input"])
         $(id).readOnly = !editable;
     $("task-save-button").disabled = !editable || revisionChanged;
-    $("task-complete-button").disabled = !editable || state.taskDraftDirty || uncertainContinuation || saved.humanStep?.status === "open" ||
-        Boolean(saved.steering?.items?.some((item) => item.status === "queued" || item.status === "reserved" || item.status === "ambiguous" && !item.acknowledgedAt));
-    $("task-cancel-button").disabled = !editable || state.taskDraftDirty || uncertainContinuation || Boolean(current?.worker && current.chatBinding && current.admission?.status !== "sleeping") || state.tasks.some((child) => child.status === "active" && child.worker?.parentTaskId === task.taskId);
+    $("task-complete-button").disabled = !editable || state.taskDraftDirty || saved.humanStep?.status === "open" ||
+        Boolean(saved.steering?.items?.some((item) => item.status === "queued" || item.status === "reserved"));
+    $("task-cancel-button").disabled = !editable || state.taskDraftDirty || Boolean(current?.worker && current.chatBinding && current.admission?.status !== "sleeping") || state.tasks.some((child) => child.status === "active" && child.worker?.parentTaskId === task.taskId);
     if (current?.worker) {
         $("task-title-input").readOnly = true;
         $("task-objective-input").readOnly = true;
@@ -7772,7 +7762,7 @@ function bindEvents() {
         $(prefix + "-enqueue").addEventListener("click", () => void changeSteering(prefix, "enqueue"));
         $(prefix + "-arm").addEventListener("click", () => void changeSteering(prefix, "arm"));
     }
-    for (const action of ["request", "sleep", "acknowledge", "start"])
+    for (const action of ["request", "sleep", "start"])
         $("task-admission-" + action).addEventListener("click", () => void changeAdmission(action));
     $("assistant-admission-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("task-schedule-save").addEventListener("click", () => void changeTaskSchedule("configure"));

@@ -670,7 +670,7 @@ export function createEquinoxLocalControlApi({
         authorizeMutation();
         if(typeof updateTaskAdmission!=="function"){const error:ControlError=new Error("Managed admission controls are unavailable.");error.statusCode=503;throw error;}
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedAdmissionRevision"],"Managed admission");
-        if(!["request","sleep","acknowledge","start"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+        if(!["request","sleep","start"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
            !Number.isSafeInteger(body.expectedAdmissionRevision)||body.expectedAdmissionRevision<0)throw badRequest("Invalid managed admission action.");
         const result=await updateTaskAdmission(taskRoute.taskId,body);
         state.mutationCount+=1;send(200,{ok:true,...result});return;
@@ -697,7 +697,7 @@ export function createEquinoxLocalControlApi({
         if(typeof updateTaskSteering!=="function"){const error:ControlError=new Error("Steering controls are unavailable.");error.statusCode=503;throw error;}
         const body=await readBody();
         if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(key=>!["action","expectedRevision","expectedSteeringRevision","text","itemId"].includes(key))||
-            !["enqueue","cancel","acknowledge","arm"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+            !["enqueue","cancel","arm"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
             !Number.isSafeInteger(body.expectedSteeringRevision)||body.expectedSteeringRevision<0||
             (body.action==="enqueue"?(typeof body.text!=="string"||!body.text.trim()||body.text.length>1200||body.itemId!==undefined):
               body.action==="arm"?(body.text!==undefined||body.itemId!==undefined):
