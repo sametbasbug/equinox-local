@@ -2676,6 +2676,8 @@ const TASK_HISTORY_LABELS = {
     "continuation.identity_missing": ["Waiting for original turn identity", "warn"],
     "continuation.identity_restored": ["Original turn identity restored", "good"],
     "continuation.identity_changed": ["Observed turn identity changed", "neutral"],
+    "continuation.inspect_retry": ["Retrying a timed-out read", "warn"],
+    "continuation.inspect_recovered": ["Bound conversation read recovered", "good"],
     "fresh_resume.prepared": ["Fresh-chat handoff prepared", "neutral"],
     "fresh_resume.mutation_reserved": ["Fresh-chat handoff reserved", "warn"],
     "fresh_resume.confirmed": ["Fresh-chat handoff confirmed", "good"],
@@ -2723,6 +2725,7 @@ function renderTaskHistory(prefix, history, emptyMessage = "Recovery history una
         return;
     }
     const count = history.reservationCount ?? 0;
+    const readRetries = history.observedReadRetries ?? 0;
     const stateLines = [];
     for (const [label, current] of [["Auto Continue", history.continuation], ["Fresh Chat Resume", history.freshResume]]) {
         if (!current)
@@ -2733,7 +2736,7 @@ function renderTaskHistory(prefix, history, emptyMessage = "Recovery history una
         stateLines.push(localizeUiText(label) + ": " + localizeUiText(status) + elapsed + (reason ? " · " + localizeUiText(reason) : ""));
     }
     setText(prefix + "-summary", [...stateLines, history.events.length
-            ? localizeUiText("Recorded delivery reservations") + ": " + String(count) + " · " + localizeUiText("Last observed event") + " " + formatDate(history.lastEventAt)
+            ? localizeUiText("Recorded delivery reservations") + ": " + String(count) + " · " + localizeUiText("Observed read retries") + ": " + String(readRetries) + " · " + localizeUiText("Last observed event") + " " + formatDate(history.lastEventAt)
             : localizeUiText("No recovery events retained.")].join("\n"));
     for (const event of history.events) {
         const presentation = TASK_HISTORY_LABELS[event.type];

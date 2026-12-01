@@ -394,12 +394,20 @@ function chatBridgeDeliveryId(updateId:number):string {
   return `tgb-u${token}`.slice(0, 84);
 }
 
+function taskNeedsAttention(task:TaskBoundary):boolean{
+  if(task.status!=="active")return false;
+  if(task.freshResume?.status==="ambiguous")return true;
+  if(["failed","expired"].includes(task.continuation?.status))return true;
+  return task.continuation?.status==="cancelled"&&["browser_target_unavailable","missing_browser_target","turn_identity_unavailable"].includes(task.continuation.reason);
+}
+
 function taskStatusLine(task:TaskBoundary):string {
   if (task.status === "completed") return "✅ Completed";
   if (task.status === "cancelled") return "🛑 Cancelled";
   if (task.humanStep?.status==="open") return "✋ Step for you";
   if (task.humanInput) return "📩 Human input waiting";
   if (["armed", "delivering"].includes(task.continuation?.status)) return "⏭️ Continue armed";
+  if(taskNeedsAttention(task))return "⚠️ Needs attention";
   return "🟢 Running";
 }
 
@@ -425,6 +433,7 @@ function taskCardText(task:TaskBoundary):string {
     }else if (task.humanInput) lines.push("📩 Your Telegram reply is saved for the agent.");
     else if (["armed", "delivering"].includes(task.continuation?.status)) lines.push("⏭️ Continuing in ChatGPT.");
     else {
+      if(taskNeedsAttention(task))lines.push("Continuation or handoff stopped. Inspect the saved task and recovery history before continuing; an uncertain send is never replayed automatically.");
       const next = compactTaskText(Array.isArray(task.next) ? task.next[0] : null);
       if (next) lines.push(`Next: ${next}`);
       lines.push("Reply to this card to send input to this exact task.");

@@ -8,6 +8,8 @@ const sources = Object.freeze({
     "continuation.identity_missing": "auto-continue",
     "continuation.identity_restored": "auto-continue",
     "continuation.identity_changed": "auto-continue",
+    "continuation.inspect_retry": "auto-continue",
+    "continuation.inspect_recovered": "auto-continue",
     "fresh_resume.prepared": "task-capsule",
     "fresh_resume.mutation_reserved": "task-capsule",
     "fresh_resume.confirmed": "task-capsule",
@@ -59,6 +61,7 @@ export async function taskRecoveryHistory(task, query, now = Date.now(), limit =
     return { taskId: task.taskId, from: new Date(sinceMs).toISOString(), asOf: new Date(now).toISOString(), lastEventAt: events[0]?.at ?? null,
         continuation: stateSummary(task.continuation, now), freshResume: stateSummary(task.freshResume, now),
         events, limit, more: rows.length > limit, retentionLimited: true,
+        observedReadRetries: events.filter(e => e.type === "continuation.inspect_retry").length,
         reservationCount: events.filter(e => e.type === "continuation.delivery_reserved" || e.type === "fresh_resume.mutation_reserved").length,
         note: "Retained observations only; reservation count is not a retry count. Current saved task state remains authoritative." };
 }

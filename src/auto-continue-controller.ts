@@ -139,6 +139,8 @@ export function createAutoContinueController({
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const quietSince = new Map<string, number>();
   const identityMissingSince = new Map<string, number>();
+  // Only one classified, read-only timeout retry per armed delivery.
+  const inspectRetries = new Set<string>();
   const activeDeliveries = new Set<string>();
   const inFlightTicks = new Set<Promise<void>>();
   let stopped = false;
@@ -153,6 +155,7 @@ export function createAutoContinueController({
     timers.delete(continuationId);
     quietSince.delete(continuationId);
     identityMissingSince.delete(continuationId);
+    inspectRetries.delete(continuationId);
   };
 
   const schedule = (taskId: string, continuationId: string, delayMs = pollMs): void => {
@@ -447,8 +450,9 @@ export function createAutoContinueController({
     let state: InspectedTurn | null;
     try {
       const context = browserBridge.snapshot()?.contexts?.[target.browserContext];
+      const liveInstance=context?.extension?.instanceId||context?.host?.instanceId;
+      if(!context?.ready||liveInstance!==target.browserInstanceId)throw new Error("Bound browser identity changed.");
       if (target.browserContext === "native") {
-        if (context?.extension?.instanceId !== target.browserInstanceId) throw new Error("Native view identity changed.");
         // A local navigation, dialog or minimize does not change the bound
         // conversation. Wait on this exact live view, never a stale fallback.
         if (context.nativeViewVisible === false) {
@@ -457,7 +461,25 @@ export function createAutoContinueController({
           return;
         }
       }
-      state = await callContext(target.browserContext, "continuation.inspect", { tabId: target.tabId }) as InspectedTurn;
+      try{
+        state = await callContext(target.browserContext, "continuation.inspect", { tabId: target.tabId }) as InspectedTurn;
+      }catch(error){
+        const current=browserBridge.snapshot()?.contexts?.[target.browserContext];
+        const sameConnection=current?.ready&&(current.extension?.instanceId||current.host?.instanceId)===target.browserInstanceId;
+        if(target.browserContext==="native"||!(error instanceof Error)||error.message!=="Equinox Browser command timed out: continuation.inspect"||
+            !sameConnection||inspectRetries.has(continuationId)||stopped||agentControl.snapshot().paused||
+            Date.parse(continuation.expiresAt)<=now()+1500)throw error;
+        inspectRetries.add(continuationId);
+        quietSince.delete(continuationId);
+        emit({component:"auto-continue",type:"continuation.inspect_retry",severity:"info",status:"recovering",message:"Retrying one timed-out read on the exact bound browser.",details:{taskId}});
+        state=await callContext(target.browserContext,"continuation.inspect",{tabId:target.tabId},1500) as InspectedTurn;
+        const after=browserBridge.snapshot()?.contexts?.[target.browserContext];
+        if(!after?.ready||(after.extension?.instanceId||after.host?.instanceId)!==target.browserInstanceId)throw new Error("Bound browser identity changed.");
+        if(state?.conversationId===target.conversationId&&state.canonicalUrl===target.canonicalUrl&&state.tabId===target.tabId&&
+           state.userEpoch===target.userEpoch&&state.assistantTurnKey===target.assistantTurnKey){
+          emit({component:"auto-continue",type:"continuation.inspect_recovered",severity:"info",status:"recovered",message:"The original conversation and turn were observed after a read timeout.",details:{taskId}});
+        }
+      }
     } catch {
       await cancelForReason(taskId, continuationId, "browser_target_unavailable");
       return;

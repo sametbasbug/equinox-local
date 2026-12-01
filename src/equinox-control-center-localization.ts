@@ -10,6 +10,9 @@ export function localeForLanguage(language:unknown):"tr-TR"|"en-US" {
 }
 
 const TR_UI = Object.freeze({
+  "Retrying a timed-out read": "Zaman aşımına uğrayan okuma yeniden deneniyor",
+  "Bound conversation read recovered": "Bağlı sohbet okuması kurtarıldı",
+  "Observed read retries": "Gözlemlenen okuma tekrarları",
   "Step for you": "Sizin adımınız",
   "Waiting for you": "Siz bekleniyorsunuz",
   "Review the command yourself. Equinox does not run it.": "Komutu kendiniz inceleyin. Equinox komutu çalıştırmaz.",
