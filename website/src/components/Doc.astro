@@ -7,7 +7,7 @@ interface Props { lang: Lang; page: keyof typeof docs.en; }
 const { lang, page } = Astro.props;
 const meta = docs[lang][page];
 const contents = import.meta.glob('../content/*/*.html', { query: '?raw', import: 'default', eager: true });
-const html = contents[`../content/${lang}/${page}.html`] as string;
+const html = (contents[`../content/${lang}/${page}.html`] as string).replaceAll('__RELEASE_VERSION__', release.version);
 const headings = [...html.matchAll(/<section id="([^"]+)">\s*<h2>([^<]+)<\/h2>/g)].map(m => ({ id: m[1], title: m[2] }));
 ---
 <Layout lang={lang} page={page} title={`${ui[lang][page]} — Equinox Local`} description={meta.description}>

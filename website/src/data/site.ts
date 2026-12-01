@@ -10,12 +10,12 @@ export const pathFor = (lang: Lang, page = '') => `${lang === 'tr' ? '/tr/' : '/
 export const ui = {
   en: {
     product: 'Explore', browser: 'Browser', install: 'Get started', security: 'Security', privacy: 'Privacy', contact: 'Contact', source: 'Source code',
-    skip: 'Skip to content', nav: 'Main navigation', menu: 'Menu', language: 'Language', footer: 'Connect your agent in ChatGPT on the web to your computer.',
+    skip: 'Skip to content', nav: 'Main navigation', menu: 'Menu', language: 'Language', footer: 'Connect ChatGPT in Assistant or Chrome to your computer.',
     ecosystem: 'Part of Equinox', rights: 'Built by Samet Başbuğ.', docs: 'Resources', code: 'Open source. Open to inspection.', mac: 'For macOS + Windows · ARM64 & x64',
   },
   tr: {
     product: 'Keşfet', browser: 'Tarayıcı', install: 'Başlayın', security: 'Güvenlik', privacy: 'Gizlilik', contact: 'İletişim', source: 'Kaynak kodu',
-    skip: 'İçeriğe geç', nav: 'Ana menü', menu: 'Menü', language: 'Dil', footer: 'ChatGPT web’deki ajanınız ile bilgisayarınız arasında bir bağ.',
+    skip: 'İçeriğe geç', nav: 'Ana menü', menu: 'Menü', language: 'Dil', footer: 'Assistant veya Chrome’daki ChatGPT ile bilgisayarınız arasında bir bağ.',
     ecosystem: 'Equinox ailesinden', rights: 'Samet Başbuğ tarafından geliştirildi.', docs: 'Kaynaklar', code: 'Açık kaynak. İncelemenize açık.', mac: 'macOS + Windows için · ARM64 ve x64',
   },
 };

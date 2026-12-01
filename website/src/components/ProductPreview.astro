@@ -3,56 +3,40 @@ import Icon from './Icon.astro';
 import release from '../data/release.json';
 import type { Lang } from '../data/site';
 const { lang } = Astro.props as { lang: Lang };
-const tr = lang === 'tr';
-const t = (en: string, turkish: string) => tr ? turkish : en;
+const t = (en: string, tr: string) => lang === 'tr' ? tr : en;
+const views = [{id:'assistant',name:'Assistant',icon:'chat'},{id:'overview',name:'Control Center',icon:'desktop'},{id:'plugins',name:'Plugins',icon:'grid'}];
+const nav = [['grid',t('Overview','Genel bakış')],['folder',t('Projects','Projeler')],['check',t('Tasks','Görevler')],['browser',t('Browser','Tarayıcı')],['activity',t('Activity','Etkinlik')],['shield',t('Safety','Güvenlik')],['link',t('Services','Servisler')]];
 ---
-<figure class="product-stage">
-  <div class="stage-top"><span><span class="tiny-dot"></span>{t('Your ChatGPT agent’s tools. On your computer.', 'ChatGPT ajanınızın araçları. Bilgisayarınızda.')}</span><span class="stage-label">EQUINOX LOCAL / macOS + Windows</span></div>
+<figure class="product-stage workspace-preview">
+  <div class="stage-top"><span><span class="tiny-dot"></span>{t('Explore the workspace','Çalışma alanını keşfedin')}</span><span class="stage-label">EQUINOX LOCAL / {release.version}</span></div>
   <fieldset class="preview-controls">
-    <legend class="sr-only">{t('Explore an illustrative Control Center', 'Örnek Control Center görünümünü keşfedin')}</legend>
-    <input class="sr-only preview-radio" id="preview-dashboard" name="preview" type="radio" aria-label={t('Overview', 'Genel bakış')} checked />
-    <input class="sr-only preview-radio" id="preview-browser" name="preview" type="radio" aria-label={t('Browser', 'Tarayıcı')} />
-    <input class="sr-only preview-radio" id="preview-access" name="preview" type="radio" aria-label={t('Access', 'Erişim')} />
-    <div class="app-window">
-      <div class="app-titlebar"><div class="traffic-lights"><i></i><i></i><i></i></div><span>Equinox Local</span><span class="app-private">{t('Private to this computer', 'Bu bilgisayara özel')}<Icon name="shield" size={12} /></span></div>
-      <div class="app-body">
-        <div class="app-sidebar">
-          <div class="app-brand"><img src="/assets/equinox-browser.png" width="32" height="32" alt="" /><span>EQUINOX LOCAL<strong>Control Center</strong></span></div>
-          <div class="app-navigation">
-            <label for="preview-dashboard" class="preview-label dashboard-label"><Icon name="grid" size={17} />{t('Overview', 'Genel bakış')}</label>
-            <label for="preview-browser" class="preview-label browser-label"><Icon name="browser" size={17} />{t('Browser', 'Tarayıcı')}</label>
-            <label for="preview-access" class="preview-label access-label"><Icon name="shield" size={17} />{t('Agent Access', 'Ajan erişimi')}</label>
+    <legend class="sr-only">{t('Choose a workspace preview','Çalışma alanı önizlemesini seçin')}</legend>
+    {views.map((v,i)=><input class="demo-radio" type="radio" name="workspace-preview" id={'demo-'+v.id} checked={i===0} aria-label={v.name}/>)}
+    <div class="demo-window">
+      <div class="demo-titlebar"><span class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></span><span>Equinox Local</span><span class="demo-private"><Icon name="shield" size={12}/>{t('Private to this computer','Bu bilgisayara özel')}</span></div>
+      <div class="demo-toolbar"><div class="demo-brand"><img src="/assets/equinox-browser.png" alt="" width="26" height="26"/><strong>Equinox Local</strong></div><div class="demo-tabs">{views.map(v=><label for={'demo-'+v.id} class={'demo-tab tab-'+v.id}><Icon name={v.icon} size={15}/>{v.name}</label>)}</div><span class="demo-settings"><Icon name="settings" size={15}/>{t('Settings','Ayarlar')}</span></div>
+      <section class="demo-view demo-assistant" aria-label="Assistant">
+        <aside class="demo-chat-sidebar"><strong>ChatGPT</strong><p class="demo-new-chat"><Icon name="plus" size={14}/>{t('New chat','Yeni sohbet')}</p><span class="demo-overline">{t('Recent','Son sohbetler')}</span><div class="demo-nav-row selected">{t('Website launch','Site yayını')}</div><div class="demo-nav-row">{t('Project planning','Proje planı')}</div><div class="demo-nav-row">{t('Review documentation','Belge incelemesi')}</div></aside>
+        <div class="demo-conversation">
+          <div class="demo-chat-heading"><strong>{t('Website launch','Site yayını')}</strong><span><Icon name="brain" size={17}/><Icon name="panel" size={17}/></span></div>
+          <div class="demo-thread">
+            <div class="demo-user-message"><p>{t('Check the site, build it, and save the progress.','Siteyi kontrol et, derle ve ilerlemeyi kaydet.')}</p><div class="demo-avatar user-avatar">Y</div></div>
+            <div class="demo-agent-message"><div class="demo-avatar agent-avatar"><Icon name="sparkle" size={16}/></div><div class="demo-agent-copy"><strong>Assistant</strong><p>{t('The changes are ready. I’ll check the build and save a checkpoint before deployment.','Değişiklikler hazır. Derlemeyi kontrol edip yayın öncesinde ilerlemeyi kaydedeceğim.')}</p><details class="demo-command"><summary><Icon name="terminal" size={15}/><span>{t('2 tool calls','2 araç çağrısı')}</span><span class="demo-command-done"><Icon name="check" size={13}/>{t('Completed','Tamamlandı')}</span></summary><div><code>npm run build</code><small>{t('Build succeeded · example output','Derleme başarılı · örnek çıktı')}</small><code>task_checkpoint</code><small>{t('Checkpoint saved','Checkpoint kaydedildi')}</small></div></details><p>{t('Build passed. The task is saved and ready for the next step.','Derleme başarılı. Görev kaydedildi ve sonraki adım için hazır.')}</p></div></div>
           </div>
-          <div class="app-sidebar-note"><span class="tiny-dot"></span>{t('Local runtime', 'Yerel çalışma ortamı')}<small>v{release.version} · macOS + Windows</small></div>
+          <div class="demo-composer"><span>{t('Ask anything','Bir şey sorun')}</span><div><Icon name="plus" size={15}/><span>{t('Message','Mesaj')}</span><span class="demo-send">↑</span></div></div>
         </div>
-        <div class="app-content">
-          <section class="preview-panel dashboard-panel" aria-label={t('Overview example', 'Örnek genel bakış')}>
-            <div class="app-page-heading"><div><span class="app-eyebrow">{t('YOUR WORKSPACE', 'ÇALIŞMA ALANINIZ')}</span><h3>{t('Everything, connected.', 'Her şey bir arada.')}</h3></div><span class="app-badge"><span class="tiny-dot"></span>{t('Healthy', 'Sağlıklı')}</span></div>
-            <div class="app-hero-card"><div><span class="app-eyebrow">EQUINOX LOCAL</span><h4>{t('Ready for real work.', 'Gerçek işler için hazır.')}</h4><p>{t('Your tools are here. You decide how they’re used.', 'Araçlarınız burada. Nasıl kullanılacağına siz karar verin.')}</p></div><div class="app-orbit" aria-hidden="true"><span>e</span></div></div>
-            <div class="app-status-grid">
-              <div><Icon name="link" /><span>ChatGPT</span><strong>{t('Connected', 'Bağlı')}</strong><small>Secure MCP Tunnel</small></div>
-              <div><Icon name="browser" /><span>Agent Browser</span><strong>{t('Ready', 'Hazır')}</strong><small>{t('Dedicated Chrome profile', 'Ayrı Chrome profili')}</small></div>
-              <div><Icon name="terminal" /><span>Terminal</span><strong>{t('Enabled', 'Etkin')}</strong><small>{t('Your signed-in OS user', 'Oturum açtığınız işletim sistemi kullanıcısı')}</small></div>
-            </div>
-            <div class="app-bottom-row"><span><Icon name="shield" size={15} />{t('Access and connections, in one place.', 'Erişim ve bağlantılar, tek bir yerde.')}</span><span>{t('Private IPC', 'Özel IPC')}</span></div>
-          </section>
-          <section class="preview-panel browser-panel" aria-label={t('Browser example', 'Örnek tarayıcı görünümü')}>
-            <div class="app-page-heading"><div><span class="app-eyebrow">EQUINOX BROWSER</span><h3>{t('Two spaces. No crossover.', 'İki ayrı alan.')}</h3></div><Icon name="browser" /></div>
-            <div class="app-browser-row"><div class="context-icon"><Icon name="browser" size={26} /></div><div><h4>Agent Browser <span class="app-badge">{t('Default', 'Varsayılan')}</span></h4><p>{t('A separate Chrome profile for your agent’s work.', 'Ajanınızın çalışmaları için ayrı bir Chrome profili.')}</p></div></div>
-            <div class="app-browser-row"><div class="context-icon muted"><Icon name="browser" size={26} /></div><div><h4>Your Browser <span class="app-badge neutral">{t('Explicit choice', 'Açık seçim')}</span></h4><p>{t('Your personal Chrome, only when you choose it.', 'Kişisel Chrome’unuz, yalnızca siz seçtiğinizde.')}</p></div></div>
-            <p class="app-explainer">{t('Install the extension and enable control separately in each profile. Local never silently switches between them.', 'Eklentiyi her profile ayrı kurun ve kontrolü ayrıca açın. Local profiller arasında sessizce geçiş yapmaz.')}</p>
-          </section>
-          <section class="preview-panel access-panel" aria-label={t('Access example', 'Örnek erişim görünümü')}>
-            <div class="app-page-heading"><div><span class="app-eyebrow">AGENT ACCESS</span><h3>{t('Make the access yours.', 'Erişimi siz belirleyin.')}</h3></div><Icon name="shield" /></div>
-            <div class="app-access-row"><div><strong>{t('Structured folder access', 'Yapılandırılmış klasör erişimi')}</strong><p>{t('Full by default. Selected roots when you prefer.', 'Varsayılan Full. İsterseniz yalnızca seçili kökler.')}</p></div><span class="app-badge">Full / Selected</span></div>
-            <div class="app-access-row"><div><strong>{t('Terminal & processes', 'Terminal ve süreçler')}</strong><p>{t('A separate, broad operating-system-user capability.', 'İşletim sistemi kullanıcısı yetkileriyle ayrı, geniş bir erişim.')}</p></div><Icon name="terminal" /></div>
-            <div class="app-access-row"><div><strong>{t('Desktop & Browser', 'Masaüstü ve tarayıcı')}</strong><p>{t('Browser and bounded Desktop operations are supported on macOS and Windows when their native components are available.', 'Tarayıcı ve sınırlı masaüstü işlemleri, ilgili yerel bileşen kullanılabildiğinde macOS ve Windows’ta desteklenir.')}</p></div><Icon name="desktop" /></div>
-            <p class="app-explainer">{t('Selected roots do not sandbox Terminal. Turn Terminal off if you need strict selected-root containment.', 'Selected kökler Terminal’i sınırlandırmaz. Kesin klasör sınırlaması için Terminal’i kapatın.')}</p>
-          </section>
-        </div>
-      </div>
+        <aside class="demo-task"><div class="demo-task-heading"><div><strong>{t('Task panel','Görev paneli')}</strong><small>{t('Current conversation','Mevcut sohbet')}</small></div><Icon name="panel" size={15}/></div><div class="demo-task-title"><strong>{t('Website launch','Site yayını')}</strong><span class="demo-pill purple">{t('Active','Aktif')}</span></div><p class="demo-subtle">Checkpoint 2</p><div class="demo-task-section demo-task-line"><span>Auto Continue</span><span class="demo-pill green">{t('Armed','Hazır')}</span></div><div class="demo-task-section"><strong>{t('Completed work','Tamamlanan işler')}</strong><p><Icon name="check" size={13}/>{t('Review source','Kaynağı incele')}</p><p><Icon name="check" size={13}/>{t('Build project','Projeyi derle')}</p></div><div class="demo-task-section"><strong>{t('Next steps','Sonraki adımlar')}</strong><p>1 · {t('Review the preview','Önizlemeyi incele')}</p><p>2 · {t('Publish if approved','Onaylanırsa yayımla')}</p></div><div class="demo-task-section"><strong>{t('Observed task activity','Gözlenen görev etkinliği')}</strong><div class="demo-metrics"><div><small>MCP</small><b>12</b></div><div><small>{t('Failures','Hatalar')}</small><b>0</b></div></div></div></aside>
+      </section>
+      <section class="demo-view demo-overview" aria-label="Control Center">
+        <aside class="demo-local-sidebar">{nav.map(([icon,label],i)=><div class:list={['demo-nav-row',i===0&&'selected']}><Icon name={icon} size={15}/>{label}</div>)}<span class="demo-overline">PLUGINS</span><div class="demo-nav-row"><Icon name="brain" size={15}/>Equinox Brain</div></aside>
+        <div class="demo-overview-content"><div class="demo-page-heading"><h3>{t('Overview','Genel bakış')}</h3><small>{t('Just refreshed','Yeni güncellendi')}</small></div><div class="demo-runtime"><div><h4>{t('Local runtime','Yerel çalışma ortamı')} <span class="demo-pill green">{t('HEALTHY','SAĞLIKLI')}</span></h4><p>v{release.version} · {t('Ready','Hazır')} <span class="demo-outline">{t('Check for updates','Güncellemeleri kontrol et')}</span></p></div><div class="demo-connection"><Icon name="link" size={20}/><div><strong>{t('ChatGPT connection','ChatGPT bağlantısı')}</strong><small>{t('MCP runtime connected','MCP bağlantısı kuruldu')}</small></div></div></div>
+        <div class="demo-overview-grid"><div><h4>{t('Connected capabilities','Bağlı yetenekler')}</h4>{[['browser','Agent Browser',t('Isolated default','İzole varsayılan'),t('Closed','Kapalı')],['desktop','Desktop',t('Native automation','Yerel otomasyon'),t('Ready','Hazır')],['link',t('Local connection','Yerel bağlantı'),t('Private desktop IPC','Özel masaüstü IPC'),t('Connected','Bağlı')]].map(([icon,label,detail,status])=><div class="demo-cap-row"><span class="demo-cap-icon"><Icon name={icon} size={19}/></span><div><strong>{label}</strong><small>{detail}</small></div><span>{status}</span></div>)}</div><div class="demo-access-map"><h4>{t('Access map','Erişim haritası')}</h4><div class="demo-metrics"><div><small>{t('Projects','Projeler')}</small><b>3</b></div><div><small>{t('Folder roots','Kökler')}</small><b>1</b></div></div><p>{t('Manage your named projects and folders.','Projelerinizi ve klasörlerinizi yönetin.')}</p><p>{t('Selected roots are not a Terminal sandbox.','Selected kökler Terminal’i sınırlamaz.')}</p></div></div>
+        <div class="demo-doctor"><div><span class="demo-overline">SYSTEM DOCTOR</span><strong>{t('Runtime checks passed','Çalışma ortamı kontrolleri başarılı')}</strong></div><span class="demo-pill green">11/11</span></div></div>
+      </section>
+      <section class="demo-view demo-plugins" aria-label="Plugins">
+        <div class="demo-plugins-content"><div class="demo-page-heading"><div><h3>Plugins</h3><p>{t('Extend your local workspace with curated integrations.','Yerel çalışma alanınızı seçili entegrasyonlarla genişletin.')}</p></div></div><span class="demo-overline">{t('MEMORY','HAFIZA')}</span><article class="demo-plugin-card"><div class="demo-plugin-top"><div class="demo-plugin-mark"><Icon name="brain" size={26}/></div><div><h4>Equinox Brain</h4><p>Powered by Avenox Beyin</p></div><span class="demo-pill purple">{t('Vault linked','Kasa bağlı')}</span></div><p>{t('Connect a shared memory vault so your agents can recall project decisions, save durable notes and record completed work.','Ajanlarınızın proje kararlarını hatırlaması, kalıcı notlar ve tamamlanan işler kaydetmesi için ortak hafıza kasası bağlayın.')}</p><div class="demo-plugin-bottom"><span><Icon name="check" size={14}/>{t('Search enabled','Arama açık')}</span><span class="demo-outline">{t('Settings','Ayarlar')}</span></div></article><div class="demo-plugin-info"><Icon name="shield" size={20}/><div><strong>{t('Optional, with separate permissions.','İsteğe bağlı, ayrı izinlerle.')}</strong><p>{t('Memory access and writing are configurable. Private notes are excluded from agent retrieval.','Hafıza erişimi ve yazma ayarlanabilir. Gizli notlar ajan erişiminden hariç tutulur.')}</p></div></div></div>
+      </section>
     </div>
-    <div class="preview-switcher"><span>{t('Take a look around', 'İçeriye göz atın')}<Icon size={15} /></span><label for="preview-dashboard" class="dashboard-label">{t('Overview', 'Genel bakış')}</label><label for="preview-browser" class="browser-label">{t('Browser', 'Tarayıcı')}</label><label for="preview-access" class="access-label">{t('Access', 'Erişim')}</label></div>
   </fieldset>
-  <figcaption>{t('Illustrative Control Center preview. Example states, not a live connection to your computer.', 'Temsili Control Center önizlemesi. Örnek durumlar gösterilir; bilgisayarınıza canlı bağlantı kurulmaz.')}</figcaption>
+  <figcaption>{t('Interactive workspace illustration. Switch tabs and expand the example tool calls. Example data only, not a live connection. Your ChatGPT agent’s tools. On your computer.','Çalışma alanının etkileşimli temsili. Sekmeler arasında geçin ve örnek araç çağrılarını açın. Yalnızca örnek veriler, canlı bağlantı yok. ChatGPT ajanınızın araçları. Bilgisayarınızda.')}</figcaption>
 </figure>
