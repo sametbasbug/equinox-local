@@ -54,6 +54,7 @@ type RegistrarDependencies = {
   z: {string: () => unknown};
   extractTextContent: (result: unknown) => string;
   onInvocation?: (metric:InvocationMetric)=>unknown;
+  onInvocationStart?: (entry:Pick<InvocationMetric,"tool"|"operation">)=>void|(()=>void);
   resolveMetricOperation?: (name:string,input:unknown)=>string;
 };
 type GuardedOptions = {
@@ -74,6 +75,7 @@ type McpBoundaryOptions = {
   handler: InvocationHandler;
   mcpToolReplayGuard: ReplayGuard;
   onInvocation?: RegistrarDependencies["onInvocation"];
+  onInvocationStart?: RegistrarDependencies["onInvocationStart"];
   resolveMetricOperation?: RegistrarDependencies["resolveMetricOperation"];
 };
 type RegisterBoundaryOptions = {
@@ -204,6 +206,7 @@ function wrapAtMcpBoundary({
   handler,
   mcpToolReplayGuard,
   onInvocation,
+  onInvocationStart,
   resolveMetricOperation,
 }: McpBoundaryOptions): InvocationHandler {
   if (!exposeToMcp) return handler;
@@ -217,6 +220,8 @@ function wrapAtMcpBoundary({
       let payloadBytes:number|null=null;
       let operation=name;
       try{operation=resolveMetricOperation?.(name,args[0])??name;}catch{}
+      let finishLive:void|(()=>void)=undefined;
+      try{finishLive=onInvocationStart?.({tool:name,operation});}catch{}
       try{
         const raw=await handler(...args);
         const normalized=normalizeInvocationOutcome(raw,operation,args[0]);
@@ -233,6 +238,7 @@ function wrapAtMcpBoundary({
             durationMs:Math.max(0,Math.round(performance.now()-started)),payloadBytes,outcome,
             ...(invocationMetricContext.getStore()?.observedTaskId?{observedTaskId:invocationMetricContext.getStore()!.observedTaskId!}:{})});
         }catch{/* observability cannot break an owned invocation */}
+        finally{try{if(typeof finishLive==="function")finishLive();}catch{}}
       }
     }),
   });
@@ -256,6 +262,7 @@ export function createEquinoxLocalToolRegistrar({
   z,
   extractTextContent,
   onInvocation,
+  onInvocationStart,
   resolveMetricOperation,
 }: RegistrarDependencies = {} as RegistrarDependencies) {
   let registeredToolCount = 0;
@@ -380,6 +387,7 @@ export function createEquinoxLocalToolRegistrar({
       handler: guardedHandler,
       mcpToolReplayGuard,
       onInvocation,
+      onInvocationStart,
       resolveMetricOperation,
     });
 
@@ -420,6 +428,7 @@ export function createEquinoxLocalToolRegistrar({
       handler: guardedHandler,
       mcpToolReplayGuard,
       onInvocation,
+      onInvocationStart,
       resolveMetricOperation,
     });
 

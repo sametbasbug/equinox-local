@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Restore live tool-call and managed-session visibility in Activity; show canonical operation names, duration and outcomes without exposing arguments or output.
+
 - Move Brain index refresh and update checks into the settings card header for easier discovery.
 
 - Integrate reviewed Avenox Beyin 3.19.0 with compatible 3.17–3.19 vaults, consent-bound official update plans, improved privacy/secret filtering, and list/balanced memory retrieval.

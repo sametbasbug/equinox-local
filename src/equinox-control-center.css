@@ -543,6 +543,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .activity-summary dd:not(.activity-metric-note) { margin: 3px 0 1px; font-size: 25px; font-weight: 640; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
 .activity-metric-note { color: var(--muted); font-size: 11px; }
 .activity-panel { margin-top: 22px; }
+.live-activity-panel { margin: 0 0 22px; }
+.live-activity-panel .activity-empty { padding: 17px 0; text-align: left; }
+.activity-marker.is-live { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent); }
 .activity-timeline { display: grid; margin-top: 11px; border-top: 1px solid var(--line); }
 .activity-item { display: grid; grid-template-columns: 9px minmax(0, 1fr); gap: 13px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .activity-marker { width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--muted); }

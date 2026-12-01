@@ -357,7 +357,7 @@ const sections: Record<string, { title: string; summary?: string }> = {
   },
   activity: {
     title: "Activity",
-    summary: "Review recent runtime events and configuration changes.",
+    summary: "See live tool calls, managed sessions and recent runtime events.",
   },
 };
 
@@ -2298,29 +2298,24 @@ function renderBrowserPage() {
 }
 
 function activityTone(event: UiRemoteData) {
-  if (event?.severity === "critical" || event?.severity === "error") return "bad";
-  if (event?.severity === "warn") return "warn";
-  if (["healthy", "recovered", "completed"].includes(event?.status)) return "good";
+  if (event?.live) return "live";
+  if (event?.severity === "critical" || event?.severity === "error" || ["failed","reported_failure"].includes(event?.status)) return "bad";
+  if (event?.severity === "warn" || ["uncertain","partial"].includes(event?.status)) return "warn";
+  if (["healthy", "recovered", "completed","returned"].includes(event?.status)) return "good";
   return "neutral";
 }
 
-function renderActivity() {
-  const controlCenter = state.health?.controlCenter || {};
-  setText("request-count", String(controlCenter.requestCount ?? 0));
-  setText("mutation-count", String(controlCenter.mutationCount ?? 0));
-  setText("activity-event-count", String(state.activity.length));
-
-  const timeline = $("activity-timeline");
+const activityStatusLabels:Record<string,string>={running:"Running",returned:"Returned",reported_failure:"Failed",failed:"Failed",in_progress:"Continued after return",partial:"Partial result",uncertain:"Uncertain result",completed:"Completed"};
+function renderActivityRows(timeline:HTMLElement, events:UiRemoteData[],emptyText:string) {
   timeline.replaceChildren();
-  if (state.activity.length === 0) {
+  if (events.length === 0) {
     const empty = document.createElement("div");
     empty.className = "activity-empty";
-    empty.textContent = localizeUiText("No sanitized runtime events were recorded in the last six hours.");
+    empty.textContent = localizeUiText(emptyText);
     timeline.append(empty);
     return;
   }
-
-  for (const event of state.activity) {
+  for (const event of events) {
     const item = document.createElement("article");
     item.className = "activity-item";
     const marker = document.createElement("span");
@@ -2331,7 +2326,8 @@ function renderActivity() {
     const heading = document.createElement("div");
     heading.className = "activity-heading";
     const title = document.createElement("strong");
-    title.textContent = localizeRuntimeEventMessage(event.message || event.type || "Runtime event");
+    const invocation=event.type==="harness.invocation"||event.type==="mcp.active";
+    title.textContent = invocation?String(event.message||"MCP call"):localizeRuntimeEventMessage(event.message || event.type || "Runtime event");
     const time = document.createElement("time");
     time.dateTime = event.timestamp || "";
     time.textContent = formatDate(event.timestamp);
@@ -2339,14 +2335,30 @@ function renderActivity() {
     const meta = document.createElement("div");
     meta.className = "activity-meta";
     meta.append(
-      makeMiniBadge(event.component || "runtime"),
-      makeMiniBadge(event.type || "event"),
-      makeMiniBadge(event.status || event.severity || "info"),
+      makeMiniBadge(invocation?"MCP":event.component || "runtime"),
+      makeMiniBadge(activityStatusLabels[event.status]||event.status||event.severity||"info"),
     );
+    if(!invocation&&!event.live)meta.append(makeMiniBadge(event.type||"event"));
+    if(Number.isFinite(event.durationMs)){
+      const seconds=event.durationMs/1000;
+      meta.append(makeMiniBadge(seconds<1?`${Math.round(event.durationMs)} ms`:`${seconds.toFixed(1)} s`));
+    }
     body.append(heading, meta);
     item.append(marker, body);
     timeline.append(item);
   }
+}
+
+function renderActivity() {
+  const controlCenter = state.health?.controlCenter || {};
+  const active=state.activity.filter((event:UiRemoteData)=>event.live===true);
+  const recent=state.activity.filter((event:UiRemoteData)=>event.live!==true);
+  setText("request-count", String(controlCenter.requestCount ?? 0));
+  setText("mutation-count", String(controlCenter.mutationCount ?? 0));
+  setText("activity-event-count", String(recent.length));
+  setText("live-activity-count",String(active.length)+(active.length===30?"+":""));
+  renderActivityRows($("live-activity-timeline"),active,"No active local calls or sessions. The assistant may still be thinking.");
+  renderActivityRows($("activity-timeline"),recent,"No sanitized runtime events were recorded in the last six hours.");
 }
 
 function formatTurnBudgetDuration(ms: UiRemoteData) {

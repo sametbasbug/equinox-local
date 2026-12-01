@@ -111,7 +111,7 @@ function normalizeInvocationOutcome(result, operation, input) {
     }
     return { result, outcome };
 }
-function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, onInvocation, resolveMetricOperation, }) {
+function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, onInvocation, onInvocationStart, resolveMetricOperation, }) {
     if (!exposeToMcp)
         return handler;
     return (...args) => mcpToolReplayGuard.run({
@@ -125,6 +125,11 @@ function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, onI
             let operation = name;
             try {
                 operation = resolveMetricOperation?.(name, args[0]) ?? name;
+            }
+            catch { }
+            let finishLive = undefined;
+            try {
+                finishLive = onInvocationStart?.({ tool: name, operation });
             }
             catch { }
             try {
@@ -151,11 +156,18 @@ function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, onI
                         ...(invocationMetricContext.getStore()?.observedTaskId ? { observedTaskId: invocationMetricContext.getStore().observedTaskId } : {}) });
                 }
                 catch { /* observability cannot break an owned invocation */ }
+                finally {
+                    try {
+                        if (typeof finishLive === "function")
+                            finishLive();
+                    }
+                    catch { }
+                }
             }
         }),
     });
 }
-export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, onInvocation, resolveMetricOperation, } = {}) {
+export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, onInvocation, onInvocationStart, resolveMetricOperation, } = {}) {
     let registeredToolCount = 0;
     const registerBoundary = ({ name, config, inputSchema, registeredConfig, options, wrappedHandler, }) => {
         const exposeToMcp = options.mcpExposed ?? false;
@@ -247,6 +259,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             handler: guardedHandler,
             mcpToolReplayGuard,
             onInvocation,
+            onInvocationStart,
             resolveMetricOperation,
         });
         return registerBoundary({
@@ -286,6 +299,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             handler: guardedHandler,
             mcpToolReplayGuard,
             onInvocation,
+            onInvocationStart,
             resolveMetricOperation,
         });
         return registerBoundary({
