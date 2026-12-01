@@ -466,25 +466,7 @@ ${WORKSPACE_ROOT} [data-app-shell-main-surface] {
   --thread-content-max-width: 48rem !important;
   --thread-content-compact-max-width: 48rem !important;
   --thread-content-expanded-max-width: 52rem !important;
-  border-radius: 0 !important;
-  border: 0 !important;
-  --app-shell-main-content-border-width: 0px !important;
-  /* The feature-navigation surface now clips with logical corner variables,
-     independently of border-radius. Keep the native workspace seam square. */
-  --app-shell-main-surface-clip-start-radius: 0px !important;
-  --app-shell-main-surface-clip-end-radius: 0px !important;
-  --app-shell-main-surface-clip-radius: 0px !important;
-  --app-shell-main-surface-end-radius: 0px !important;
-  /* A feature-navigation pane also has an independent rounded clip. */
-  --pane-inner-radius: 0px !important;
   background: var(--eq-canvas) !important;
-}
-${WORKSPACE_ROOT} [data-app-shell-workspace] :has(> main[data-app-shell-main-surface]) {
-  --pane-radius: 0px !important;
-  --app-shell-window-radius: 0px !important;
-}
-${WORKSPACE_ROOT} [data-app-shell-frame][data-app-shell-trailing-sidebar-visible="false"] main[data-app-shell-main-surface] {
-  clip-path: inset(0) !important;
 }
 ${WORKSPACE_ROOT} [data-app-shell-titlebar] {
   background: var(--eq-chrome);
@@ -646,13 +628,6 @@ html:root[data-equinox-surface] [data-message-author-role="user"] :is(div,sectio
    two-row editor matches the Codex reference in both new and ongoing chats.
    Recent provider rollouts use hashed CSS modules; match the semantic body
    and the direct footer child containing its real editable input instead. */
-html:root[data-equinox-surface] form[data-chatgpt-composer] :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
-  background: var(--eq-editor) !important;
-  border: 1px solid var(--eq-border) !important;
-  border-radius: 17px !important;
-  box-shadow: var(--eq-editor-shadow) !important;
-  --composer-layout-surface-background: var(--eq-editor);
-}
 html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-body]:has([data-composer-footer-responsive][data-composer-rows="responsive"]) {
   height: auto !important;
 }
@@ -1035,16 +1010,70 @@ ${WORKSPACE_ROOT} #app-shell-sidebar .sidebar-navigation nav :is(a,button):focus
   outline: 2px solid var(--eq-accent);
   outline-offset: -1px;
 }
-html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
-  border-color: color-mix(in srgb, var(--eq-accent) 58%, var(--eq-border)) !important;
-}
 @media (max-width: 700px) {
   html:root[data-equinox-surface="thread"] { --eq-avatar-size: 36px; --eq-author-offset: 47px; }
 }
-/* Home suggestions remain real, selectable provider controls. Compact
-   only the ordinary small button lists below the composer; never restyle
-   a Work/onboarding takeover, attachment picker or arbitrary content. */
-html:root[data-equinox-surface] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover])):has(form[data-composer-placement="home"]) [class*="BelowComposer-"] :is(div,ul):has(> :is(button,a):nth-child(2)):not(:has(> :not(:is(button,a)))):not(:has(> :nth-child(5))) {
+
+`;
+// User-origin geometry overrides only. The provider can ship author-important
+// CSS and rename CSS modules independently of our releases. Anchor to observed
+// shell/composer semantics and bounded home groups rather than generated names.
+const SHELL_SCOPE = `${WORKSPACE_ROOT} [data-app-shell-frame]:has(#app-shell-sidebar)`;
+const SHELL_MAIN = ':is([data-app-shell-main-surface],main:has(form[data-chatgpt-composer],[data-equinox-role]),[role="main"]:has(form[data-chatgpt-composer],[data-equinox-role]))';
+const SHELL_LAYER = ':is(div,section):has([data-app-shell-main-surface],main form[data-chatgpt-composer],[role="main"] form[data-chatgpt-composer]):not(:has(#app-shell-sidebar))';
+const HOME_SCOPE = 'html:root[data-equinox-surface="home"] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover],[data-composer-expanded])):has(form[data-chatgpt-composer][data-composer-placement="home"])';
+const HOME_BELOW = `${HOME_SCOPE} :is([data-home-below-composer],[class*="BelowComposer-"])`;
+const HOME_ACTION = ':is(button,a[href],[role="button"])';
+const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}:nth-child(2)):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))`;
+const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]):nth-child(2) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION})))`;
+const LAYOUT_STYLE = String.raw `
+html:root[data-equinox-surface] form[data-chatgpt-composer] :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
+  background: var(--eq-editor) !important;
+  border: 1px solid var(--eq-border) !important;
+  border-radius: 17px !important;
+  box-shadow: var(--eq-editor-shadow) !important;
+  --composer-layout-surface-background: var(--eq-editor);
+}
+html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
+  border-color: color-mix(in srgb, var(--eq-accent) 58%, var(--eq-border)) !important;
+}
+${SHELL_SCOPE} {
+  --app-shell-window-radius: 0px !important;
+  --app-shell-rail-corner-radius: 0px !important;
+}
+${SHELL_SCOPE} :is(${SHELL_MAIN},${SHELL_LAYER}) {
+  --app-shell-main-content-border-width: 0px !important;
+  --app-shell-main-surface-clip-start-radius: 0px !important;
+  --app-shell-main-surface-clip-end-radius: 0px !important;
+  --app-shell-main-surface-clip-radius: 0px !important;
+  --app-shell-main-surface-end-radius: 0px !important;
+  --pane-radius: 0px !important;
+  --pane-inner-radius: 0px !important;
+  border-start-start-radius: 0 !important;
+  border-end-start-radius: 0 !important;
+  background-color: var(--eq-canvas) !important;
+}
+${SHELL_SCOPE} ${SHELL_MAIN} { border: 0 !important; }
+${SHELL_SCOPE} :is(${SHELL_MAIN},${SHELL_LAYER})::before,
+${SHELL_SCOPE} :is(${SHELL_MAIN},${SHELL_LAYER})::after {
+  border-start-start-radius: 0 !important;
+  border-end-start-radius: 0 !important;
+}
+${SHELL_SCOPE}:not([data-app-shell-trailing-sidebar-visible="true"]) :is(${SHELL_MAIN},${SHELL_LAYER}) {
+  border-radius: 0 !important;
+  clip-path: none !important;
+}
+${HOME_SCOPE} {
+  --thread-content-responsive-max-width: var(--eq-home-width) !important;
+  --thread-content-max-width: var(--eq-home-width) !important;
+  --thread-content-compact-max-width: var(--eq-home-width) !important;
+  --thread-content-expanded-max-width: var(--eq-home-width) !important;
+}
+${HOME_SCOPE} form[data-composer-placement="home"] {
+  width: min(100%, var(--eq-home-width)) !important;
+  margin-inline: auto !important;
+}
+${HOME_BELOW} :is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}) {
   display: flex !important;
   flex-direction: row !important;
   flex-wrap: wrap !important;
@@ -1052,51 +1081,78 @@ html:root[data-equinox-surface] [class~="group/home-composer-layout"]:not(:has([
   justify-content: center !important;
   gap: 6px !important;
   padding-block: 3px !important;
+  max-width: var(--eq-home-width) !important;
+  margin-inline: auto !important;
 }
-html:root[data-equinox-surface] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover])):has(form[data-composer-placement="home"]) [class*="BelowComposer-"] :is(div,ul):has(> :is(div,li):nth-child(2) > :is(button,a)):not(:has(> :not(:is(div,li)))):not(:has(> :nth-child(5))):not(:has(> :is(div,li) > :not(:is(button,a)))) {
-  display: flex !important;
-  flex-direction: row !important;
-  flex-wrap: wrap !important;
-  justify-content: center !important;
-  gap: 6px !important;
-  padding-block: 3px !important;
-}
-html:root[data-equinox-surface] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover])):has(form[data-composer-placement="home"]) [class*="BelowComposer-"] :is(button,a):has(> svg):not(:has(input,textarea)) {
-  min-height: 30px !important;
-  padding-block: 4px !important;
-  font-size: 12px !important;
-}
-html:root[data-equinox-surface] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover])):has(form[data-composer-placement="home"]) [class*="BelowComposer-"] :is(div,ul):has(> :is(button,a):nth-child(2)):not(:has(> :not(:is(button,a)))):not(:has(> :nth-child(5))) > :is(button,a) {
+/* Preserve the native actions and nested links. Only style the outer
+   suggestion controls, never buttons inside dialogs, menus or forms. */
+${HOME_BELOW} ${HOME_DIRECT_GROUP} > ${HOME_ACTION},
+${HOME_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${HOME_ACTION},
+${HOME_BELOW} :is(button,[role="button"]):not(:is(button,[role="button"],a[href]) *):not(:is(dialog,[role="dialog"],[role="menu"],form) *):not([aria-haspopup]):not(:has(input,textarea,select)) {
   width: auto !important;
-  min-width: 0;
+  max-width: 100% !important;
+  min-width: 0 !important;
   min-height: 32px !important;
   padding: 5px 10px !important;
   border: 1px solid var(--eq-border) !important;
   border-radius: 7px !important;
+  background-color: var(--eq-paper) !important;
   font-size: 12px !important;
+  white-space: normal !important;
 }
-@media (min-height: 460px) {
-  html:root[data-equinox-surface] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover], [data-composer-expanded])):has(form[data-composer-placement="home"]) [class*="StreamedComposer-"] {
+@media (min-width: 769px) and (min-height: 460px) {
+  ${HOME_SCOPE} > :is([class*="StreamedComposer-"],[class~="sm:home-composer-centered"]) {
     grid-template-rows: auto auto auto !important;
-    align-content: center;
-    row-gap: 15px;
-    padding-block: 18px 60px;
+    align-content: center !important;
+    row-gap: 15px !important;
+    padding-block: 18px 60px !important;
   }
-  html:root[data-equinox-surface] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover], [data-composer-expanded])):has(form[data-composer-placement="home"]) [class*="GreetingRegion-"] {
-    align-self: end;
+  ${HOME_SCOPE} :is([class*="GreetingRegion-"],[class~="sm:justify-end"]:has([data-equinox-greeting])) {
+    align-self: end !important;
     justify-content: center !important;
-    justify-self: center;
-    width: min(calc(100% - 32px), var(--eq-home-width));
+    justify-self: center !important;
+    width: min(calc(100% - 32px), var(--eq-home-width)) !important;
     padding: 0 0 5px !important;
   }
 }
-html:root[data-equinox-surface] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover], [data-composer-expanded])):has(form[data-composer-placement="home"]) {
-  --thread-content-max-width: var(--eq-home-width) !important;
-  --thread-content-compact-max-width: var(--eq-home-width) !important;
-  --thread-content-expanded-max-width: var(--eq-home-width) !important;
-}
-
 `;
+// Source-role diagnostics deliberately contain only geometry and known
+// structural markers: no message text, links, IDs, form values or account data.
+function inspectAssistantLayout() {
+    const surface = document.documentElement.getAttribute("data-equinox-surface");
+    if (surface !== "home" && surface !== "thread")
+        return null;
+    const visible = (e) => e.getClientRects().length > 0 && !e.closest('[hidden],[aria-hidden="true"]');
+    const composer = [...document.querySelectorAll('form[data-chatgpt-composer]')].find(visible);
+    const shell = composer?.closest('main,[role="main"],[data-app-shell-main-surface]') ??
+        document.querySelector('[data-app-shell-main-surface]');
+    const shape = (e, pseudo) => {
+        const style = getComputedStyle(e, pseudo), rect = e.getBoundingClientRect();
+        const clip = style.clipPath;
+        return {
+            tag: e.tagName,
+            markers: ["data-app-shell-frame", "data-app-shell-workspace-row", "data-app-shell-workspace", "data-app-shell-active-page", "data-app-shell-main-surface", "data-app-shell-page-surface", "data-home-below-composer", "data-composer-body"].filter(a => e.hasAttribute(a)),
+            rect: [rect.x, rect.y, rect.width, rect.height].map(n => Math.round(n)),
+            radius: [style.borderTopLeftRadius, style.borderBottomLeftRadius].map(n => parseFloat(n) || 0),
+            clip: clip === "none" ? "none" : /^inset\([0-9.% px(),-]*(?:round[0-9.% px(),-]*)?\)(?: (?:padding|border)-box)?$/u.test(clip) ? clip : "other",
+            background: /^rgba?\([0-9., ]+\)$/u.test(style.backgroundColor) ? style.backgroundColor : "other",
+            display: ["flex", "grid", "block", "contents", "none", "inline-flex"].includes(style.display) ? style.display : "other",
+            ...(pseudo ? { painted: style.content !== "none" && style.content !== "normal" } : {}),
+        };
+    };
+    const layers = [];
+    for (let e = shell; e && e !== document.body && layers.length < 12; e = e.parentElement) {
+        layers.push({ self: shape(e), before: shape(e, "::before"), after: shape(e, "::after") });
+    }
+    const below = document.querySelector('[data-home-below-composer],[class*="BelowComposer-"]');
+    const actions = below ? [...below.querySelectorAll('button,a[href],[role="button"]')].filter(visible).slice(0, 8).map(e => {
+        const parents = [];
+        for (let p = e.parentElement; p && p !== below && parents.length < 5; p = p.parentElement)
+            parents.push({ tag: p.tagName, children: p.children.length, shape: shape(p) });
+        return { self: shape(e), parents };
+    }) : [];
+    return { surface, layers, composer: composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')) : null, below: below ? shape(below) : null, actions };
+}
 // The isolated world owns only the gate's presentation. No credentials,
 // account data, provider requests or app IPC are read or intercepted.
 function renderAssistantSignInGate(language, accent) {
@@ -1634,6 +1690,7 @@ function decorateProviderIdentity(update, generation) {
 }
 export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity = { name: "", avatar: null }, initialAccent = "#8B6CF0", composition = "portrait", onLoadState = () => { }, onBudget = () => { }, diagnoseActivity = false, history, onConversationChanged = () => { }) {
     let language = initialLanguage;
+    const layoutDiagnostics = new Set();
     const isolated = session.fromPartition("persist:equinox-chatgpt-web-pilot");
     // Electron's default UA adds a non-browser product token to the actual
     // Chromium build. Use that Chromium build's normal browser UA for this
@@ -1908,6 +1965,21 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             }, 20_000).unref();
         }
         const [identityReady] = await Promise.all([decorated, activityReady]);
+        if (diagnoseActivity && update && identityReady) {
+            setTimeout(() => {
+                if (view.webContents.isDestroyed() || decorationGeneration !== revision || !chatVisible)
+                    return;
+                void view.webContents.executeJavaScriptInIsolatedWorld(1002, [{ code: "(" + inspectAssistantLayout.toString() + ")()" }]).then(value => {
+                    if (!value || (value.surface !== "home" && value.surface !== "thread") || layoutDiagnostics.has(value.surface))
+                        return;
+                    const serialized = JSON.stringify(value);
+                    if (serialized.length > 18000)
+                        return;
+                    layoutDiagnostics.add(value.surface);
+                    console.info("[Equinox Assistant Layout]", serialized);
+                }).catch(() => { });
+            }, 3_000).unref();
+        }
         return identityReady && decorationGeneration === revision;
     };
     view.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
@@ -1923,7 +1995,10 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     });
     view.webContents.on("dom-ready", () => {
         if (!view.webContents.isDestroyed() && isChatGPTOrigin(view.webContents.getURL())) {
-            providerStyleReady = view.webContents.insertCSS(STYLE).then(async () => { await syncSignInGate(); return true; }, () => false);
+            providerStyleReady = Promise.all([
+                view.webContents.insertCSS(STYLE),
+                view.webContents.insertCSS(LAYOUT_STYLE, { cssOrigin: "user" }),
+            ]).then(async () => { await syncSignInGate(); return true; }, () => false);
         }
     });
     view.webContents.on("did-finish-load", () => {
