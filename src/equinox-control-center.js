@@ -590,6 +590,8 @@ function switchSection(section, { remember = false } = {}) {
         return;
     const changed = state.activeSection !== section;
     state.activeSection = section;
+    if (section === "activity" && changed)
+        void refreshUsageDashboard();
     if (section !== "chat") {
         closeBrainReview();
         closeAssistantTaskPanel();
@@ -2293,7 +2295,70 @@ function renderActivityRows(timeline, events, emptyText) {
         timeline.append(item);
     }
 }
+let usageDashboardBusy = false;
+let usageDashboardEpoch = 0;
+let usageDashboardData = null;
+let usageDashboardError = "";
+function renderUsageDashboard() {
+    const value = usageDashboardData, local = value?.local, reviewer = value?.reviewer;
+    const number = (n) => typeof n === "number" && Number.isFinite(n) ? new Intl.NumberFormat(state.language === "tr" ? "tr-TR" : "en-US").format(n) : "—";
+    $("usage-refresh").disabled = usageDashboardBusy;
+    $("usage-window").disabled = usageDashboardBusy;
+    for (const [id, n] of [["calls", local?.calls], ["failures", local?.reportedFailures], ["uncertain", local?.uncertain], ["replays", local?.replaySuppressed], ["input-tokens", reviewer?.total?.inputTokens], ["output-tokens", reviewer?.total?.outputTokens], ["total-tokens", reviewer?.total?.totalTokens]])
+        setText("usage-" + id, number(n));
+    setText("usage-duration", typeof local?.durationMs === "number" ? formatTurnBudgetDuration(local.durationMs) : "—");
+    setText("usage-payload", typeof local?.payloadBytes === "number" ? number(Math.round(local.payloadBytes / 1024)) + " KB" : "—");
+    setText("usage-status", usageDashboardBusy ? "Reading usage measurements…" : usageDashboardError || (!value ? "Refresh to load usage measurements." : localizeUiText("Observed") + ": " + formatDate(value.observedAt) + " · " + formatDate(local?.from) + " – " + formatDate(local?.to)));
+    setText("usage-reviewer-coverage", reviewer ? number(reviewer.reported) + " / " + number(reviewer.completed) + " " + localizeUiText("retained review receipts with reported usage") + (reviewer.latestAt ? " · " + localizeUiText("Latest receipt") + ": " + formatDate(reviewer.latestAt) : "") + (reviewer.reported === 0 ? " · " + localizeUiText("Token counts unavailable") : "") : "No provider-reported token measurements loaded.");
+    const operations = $("usage-operations"), models = $("usage-models");
+    operations.replaceChildren();
+    models.replaceChildren();
+    function row(target, name, detail) {
+        const item = document.createElement("div");
+        item.className = "usage-operation";
+        const title = document.createElement("strong"), count = document.createElement("small");
+        title.textContent = name;
+        count.textContent = detail;
+        item.append(title, count);
+        target.append(item);
+    }
+    for (const item of (local?.operations ?? []).slice(0, 5))
+        row(operations, String(item.operation), number(item.calls) + " " + localizeUiText("calls") + " · " + formatTurnBudgetDuration(item.durationMs));
+    for (const item of (reviewer?.models ?? []).slice(0, 10))
+        row(models, String(item.model), number(item.totalTokens) + " " + localizeUiText("tokens") + " · " + number(item.responses) + " " + localizeUiText("responses"));
+    operations.hidden = !operations.childElementCount;
+    models.hidden = !models.childElementCount;
+}
+async function refreshUsageDashboard() {
+    if (usageDashboardBusy || state.activeSection !== "activity")
+        return;
+    const epoch = ++usageDashboardEpoch, windowMinutes = Number($("usage-window").value);
+    usageDashboardBusy = true;
+    usageDashboardError = "";
+    renderUsageDashboard();
+    try {
+        const result = await mutationJson("/api/v1/workspace/usage", "POST", { windowMinutes });
+        if (epoch !== usageDashboardEpoch)
+            return;
+        if (result.usage?.local?.windowMinutes !== windowMinutes)
+            throw new Error("Usage response did not match the selected window.");
+        usageDashboardData = result.usage;
+    }
+    catch {
+        if (epoch === usageDashboardEpoch) {
+            usageDashboardData = null;
+            usageDashboardError = localizeUiText("Usage dashboard is unavailable.");
+        }
+    }
+    finally {
+        if (epoch === usageDashboardEpoch) {
+            usageDashboardBusy = false;
+            renderUsageDashboard();
+        }
+    }
+}
 function renderActivity() {
+    renderUsageDashboard();
     const controlCenter = state.health?.controlCenter || {};
     const active = state.activity.filter((event) => event.live === true);
     const recent = state.activity.filter((event) => event.live !== true);
@@ -6853,6 +6918,9 @@ function bindEvents() {
     $("brain-review-toggle").addEventListener("click", toggleBrainReview);
     $("task-history-details").addEventListener("toggle", () => { void refreshTaskHistory(); });
     $("task-history-refresh").addEventListener("click", () => { void refreshTaskHistory(); });
+    $("usage-refresh").addEventListener("click", () => void refreshUsageDashboard());
+    $("usage-window").addEventListener("change", () => { usageDashboardData = null; void refreshUsageDashboard(); });
+    $("assistant-usage-open").addEventListener("click", () => switchSection("activity", { remember: true }));
     $("terminal-dock-toggle").addEventListener("click", toggleTerminalDock);
     $("terminal-dock-close").addEventListener("click", () => { closeTerminalDock(); $("terminal-dock-toggle").focus(); });
     $("terminal-dock-refresh").addEventListener("click", () => void refreshTerminalDock());

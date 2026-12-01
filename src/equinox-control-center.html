@@ -961,6 +961,7 @@
                 <div><dt>Delivery failures</dt><dd id="assistant-task-delivery-failed">—</dd></div>
               </dl>
               <p class="panel-note">Local measurements, not model token usage.</p>
+              <button id="assistant-usage-open" class="button secondary compact" type="button">Usage dashboard</button>
             </section>
           </aside>
         </div>
@@ -1293,6 +1294,45 @@
       </section>
 
       <section id="section-activity" class="page-section" aria-labelledby="section-title" hidden>
+        <section class="activity-panel usage-dashboard" aria-labelledby="usage-dashboard-heading">
+          <div class="panel-header usage-dashboard-header">
+            <div><h3 id="usage-dashboard-heading">Usage dashboard</h3><p class="panel-note">Retained local measurements and provider-reported receipts</p></div>
+            <div class="usage-controls"><label class="field"><span>Time window</span><select id="usage-window"><option value="60">Last hour</option><option value="1440">Last 24 hours</option></select></label><button id="usage-refresh" class="button secondary compact" type="button">Refresh</button></div>
+          </div>
+          <p id="usage-status" class="panel-note" role="status">Refresh to load usage measurements.</p>
+          <div class="usage-section">
+            <div class="usage-section-heading"><h4>Local MCP activity</h4><span class="mini-badge">Local runtime</span></div>
+            <dl class="usage-metrics">
+              <div><dt>MCP executions</dt><dd id="usage-calls">—</dd></div>
+              <div><dt>Execution time</dt><dd id="usage-duration">—</dd></div>
+              <div><dt>Result payload</dt><dd id="usage-payload">—</dd></div>
+              <div><dt>Reported failures</dt><dd id="usage-failures">—</dd></div>
+              <div><dt>Uncertain outcomes</dt><dd id="usage-uncertain">—</dd></div>
+              <div><dt>Replays suppressed</dt><dd id="usage-replays">—</dd></div>
+            </dl>
+            <p class="panel-note">All conversations. Serialized result bytes are not tokens or network traffic; execution durations may overlap. Older events may have expired.</p>
+            <div id="usage-operations" class="usage-operations" hidden></div>
+          </div>
+          <div class="usage-section">
+            <div class="usage-section-heading"><h4>Reviewer token usage</h4><span class="mini-badge">OpenAI API receipts</span></div>
+            <dl class="usage-metrics">
+              <div><dt>Input tokens</dt><dd id="usage-input-tokens">—</dd></div>
+              <div><dt>Output tokens</dt><dd id="usage-output-tokens">—</dd></div>
+              <div><dt>Total tokens</dt><dd id="usage-total-tokens">—</dd></div>
+            </dl>
+            <p id="usage-reviewer-coverage" class="panel-note">No provider-reported token measurements loaded.</p>
+            <div id="usage-models" class="usage-operations" hidden></div>
+            <p class="panel-note">Latest retained completed review per task, within the selected window. Replaced, expired, failed and interrupted receipts are not billing totals.</p>
+          </div>
+          <div class="usage-section">
+            <div class="usage-section-heading"><h4>Provider quota and limits</h4><span class="mini-badge">Unavailable</span></div>
+            <div class="usage-quota-list">
+              <div><strong>ChatGPT</strong><span>Unavailable</span></div><div><strong>OpenAI API</strong><span>Unavailable</span></div>
+              <div><strong>Codex</strong><span>Unavailable</span></div><div><strong>Claude</strong><span>Unavailable</span></div>
+            </div>
+            <p class="panel-note">No authorized quota source is connected. No hidden provider endpoints or other agents' log files are read. Unavailable does not mean zero.</p>
+          </div>
+        </section>
         <section class="activity-panel live-activity-panel" aria-labelledby="live-activity-heading">
           <div class="panel-header"><h3 id="live-activity-heading">Live activity</h3><span id="live-activity-count" class="mini-badge">—</span></div>
           <p class="panel-note">Running tool calls and managed sessions. Command arguments and output are not shown here.</p>

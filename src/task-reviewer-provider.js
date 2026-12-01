@@ -51,7 +51,8 @@ export function parseReviewerResponse(value) {
     const result = object(JSON.parse(text));
     if (Object.keys(result).some(key => !["summary", "limitations", "findings"].includes(key)))
         throw new Error("Unexpected reviewer result fields.");
-    return normalizeReviewResult({ ...result, reportedModel: response.model });
+    const usage = response.usage && typeof response.usage === "object" && !Array.isArray(response.usage) ? response.usage : null;
+    return normalizeReviewResult({ ...result, reportedModel: response.model, ...(usage ? { usage: { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, totalTokens: usage.total_tokens } } : {}) });
 }
 export async function runReviewerInference(reviewer, signal, { getProfiles = getAuthenticatedHttpProfiles, request = authenticatedHttpRequest, fetchImpl = globalThis.fetch } = {}) {
     if (reviewer.status !== "running" || !reviewer.profileId || !reviewer.model)

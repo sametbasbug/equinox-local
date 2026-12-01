@@ -2,7 +2,8 @@ import {sanitizeWorkflowOutput} from "./workflow-security.js";
 // A reviewer is an isolated inference request over an explicitly reviewed
 // text packet. It is not a ChatGPT browser session or an MCP tool caller.
 export type ReviewFinding={severity:"high"|"medium"|"low"|"info";title:string;evidence:string;recommendation:string};
-export type ReviewResult={summary:string;findings:ReviewFinding[];limitations:string;reportedModel:string};
+export type ReviewerUsage={inputTokens:number;outputTokens:number;totalTokens:number};
+export type ReviewResult={summary:string;findings:ReviewFinding[];limitations:string;reportedModel:string;usage?:ReviewerUsage};
 export type ReviewStatus="pending"|"running"|"completed"|"unavailable"|"timeout"|"interrupted"|"dismissed";
 export type ReviewDisposition={note:string;decisions:{decision:"addressed"|"deferred"|"not_applicable";note:string}[];checkpointRevision:number;savedAt:string};
 export type TaskReviewer={
@@ -26,11 +27,18 @@ export function assertReviewPacketSafe(purpose:string,evidence:string):void{
     /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/u.test(packet))
     throw new Error("Review packet may contain credentials. Remove them before submitting.");
 }
+export function normalizeReviewerUsage(value:unknown):ReviewerUsage|undefined{
+  if(!value||typeof value!=="object"||Array.isArray(value))return undefined;
+  const u=value as ReviewerUsage;
+  if(![u.inputTokens,u.outputTokens,u.totalTokens].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100_000_000)||u.totalTokens!==u.inputTokens+u.outputTokens)return undefined;
+  return {inputTokens:u.inputTokens,outputTokens:u.outputTokens,totalTokens:u.totalTokens};
+}
 export function normalizeReviewResult(value:unknown):ReviewResult{
   if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("Reviewer result is invalid.");
   const r=value as ReviewResult;
   if(!Array.isArray(r.findings)||r.findings.length>6)throw new Error("Reviewer findings are invalid.");
-  return {summary:reviewText(r.summary,1000,"Review summary"),limitations:reviewText(r.limitations,800,"Review limitations"),reportedModel:reviewText(r.reportedModel,120,"Reported model"),
+  const usage=normalizeReviewerUsage(r.usage);
+  return {...(usage?{usage}:{}),summary:reviewText(r.summary,1000,"Review summary"),limitations:reviewText(r.limitations,800,"Review limitations"),reportedModel:reviewText(r.reportedModel,120,"Reported model"),
     findings:r.findings.map(f=>{
       if(!f||!["high","medium","low","info"].includes(f.severity))throw new Error("Review finding severity is invalid.");
       return {severity:f.severity,title:reviewText(f.title,160,"Finding title"),evidence:reviewText(f.evidence,500,"Finding evidence"),recommendation:reviewText(f.recommendation,500,"Finding recommendation")};

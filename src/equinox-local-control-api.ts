@@ -21,7 +21,7 @@ type ControlApiOptions={
   configManager:ConfigManagerBoundary;
   getStatus?:Callback;getTurnBudget?:Callback|null;updateTurnBudget?:Callback|null;
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
-  getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
+  getWorkspaceUsage?:Callback|null;getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
   getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
   resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;updateTaskAdmission?:Callback|null;updateTaskWorker?:Callback|null;updateTaskGoal?:Callback|null;updateTaskReviewer?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
@@ -300,6 +300,7 @@ export function createEquinoxLocalControlApi({
   getDoctorStatus = async () => ({}),
   getDoctorRepairs = null,
   applyDoctorRepair = null,
+  getWorkspaceUsage = null,
   getWorkspaceReview = null,
   getTerminalDock = null,readTerminalDock = null,stopTerminalDock = null,
   getActivity = async () => [],
@@ -401,6 +402,13 @@ export function createEquinoxLocalControlApi({
     send: ControlDispatchSend,
   ): Promise<void> => {
     try {
+      if(method==="POST"&&pathname==="/api/v1/workspace/usage"){
+        authorizeMutation();
+        if(typeof getWorkspaceUsage!=="function")throw Object.assign(new Error("Usage dashboard is unavailable."),{statusCode:503});
+        const body=validateExactObject(await readBody(),["windowMinutes"],"Usage dashboard");
+        if(![60,1440].includes(body.windowMinutes))throw badRequest("Unsupported usage time window.");
+        send(200,{ok:true,usage:await getWorkspaceUsage(body)});return;
+      }
       if(method==="GET"&&pathname==="/api/v1/workspace/terminals"){
         if(typeof getTerminalDock!=="function")throw Object.assign(new Error("Terminal Dock is unavailable."),{statusCode:503});
         send(200,{ok:true,dock:await getTerminalDock()});return;
@@ -1176,7 +1184,7 @@ const UI_READ_PATHS = new Set([
 ]);
 const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
   POST: new Set([
-    "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
+    "/api/v1/workspace/usage", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
     "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
     "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",
     "/api/v1/update/apply", "/api/v1/uninstall", "/api/v1/folder-picker",

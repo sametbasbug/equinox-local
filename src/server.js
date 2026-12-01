@@ -1,3 +1,4 @@
+import { summarizeReviewerUsage } from "./workspace-usage.js";
 import { createWorkspaceTerminalDock } from "./workspace-terminal-dock.js";
 import { createWorkspaceReview } from "./workspace-review.js";
 import { createTaskReviewerController } from "./task-reviewer-controller.js";
@@ -2318,6 +2319,12 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     const workspaceTerminalDock = createWorkspaceTerminalDock({ processManager, terminalManager });
     equinoxLocalControlApi = createEquinoxLocalControlApi({
         configManager: equinoxLocalConfigManager,
+        getWorkspaceUsage: async ({ windowMinutes }) => {
+            const local = await getHarnessAnalytics(windowMinutes);
+            const tasks = await taskCapsuleStore.list({ limit: 50 });
+            const reviewer = summarizeReviewerUsage(tasks, Date.parse(local.from), Date.parse(local.to));
+            return { observedAt: new Date().toISOString(), local, reviewer, providerQuota: { chatgpt: "unavailable", openaiApi: "unavailable", codex: "unavailable", claude: "unavailable" } };
+        },
         getWorkspaceReview: workspaceReview.review,
         getTerminalDock: workspaceTerminalDock.list,
         readTerminalDock: workspaceTerminalDock.read,

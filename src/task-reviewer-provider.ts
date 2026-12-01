@@ -48,7 +48,8 @@ export function parseReviewerResponse(value:unknown):ReviewResult{
   if(!text.trim()||text.length>18000)throw new Error("Reviewer output is empty or exceeds its bound.");
   const result=object(JSON.parse(text));
   if(Object.keys(result).some(key=>!["summary","limitations","findings"].includes(key)))throw new Error("Unexpected reviewer result fields.");
-  return normalizeReviewResult({...result,reportedModel:response.model});
+  const usage=response.usage&&typeof response.usage==="object"&&!Array.isArray(response.usage)?response.usage as Record<string,unknown>:null;
+  return normalizeReviewResult({...result,reportedModel:response.model,...(usage?{usage:{inputTokens:usage.input_tokens,outputTokens:usage.output_tokens,totalTokens:usage.total_tokens}}:{})});
 }
 export async function runReviewerInference(
   reviewer:TaskReviewer,signal:AbortSignal,

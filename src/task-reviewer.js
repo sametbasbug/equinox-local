@@ -14,13 +14,22 @@ export function assertReviewPacketSafe(purpose, evidence) {
         /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/u.test(packet))
         throw new Error("Review packet may contain credentials. Remove them before submitting.");
 }
+export function normalizeReviewerUsage(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return undefined;
+    const u = value;
+    if (![u.inputTokens, u.outputTokens, u.totalTokens].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 100_000_000) || u.totalTokens !== u.inputTokens + u.outputTokens)
+        return undefined;
+    return { inputTokens: u.inputTokens, outputTokens: u.outputTokens, totalTokens: u.totalTokens };
+}
 export function normalizeReviewResult(value) {
     if (!value || typeof value !== "object" || Array.isArray(value))
         throw new Error("Reviewer result is invalid.");
     const r = value;
     if (!Array.isArray(r.findings) || r.findings.length > 6)
         throw new Error("Reviewer findings are invalid.");
-    return { summary: reviewText(r.summary, 1000, "Review summary"), limitations: reviewText(r.limitations, 800, "Review limitations"), reportedModel: reviewText(r.reportedModel, 120, "Reported model"),
+    const usage = normalizeReviewerUsage(r.usage);
+    return { ...(usage ? { usage } : {}), summary: reviewText(r.summary, 1000, "Review summary"), limitations: reviewText(r.limitations, 800, "Review limitations"), reportedModel: reviewText(r.reportedModel, 120, "Reported model"),
         findings: r.findings.map(f => {
             if (!f || !["high", "medium", "low", "info"].includes(f.severity))
                 throw new Error("Review finding severity is invalid.");
