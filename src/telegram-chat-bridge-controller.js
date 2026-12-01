@@ -337,6 +337,7 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
             let promptSubmitted = false;
             let lastComposerError = null;
             let lastSendReason = "not_ready";
+            let missingSendRefRecovered = false;
             const readyDeadline = Date.now() + 12_000;
             const inspectComposer = async () => {
                 const result = await callContext("user", "eval", {
@@ -381,6 +382,8 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
               :String(clone.textContent||'').trim()):'';
             return {
               present: Boolean(composer),
+              newChatRoot: location.origin === 'https://chatgpt.com' && location.pathname === '/',
+              hasTurns: Boolean(document.querySelector('[data-message-author-role="user"], [data-message-author-role="assistant"]')),
               validMark,
               validFile:validFiles,
               text: exactText,
@@ -395,12 +398,17 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
             };
             while (Date.now() < readyDeadline && !promptSubmitted) {
                 const before = await inspectComposer();
-                if (before.generationActive)
-                    throw taskChatNotStarted("ChatGPT task-chat found an unexpected active generation before submit.");
+                if (before.newChatRoot === false || before.hasTurns || before.generationActive) {
+                    throw new Error("The newly created ChatGPT tab is no longer an unused composer; inspect it before starting another chat.");
+                }
+                if (!before.present || before.newChatRoot !== true) {
+                    await sleep(150);
+                    continue;
+                }
                 if (before.validMark !== true || before.validFile !== true)
                     throw taskChatNotStarted("ChatGPT first-message provider tool or file changed before submit.");
-                if (before.text && before.text !== prompt) {
-                    throw taskChatNotStarted("ChatGPT task-chat composer contains unexpected text before submit.");
+                if ((before.text && before.text !== prompt) || (missingSendRefRecovered && before.text !== prompt)) {
+                    throw new Error("ChatGPT task-chat composer contains unexpected or changed text; inspect the candidate tab.");
                 }
                 if (before.text !== prompt) {
                     if (tool || attachments.length)
@@ -449,9 +457,10 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
                         lastComposerError = error;
                     }
                     const afterInput = await inspectComposer();
-                    if (afterInput.generationActive)
-                        throw taskChatNotStarted("ChatGPT task-chat found an unexpected active generation after composer input.");
-                    if (afterInput.text === prompt) {
+                    if (afterInput.newChatRoot === false || afterInput.hasTurns || afterInput.generationActive) {
+                        throw new Error("The newly created ChatGPT tab changed during composer input; inspect it before starting another chat.");
+                    }
+                    if (afterInput.text === prompt && afterInput.newChatRoot === true) {
                         // The prompt is present in the current live composer. A stale/actionability error from
                         // the old ref is harmless here because no submit boundary has been crossed yet.
                     }
@@ -500,6 +509,11 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
               const text=clone?(paragraphs.length&&paragraphs.every(node=>node.tagName==='P')
                 ?paragraphs.map(node=>String(node.textContent||'')).join('\\n').trim()
                 :String(clone.textContent||'').trim()):'';
+              if (location.origin !== 'https://chatgpt.com' || location.pathname !== '/'
+                || document.querySelector('[data-message-author-role="user"], [data-message-author-role="assistant"]')
+                || [...document.querySelectorAll('button[data-testid="stop-button"]')].some(isVisible)) {
+                return { ready: false, reason: "new_chat_changed", name: null, text };
+              }
               if (!composer) return { ready: false, reason: editors.length > 1 ? "composer_ambiguous" : "composer_missing", name: null, text };
               if(!validMark)return{ready:false,reason:"tool_changed",name:null,text};
               if(${JSON.stringify(attachments.length > 0)}){
@@ -530,6 +544,9 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
                     const candidate = readiness?.value;
                     if (candidate?.ready !== true) {
                         lastSendReason = candidate?.reason || "not_ready";
+                        if (lastSendReason === "new_chat_changed" || (missingSendRefRecovered && candidate?.text !== prompt)) {
+                            throw new Error("ChatGPT new-chat identity or staged prompt changed; inspect the candidate tab.");
+                        }
                         if (["composer_missing", "composer_empty"].includes(lastSendReason)) {
                             composerReset = true;
                             break;
@@ -555,24 +572,52 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
                     const matches = candidate.name
                         ? buttons.filter((item) => String(item?.name || "").trim() === candidate.name)
                         : [];
-                    if (matches.length !== 1) {
+                    if (sendSnapshot?.refContextValid === false || matches.length !== 1) {
                         lastSendReason = matches.length > 1 ? "send_button_ambiguous" : "send_button_ref_missing";
                         await sleep(100);
                         continue;
                     }
+                    agentControl.assertMutationAllowed("telegram_task_chat_create");
+                    const liveContext = browserBridge.snapshot()?.contexts?.user;
+                    if (!liveContext?.ready || (liveContext.extension?.instanceId || liveContext.host?.instanceId) !== instanceId) {
+                        throw new Error("Your Browser identity changed before new-chat submit.");
+                    }
                     submitAttemptUncertain = true;
-                    const clickResult = await callContext("user", "click", { tabId: createdTabId, ref: matches[0].ref }, 8_000);
-                    submitAttemptUncertain = false;
+                    let clickResult;
+                    try {
+                        clickResult = await callContext("user", "click", { tabId: createdTabId, ref: matches[0].ref }, 8_000);
+                    }
+                    catch (error) {
+                        // The Browser click implementation throws this exact lookupRef error
+                        // before dispatch; dispatch errors return structured uncertainty.
+                        // Re-observe once, not after a timeout or unknown transport outcome.
+                        if (missingSendRefRecovered || errorMessage(error) !== "No active snapshot refs for this tab. Take a new snapshot first.")
+                            throw error;
+                        submitAttemptUncertain = false;
+                        missingSendRefRecovered = true;
+                        const staged = await inspectComposer();
+                        if (staged.newChatRoot !== true || !staged.present || staged.hasTurns || staged.generationActive
+                            || staged.text !== prompt || !staged.validMark || !staged.validFile) {
+                            throw new Error("ChatGPT new-chat composer changed after pre-dispatch reference loss; inspect the candidate tab.");
+                        }
+                        lastSendReason = "send_ref_lost_before_dispatch";
+                        await sleep(100);
+                        continue;
+                    }
+                    if (clickResult?.outcomeUncertain === true) {
+                        throw new Error("ChatGPT task-chat send-button click outcome is uncertain.");
+                    }
                     if (clickResult?.actionDispatched === true || clickResult?.primaryActionSucceeded === true) {
                         submitBoundaryCrossed = true;
+                        submitAttemptUncertain = false;
                         clicked = true;
                         break;
                     }
-                    if (clickResult?.outcomeUncertain === true) {
-                        submitAttemptUncertain = true;
-                        throw new Error("ChatGPT task-chat send-button click outcome is uncertain.");
+                    if (clickResult?.actionDispatched !== false || clickResult?.primaryActionSucceeded !== false || clickResult.blockedByDialog) {
+                        throw new Error("ChatGPT task-chat send-button click was not confirmed or needs attention.");
                     }
-                    lastSendReason = clickResult?.actionabilityReason || "send_button_not_dispatched";
+                    submitAttemptUncertain = false;
+                    lastSendReason = clickResult.actionabilityReason || "send_button_not_dispatched";
                     await sleep(100);
                 }
                 if (clicked) {
@@ -588,6 +633,8 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
                 await sleep(150);
             }
             if (!promptSubmitted) {
+                if (missingSendRefRecovered)
+                    throw new Error("New-chat send did not stabilize after pre-dispatch reference loss; inspect the candidate tab.");
                 throw taskChatNotStarted("ChatGPT task-chat composer/send control did not remain stable long enough to submit the Task prompt" + (lastComposerError ? ": " + errorMessage(lastComposerError).slice(0, 120) : lastSendReason ? ` (${lastSendReason}).` : "."));
             }
             // A fresh ChatGPT conversation may finish the first assistant turn before
