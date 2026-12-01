@@ -1,3 +1,8 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import {randomUUID} from "node:crypto";
+import {assertDesktopScreenshotRoot, DESKTOP_CAPTURE_MARKER, DESKTOP_CAPTURE_MARKER_CONTENT} from "./equinox-local-workspace-runtime.js";
 import type * as zod from "zod/v4";
 
 type DesktopStatus = {
@@ -78,6 +83,7 @@ type RegisterDesktopOptions = {
   desktopBridge?: DesktopBridge | null;
   peekabooBridge?: DesktopBridge | null;
   desktopLabel?: string | null;
+  desktopScreenshotRoot: string;
   withMutationLocks: (scopes: ["desktop"], callback: () => Promise<unknown>) => Promise<unknown>;
   normalizeChromeToolResult: (result: unknown) => DesktopMcpResult;
   extractTextContent: (result: DesktopMcpResult) => string;
@@ -168,6 +174,7 @@ export function registerDesktopGatewayTools({
   desktopBridge = null,
   peekabooBridge = null,
   desktopLabel = null,
+  desktopScreenshotRoot,
   withMutationLocks,
   normalizeChromeToolResult,
   extractTextContent,
@@ -180,6 +187,53 @@ export function registerDesktopGatewayTools({
   if (!bridge) throw new Error("Desktop bridge is required.");
   const resolvedDesktopLabel = desktopLabel ?? bridge.label ?? "Desktop";
   const isPeekaboo = resolvedDesktopLabel === "macOS desktop";
+  const outputField=(operation:string)=>isPeekaboo?(operation==="see"?"path":operation==="capture"?"output_dir":null):operation==="screenshot"?"output":null;
+  const isWithin=(root:string,target:string)=>{
+    const relative=path.relative(root,target);
+    return relative===""||(!path.isAbsolute(relative)&&relative!==".."&&!relative.startsWith(".."+path.sep));
+  };
+  // Resolve existing ancestors too: a user-chosen symlink alias must not
+  // accidentally place a durable export in the managed ephemeral namespace.
+  async function resolveOutputLocation(target:string):Promise<string>{
+    try{return await fs.realpath(target);}
+    catch(error){
+      if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;
+      const existing=await fs.lstat(target).catch((failure:NodeJS.ErrnoException)=>{if(failure.code==="ENOENT")return null;throw failure;});
+      if(existing?.isSymbolicLink())throw new Error("Screenshot output cannot use a dangling symbolic link.");
+      const parent=path.dirname(target);
+      if(parent===target)throw error;
+      return path.join(await resolveOutputLocation(parent),path.basename(target));
+    }
+  }
+  async function assertExplicitOutput(target:unknown){
+    if(typeof target!=="string"||!target.trim())return;
+    const expanded=target.startsWith("~/")||target.startsWith("~\\")?path.join(os.homedir(),target.slice(2)):target;
+    const resolved=path.resolve(expanded);
+    if(isWithin(desktopScreenshotRoot,resolved)||isWithin(desktopScreenshotRoot,await resolveOutputLocation(resolved))){
+      throw new Error("desktop-screenshots is reserved for automatic temporary captures. Omit the output path, or choose a durable location outside this directory.");
+    }
+  }
+  async function callDesktop(operation:string,args:Record<string,unknown>){
+    const field=outputField(operation);
+    if(!field)return bridge.callTool(operation,args);
+    // Explicit destinations remain entirely caller-owned. Only the generated
+    // capture directory carries the runtime ownership marker.
+    await assertExplicitOutput(args[field]);
+    if(operation==="capture")await assertExplicitOutput(args.video_out);
+    if(args[field]!==undefined&&args[field]!=="")return bridge.callTool(operation,args);
+    await assertDesktopScreenshotRoot(desktopScreenshotRoot);
+    const directory=path.join(desktopScreenshotRoot,`capture-${Date.now()}-${randomUUID()}`);
+    await fs.mkdir(directory,{mode:0o700});
+    await fs.writeFile(path.join(directory,DESKTOP_CAPTURE_MARKER),DESKTOP_CAPTURE_MARKER_CONTENT,{flag:"wx",mode:0o600});
+    const destination=path.join(directory,operation==="capture"?"frames":"screenshot.png");
+    if(operation==="capture")await fs.mkdir(destination,{mode:0o700});
+    const raw=await bridge.callTool(operation,{...args,[field]:destination});
+    const normalized=normalizeChromeToolResult(raw);
+    if(normalized.isError===true)return raw;
+    // Native image blocks, coordinates and receipts remain unchanged.
+    return {...normalized,content:[...(normalized.content??[]),{type:"text",text:`Managed desktop capture: ${destination}\nEligible for automatic cleanup one hour after its last modification. To keep a capture, choose an explicit path outside desktop-screenshots.`}]};
+  }
+
   const selectorSchema=z.object({identifier:z.string().min(1).max(500).optional(),label:z.string().min(1).max(500).optional(),role:z.string().min(1).max(80).optional()}).strict()
     .refine(value=>Boolean(value.identifier||value.label||value.role),"Provide an exact selector field.");
   const predicateSchema=z.discriminatedUnion("kind",[
@@ -207,7 +261,14 @@ export function registerDesktopGatewayTools({
   });
   type Followup = ReturnType<typeof afterSchema.parse>;
   const describeTool = (tool:DesktopTool):DesktopOperation => {
-    const result=publicDesktopTool(tool);
+    let result=publicDesktopTool(tool);
+    const field=outputField(tool.name);
+    if(field){
+      const schema=result.inputSchema;
+      const properties=(schema.properties??{}) as Record<string,Record<string,unknown>>;
+      if(properties[field])result={...result,description:result.description+" Omit the output path for a managed temporary Workspace capture (one-hour retention); use an explicit path outside desktop-screenshots to keep it.",
+        inputSchema:{...schema,properties:{...properties,[field]:{...properties[field],description:"Optional explicit durable output path outside desktop-screenshots. Omit for an automatic Workspace capture eligible for cleanup after one hour."}}}};
+    }
     if(isPeekaboo&&tool.name==="click"){
       const schema=result.inputSchema;
       const properties=(schema.properties??{}) as Record<string,unknown>;
@@ -289,7 +350,7 @@ export function registerDesktopGatewayTools({
     if(after.observation!=="none"&&(!verificationSatisfied||after.observation!=="tree")){
       try{
         const target={app_target:"PID:"+after.pid,window_id:after.window_id,fresh:true,max_depth:24,max_elements:160};
-        observation=normalizeChromeToolResult(await bridge.callTool(after.observation==="tree"?"inspect_ui":"see",{
+        observation=normalizeChromeToolResult(await callDesktop(after.observation==="tree"?"inspect_ui":"see",{
           ...target,...(after.observation==="region"?{roi:after.roi}:{}),
         }));
         if(observation.isError===true)notes.push("Follow-up observation did not succeed.");
@@ -322,7 +383,7 @@ export function registerDesktopGatewayTools({
     "desktop_call",
     {
       description:
-        "Platform desktop operation çağırır; bilinen operation için doğrudan çağır. macOS Peekaboo: window(action:list,app), see(app_target,window_id), click(on,snapshot,pid,after?), inspect_ui for text without images, see(roi) for an exact-window region, press, type. Click after is optional, validates explicit matching-PID/exact-window evidence and never repeats the click; prefer tree unless layout matters. Windows pinned Microsoft winapp: discover exact platform-specific operations when unfamiliar. Use capabilities(domain:desktop,operation:...) for exact schemas. Prefer browser_call for web content.",
+        "Platform desktop operation çağırır; bilinen operation için doğrudan çağır. macOS Peekaboo: window(action:list,app), see(app_target,window_id), click(on,snapshot,pid,after?), inspect_ui for text without images, see(roi) for an exact-window region, press, type. Click after is optional, validates explicit matching-PID/exact-window evidence and never repeats the click; prefer tree unless layout matters. Windows pinned Microsoft winapp: discover exact platform-specific operations when unfamiliar. Use capabilities(domain:desktop,operation:...) for exact schemas. Prefer browser_call for web content. Omit screenshot paths for temporary Workspace captures; explicit paths outside desktop-screenshots remain caller-owned.",
       inputSchema: {
         operation: z.string().min(1).max(160).describe("Çağrılacak desktop operation adı"),
         arguments: z.record(z.string(), z.unknown()).default({}).describe("Seçilen operation'ın güncel giriş şemasına uyan argümanlar"),
@@ -376,7 +437,7 @@ export function registerDesktopGatewayTools({
           result = await withMutationLocks(["desktop"], async () => {
             // Validate wrapper before any mutation. Native click continues
             // to own its exact snapshot admission and dispatch guards.
-            const toolResult = await bridge.callTool(operation, args);
+            const toolResult = await callDesktop(operation, args);
             let normalized = normalizeChromeToolResult(toolResult);
             if(after&&normalized.isError!==true){
               try{normalized=await observeAfterClick(normalized,after);}

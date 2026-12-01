@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import {assertDesktopScreenshotRoot,isOwnedDesktopCapture} from "./equinox-local-workspace-runtime.js";
 import { createRuntimeHistoryStore } from "./runtime-history-store.js";
 
 import type {Dirent} from "node:fs";
@@ -16,7 +17,7 @@ type JanitorPolicy=(typeof JANITOR_CATEGORIES)[number];
 type JanitorScan={candidates:JanitorCandidate[];protectedItems:JanitorProtected[]};
 type JanitorContext={workflows:JanitorExternalRecord[];activeWorkflowIds:Set<string>;terminals:JanitorExternalRecord[];processes:JanitorExternalRecord[];release:{projects:Set<string>;currentBaselineByProject:Map<string,JanitorExternalRecord>;latestCandidateByProject:Map<string,JanitorExternalRecord>;latestSnapshotByProject:Map<string,JanitorExternalRecord>;protectedWorkflowIds:Set<string>;protectedHeads:Map<string,Set<string>>}};
 type JanitorInputs={
- rootDir:string;workspaceRoot:string;workflowRoot:string;visualRoot:string;browserScreenshotRoot:string;releaseGateRoot:string;observabilityRoot:string;
+ rootDir:string;workspaceRoot:string;workflowRoot:string;visualRoot:string;browserScreenshotRoot:string;desktopScreenshotRoot:string;releaseGateRoot:string;observabilityRoot:string;
  terminalManager:{list:(...args:any[])=>JanitorExternalRecord[];stop:(opts:any)=>Promise<any>};
  processManager:{list:(...args:any[])=>JanitorExternalRecord[];stop:(opts:any)=>Promise<any>};
  workflowManager:{list:(...args:any[])=>JanitorExternalRecord[];removeTerminalRecord:(id:string)=>Promise<any>};
@@ -80,6 +81,14 @@ export const JANITOR_CATEGORIES = Object.freeze([
     id: "browser_screenshots",
     label: "Ephemeral browser screenshots",
     description: "Equinox Browser runtime-owned screenshot capture dizinlerini son değişiklikten 1 saat sonra temizler.",
+    retentionMs: HOUR,
+    keepNewest: 0,
+    storage: "disk",
+  }),
+  Object.freeze({
+    id: "desktop_screenshots",
+    label: "Ephemeral desktop screenshots",
+    description: "Runtime-owned desktop capture directories are eligible for cleanup one hour after their last modification.",
     retentionMs: HOUR,
     keepNewest: 0,
     storage: "disk",
@@ -407,6 +416,7 @@ export function createRuntimeJanitor({
   workflowRoot,
   visualRoot,
   browserScreenshotRoot,
+  desktopScreenshotRoot,
   releaseGateRoot,
   observabilityRoot,
   terminalManager,
@@ -424,11 +434,11 @@ export function createRuntimeJanitor({
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
 }:JanitorInputs) {
-  const roots = [rootDir, workspaceRoot, workflowRoot, visualRoot, browserScreenshotRoot, releaseGateRoot, observabilityRoot];
+  const roots = [rootDir, workspaceRoot, workflowRoot, visualRoot, browserScreenshotRoot, desktopScreenshotRoot, releaseGateRoot, observabilityRoot];
   if (roots.some((item) => typeof item !== "string" || !path.isAbsolute(item))) {
     throw new Error("Runtime janitor bütün storage köklerini mutlak yol olarak gerektirir.");
   }
-  for (const runtimeRoot of [workflowRoot, visualRoot, browserScreenshotRoot, releaseGateRoot, observabilityRoot, rootDir]) {
+  for (const runtimeRoot of [workflowRoot, visualRoot, browserScreenshotRoot, desktopScreenshotRoot, releaseGateRoot, observabilityRoot, rootDir]) {
     if (!isInside(workspaceRoot, runtimeRoot)) {
       throw new Error("Runtime janitor storage kökü workspace dışında olamaz.");
     }
@@ -715,6 +725,7 @@ export function createRuntimeJanitor({
     const protectedItems:JanitorProtected[]=[];
     let entries:Dirent[]=[];
     try {
+      if(category==="desktop_screenshots")await assertDesktopScreenshotRoot(root);
       entries = await fs.readdir(root, { withFileTypes: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
@@ -723,6 +734,10 @@ export function createRuntimeJanitor({
       const target = path.join(root, entry.name);
       if (!entry.isDirectory() || entry.isSymbolicLink?.()) {
         protectedItems.push({ id: entry.name, reason: "UNRECOGNIZED_OR_NON_DIRECTORY", workspaceRelativePath: safeRelative(workspaceRoot, target) });
+        continue;
+      }
+      if(category==="desktop_screenshots"&&!await isOwnedDesktopCapture(target)){
+        protectedItems.push({id:entry.name,reason:"UNRECOGNIZED_CAPTURE_OWNER",workspaceRelativePath:safeRelative(workspaceRoot,target)});
         continue;
       }
       const measured = await measureTargets({ workspaceRoot, targets: [{ root, target }] });
@@ -1048,6 +1063,9 @@ export function createRuntimeJanitor({
       case "browser_screenshots":
         result = await scanImmediateDirectories({ root: browserScreenshotRoot, category: categoryId, policy, nowMs });
         break;
+      case "desktop_screenshots":
+        result = await scanImmediateDirectories({root:desktopScreenshotRoot,category:categoryId,policy,nowMs});
+        break;
       case "release_runs":
         result = await scanReleaseRuns(ctx, policy, nowMs);
         break;
@@ -1137,6 +1155,12 @@ export function createRuntimeJanitor({
 
   const verifyFilesystemCandidate = async (candidate:JanitorCandidate) => {
     if (!candidate._targets?.length) return;
+    if(candidate.category==="desktop_screenshots"){
+      await assertDesktopScreenshotRoot(desktopScreenshotRoot);
+      for(const target of candidate._targets){
+        if(target.root!==desktopScreenshotRoot||!await isOwnedDesktopCapture(target.target))throw new Error("Desktop capture ownership changed before cleanup.");
+      }
+    }
     const measured = await measureTargets({ workspaceRoot, targets: candidate._targets });
     if (measured.unsafeReason) throw new Error(`Cleanup hedefi artık güvenli değil: ${candidate.id} (${measured.unsafeReason})`);
     if (!candidate._measuredFingerprint || measured.fingerprint !== candidate._measuredFingerprint) {
@@ -1167,6 +1191,7 @@ export function createRuntimeJanitor({
         return workflowManager.removeTerminalRecord(candidate.id);
       case "visual_regression":
       case "browser_screenshots":
+      case "desktop_screenshots":
       case "release_runs":
       case "release_baseline_sets":
       case "release_candidates":
