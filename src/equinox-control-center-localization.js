@@ -7,6 +7,13 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "Related folders": "İlişkili klasörler",
+    "Link existing read-only folders as project context. This does not change the working directory or grant access.": "Mevcut salt okunur klasörleri proje bağlamına ekleyin. Çalışma dizini değişmez ve ek erişim verilmez.",
+    "Add a read-only folder first to link it here.": "Buraya bağlamak için önce salt okunur bir klasör ekleyin.",
+    "linked folders": "ilişkili klasör",
+    "Choose up to 12 existing read-only folders.": "En fazla 12 mevcut salt okunur klasör seçin.",
+    "Changing this folder path removes its existing project links. Relink it after saving the new folder.": "Klasör yolunu değiştirmek mevcut proje ilişkilerini kaldırır. Yeni klasörü kaydettikten sonra tekrar bağlayın.",
+    "This also removes the related-folder links from your projects.": "Bu işlem projelerinizdeki ilgili klasör bağlantılarını da kaldırır.",
     "Enable": "Etkinleştir",
     "Disable": "Devre dışı bırak",
     "Enabled": "Etkin",

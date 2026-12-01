@@ -1455,6 +1455,11 @@
         <input id="root-worktrees" type="checkbox" checked>
       </label>
 
+      <details id="related-folders-field" class="related-folders-field" aria-labelledby="related-folders-title" hidden>
+        <summary><span id="related-folders-title">Related folders</span><small id="related-folders-limit"></small></summary>
+        <p class="panel-note">Link existing read-only folders as project context. This does not change the working directory or grant access.</p>
+        <div id="related-folders-options" class="related-folders-options"></div>
+      </details>
       <div id="readonly-note" class="readonly-note" hidden>
         <strong>Read-only folder</strong>
         <p>Additional folders are read-only. This screen cannot grant write access.</p>

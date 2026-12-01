@@ -1393,6 +1393,11 @@ function createRootRow(kind: UiRemoteData, id: UiRemoteData, definition: UiRemot
     badges.append(makeMiniBadge(definition.worktrees === false ? "Managed worktrees off" : "Managed worktrees on"));
     if (state.config.defaultProject === id) badges.append(makeMiniBadge("Default"));
     if (state.config.runtime?.workspaceProject === id) badges.append(makeMiniBadge("Workspace"));
+    if(definition.relatedFolders?.length){
+      const related=makeMiniBadge(String(definition.relatedFolders.length)+" "+localizeUiText("linked folders"));
+      related.title=definition.relatedFolders.map((id:string)=>state.config.fileRoots?.[id]?.name??id).join(", ");
+      badges.append(related);
+    }
   } else {
     if (state.config.runtime?.downloadsRoot === id) badges.append(makeMiniBadge("Downloads root"));
   }
@@ -4826,6 +4831,33 @@ function validateRootForm({ id, name, root }:UiRemoteData) {
   return null;
 }
 
+function renderRelatedFolderOptions(selected:readonly string[]){
+  const list=$("related-folders-options");list.replaceChildren();
+  for(const [id,folder] of Object.entries((state.config?.fileRoots??{}) as Record<string,UiRemoteData>)){
+    const label=document.createElement("label");label.className="related-folder-option";
+    const input=document.createElement("input");input.type="checkbox";input.value=id;input.checked=selected.includes(id);
+    const text=document.createElement("span"),name=document.createElement("strong"),root=document.createElement("small");
+    name.textContent=folder.name+" ("+id+")";root.textContent=folder.root;
+    text.append(name,root);label.append(input,text);list.append(label);
+    input.addEventListener("change",updateRelatedFolderLimit);
+  }
+  if(!list.childElementCount){const empty=document.createElement("p");empty.className="panel-note";empty.textContent=localizeUiText("Add a read-only folder first to link it here.");list.append(empty);}
+  updateRelatedFolderLimit();
+}
+function updateRelatedFolderLimit(){
+  const choices=Array.from($("related-folders-options").querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+  const count=choices.filter(choice=>choice.checked).length;
+  for(const choice of choices)choice.disabled=!choice.checked&&count>=12;
+  setText("related-folders-limit",count+"/12 "+localizeUiText("linked folders"));
+}
+function unlinkRelatedFolder(id:string){
+  for(const project of Object.values((state.config?.projects??{}) as Record<string,UiRemoteData>)){
+    if(Array.isArray(project.relatedFolders)&&project.relatedFolders.includes(id)){
+      project.relatedFolders=project.relatedFolders.filter((value:string)=>value!==id);
+      if(!project.relatedFolders.length)delete project.relatedFolders;
+    }
+  }
+}
 function openRootDialog({ mode, kind, id = null }:UiRemoteData) {
   if (!state.config || state.restartRequired) return;
   state.dialogMode = mode;
@@ -4844,6 +4876,9 @@ function openRootDialog({ mode, kind, id = null }:UiRemoteData) {
   $("root-path").value = definition?.root || "";
   $("root-worktrees").checked = definition?.worktrees !== false;
   $("worktrees-field").hidden = !isProject;
+  $("related-folders-field").hidden=!isProject;
+  ($("related-folders-field") as unknown as HTMLDetailsElement).open=false;
+  if(isProject)renderRelatedFolderOptions(definition?.relatedFolders??[]);
   $("readonly-note").hidden = isProject;
   $("dialog-error").hidden = true;
   setText("dialog-title", `${isEdit ? "Edit" : "Add"} ${isProject ? "project" : "read-only folder"}`);
@@ -4865,8 +4900,9 @@ function removeRoot(kind: UiRemoteData, id: UiRemoteData) {
     ? `“${definition.name}” taslak yapılandırmadan kaldırılsın mı? Diskten hiçbir şey silinmez.`
     : `Remove “${definition.name}” from the draft configuration? Nothing is deleted from disk.`);
   if (!confirmed) return;
+  if(kind==="fileRoot"&&Object.values((state.config.projects??{}) as Record<string,UiRemoteData>).some(p=>p.relatedFolders?.includes(id))&&!window.confirm(localizeUiText("This also removes the related-folder links from your projects.")))return;
   if (kind === "project") delete state.config.projects[id];
-  else delete state.config.fileRoots[id];
+  else {delete state.config.fileRoots[id];unlinkRelatedFolder(id);}
   markDirty();
   renderAll();
 }
@@ -4904,12 +4940,16 @@ function applyRootForm(event: UiRemoteData) {
   }
 
   if (kind === "project") {
-    state.config.projects[id] = {
-      name,
-      root,
-      worktrees: $("root-worktrees").checked,
-    };
+    const related=Array.from($("related-folders-options").querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked')).map(input=>input.value);
+    if(related.length>12||related.some(id=>!Object.hasOwn(state.config.fileRoots,id))){
+      setText("dialog-error","Choose up to 12 existing read-only folders.");$("dialog-error").hidden=false;return;
+    }
+    state.config.projects[id] = {name,root,worktrees:$("root-worktrees").checked,...(related.length?{relatedFolders:related}:{})};
   } else {
+    if(state.config.fileRoots[id]?.root!==undefined&&state.config.fileRoots[id].root!==root&&Object.values((state.config.projects??{}) as Record<string,UiRemoteData>).some(p=>p.relatedFolders?.includes(id))){
+      if(!window.confirm(localizeUiText("Changing this folder path removes its existing project links. Relink it after saving the new folder.")))return;
+      unlinkRelatedFolder(id);
+    }
     state.config.fileRoots[id] = {
       name,
       root,

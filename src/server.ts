@@ -63,7 +63,7 @@ import {
   publicWorktreeRecord,
 } from "./worktree-utils.js";
 import { createWorkflowManager } from "./workflow-manager.js";
-import { inspectProjectContext } from "./equinox-local-project-context.js";
+import { inspectProjectContext, inspectRelatedFolders } from "./equinox-local-project-context.js";
 import {
   createPeekabooBridge,
   isPeekabooControlCenterReady,
@@ -256,7 +256,7 @@ const DEFAULT_PROJECT = EQUINOX_LOCAL_CONFIG.defaultProject;
 const WORKSPACE_PROJECT_ID = EQUINOX_LOCAL_CONFIG.runtime.workspaceProject;
 const DOWNLOADS_ROOT_ID = EQUINOX_LOCAL_CONFIG.runtime.downloadsRoot;
 
-const PROJECT_DEFINITIONS:Record<string,{root:string;name:string;worktrees?:boolean}> = EQUINOX_LOCAL_CONFIG.projects;
+const PROJECT_DEFINITIONS:Record<string,{root:string;name:string;worktrees?:boolean;relatedFolders?:readonly string[]}> = EQUINOX_LOCAL_CONFIG.projects;
 const PROJECT_IDS = Object.freeze(Object.keys(PROJECT_DEFINITIONS));
 const FILE_ROOT_DEFINITIONS:Record<string,{root:string;name:string;worktrees?:boolean}> = Object.freeze({
   ...PROJECT_DEFINITIONS,
@@ -3239,7 +3239,7 @@ registerTextTool("skill_read",{
   annotations:{title:"Read reviewed local skill",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
 },async({id,sha256}:RuntimeBoundary)=>textResult(JSON.stringify(await workspaceSkills.agentRead(getActiveProjectContext().id,id,sha256))),{capabilityDomain:"integrations"});
 registerTextTool("project_context", {
-  description:"Optional read-only project briefing: fresh Git branch/status/HEAD, declared manifests and check/build scripts, root and ancestor AGENTS.md for cwd, optionally a bounded source-backed Brain query. Use at the start of unfamiliar project work instead of multiple discovery calls. No arbitrary command or script execution; read omitted/deeper rules before edits.",
+  description:"Optional read-only project briefing: fresh Git branch/status/HEAD, declared manifests and check/build scripts, root and ancestor AGENTS.md for cwd, explicit related read-only folder metadata, optionally a bounded source-backed Brain query. Use at the start of unfamiliar project work instead of multiple discovery calls. No arbitrary command or script execution; read omitted/deeper rules before edits.",
   inputSchema:{
     cwd:z.string().min(1).max(1024).default(".").describe("Relative directory being worked in; checks root and ancestor AGENTS.md."),
     instruction_budget:z.number().int().min(1000).max(32000).default(16000),
@@ -3250,6 +3250,11 @@ registerTextTool("project_context", {
 }, async (input:RuntimeBoundary)=>textResult(JSON.stringify(await inspectProjectContext({
   project:getActiveProjectContext(),cwd:input.cwd,instructionBudget:input.instruction_budget,
   safeResolve,gitPath:platform==="win32"?equinoxLocalInstallation.gitPath??"git":"/usr/bin/git",execFile,
+  relatedFolders:()=>{
+    const saved=equinoxLocalConfigManager.snapshot().config;
+    return inspectRelatedFolders({project:getActiveProjectContext(),activeProjects:PROJECT_DEFINITIONS,savedProjects:saved.projects,
+      activeRoots:FILE_ROOT_DEFINITIONS,savedRoots:saved.fileRoots,resolveRoot:resolveFileRootContext,isProtectedPath:isProtectedAgentPath});
+  },
   ...(input.brain_query?{brain:()=>withMutationLocks(["plugins"],()=>pluginCatalog.search({query:input.brain_query,project:input.brain_project,limit:3,budget:4000},true))}:{}),
 }))),{capabilityDomain:"files"});
 

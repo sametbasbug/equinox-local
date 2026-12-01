@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 type ConfigObject = Record<string, unknown>;
-type ProjectDefinition = Readonly<{ name: string; root: string; worktrees: boolean }>;
+type ProjectDefinition = Readonly<{ name: string; root: string; worktrees: boolean; relatedFolders?:readonly string[] }>;
 type FileRootDefinition = Readonly<{ name: string; root: string; access: "read-only" }>;
 
 type ValidatedConfig = Readonly<{
@@ -109,13 +109,18 @@ function normalizeProjects(rawProjects: unknown): Record<string, ProjectDefiniti
   return sortedObject(entries.map(([rawId, rawDefinition]) => {
     const id = normalizeId(rawId, "Proje kimliği");
     const definition = assertPlainObject(rawDefinition, `projects.${id}`);
-    const allowedKeys = new Set(["name", "root", "worktrees"]);
+    const allowedKeys = new Set(["name", "root", "worktrees", "relatedFolders"]);
     for (const key of Object.keys(definition)) {
       if (!allowedKeys.has(key)) {
         throw new Error(`projects.${id}.${key} desteklenmiyor.`);
       }
     }
+    const related=definition.relatedFolders===undefined?[]:definition.relatedFolders;
+    if(!Array.isArray(related)||related.length>12)throw new Error("A project may link at most 12 related read-only folders.");
+    const relatedIds=related.map(value=>normalizeId(value,"Related folder ID"));
+    if(new Set(relatedIds).size!==relatedIds.length)throw new Error("Related folder IDs must be unique.");
     return [id, Object.freeze({
+      ...(relatedIds.length?{relatedFolders:Object.freeze(relatedIds.sort())}:{}),
       name: assertSafeText(definition.name, `projects.${id}.name`, { min: 1, max: 100 }),
       root: normalizeAbsoluteRoot(definition.root, `projects.${id}.root`),
       worktrees: definition.worktrees === undefined ? true : Boolean(definition.worktrees),
@@ -183,6 +188,11 @@ export function validateEquinoxLocalConfig(rawConfig: unknown): ValidatedConfig 
   for (const id of Object.keys(fileRoots)) {
     if (Object.hasOwn(projects, id)) {
       throw new Error(`Proje ve dosya kökü kimlikleri çakışamaz: ${id}`);
+    }
+  }
+  for(const project of Object.values(projects)){
+    for(const rootId of project.relatedFolders??[]){
+      if(!Object.hasOwn(fileRoots,rootId))throw new Error("Related folders must reference existing read-only folder IDs.");
     }
   }
   assertUniqueConfiguredRoots(projects, fileRoots);
