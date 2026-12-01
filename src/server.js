@@ -2364,6 +2364,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         getWorkspaceMcpPlugins: workspaceMcpPlugins.list,
         previewWorkspaceMcpPlugin: workspaceMcpPlugins.preview,
         approveWorkspaceMcpPlugin: workspaceMcpPlugins.approve,
+        dismissWorkspaceMcpPlugin: workspaceMcpPlugins.dismiss,
         changeWorkspaceMcpPlugin: workspaceMcpPlugins.change,
         previewWorkspaceSkill: workspaceSkills.preview,
         readWorkspaceSkill: workspaceSkills.inspectInstalled,

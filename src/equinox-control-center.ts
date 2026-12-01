@@ -3827,9 +3827,12 @@ function updateMcpReviewApproval(){
 }
 function renderMcpManager(){
   const blocked=mcpManagerBusy||mcpManager?.busy===true;
+  const pending=Boolean(mcpManager?.pendingReview||mcpReview);
+  $("mcp-pending-review").hidden=!pending||Boolean(mcpReview);
+  $("mcp-dismiss-pending").disabled=blocked;
   $("mcp-manager-refresh").disabled=mcpManagerBusy;
-  $("mcp-manager-preview").disabled=blocked||!mcpManager;
-  $("mcp-manager-endpoint").disabled=blocked;$("mcp-manager-profile").disabled=blocked;
+  $("mcp-manager-preview").disabled=blocked||pending||!mcpManager;
+  $("mcp-manager-endpoint").disabled=blocked||pending;$("mcp-manager-profile").disabled=blocked||pending;
   setText("mcp-manager-status",mcpManagerBusy?"Reading MCP connection…":mcpManagerStatus||(mcpManager?.busy?"MCP manager is busy. Refresh after the current call.":""));
   const list=$("mcp-manager-list");list.replaceChildren();
   for(const p of mcpManager?.plugins??[]){
@@ -3843,10 +3846,11 @@ function renderMcpManager(){
     const observed=document.createElement("small");observed.textContent=localizeUiText("Observed")+": "+formatDate(p.observedAt);info.append(observed);
     if(p.last){const last=document.createElement("small");last.textContent=localizeUiText("Last call")+": "+p.last.tool+" #"+p.last.sequence+" · "+localizeUiText(({reserved:"Reserved",returned:"Returned",returned_error:"Returned error",ambiguous:"Needs review"} as Record<string,string>)[p.last.status]??"Unknown");info.append(last);}
     const actions=document.createElement("div");actions.className="skills-row-actions";
-    const add=(label:string,fn:()=>void,disabled=false)=>{const button=document.createElement("button");button.type="button";button.className="button secondary compact";button.textContent=localizeUiText(label);button.disabled=blocked||disabled;button.addEventListener("click",fn);actions.append(button);};
+    const add=(label:string,fn:()=>void,disabled=false)=>{const button=document.createElement("button");button.type="button";button.className="button secondary compact";button.textContent=localizeUiText(label);button.disabled=blocked||pending||disabled;button.addEventListener("click",fn);actions.append(button);};
     if(p.status==="uncertain")add("Acknowledge uncertain call",()=>void changeMcpPlugin(p,"acknowledge"));
     else{
       add("Review catalog",()=>void previewMcpPlugin(p));
+      if(p.profileId&&p.status!=="uncertain")add("Review credential binding",()=>void previewMcpPlugin(p,true));
       if(p.status==="ready")add(p.enabled?"Disable":"Enable",()=>void changeMcpPlugin(p,p.enabled?"disable":"enable"));
       add(p.autoRefresh?"Turn auto refresh off":"Turn auto refresh on",()=>void changeMcpPlugin(p,p.autoRefresh?"auto_refresh_off":"auto_refresh_on"));
       add("Remove",()=>void changeMcpPlugin(p,"remove"));
@@ -3872,6 +3876,7 @@ async function refreshMcpManager(){
   try{
     const [data,profiles]=await Promise.all([requestJson("/api/v1/workspace/mcp-plugins"),requestJson("/api/v1/integrations/http-profiles").catch(()=>null)]);
     mcpManager=data.manager;
+    if(mcpReview&&mcpManager?.pendingReview?.token!==mcpReview.token){mcpReview=null;$("mcp-review-tools").replaceChildren();}
     if(profiles)state.httpProfiles=profiles.httpProfiles??null;
     populateMcpProfiles();
   }catch{mcpManager=null;mcpReview=null;mcpManagerStatus="MCP Plugin Manager is unavailable.";}
@@ -3879,6 +3884,7 @@ async function refreshMcpManager(){
 }
 function showMcpReview(data:UiRemoteData,prior:UiRemoteData,revision:number){
   mcpReview=data;mcpReviewRevision=revision;
+  $("mcp-credential-changed").hidden=!data.credentialChanged;
   $("mcp-review-server").textContent=data.catalog.server.name+" "+data.catalog.server.version;
   $("mcp-review-endpoint").textContent=data.endpoint;
   setText("mcp-review-profile",data.profileId??"No authentication");$("mcp-review-hash").textContent=data.catalog.hash;
@@ -3902,14 +3908,15 @@ function showMcpReview(data:UiRemoteData,prior:UiRemoteData,revision:number){
   }
   renderMcpManager();
 }
-async function previewMcpPlugin(prior:UiRemoteData=null){
-  if(mcpManagerBusy||!mcpManager)return;
+async function previewMcpPlugin(prior:UiRemoteData=null,rebindCredential=false){
+  if(mcpManagerBusy||!mcpManager||mcpManager.pendingReview||mcpReview)return;
   const endpoint=String($("mcp-manager-endpoint").value??"").trim(),profileId=String($("mcp-manager-profile").value??"")||null;
   if(!prior&&!endpoint){setText("mcp-manager-status","Enter an exact MCP endpoint.");return;}
-  if(!window.confirm(localizeUiText("Connect to this exact MCP endpoint to inspect its catalog? No tool will be invoked.")+"\n\n"+(prior?.endpoint??endpoint)))return;
+  if(!window.confirm(localizeUiText(rebindCredential?"Inspect the current credential profile for this same endpoint? The account may have changed. Review the new binding and permissions before enabling.":"Connect to this exact MCP endpoint to inspect its catalog? No tool will be invoked.")+"\n\n"+(prior?.endpoint??endpoint)))return;
   const revision=mcpManager.revision;mcpManagerBusy=true;mcpReview=null;mcpManagerStatus="";renderMcpManager();
   try{
-    const result=await mutationJson("/api/v1/workspace/mcp-plugins/preview","POST",{expectedRevision:revision,...(prior?{id:prior.id}:{endpoint,profileId})});
+    const result=await mutationJson("/api/v1/workspace/mcp-plugins/preview","POST",{expectedRevision:revision,...(prior?{id:prior.id,...(rebindCredential?{rebindCredential:true}:{})}:{endpoint,profileId})});
+    mcpManager.pendingReview={token:result.preview.token,pluginId:prior?.id??null};
     showMcpReview(result.preview,prior,revision);
   }catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
   finally{mcpManagerBusy=false;renderMcpManager();}
@@ -3923,8 +3930,18 @@ async function approveMcpPlugin(){
   catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
   finally{mcpManagerBusy=false;renderMcpManager();}
 }
+async function dismissMcpReview(){
+  const token=mcpReview?.token??mcpManager?.pendingReview?.token;
+  if(!token||mcpManagerBusy)return;
+  mcpManagerBusy=true;renderMcpManager();
+  try{
+    mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/dismiss","POST",{token})).manager;
+    mcpReview=null;$("mcp-review-tools").replaceChildren();mcpManagerStatus="MCP review dismissed.";
+  }catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
+  finally{mcpManagerBusy=false;renderMcpManager();}
+}
 async function changeMcpPlugin(plugin:UiRemoteData,action:string){
-  if(mcpManagerBusy||!mcpManager)return;
+  if(mcpManagerBusy||!mcpManager||mcpManager.pendingReview||mcpReview)return;
   const message=action==="acknowledge"?"Acknowledge the uncertain call? Check the remote result first. No call will be replayed.":action==="remove"?"Remove this MCP connection and its local tool grants? The server and credentials are unchanged.":action==="enable"?"Enable the previously approved MCP tools?":action==="auto_refresh_on"?"Allow automatic refresh only when approved tools remain identical?":null;
   if(message&&!window.confirm(localizeUiText(message)))return;
   mcpManagerBusy=true;mcpReview=null;renderMcpManager();
@@ -6255,9 +6272,10 @@ function bindEvents() {
   $("save-turn-budget-button").addEventListener("click", saveTurnBudgetSettings);
   $("restart-runtime-button").addEventListener("click", restartRuntimeFromControlCenter);
   $("refresh-button").addEventListener("click", () => { void refreshAll(); });
-  $("mcp-manager-refresh").addEventListener("click",()=>{mcpReview=null;void refreshMcpManager();});
+  $("mcp-manager-refresh").addEventListener("click",()=>void refreshMcpManager());
   $("mcp-manager-preview").addEventListener("click",()=>void previewMcpPlugin());
-  $("mcp-review-close").addEventListener("click",()=>{mcpReview=null;$("mcp-review-tools").replaceChildren();renderMcpManager();});
+  $("mcp-review-close").addEventListener("click",()=>void dismissMcpReview());
+  $("mcp-dismiss-pending").addEventListener("click",()=>void dismissMcpReview());
   $("mcp-review-approve").addEventListener("click",()=>void approveMcpPlugin());
   for(const id of ["mcp-review-label","mcp-review-project","mcp-review-auto"])$(id).addEventListener("input",()=>{($("mcp-review-consent") as unknown as HTMLInputElement).checked=false;updateMcpReviewApproval();});
   $("mcp-review-consent").addEventListener("change",updateMcpReviewApproval);

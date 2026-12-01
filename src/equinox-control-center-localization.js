@@ -7,6 +7,14 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "An MCP catalog review is pending. Tool calls and catalog updates are deferred until approval, dismissal or expiry.": "Bir MCP katalog incelemesi bekliyor. Araç çağrıları ve katalog güncellemeleri onay, iptal veya süre sonuna kadar ertelenir.",
+    "Dismiss pending review": "Bekleyen incelemeyi iptal et",
+    "Credential binding changed. Verify the intended account and select tool permissions again.": "Kimlik bilgisi bağlantısı değişti. Doğru hesabı kontrol edin ve araç izinlerini tekrar seçin.",
+    "Review credential binding": "Kimlik bilgisi bağlantısını incele",
+    "Inspect the current credential profile for this same endpoint? The account may have changed. Review the new binding and permissions before enabling.": "Aynı uç nokta için mevcut kimlik bilgisi profili incelensin mi? Hesap değişmiş olabilir. Etkinleştirmeden önce yeni bağlantıyı ve izinleri inceleyin.",
+    "MCP review dismissed.": "MCP incelemesi iptal edildi.",
+    "MCP catalog review is pending. Approve or dismiss it first.": "MCP katalog incelemesi bekliyor. Önce onaylayın veya iptal edin.",
+    "MCP catalog or credential changed during review. Inspect again.": "İnceleme sırasında MCP kataloğu veya kimlik bilgisi değişti. Tekrar inceleyin.",
     "MCP Plugin Manager": "MCP eklenti yöneticisi",
     "Connect reviewed tools from running MCP servers.": "Çalışan MCP sunucularındaki incelenmiş araçları bağlayın.",
     "Supports Streamable HTTP over HTTPS or loopback HTTP. No package installation, local command execution or OAuth login. Brain remains separate.": "HTTPS veya yerel loopback HTTP üzerinden Streamable HTTP desteklenir. Paket kurulumu, yerel komut çalıştırma veya OAuth girişi yoktur. Brain ayrı kalır.",
@@ -243,7 +251,7 @@ const TR_UI = Object.freeze({
     "Only this evidence packet is sent. The reviewer has no shell, file, browser or plugin tools. API billing is separate from ChatGPT subscriptions.": "Yalnızca bu kanıt paketi gönderilir. İnceleyicinin terminal, dosya, tarayıcı veya eklenti araçları yoktur. API ücretlendirmesi ChatGPT aboneliğinden ayrıdır.",
     "I reviewed the entire packet and approve sending it to the selected API model. It contains no secrets or unrelated private data.": "Paketin tamamını inceledim ve seçilen API modeline gönderilmesini onaylıyorum. Sır veya ilgisiz özel veri içermiyor.",
     "Start independent review": "Bağımsız incelemeyi başlat",
-    "Dismiss review": "İncelemeyi kaldır",
+    "Dismiss review": "İncelemeyi iptal et",
     "Stop review": "İncelemeyi durdur",
     "Open review": "İncelemeyi aç",
     "Managed worker capacity is full. The evidence packet has not been sent.": "Yönetilen ajan kapasitesi dolu. Kanıt paketi gönderilmedi.",

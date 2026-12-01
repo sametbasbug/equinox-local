@@ -21,7 +21,7 @@ type ControlApiOptions={
   configManager:ConfigManagerBoundary;
   getStatus?:Callback;getTurnBudget?:Callback|null;updateTurnBudget?:Callback|null;
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
-  getWorkspaceMcpPlugins?:Callback|null;previewWorkspaceMcpPlugin?:Callback|null;approveWorkspaceMcpPlugin?:Callback|null;changeWorkspaceMcpPlugin?:Callback|null;
+  getWorkspaceMcpPlugins?:Callback|null;previewWorkspaceMcpPlugin?:Callback|null;approveWorkspaceMcpPlugin?:Callback|null;dismissWorkspaceMcpPlugin?:Callback|null;changeWorkspaceMcpPlugin?:Callback|null;
   getWorkspaceSkills?:Callback|null;previewWorkspaceSkill?:Callback|null;readWorkspaceSkill?:Callback|null;importWorkspaceSkill?:Callback|null;enableWorkspaceSkill?:Callback|null;removeWorkspaceSkill?:Callback|null;
   getWorkspaceUsage?:Callback|null;getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
   getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
@@ -302,7 +302,7 @@ export function createEquinoxLocalControlApi({
   getDoctorStatus = async () => ({}),
   getDoctorRepairs = null,
   applyDoctorRepair = null,
-  getWorkspaceMcpPlugins = null,previewWorkspaceMcpPlugin = null,approveWorkspaceMcpPlugin = null,changeWorkspaceMcpPlugin = null,
+  getWorkspaceMcpPlugins = null,previewWorkspaceMcpPlugin = null,approveWorkspaceMcpPlugin = null,dismissWorkspaceMcpPlugin = null,changeWorkspaceMcpPlugin = null,
   getWorkspaceSkills = null,previewWorkspaceSkill = null,readWorkspaceSkill = null,importWorkspaceSkill = null,enableWorkspaceSkill = null,removeWorkspaceSkill = null,
   getWorkspaceUsage = null,
   getWorkspaceReview = null,
@@ -414,12 +414,15 @@ export function createEquinoxLocalControlApi({
       if(method==="POST"&&pathname.startsWith("/api/v1/workspace/mcp-plugins/")){
         authorizeMutation();
         const action=pathname.slice("/api/v1/workspace/mcp-plugins/".length);
-        const callback=action==="preview"?previewWorkspaceMcpPlugin:action==="approve"?approveWorkspaceMcpPlugin:action==="change"?changeWorkspaceMcpPlugin:null;
+        const callback=action==="preview"?previewWorkspaceMcpPlugin:action==="approve"?approveWorkspaceMcpPlugin:action==="change"?changeWorkspaceMcpPlugin:action==="dismiss"?dismissWorkspaceMcpPlugin:null;
         if(!callback)throw badRequest("MCP plugin action is unavailable.");
-        const body=validateExactObject(await readBody(),action==="preview"?["id","endpoint","profileId","expectedRevision"]:action==="approve"?["token","expectedRevision","label","projectId","approved","autoRefresh"]:["id","expectedRevision","action"],"MCP plugin action");
-        if(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0)throw badRequest("Invalid MCP settings revision.");
+        const body=validateExactObject(await readBody(),action==="preview"?["id","endpoint","profileId","expectedRevision","rebindCredential"]:action==="dismiss"?["token"]:action==="approve"?["token","expectedRevision","label","projectId","approved","autoRefresh"]:["id","expectedRevision","action"],"MCP plugin action");
+        if(action!=="dismiss"&&(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0))throw badRequest("Invalid MCP settings revision.");
         const validId=(id:unknown)=>typeof id==="string"&&/^mcp-[a-f0-9-]{36}$/u.test(id);
-        if(action==="preview"){
+        if(action==="dismiss"){
+          if(typeof body.token!=="string"||!/^[a-f0-9-]{36}$/u.test(body.token))throw badRequest("Invalid MCP review token.");
+        }else if(action==="preview"){
+          if(body.rebindCredential!==undefined&&(typeof body.rebindCredential!=="boolean"||body.id===undefined))throw badRequest("Invalid MCP credential review.");
           if(body.id!==undefined?( !validId(body.id)||body.endpoint!==undefined||body.profileId!==undefined):
             (typeof body.endpoint!=="string"||body.endpoint.length>1024||(body.profileId!==null&&(typeof body.profileId!=="string"||!/^[a-z][a-z0-9._-]{0,63}$/u.test(body.profileId)))))throw badRequest("Invalid MCP connection selection.");
         }else if(action==="approve"){
@@ -1251,7 +1254,7 @@ const UI_READ_PATHS = new Set([
 ]);
 const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
   POST: new Set([
-    "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change",
+    "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change", "/api/v1/workspace/mcp-plugins/dismiss",
     "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
     "/api/v1/workspace/usage", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
     "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",

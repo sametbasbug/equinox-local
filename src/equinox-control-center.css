@@ -1145,8 +1145,12 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .mcp-manager .goal-config .field small{font-size:11px;line-height:1.4;color:var(--muted);}
 .mcp-review-tools{display:grid;gap:8px;max-height:420px;overflow:auto;min-width:0;}
 .mcp-review-tool{display:grid;gap:8px;border:1px solid var(--line);padding:10px 12px;border-radius:8px;min-width:0;}
-.mcp-review-tool label{display:flex;align-items:center;gap:9px;min-width:0;}
-.mcp-review-tool input{flex:none;accent-color:var(--accent);}
+.mcp-review-tool label{display:flex;flex-direction:row;align-items:center;gap:9px;min-width:0;margin:0;cursor:pointer;}
+.mcp-review-tool input[type="checkbox"]{appearance:auto;flex:none;box-sizing:border-box;width:16px;height:16px;min-width:16px;max-width:16px;min-height:16px;max-height:16px;margin:0;padding:0;accent-color:var(--accent);}
+.mcp-manager #mcp-credential-changed{padding:9px 11px;border-left:2px solid var(--accent);background:var(--surface-2);border-radius:0 6px 6px 0;}
+.mcp-manager #mcp-pending-review{padding:10px 12px;border:1px solid var(--line);border-radius:8px;}
+.mcp-manager #mcp-review-approve{align-self:start;margin-top:4px;}
+
 .mcp-review-tool strong{font-size:12px;overflow-wrap:anywhere;min-width:0;}
 .mcp-review-tool p{margin:0;color:var(--muted);font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.4;}
 .mcp-review-tool details summary{font-size:11px;cursor:pointer;}
