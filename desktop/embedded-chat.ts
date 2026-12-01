@@ -1,7 +1,9 @@
 import { createNativeChatContinuity } from "./native-chat-continuity.js";
 import { decorateNativeToolActivity } from "./native-tool-activity.js";
 import type { NativeActivityHistory } from "./native-activity-history.js";
-import { BrowserWindow, WebContentsView, dialog, nativeTheme, session, shell } from "electron";
+import { app, BrowserWindow, WebContentsView, dialog, nativeTheme, session, shell } from "electron";
+import { open } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import type { Rectangle, Session } from "electron";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -994,8 +996,8 @@ const SHELL_LAYER = ':is(div,section):has([data-app-shell-main-surface],main for
 const HOME_SCOPE = 'html:root[data-equinox-surface="home"] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover],[data-composer-expanded])):has(form[data-chatgpt-composer][data-composer-placement="home"])';
 const HOME_BELOW = `${HOME_SCOPE} :is([data-home-below-composer],[class*="BelowComposer-"])`;
 const HOME_ACTION = ':is(button,a[href],[role="button"])';
-const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}:nth-child(2)):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))`;
-const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]):nth-child(2) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION})))`;
+const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))`;
+const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION})))`;
 const LAYOUT_STYLE = String.raw`
 html:root[data-equinox-surface] form[data-chatgpt-composer] :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
   background: var(--eq-editor) !important;
@@ -1043,7 +1045,11 @@ ${HOME_SCOPE} form[data-composer-placement="home"] {
   width: min(100%, var(--eq-home-width)) !important;
   margin-inline: auto !important;
 }
-${HOME_BELOW} :is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}) {
+${HOME_BELOW} {
+  min-height: 0 !important;
+}
+${HOME_BELOW}:is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}),
+${HOME_BELOW} :is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}):not(${HOME_ACTION} *) {
   display: flex !important;
   flex-direction: row !important;
   flex-wrap: wrap !important;
@@ -1054,26 +1060,47 @@ ${HOME_BELOW} :is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}) {
   max-width: var(--eq-home-width) !important;
   margin-inline: auto !important;
 }
+${HOME_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) {
+  flex: 0 1 auto !important;
+  width: fit-content !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
 /* Preserve the native actions and nested links. Only style the outer
    suggestion controls, never buttons inside dialogs, menus or forms. */
 ${HOME_BELOW} ${HOME_DIRECT_GROUP} > ${HOME_ACTION},
 ${HOME_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${HOME_ACTION},
-${HOME_BELOW} :is(button,[role="button"]):not(:is(button,[role="button"],a[href]) *):not(:is(dialog,[role="dialog"],[role="menu"],form) *):not([aria-haspopup]):not(:has(input,textarea,select)) {
-  width: auto !important;
+${HOME_BELOW} ${HOME_ACTION}:not(${HOME_ACTION} *):not(:is(dialog,[role="dialog"],[role="menu"],form) *):not([aria-haspopup]):not(:has(input,textarea,select)) {
+  appearance: none !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  flex: 0 1 auto !important;
+  width: fit-content !important;
   max-width: 100% !important;
   min-width: 0 !important;
   min-height: 32px !important;
-  padding: 5px 10px !important;
-  border: 1px solid var(--eq-border) !important;
+  height: auto !important;
+  padding: 6px 10px !important;
+  border: 1px solid var(--eq-border, #e2e6ef) !important;
   border-radius: 7px !important;
-  background-color: var(--eq-paper) !important;
+  background: var(--eq-paper, #fff) !important;
+  color: var(--eq-muted, #61677b) !important;
+  box-shadow: none !important;
   font-size: 12px !important;
   white-space: normal !important;
 }
+${HOME_BELOW} ${HOME_ACTION}:not(${HOME_ACTION} *) :is([class~="text-base"],[class~="text-sm"]) {
+  font-size: inherit !important;
+}
+${HOME_BELOW} ${HOME_ACTION}:hover:not(${HOME_ACTION} *):not([aria-disabled="true"]) {
+  background: var(--eq-sidebar, #f1f4fa) !important;
+  color: var(--eq-text, #181a29) !important;
+}
 @media (min-width: 769px) and (min-height: 460px) {
   ${HOME_SCOPE} > :is([class*="StreamedComposer-"],[class~="sm:home-composer-centered"]) {
-    grid-template-rows: auto auto auto !important;
-    align-content: center !important;
+    grid-template-rows: minmax(0, 1fr) auto minmax(96px, 1fr) !important;
+    align-content: stretch !important;
     row-gap: 15px !important;
     padding-block: 18px 60px !important;
   }
@@ -1106,16 +1133,19 @@ function inspectAssistantLayout() {
       radius: [style.borderTopLeftRadius,style.borderBottomLeftRadius].map(n=>parseFloat(n)||0),
       clip: clip === "none" ? "none" : /^inset\([0-9.% px(),-]*(?:round[0-9.% px(),-]*)?\)(?: (?:padding|border)-box)?$/u.test(clip) ? clip : "other",
       background: /^rgba?\([0-9., ]+\)$/u.test(style.backgroundColor) ? style.backgroundColor : "other",
-      display: ["flex","grid","block","contents","none","inline-flex"].includes(style.display) ? style.display : "other",
+      display: ["flex","grid","block","contents","none","inline-flex","inline-block"].includes(style.display) ? style.display : "other",
+      appearance: style.appearance === "none" ? "none" : "native",
+      fontSize: Math.round(parseFloat(style.fontSize) || 0),
+      borderWidth: Math.round(parseFloat(style.borderTopWidth) || 0),
       ...(pseudo ? {painted: style.content !== "none" && style.content !== "normal"} : {}),
     };
   };
   const layers = [];
-  for (let e = shell; e && e !== document.body && layers.length < 12; e = e.parentElement) {
+  for (let e = shell; e && e !== document.body && layers.length < 10; e = e.parentElement) {
     layers.push({self:shape(e),before:shape(e,"::before"),after:shape(e,"::after")});
   }
   const below = document.querySelector('[data-home-below-composer],[class*="BelowComposer-"]');
-  const actions = below ? [...below.querySelectorAll('button,a[href],[role="button"]')].filter(visible).slice(0,8).map(e=>{
+  const actions = below ? [...below.querySelectorAll('button,a[href],[role="button"]')].filter(visible).slice(0,6).map(e=>{
     const parents = [];
     for (let p=e.parentElement; p&&p!==below&&parents.length<5; p=p.parentElement) parents.push({tag:p.tagName,children:p.children.length,shape:shape(p)});
     return {self:shape(e),parents};
@@ -1835,6 +1865,13 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
           if (serialized.length > 18000) return;
           layoutDiagnostics.add(value.surface);
           console.info("[Equinox Assistant Layout]", serialized);
+          // GUI launches may discard stdout. Keep a single bounded private
+          // geometry snapshot per surface, never follow a diagnostic symlink.
+          void (async () => {
+            const file = path.join(app.getPath("logs"), "assistant-layout-" + value.surface + ".json");
+            const handle = await open(file, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o600);
+            try { await handle.writeFile(serialized, "utf8"); } finally { await handle.close(); }
+          })().catch(()=>{});
         }).catch(()=>{});
       }, 3_000).unref();
     }
