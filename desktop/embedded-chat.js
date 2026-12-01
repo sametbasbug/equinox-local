@@ -475,7 +475,16 @@ ${WORKSPACE_ROOT} [data-app-shell-main-surface] {
   --app-shell-main-surface-clip-end-radius: 0px !important;
   --app-shell-main-surface-clip-radius: 0px !important;
   --app-shell-main-surface-end-radius: 0px !important;
+  /* A feature-navigation pane also has an independent rounded clip. */
+  --pane-inner-radius: 0px !important;
   background: var(--eq-canvas) !important;
+}
+${WORKSPACE_ROOT} [data-app-shell-workspace] :has(> main[data-app-shell-main-surface]) {
+  --pane-radius: 0px !important;
+  --app-shell-window-radius: 0px !important;
+}
+${WORKSPACE_ROOT} [data-app-shell-frame][data-app-shell-trailing-sidebar-visible="false"] main[data-app-shell-main-surface] {
+  clip-path: inset(0) !important;
 }
 ${WORKSPACE_ROOT} [data-app-shell-titlebar] {
   background: var(--eq-chrome);
