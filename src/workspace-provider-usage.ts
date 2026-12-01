@@ -78,7 +78,10 @@ const CHUNK_BYTES = 64 * 1024;
 
 const emptyCodex = (): CodexTokens => ({ input: 0, cachedInput: 0, output: 0 });
 const emptyClaude = (): ClaudeTokens => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0 });
-const count = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const count = (value: unknown): number => isCount(value) ? value : 0;
+const CODEX_TOKEN_FIELDS = ["input_tokens", "cached_input_tokens", "output_tokens"];
+const CLAUDE_TOKEN_FIELDS = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
 const record = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
@@ -103,7 +106,7 @@ function usageWindow(now: number) {
 type UsageWindow = ReturnType<typeof usageWindow>;
 type Provider = "codex" | "claude";
 interface Candidate { file: string; stat: Stats }
-interface Scan { partial: boolean; hasLogs: boolean; remainingBytes: number }
+interface Scan { partial: boolean; hasLogs: boolean; remainingBytes: number; signal: AbortSignal }
 
 async function hasCanonicalPath(file: string): Promise<boolean> {
   const resolved = await fs.realpath(file);
@@ -130,6 +133,7 @@ async function recentFiles(provider: Provider, root: string, since: number, scan
   let remainingEntries = MAX_ENTRIES;
 
   async function visit(dir: string, parts: string[]): Promise<void> {
+    if (scan.signal.aborted) return;
     try {
       if (!await hasCanonicalPath(dir)) {
         scan.partial = true;
@@ -141,7 +145,7 @@ async function recentFiles(provider: Provider, root: string, since: number, scan
           scan.partial = true;
           return;
         }
-        while (remainingEntries > 0) {
+        while (!scan.signal.aborted && remainingEntries > 0) {
           const entry = await directory.read();
           if (!entry) return;
           remainingEntries--;
@@ -179,6 +183,7 @@ function sameFile(actual: Stats, expected: Stats): boolean {
 }
 
 async function scanFile(candidate: Candidate, scan: Scan, marker: string, fold: (line: string) => void): Promise<void> {
+  if (scan.signal.aborted) return;
   const { file, stat } = candidate;
   if (stat.size > MAX_FILE_BYTES || stat.size > scan.remainingBytes) {
     scan.partial = true;
@@ -202,7 +207,9 @@ async function scanFile(candidate: Candidate, scan: Scan, marker: string, fold: 
       let skipping = false;
       const needle = Buffer.from(marker);
       for (let offset = 0; offset < stat.size;) {
+        if (scan.signal.aborted) return;
         const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, stat.size - offset), offset);
+        if (scan.signal.aborted) return;
         if (bytesRead === 0) {
           scan.partial = true;
           return;
@@ -262,7 +269,7 @@ function codexWindow(value: unknown, kind: CodexLimitWindow["kind"]): CodexLimit
   if (typeof usedPercent !== "number" || !Number.isFinite(usedPercent) || usedPercent < 0) return null;
   if (typeof windowMinutes !== "number" || !Number.isSafeInteger(windowMinutes) || windowMinutes <= 0) return null;
   const resetsAt = count(window?.["resets_at"]) * 1000;
-  return { kind, windowMinutes, usedPercent, resetsAt: Number.isSafeInteger(resetsAt) && resetsAt > 0 ? resetsAt : null };
+  return { kind, windowMinutes, usedPercent, resetsAt: resetsAt > 0 && resetsAt <= 8.64e15 ? resetsAt : null };
 }
 
 const CODEX_PLANS = new Set(["free", "go", "plus", "pro", "team", "business", "enterprise", "edu"]);
@@ -317,6 +324,7 @@ function foldLimit(value: unknown, at: number, limits: Map<string, CodexLimit>, 
 
 async function readCodex(files: Candidate[], window: UsageWindow, scan: Scan): Promise<ProviderUsage["codex"]> {
   const days = new Map(window.dates.map(date => [date, { date, ...emptyCodex() }]));
+  const observedDays = new Set<string>();
   const limits = new Map<string, CodexLimit>();
   for (const file of files) {
     let previous = emptyCodex();
@@ -329,6 +337,10 @@ async function readCodex(files: Candidate[], window: UsageWindow, scan: Scan): P
       foldLimit(payload["rate_limits"], at, limits, scan);
       const usage = record(record(payload["info"])?.["total_token_usage"]);
       if (!usage) return;
+      if (!CODEX_TOKEN_FIELDS.every(key => isCount(usage[key]))) {
+        scan.partial = true;
+        return;
+      }
       const total = {
         input: count(usage["input_tokens"]),
         cachedInput: count(usage["cached_input_tokens"]),
@@ -336,6 +348,7 @@ async function readCodex(files: Candidate[], window: UsageWindow, scan: Scan): P
       };
       const day = at >= window.since ? days.get(dateKey(new Date(at))) : undefined;
       if (day) {
+        observedDays.add(day.date);
         // The running totals can repeat or reset independently. Pre-window events establish the baseline.
         for (const key of ["input", "cachedInput", "output"] as const) {
           day[key] += total[key] >= previous[key] ? total[key] - previous[key] : total[key];
@@ -347,7 +360,7 @@ async function readCodex(files: Candidate[], window: UsageWindow, scan: Scan): P
   if (!scan.hasLogs && !scan.partial) return null;
   return {
     partial: scan.partial,
-    days: [...days.values()],
+    days: [...days.values()].filter(day => observedDays.has(day.date)),
     limits: [...limits.values()].sort((a, b) =>
       Number(b.pool === "codex") - Number(a.pool === "codex") || b.observedAt - a.observedAt),
   };
@@ -374,6 +387,10 @@ async function readClaude(files: Candidate[], window: UsageWindow, scan: Scan): 
       const usage = record(message?.["usage"]);
       const id = message?.["id"];
       if (!day || !usage || typeof id !== "string" || !id || id.length > 128 || seen.has(id)) return;
+      if (!CLAUDE_TOKEN_FIELDS.every(key => isCount(usage[key]))) {
+        scan.partial = true;
+        return;
+      }
       const tokens = {
         input: count(usage["input_tokens"]),
         cacheWrite: count(usage["cache_creation_input_tokens"]),
@@ -400,31 +417,47 @@ async function readClaude(files: Candidate[], window: UsageWindow, scan: Scan): 
   if (!scan.hasLogs && !scan.partial) return null;
   return {
     partial: scan.partial,
-    days: [...days].map(([date, models]) => ({
+    days: [...days].filter(([, models]) => models.size > 0).map(([date, models]) => ({
       date,
       models: [...models].map(([model, tokens]) => ({ model, ...tokens })).sort((a, b) => a.model.localeCompare(b.model)),
     })),
   };
 }
 
-async function readEnabledUsage(readAt: number): Promise<ProviderUsage> {
+async function readEnabledUsage(readAt: number, signal: AbortSignal): Promise<ProviderUsage> {
   const window = usageWindow(readAt);
   const codexRoot = usageRoot("codex");
   const claudeRoot = usageRoot("claude");
-  const codexScan: Scan = { partial: false, hasLogs: false, remainingBytes: MAX_SCAN_BYTES };
-  const claudeScan: Scan = { partial: false, hasLogs: false, remainingBytes: MAX_SCAN_BYTES };
+  const codexScan: Scan = { partial: false, hasLogs: false, remainingBytes: MAX_SCAN_BYTES, signal };
+  const claudeScan: Scan = { partial: false, hasLogs: false, remainingBytes: MAX_SCAN_BYTES, signal };
   const [codex, claude] = await Promise.all([
     codexRoot ? recentFiles("codex", codexRoot, window.since, codexScan).then(files => readCodex(files, window, codexScan)) : null,
     claudeRoot ? recentFiles("claude", claudeRoot, window.since, claudeScan).then(files => readClaude(files, window, claudeScan)) : null,
   ]);
+  if (signal.aborted) return unavailableUsage(readAt);
   return { enabled: true, readAt, codex, claude, chatgpt: null };
 }
 
-let inFlight: Promise<ProviderUsage> | undefined;
+function unavailableUsage(readAt: number): ProviderUsage {
+  return { enabled: false, readAt, codex: null, claude: null, chatgpt: null };
+}
+
+let inFlight: { controller: AbortController; result: Promise<ProviderUsage> } | undefined;
+
+export function cancelProviderUsageRead(): void {
+  inFlight?.controller.abort();
+  inFlight = undefined;
+}
 
 /** Read only on explicit opt-in. Concurrent enabled callers share a scan. */
 export function readProviderUsage(enabled = false): Promise<ProviderUsage> {
   const readAt = Date.now();
-  if (enabled !== true) return Promise.resolve({ enabled: false, readAt, codex: null, claude: null, chatgpt: null });
-  return inFlight ??= readEnabledUsage(readAt).finally(() => { inFlight = undefined; });
+  if (enabled !== true) return Promise.resolve(unavailableUsage(readAt));
+  if (inFlight) return inFlight.result;
+  const controller = new AbortController();
+  const result = readEnabledUsage(readAt, controller.signal).finally(() => {
+    if (inFlight?.controller === controller) inFlight = undefined;
+  });
+  inFlight = { controller, result };
+  return result;
 }

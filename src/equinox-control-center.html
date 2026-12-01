@@ -637,17 +637,19 @@
                 <div id="task-schedule-details" class="worker-detail" hidden>
                   <dl class="schedule-meta"><dt>Next occurrence</dt><dd id="task-schedule-next"></dd><dt>Recurrence</dt><dd id="task-schedule-recurrence"></dd><dt>Time zone</dt><dd id="task-schedule-zone-value"></dd><dt>Last occurrence</dt><dd id="task-schedule-last"></dd></dl>
                   <p id="task-schedule-text" class="worker-brief"></p>
-                  <div class="managed-admission-actions"><button id="task-schedule-run" class="button secondary compact" type="button">Run now</button><button id="task-schedule-cancel" class="button secondary compact" type="button">Cancel schedule</button></div>
+                  <div class="managed-admission-actions"><button id="task-schedule-run" class="button secondary compact" type="button">Run now</button><button id="task-schedule-toggle" class="button secondary compact" type="button">Pause schedule</button><button id="task-schedule-cancel" class="button secondary compact" type="button">Cancel schedule</button></div>
                 </div>
                 <details id="task-schedule-config" class="goal-config" hidden>
                   <summary>Configure schedule</summary>
                   <div class="schedule-fields">
                     <label class="field"><span>Local start</span><input id="task-schedule-start" type="datetime-local" required></label>
-                    <label class="field"><span>Recurrence</span><select id="task-schedule-repeat"><option value="once">Once</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label>
+                    <label class="field"><span>Recurrence</span><select id="task-schedule-repeat"><option value="once">Once</option><option value="hours">Hourly</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option></select></label>
+                    <label id="task-schedule-interval-field" class="field" hidden><span>Interval (hours)</span><input id="task-schedule-interval" type="number" min="1" max="24" value="1"></label>
+                    <label class="field"><span>Time zone</span><input id="task-schedule-zone" maxlength="100" placeholder="Europe/Istanbul" autocomplete="off"></label>
                     <label class="field"><span>Missed occurrences</span><select id="task-schedule-missed"><option value="skip">Skip missed</option><option value="run-once">Run one missed occurrence</option></select></label>
                   </div>
                   <label class="field"><span>Scheduled instruction</span><textarea id="task-schedule-instruction" rows="4" maxlength="1200"></textarea></label>
-                  <p class="panel-note">While Local is running, the saved conversation may receive this instruction automatically. Busy turns wait; an unavailable or changed conversation is never replaced. No new chat is created. Ambiguous delivery stops recurrence.</p>
+                  <p class="panel-note">While Local is running, the saved conversation may receive this instruction automatically. Busy turns wait; an unavailable or changed conversation is never replaced. No new chat is created. Unconfirmed occurrences are not retried; later occurrences remain scheduled.</p>
                   <button id="task-schedule-save" class="button primary compact" type="button">Save and enable schedule</button>
                 </details>
               </section>
@@ -1198,14 +1200,14 @@
           <div class="managed-admission-heading"><span id="connector-refresh-state" class="badge neutral"></span></div>
           <p id="connector-refresh-note" class="panel-note" role="status"></p>
           <div id="connector-refresh-binding" class="plugin-meta" hidden><span id="connector-refresh-name"></span><span id="connector-refresh-context-value"></span></div>
-          <details id="connector-refresh-meta" class="connector-refresh-technical" hidden><summary>Technical details</summary><dl class="skills-provenance"><dt>Published metadata SHA-256</dt><dd id="connector-refresh-publication"></dd><dt>Confirmed metadata SHA-256</dt><dd id="connector-refresh-confirmed"></dd></dl></details>
+          <details id="connector-refresh-meta" class="connector-refresh-technical" hidden><summary>Technical details</summary><dl class="skills-provenance"><dt>Published metadata SHA-256</dt><dd id="connector-refresh-publication"></dd><dt>Local baseline SHA-256</dt><dd id="connector-refresh-confirmed"></dd></dl></details>
           <details id="connector-refresh-config" class="goal-config">
-            <summary>Enroll or confirm connector</summary>
-            <p class="panel-note">Open the intended development plugin's settings in the selected Chrome profile. Verify its current tools against Local before confirming. Only a unique matching settings page is accepted.</p>
+            <summary>Configure connector</summary>
+            <p class="panel-note">Open the intended development plugin's settings in the selected Chrome profile. Only a unique matching settings page is accepted. Provider catalog verification is unavailable.</p>
             <label class="field"><span>Browser context</span><select id="connector-refresh-context"><option value="user">Your browser</option><option value="agent">Agent browser</option></select></label>
             <label class="field"><span>Exact ChatGPT plugin settings URL</span><input id="connector-refresh-url" type="url" autocomplete="off" maxlength="256" placeholder="https://chatgpt.com/settings/plugins-settings/…"></label>
-            <label class="toggle-field compact-toggle"><div><span>Automatic connector refresh</span><small>Only when the enrolled browser is connected and ChatGPT is idle. Other ChatGPT tabs or the native Assistant defer the attempt. One refresh request per changed publication; provider reviews stay manual.</small></div><input id="connector-refresh-enabled" type="checkbox"></label>
-            <div class="managed-admission-actions"><button id="connector-refresh-save" class="button primary compact" type="button" disabled>Confirm current tools and save</button><button id="connector-refresh-disable" class="button secondary compact" type="button" hidden>Disable automatic refresh</button></div>
+            <label class="toggle-field compact-toggle"><div><span>Automatic connector refresh</span><small>Only when the enrolled browser is connected and observed chat activity is idle. One refresh request per changed publication; provider reviews stay manual.</small></div><input id="connector-refresh-enabled" type="checkbox"></label>
+            <div class="managed-admission-actions"><button id="connector-refresh-save" class="button primary compact" type="button" disabled>Save connector</button><button id="connector-refresh-disable" class="button secondary compact" type="button" hidden>Disable automatic refresh</button></div>
           </details>
         </section>
         <section class="plugin-card skills-library mcp-manager" aria-labelledby="mcp-manager-heading">
@@ -1234,8 +1236,8 @@
           </section>
         </section>
         <section class="plugin-card skills-library" aria-labelledby="skills-heading">
-          <div class="skills-header"><div><h3 id="skills-heading">Skills</h3><p class="panel-note">Reviewed local SKILL.md instructions for your agents.</p></div><button id="skills-refresh" class="button secondary compact" type="button">Refresh</button><button id="skills-import" class="button primary compact" type="button">Import skill</button></div>
-          <p class="panel-note">Only the reviewed entry text is copied. Companion files and scripts are not installed or executed. Skills do not grant tool permissions.</p>
+          <div class="skills-header"><div><h3 id="skills-heading">Skills</h3><p class="panel-note">Local skill packages for your agents.</p></div><button id="skills-refresh" class="button secondary compact" type="button">Refresh</button><button id="skills-import" class="button primary compact" type="button">Import skill</button></div>
+          <p class="panel-note">Skill packages include SKILL.md and companion files. Scripts are never executed automatically. Skills do not grant tool permissions.</p>
           <p id="skills-status" class="panel-note" role="status"></p>
           <div id="skills-list" class="skills-list"></div>
           <section id="skills-preview" class="skills-preview" hidden aria-labelledby="skills-preview-heading">
@@ -1243,8 +1245,9 @@
             <div class="skills-fields"><label class="field"><span>Skill name</span><input id="skills-name" maxlength="100" autocomplete="off"></label><label class="field"><span>Project scope</span><select id="skills-project"></select></label></div>
             <dl class="skills-provenance"><dt>Source folder</dt><dd id="skills-source"></dd><dt>SHA-256</dt><dd id="skills-hash"></dd></dl>
             <p id="skills-preview-note" class="panel-note"></p>
-            <pre id="skills-content" class="skills-content" tabindex="0" aria-label="Skill entry text"></pre>
-            <div class="skills-actions"><button id="skills-approve" class="button primary" type="button" disabled>Save reviewed skill</button><button id="skills-copy" class="button secondary" type="button" hidden>Copy entry</button></div>
+            <label class="field"><span>Package file</span><select id="skills-file"></select></label>
+            <pre id="skills-content" class="skills-content" tabindex="0" aria-label="Skill file content"></pre>
+            <div class="skills-actions"><button id="skills-approve" class="button primary" type="button" disabled>Save reviewed skill</button><button id="skills-copy" class="button secondary" type="button" hidden>Copy file</button></div>
           </section>
         </section>
         <p id="plugin-catalog-error" class="plugin-inline-error" role="alert" hidden></p>
@@ -1307,6 +1310,38 @@
           <div class="panel-header"><h3 id="live-activity-heading">Live activity</h3><span id="live-activity-count" class="mini-badge">—</span></div>
           <p class="panel-note">Running tool calls and managed sessions. Command arguments and output are not shown here.</p>
           <div id="live-activity-timeline" class="activity-timeline" aria-live="polite"></div>
+        </section>
+        <section class="activity-panel provider-usage-panel" aria-labelledby="provider-usage-heading">
+          <div class="panel-header">
+            <h3 id="provider-usage-heading">Provider usage</h3>
+            <button id="provider-usage-refresh" class="button secondary" type="button" disabled>Refresh</button>
+          </div>
+          <label class="toggle-field">
+            <div>
+              <span>Read local Codex and Claude usage</span>
+              <small>Read token counts and Codex limit snapshots from local session metadata on this device. Only aggregate usage and limit fields are displayed.</small>
+            </div>
+            <input id="provider-usage-enabled" type="checkbox" role="switch" disabled>
+          </label>
+          <p id="provider-usage-status" class="panel-note" role="status"></p>
+          <div class="provider-usage-grid">
+            <article class="provider-usage-card" aria-labelledby="codex-usage-heading">
+              <h4 id="codex-usage-heading">Codex</h4>
+              <p class="panel-note">Source · Local Codex session logs</p>
+              <div id="codex-usage"></div>
+            </article>
+            <article class="provider-usage-card" aria-labelledby="claude-usage-heading">
+              <h4 id="claude-usage-heading">Claude</h4>
+              <p class="panel-note">Source · Local Claude Code project logs</p>
+              <div id="claude-usage"></div>
+              <p class="panel-note">Provider quota · Unavailable</p>
+            </article>
+            <article class="provider-usage-card" aria-labelledby="chatgpt-usage-heading">
+              <h4 id="chatgpt-usage-heading">ChatGPT</h4>
+              <p class="panel-note">Usage and limits · Unavailable</p>
+              <p class="panel-note">Equinox Browser and the native Assistant have no supported ChatGPT usage signal.</p>
+            </article>
+          </div>
         </section>
         <dl class="activity-summary" aria-label="Activity summary">
           <div>
@@ -1412,7 +1447,7 @@
 
       <details id="related-folders-field" class="related-folders-field" aria-labelledby="related-folders-title" hidden>
         <summary><span id="related-folders-title">Related folders</span><small id="related-folders-limit"></small></summary>
-        <p class="panel-note">Link existing read-only folders as project context. This does not change the working directory or grant access.</p>
+        <p class="panel-note">Link existing authorized projects and folders as project context. This does not change the working directory or grant access.</p>
         <div id="related-folders-options" class="related-folders-options"></div>
       </details>
       <div id="readonly-note" class="readonly-note" hidden>

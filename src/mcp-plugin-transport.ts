@@ -39,12 +39,15 @@ export async function openMcpPluginSession(connection:McpConnection,signal:Abort
     if(sessionId)headers.set("mcp-session-id",sessionId);
     if(version)headers.set("mcp-protocol-version",version);
     const res=await fetchImpl(endpoint,{method:"POST",headers,body,redirect:"error",credentials:"omit",signal});
+    if(!res.ok){await res.body?.cancel();throw new Error("MCP endpoint rejected the request (HTTP "+res.status+").");}
     const received=res.headers.get("mcp-session-id");
     if(received!==null){
-      if(!/^[\x21-\x7e]{1,256}$/u.test(received)||sessionId&&received!==sessionId){await res.body?.cancel();throw new Error("MCP session identity changed.");}
+      if(!/^[\x21-\x7e]{1,256}$/u.test(received)||(method!=="initialize"&&received!==sessionId)){
+        await res.body?.cancel();
+        throw new Error("MCP session identity changed.");
+      }
       sessionId=received;
     }
-    if(!res.ok){await res.body?.cancel();throw new Error("MCP endpoint rejected the request (HTTP "+res.status+").");}
     if(notification){await res.body?.cancel();if(res.status!==202&&res.status!==204)throw new Error("MCP notification was not accepted.");return null;}
     if(!res.body)throw new Error("MCP response body missing.");
     const mime=res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase(),reader=res.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});
@@ -73,9 +76,13 @@ export async function openMcpPluginSession(connection:McpConnection,signal:Abort
         }
         if(mime==="text/event-stream"){
           let nl:number;
-          while((nl=buffer.indexOf("\n"))!==-1){
-            const line=buffer.slice(0,nl).replace(/\r$/u,"");buffer=buffer.slice(nl+1);
+          while((nl=buffer.search(/[\r\n]/u))!==-1){
+            const cr=buffer[nl]==="\r";
+            if(cr&&nl===buffer.length-1&&!done)break;
+            const line=buffer.slice(0,nl);
+            buffer=buffer.slice(nl+(cr&&buffer[nl+1]==="\n"?2:1));
             if(line.startsWith("data:"))eventData.push(line.slice(5).replace(/^ /u,""));
+            else if(line==="data")eventData.push("");
             else if(!line&&eventData.length){
               const result=interpret(eventData.join("\n"));eventData=[];
               if(result.matched)return result.value;

@@ -645,8 +645,10 @@ function switchSection(section, { remember = false } = {}) {
             // rather than continuously recreating their DOM during live polling.
             if (section === "tasks")
                 renderTasks();
-            else if (section === "activity")
+            else if (section === "activity") {
                 renderActivity();
+                void refreshProviderUsage();
+            }
             else if (section === "browser")
                 renderBrowserPage();
             else if (section === "integrations")
@@ -1431,7 +1433,7 @@ function createRootRow(kind, id, definition) {
             badges.append(makeMiniBadge("Workspace"));
         if (definition.relatedFolders?.length) {
             const related = makeMiniBadge(String(definition.relatedFolders.length) + " " + localizeUiText("linked folders"));
-            related.title = definition.relatedFolders.map((id) => state.config.fileRoots?.[id]?.name ?? id).join(", ");
+            related.title = definition.relatedFolders.map((id) => state.config.fileRoots?.[id]?.name ?? state.config.projects?.[id]?.name ?? id).join(", ");
             badges.append(related);
         }
     }
@@ -2315,6 +2317,177 @@ function renderActivity() {
     renderActivityRows($("live-activity-timeline"), active, "No active local calls or sessions. The assistant may still be thinking.");
     renderActivityRows($("activity-timeline"), recent, "No sanitized runtime events were recorded in the last six hours.");
 }
+const PROVIDER_USAGE_PATH = "/api/v1/workspace/provider-usage";
+let providerUsage = null;
+let providerUsageRead = 0;
+let providerUsageReading = false;
+let providerUsageSaving = false;
+let providerUsageError = "";
+function providerUsageNote(text) {
+    const note = document.createElement("p");
+    note.className = "panel-note";
+    note.textContent = text;
+    return note;
+}
+function providerUsageTable(heading, columns, days) {
+    const locale = localeForLanguage(state.language);
+    const number = new Intl.NumberFormat(locale);
+    const date = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone: "UTC" });
+    const scroll = document.createElement("div");
+    scroll.className = "provider-usage-table";
+    scroll.tabIndex = 0;
+    scroll.setAttribute("role", "region");
+    scroll.setAttribute("aria-labelledby", heading.id);
+    const table = document.createElement("table");
+    table.setAttribute("aria-labelledby", heading.id);
+    const header = table.createTHead().insertRow();
+    for (const label of ["Date", ...columns]) {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = localizeUiText(label);
+        header.append(cell);
+    }
+    const body = table.createTBody();
+    for (const day of [...days].reverse()) {
+        const row = body.insertRow();
+        const label = document.createElement("th");
+        label.scope = "row";
+        label.textContent = date.format(new Date(day.date));
+        row.append(label);
+        for (const count of day.counts)
+            row.insertCell().textContent = number.format(count);
+    }
+    scroll.append(table);
+    return scroll;
+}
+function renderProviderUsage() {
+    const enabled = state.config?.controlCenter?.localProviderUsage === true;
+    $("provider-usage-enabled").checked = enabled;
+    $("provider-usage-enabled").disabled = !state.config || providerUsageSaving;
+    $("provider-usage-refresh").disabled = !enabled || providerUsageReading || providerUsageSaving;
+    const usage = enabled && !providerUsageSaving ? providerUsage : null;
+    const label = localizeUiText;
+    const status = providerUsageSaving ? label("Saving…")
+        : providerUsageError ? label(providerUsageError)
+            : providerUsageReading ? label("Reading local usage…")
+                : usage?.enabled ? `${label("Read at")} · ${formatDate(usage.readAt)}`
+                    : enabled ? "" : label("Local usage collection is off.");
+    if ($("provider-usage-status").textContent !== status)
+        $("provider-usage-status").textContent = status;
+    for (const provider of ["codex", "claude"]) {
+        const root = $(provider + "-usage");
+        root.replaceChildren();
+        if (!usage?.enabled)
+            continue;
+        const snapshot = usage[provider];
+        if (snapshot?.partial)
+            root.append(makeMiniBadge("Partial local scan"));
+        const heading = document.createElement("h5");
+        heading.id = provider + "-usage-period";
+        heading.textContent = label("Local token counts · Last 7 days");
+        root.append(heading);
+        if (provider === "codex" && usage.codex?.days.length) {
+            const days = usage.codex.days.map(day => ({ date: day.date, counts: [day.input, day.cachedInput, day.output] }));
+            root.append(providerUsageTable(heading, ["Input", "Cached input (included)", "Output"], days));
+        }
+        else if (provider === "claude" && usage.claude?.days.length) {
+            const days = usage.claude.days.map(day => ({
+                date: day.date,
+                counts: day.models.reduce(([input, written, cached, output], model) => [input + model.input, written + model.cacheWrite, cached + model.cacheRead, output + model.output], [0, 0, 0, 0]),
+            }));
+            root.append(providerUsageTable(heading, ["Input", "Cache write", "Cache read", "Output"], days));
+        }
+        else {
+            root.append(providerUsageNote(label("Unavailable")));
+        }
+    }
+    if (!usage?.enabled)
+        return;
+    const root = $("codex-usage");
+    const heading = document.createElement("h5");
+    heading.textContent = label("Provider-reported reset windows");
+    root.append(heading);
+    const list = document.createElement("ul");
+    list.className = "provider-usage-limits";
+    const locale = localeForLanguage(state.language);
+    const number = new Intl.NumberFormat(locale);
+    const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 2 });
+    for (const limit of usage.codex?.limits ?? []) {
+        const pool = label(limit.pool === "codex" ? "Codex pool" : limit.pool === "other" ? "Other provider pool" : "Unspecified pool");
+        for (const window of limit.windows) {
+            const item = document.createElement("li");
+            const kind = label(window.kind === "primary" ? "Primary window" : "Secondary window");
+            item.append(`${pool} · ${kind} · ${number.format(window.windowMinutes)} ${label("min")}`);
+            const used = document.createElement("span");
+            used.textContent = `${label("Used at observation")} · ${percent.format(window.usedPercent / 100)}`;
+            const observed = document.createElement("span");
+            observed.textContent = `${label("Observed")} · ${formatDate(limit.observedAt)}`;
+            const reset = document.createElement("span");
+            const resetLabel = window.resetsAt && window.resetsAt <= Date.now() ? "Past reset" : "Reset time";
+            reset.textContent = `${label(resetLabel)} · ${window.resetsAt ? formatDate(window.resetsAt) : label("Unavailable")}`;
+            item.append(used, observed, reset);
+            list.append(item);
+        }
+    }
+    root.append(list.childElementCount ? list : providerUsageNote(label("Unavailable")));
+}
+async function refreshProviderUsage() {
+    if (!state.config || providerUsageReading || providerUsageSaving)
+        return;
+    if (state.config.controlCenter?.localProviderUsage !== true) {
+        providerUsage = null;
+        renderProviderUsage();
+        return;
+    }
+    const read = ++providerUsageRead;
+    providerUsageReading = true;
+    providerUsageError = "";
+    renderProviderUsage();
+    try {
+        const result = await requestJson(PROVIDER_USAGE_PATH);
+        if (read === providerUsageRead)
+            providerUsage = result.usage;
+    }
+    catch {
+        if (read === providerUsageRead)
+            providerUsageError = "Local usage could not be read.";
+    }
+    finally {
+        if (read === providerUsageRead) {
+            providerUsageReading = false;
+            renderProviderUsage();
+        }
+    }
+}
+async function saveProviderUsage(enabled) {
+    if (!state.config || providerUsageSaving)
+        return;
+    ++providerUsageRead;
+    providerUsageReading = false;
+    providerUsageSaving = true;
+    providerUsage = null;
+    providerUsageError = "";
+    renderProviderUsage();
+    try {
+        const result = await mutationJson(PROVIDER_USAGE_PATH, "PUT", { enabled, expectedRevision: state.revision });
+        if (state.revision === result.previousRevision || state.revision === result.revision) {
+            if (result.enabled)
+                state.config.controlCenter.localProviderUsage = true;
+            else
+                delete state.config.controlCenter.localProviderUsage;
+            state.revision = result.revision;
+        }
+    }
+    catch {
+        providerUsageError = "The local usage setting could not be saved. Refresh Control Center to check the current setting.";
+    }
+    finally {
+        providerUsageSaving = false;
+        renderProviderUsage();
+    }
+    if (!providerUsageError && enabled)
+        void refreshProviderUsage();
+}
 function formatTurnBudgetDuration(ms) {
     if (!Number.isFinite(ms))
         return "—";
@@ -2727,44 +2900,52 @@ function renderTaskSchedule(task, editable) {
         const start = new Date(Date.now() + 600000);
         const local = new Date(start.getTime() - start.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
         const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        $("task-schedule-start").value = schedule?.timeZone === localZone ? schedule.localStart : local;
+        $("task-schedule-start").value = schedule?.localStart ?? local;
+        $("task-schedule-zone").value = schedule?.timeZone ?? localZone;
+        $("task-schedule-interval").value = String(schedule?.intervalHours ?? 1);
         $("task-schedule-repeat").value = schedule?.repeat ?? "once";
         $("task-schedule-missed").value = schedule?.missed ?? "skip";
         $("task-schedule-instruction").value = schedule?.text ?? "";
     }
     const paused = state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED";
     const reserved = task.admission?.bridge?.status === "reserved" || task.continuation?.status === "delivering";
-    for (const id of ["start", "repeat", "missed", "instruction", "save"])
+    $("task-schedule-interval-field").hidden = $("task-schedule-repeat").value !== "hours";
+    for (const id of ["start", "repeat", "interval", "zone", "missed", "instruction", "save"])
         $("task-schedule-" + id).disabled = !editable || paused || pending || reserved;
     if (schedule) {
         const scheduleDate = (value) => new Intl.DateTimeFormat(state.language === "tr" ? "tr-TR" : "en-US", { timeZone: schedule.timeZone, dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
         setText("task-schedule-next", schedule.nextDueAt ? scheduleDate(schedule.nextDueAt) : "None");
-        setText("task-schedule-recurrence", schedule.repeat === "daily" ? "Daily" : schedule.repeat === "weekly" ? "Weekly" : "Once");
+        setText("task-schedule-recurrence", schedule.repeat === "hours" ? localizeUiText("Hourly") + " (" + schedule.intervalHours + "h)" : schedule.repeat === "weekdays" ? "Weekdays" : schedule.repeat === "daily" ? "Daily" : schedule.repeat === "weekly" ? "Weekly" : "Once");
         $("task-schedule-zone-value").textContent = schedule.timeZone;
         const labels = { queued: "Waiting for delivery", reserved: "Reserved", sent: "Sent", skipped: "Skipped", cancelled: "Cancelled", ambiguous: "Unconfirmed" };
         setText("task-schedule-last", schedule.last ? localizeUiText(labels[schedule.last.status] ?? "Unknown") + " · " + scheduleDate(schedule.last.dueAt) : "None");
         $("task-schedule-text").textContent = schedule.text;
         $("task-schedule-run").hidden = !schedule.enabled;
         $("task-schedule-run").disabled = !editable || paused || pending || reserved || task.admission?.status === "sleeping";
+        $("task-schedule-toggle").hidden = !schedule.enabled;
+        setText("task-schedule-toggle", schedule.paused ? "Resume schedule" : "Pause schedule");
+        $("task-schedule-toggle").disabled = !editable || Boolean(schedule.paused && paused);
+        if (schedule.paused)
+            setBadge("task-schedule-status", "Paused", "neutral");
         $("task-schedule-cancel").hidden = !schedule.enabled && !pending;
         $("task-schedule-cancel").disabled = !editable;
     }
 }
 async function changeTaskSchedule(action) {
     const task = currentTaskRecord();
-    if (!task || task.status !== "active" || task.worker || task.goal || state.taskBusy || state.taskDraftDirty)
+    if (!task || task.status !== "active" || task.worker || state.taskBusy || state.taskDraftDirty)
         return;
     let configuration;
     if (action === "configure") {
         configuration = { localStart: String($("task-schedule-start").value), repeat: String($("task-schedule-repeat").value), missed: String($("task-schedule-missed").value), text: String($("task-schedule-instruction").value).trim() };
-        if (!configuration.localStart || !configuration.text) {
+        configuration.timeZone = String($("task-schedule-zone").value).trim();
+        if (configuration.repeat === "hours")
+            configuration.intervalHours = Number($("task-schedule-interval").value);
+        if (!configuration.localStart || !configuration.text || !configuration.timeZone) {
             showError(new Error("Enter a start time and instruction."));
             return;
         }
     }
-    const message = action === "configure" ? "Allow automatic delivery of this instruction to the saved conversation according to this schedule?" : action === "cancel" ? "Cancel future occurrences and any instruction not yet reserved?" : "Queue one occurrence in the saved conversation now?";
-    if (!window.confirm(localizeUiText(message)))
-        return;
     state.taskBusy = true;
     state.taskReadGeneration++;
     renderTasks();
@@ -3768,8 +3949,8 @@ let connectorRefreshBusy = false, connectorRefreshError = "", connectorRefreshDr
 function renderConnectorRefresh() {
     const r = connectorRefreshState, blocked = connectorRefreshBusy || r?.busy === true;
     const status = r?.status ?? "unavailable", labels = { current: "Configured tools baseline", pending: "Refresh pending", review: "Refresh attempted", disabled: "Disabled", unconfigured: "Not configured", unavailable: "Unavailable" };
-    setBadge("connector-refresh-state", labels[status] ?? "Unknown", status === "current" ? "good" : status === "pending" || status === "review" ? "warn" : "neutral");
-    setText("connector-refresh-note", connectorRefreshBusy ? "Reading connector status…" : connectorRefreshError || r?.reason || { current: "Automatic refresh is configured for the current Local metadata.", pending: "Waiting for a safe idle browser boundary.", review: "Check the provider if its tools did not update.", disabled: "No automatic refresh will be attempted.", unconfigured: "Optional. Enroll one development plugin in its exact browser profile.", unavailable: "Local publication metadata is unavailable." }[status] || "Unavailable");
+    setBadge("connector-refresh-state", labels[status] ?? "Unknown", status === "pending" || status === "review" ? "warn" : "neutral");
+    setText("connector-refresh-note", connectorRefreshBusy ? "Reading connector status…" : connectorRefreshError || r?.reason || { current: "Local metadata baseline saved. The provider tool catalog has not been verified.", pending: "Waiting for a safe idle browser boundary.", review: "Check the provider if its tools did not update.", disabled: "No automatic refresh will be attempted.", unconfigured: "Optional. Enroll one development plugin in its exact browser profile.", unavailable: "Local publication metadata is unavailable." }[status] || "Unavailable");
     $("connector-refresh-meta").hidden = !r?.publicationHash;
     $("connector-refresh-binding").hidden = !r?.binding;
     setText("connector-refresh-name", r?.binding?.name ?? "Not configured");
@@ -3833,7 +4014,7 @@ async function saveConnectorRefresh(disable = false) {
     const r = connectorRefreshState;
     if (!disable && $("connector-refresh-save").disabled)
         return;
-    const body = disable ? { action: "disable", expectedRevision: r.revision } : { action: "configure", expectedRevision: r.revision, expectedHash: r.publicationHash, context: $("connector-refresh-context").value, url: String($("connector-refresh-url").value ?? "").trim(), enabled: $("connector-refresh-enabled").checked, confirmed: true };
+    const body = disable ? { action: "disable", expectedRevision: r.revision } : { action: "configure", expectedRevision: r.revision, expectedHash: r.publicationHash, context: $("connector-refresh-context").value, url: String($("connector-refresh-url").value ?? "").trim(), enabled: $("connector-refresh-enabled").checked };
     connectorRefreshBusy = true;
     connectorRefreshError = "";
     renderConnectorRefresh();
@@ -4160,6 +4341,7 @@ function renderSkillsLibrary() {
     const editing = Boolean(skillsPreview && skillsPreviewMode !== "read");
     $("skills-approve").hidden = !editing;
     $("skills-copy").hidden = !skillsPreview || editing;
+    $("skills-file").disabled = skillsBusy || !skillsPreview;
     $("skills-name").disabled = !editing || skillsBusy;
     $("skills-project").disabled = !editing || skillsBusy;
     $("skills-approve").disabled = !editing || skillsBusy || !String($("skills-name").value ?? "").trim();
@@ -4191,8 +4373,17 @@ function showSkillPreview(data, mode, revision) {
     $("skills-source").textContent = data.source;
     $("skills-hash").textContent = data.sha256;
     $("skills-content").textContent = data.content;
-    setText("skills-preview-heading", mode === "read" ? "Pinned skill entry" : mode === "update" ? "Review skill update" : "Review skill");
-    setText("skills-preview-note", mode === "read" ? "This is the pinned copy, not a live read of the source folder." : mode === "update" ? "Saving updates the pinned entry without changing the source or its enabled state." : "Importing enables this pinned entry.");
+    const files = $("skills-file");
+    files.replaceChildren();
+    for (const file of data.files ?? [{ path: "SKILL.md" }]) {
+        const option = document.createElement("option");
+        option.value = file.path;
+        option.textContent = file.path;
+        files.append(option);
+    }
+    files.value = data.path ?? "SKILL.md";
+    setText("skills-preview-heading", mode === "read" ? "Installed skill package" : mode === "update" ? "Review skill update" : "Review skill");
+    setText("skills-preview-note", mode === "read" ? "This is the installed package, not a live read of the source folder." : mode === "update" ? "Saving updates the package without changing its enabled state." : "Importing saves the package and enables it.");
     renderSkillsLibrary();
 }
 async function refreshSkillsLibrary() {
@@ -4223,9 +4414,12 @@ async function openInstalledSkill(skill, update) {
     skillsStatus = "";
     renderSkillsLibrary();
     try {
-        const result = await mutationJson("/api/v1/workspace/skills/" + (update ? "preview" : "read"), "POST", update ? { source: skill.source } : { id: skill.id });
-        if (update && result.skill.sha256 === skill.sha256) {
-            skillsStatus = "The source entry has not changed.";
+        const folder = update ? await pickLocalFolder() : null;
+        if (update && (!folder || folder.cancelled || !folder.path))
+            return;
+        const result = await mutationJson("/api/v1/workspace/skills/" + (update ? "preview" : "read"), "POST", update ? { source: folder.path } : { id: skill.id });
+        if (update && result.skill.sha256 === skill.sha256 && result.skill.source === skill.source) {
+            skillsStatus = "The package has not changed.";
             skillsPreview = null;
         }
         else
@@ -4234,6 +4428,30 @@ async function openInstalledSkill(skill, update) {
     catch (error) {
         skillsStatus = error instanceof Error ? error.message : "Skill library is unavailable.";
         skillsPreview = null;
+    }
+    finally {
+        skillsBusy = false;
+        renderSkillsLibrary();
+    }
+}
+async function readSkillFile() {
+    if (skillsBusy || !skillsPreview)
+        return;
+    const prior = skillsPreview, path = String($("skills-file").value);
+    skillsBusy = true;
+    skillsStatus = "";
+    renderSkillsLibrary();
+    try {
+        const installed = skillsPreviewMode === "read";
+        const result = await mutationJson("/api/v1/workspace/skills/" + (installed ? "read" : "preview"), "POST", installed ? { id: prior.id, path } : { source: prior.source, path });
+        if (result.skill.sha256 !== prior.sha256)
+            throw new Error("Skill package changed. Reopen it.");
+        skillsPreview = { ...prior, path: result.skill.path ?? path, content: result.skill.content, encoding: result.skill.encoding };
+        $("skills-content").textContent = skillsPreview.content;
+    }
+    catch (error) {
+        skillsStatus = error instanceof Error ? error.message : "Skill library is unavailable.";
+        $("skills-file").value = prior.path ?? "SKILL.md";
     }
     finally {
         skillsBusy = false;
@@ -5379,6 +5597,7 @@ function renderAll() {
     renderIntegrations();
     renderBrowserPage();
     renderActivity();
+    renderProviderUsage();
     renderAgentControl();
     renderRuntimeRestartControl();
     renderPlugins();
@@ -5421,6 +5640,7 @@ function isTransientStartupIpcError(error) {
     return /\b(?:ENOENT|ECONNREFUSED|ECONNRESET)\b/u.test(error instanceof Error ? error.message : String(error));
 }
 async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
+    const providerUsageRevision = state.revision;
     if (state.restartRequired || state.refreshAllBusy)
         return;
     state.refreshAllBusy = true;
@@ -5481,8 +5701,12 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
                 workerLimit: Number(state.turnBudget.workerLimit) || 2,
             };
         }
-        state.config = clone(config.config);
-        state.revision = config.revision;
+        if (state.revision === providerUsageRevision || state.revision === config.revision) {
+            state.config = clone(config.config);
+            state.revision = config.revision;
+        }
+        if (state.activeSection === "activity")
+            void refreshProviderUsage();
         state.activity = Array.isArray(activity.events) ? activity.events : [];
         reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
         state.onboarding = onboarding || null;
@@ -5693,12 +5917,13 @@ async function refreshSlowState() {
     if (!autoRefreshAllowed() || state.autoRefreshSlowBusy)
         return;
     state.autoRefreshSlowBusy = true;
+    const revision = state.revision;
     try {
         const [config, update] = await Promise.all([
             state.dirty || state.dialogMode ? Promise.resolve(null) : requestJson("/api/v1/config", { backgroundRefresh: true }).catch(() => null),
             state.updateBusy || state.updateApplyBusy ? Promise.resolve(null) : requestJson("/api/v1/update", { backgroundRefresh: true }).catch(() => null),
         ]);
-        if (config?.config && !state.dirty && !state.dialogMode) {
+        if (config?.config && !state.dirty && !state.dialogMode && !providerUsageSaving && state.revision === revision) {
             state.config = clone(config.config);
             state.revision = config.revision;
             renderProjects();
@@ -5741,7 +5966,10 @@ function validateRootForm({ id, name, root }) {
 function renderRelatedFolderOptions(selected) {
     const list = $("related-folders-options");
     list.replaceChildren();
-    for (const [id, folder] of Object.entries((state.config?.fileRoots ?? {}))) {
+    const roots = { ...state.config?.fileRoots, ...state.config?.projects };
+    if (state.editingId)
+        delete roots[state.editingId];
+    for (const [id, folder] of Object.entries(roots)) {
         const label = document.createElement("label");
         label.className = "related-folder-option";
         const input = document.createElement("input");
@@ -5756,7 +5984,7 @@ function renderRelatedFolderOptions(selected) {
         list.append(label);
         input.addEventListener("change", updateRelatedFolderLimit);
     }
-    for (const id of selected.filter(id => !Object.hasOwn(state.config?.fileRoots ?? {}, id))) {
+    for (const id of selected.filter(id => id !== state.editingId && !Object.hasOwn(roots, id))) {
         const label = document.createElement("label");
         label.className = "related-folder-option";
         const input = document.createElement("input");
@@ -5772,7 +6000,7 @@ function renderRelatedFolderOptions(selected) {
     if (!list.childElementCount) {
         const empty = document.createElement("p");
         empty.className = "panel-note";
-        empty.textContent = localizeUiText("Add a read-only folder first to link it here.");
+        empty.textContent = localizeUiText("Add an authorized project or folder first.");
         list.append(empty);
     }
     updateRelatedFolderLimit();
@@ -5868,7 +6096,7 @@ function applyRootForm(event) {
     if (kind === "project") {
         const related = Array.from($("related-folders-options").querySelectorAll('input[type="checkbox"]:checked')).map(input => input.value);
         if (related.length > 12) {
-            setText("dialog-error", "Choose up to 12 existing read-only folders.");
+            setText("dialog-error", "Choose up to 12 existing authorized projects or folders.");
             $("dialog-error").hidden = false;
             return;
         }
@@ -7178,6 +7406,8 @@ function bindEvents() {
     $("save-turn-budget-button").addEventListener("click", saveTurnBudgetSettings);
     $("restart-runtime-button").addEventListener("click", restartRuntimeFromControlCenter);
     $("refresh-button").addEventListener("click", () => { void refreshAll(); });
+    $("provider-usage-refresh").addEventListener("click", () => { void refreshProviderUsage(); });
+    $("provider-usage-enabled").addEventListener("change", () => { void saveProviderUsage($("provider-usage-enabled").checked); });
     $("connector-refresh-reload").addEventListener("click", () => void refreshConnectorStatus());
     $("connector-refresh-save").addEventListener("click", () => void saveConnectorRefresh());
     $("connector-refresh-disable").addEventListener("click", () => void saveConnectorRefresh(true));
@@ -7194,6 +7424,7 @@ function bindEvents() {
     $("skills-import").addEventListener("click", () => void importSkillFolder());
     $("skills-close").addEventListener("click", () => { skillsPreview = null; $("skills-content").textContent = ""; renderSkillsLibrary(); });
     $("skills-name").addEventListener("input", renderSkillsLibrary);
+    $("skills-file").addEventListener("change", () => void readSkillFile());
     $("skills-copy").addEventListener("click", () => { if (skillsPreview && skillsPreviewMode === "read")
         void window.equinoxShell?.copyText(skillsPreview.content).then(() => showToast("Skill entry copied.")).catch(showError); });
     $("skills-approve").addEventListener("click", () => {
@@ -7340,6 +7571,8 @@ function bindEvents() {
     for (const action of ["sleep", "start"])
         $("task-admission-" + action).addEventListener("click", () => void changeAdmission(action));
     $("task-schedule-save").addEventListener("click", () => void changeTaskSchedule("configure"));
+    $("task-schedule-repeat").addEventListener("change", () => { $("task-schedule-interval-field").hidden = $("task-schedule-repeat").value !== "hours"; });
+    $("task-schedule-toggle").addEventListener("click", () => void changeTaskSchedule(currentTaskRecord()?.schedule?.paused ? "resume" : "pause"));
     $("task-schedule-cancel").addEventListener("click", () => void changeTaskSchedule("cancel"));
     $("task-schedule-run").addEventListener("click", () => void changeTaskSchedule("run_now"));
     for (const action of ["configure", "pause", "resume", "stop"])

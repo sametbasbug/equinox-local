@@ -1,3 +1,4 @@
+import { scheduledArmCanRun, schedulePending } from "./task-schedule.js";
 export function createTaskScheduleController({ store, isPaused, withTaskLock, arm, pollMs = 10000, now = Date.now }) {
     let stopped = true, timer;
     let running;
@@ -10,16 +11,15 @@ export function createTaskScheduleController({ store, isPaused, withTaskLock, ar
             let s = task.schedule;
             if (!s?.enabled || isPaused() || task.status !== "active")
                 return;
-            if (!s.last || !["queued", "reserved"].includes(s.last.status)) {
-                if (!s.nextDueAt || Date.parse(s.nextDueAt) > now())
+            if (!schedulePending(s)) {
+                if (s.paused || !s.nextDueAt || Date.parse(s.nextDueAt) > now())
                     return;
                 const result = await store.queueScheduledOccurrence({ taskId, expectedRevision: task.checkpointRevision, expectedScheduleRevision: s.revision });
                 task = result.task;
                 s = task.schedule;
             }
-            // A previously armed occurrence is owned exclusively by its existing
-            // continuation. Never arm again, even after timeout or runtime restart.
-            if (stopped || isPaused() || !s?.enabled || s.last?.status !== "queued" || s.last.armId || task.humanInput || task.admission?.status === "sleeping" || task.continuation?.status === "armed" || task.continuation?.status === "delivering")
+            // Only the store may release an arm with proof that no send started.
+            if (stopped || isPaused() || !s || !scheduledArmCanRun(s) || s.last?.status !== "queued" || s.last.armId || task.humanInput || task.humanStep?.status === "open" || task.admission?.status === "sleeping" || task.continuation?.status === "armed" || task.continuation?.status === "delivering")
                 return;
             await arm(taskId, task.checkpointRevision, s.last.id);
         }).catch(() => { });

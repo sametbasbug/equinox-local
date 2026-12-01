@@ -30,23 +30,24 @@ export async function inspectRelatedFolders({project,activeProjects,savedProject
 }){
   const live=Object.hasOwn(activeProjects,project.id)?activeProjects[project.id]:undefined;
   if(!project.configured||!live)return {scope:"context-only",folders:[]};
-  if(!Object.hasOwn(savedProjects,project.id)||savedProjects[project.id]?.root!==live.root||
-    JSON.stringify(savedProjects[project.id]?.relatedFolders??[])!==JSON.stringify(live.relatedFolders??[]))
+  if(!Object.hasOwn(savedProjects,project.id)||savedProjects[project.id]?.root!==live.root)
     return {scope:"context-only",status:"configuration-changed",folders:[]};
   const folders=[];
-  for(const id of live.relatedFolders??[]){
+  for(const id of savedProjects[project.id]?.relatedFolders??[]){
+    if(id===project.id)continue;
     const active=Object.hasOwn(activeRoots,id)?activeRoots[id]:undefined;
-    const configured=Object.hasOwn(savedRoots,id)?savedRoots[id]:undefined;
-    const unavailable={rootId:id,status:"unavailable",access:"read-only"};
-    if(!active||configured?.root!==active.root||Object.hasOwn(activeProjects,id)){folders.push(unavailable);continue;}
+    const configured=Object.hasOwn(savedProjects,id)?savedProjects[id]:Object.hasOwn(savedRoots,id)?savedRoots[id]:undefined;
+    const access=Object.hasOwn(activeProjects,id)?"project":"read-only";
+    const unavailable={rootId:id,status:"unavailable",access};
+    if(!active||configured?.root!==active.root){folders.push(unavailable);continue;}
     try{
       const root=await resolveRoot(id);
       const entry=await fs.lstat(active.root);
       if(entry.isSymbolicLink()||!entry.isDirectory()||isProtectedPath(active.root)||isProtectedPath(root.rootRealPath))throw Error();
-      folders.push({rootId:id,name:active.name,root:root.rootRealPath,status:"available",access:"read-only"});
+      folders.push({rootId:id,name:active.name,root:root.rootRealPath,status:"available",access});
     }catch{folders.push(unavailable);}
   }
-  return {scope:"context-only",folders,guidance:"These are existing read-only folder IDs explicitly associated with this project. No contents were read. Use existing file tools with an explicit root ID and normal permissions; the association never changes cwd or access."};
+  return {scope:"context-only",folders,guidance:"These are existing authorized folder and project IDs explicitly associated with this project. No contents were read. Use existing tools with an explicit root or project ID and normal permissions; the association never changes cwd or access."};
 }
 
 export async function inspectProjectContext({project,cwd,instructionBudget,safeResolve,gitPath,execFile,brain,relatedFolders}:Options) {

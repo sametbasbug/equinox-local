@@ -40,7 +40,10 @@ const MAX_CODEX_POOLS = 64;
 const CHUNK_BYTES = 64 * 1024;
 const emptyCodex = () => ({ input: 0, cachedInput: 0, output: 0 });
 const emptyClaude = () => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0 });
-const count = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+const isCount = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const count = (value) => isCount(value) ? value : 0;
+const CODEX_TOKEN_FIELDS = ["input_tokens", "cached_input_tokens", "output_tokens"];
+const CLAUDE_TOKEN_FIELDS = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
 function dateKey(date) {
     return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part, index) => String(part).padStart(index === 0 ? 4 : 2, "0")).join("-");
@@ -78,6 +81,8 @@ async function recentFiles(provider, root, since, scan) {
     const candidates = [];
     let remainingEntries = MAX_ENTRIES;
     async function visit(dir, parts) {
+        if (scan.signal.aborted)
+            return;
         try {
             if (!await hasCanonicalPath(dir)) {
                 scan.partial = true;
@@ -89,7 +94,7 @@ async function recentFiles(provider, root, since, scan) {
                     scan.partial = true;
                     return;
                 }
-                while (remainingEntries > 0) {
+                while (!scan.signal.aborted && remainingEntries > 0) {
                     const entry = await directory.read();
                     if (!entry)
                         return;
@@ -132,6 +137,8 @@ function sameFile(actual, expected) {
         actual.dev === expected.dev && actual.ino === expected.ino;
 }
 async function scanFile(candidate, scan, marker, fold) {
+    if (scan.signal.aborted)
+        return;
     const { file, stat } = candidate;
     if (stat.size > MAX_FILE_BYTES || stat.size > scan.remainingBytes) {
         scan.partial = true;
@@ -155,7 +162,11 @@ async function scanFile(candidate, scan, marker, fold) {
             let skipping = false;
             const needle = Buffer.from(marker);
             for (let offset = 0; offset < stat.size;) {
+                if (scan.signal.aborted)
+                    return;
                 const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, stat.size - offset), offset);
+                if (scan.signal.aborted)
+                    return;
                 if (bytesRead === 0) {
                     scan.partial = true;
                     return;
@@ -225,7 +236,7 @@ function codexWindow(value, kind) {
     if (typeof windowMinutes !== "number" || !Number.isSafeInteger(windowMinutes) || windowMinutes <= 0)
         return null;
     const resetsAt = count(window?.["resets_at"]) * 1000;
-    return { kind, windowMinutes, usedPercent, resetsAt: Number.isSafeInteger(resetsAt) && resetsAt > 0 ? resetsAt : null };
+    return { kind, windowMinutes, usedPercent, resetsAt: resetsAt > 0 && resetsAt <= 8.64e15 ? resetsAt : null };
 }
 const CODEX_PLANS = new Set(["free", "go", "plus", "pro", "team", "business", "enterprise", "edu"]);
 const CODEX_LIMIT_REASONS = new Set([
@@ -277,6 +288,7 @@ function foldLimit(value, at, limits, scan) {
 }
 async function readCodex(files, window, scan) {
     const days = new Map(window.dates.map(date => [date, { date, ...emptyCodex() }]));
+    const observedDays = new Set();
     const limits = new Map();
     for (const file of files) {
         let previous = emptyCodex();
@@ -292,6 +304,10 @@ async function readCodex(files, window, scan) {
             const usage = record(record(payload["info"])?.["total_token_usage"]);
             if (!usage)
                 return;
+            if (!CODEX_TOKEN_FIELDS.every(key => isCount(usage[key]))) {
+                scan.partial = true;
+                return;
+            }
             const total = {
                 input: count(usage["input_tokens"]),
                 cachedInput: count(usage["cached_input_tokens"]),
@@ -299,6 +315,7 @@ async function readCodex(files, window, scan) {
             };
             const day = at >= window.since ? days.get(dateKey(new Date(at))) : undefined;
             if (day) {
+                observedDays.add(day.date);
                 // The running totals can repeat or reset independently. Pre-window events establish the baseline.
                 for (const key of ["input", "cachedInput", "output"]) {
                     day[key] += total[key] >= previous[key] ? total[key] - previous[key] : total[key];
@@ -311,7 +328,7 @@ async function readCodex(files, window, scan) {
         return null;
     return {
         partial: scan.partial,
-        days: [...days.values()],
+        days: [...days.values()].filter(day => observedDays.has(day.date)),
         limits: [...limits.values()].sort((a, b) => Number(b.pool === "codex") - Number(a.pool === "codex") || b.observedAt - a.observedAt),
     };
 }
@@ -339,6 +356,10 @@ async function readClaude(files, window, scan) {
             const id = message?.["id"];
             if (!day || !usage || typeof id !== "string" || !id || id.length > 128 || seen.has(id))
                 return;
+            if (!CLAUDE_TOKEN_FIELDS.every(key => isCount(usage[key]))) {
+                scan.partial = true;
+                return;
+            }
             const tokens = {
                 input: count(usage["input_tokens"]),
                 cacheWrite: count(usage["cache_creation_input_tokens"]),
@@ -368,29 +389,46 @@ async function readClaude(files, window, scan) {
         return null;
     return {
         partial: scan.partial,
-        days: [...days].map(([date, models]) => ({
+        days: [...days].filter(([, models]) => models.size > 0).map(([date, models]) => ({
             date,
             models: [...models].map(([model, tokens]) => ({ model, ...tokens })).sort((a, b) => a.model.localeCompare(b.model)),
         })),
     };
 }
-async function readEnabledUsage(readAt) {
+async function readEnabledUsage(readAt, signal) {
     const window = usageWindow(readAt);
     const codexRoot = usageRoot("codex");
     const claudeRoot = usageRoot("claude");
-    const codexScan = { partial: false, hasLogs: false, remainingBytes: MAX_SCAN_BYTES };
-    const claudeScan = { partial: false, hasLogs: false, remainingBytes: MAX_SCAN_BYTES };
+    const codexScan = { partial: false, hasLogs: false, remainingBytes: MAX_SCAN_BYTES, signal };
+    const claudeScan = { partial: false, hasLogs: false, remainingBytes: MAX_SCAN_BYTES, signal };
     const [codex, claude] = await Promise.all([
         codexRoot ? recentFiles("codex", codexRoot, window.since, codexScan).then(files => readCodex(files, window, codexScan)) : null,
         claudeRoot ? recentFiles("claude", claudeRoot, window.since, claudeScan).then(files => readClaude(files, window, claudeScan)) : null,
     ]);
+    if (signal.aborted)
+        return unavailableUsage(readAt);
     return { enabled: true, readAt, codex, claude, chatgpt: null };
 }
+function unavailableUsage(readAt) {
+    return { enabled: false, readAt, codex: null, claude: null, chatgpt: null };
+}
 let inFlight;
+export function cancelProviderUsageRead() {
+    inFlight?.controller.abort();
+    inFlight = undefined;
+}
 /** Read only on explicit opt-in. Concurrent enabled callers share a scan. */
 export function readProviderUsage(enabled = false) {
     const readAt = Date.now();
     if (enabled !== true)
-        return Promise.resolve({ enabled: false, readAt, codex: null, claude: null, chatgpt: null });
-    return inFlight ??= readEnabledUsage(readAt).finally(() => { inFlight = undefined; });
+        return Promise.resolve(unavailableUsage(readAt));
+    if (inFlight)
+        return inFlight.result;
+    const controller = new AbortController();
+    const result = readEnabledUsage(readAt, controller.signal).finally(() => {
+        if (inFlight?.controller === controller)
+            inFlight = undefined;
+    });
+    inFlight = { controller, result };
+    return result;
 }

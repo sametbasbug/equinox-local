@@ -52,6 +52,7 @@ export async function mutateControl(route) {
 // the preload bridge. The renderer connects to the existing current-user authenticated IPC socket
 // through Electron main, without a browser-accessible management route.
 const UI_READ_PATHS = new Set([
+    "/api/v1/workspace/provider-usage",
     "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins", "/api/v1/workspace/connector-refresh",
     "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
     "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
@@ -76,6 +77,7 @@ const UI_WRITE_PATHS = {
         "/api/v1/plugins/brain/search-access", "/api/v1/plugins/brain/sync", "/api/v1/plugins/brain/write-access", "/api/v1/plugins/brain/preferences", "/api/v1/plugins/brain/diagnostics", "/api/v1/plugins/brain/update/plan", "/api/v1/plugins/brain/update/apply", "/api/v1/plugins/brain/lifecycle-access", "/api/v1/plugins/brain/context-review", "/api/v1/plugins/brain/browser-lifecycle-access",
     ]),
     PUT: new Set([
+        "/api/v1/workspace/provider-usage",
         "/api/v1/config", "/api/v1/turn-budget", "/api/v1/browser/settings",
         "/api/v1/files/import-settings", "/api/v1/integrations/telegram/downloads",
         "/api/v1/integrations/telegram/remote-control", "/api/v1/integrations/telegram",

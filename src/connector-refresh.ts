@@ -78,17 +78,9 @@ export function createConnectorRefresh({stateRoot,publicationHash,browser,isBusy
     return result.map(t=>({id:t.id??t.tabId,url:t.url}));
   }
   const settings=(context:Context,tab:Tab,appId:string)=>call(context,"snapshot",{tabId:tab.id,mode:"balanced",includeReadable:true,maxNodes:180,mainFrameOnly:true,output:"compact"}).then(s=>inspectConnectorSettings(s,tab.url,appId));
-  const chatgpt=(url:string)=>{try{return new URL(url).hostname==="chatgpt.com";}catch{return false;}};
   async function idle(binding:Binding){
     if(stopped||await isBusy()||instance(binding.context)!==binding.instanceId)return null;
-    const matches:Tab[]=[];
-    for(const context of ["user","agent"] as const){
-      if(!instance(context)){if(browser.snapshot()?.contexts?.[context]?.ready)return null;continue;}
-      for(const tab of await tabs(context))if(chatgpt(tab.url)){
-        if(context!==binding.context||tab.url!==binding.url)return null;
-        matches.push(tab);
-      }
-    }
+    const matches=(await tabs(binding.context)).filter(tab=>tab.url===binding.url);
     if(matches.length>1||await isBusy()||instance(binding.context)!==binding.instanceId)return null;
     return matches;
   }
@@ -97,8 +89,8 @@ export function createConnectorRefresh({stateRoot,publicationHash,browser,isBusy
     return {revision:e?.revision??0,enabled:e?.enabled??false,binding:e?.binding??null,publicationHash:hash,confirmedHash:e?.confirmedHash??null,
       status:!hash?"unavailable":!e?"unconfigured":!e.enabled?"disabled":e.confirmedHash===hash?"current":e.attemptedHash===hash&&(e.phase==="reserved"||e.phase==="review")?"review":"pending",reason:waiting||(e?.attemptedHash===hash?e?.reason:"")||"",busy:Boolean(running),observedAt:e?.at??null};
   };
-  const configure=(input:{context:Context;url:string;expectedRevision:number;expectedHash:string;enabled:boolean;confirmed:boolean})=>run(async()=>{
-    if(!input.confirmed||!["user","agent"].includes(input.context)||typeof input.enabled!=="boolean")throw invalid("Confirm the current plugin tools before enabling refresh.");
+  const configure=(input:{context:Context;url:string;expectedRevision:number;expectedHash:string;enabled:boolean;confirmed?:boolean})=>run(async()=>{
+    if(!["user","agent"].includes(input.context)||typeof input.enabled!=="boolean")throw invalid("Invalid connector refresh configuration.");
     const e=await read();if((e?.revision??0)!==input.expectedRevision)throw conflict("Connector refresh settings changed.");
     const hash=publicationHash(),appId=target(input.url),instanceId=instance(input.context);
     if(!hash||hash!==input.expectedHash||!instanceId)throw invalid("The current browser or published tool schema is unavailable.");

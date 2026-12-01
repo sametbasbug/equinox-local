@@ -1,4 +1,4 @@
-import { createTaskSchedule, disableSchedule, normalizeTaskSchedule, prepareScheduleOccurrence, reconcileSchedule, scheduleBindingHash, schedulePending } from "./task-schedule.js";
+import { createTaskSchedule, disableSchedule, migrateScheduleBinding, normalizeTaskSchedule, prepareScheduleOccurrence, reconcileSchedule, scheduleBindingHash, scheduledArmCanRun, schedulePending, setSchedulePaused } from "./task-schedule.js";
 import { normalizeGoal, createGoal, goalAction, recordGoalReport, assertGoalContinuation, reserveGoalContinuation, settleGoalContinuation, pauseGoalForStop, goalExhausted } from "./task-goal.js";
 import { normalizeWorker } from "./task-worker.js";
 import { normalizeAdmission, admissionError } from "./task-admission.js";
@@ -434,7 +434,8 @@ function validateStoredRecord(record) {
     const plan = normalizeStoredPlan(record.plan);
     const humanStep = normalizeStoredHumanStep(record.humanStep);
     const steering = normalizeSteering(record.steering, continuation);
-    const schedule = normalizeTaskSchedule(record.schedule);
+    const storedSchedule = normalizeTaskSchedule(record.schedule);
+    const schedule = storedSchedule && migrateScheduleBinding(storedSchedule, chatBinding);
     const admission = normalizeAdmission(record.admission);
     if (admission?.status === "sleeping" && !record.worker) {
         admission.status = "idle";
@@ -466,21 +467,39 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     const persist = async (record) => {
         if (record.schedule) {
             let schedule = record.schedule;
-            if (record.status !== "active" || scheduleBindingHash(record.chatBinding) !== schedule.bindingHash || record.worker) {
-                const queued = schedule.last?.status === "queued" && record.steering?.items.some(item => item.id === schedule.last?.steeringId && item.status === "queued");
-                if (queued) {
-                    record.steering = cancelSteering(record.steering, schedule.last.steeringId, iso(now()));
-                    if (record.continuation?.steeringOnly && !steeringPending(record.steering))
-                        clearContinuation(record, "scheduled_occurrence_cancelled");
-                }
+            if (record.status !== "active" || scheduleBindingHash(record.chatBinding) !== schedule.bindingHash || record.worker)
                 schedule = disableSchedule(schedule);
-            }
             const last = schedule.last;
-            if (last?.status === "queued" && last.armId && (record.continuation?.continuationId !== last.armId || !["armed", "delivering"].includes(record.continuation.status))) {
+            if (last?.status === "queued") {
                 const item = record.steering?.items.find(item => item.id === last.steeringId);
-                if (item?.status === "queued")
-                    record.steering = cancelSteering(record.steering, item.id, iso(now()));
-                schedule = disableSchedule(schedule);
+                const owner = last.armId && record.continuation?.continuationId === last.armId ? record.continuation : null;
+                if (owner?.status === "armed" && !exactTarget(record, owner.target))
+                    clearContinuation(record, "scheduled_tab_moved");
+                const current = owner && record.continuation;
+                if (item?.status === "queued") {
+                    if (!scheduledArmCanRun(schedule)) {
+                        record.steering = cancelSteering(record.steering, item.id, iso(now()));
+                    }
+                    else if (last.armId && (!current || !["armed", "delivering"].includes(current.status))) {
+                        const retry = current?.status === "cancelled" && !current.deliveryStartedAt &&
+                            ["scheduled_tab_moved", "browser_target_unavailable", "conversation_changed", "agent_paused"].includes(current.reason ?? "");
+                        if (retry) {
+                            const { armId: _arm, ...unarmed } = last;
+                            schedule = { ...schedule, revision: schedule.revision + 1, last: unarmed };
+                        }
+                        else if (current && !current.deliveryStartedAt && ["cancelled", "expired"].includes(current.status)) {
+                            record.steering = cancelSteering(record.steering, item.id, iso(now()));
+                        }
+                        else if (record.steering) {
+                            // Missing or inconsistent arm evidence cannot authorize a resend.
+                            const settledAt = iso(now());
+                            record.steering = { revision: record.steering.revision + 1, items: record.steering.items.map(row => row.id === item.id ?
+                                    { ...row, status: "ambiguous", reservationId: last.armId, settledAt } : row) };
+                        }
+                    }
+                }
+                if (owner?.status === "armed" && record.steering?.items.find(row => row.id === last.steeringId)?.status !== "queued")
+                    clearContinuation(record, "scheduled_occurrence_cancelled");
             }
             record.schedule = reconcileSchedule(schedule, record.steering, now());
         }
@@ -685,6 +704,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                     const source = record.continuation?.status === "armed" ? record.continuation.target : record.freshResume?.status === "prepared" ? record.freshResume.source : null;
                     if (source)
                         record = { ...record, chatBinding: normalizeChatBinding(source) };
+                    if (record.schedule)
+                        record.schedule = migrateScheduleBinding(record.schedule, record.chatBinding);
                 }
                 if (record.admission?.bridge?.status === "reserved") {
                     const bridge = { ...record.admission.bridge, status: "ambiguous" };
@@ -966,23 +987,45 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         records.set(taskId, updated);
         return publicTask(updated);
     });
-    const cancelSchedule = ({ taskId, expectedRevision, expectedScheduleRevision }) => withMutation(async () => {
+    const changeScheduleState = ({ taskId, expectedRevision, expectedScheduleRevision }, action) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId);
         if (record.checkpointRevision !== expectedRevision)
             throw revisionConflict(expectedRevision, record.checkpointRevision);
         if (!record.schedule || record.schedule.revision !== expectedScheduleRevision)
             throw Object.assign(new Error("Schedule changed. Refresh first."), { code: TASK_CAPSULE_ERROR_CODES.revisionConflict });
-        const updated = { ...record, schedule: disableSchedule(record.schedule), updatedAt: iso(now()) };
-        const item = updated.steering?.items.find(item => item.id === record.schedule.last?.steeringId);
-        if (item?.status === "queued") {
-            updated.steering = cancelSteering(updated.steering, item.id, updated.updatedAt);
-            if (updated.continuation?.steeringOnly && !steeringPending(updated.steering))
+        const schedule = action === "cancel" ? disableSchedule(record.schedule) : setSchedulePaused(record.schedule, action === "pause", now());
+        if (schedule === record.schedule)
+            return publicTask(record);
+        const updated = { ...record, schedule, updatedAt: iso(now()) };
+        if (action !== "resume") {
+            const item = updated.steering?.items.find(row => row.id === schedule.last?.steeringId);
+            if (item?.status === "queued")
+                updated.steering = cancelSteering(updated.steering, item.id, updated.updatedAt);
+            if (updated.continuation?.continuationId === schedule.last?.armId)
                 clearContinuation(updated, "scheduled_occurrence_cancelled");
         }
         await persist(updated);
         records.set(taskId, updated);
         return publicTask(updated);
+    });
+    const cancelSchedule = (identity) => changeScheduleState(identity, "cancel");
+    const pauseSchedule = (identity) => changeScheduleState(identity, "pause");
+    const resumeSchedule = (identity) => changeScheduleState(identity, "resume");
+    const reacquireScheduledChat = ({ taskId, expectedBinding, binding, occurrenceId }) => withMutation(async () => {
+        await initialize();
+        const record = requireTask(taskId), schedule = record.schedule;
+        const normalized = normalizeChatBinding(binding);
+        if (!normalized || !exactTarget(record, expectedBinding) || record.status !== "active" || record.worker ||
+            !schedule || !scheduledArmCanRun(schedule) || schedule.last?.id !== occurrenceId || schedule.last.status !== "queued" ||
+            schedule.bindingHash !== scheduleBindingHash(expectedBinding) || schedule.bindingHash !== scheduleBindingHash(normalized))
+            throw new Error("Scheduled conversation changed during reacquisition.");
+        assertDeliveryNotCommitted(record, "reacquire scheduled chat");
+        assertNoLiveFreshResume(record, "reacquire scheduled chat");
+        checkConversationOwner(record, normalized);
+        const updated = { ...record, chatBinding: normalized, updatedAt: iso(now()) };
+        await persist(updated);
+        records.set(taskId, updated);
     });
     const queueScheduledOccurrence = ({ taskId, expectedRevision, expectedScheduleRevision, runNow = false }) => withMutation(async () => {
         await initialize();
@@ -999,7 +1042,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (!prepared)
             return { task: publicTask(record), outcome: "waiting" };
         if (prepared.last?.status !== "skipped") {
-            if (record.humanInput || record.continuation?.status === "armed" || steeringBlocked(record.steering))
+            if (record.humanInput || record.humanStep?.status === "open" || record.continuation?.status === "armed" || steeringBlocked(record.steering))
                 return { task: publicTask(record), outcome: "blocked" };
             assertWorkerParent(record);
             assertDeliveryNotCommitted(record, "schedule occurrence");
@@ -1016,7 +1059,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     });
     const scheduledTasks = async () => {
         await initialize();
-        return [...records.values()].filter(record => record.schedule && record.status === "active" && (record.schedule.enabled || schedulePending(record.schedule))).map(publicTask);
+        return [...records.values()].filter(record => record.schedule && record.status === "active" &&
+            (record.schedule.enabled && !record.schedule.paused || schedulePending(record.schedule))).map(publicTask);
     };
     const canArmQueuedSteering = (record) => record.status === "active" && Boolean(record.chatBinding) &&
         !record.worker && !record.humanInput && record.humanStep?.status !== "open" &&
@@ -1314,7 +1358,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error("No queued steering remains.");
         const scheduled = record.schedule?.last;
         if (scheduled?.status === "queued") {
-            if (!steeringOnly || scheduled.id !== scheduledOccurrenceId || scheduled.armId || !record.schedule?.enabled || record.humanInput)
+            if (!steeringOnly || scheduled.id !== scheduledOccurrenceId || scheduled.armId || !scheduledArmCanRun(record.schedule) || record.humanInput || record.humanStep?.status === "open")
                 throw new Error("The scheduled occurrence requires its exact delivery owner.");
         }
         else if (scheduledOccurrenceId)
@@ -1630,8 +1674,10 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             emitContinuationState(updated);
             throw new Error("Continuation reservation no longer matches the saved task.");
         }
-        if (continuation.steeringOnly && (record.humanInput ||
-            (record.schedule?.last?.armId !== continuationId && record.humanStep?.status === "open")))
+        const scheduled = record.schedule?.last?.armId === continuationId ? record.schedule : undefined;
+        if (scheduled && (scheduled.last?.status !== "queued" || !scheduledArmCanRun(scheduled)))
+            throw new Error("The scheduled occurrence is no longer eligible for delivery.");
+        if (continuation.steeringOnly && (record.humanInput || record.humanStep?.status === "open"))
             throw new Error("Queued delivery is waiting for human input.");
         if (continuation.goalDirected)
             assertGoalContinuation(record.goal, now(), getGoalTurnLimit());
@@ -1672,6 +1718,30 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             noteConfirmedSend(updated.chatBinding);
         return publicTask(updated);
     });
+    // Only the live delivery owner can supply this proof, before it calls the browser.
+    // Restart reconciliation stays conservative for every durable reservation.
+    const settleScheduledBeforeDispatch = (taskId, continuationId, expectedScheduleRevision, retry) => withMutation(async () => {
+        await initialize();
+        const record = requireTask(taskId), schedule = record.schedule, continuation = record.continuation, steering = record.steering;
+        if (!schedule || schedule.last?.armId !== continuationId || schedule.last.status !== "reserved" ||
+            continuation?.continuationId !== continuationId || continuation.status !== "delivering" || !steering)
+            throw new Error("Scheduled delivery reservation changed before dispatch.");
+        const requeue = retry && schedule.revision === expectedScheduleRevision && scheduledArmCanRun(schedule);
+        const timestamp = iso(now()), { armId: _arm, ...occurrence } = schedule.last;
+        const updated = { ...record, updatedAt: timestamp,
+            continuation: { ...continuation, status: "cancelled", reason: "scheduled_send_not_dispatched", deliveryCompletedAt: timestamp },
+            schedule: { ...schedule, revision: schedule.revision + 1, last: { ...occurrence, status: "queued" } },
+            steering: { revision: steering.revision + 1, items: steering.items.map(item => {
+                    if (item.status !== "reserved" || item.reservationId !== continuationId)
+                        return item;
+                    const { reservationId: _reservation, ...queued } = item;
+                    return item.id === occurrence.steeringId && !requeue ?
+                        { ...queued, status: "cancelled", settledAt: timestamp } : { ...queued, status: "queued" };
+                }) } };
+        await persist(updated);
+        records.set(taskId, updated);
+        emitContinuationState(updated);
+    });
     const expireContinuation = (taskId, continuationId) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId);
@@ -1689,7 +1759,14 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         await initialize();
         const resumable = [];
         const retired = [];
-        for (const record of records.values()) {
+        for (let record of records.values()) {
+            const occurrence = record.schedule?.last;
+            if (occurrence?.status === "queued" && occurrence.armId &&
+                (record.continuation?.continuationId !== occurrence.armId || !["armed", "delivering"].includes(record.continuation.status))) {
+                record = { ...record };
+                await persist(record);
+                records.set(record.taskId, record);
+            }
             const continuation = record.continuation;
             if (!continuation || record.status !== "active")
                 continue;
@@ -1720,5 +1797,5 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         return { resumable, retired };
     });
-    return Object.freeze({ initialize, checkpoint, updateGoal, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, queuedSteeringTasks, configureSchedule, cancelSchedule, queueScheduledOccurrence, scheduledTasks, admissionSnapshot, sleepWorker, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+    return Object.freeze({ initialize, checkpoint, updateGoal, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, queuedSteeringTasks, configureSchedule, cancelSchedule, pauseSchedule, resumeSchedule, reacquireScheduledChat, queueScheduledOccurrence, scheduledTasks, admissionSnapshot, sleepWorker, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, settleScheduledBeforeDispatch, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

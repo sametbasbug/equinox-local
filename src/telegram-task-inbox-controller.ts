@@ -434,6 +434,15 @@ function taskCardText(task:TaskBoundary):string {
   } else {
     lines.push(`Finished ${task.updatedAt}`);
   }
+  if(task.schedule){
+    const schedule=task.schedule;
+    if(schedule.enabled)lines.push(schedule.paused?"⏸ Schedule paused":schedule.nextDueAt?`🗓 Next scheduled occurrence: ${schedule.nextDueAt} (${schedule.timeZone})`:"🗓 Schedule enabled");
+    const last=schedule.last;
+    if(last){
+      const labels:Record<string,string>={queued:"queued",reserved:"delivery in progress",sent:"delivered",skipped:"skipped",cancelled:"cancelled",ambiguous:"unconfirmed (not retried)"};
+      lines.push(`Last scheduled occurrence: ${labels[last.status]??"unknown"} · ${last.dueAt}`);
+    }
+  }
   if(task.admission?.lastUncertainBridge)lines.push("⚠️ An earlier managed chat operation was unconfirmed and will not be replayed.");
   return lines.join("\n");
 }

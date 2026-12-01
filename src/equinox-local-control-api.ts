@@ -4,6 +4,7 @@ import { EQUINOX_LOCAL_CONFIG_ERROR_CODES } from "./equinox-local-config.js";
 import { TASK_CAPSULE_ERROR_CODES } from "./task-capsule-store.js";
 import { REPAIR_RECIPE_IDS } from "./repair-engine.js";
 import { normalizeTurnBudgetSettings } from "./turn-budget-controller.js";
+import { cancelProviderUsageRead, readProviderUsage } from "./workspace-provider-usage.js";
 import {
   AUTHENTICATED_HTTP_LIMITS,
   validateAuthenticatedHttpProfileInput,
@@ -16,6 +17,7 @@ type Callback=(...args:any[])=>any;
 type ConfigManagerBoundary={
   snapshot:()=>{revision:string;loadedAt?:string;config:JsonRecord;[key:string]:any};
   replacePersisted:(config:JsonRecord,options?:JsonBoundary)=>Promise<JsonBoundary>;
+  setLocalProviderUsage:(enabled:boolean,expectedRevision:string)=>Promise<{previousRevision:string|null;revision:string}>;
 };
 type ControlApiOptions={
   configManager:ConfigManagerBoundary;
@@ -417,7 +419,7 @@ export function createEquinoxLocalControlApi({
         if(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0)throw badRequest("Invalid connector refresh revision.");
         let result;
         if(body.action==="configure"&&configureConnectorRefresh){
-          if(!["user","agent"].includes(body.context)||typeof body.url!=="string"||body.url.length>256||typeof body.expectedHash!=="string"||!/^[a-f0-9]{64}$/u.test(body.expectedHash)||typeof body.enabled!=="boolean"||body.confirmed!==true)throw badRequest("Invalid connector refresh configuration.");
+          if(!["user","agent"].includes(body.context)||typeof body.url!=="string"||body.url.length>256||typeof body.expectedHash!=="string"||!/^[a-f0-9]{64}$/u.test(body.expectedHash)||typeof body.enabled!=="boolean")throw badRequest("Invalid connector refresh configuration.");
           result=await configureConnectorRefresh(body);
         }else if(body.action==="disable"&&disableConnectorRefresh){
           if(Object.keys(body).some(key=>!["action","expectedRevision"].includes(key)))throw badRequest("Invalid connector refresh disable.");
@@ -460,7 +462,7 @@ export function createEquinoxLocalControlApi({
         const action=pathname.slice("/api/v1/workspace/skills/".length);
         const callbacks:Record<string,Callback|null>={preview:previewWorkspaceSkill,read:readWorkspaceSkill,import:importWorkspaceSkill,enable:enableWorkspaceSkill,remove:removeWorkspaceSkill};
         if(!Object.hasOwn(callbacks,action)||!callbacks[action])throw badRequest("Skill action is unavailable.");
-        const body=validateExactObject(await readBody(),action==="preview"?["source"]:action==="read"?["id"]:action==="import"?["source","sha256","name","projectId","id","expectedRevision"]:action==="enable"?["id","enabled","expectedRevision"]:["id","expectedRevision"],"Skill library");
+        const body=validateExactObject(await readBody(),action==="preview"?["source","path"]:action==="read"?["id","path"]:action==="import"?["source","sha256","name","projectId","id","expectedRevision"]:action==="enable"?["id","enabled","expectedRevision"]:["id","expectedRevision"],"Skill library");
         if(action==="preview"||action==="import"){
           if(typeof body.source!=="string"||body.source.length>1024||!path.isAbsolute(body.source))throw badRequest("Choose an absolute skill folder.");
         }
@@ -470,7 +472,8 @@ export function createEquinoxLocalControlApi({
         if(action==="import"&&(typeof body.name!=="string"||!body.name.trim()||body.name.length>100||typeof body.sha256!=="string"||!/^[a-f0-9]{64}$/u.test(body.sha256)||
           (body.projectId!==null&&(typeof body.projectId!=="string"||!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId)))))throw badRequest("Invalid skill import.");
         if(action==="enable"&&typeof body.enabled!=="boolean")throw badRequest("Invalid skill permission.");
-        const result=await callbacks[action]!(action==="preview"?body.source:action==="read"?body.id:body);
+        if(body.path!==undefined&&(typeof body.path!=="string"||!body.path.length||body.path.length>512))throw badRequest("Invalid skill file.");
+        const result=await callbacks[action]!(action==="preview"?body.source:action==="read"?body.id:body,body.path);
         if(["import","enable","remove"].includes(action))state.mutationCount+=1;
         send(200,{ok:true,...(["preview","read"].includes(action)?{skill:result}:{library:result})});return;
       }
@@ -565,6 +568,26 @@ export function createEquinoxLocalControlApi({
         return;
       }
 
+      if (pathname === "/api/v1/workspace/provider-usage") {
+        const enabled = () => configManager.snapshot().config.controlCenter.localProviderUsage === true;
+        if (method === "GET") {
+          const usage = await readProviderUsage(enabled());
+          send(200, { ok: true, usage: usage.enabled && !enabled() ? await readProviderUsage() : usage });
+          return;
+        }
+        if (method === "PUT") {
+          authorizeMutation();
+          const body = validateExactObject(await readBody(), ["enabled", "expectedRevision"], "Local provider usage");
+          if (typeof body.enabled !== "boolean" || typeof body.expectedRevision !== "string" ||
+              !/^[a-f0-9]{64}$/u.test(body.expectedRevision)) throw badRequest("Invalid local provider usage setting.");
+          const result = await configManager.setLocalProviderUsage(body.enabled, body.expectedRevision);
+          if (!body.enabled) cancelProviderUsageRead();
+          state.mutationCount += 1;
+          send(200, { ok: true, enabled: body.enabled, ...result });
+          return;
+        }
+      }
+
       if (method === "GET" && pathname === "/api/v1/update") {
         send(200, { ok: true, update: await getUpdateStatus() });
         return;
@@ -644,12 +667,14 @@ export function createEquinoxLocalControlApi({
         authorizeMutation();
         if(!updateTaskSchedule)throw Object.assign(new Error("Scheduled tasks are unavailable."),{statusCode:503});
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedScheduleRevision","configuration"],"Schedule action");
-        if(!["configure","cancel","run_now"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+        if(!["configure","cancel","pause","resume","run_now"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
           !Number.isSafeInteger(body.expectedScheduleRevision)||body.expectedScheduleRevision<0)throw badRequest("Invalid schedule action.");
         if(body.action==="configure"){
-          const c=validateExactObject(body.configuration,["localStart","repeat","missed","text"],"Schedule configuration");
+          const c=validateExactObject(body.configuration,["localStart","repeat","missed","text","timeZone","intervalHours"],"Schedule configuration");
           if(typeof c.localStart!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u.test(c.localStart)||
-            !["once","daily","weekly"].includes(c.repeat)||!["skip","run-once"].includes(c.missed)||typeof c.text!=="string"||!c.text.trim()||c.text.length>1200)
+            (c.timeZone!==undefined&&(typeof c.timeZone!=="string"||!c.timeZone.length||c.timeZone.length>100))||
+            (c.repeat==="hours"?(!Number.isInteger(c.intervalHours)||c.intervalHours<1||c.intervalHours>24):c.intervalHours!==undefined)||
+            !["once","hours","daily","weekdays","weekly"].includes(c.repeat)||!["skip","run-once"].includes(c.missed)||typeof c.text!=="string"||!c.text.trim()||c.text.length>1200)
             throw badRequest("Invalid schedule configuration.");
         }else if(body.configuration!==undefined)throw badRequest("Configuration is only allowed when scheduling.");
         const result=await updateTaskSchedule(taskRoute.taskId,body);
@@ -1228,6 +1253,7 @@ export function createEquinoxLocalControlApi({
   // A second permission boundary inside the private IPC server, independent
   // of the renderer and Electron main allowlist. Keep lists synchronized.
 const UI_READ_PATHS = new Set([
+  "/api/v1/workspace/provider-usage",
   "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins", "/api/v1/workspace/connector-refresh",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
@@ -1252,6 +1278,7 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
     "/api/v1/plugins/brain/search-access", "/api/v1/plugins/brain/sync", "/api/v1/plugins/brain/write-access", "/api/v1/plugins/brain/preferences", "/api/v1/plugins/brain/diagnostics", "/api/v1/plugins/brain/update/plan", "/api/v1/plugins/brain/update/apply", "/api/v1/plugins/brain/lifecycle-access", "/api/v1/plugins/brain/context-review", "/api/v1/plugins/brain/browser-lifecycle-access", "/api/v1/plugins/brain/web/open", "/api/v1/plugins/brain/web/stop",
   ]),
   PUT: new Set([
+    "/api/v1/workspace/provider-usage",
     "/api/v1/config", "/api/v1/turn-budget", "/api/v1/browser/settings",
     "/api/v1/files/import-settings", "/api/v1/integrations/telegram/downloads",
     "/api/v1/integrations/telegram/remote-control", "/api/v1/integrations/telegram",

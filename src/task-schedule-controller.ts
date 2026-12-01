@@ -1,4 +1,5 @@
 import type {createTaskCapsuleStore} from "./task-capsule-store.js";
+import {scheduledArmCanRun,schedulePending} from "./task-schedule.js";
 type Store=ReturnType<typeof createTaskCapsuleStore>;
 type Task=Awaited<ReturnType<Store["read"]>>;
 type Options={
@@ -19,14 +20,13 @@ export function createTaskScheduleController({store,isPaused,withTaskLock,arm,po
       let task:Task=await store.read(taskId);
       let s=task.schedule;
       if(!s?.enabled||isPaused()||task.status!=="active")return;
-      if(!s.last||!["queued","reserved"].includes(s.last.status)){
-        if(!s.nextDueAt||Date.parse(s.nextDueAt)>now())return;
+      if(!schedulePending(s)){
+        if(s.paused||!s.nextDueAt||Date.parse(s.nextDueAt)>now())return;
         const result=await store.queueScheduledOccurrence({taskId,expectedRevision:task.checkpointRevision,expectedScheduleRevision:s.revision});
         task=result.task;s=task.schedule;
       }
-      // A previously armed occurrence is owned exclusively by its existing
-      // continuation. Never arm again, even after timeout or runtime restart.
-      if(stopped||isPaused()||!s?.enabled||s.last?.status!=="queued"||s.last.armId||task.humanInput||task.admission?.status==="sleeping"||task.continuation?.status==="armed"||task.continuation?.status==="delivering")return;
+      // Only the store may release an arm with proof that no send started.
+      if(stopped||isPaused()||!s||!scheduledArmCanRun(s)||s.last?.status!=="queued"||s.last.armId||task.humanInput||task.humanStep?.status==="open"||task.admission?.status==="sleeping"||task.continuation?.status==="armed"||task.continuation?.status==="delivering")return;
       await arm(taskId,task.checkpointRevision,s.last.id);
     }).catch(()=>{/* Busy, missing exact browser, paused or stale. Reevaluate durable state next tick. */});
   }

@@ -52,6 +52,19 @@ function notificationFor({ tasks, healthState, nowMs }) {
         });
     }
     const completedTask = newest(tasks, (task) => task.status === "completed" && Boolean(task.completedAt));
+    const settledSchedules = tasks.filter(task => {
+        const last = task.schedule?.last;
+        return Boolean(last?.id && ["sent", "skipped", "ambiguous"].includes(last.status ?? "") && last.settledAt &&
+            nowMs >= timeMs(last.settledAt) && nowMs - timeMs(last.settledAt) <= COMPLETION_NOTIFICATION_WINDOW_MS);
+    }).sort((a, b) => timeMs(b.schedule?.last?.settledAt) - timeMs(a.schedule?.last?.settledAt));
+    const scheduledTask = settledSchedules[0], last = scheduledTask?.schedule?.last;
+    if (scheduledTask && last && timeMs(last.settledAt) > timeMs(completedTask?.completedAt)) {
+        const outcome = last.status === "sent" ? "Scheduled instruction delivered" : last.status === "skipped" ? "Scheduled occurrence skipped" : "Scheduled delivery unconfirmed";
+        return Object.freeze({
+            id: `scheduled-occurrence:${scheduledTask.taskId}:${last.id}:${last.status}`,
+            kind: "scheduled_occurrence", title: outcome, body: boundedTitle(scheduledTask.title), taskId: scheduledTask.taskId,
+        });
+    }
     if (completedTask
         && nowMs >= timeMs(completedTask.completedAt)
         && nowMs - timeMs(completedTask.completedAt) <= COMPLETION_NOTIFICATION_WINDOW_MS) {
