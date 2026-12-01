@@ -1,3 +1,4 @@
+import {normalizeGoal,createGoal,goalAction,recordGoalReport,assertGoalContinuation,reserveGoalContinuation,settleGoalContinuation,type GoalState,type GoalDecision} from "./task-goal.js";
 import {normalizeWorker,workerText,type TaskWorker} from "./task-worker.js";
 import {normalizeAdmission, admissionError, type TaskAdmission} from "./task-admission.js";
 import {cloneSteering,normalizeSteering,steeringPending,steeringBlocked,steeringUncertain,enqueueSteering,decideSteering,reserveSteering,settleSteering,cancelQueuedSteering,type SteeringState} from "./task-steering.js";
@@ -21,7 +22,7 @@ type PlanStep = {id:string;title:string;status:"pending"|"in_progress"|"done"|"b
 type TaskPlan = {revision:number;updatedAt:string;steps:PlanStep[]};
 type HumanStepRequest = {purpose:string;instructions:string;command?:string;projectId?:string;workingDirectory?:string};
 type HumanStep = HumanStepRequest & {stepId:string;status:"open"|"done"|"skipped"|"cancelled";requestedAt:string;resolvedAt?:string;resolutionSource?:"local"|"telegram";note?:string};
-type Capsule = Snapshot & {worker?:TaskWorker|undefined;admission?:TaskAdmission|undefined;steering?:SteeringState|undefined;humanStep?:HumanStep|undefined;plan?:TaskPlan|undefined;contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
+type Capsule = Snapshot & {goal?:GoalState|undefined;worker?:TaskWorker|undefined;admission?:TaskAdmission|undefined;steering?:SteeringState|undefined;humanStep?:HumanStep|undefined;plan?:TaskPlan|undefined;contextCoveredCompleted?:number;taskId:string;schemaVersion:number;status:string;checkpointRevision:number;createdAt:string;updatedAt:string;completedAt:string|null;continuation:Continuation|null;freshResume:Resume|null;chatBinding:Binding|null;humanInput:HumanInput|null;lastHumanInputSourceId:string|null};
 type TaskError = Error & {code?:string};
 type StoreEvent = {component:string;type:string;severity:string;status:string;message:string;details:Record<string,unknown>};
 type StoreOptions = {rootDir:string;now?:()=>number;randomId?:()=>string;maxRetained?:number;maxStateBytes?:number;getAdmissionLimit?:()=>number;getWorkerLimit?:()=>number;onEvent?:((value:StoreEvent)=>unknown)|null};
@@ -285,6 +286,7 @@ function cloneContinuationRecord(record:Capsule):Capsule {
     ...record,
     ...(record.plan?{plan:cloneTaskPlan(record.plan)}:{}),
     ...(record.worker?{worker:normalizeWorker(record.worker)}:{}),
+    ...(record.goal?{goal:normalizeGoal(record.goal)}:{}),
     ...(record.admission?{admission:{...record.admission,...(record.admission.bridge?{bridge:{...record.admission.bridge}}:{})}}:{}),
     ...(record.humanStep?{humanStep:{...record.humanStep}}:{}),
     ...(record.steering?{steering:cloneSteering(record.steering)}:{}),
@@ -312,6 +314,7 @@ function publicTask(record:Capsule) {
     taskId: record.taskId, schemaVersion: record.schemaVersion, title: record.title, objective: record.objective,
     ...(record.plan?{plan:cloneTaskPlan(record.plan)}:{}),
     ...(record.worker?{worker:normalizeWorker(record.worker)}:{}),
+    ...(record.goal?{goal:normalizeGoal(record.goal)}:{}),
     ...(record.admission?{admission:{...record.admission,...(record.admission.bridge?{bridge:{...record.admission.bridge}}:{})}}:{}),
     ...(record.humanStep?{humanStep:{...record.humanStep}}:{}),
     ...(record.steering?{steering:cloneSteering(record.steering)}:{}),
@@ -363,9 +366,12 @@ function validateStoredRecord(record:Capsule):Capsule {
   const humanStep=normalizeStoredHumanStep(record.humanStep);
   const steering=normalizeSteering(record.steering,continuation);
   const admission=normalizeAdmission(record.admission);
+  const goal=normalizeGoal(record.goal);
   const worker=normalizeWorker(record.worker);
+  if(goal&&worker)throw new Error("Goal mode is only for root tasks.");
+  if(goal?.pendingDelivery&&(continuation?.status!=="delivering"||continuation.continuationId!==goal.pendingDelivery))throw new Error("Goal reservation does not match its continuation.");
   if(worker?.parentTaskId===record.taskId)throw new Error("Worker cannot be its own parent.");
-  return { ...record, ...normalized, ...(plan?{plan}:{}), ...(humanStep?{humanStep}:{}), ...(steering?{steering}:{}), ...(admission?{admission}:{}), ...(worker?{worker}:{}), contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
+  return { ...record, ...normalized, ...(plan?{plan}:{}), ...(humanStep?{humanStep}:{}), ...(steering?{steering}:{}), ...(admission?{admission}:{}), ...(worker?{worker}:{}), ...(goal?{goal}:{}), contextCoveredCompleted:normalized.context?coverage:0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
 }
 
 export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>randomUUID().slice(0,10),maxRetained=DEFAULT_MAX_RETAINED,maxStateBytes=DEFAULT_MAX_STATE_BYTES,getAdmissionLimit=()=>3,getWorkerLimit=()=>2,onEvent=null}:StoreOptions={} as StoreOptions) {
@@ -680,6 +686,48 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const updated:Capsule={...record,worker:next,updatedAt:timestamp};
     await persist(updated);records.set(taskId,updated);return publicTask(updated);
   });
+  // Internal only until the human review UI and agent report tool are wired.
+  const updateGoal=({taskId,expectedRevision,expectedGoalRevision,action,configuration}:{taskId:string;expectedRevision:number;expectedGoalRevision:number;action:"configure"|"pause"|"resume"|"stop"|"accept"|"manual";configuration?:{objective:unknown;criteria:unknown;maxTurns:number;maxAttempts:number;minutes:number}})=>withMutation(async()=>{
+    await initialize();
+    const record=requireTask(taskId),prior=record.goal;
+    if(record.status!=="active"||record.worker||!record.chatBinding)throw new Error("Goal mode requires an active bound root task.");
+    if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    if((prior?.revision??0)!==expectedGoalRevision)throw admissionError("Goal changed. Refresh first.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
+    assertDeliveryNotCommitted(record,"change goal");
+    assertFreshResumeNotUnresolved(record,"change goal");
+    let goal:GoalState|undefined;
+    if(action==="configure"){
+      if(!configuration||prior&&!["stopped","accepted","exhausted"].includes(prior.status))throw new Error("Stop the existing goal before configuring another.");
+      assertUncertainDeliveryReviewed(record);
+      goal=createGoal(configuration,now(),(prior?.revision??0)+1);
+    }else if(action==="manual"){
+      if(prior?.status!=="stopped")throw new Error("Explicitly stop the goal before switching to manual mode.");
+      goal=undefined;
+    }else{
+      if(!prior)throw new Error("No goal is configured.");
+      if(action==="resume"||action==="accept")assertUncertainDeliveryReviewed(record);
+      goal=goalAction(prior,action,record.checkpointRevision,now());
+    }
+    const updated:Capsule={...record,goal,checkpointRevision:record.checkpointRevision+(action==="manual"?1:0),updatedAt:iso(now())};
+    const cancelled=clearContinuation(updated,"goal_changed"),resumeCancelled=clearPreparedFreshResume(updated,"goal_changed");
+    await persist(updated);records.set(taskId,updated);
+    if(cancelled)emitContinuationState(updated);if(resumeCancelled)emitFreshResumeState(updated);
+    return publicTask(updated);
+  });
+  const reportGoal=({taskId,expectedRevision,expectedGoalRevision,decision,findings,next}:{taskId:string;expectedRevision:number;expectedGoalRevision:number;decision:GoalDecision;findings:unknown;next:unknown})=>withMutation(async()=>{
+    await initialize();
+    const record=requireTask(taskId),goal=record.goal;
+    if(record.status!=="active"||!goal)throw new Error("No active goal is configured.");
+    if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
+    if(goal.revision!==expectedGoalRevision)throw admissionError("Goal changed. Refresh first.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
+    assertDeliveryNotCommitted(record,"report goal");
+    if(goal.report?.consumed&&goal.report.checkpointRevision===record.checkpointRevision&&decision==="continue")
+      throw new Error("Save a new checkpoint before proposing another goal continuation.");
+    const updated:Capsule={...record,goal:recordGoalReport(goal,record.checkpointRevision,{decision,findings,next},now()),updatedAt:iso(now())};
+    const cancelled=clearContinuation(updated,"goal_report_changed");
+    await persist(updated);records.set(taskId,updated);if(cancelled)emitContinuationState(updated);
+    return publicTask(updated);
+  });
   const updatePlan = ({taskId,expectedRevision,expectedPlanRevision,steps}:{taskId:string;expectedRevision:number;expectedPlanRevision:number;steps:unknown})=>withMutation(async()=>{
     await initialize();
     const record=requireTask(taskId);
@@ -818,6 +866,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(expectedAdmissionRevision!==undefined&&(record.admission?.revision??0)!==expectedAdmissionRevision)throw admissionError("Managed admission changed.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
     if(record.worker&&record.worker.revision!==expectedWorkerRevision)throw admissionError("Worker revision changed or local review is missing.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
     assertDeliveryNotCommitted(record,"start a managed chat operation");
+    if(record.goal)throw new Error("Use the evidence-based goal continuation, or explicitly switch to manual mode.");
     assertUncertainDeliveryReviewed(record);
     assertNoLiveFreshResume(record,"start a managed chat operation");
     if(record.continuation?.status==="armed"||record.humanStep?.status==="open"||steeringBlocked(record.steering))
@@ -869,6 +918,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const record = requireTask(taskId);
     if (record.status === "cancelled") throw new Error("A cancelled Task Capsule cannot be marked completed.");
     if (record.status === "completed") return publicTask(record);
+    if(record.goal&&(record.goal.status!=="accepted"||record.goal.report?.checkpointRevision!==record.checkpointRevision))throw new Error("Goal completion requires current evidence accepted by the human; stop and switch to manual mode if needed.");
     if(childWorkers(taskId).some(child=>child.status==="active"))throw new Error("Finish or cancel active workers before finishing their parent.");
     if(record.worker&&(!record.worker.handoff||record.admission?.status!=="sleeping"||record.worker.suggestion?.status==="pending"))throw new Error("Sleep the worker and save a reviewed handoff before finishing.");
     if(record.humanStep?.status==="open")throw new Error("Resolve the open human step before finishing the task.");
@@ -897,6 +947,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     assertFreshResumeNotUnresolved(record, "cancel");
     const continuationCancelled = clearContinuation(record, "task_cancelled");
     const resumeCancelled = clearPreparedFreshResume(record, "task_cancelled");
+    if(record.goal&&!["stopped","accepted"].includes(record.goal.status))record.goal=goalAction(record.goal,"stop",record.checkpointRevision,now());
     record.status = "cancelled"; record.humanInput = null; record.completedAt = iso(now()); record.updatedAt = record.completedAt;
     if(record.humanStep?.status==="open")record.humanStep={...record.humanStep,status:"cancelled",resolvedAt:record.completedAt};
     record.steering=cancelQueuedSteering(record.steering,record.completedAt);
@@ -1031,6 +1082,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     assertNoLiveFreshResume(record, "arm Auto Continue");
     if(target&&record.chatBinding&&!exactTarget(record,target))throw new Error("Auto Continue target differs from the saved conversation.");
     if(record.worker)throw new Error("Worker messages require explicit local review; use the saved worker conversation.");
+    if(record.goal)assertGoalContinuation(record.goal,record.checkpointRevision,now());
     if(target&&(record.admission?.status==="admitted"||[...records.values()].some(other=>other.worker&&other.status==="active"&&other.chatBinding?.conversationId===target.conversationId)))checkConversationOwner(record,target);
     if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > MAX_TTL_MINUTES) throw new Error(`Auto Continue TTL must be between 1 and ${MAX_TTL_MINUTES} minutes.`);
     if (!Number.isInteger(hop) || hop < 1 || hop > 100) throw new Error("Auto Continue hop must be between 1 and 100.");
@@ -1070,6 +1122,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(record.humanStep?.status==="open")throw new Error("Fresh Chat Resume is waiting for an explicit human step.");
     assertAdmissionAwake(record);
     if(record.worker)throw new Error("A persistent worker retains its approved conversation.");
+    if(record.goal)throw new Error("Switch explicitly to manual mode before a fresh-chat handoff.");
     assertDeliveryNotCommitted(record,"prepare Fresh Chat Resume");
     assertUncertainDeliveryReviewed(record);
     if(steeringBlocked(record.steering))throw new Error("Resolve steering before handing off to a fresh chat.");
@@ -1271,11 +1324,13 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       await persist(updated);records.set(taskId,updated);emitContinuationState(updated);
       throw new Error("Continuation reservation no longer matches the saved task.");
     }
+    if(record.goal)assertGoalContinuation(record.goal,record.checkpointRevision,now());
     const admittedRecord=await admitWork(record,false,"continuation");
     const started=iso(now());
     const updated:Capsule={...admittedRecord,continuation:{...continuation,status:"delivering",reason:null,deliveryStartedAt:started},
       steering:reserveSteering(record.steering,continuationId),updatedAt:started};
     if(updated.worker?.handoff){const {handoff,...worker}=updated.worker;updated.worker={...worker,revision:worker.revision+1};}
+    if(updated.goal)updated.goal=reserveGoalContinuation(updated.goal,updated.checkpointRevision,continuationId,now());
     await persist(updated);records.set(taskId,updated);
     emit({ component: "task-capsule", type: "continuation.delivery_reserved", severity: "info", status: "delivering", message: "Auto Continue delivery was reserved before browser mutation.", details: { taskId: record.taskId, continuationId } });
     return publicTask(updated);
@@ -1294,6 +1349,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const finalReason=reason===null?null:boundedText(String(reason),{label:"delivery reason",maxChars:120});
     const updated:Capsule={...record,continuation:{...continuation,status,reason:finalReason,deliveryCompletedAt:settled},
       steering:settleSteering(record.steering,continuationId,status==="delivered"?"sent":"ambiguous",settled),updatedAt:settled};
+    if(updated.goal?.pendingDelivery)updated.goal=settleGoalContinuation(updated.goal,continuationId,status==="delivered",now());
     await persist(updated);records.set(taskId,updated);
     emit({ component: "task-capsule", type: status === "delivered" ? "continuation.delivered" : "continuation.delivery_failed", severity: status === "delivered" ? "info" : "warn", status, message: status === "delivered" ? "Auto Continue delivery was confirmed." : "Auto Continue delivery failed without retry.", details: { taskId: record.taskId, continuationId, reason: finalReason } });
     return publicTask(updated);
@@ -1323,6 +1379,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
         continuation.deliveryCompletedAt = iso(now());
         record.updatedAt = continuation.deliveryCompletedAt;
         record.steering=settleSteering(record.steering,continuation.continuationId,"ambiguous",record.updatedAt);
+        if(record.goal?.pendingDelivery)record.goal=settleGoalContinuation(record.goal,continuation.continuationId,false,now());
         await persist(record);
         emitContinuationState(record);
         retired.push(record.taskId);
@@ -1341,5 +1398,5 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     }
     return { resumable, retired };
   });
-  return Object.freeze({ initialize, checkpoint, requestWorker, requestWorkerMessage, listWorkers, updateWorker, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+  return Object.freeze({ initialize, checkpoint, updateGoal, reportGoal, requestWorker, requestWorkerMessage, listWorkers, updateWorker, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }
