@@ -166,15 +166,7 @@ export async function collectManagedReleaseSourceFiles(rootDir: string): Promise
   }
 
   const files = [...included].sort();
-  // The legacy reviewer website/artifacts remain excluded. These three exact
-  // production modules implement the native, opt-in task review feature.
-  const productionReviewerFiles = new Set([
-    "src/task-reviewer.js",
-    "src/task-reviewer-controller.js",
-    "src/task-reviewer-provider.js",
-  ]);
-  if (files.some((relative) => relative.includes(".test.") || relative.includes("backup")
-    || (relative.includes("reviewer") && !productionReviewerFiles.has(relative.split(path.sep).join("/"))))) {
+  if (files.some((relative) => relative.includes(".test.") || relative.includes("reviewer") || relative.includes("backup"))) {
     throw new Error("Release source graph unexpectedly contains test, reviewer or backup files.");
   }
   return Object.freeze(files);

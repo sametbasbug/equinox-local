@@ -2,10 +2,8 @@ import {createConnectorRefresh} from "./connector-refresh.js";
 import {createWorkspaceMcpPlugins} from "./workspace-mcp-plugins.js";
 import {createTaskScheduleController} from "./task-schedule-controller.js";
 import {createWorkspaceSkills} from "./workspace-skills.js";
-import {summarizeReviewerUsage} from "./workspace-usage.js";
 import {createWorkspaceTerminalDock} from "./workspace-terminal-dock.js";
 import {createWorkspaceReview} from "./workspace-review.js";
-import {createTaskReviewerController} from "./task-reviewer-controller.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import * as z from "zod/v4";
@@ -1873,13 +1871,17 @@ const taskCapsuleStore:RuntimeBoundary = createTaskCapsuleStore({
   onEvent: recordRuntimeEvent,
   getAdmissionLimit:()=>turnBudgetController.snapshot().managedChatLimit,
   getWorkerLimit:()=>turnBudgetController.snapshot().workerLimit,
+  isChatWorking:async binding=>{
+    const context=continuityBridge.snapshot()?.contexts?.[binding.browserContext];
+    if(!context?.ready||(context.extension?.instanceId||context.host?.instanceId)!==binding.browserInstanceId)return false;
+    try{
+      const state=await continuityBridge.call("continuation.inspect",{tabId:binding.tabId},{context:binding.browserContext,timeoutMs:1000}) as RuntimeBoundary;
+      return state?.generationActive===true&&state.tabId===binding.tabId&&
+        state.conversationId===binding.conversationId&&state.canonicalUrl===binding.canonicalUrl;
+    }catch{return false;}
+  },
 });
 await taskCapsuleStore.initialize();
-const taskReviewerController=createTaskReviewerController({
-  store:taskCapsuleStore,agentControl,
-  onError:()=>{void recordRuntimeEvent({component:"task-reviewer",type:"reviewer.receipt_failed",severity:"warn",status:"failed",message:"Reviewer receipt could not be saved; runtime recovery is required."});}
-});
-
 const autoContinueController:RuntimeBoundary = createAutoContinueController({
   store: taskCapsuleStore,
   browserBridge: continuityBridge,
@@ -1891,10 +1893,6 @@ const taskScheduleController=createTaskScheduleController({
   store:taskCapsuleStore,isPaused:()=>agentControl.snapshot().paused,
   withTaskLock:(taskId,action)=>withMutationLocks(["agent-control","task:"+taskId],action),
   arm:(taskId,expectedRevision,scheduledOccurrenceId)=>autoContinueController.armBound({taskId,expectedRevision,scheduledOccurrenceId,steeringOnly:true,ttlMinutes:15}),
-  notify:async notice=>{
-    await recordRuntimeEvent({component:"task-scheduler",type:"schedule."+notice.status,severity:notice.status==="ambiguous"?"warn":"info",status:notice.status,message:"Scheduled instruction: "+notice.status,details:{taskId:notice.taskId}});
-    if(notice.notifyTelegram)await sendTelegramMessage({message:"Equinox Local scheduled instruction: "+notice.status+" ("+notice.taskId+")"});
-  }
 });
 const freshChatResumeController:RuntimeBoundary = createFreshChatResumeController({
   store: taskCapsuleStore,
@@ -1907,12 +1905,12 @@ const telegramChatBridgeController:RuntimeBoundary = createTelegramChatBridgeCon
   browserBridge: equinoxBrowserBridge,
   agentControl,
 });
-// Human resolution is deliberately not a model-callable capability. Both
-// trusted desktop and the paired Telegram action use the same store owner.
-async function resolveHumanTaskStep(taskId:string,body:RuntimeBoundary,source:"local"|"telegram"){
+// Human resolution is a local desktop action.
+async function resolveHumanTaskStep(taskId:string,body:RuntimeBoundary){
   return withMutationLocks([`task:${taskId}`],async()=>{
-    const task=await taskCapsuleStore.resolveHumanStep({taskId,stepId:body.stepId,expectedRevision:body.expectedRevision,outcome:body.outcome,source,...(body.note===undefined?{}:{note:body.note})});
+    const task=await taskCapsuleStore.resolveHumanStep({taskId,stepId:body.stepId,expectedRevision:body.expectedRevision,outcome:body.outcome,...(body.note===undefined?{}:{note:body.note})});
     if(!body.resume)return {task,resume:"manual"};
+    if(task.continuation?.status==="armed")return {task,resume:"armed"};
     try{
       await autoContinueController.armBound({taskId,ttlMinutes:15,expectedRevision:task.checkpointRevision});
       return {task:await taskCapsuleStore.read(taskId),resume:"armed"};
@@ -1947,13 +1945,13 @@ async function updateHumanTaskSteering(taskId:string,body:RuntimeBoundary){
 }
 // The existing bridge performs the actual browser mutation. Persist one
 // shared task reservation first; an unknown outcome leaves an unconfirmed receipt.
-async function startManagedTaskChat(input:RuntimeBoundary,localWorkerReview=false){
+async function startManagedTaskChat(input:RuntimeBoundary,localWorkerAction=false){
   const taskId=input.taskId,revision=input.checkpointRevision??1;
   agentControl.assertMutationAllowed("managed_chat_start");
   const task=await taskCapsuleStore.readInternal(taskId),worker=task.worker;
-  if(worker&&!localWorkerReview)throw Object.assign(new Error("Start workers from the local Tasks review."),{code:"CHAT_BRIDGE_CREATE_NOT_STARTED"});
+  if(worker&&!localWorkerAction)throw Object.assign(new Error("Start workers from the local Tasks panel."),{code:"CHAT_BRIDGE_CREATE_NOT_STARTED"});
   const options=worker?{taskId,checkpointRevision:revision,
-    initialMessage:"Independent advisory worker for "+worker.parentTaskId+". Provide concise analysis, limitations and a handoff. Do not invoke local tools, modify files, or delegate. Approved brief:\n"+worker.brief,
+    initialMessage:"Independent advisory worker for "+worker.parentTaskId+". Provide concise analysis, limitations and a handoff. Do not invoke local tools, modify files, or delegate. Brief:\n"+worker.brief,
     ...(worker.modelChoice?{modelChoice:worker.modelChoice}:{}),...(worker.effortLevel!==undefined?{effortLevel:worker.effortLevel}:{})}:input;
   const operationId=await taskCapsuleStore.reserveManagedChat({taskId,expectedRevision:revision,expectedAdmissionRevision:input.expectedAdmissionRevision,expectedWorkerRevision:worker?.revision,kind:"start"});
   let startedCall=false;
@@ -1970,15 +1968,15 @@ async function startManagedTaskChat(input:RuntimeBoundary,localWorkerReview=fals
     throw error;
   }
 }
-async function deliverManagedTaskChat(input:RuntimeBoundary,localWorkerReview=false){
+async function deliverManagedTaskChat(input:RuntimeBoundary,localWorkerAction=false){
   // CLI provides the task ID explicitly; the paired Telegram controller uses
   // its persisted sourceTaskId. Never derive ownership from an agent label.
   const taskId=input.taskId??input.binding?.sourceTaskId;
   if(!taskId)throw Object.assign(new Error("A saved Task Capsule is required for a managed chat send."),{code:"CHAT_BRIDGE_NOT_READY"});
   const task=await taskCapsuleStore.readInternal(taskId);
-  if(task.worker&&!localWorkerReview)throw Object.assign(new Error("Send worker messages from the local Tasks review."),{code:"CHAT_BRIDGE_NOT_READY"});
+  if(task.worker&&!localWorkerAction)throw Object.assign(new Error("Send worker messages from the local Tasks panel."),{code:"CHAT_BRIDGE_NOT_READY"});
   agentControl.assertMutationAllowed("managed_chat_send");
-  const operationId=await taskCapsuleStore.reserveManagedChat({taskId,expectedRevision:input.checkpointRevision??task.checkpointRevision,expectedAdmissionRevision:input.expectedAdmissionRevision,expectedWorkerRevision:input.expectedWorkerRevision,kind:"send",binding:input.binding,message:input.text});
+  const operationId=await taskCapsuleStore.reserveManagedChat({taskId,expectedRevision:input.checkpointRevision??task.checkpointRevision,expectedAdmissionRevision:input.expectedAdmissionRevision,expectedWorkerRevision:input.expectedWorkerRevision,kind:"send",binding:input.binding});
   let startedCall=false;
   try{
     agentControl.assertMutationAllowed("managed_chat_send");
@@ -2004,27 +2002,22 @@ async function updateManagedTaskAdmission(taskId:string,body:RuntimeBoundary){
       throw Object.assign(new Error("The saved task or admission changed. Refresh first."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
     if(body.action==="start"){
       if(task.chatBinding)throw new Error("This task already owns a conversation.");
-      let started=false;
-      try{
-        const result=await startManagedTaskChat({taskId,checkpointRevision:task.checkpointRevision,expectedAdmissionRevision:body.expectedAdmissionRevision},true);
-        started=result.confirmed===true;
-      }catch(error){
-        if((error as {code?:string})?.code!=="TASK_ADMISSION_QUEUED")throw error;
-      }
-      return {task:await taskCapsuleStore.read(taskId),admission:await taskCapsuleStore.admissionSnapshot(),started};
+      const result=await startManagedTaskChat({taskId,checkpointRevision:task.checkpointRevision,expectedAdmissionRevision:body.expectedAdmissionRevision},true);
+      return {task:await taskCapsuleStore.read(taskId),started:result.confirmed===true};
     }
-    if(body.action==="sleep"&&task.admission?.status==="admitted"&&task.chatBinding){
+    if(!task.worker||!task.chatBinding)throw new Error("Only a bound worker can sleep or wake.");
+    if(body.action==="sleep"&&task.admission?.status!=="sleeping"){
       const binding=task.chatBinding;
       const context=continuityBridge.snapshot()?.contexts?.[binding.browserContext];
       if(!context?.ready||(context.extension?.instanceId||context.host?.instanceId)!==binding.browserInstanceId)
-        throw new Error("The saved conversation must be available before releasing its managed slot.");
+        throw new Error("The worker conversation must be available before it can sleep.");
       const observed=await continuityBridge.call("continuation.inspect",{tabId:binding.tabId},{context:binding.browserContext,timeoutMs:3000}) as RuntimeBoundary;
       if(observed?.generationActive!==false||observed.tabId!==binding.tabId||observed.conversationId!==binding.conversationId||observed.canonicalUrl!==binding.canonicalUrl)
-        throw new Error("The saved conversation is busy or could not be verified. No slot was released.");
+        throw new Error("The worker conversation is working or its identity changed.");
     }
     const updated=await taskCapsuleStore.updateAdmission({taskId,expectedRevision:body.expectedRevision,expectedAdmissionRevision:body.expectedAdmissionRevision,
       action:body.action,expectedBinding:task.chatBinding});
-    return {task:updated,admission:await taskCapsuleStore.admissionSnapshot()};
+    return {task:updated};
   });
 }
 async function updateManagedWorker(taskId:string,body:RuntimeBoundary){
@@ -2032,9 +2025,8 @@ async function updateManagedWorker(taskId:string,body:RuntimeBoundary){
     const task=await taskCapsuleStore.readInternal(taskId),worker=task.worker;
     if(!worker||task.status!=="active"||task.checkpointRevision!==body.expectedRevision||worker.revision!==body.expectedWorkerRevision)
       throw Object.assign(new Error("The saved worker changed. Refresh first."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
-    if(body.action!=="message")return {task:await taskCapsuleStore.updateWorker({taskId,...body})};
-    if(worker.approval!=="approved"||!task.chatBinding||task.chatBinding.browserContext!=="user"||task.admission?.status!=="admitted")
-      throw Object.assign(new Error("Wake the approved bound worker before sending a message."),{code:"TASK_ADMISSION_BLOCKED"});
+    if(!task.chatBinding||task.chatBinding.browserContext!=="user"||task.admission?.status==="sleeping")
+      throw Object.assign(new Error("Wake the bound worker before sending a message."),{code:"TASK_ADMISSION_BLOCKED"});
     const deliveryId="tgb-worker-"+crypto.randomUUID().replace(/-/g,"");
     const result=await deliverManagedTaskChat({taskId,checkpointRevision:body.expectedRevision,expectedWorkerRevision:body.expectedWorkerRevision,
       expectedAdmissionRevision:body.expectedAdmissionRevision,binding:task.chatBinding,deliveryId,text:body.text,requireExactTab:true},true);
@@ -2044,7 +2036,6 @@ async function updateManagedWorker(taskId:string,body:RuntimeBoundary){
 const telegramTaskInboxController:RuntimeBoundary = createTelegramTaskInboxController({
   store: taskCapsuleStore,
   autoContinueController,
-  resolveHumanStep:(taskId: string, body:RuntimeBoundary)=>resolveHumanTaskStep(taskId,body,"telegram"),
   statePath: defaultTelegramTaskStatePath(runtimeHomeDir, { platform, arch, env: runtimeEnv }),
   getRemoteStatus: async () => {
     const [tasks, health] = await Promise.all([
@@ -2108,7 +2099,6 @@ async function quiesceContinuityForRestart() {
   await connectorRefresh.shutdown();
   await workspaceMcpPlugins.shutdown();
   await taskScheduleController.shutdown();
-  await taskReviewerController.shutdown();
   await telegramTaskInboxController.shutdown();
   await Promise.all([
     freshChatResumeController.shutdown(),
@@ -2119,7 +2109,6 @@ async function quiesceContinuityForRestart() {
 async function resumeContinuityAfterFailedRestart() {
   workspaceMcpPlugins.resume();
   connectorRefresh.start();
-  taskReviewerController.resume();
   await autoContinueController.start();
   taskScheduleController.start();
   await freshChatResumeController.start();
@@ -2129,7 +2118,6 @@ async function resumeContinuityAfterFailedRestart() {
 async function pauseAgentForHuman(reason = "human_emergency_stop") {
   return withMutationLocks(["agent-control"], async () => {
     const paused = await agentControl.pause({ reason });
-    await taskReviewerController.stopAll();
     await taskCapsuleStore.cancelAllContinuations("emergency_stop");
     await freshChatResumeController.cancelAll("emergency_stop");
     return paused;
@@ -2536,7 +2524,6 @@ async function getAssistantTaskSnapshot(){
       worker:task.worker??null,
       goal:task.goal??null,
       schedule:task.schedule??null,
-      reviewer:task.reviewer?{reviewerId:task.reviewer.reviewerId,revision:task.reviewer.revision,status:task.reviewer.status,checkpointRevision:task.reviewer.checkpointRevision,purpose:task.reviewer.purpose,result:task.reviewer.result?{summary:task.reviewer.result.summary,findings:task.reviewer.result.findings.map((item:RuntimeBoundary)=>({severity:item.severity,title:item.title})),limitations:task.reviewer.result.limitations,reportedModel:task.reviewer.result.reportedModel}:null,disposition:task.reviewer.disposition??null}:null,
       recoveryHistory,
       analytics:taskAnalytics?{calls:taskAnalytics.calls,durationMs:taskAnalytics.durationMs,payloadBytes:taskAnalytics.payloadBytes,reportedFailures:taskAnalytics.reportedFailures,uncertain:taskAnalytics.uncertain,continuationCounts:taskAnalytics.continuationCounts,operations:taskAnalytics.operations.slice(0,3)}:null}:null,
     generationActive:same&&current?.state.generationActive===true,
@@ -2872,12 +2859,6 @@ const connectorRefresh=createConnectorRefresh({
 await workspaceMcpPlugins.initialize().catch(()=>{void recordRuntimeEvent({component:"mcp-plugins",type:"mcp_plugins.unavailable",severity:"warn",status:"failed",message:"MCP plugin state could not be recovered. Review its private settings."});});
 equinoxLocalControlApi = createEquinoxLocalControlApi({
   configManager: equinoxLocalConfigManager,
-  getWorkspaceUsage:async({windowMinutes})=>{
-    const local=await getHarnessAnalytics(windowMinutes);
-    const tasks=await taskCapsuleStore.list({limit:50});
-    const reviewer=summarizeReviewerUsage(tasks,Date.parse(local.from),Date.parse(local.to));
-    return {observedAt:new Date().toISOString(),local,reviewer,providerQuota:{chatgpt:"unavailable",openaiApi:"unavailable",codex:"unavailable",claude:"unavailable"}};
-  },
   getWorkspaceReview:workspaceReview.review,
   getWorkspaceSkills:workspaceSkills.list,
   getWorkspaceMcpPlugins:workspaceMcpPlugins.list,
@@ -3059,7 +3040,7 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
       references: body.references,
     })
   )),
-  resolveTaskHumanStep:(taskId,body)=>resolveHumanTaskStep(taskId,body,"local"),
+  resolveTaskHumanStep:(taskId,body)=>resolveHumanTaskStep(taskId,body),
   updateTaskSteering:updateHumanTaskSteering,
   updateTaskSchedule:(taskId,body)=>withMutationLocks(["agent-control","task:"+taskId],async()=>{
     const identity={taskId,expectedRevision:body.expectedRevision,expectedScheduleRevision:body.expectedScheduleRevision};
@@ -3072,14 +3053,6 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
 
   updateTaskAdmission:updateManagedTaskAdmission,
   updateTaskWorker:updateManagedWorker,
-  updateTaskReviewer:(taskId,body)=>withMutationLocks(["agent-control","task:"+taskId],async()=>{
-    const identity={taskId,expectedRevision:body.expectedRevision,expectedReviewerRevision:body.expectedReviewerRevision};
-    if(body.action==="start")return {task:await taskReviewerController.start({...identity,profileId:body.profileId,model:body.model})};
-    if(body.action==="stop")return {task:await taskReviewerController.stop(identity)};
-    if(body.action==="dismiss")return {task:await taskCapsuleStore.dismissReviewer(identity)};
-    if(body.action==="disposition")return {task:await taskCapsuleStore.recordReviewerDisposition({...identity,note:body.note,decisions:body.decisions})};
-    throw new Error("Invalid reviewer action.");
-  }),
   updateTaskGoal:(taskId,body)=>withMutationLocks(["agent-control","task:"+taskId],async()=>{
     if(["configure","resume"].includes(body.action))agentControl.assertMutationAllowed("goal_mode");
     return {task:await taskCapsuleStore.updateGoal({taskId,...body})};
@@ -3295,12 +3268,12 @@ registerTextTool("mcp_plugin_tools",{
   inputSchema:{id:z.string().regex(/^mcp-[a-f0-9-]{36}$/u)},annotations:{title:"List reviewed MCP tools",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
 },async({id}:RuntimeBoundary)=>textResult(JSON.stringify(await workspaceMcpPlugins.agentTools(getActiveProjectContext().id,id))),{capabilityDomain:"integrations"});
 registerTextTool("mcp_plugin_tool",{
-  description:"Read an exact approved tool schema by plugin ID and tool hash. Obtain current revision and next sequence before invoking. Remote tool annotations are not a guarantee of read-only behavior.",
+  description:"Read an exact approved tool schema by plugin ID and tool hash. Remote tool annotations are not a guarantee of read-only behavior.",
   inputSchema:{id:z.string().regex(/^mcp-[a-f0-9-]{36}$/u),hash:z.string().regex(/^[a-f0-9]{64}$/u)},annotations:{title:"Read reviewed MCP tool schema",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
 },async({id,hash}:RuntimeBoundary)=>textResult(JSON.stringify(await workspaceMcpPlugins.agentTool(getActiveProjectContext().id,id,hash))),{capabilityDomain:"integrations"});
 registerTextTool("mcp_plugin_call",{
-  description:"Invoke only an exact, user-approved installed MCP tool within its configured project, with validated arguments, current revision and next sequence. May modify remote state. Do not include unrelated data or credentials, and never replay an uncertain delivery. Catalog refresh/review responses mean no tool was sent. Existing Local permissions remain unchanged.",
-  inputSchema:{id:z.string().regex(/^mcp-[a-f0-9-]{36}$/u),hash:z.string().regex(/^[a-f0-9]{64}$/u),expectedRevision:z.number().int().min(1),sequence:z.number().int().min(1),arguments:z.record(z.string(),z.unknown())},
+  description:"Invoke only an exact, user-approved installed MCP tool within its configured project, with validated arguments. May modify remote state. Do not include unrelated data or credentials, and never replay an uncertain delivery. Catalog refresh/review responses mean no tool was sent. Existing Local permissions remain unchanged.",
+  inputSchema:{id:z.string().regex(/^mcp-[a-f0-9-]{36}$/u),hash:z.string().regex(/^[a-f0-9]{64}$/u),arguments:z.record(z.string(),z.unknown())},
   annotations:{title:"Call reviewed MCP tool",readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true},
 },async(input:RuntimeBoundary)=>textResult(JSON.stringify(await workspaceMcpPlugins.call(getActiveProjectContext().id,input))),{capabilityDomain:"integrations"});
 registerTextTool("skills_list",{
@@ -3546,7 +3519,6 @@ async function shutdownLocalResources({ reason = "api" } = {}) {
   await telegramTaskInboxController.shutdown();
   await freshChatResumeController.shutdown();
   await autoContinueController.shutdown();
-  await taskReviewerController.shutdown();
   await workflowManager.shutdown();
 
   await Promise.all([

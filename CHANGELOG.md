@@ -1,12 +1,11 @@
 ## [Unreleased]
 
 - Add task recovery history, explicit live plans, human steps, and durable steering through the existing exact-conversation continuation owner. Never replay uncertain delivery.
-- Add shared managed-chat capacity, persistent advisory worker proposals and handoffs, bounded evidence-based Goal Mode, and optional independent tool-free API reviews of explicitly approved evidence.
-- Add read-only project Git review, an owned-session Terminal Dock, and a usage dashboard distinguishing retained local measurements, actual provider receipts, and unavailable quota data.
+- Limit automatic sends by working chats, let people start and message saved advisory workers, and record when a bounded goal is reached.
+- Add read-only project Git review and an owned-session Terminal Dock.
 - Add reviewed, scoped SKILL.md entry documents, related read-only folder associations, and opt-in one-time or recurring scheduled task instructions.
 - Add a scoped MCP Plugin Manager for reviewed Streamable HTTP endpoints and opt-in ChatGPT development connector metadata refresh with manual provider approval. No automatic package execution or additional account permissions.
 - Keep the Tasks list visible while scrolling long task detail, and refresh connector status only on the visible Plugins page without discarding enrollment drafts.
-- Preserve exact-step Telegram human-step controls in outbound task cards, including their revision fingerprint and the existing callback byte limit.
 
 - Restore managed Main uninstall access in setup and Safety, align onboarding credential fields, and restore the Assistant composer, compact home suggestions and square sidebar seam using the current ChatGPT layout and scoped user-origin geometry overrides.
 

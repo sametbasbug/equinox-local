@@ -55,8 +55,8 @@ export function normalizeTurnBudgetSettings(value = {}, { legacy = false } = {})
         throw new Error(`Auto Continue max hops must be between ${TURN_BUDGET_DEFAULTS.minAutoContinueMaxHops} and ${TURN_BUDGET_DEFAULTS.maxAutoContinueMaxHops}.`);
     }
     const managedChatLimit = settingsInput.managedChatLimit ?? TURN_BUDGET_DEFAULTS.managedChatLimit;
-    if (typeof managedChatLimit !== "number" || !Number.isInteger(managedChatLimit) || managedChatLimit < 1 || managedChatLimit > 12)
-        throw new Error("Managed chat limit must be between 1 and 12.");
+    if (typeof managedChatLimit !== "number" || !Number.isInteger(managedChatLimit) || managedChatLimit < 0 || managedChatLimit > 12)
+        throw new Error("Managed chat limit must be between 0 and 12.");
     const workerLimit = settingsInput.workerLimit ?? TURN_BUDGET_DEFAULTS.workerLimit;
     if (typeof workerLimit !== "number" || !Number.isInteger(workerLimit) || workerLimit < 1 || workerLimit > 8)
         throw new Error("Worker limit must be between 1 and 8.");

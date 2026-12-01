@@ -4,9 +4,10 @@ import type {SteeringState} from "./task-steering.js";
 export type ScheduleRepeat="once"|"daily"|"weekly";
 export type MissedPolicy="skip"|"run-once";
 type OccurrenceStatus="queued"|"reserved"|"sent"|"cancelled"|"ambiguous"|"skipped";
-export type ScheduleOccurrence={id:string;dueAt:string;createdAt:string;status:OccurrenceStatus;steeringId?:string;armId?:string;settledAt?:string;noticeAt?:string};
-export type TaskSchedule={id:string;revision:number;bindingHash:string;localStart:string;timeZone:string;repeat:ScheduleRepeat;missed:MissedPolicy;text:string;notifyTelegram?:boolean;enabled:boolean;nextDueAt:string|null;last?:ScheduleOccurrence};
-export type ScheduleInput={localStart:string;timeZone:string;repeat:ScheduleRepeat;missed:MissedPolicy;text:string;notifyTelegram?:boolean};
+export type ScheduleOccurrence={id:string;dueAt:string;createdAt:string;status:OccurrenceStatus;steeringId?:string;armId?:string;settledAt?:string};
+export type TaskSchedule={id:string;revision:number;bindingHash:string;localStart:string;timeZone:string;repeat:ScheduleRepeat;missed:MissedPolicy;text:string;enabled:boolean;nextDueAt:string|null;last?:ScheduleOccurrence};
+export type ScheduleInput=Pick<TaskSchedule,"localStart"|"repeat"|"missed"|"text">;
+type ZonedScheduleInput=ScheduleInput&Pick<TaskSchedule,"timeZone">;
 const VALID_DATE=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u;
 const isTime=(value:unknown):value is string=>typeof value==="string"&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 const scheduleError=(message:string)=>new Error(message);
@@ -39,13 +40,13 @@ function resolveWall(wall:number,format:Intl.DateTimeFormat):number|null{
   const matches=[...offsets].map(offset=>wall-offset).filter(candidate=>wallAt(candidate,format)===wall).sort((a,b)=>a-b);
   return matches[0]??null;
 }
-function firstAndFormat(input:ScheduleInput){
-  if(!["once","daily","weekly"].includes(input.repeat)||!["skip","run-once"].includes(input.missed)||!validText(input.text)||(input.notifyTelegram!==undefined&&typeof input.notifyTelegram!=="boolean"))throw scheduleError("Invalid schedule recurrence or instruction.");
+function firstAndFormat(input:ZonedScheduleInput){
+  if(!["once","daily","weekly"].includes(input.repeat)||!["skip","run-once"].includes(input.missed)||!validText(input.text))throw scheduleError("Invalid schedule recurrence or instruction.");
   const wall=parseWall(input.localStart),format=formatter(input.timeZone),first=resolveWall(wall,format);
   if(first===null)throw scheduleError("This local time does not exist in the selected time zone.");
   return {wall,format,first};
 }
-export function nextScheduledTime(input:ScheduleInput,after:number):string|null{
+export function nextScheduledTime(input:ZonedScheduleInput,after:number):string|null{
   const {wall,format,first}=firstAndFormat(input);
   if(first>after)return new Date(first).toISOString();
   if(input.repeat==="once")return null;
@@ -66,8 +67,9 @@ export function scheduleBindingHash(binding:unknown):string{
   return digest(JSON.stringify([b.browserContext,b.browserInstanceId,b.tabId,b.conversationId,b.canonicalUrl]));
 }
 export function createTaskSchedule(input:ScheduleInput,id:string,bindingHash:string,revision:number):TaskSchedule{
-  const {first}=firstAndFormat(input);
-  return normalizeTaskSchedule({id,revision,bindingHash,localStart:input.localStart,timeZone:input.timeZone,repeat:input.repeat,missed:input.missed,text:input.text.trim(),notifyTelegram:input.notifyTelegram===true,enabled:true,nextDueAt:new Date(first).toISOString()})!;
+  const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const {first}=firstAndFormat({...input,timeZone});
+  return normalizeTaskSchedule({...input,id,revision,bindingHash,timeZone,text:input.text.trim(),enabled:true,nextDueAt:new Date(first).toISOString()})!;
 }
 export function normalizeTaskSchedule(value:unknown):TaskSchedule|undefined{
   if(value===undefined)return undefined;
@@ -78,12 +80,12 @@ export function normalizeTaskSchedule(value:unknown):TaskSchedule|undefined{
   if(!s.enabled&&s.nextDueAt!==null)throw scheduleError("Disabled schedule cannot have a next occurrence.");
   if(s.last){
     const last=s.last;
-    if(last.armId!==undefined&&!/^cont-[a-z0-9-]{6,80}$/u.test(last.armId)||last.noticeAt!==undefined&&(!isTime(last.noticeAt)||!last.settledAt))throw scheduleError("Stored occurrence receipt is invalid.");
+    if(last.armId!==undefined&&!/^cont-[a-z0-9-]{6,80}$/u.test(last.armId))throw scheduleError("Stored occurrence receipt is invalid.");
     if(!/^[a-f0-9]{64}$/u.test(last.id)||!isTime(last.dueAt)||!isTime(last.createdAt)||!["queued","reserved","sent","cancelled","ambiguous","skipped"].includes(last.status)||
       (last.status==="skipped"?last.steeringId!==undefined:last.steeringId!=="steer-sched-"+last.id.slice(0,40))||
       (["queued","reserved"].includes(last.status)?last.settledAt!==undefined:!isTime(last.settledAt)))throw scheduleError("Stored occurrence is invalid.");
   }
-  return {id:s.id,revision:s.revision,bindingHash:s.bindingHash,localStart:s.localStart,timeZone:s.timeZone,repeat:s.repeat,missed:s.missed,text:s.text,notifyTelegram:s.notifyTelegram===true,enabled:s.enabled,nextDueAt:s.nextDueAt,...(s.last?{last:{...s.last}}:{})};
+  return {id:s.id,revision:s.revision,bindingHash:s.bindingHash,localStart:s.localStart,timeZone:s.timeZone,repeat:s.repeat,missed:s.missed,text:s.text,enabled:s.enabled,nextDueAt:s.nextDueAt,...(s.last?{last:{...s.last}}:{})};
 }
 export function schedulePending(s:TaskSchedule|undefined):boolean{return Boolean(s?.last&&["queued","reserved"].includes(s.last.status));}
 export function disableSchedule(s:TaskSchedule):TaskSchedule{

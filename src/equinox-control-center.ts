@@ -593,7 +593,6 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
   if (section === "brain" && state.pluginsLoaded && !state.plugins?.brain) return;
   const changed = state.activeSection !== section;
   state.activeSection = section;
-  if(section==="activity"&&changed)void refreshUsageDashboard();
   if(section!=="chat"){closeBrainReview();closeAssistantTaskPanel();closeWorkspaceReview();closeTerminalDock();}
   const chatActive = section === "chat";
   const pluginsActive = section === "plugins";
@@ -2366,44 +2365,7 @@ function renderActivityRows(timeline:HTMLElement, events:UiRemoteData[],emptyTex
   }
 }
 
-let usageDashboardBusy=false;
-let usageDashboardEpoch=0;
-let usageDashboardData:UiRemoteData=null;
-let usageDashboardError="";
-function renderUsageDashboard(){
-  const value=usageDashboardData,local=value?.local,reviewer=value?.reviewer;
-  const number=(n:unknown)=>typeof n==="number"&&Number.isFinite(n)?new Intl.NumberFormat(state.language==="tr"?"tr-TR":"en-US").format(n):"—";
-  $("usage-refresh").disabled=usageDashboardBusy;
-  $("usage-window").disabled=usageDashboardBusy;
-  for(const [id,n] of [["calls",local?.calls],["failures",local?.reportedFailures],["uncertain",local?.uncertain],["replays",local?.replaySuppressed],["input-tokens",reviewer?.total?.inputTokens],["output-tokens",reviewer?.total?.outputTokens],["total-tokens",reviewer?.total?.totalTokens]])setText("usage-"+id,number(n));
-  setText("usage-duration",typeof local?.durationMs==="number"?formatTurnBudgetDuration(local.durationMs):"—");
-  setText("usage-payload",typeof local?.payloadBytes==="number"?number(Math.round(local.payloadBytes/1024))+" KB":"—");
-  setText("usage-status",usageDashboardBusy?"Reading usage measurements…":usageDashboardError||(!value?"Refresh to load usage measurements.":localizeUiText("Observed")+": "+formatDate(value.observedAt)+" · "+formatDate(local?.from)+" – "+formatDate(local?.to)));
-  setText("usage-reviewer-coverage",reviewer?number(reviewer.reported)+" / "+number(reviewer.completed)+" "+localizeUiText("retained review receipts with reported usage")+(reviewer.latestAt?" · "+localizeUiText("Latest receipt")+": "+formatDate(reviewer.latestAt):"")+(reviewer.reported===0?" · "+localizeUiText("Token counts unavailable"):""):"No provider-reported token measurements loaded.");
-  const operations=$("usage-operations"),models=$("usage-models");
-  operations.replaceChildren();models.replaceChildren();
-  function row(target:HTMLElement,name:string,detail:string){
-    const item=document.createElement("div");item.className="usage-operation";
-    const title=document.createElement("strong"),count=document.createElement("small");title.textContent=name;count.textContent=detail;item.append(title,count);target.append(item);
-  }
-  for(const item of (local?.operations??[]).slice(0,5))row(operations,String(item.operation),number(item.calls)+" "+localizeUiText("calls")+" · "+formatTurnBudgetDuration(item.durationMs));
-  for(const item of (reviewer?.models??[]).slice(0,10))row(models,String(item.model),number(item.totalTokens)+" "+localizeUiText("tokens")+" · "+number(item.responses)+" "+localizeUiText("responses"));
-  operations.hidden=!operations.childElementCount;models.hidden=!models.childElementCount;
-}
-async function refreshUsageDashboard(){
-  if(usageDashboardBusy||state.activeSection!=="activity")return;
-  const epoch=++usageDashboardEpoch,windowMinutes=Number($("usage-window").value);
-  usageDashboardBusy=true;usageDashboardError="";renderUsageDashboard();
-  try{
-    const result=await mutationJson("/api/v1/workspace/usage","POST",{windowMinutes});
-    if(epoch!==usageDashboardEpoch)return;
-    if(result.usage?.local?.windowMinutes!==windowMinutes)throw new Error("Usage response did not match the selected window.");
-    usageDashboardData=result.usage;
-  }catch{if(epoch===usageDashboardEpoch){usageDashboardData=null;usageDashboardError=localizeUiText("Usage dashboard is unavailable.");}}
-  finally{if(epoch===usageDashboardEpoch){usageDashboardBusy=false;renderUsageDashboard();}}
-}
 function renderActivity() {
-  renderUsageDashboard();
   const controlCenter = state.health?.controlCenter || {};
   const active=state.activity.filter((event:UiRemoteData)=>event.live===true);
   const recent=state.activity.filter((event:UiRemoteData)=>event.live!==true);
@@ -2616,7 +2578,6 @@ function freshResumeRecoveryPresentation(freshResume: UiRemoteData) {
 }
 
 function taskReturnReason(task:UiRemoteData):string {
-  if(task.humanStep?.status==="open")return "Waiting for a human step.";
   if(task.humanInput)return "A human reply is saved for the next continuation.";
   const c=task.continuation;
   if(c?.status==="armed"){
@@ -2649,237 +2610,53 @@ function taskReturnReason(task:UiRemoteData):string {
 
 function admissionPresentation(task:UiRemoteData):[string,string]{
   if(task?.admission?.bridge?.status==="reserved")return ["Delivering","warn"];
-  if(task?.admission?.status==="admitted")return ["Slot admitted","good"];
   if(task?.admission?.status==="queued")return ["Capacity queued","warn"];
   if(task?.admission?.status==="sleeping")return ["Sleeping","neutral"];
-  return ["No managed slot","neutral"];
+  return task?.chatBinding?["Ready","neutral"]:["Ready to start","neutral"];
 }
-function renderAdmission(prefix:string,task:UiRemoteData,editable=false){
-  const section=$(prefix+"-section"),active=task?.status==="active";
-  section.hidden=!active;
-  if(!active)return;
-  const admission=task.admission;
-  const reserved=admission?.bridge?.status==="reserved";
-  const presentation=admissionPresentation(task);
-  setBadge(prefix+"-badge",presentation[0],presentation[1]);
-  const held=admission?.status==="admitted";
-  const sleeping=admission?.status==="sleeping";
-  const waiting=admission?.status==="queued";
-  const note=reserved?"A managed chat operation is reserved. Wait for confirmation.":
-    admission?.lastUncertainBridge?"An earlier managed send or chat creation could not be confirmed. It will not be replayed.":
-    held?"This task holds a slot until it finishes, is cancelled or you sleep it while idle.":
-    sleeping?"Automatic work is paused for this task. Request a slot to wake it.":
-    waiting?"Waiting for shared managed capacity. Automatic work keeps its original safe target; manual work can be retried.":
-    "Personal ChatGPT use is unaffected. This task acquires capacity before managed work starts.";
-  setText(prefix+"-note",note);
-  if(prefix==="task-admission"){
-    const capacity=state.status?.taskAdmission;
-    const usage=capacity&&Number.isInteger(capacity.occupied)&&Number.isInteger(capacity.limit);
-    $(prefix+"-usage").textContent=usage?`${capacity.occupied} / ${capacity.limit} ${localizeUiText("slots occupied")}`:localizeUiText("Capacity unavailable");
-    $(prefix+"-waiting").textContent=usage?`${capacity.queued} ${localizeUiText("waiting")}`:"";
-    const meter=$(prefix+"-meter") as unknown as HTMLProgressElement;
-    meter.hidden=!usage;if(usage){meter.max=capacity.limit;meter.value=Math.min(capacity.limit,capacity.occupied);}
-    if(capacity?.unreadable)setText(prefix+"-note","Capacity is blocked by unreadable saved tasks. Review runtime diagnostics.");
-    const request=$(prefix+"-request"),sleep=$(prefix+"-sleep"),start=$(prefix+"-start");
-    request.hidden=held||reserved||task.worker?.approval==="pending";request.disabled=!editable||Boolean(capacity?.unreadable);
-    request.textContent=localizeUiText(sleeping?"Wake task":waiting?"Retry admission":"Request slot");
-    sleep.hidden=!held&&!waiting;sleep.disabled=!editable||task.reviewer?.status==="running"||reserved||task.continuation?.status==="delivering"||["creating","ambiguous"].includes(task.freshResume?.status);
-    sleep.textContent=localizeUiText(waiting?"Leave queue":"Sleep task");
-    start.hidden=Boolean(task.chatBinding)||sleeping||reserved||task.worker?.approval==="pending";start.disabled=!editable||Boolean(capacity?.unreadable)||waiting&&capacity?.occupied>=capacity?.limit;
-  }
+function renderAdmission(task:UiRemoteData,editable:boolean){
+  const reserved=task?.admission?.bridge?.status==="reserved";
+  const sleeping=task?.admission?.status==="sleeping";
+  const uncertain=task?.admission?.lastUncertainBridge;
+  const workerBound=Boolean(task?.worker&&task.chatBinding);
+  $("task-admission-section").hidden=task?.status!=="active"||
+    Boolean(task.chatBinding&&!workerBound&&!reserved&&!uncertain);
+  $("task-admission-start").hidden=Boolean(task?.chatBinding)||reserved;
+  $("task-admission-start").disabled=!editable||reserved;
+  $("task-admission-wake").hidden=!workerBound||!sleeping;
+  $("task-admission-wake").disabled=!editable||reserved;
+  $("task-admission-sleep").hidden=!workerBound||sleeping;
+  $("task-admission-sleep").disabled=!editable||reserved;
+  setText("task-admission-note",reserved?"A chat operation is in progress.":uncertain?
+    "An earlier send could not be confirmed. Inspect the conversation before retrying.":"");
 }
-async function changeAdmission(action:"request"|"sleep"|"start"){
+async function changeAdmission(action:"wake"|"sleep"|"start"){
   const task=currentTaskRecord();
   if(!task||task.status!=="active"||state.taskBusy||state.taskDraftDirty)return;
-  const confirmation=action==="sleep"?"Sleep this task? Pending automatic continuation stops and the slot is released only if the saved conversation is idle.":action==="start"?"Start this saved task in a new conversation in Your Browser?":null;
-  if(confirmation&&!window.confirm(localizeUiText(confirmation)))return;
   state.taskBusy=true;state.taskReadGeneration+=1;renderTasks();
   try{
     const result=await mutationJson("/api/v1/tasks/"+encodeURIComponent(task.taskId)+"/admission","POST",{action,expectedRevision:task.checkpointRevision,expectedAdmissionRevision:task.admission?.revision??0});
     if(result.task?.taskId!==task.taskId)throw new Error("The managed admission could not be confirmed.");
     replaceTaskInState(result.task);
-    if(result.admission)state.status={...(state.status||{}),taskAdmission:result.admission};
-    showToast(result.started?"Saved task started.":result.task.admission?.status==="queued"?"Task is waiting for managed capacity.":"Managed admission updated.");
+    showToast(result.started?"Saved task started.":action==="sleep"?"Worker sleeping.":"Worker awake.");
     clearError();
   }catch(error){showError(error);}
   finally{state.taskBusy=false;state.taskReadGeneration+=1;renderTasks();}
 }
-type ReviewerAction="start"|"stop"|"dismiss"|"disposition";
-const REVIEWER_STATUS:Record<string,[string,string]>={pending:["Awaiting approval","warn"],running:["Reviewing","good"],completed:["Findings ready","neutral"],unavailable:["Provider unavailable","warn"],timeout:["Timed out","warn"],interrupted:["Interrupted","warn"],dismissed:["Dismissed","neutral"]};
-let reviewerDraftKey="";
-let reviewerProfileKey="";
-let reviewerDecisionsKey="";
-const reviewerDrafts=new Map<string,{profile:string;model:string;note:string;decisions:{decision:string;note:string}[]}>();
-function availableReviewerProfiles(){
-  return (state.httpProfiles?.profiles??[]).filter((p:UiRemoteData)=>{
-    const path=p.basePath==="/"?"/v1/responses":"/responses";
-    return p.ready&&p.origin==="https://api.openai.com"&&p.authType==="bearer"&&["/","/v1"].includes(p.basePath)&&p.allowedMethods?.includes("POST")&&p.allowedPathPrefixes?.some((prefix:string)=>prefix==="/"||path===prefix||path.startsWith(prefix+"/"));
-  });
-}
-function readReviewerDecisions(){
-  return Array.from($("task-reviewer-decisions").querySelectorAll<HTMLElement>(".reviewer-decision")).map(row=>({decision:row.querySelector<HTMLSelectElement>("select")?.value??"",note:row.querySelector<HTMLTextAreaElement>("textarea")?.value??""}));
-}
-function saveReviewerDraft(){
-  if(!reviewerDraftKey)return;
-  reviewerDrafts.set(reviewerDraftKey,{profile:String($("task-reviewer-profile").value??""),model:String($("task-reviewer-model").value??""),note:String($("task-reviewer-disposition-note").value??""),decisions:readReviewerDecisions()});
-  for(const key of reviewerDrafts.keys())if(!state.tasks.some((task:UiRemoteData)=>key.startsWith(task.taskId+":")))reviewerDrafts.delete(key);
-}
-function renderReviewer(prefix:string,task:UiRemoteData,editable=false){
-  const detail=prefix==="task-reviewer",review=task?.reviewer,active=task?.status==="active",section=$(prefix+"-section");
-  section.hidden=!review||Boolean(task.worker);
-  if(section.hidden){
-    if(detail&&reviewerDraftKey){saveReviewerDraft();reviewerDraftKey="";reviewerProfileKey="";reviewerDecisionsKey="";}
-    return;
-  }
-  const [label,tone]=REVIEWER_STATUS[review.status]??["Needs review","warn"];
-  setBadge(prefix+"-status",label,tone);
-  const stale=review.checkpointRevision!==task.checkpointRevision;
-  setText(prefix+"-note",review.status==="pending"?(stale?"The evidence packet is from an older checkpoint. Dismiss it and request a current review.":"A proposed evidence packet needs your explicit approval. No request has been sent."):review.status==="running"?"Independent tool-free review is running; it occupies a managed worker slot.":review.status==="completed"?(stale?"Findings refer to an older checkpoint. Record actual remediation and remaining limitations.":"Review findings are advisory, not proof of correctness."):review.status==="dismissed"?"The proposed review was dismissed without sending.":review.status==="interrupted"?"Local review was interrupted. The remote request may already have been accepted; do not replay automatically.":review.status==="timeout"?"Review timed out. No valid findings were received.": "Provider unavailable or incomplete output. No valid findings were received.");
-  $(prefix+"-purpose").textContent=review.purpose;
-  if(!detail)return;
-  $("task-reviewer-details").hidden=false;
-  const key=task.taskId+":"+review.requestId;
-  const switched=reviewerDraftKey!==key;
-  if(switched){
-    saveReviewerDraft();reviewerDraftKey=key;reviewerProfileKey="";reviewerDecisionsKey="";
-    const draft=reviewerDrafts.get(key);
-    $("task-reviewer-model").value=draft?.model??review.previousProvider?.model??review.model??"";
-    $("task-reviewer-disposition-note").value=draft?.note??review.disposition?.note??"";
-    ($("task-reviewer-consent") as unknown as HTMLInputElement).checked=false;
-    ($("task-reviewer-evidence-details") as unknown as HTMLDetailsElement).open=review.status==="pending";
-    $("task-reviewer-evidence").textContent=review.evidence??"";
-  }
-  const pending=review.status==="pending",running=review.status==="running";
-  $("task-reviewer-provider-label").hidden=!review.profileId;
-  $("task-reviewer-provider-label").textContent=review.profileId?review.profileId+" · "+review.model+(review.result?.reportedModel&&review.result.reportedModel!==review.model?" → "+review.result.reportedModel:""):"";
-  $("task-reviewer-launch").hidden=!active||!pending;
-  const profiles=availableReviewerProfiles();
-  const profileSelect=$("task-reviewer-profile");
-  const profileKey=JSON.stringify([state.language,profiles.map((p:UiRemoteData)=>[p.id,p.label,p.basePath,p.allowedPathPrefixes,p.timeoutMs])]);
-  if(reviewerProfileKey!==profileKey){
-    const selected=switched?(reviewerDrafts.get(key)?.profile??review.previousProvider?.profileId??""):String(profileSelect.value??"");
-    reviewerProfileKey=profileKey;profileSelect.replaceChildren();
-    const option=document.createElement("option");option.value="";option.textContent=localizeUiText("Choose API profile");profileSelect.append(option);
-    for(const profile of profiles){const item=document.createElement("option");item.value=profile.id;item.textContent=profile.label+" ("+profile.id+")";profileSelect.append(item);}
-    profileSelect.value=profiles.some((p:UiRemoteData)=>p.id===selected)?selected:"";
-    ($("task-reviewer-consent") as unknown as HTMLInputElement).checked=false;
-  }
-  setText("task-reviewer-profile-note",profiles.length?"Choose a configured profile and an exact supported API model. No automatic fallback.":"No compatible ready profile. In Integrations, configure an OpenAI HTTPS bearer profile allowing POST /v1/responses, then refresh.");
-  const consent=$("task-reviewer-consent") as unknown as HTMLInputElement;
-  const validModel=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/u.test(String($("task-reviewer-model").value??"").trim());
-  const globalPause=state.status?.agentControl?.paused===true||state.status?.agentControl?.state==="PAUSED";
-  const capacity=state.status?.taskAdmission;
-  const full=capacity&&(capacity.occupied>=capacity.limit||capacity.workersOccupied>=capacity.workerLimit);
-  const disabled=!editable||globalPause||stale||task.admission?.status==="sleeping";
-  $("task-reviewer-profile").disabled=disabled||!profiles.length;
-  $("task-reviewer-model").disabled=disabled||!profiles.length;
-  consent.disabled=disabled||!profiles.length;
-  $("task-reviewer-start").disabled=disabled||Boolean(full)||!consent.checked||!validModel||!profiles.some((p:UiRemoteData)=>p.id===profileSelect.value);
-  $("task-reviewer-dismiss").disabled=!editable;
-  $("task-reviewer-refresh-profiles").disabled=state.taskBusy;
-  $("task-reviewer-stop").hidden=!running||!active;
-  $("task-reviewer-stop").disabled=!editable;
-  if(pending&&full)setText("task-reviewer-note","Managed worker capacity is full. The evidence packet has not been sent.");
-  const result=review.result;
-  $("task-reviewer-result").hidden=!result;
-  if(result){
-    $("task-reviewer-summary").textContent=result.summary;
-    $("task-reviewer-limitations").textContent=localizeUiText("Limitations")+": "+result.limitations;
-  }
-  const findings=$("task-reviewer-findings"),findingKey=JSON.stringify([state.language,result]);
-  if(findings.dataset.key!==findingKey){
-    findings.dataset.key=findingKey;findings.replaceChildren();
-    for(const finding of result?.findings??[]){
-      const item=document.createElement("li"),heading=document.createElement("div"),title=document.createElement("strong"),badge=document.createElement("span");
-      title.textContent=finding.title;badge.className="badge "+(finding.severity==="high"?"bad":finding.severity==="medium"?"warn":"neutral");
-      badge.textContent=localizeUiText(({high:"High",medium:"Medium",low:"Low",info:"Info"} as Record<string,string>)[finding.severity]??"Unknown");
-      heading.append(title,badge);item.append(heading);
-      const evidence=document.createElement("p"),recommendation=document.createElement("p");
-      evidence.textContent=localizeUiText("Evidence")+": "+finding.evidence;
-      recommendation.textContent=localizeUiText("Recommendation")+": "+finding.recommendation;
-      item.append(evidence,recommendation);findings.append(item);
-    }
-    if(result&&!result.findings.length){const item=document.createElement("li");item.textContent=localizeUiText("No findings in this packet; this is not proof of correctness.");findings.append(item);}
-  }
-  const settled=["completed","unavailable","timeout","interrupted"].includes(review.status);
-  $("task-reviewer-disposition-section").hidden=!settled||!active||Boolean(review.disposition);
-  $("task-reviewer-saved-disposition").hidden=!review.disposition;
-  $("task-reviewer-saved-disposition").textContent=review.disposition?localizeUiText("Recorded outcome")+": "+review.disposition.note+"\n"+(review.disposition.decisions??[]).map((item:UiRemoteData,i:number)=>String(i+1)+". "+localizeUiText(({addressed:"Addressed",deferred:"Deferred",not_applicable:"Not applicable"} as Record<string,string>)[item.decision]??item.decision)+": "+item.note).join("\n"):"";
-  const decisionKey=JSON.stringify([key,state.language,result?.findings?.map((item:UiRemoteData)=>item.title)]);
-  if(reviewerDecisionsKey!==decisionKey){
-    const prior=reviewerDrafts.get(key)?.decisions??[];
-    const current=reviewerDecisionsKey?readReviewerDecisions():prior;
-    reviewerDecisionsKey=decisionKey;
-    const box=$("task-reviewer-decisions");box.replaceChildren();
-    for(const [i,finding] of (result?.findings??[]).entries()){
-      const row=document.createElement("div");row.className="reviewer-decision";
-      const heading=document.createElement("strong");heading.textContent=String(i+1)+". "+finding.title;
-      const label=document.createElement("label");label.className="field";
-      const text=document.createElement("span");text.textContent=localizeUiText("Finding decision");
-      const select=document.createElement("select");
-      for(const [value,title] of [["","Choose decision"],["addressed","Addressed"],["deferred","Deferred"],["not_applicable","Not applicable"]]){
-        const option=document.createElement("option");option.value=value??"";option.textContent=localizeUiText(title);select.append(option);
-      }
-      select.value=current[i]?.decision??"";label.append(text,select);
-      const noteLabel=document.createElement("label");noteLabel.className="field";const noteText=document.createElement("span");noteText.textContent=localizeUiText("Rationale");
-      const note=document.createElement("textarea");note.maxLength=400;note.rows=2;note.value=current[i]?.note??"";noteLabel.append(noteText,note);
-      row.append(heading,label,noteLabel);box.append(row);
-    }
-  }
-  $("task-reviewer-disposition-note").disabled=!editable;
-  $("task-reviewer-record").disabled=!editable;
-  for(const el of $("task-reviewer-decisions").querySelectorAll<HTMLSelectElement|HTMLTextAreaElement>("select,textarea"))el.disabled=!editable;
-}
-async function changeReviewer(action:ReviewerAction){
-  const task=currentTaskRecord(),review=task?.reviewer;
-  if(!task||!review||task.status!=="active"||state.taskBusy||state.taskDraftDirty)return;
-  let extra:UiRemoteData={};
-  if(action==="start"){
-    const profileId=String($("task-reviewer-profile").value??""),model=String($("task-reviewer-model").value??"").trim();
-    if(!($("task-reviewer-consent") as unknown as HTMLInputElement).checked||review.checkpointRevision!==task.checkpointRevision||!availableReviewerProfiles().some((p:UiRemoteData)=>p.id===profileId)||!model)return;
-    extra={profileId,model};
-  }else if(action==="disposition"){
-    const note=String($("task-reviewer-disposition-note").value??"").trim(),decisions=readReviewerDecisions().map(item=>({...item,note:item.note.trim()}));
-    if(!note||decisions.some(item=>!item.decision||!item.note)){showError(new Error("Record the outcome and a rationale for every finding."));return;}
-    extra={note,decisions};
-  }
-  const message=action==="start"?"Send the reviewed evidence packet to the selected API model? This can incur API charges.":action==="stop"?"Stop the local review? The provider may already have accepted the request.":action==="dismiss"?"Dismiss this review without sending it?":null;
-  if(message&&!window.confirm(localizeUiText(message)))return;
-  state.taskBusy=true;state.taskReadGeneration+=1;renderTasks();
-  try{
-    const result=await mutationJson("/api/v1/tasks/"+encodeURIComponent(task.taskId)+"/reviewer","POST",{action,expectedRevision:task.checkpointRevision,expectedReviewerRevision:review.revision,...extra});
-    if(result.task?.taskId!==task.taskId)throw new Error("The reviewer update could not be confirmed.");
-    replaceTaskInState(result.task);
-    ($("task-reviewer-consent") as unknown as HTMLInputElement).checked=false;
-    showToast("Review state updated.");clearError();
-  }catch(error){showError(error);}
-  finally{state.taskBusy=false;state.taskReadGeneration+=1;renderTasks();}
-}
-async function refreshReviewerProfiles(){
-  if(state.taskBusy)return;
-  try{
-    const data=await requestJson("/api/v1/integrations/http-profiles");
-    state.httpProfiles=data.httpProfiles??null;
-    reviewerProfileKey="";
-    ($("task-reviewer-consent") as unknown as HTMLInputElement).checked=false;
-    renderTasks();
-  }catch(error){showError(error);}
-}
-type GoalUiAction="configure"|"pause"|"resume"|"stop"|"accept"|"manual";
-const GOAL_STATUS:Record<string,[string,string]>={running:["Running","good"],paused:["Paused","neutral"],review:["Needs review","warn"],accepted:["Accepted","good"],stopped:["Stopped","neutral"],exhausted:["Budget exhausted","warn"]};
-const goalDrafts=new Map<string,{objective:string;criteria:string;turns:string;attempts:string;minutes:string;open:boolean}>();
+type GoalUiAction="configure"|"pause"|"resume"|"stop";
+const GOAL_STATUS:Record<string,[string,string]>={running:["Running","good"],paused:["Paused","neutral"],reached:["Goal reached","good"],stopped:["Stopped","neutral"],exhausted:["Budget exhausted","warn"]};
+const goalDrafts=new Map<string,{objective:string;turns:string;attempts:string;minutes:string;open:boolean}>();
 let goalDraftTask="";
 function switchGoalDraft(task:UiRemoteData){
   const id=task?.taskId??"";
   if(goalDraftTask===id)return;
   if(goalDraftTask){
-    goalDrafts.set(goalDraftTask,{objective:String($("task-goal-input").value),criteria:String($("task-goal-criteria-input").value),turns:String($("task-goal-turn-limit").value),attempts:String($("task-goal-attempt-limit").value),minutes:String($("task-goal-time-limit").value),open:($("task-goal-config") as unknown as HTMLDetailsElement).open});
+    goalDrafts.set(goalDraftTask,{objective:String($("task-goal-input").value),turns:String($("task-goal-turn-limit").value),attempts:String($("task-goal-attempt-limit").value),minutes:String($("task-goal-time-limit").value),open:($("task-goal-config") as unknown as HTMLDetailsElement).open});
     for(const key of goalDrafts.keys())if(!state.tasks.some((item:UiRemoteData)=>item.taskId===key))goalDrafts.delete(key);
   }
   goalDraftTask=id;
   const draft=goalDrafts.get(id);
   $("task-goal-input").value=draft?.objective??task?.goal?.objective??task?.objective??"";
-  $("task-goal-criteria-input").value=draft?.criteria??task?.goal?.criteria?.join("\n")??"";
   $("task-goal-turn-limit").value=draft?.turns??String(task?.goal?.maxTurns??5);
   $("task-goal-attempt-limit").value=draft?.attempts??String(task?.goal?.maxAttempts??8);
   $("task-goal-time-limit").value=draft?.minutes??String(task?.goal?.minutes??30);
@@ -2896,15 +2673,15 @@ function renderGoal(prefix:string,task:UiRemoteData,editable=false){
   if(section.hidden)return;
   const pausedGlobally=state.status?.agentControl?.paused===true||state.status?.agentControl?.state==="PAUSED";
   const exhausted=goal&&goalBudgetExhausted(goal);
-  const report=goal?.report,stale=Boolean(report&&report.checkpointRevision!==task.checkpointRevision);
+  const report=goal?.report;
   const pending=Boolean(goal?.pendingDelivery);
   const presentation=goal?(GOAL_STATUS[exhausted&&goal.status==="running"&&!pending?"exhausted":goal.status]??["Needs review","warn"]):["Manual mode","neutral"];
   setBadge(prefix+"-status",presentation[0],presentation[1]);
-  setText(prefix+"-note",!goal?"Define completion criteria and a bounded budget for this saved conversation.":pending?"A continuation delivery is reserved. Wait for its receipt.":goal.status==="accepted"?"The evidence was accepted by the human.":goal.status==="stopped"?"Goal automation has stopped.":goal.status==="review"?"Review the agent-reported evidence before continuing or accepting.":exhausted?"The goal budget is exhausted. No further managed turn will be sent.":goal.status==="paused"?"Goal automation is paused.":pausedGlobally?"Agent mutations are paused.":task.admission?.status==="sleeping"?"The task is sleeping. Wake it before continuing.":"Each managed turn requires a fresh checkpoint and evidence-based next step.");
+  setText(prefix+"-note",!goal?"Set an objective and budget for this conversation.":pending?"A continuation delivery is reserved. Wait for its receipt.":goal.status==="reached"?"The objective was reported met.":goal.status==="stopped"?"Goal automation has stopped.":exhausted?"The goal budget is exhausted. No further managed turn will be sent.":goal.status==="paused"?"Goal automation is paused.":pausedGlobally?"Agent mutations are paused.":task.admission?.status==="sleeping"?"The task is sleeping. Wake it before continuing.":"Each managed turn requires a fresh checkpoint and next step.");
   if(detail){
     $("task-goal-details").hidden=!goal;
-    $("task-goal-config").hidden=!active||Boolean(goal&&!["accepted","stopped","exhausted"].includes(goal.status)&&!exhausted)||pending;
-    for(const id of ["input","criteria-input","turn-limit","attempt-limit","time-limit","configure"])$("task-goal-"+id).disabled=!editable||pausedGlobally||task.admission?.bridge?.status==="reserved"||task.continuation?.status==="delivering"||["creating","ambiguous"].includes(task.freshResume?.status);
+    $("task-goal-config").hidden=!active||Boolean(goal&&!["reached","stopped","exhausted"].includes(goal.status)&&!exhausted)||pending;
+    for(const id of ["input","turn-limit","attempt-limit","time-limit","configure"])$("task-goal-"+id).disabled=!editable||pausedGlobally||task.admission?.bridge?.status==="reserved"||task.continuation?.status==="delivering"||["creating","ambiguous"].includes(task.freshResume?.status);
   }
   if(!goal)return;
   $(prefix+"-objective").textContent=goal.objective;
@@ -2922,27 +2699,12 @@ function renderGoal(prefix:string,task:UiRemoteData,editable=false){
     }
   }
   if(!detail)return;
-  setText("task-goal-report-note",!report?"No evidence report yet.":stale?"The previous report is from an older checkpoint.":report.consumed?"Evidence was used for a delivery reservation.":"Agent-reported evidence; not independently verified.");
-  const list=$("task-goal-criteria");
-  const key=JSON.stringify([state.language,goal.criteria,report,stale]);
-  if(list.dataset.key!==key){
-    list.dataset.key=key;list.replaceChildren();
-    for(const [i,criterion] of goal.criteria.entries()){
-      const item=document.createElement("li"),heading=document.createElement("div"),label=document.createElement("strong");
-      label.textContent=String(i+1)+". "+criterion;
-      const finding=report?.findings?.[i],badge=document.createElement("span");
-      const status=stale?["Stale","neutral"]:finding?.status==="met"?["Met","good"]:finding?.status==="unmet"?["Unmet","warn"]:["Unknown","neutral"];
-      badge.className="badge "+status[1];badge.textContent=localizeUiText(status[0]);heading.append(label,badge);item.append(heading);
-      if(finding){const evidence=document.createElement("p");evidence.textContent=finding.evidence;item.append(evidence);}
-      list.append(item);
-    }
-  }
   $("task-goal-next").hidden=!report?.next;
   $("task-goal-next").textContent=report?.next?localizeUiText("Reported next step")+": "+report.next:"";
   const blocked=task.admission?.bridge?.status==="reserved"||task.continuation?.status==="delivering"||pending||["creating","ambiguous"].includes(task.freshResume?.status);
-  for(const action of ["pause","resume","stop","accept","manual"] as const){
+  for(const action of ["pause","resume","stop"] as const){
     const control=$("task-goal-"+action);
-    control.hidden=!active||!(action==="pause"?goal.status==="running"&&!exhausted:action==="resume"?["paused","review"].includes(goal.status)&&!exhausted:action==="stop"?!["accepted","stopped"].includes(goal.status):action==="accept"?goal.status==="review"&&report?.decision==="met"&&!stale:["accepted","stopped"].includes(goal.status));
+    control.hidden=!active||!(action==="pause"?goal.status==="running"&&!exhausted:action==="resume"?goal.status==="paused"&&!exhausted:!["reached","stopped"].includes(goal.status));
     control.disabled=!editable||blocked||Boolean(action==="resume"&&(pausedGlobally||task.admission?.status==="sleeping"));
   }
   $("task-goal-copy").disabled=!active||!window.equinoxShell?.copyText;
@@ -2950,28 +2712,28 @@ function renderGoal(prefix:string,task:UiRemoteData,editable=false){
 let scheduleDraftKey="";
 function renderTaskSchedule(task:UiRemoteData,editable:boolean){
   const section=$("task-schedule-section"),schedule=task?.schedule;
-  section.hidden=!task?.taskId||Boolean(task.worker)||(!schedule&&(task.status!=="active"||!task.chatBinding||task.goal));
+  section.hidden=!task?.taskId||Boolean(task.worker)||(!schedule&&(task.status!=="active"||!task.chatBinding));
   if(section.hidden){scheduleDraftKey="";return;}
   const pending=Boolean(schedule?.last&&["queued","reserved"].includes(schedule.last.status));
   const status=schedule?.last?.status==="ambiguous"?["Unconfirmed","warn"]:schedule?.enabled?[pending?"Waiting for delivery":"Scheduled","good"]:schedule?.last?.status==="sent"?["Sent","neutral"]:["Disabled","neutral"];
   setBadge("task-schedule-status",status[0]!,status[1]!);
-  setText("task-schedule-note",!schedule?"Schedule an instruction in this saved conversation.":schedule.last?.status==="ambiguous"?"Scheduled delivery could not be confirmed. This occurrence will not be replayed.":schedule.last?.status==="queued"&&schedule.last.armId?"Waiting behind the current browser turn or admission.":schedule.last?.status==="queued"?"Waiting for the exact bound conversation.":schedule.last?.status==="reserved"?"Delivery is reserved; cancellation cannot recall an already started request.":schedule.enabled?"Scheduled instructions use the existing Auto Continue controls.":"No further scheduled occurrence will be started.");
+  setText("task-schedule-note",!schedule?"Schedule an instruction in this saved conversation.":schedule.last?.status==="ambiguous"?"Scheduled delivery could not be confirmed. This occurrence will not be replayed.":schedule.last?.status==="queued"&&schedule.last.armId?"Waiting for the current turn or available capacity.":schedule.last?.status==="queued"?"Waiting for the exact bound conversation.":schedule.last?.status==="reserved"?"Delivery is reserved; cancellation cannot recall an already started request.":schedule.enabled?"Scheduled instructions use the existing Auto Continue controls.":"No further scheduled occurrence will be started.");
   $("task-schedule-details").hidden=!schedule;
   const config=$("task-schedule-config") as unknown as HTMLDetailsElement;
-  config.hidden=task.status!=="active"||Boolean(task.goal)||!task.chatBinding||pending;
+  config.hidden=task.status!=="active"||!task.chatBinding||pending;
   const key=task.taskId+":"+(schedule?.id??"new");
   if(scheduleDraftKey!==key){
     scheduleDraftKey=key;config.open=false;
-    const now=new Date(Date.now()+600000),local=new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,16);
-    $("task-schedule-start").value=schedule?.localStart??local;
-    $("task-schedule-zone").value=schedule?.timeZone??Intl.DateTimeFormat().resolvedOptions().timeZone??"UTC";
+    const start=new Date(Date.now()+600000);
+    const local=new Date(start.getTime()-start.getTimezoneOffset()*60000).toISOString().slice(0,16);
+    const localZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+    $("task-schedule-start").value=schedule?.timeZone===localZone?schedule.localStart:local;
     $("task-schedule-repeat").value=schedule?.repeat??"once";$("task-schedule-missed").value=schedule?.missed??"skip";
     $("task-schedule-instruction").value=schedule?.text??"";
-    ($("task-schedule-telegram") as unknown as HTMLInputElement).checked=schedule?.notifyTelegram===true;
   }
   const paused=state.status?.agentControl?.paused===true||state.status?.agentControl?.state==="PAUSED";
   const reserved=task.admission?.bridge?.status==="reserved"||task.continuation?.status==="delivering";
-  for(const id of ["start","zone","repeat","missed","instruction","telegram","save"])$("task-schedule-"+id).disabled=!editable||paused||pending||reserved;
+  for(const id of ["start","repeat","missed","instruction","save"])$("task-schedule-"+id).disabled=!editable||paused||pending||reserved;
   if(schedule){
     const scheduleDate=(value:string)=>new Intl.DateTimeFormat(state.language==="tr"?"tr-TR":"en-US",{timeZone:schedule.timeZone,dateStyle:"medium",timeStyle:"short"}).format(new Date(value));
     setText("task-schedule-next",schedule.nextDueAt?scheduleDate(schedule.nextDueAt):"None");
@@ -2991,9 +2753,8 @@ async function changeTaskSchedule(action:"configure"|"cancel"|"run_now"){
   if(!task||task.status!=="active"||task.worker||task.goal||state.taskBusy||state.taskDraftDirty)return;
   let configuration:UiRemoteData;
   if(action==="configure"){
-    configuration={localStart:String($("task-schedule-start").value),timeZone:String($("task-schedule-zone").value).trim(),repeat:String($("task-schedule-repeat").value),missed:String($("task-schedule-missed").value),text:String($("task-schedule-instruction").value).trim(),notifyTelegram:($("task-schedule-telegram") as unknown as HTMLInputElement).checked};
-    if(!configuration.localStart||!configuration.timeZone||!configuration.text){showError(new Error("Enter a start time, time zone and instruction."));return;}
-    try{new Intl.DateTimeFormat("en",{timeZone:configuration.timeZone});}catch{showError(new Error("Choose a valid IANA time zone."));return;}
+    configuration={localStart:String($("task-schedule-start").value),repeat:String($("task-schedule-repeat").value),missed:String($("task-schedule-missed").value),text:String($("task-schedule-instruction").value).trim()};
+    if(!configuration.localStart||!configuration.text){showError(new Error("Enter a start time and instruction."));return;}
   }
   const message=action==="configure"?"Allow automatic delivery of this instruction to the saved conversation according to this schedule?":action==="cancel"?"Cancel future occurrences and any instruction not yet reserved?":"Queue one occurrence in the saved conversation now?";
   if(!window.confirm(localizeUiText(message)))return;
@@ -3011,13 +2772,11 @@ async function changeGoal(action:GoalUiAction){
   if(!task||task.status!=="active"||task.worker||state.taskBusy||state.taskDraftDirty)return;
   let configuration:UiRemoteData;
   if(action==="configure"){
-    configuration={objective:String($("task-goal-input").value).trim(),criteria:String($("task-goal-criteria-input").value).split(/\r?\n/u).map(line=>line.trim()).filter(Boolean),maxTurns:Number($("task-goal-turn-limit").value),maxAttempts:Number($("task-goal-attempt-limit").value),minutes:Number($("task-goal-time-limit").value)};
-    if(!configuration.objective||configuration.objective.length>1600||configuration.criteria.length<1||configuration.criteria.length>8||configuration.criteria.some((item:string)=>item.length>400)||new Set(configuration.criteria).size!==configuration.criteria.length||!Number.isInteger(configuration.maxTurns)||configuration.maxTurns<1||configuration.maxTurns>20||!Number.isInteger(configuration.maxAttempts)||configuration.maxAttempts<configuration.maxTurns||configuration.maxAttempts>40||!Number.isInteger(configuration.minutes)||configuration.minutes<5||configuration.minutes>240){
-      showError(new Error("Enter a goal, distinct criteria and valid budget limits."));return;
+    configuration={objective:String($("task-goal-input").value).trim(),maxTurns:Number($("task-goal-turn-limit").value),maxAttempts:Number($("task-goal-attempt-limit").value),minutes:Number($("task-goal-time-limit").value)};
+    if(!configuration.objective||configuration.objective.length>1600||!Number.isInteger(configuration.maxTurns)||configuration.maxTurns<1||configuration.maxTurns>20||!Number.isInteger(configuration.maxAttempts)||configuration.maxAttempts<configuration.maxTurns||configuration.maxAttempts>40||!Number.isInteger(configuration.minutes)||configuration.minutes<5||configuration.minutes>240){
+      showError(new Error("Enter a goal and valid budget limits."));return;
     }
   }
-  const confirmation=action==="configure"?"Enable this goal and its bounded budget for the saved conversation?":action==="accept"?"Accept the current agent-reported evidence? This does not independently verify it.":action==="stop"?"Stop goal automation?":action==="manual"?"Return this task to ordinary manual continuation?":null;
-  if(confirmation&&!window.confirm(localizeUiText(confirmation)))return;
   state.taskBusy=true;state.taskReadGeneration+=1;renderTasks();
   try{
     const result=await mutationJson("/api/v1/tasks/"+encodeURIComponent(task.taskId)+"/goal","POST",{action,expectedRevision:task.checkpointRevision,expectedGoalRevision:task.goal?.revision??0,...(configuration?{configuration}:{})});
@@ -3031,29 +2790,26 @@ async function changeGoal(action:GoalUiAction){
 function copyGoalInstructions(){
   const task=currentTaskRecord(),goal=task?.goal;
   if(!goal||!window.equinoxShell?.copyText)return;
-  const message="Read Task Capsule "+task.taskId+" and its human-defined Goal Mode. Work within the saved criteria and budget. Save a new checkpoint without auto_continue, then use task_goal_report with evidence for every criterion. Arm continuation only when allowed. If met, blocked, uncertain or exhausted, report for human review; do not claim completion or bypass restrictions.";
+  const message="Read Task Capsule "+task.taskId+" and its human-defined Goal Mode. Work within the saved objective and budget. Save a new checkpoint without auto_continue, then use task_goal_report. Report met when the objective is reached. Arm continuation only when allowed.";
   void window.equinoxShell.copyText(message).then(()=>showToast("Goal instructions copied.")).catch(showError);
 }
 function workerPresentation(task:UiRemoteData):[string,string]{
   if(task?.status==="completed")return ["Completed","good"];
   if(task?.status==="cancelled")return ["Cancelled","neutral"];
-  if(task?.worker?.approval==="pending")return ["Awaiting approval","warn"];
-  if(task?.worker?.approval==="approved"&&!task.chatBinding&&task.admission?.bridge?.status!=="reserved"&&(!task.admission||task.admission.status==="idle"))return ["Ready to start","neutral"];
+  if(task?.worker&&!task.chatBinding&&task.admission?.bridge?.status!=="reserved"&&(!task.admission||task.admission.status==="idle"))return ["Ready to start","neutral"];
   return admissionPresentation(task);
 }
 let workerDraftKey="";
-const workerDrafts=new Map<string,{message:string;handoff:string;outcome:string}>();
+const workerDrafts=new Map<string,{message:string}>();
 function switchWorkerDraft(taskId:string){
   if(workerDraftKey===taskId)return;
   if(workerDraftKey){
-    workerDrafts.set(workerDraftKey,{message:String($("task-worker-message").value??""),handoff:String($("task-worker-handoff").value??""),outcome:String($("task-worker-outcome").value??"done")});
+    workerDrafts.set(workerDraftKey,{message:String($("task-worker-message").value??"")});
     for(const key of workerDrafts.keys())if(!state.tasks.some((task:UiRemoteData)=>task.taskId===key))workerDrafts.delete(key);
   }
   workerDraftKey=taskId;
   const draft=workerDrafts.get(taskId);
   $("task-worker-message").value=draft?.message??"";
-  $("task-worker-handoff").value=draft?.handoff??"";
-  $("task-worker-outcome").value=draft?.outcome??"done";
 }
 function renderWorkers(prefix:string,task:UiRemoteData,editable=false){
   const section=$(prefix+"-section"),isDetail=prefix==="task-worker";
@@ -3061,11 +2817,9 @@ function renderWorkers(prefix:string,task:UiRemoteData,editable=false){
   if(!task?.taskId){if(isDetail)switchWorkerDraft("");return;}
   const worker=task.worker;
   const children=state.tasks.filter((child:UiRemoteData)=>child.worker?.parentTaskId===task.taskId);
-  const capacity=state.status?.taskAdmission;
-  const count=capacity&&Number.isInteger(capacity.workersOccupied)&&Number.isInteger(capacity.workerLimit)?
-    String(capacity.workersOccupied)+" / "+String(capacity.workerLimit)+" "+localizeUiText("slots"):"";
-  setBadge(prefix+"-status",worker?workerPresentation(task)[0]:(count||String(children.length)),worker?workerPresentation(task)[1]:"neutral");
-  setText(prefix+"-summary",worker?"Independent advisory worker in Your Browser.":children.length?"Open a worker to review its brief, capacity and handoff.":"No worker proposals for this task.");
+  const [label,tone]=worker?workerPresentation(task):[String(children.length),"neutral"];
+  setBadge(prefix+"-status",label,tone);
+  setText(prefix+"-summary",worker?"Independent advisory worker in Your Browser.":children.length?"Open a worker to see its brief and conversation.":"No worker proposals for this task.");
   const list=$(prefix+"-list");list.hidden=Boolean(worker)||!children.length;
   // Rebuild only on changes to avoid taking keyboard focus from worker rows.
   const key=JSON.stringify([state.language,state.taskBusy,children.map((child:UiRemoteData)=>[child.taskId,child.worker?.title,workerPresentation(child)])]);
@@ -3086,42 +2840,30 @@ function renderWorkers(prefix:string,task:UiRemoteData,editable=false){
   switchWorkerDraft(task.taskId);
   $("task-worker-brief").textContent=worker.brief;
   $("task-worker-model").textContent=(worker.modelChoice||localizeUiText("Provider default"))+(worker.effortLevel!==undefined?" · "+localizeUiText("Effort")+" "+worker.effortLevel:"")+" · "+localizeUiText("Your Browser");
-  const pending=worker.approval==="pending",active=task.status==="active",sleeping=task.admission?.status==="sleeping",bound=Boolean(task.chatBinding);
+  const active=task.status==="active",sleeping=task.admission?.status==="sleeping",bound=Boolean(task.chatBinding);
   const reserved=task.admission?.bridge?.status==="reserved";
-  setText("task-worker-note",pending?"Review the brief and model. Approval does not start the chat.":!bound?"Start the approved worker using managed capacity.":sleeping?"This worker retains its conversation. Save a handoff or wake it to send another instruction.":"Worker messages stay in the saved conversation. Sleep it while idle before saving a reviewed handoff.");
+  setText("task-worker-note",!bound?"Start this worker to open its conversation.":sleeping?"Wake this worker to send another instruction.":"Messages go to this worker’s saved conversation.");
   $("task-worker-parent").disabled=state.taskBusy;
-  $("task-worker-approve").hidden=!pending||!active;$("task-worker-approve").disabled=!editable;
-  $("task-worker-message-section").hidden=pending||!active||!bound||sleeping||task.admission?.status!=="admitted";
-  const suggestion=worker.suggestion?.status==="pending"?worker.suggestion:null;
-  $("task-worker-suggestion-section").hidden=!active||!suggestion;
-  $("task-worker-suggestion").textContent=suggestion?.text??"";
-  $("task-worker-use-suggestion").disabled=!editable||reserved||Boolean($("task-worker-message-section").hidden);
-  $("task-worker-dismiss-suggestion").disabled=!editable||reserved;
-  $("task-worker-handoff-section").hidden=pending||!active||!bound||!sleeping;
+  $("task-worker-message-section").hidden=!active||!bound||sleeping;
   $("task-worker-send").disabled=!editable||reserved;
-  $("task-worker-save-handoff").disabled=!editable||reserved;
-  $("task-worker-message").disabled=!editable||reserved;$("task-worker-handoff").disabled=!editable||reserved;$("task-worker-outcome").disabled=!editable||reserved;
-  $("task-worker-saved-handoff").hidden=!worker.handoff;
-  $("task-worker-saved-handoff").textContent=worker.handoff?localizeUiText(worker.handoff.outcome==="done"?"Done":"Blocked")+": "+worker.handoff.text:"";
+  $("task-worker-message").disabled=!editable||reserved;
 }
-async function changeWorker(action:"approve"|"message"|"handoff"|"dismiss_suggestion"){
+async function sendWorkerMessage(){
   const task=currentTaskRecord(),worker=task?.worker;
   if(!task||!worker||task.status!=="active"||state.taskBusy||state.taskDraftDirty)return;
-  const text=action==="message"?String($("task-worker-message").value).trim():action==="handoff"?String($("task-worker-handoff").value).trim():undefined;
-  if((action==="message"||action==="handoff")&&!text){showError(new Error("Enter the worker instruction or handoff first."));return;}
-  if(!window.confirm(localizeUiText(action==="approve"?"Approve this brief and model for an advisory worker in Your Browser?":action==="message"?"Send this instruction to the worker's saved conversation?":action==="dismiss_suggestion"?"Dismiss this proposed instruction without sending it?":"Save this reviewed handoff for the parent task?")))return;
+  const text=String($("task-worker-message").value).trim();
+  if(!text)return;
   state.taskBusy=true;state.taskReadGeneration+=1;renderTasks();
   try{
     const result=await mutationJson("/api/v1/tasks/"+encodeURIComponent(task.taskId)+"/worker","POST",{
-      action,expectedRevision:task.checkpointRevision,expectedWorkerRevision:worker.revision,
-      ...(text?{text}:{}),...(action==="message"?{expectedAdmissionRevision:task.admission?.revision}:{}),...(action==="handoff"?{outcome:$("task-worker-outcome").value}:{})
+      action:"message",expectedRevision:task.checkpointRevision,expectedWorkerRevision:worker.revision,
+      text,expectedAdmissionRevision:task.admission?.revision??0,
     });
     if(result.task?.taskId!==task.taskId)throw new Error("The worker update could not be confirmed.");
     replaceTaskInState(result.task);
-    if(action==="message"&&result.confirmed!==true)throw new Error("Worker message was not confirmed. Inspect the saved conversation before any retry.");
-    if(action==="message")$("task-worker-message").value="";
-    if(action==="handoff")$("task-worker-handoff").value="";
-    showToast(action==="approve"?"Worker approved.":action==="message"?"Worker instruction sent.":action==="dismiss_suggestion"?"Worker proposal dismissed.":"Worker handoff saved.");
+    if(result.confirmed!==true)throw new Error("Worker message was not confirmed. Inspect the saved conversation before any retry.");
+    $("task-worker-message").value="";
+    showToast("Worker instruction sent.");
     clearError();
   }catch(error){showError(error);try{const refreshed=await requestJson("/api/v1/tasks/"+encodeURIComponent(task.taskId));if(refreshed.task?.taskId===task.taskId)replaceTaskInState(refreshed.task);}catch{/* Keep the original error visible. */}}
   finally{state.taskBusy=false;state.taskReadGeneration+=1;renderTasks();}
@@ -3196,7 +2938,7 @@ function renderSteering(prefix:string,task:UiRemoteData,editable=false){
   const uncertain=items.filter((i:UiRemoteData)=>i.status==="ambiguous");
   const reserved=task?.admission?.bridge?.status==="reserved"||task?.continuation?.status==="delivering"||items.some((i:UiRemoteData)=>i.status==="reserved");
   const writable=Boolean(active&&editable&&!reserved&&!steeringBusy.has(prefix));
-  const canQueue=writable&&Boolean(task.chatBinding||prefix==="assistant-steering");
+  const canQueue=writable&&!task.worker&&Boolean(task.chatBinding||prefix==="assistant-steering");
   setText(prefix+"-count",queued.length?String(queued.length)+" "+localizeUiText("Queued"):uncertain.length?localizeUiText("Unconfirmed"):"");
   const key=JSON.stringify([task?.taskId,task?.steering?.revision,state.language,writable]);
   if(steeringKeys.get(prefix)!==key){
@@ -3220,9 +2962,10 @@ function renderSteering(prefix:string,task:UiRemoteData,editable=false){
     list.scrollTop=scrollTop;
   }
   input.disabled=!canQueue;
-  $(prefix+"-enqueue").disabled=!canQueue||!input.value.trim();
-  $(prefix+"-arm").disabled=!writable||!queued.length||task.continuation?.status==="armed"||task.humanStep?.status==="open";
-  setText(prefix+"-note",reserved?"Delivery reserved. Wait for confirmation.":queued.length&&task.continuation?.status==="armed"?"Waiting for the saved turn to finish.":queued.length?"Instructions saved. Send pending when the conversation is ready.":uncertain.length?"An earlier steering send could not be confirmed. It will not be replayed.":!canQueue&&active?"Open a verified saved conversation to queue instructions.":"Up to 1,200 characters per instruction; 1,400 pending in total.");
+  const sendPending=!input.value.trim()&&queued.length>0&&task.continuation?.status!=="armed";
+  $(prefix+"-enqueue").disabled=!canQueue||(!input.value.trim()&&!sendPending);
+  setText(prefix+"-enqueue",sendPending?"Send pending":"Send instruction");
+  setText(prefix+"-note",reserved?"Delivery reserved. Wait for confirmation.":queued.length&&task.continuation?.status==="armed"?"Waiting for the saved turn to finish.":queued.length?"Instructions are saved for the next safe send.":uncertain.length?"An earlier steering send could not be confirmed. It will not be replayed.":!canQueue&&active?"Open a verified saved conversation to queue instructions.":"Up to 1,200 characters per instruction; 1,400 pending in total.");
 }
 async function changeSteering(prefix:string,action:"enqueue"|"cancel"|"arm",itemId?:string){
   const view=steeringViews.get(prefix),task=view?.task;
@@ -3555,8 +3298,7 @@ function renderTasks() {
   renderLiveTaskPlan("task-plan",latestTask??task);
   renderHumanStep("task-human-step",latestTask??task,Boolean(latestTask?.status==="active"&&!state.taskBusy&&!state.taskDraftDirty));
   renderSteering("task-steering",(latestTask??task)?.worker?null:latestTask??task,Boolean(latestTask?.status==="active"&&!state.taskBusy&&!state.taskDraftDirty));
-  renderAdmission("task-admission",latestTask??task,Boolean(latestTask?.status==="active"&&!state.taskBusy&&!state.taskDraftDirty));
-  renderReviewer("task-reviewer",latestTask??task,Boolean(latestTask?.status==="active"&&!state.taskBusy&&!state.taskDraftDirty));
+  renderAdmission(latestTask??task,Boolean(latestTask?.status==="active"&&!state.taskBusy&&!state.taskDraftDirty));
   renderTaskSchedule(latestTask??task,Boolean(latestTask?.status==="active"&&!state.taskBusy&&!state.taskDraftDirty));
   renderGoal("task-goal",latestTask??task,Boolean(latestTask?.status==="active"&&!state.taskBusy&&!state.taskDraftDirty));
   renderWorkers("task-worker",latestTask??task,Boolean(latestTask?.status==="active"&&!state.taskBusy&&!state.taskDraftDirty));
@@ -3585,7 +3327,7 @@ function renderTasks() {
     setText("task-return-reason",revisionChanged?"A newer checkpoint is available. Load it before returning.":taskReturnReason(saved));
     $("task-return-button").disabled=!current||!context||state.taskBusy||revisionChanged||
       saved.continuation?.status==="delivering"||saved.freshResume?.status==="creating"||!window.equinoxShell?.returnToTask;
-    $("task-copy-resume").disabled=!current||state.taskBusy||revisionChanged||saved.humanStep?.status==="open"||!window.equinoxShell?.copyText;
+    $("task-copy-resume").disabled=!current||state.taskBusy||revisionChanged||!window.equinoxShell?.copyText;
   }
   $("task-draft-panel").hidden = !state.taskDraftDirty;
   $("task-discard-draft").disabled = state.taskBusy;
@@ -3625,14 +3367,11 @@ function renderTasks() {
   const editable = current?.status === "active" && !state.taskBusy && !recovery?.blocking && saved.admission?.bridge?.status!=="reserved" && saved.continuation?.status!=="delivering";
   for (const id of ["task-title-input", "task-objective-input", "task-completed-input", "task-next-input", "task-references-input"]) $(id).readOnly = !editable;
   $("task-save-button").disabled = !editable || revisionChanged;
-  $("task-complete-button").disabled = !editable || state.taskDraftDirty || saved.humanStep?.status==="open"||
+  $("task-complete-button").disabled = !editable || state.taskDraftDirty||
     Boolean(saved.steering?.items?.some((item:UiRemoteData)=>item.status==="queued"||item.status==="reserved"));
   $("task-cancel-button").disabled = !editable || state.taskDraftDirty || Boolean(current?.worker&&current.chatBinding&&current.admission?.status!=="sleeping") || state.tasks.some((child:UiRemoteData)=>child.status==="active"&&child.worker?.parentTaskId===task.taskId);
-  if(current?.worker){$("task-title-input").readOnly=true;$("task-objective-input").readOnly=true;$("task-complete-button").disabled||=!current.worker.handoff||current.admission?.status!=="sleeping"||current.worker.suggestion?.status==="pending";}
+  if(current?.worker){$("task-title-input").readOnly=true;$("task-objective-input").readOnly=true;$("task-complete-button").disabled||=Boolean(current.chatBinding&&current.admission?.status!=="sleeping");}
   else if(state.tasks.some((child:UiRemoteData)=>child.status==="active"&&child.worker?.parentTaskId===task.taskId))$("task-complete-button").disabled=true;
-  if(current?.reviewer&&current.reviewer.status!=="dismissed"&&!current.reviewer.disposition)$("task-complete-button").disabled=true;
-  if(current?.reviewer?.status==="running")$("task-cancel-button").disabled=true;
-  if(current?.goal)$("task-complete-button").disabled||=current.goal.status!=="accepted"||current.goal.report?.checkpointRevision!==current.checkpointRevision;
   const deletable = task.status === "completed" || task.status === "cancelled";
   $("task-delete-button").hidden = !deletable;
   $("task-delete-button").disabled = state.taskBusy || state.taskDraftDirty || !deletable;
@@ -3814,9 +3553,9 @@ let connectorRefreshState:UiRemoteData=null;
 let connectorRefreshBusy=false,connectorRefreshError="",connectorRefreshDraftKey="";
 function renderConnectorRefresh(){
   const r=connectorRefreshState,blocked=connectorRefreshBusy||r?.busy===true;
-  const status=r?.status??"unavailable",labels:Record<string,string>={current:"Current tools confirmed",pending:"Refresh pending",review:"Manual review required",disabled:"Disabled",unconfigured:"Not configured",unavailable:"Unavailable"};
+  const status=r?.status??"unavailable",labels:Record<string,string>={current:"Configured tools baseline",pending:"Refresh pending",review:"Refresh attempted",disabled:"Disabled",unconfigured:"Not configured",unavailable:"Unavailable"};
   setBadge("connector-refresh-state",labels[status]??"Unknown",status==="current"?"good":status==="pending"||status==="review"?"warn":"neutral");
-  setText("connector-refresh-note",connectorRefreshBusy?"Reading connector status…":connectorRefreshError||r?.reason||({current:"The current Local metadata was confirmed by you.",pending:"Waiting for a safe idle browser boundary.",review:"Verify the provider's tools before confirming again.",disabled:"No automatic refresh will be attempted.",unconfigured:"Optional. Enroll one development plugin in its exact browser profile.",unavailable:"Local publication metadata is unavailable."} as Record<string,string>)[status]||"Unavailable");
+  setText("connector-refresh-note",connectorRefreshBusy?"Reading connector status…":connectorRefreshError||r?.reason||({current:"Automatic refresh is configured for the current Local metadata.",pending:"Waiting for a safe idle browser boundary.",review:"Check the provider if its tools did not update.",disabled:"No automatic refresh will be attempted.",unconfigured:"Optional. Enroll one development plugin in its exact browser profile.",unavailable:"Local publication metadata is unavailable."} as Record<string,string>)[status]||"Unavailable");
   $("connector-refresh-meta").hidden=!r?.publicationHash;
   $("connector-refresh-binding").hidden=!r?.binding;
   setText("connector-refresh-name",r?.binding?.name??"Not configured");
@@ -3829,11 +3568,10 @@ function renderConnectorRefresh(){
     $("connector-refresh-context").value=r?.binding?.context??"user";
     $("connector-refresh-url").value=r?.binding?.url??"";
     ($("connector-refresh-enabled") as unknown as HTMLInputElement).checked=r?.enabled===true;
-    ($("connector-refresh-consent") as unknown as HTMLInputElement).checked=false;
   }
   $("connector-refresh-reload").disabled=connectorRefreshBusy;
-  for(const id of ["context","url","enabled","consent"])$("connector-refresh-"+id).disabled=blocked||!r?.publicationHash;
-  $("connector-refresh-save").disabled=blocked||!r?.publicationHash||!String($("connector-refresh-url").value??"").trim()||!($("connector-refresh-consent") as unknown as HTMLInputElement).checked;
+  for(const id of ["context","url","enabled"])$("connector-refresh-"+id).disabled=blocked||!r?.publicationHash;
+  $("connector-refresh-save").disabled=blocked||!r?.publicationHash||!String($("connector-refresh-url").value??"").trim();
   $("connector-refresh-disable").hidden=!r?.enabled;
   $("connector-refresh-disable").disabled=blocked;
 }
@@ -3843,8 +3581,7 @@ function connectorRefreshEditing(){
   return ($("connector-refresh-config") as unknown as HTMLDetailsElement).open||
     String($("connector-refresh-url").value??"")!==(r?.binding?.url??"")||
     $("connector-refresh-context").value!==(r?.binding?.context??"user")||
-    ($("connector-refresh-enabled") as unknown as HTMLInputElement).checked!==(r?.enabled===true)||
-    ($("connector-refresh-consent") as unknown as HTMLInputElement).checked;
+    ($("connector-refresh-enabled") as unknown as HTMLInputElement).checked!==(r?.enabled===true);
 }
 function connectorRefreshPollAllowed(){
   return autoRefreshAllowed()&&state.activeSection==="plugins"&&!connectorRefreshEditing();
@@ -3865,7 +3602,6 @@ async function saveConnectorRefresh(disable=false){
   const r=connectorRefreshState;
   if(!disable&&($("connector-refresh-save") as unknown as HTMLButtonElement).disabled)return;
   const body=disable?{action:"disable",expectedRevision:r.revision}:{action:"configure",expectedRevision:r.revision,expectedHash:r.publicationHash,context:$("connector-refresh-context").value,url:String($("connector-refresh-url").value??"").trim(),enabled:($("connector-refresh-enabled") as unknown as HTMLInputElement).checked,confirmed:true};
-  if(!disable&&!window.confirm(localizeUiText("Save this exact plugin binding and your confirmation of the current published metadata?")))return;
   connectorRefreshBusy=true;connectorRefreshError="";renderConnectorRefresh();
   try{connectorRefreshState=(await mutationJson("/api/v1/workspace/connector-refresh","POST",body)).refresh;connectorRefreshState.busy=false;connectorRefreshDraftKey="";($("connector-refresh-config") as unknown as HTMLDetailsElement).open=false;}
   catch(error){connectorRefreshError=error instanceof Error?error.message:"Connector refresh is unavailable.";}
@@ -3878,7 +3614,7 @@ let mcpReview:UiRemoteData=null;
 let mcpReviewRevision=0;
 function updateMcpReviewApproval(){
   const count=$("mcp-review-tools").querySelectorAll("input:checked").length;
-  $("mcp-review-approve").disabled=mcpManagerBusy||mcpManager?.busy===true||!mcpReview||!count||!String($("mcp-review-label").value??"").trim()||!($("mcp-review-consent") as unknown as HTMLInputElement).checked;
+  $("mcp-review-approve").disabled=mcpManagerBusy||mcpManager?.busy===true||!mcpReview||!count||!String($("mcp-review-label").value??"").trim();
 }
 function renderMcpManager(){
   const blocked=mcpManagerBusy||mcpManager?.busy===true;
@@ -3899,14 +3635,13 @@ function renderMcpManager(){
     const server=document.createElement("small");server.textContent=p.catalog.server.name+" "+p.catalog.server.version+" · "+p.endpoint+" · "+(p.profileId??localizeUiText("No authentication"));
     info.append(name,status,server);
     const observed=document.createElement("small");observed.textContent=localizeUiText("Observed")+": "+formatDate(p.observedAt);info.append(observed);
-    if(p.last){const last=document.createElement("small");last.textContent=localizeUiText("Last call")+": "+p.last.tool+" #"+p.last.sequence+" · "+localizeUiText(({reserved:"Reserved",returned:"Returned",returned_error:"Returned error",ambiguous:"Needs review"} as Record<string,string>)[p.last.status]??"Unknown");info.append(last);}
+    if(p.last){const last=document.createElement("small");last.textContent=localizeUiText("Last call")+": "+p.last.tool+" #"+p.last.sequence+" · "+localizeUiText(({reserved:"Reserved",returned:"Returned",returned_error:"Returned error",ambiguous:"Unconfirmed"} as Record<string,string>)[p.last.status]??"Unknown");info.append(last);}
     const actions=document.createElement("div");actions.className="skills-row-actions";
-    const add=(label:string,fn:()=>void,disabled=false)=>{const button=document.createElement("button");button.type="button";button.className="button secondary compact";button.textContent=localizeUiText(label);button.disabled=blocked||pending||disabled;button.addEventListener("click",fn);actions.append(button);};
-    if(p.status==="uncertain")add("Acknowledge uncertain call",()=>void changeMcpPlugin(p,"acknowledge"));
-    else{
-      add("Review catalog",()=>void previewMcpPlugin(p));
-      if(p.profileId&&p.status!=="uncertain")add("Review credential binding",()=>void previewMcpPlugin(p,true));
-      if(p.status==="ready")add(p.enabled?"Disable":"Enable",()=>void changeMcpPlugin(p,p.enabled?"disable":"enable"));
+    const add=(label:string,fn:()=>void,disabled=false)=>{const button=document.createElement("button");button.type="button";button.className="button secondary compact";button.textContent=localizeUiText(label);button.disabled=blocked||disabled;button.addEventListener("click",fn);actions.append(button);};
+    {
+      add("Review catalog",()=>void previewMcpPlugin(p),pending);
+      if(p.profileId)add("Review credential binding",()=>void previewMcpPlugin(p,true),pending);
+      if(p.status==="ready"||p.status==="uncertain")add(p.enabled?"Disable":"Enable",()=>void changeMcpPlugin(p,p.enabled?"disable":"enable"));
       add(p.autoRefresh?"Turn auto refresh off":"Turn auto refresh on",()=>void changeMcpPlugin(p,p.autoRefresh?"auto_refresh_off":"auto_refresh_on"));
       add("Remove",()=>void changeMcpPlugin(p,"remove"));
     }
@@ -3914,7 +3649,7 @@ function renderMcpManager(){
   }
   if(mcpManager&&!mcpManager.plugins?.length){const empty=document.createElement("p");empty.className="panel-note";empty.textContent=localizeUiText("No MCP servers connected. Inspect an exact endpoint to get started.");list.append(empty);}
   $("mcp-manager-review").hidden=!mcpReview;
-  for(const id of ["mcp-review-label","mcp-review-project","mcp-review-auto","mcp-review-consent","mcp-review-close"])$(id).disabled=blocked;
+  for(const id of ["mcp-review-label","mcp-review-project","mcp-review-auto","mcp-review-close"])$(id).disabled=blocked;
   for(const input of $("mcp-review-tools").querySelectorAll<HTMLInputElement>("input"))input.disabled=blocked||input.dataset.supported!=="true";
   updateMcpReviewApproval();
 }
@@ -3951,7 +3686,6 @@ function showMcpReview(data:UiRemoteData,prior:UiRemoteData,revision:number){
   if(prior?.projectId&&!Array.from((project as unknown as HTMLSelectElement).options).some(o=>o.value===prior.projectId)){const option=document.createElement("option");option.value=prior.projectId;option.textContent=prior.projectId+" ("+localizeUiText("Unavailable")+")";project.append(option);}
   project.value=prior?prior.projectId??"":state.config?.defaultProject??"";
   ($("mcp-review-auto") as unknown as HTMLInputElement).checked=prior?.autoRefresh===true;
-  ($("mcp-review-consent") as unknown as HTMLInputElement).checked=false;
   const list=$("mcp-review-tools");list.replaceChildren();
   for(const tool of data.catalog.tools){
     const row=document.createElement("div");row.className="mcp-review-tool";
@@ -3959,7 +3693,7 @@ function showMcpReview(data:UiRemoteData,prior:UiRemoteData,revision:number){
     const desc=document.createElement("p");desc.textContent=tool.description||localizeUiText("No description supplied.");row.append(desc);
     const hint=document.createElement("p");hint.textContent=localizeUiText(!tool.supported?"Unsupported schema; cannot grant this tool.":tool.annotations?.readOnlyHint===true?"Provider declares read-only; not independently verified.":"May modify remote state.");row.append(hint);
     const details=document.createElement("details"),summary=document.createElement("summary"),pre=document.createElement("pre");summary.textContent=localizeUiText("Tool schemas and annotations");pre.textContent=JSON.stringify({inputSchema:tool.inputSchema,outputSchema:tool.outputSchema,annotations:tool.annotations},null,2);details.append(summary,pre);row.append(details);list.append(row);
-    input.addEventListener("change",()=>{($("mcp-review-consent") as unknown as HTMLInputElement).checked=false;updateMcpReviewApproval();});
+    input.addEventListener("change",updateMcpReviewApproval);
   }
   renderMcpManager();
 }
@@ -3967,7 +3701,7 @@ async function previewMcpPlugin(prior:UiRemoteData=null,rebindCredential=false){
   if(mcpManagerBusy||!mcpManager||mcpManager.pendingReview||mcpReview)return;
   const endpoint=String($("mcp-manager-endpoint").value??"").trim(),profileId=String($("mcp-manager-profile").value??"")||null;
   if(!prior&&!endpoint){setText("mcp-manager-status","Enter an exact MCP endpoint.");return;}
-  if(!window.confirm(localizeUiText(rebindCredential?"Inspect the current credential profile for this same endpoint? The account may have changed. Review the new binding and permissions before enabling.":"Connect to this exact MCP endpoint to inspect its catalog? No tool will be invoked.")+"\n\n"+(prior?.endpoint??endpoint)))return;
+  if(rebindCredential&&!window.confirm(localizeUiText("Inspect the current credential profile for this same endpoint? The account may have changed. Review the new binding and permissions before enabling.")))return;
   const revision=mcpManager.revision;mcpManagerBusy=true;mcpReview=null;mcpManagerStatus="";renderMcpManager();
   try{
     const result=await mutationJson("/api/v1/workspace/mcp-plugins/preview","POST",{expectedRevision:revision,...(prior?{id:prior.id,...(rebindCredential?{rebindCredential:true}:{})}:{endpoint,profileId})});
@@ -3996,8 +3730,8 @@ async function dismissMcpReview(){
   finally{mcpManagerBusy=false;renderMcpManager();}
 }
 async function changeMcpPlugin(plugin:UiRemoteData,action:string){
-  if(mcpManagerBusy||!mcpManager||mcpManager.pendingReview||mcpReview)return;
-  const message=action==="acknowledge"?"Acknowledge the uncertain call? Check the remote result first. No call will be replayed.":action==="remove"?"Remove this MCP connection and its local tool grants? The server and credentials are unchanged.":action==="enable"?"Enable the previously approved MCP tools?":action==="auto_refresh_on"?"Allow automatic refresh only when approved tools remain identical?":null;
+  if(mcpManagerBusy||!mcpManager)return;
+  const message=action==="remove"?"Remove this MCP connection and its local tool grants? The server and credentials are unchanged.":null;
   if(message&&!window.confirm(localizeUiText(message)))return;
   mcpManagerBusy=true;mcpReview=null;renderMcpManager();
   try{mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/change","POST",{id:plugin.id,expectedRevision:mcpManager.revision,action})).manager;mcpManagerStatus="MCP plugin updated.";}
@@ -4032,13 +3766,11 @@ function renderSkillsLibrary(){
   $("skills-preview").hidden=!skillsPreview;
   $("skills-close").disabled=skillsBusy;
   const editing=Boolean(skillsPreview&&skillsPreviewMode!=="read");
-  $("skills-consent-field").hidden=!editing;
   $("skills-approve").hidden=!editing;
   $("skills-copy").hidden=!skillsPreview||editing;
   $("skills-name").disabled=!editing||skillsBusy;
   $("skills-project").disabled=!editing||skillsBusy;
-  $("skills-consent").disabled=skillsBusy;
-  $("skills-approve").disabled=!editing||skillsBusy||!($("skills-consent") as unknown as HTMLInputElement).checked||!String($("skills-name").value??"").trim();
+  $("skills-approve").disabled=!editing||skillsBusy||!String($("skills-name").value??"").trim();
 }
 function showSkillPreview(data:UiRemoteData,mode:"read"|"import"|"update",revision:number){
   skillsPreview=data;skillsPreviewMode=mode;skillsPreviewRevision=revision;
@@ -4053,9 +3785,8 @@ function showSkillPreview(data:UiRemoteData,mode:"read"|"import"|"update",revisi
   }
   select.value=data.projectId??"";
   $("skills-source").textContent=data.source;$("skills-hash").textContent=data.sha256;$("skills-content").textContent=data.content;
-  ($("skills-consent") as unknown as HTMLInputElement).checked=false;
   setText("skills-preview-heading",mode==="read"?"Pinned skill entry":mode==="update"?"Review skill update":"Review skill");
-  setText("skills-preview-note",mode==="read"?"This is the pinned copy, not a live read of the source folder.":mode==="update"?"Saving replaces only the reviewed pinned entry and disables it until you enable it again. The source is unchanged.":"Saving pins this exact entry. Enable it separately after review.");
+  setText("skills-preview-note",mode==="read"?"This is the pinned copy, not a live read of the source folder.":mode==="update"?"Saving updates the pinned entry without changing the source or its enabled state.":"Importing enables this pinned entry.");
   renderSkillsLibrary();
 }
 async function refreshSkillsLibrary(){
@@ -4266,10 +3997,8 @@ function clearAssistantTaskRecord(message:string){
   renderLiveTaskPlan("assistant-plan",null);
   renderHumanStep("assistant-human-step",null);
   renderSteering("assistant-steering",null);
-  renderAdmission("assistant-admission",null);
   renderWorkers("assistant-worker",null);
   renderGoal("assistant-goal",null);
-  renderReviewer("assistant-reviewer",null);
 }
 let terminalDockEpoch=0;
 let terminalDockBusy=false;
@@ -4555,10 +4284,8 @@ function renderAssistantTaskPanel(panel:UiRemoteData){
       renderLiveTaskPlan("assistant-plan",task);
       renderHumanStep("assistant-human-step",task);
       renderSteering("assistant-steering",task.worker?null:task,task.status==="active");
-      renderAdmission("assistant-admission",task);
       renderWorkers("assistant-worker",task);
       renderGoal("assistant-goal",task);
-      renderReviewer("assistant-reviewer",task);
       assistantTaskList("assistant-task-next",task.next);
       $("assistant-task-no-next").hidden=Boolean(task.next?.length);
       assistantTaskList("assistant-task-completed",task.completed);
@@ -4853,7 +4580,7 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
         checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
         fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
         autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
-        managedChatLimit:Number(state.turnBudget.managedChatLimit)||3,
+        managedChatLimit:Number(state.turnBudget.managedChatLimit??3),
         workerLimit:Number(state.turnBudget.workerLimit)||2,
       };
     }
@@ -4985,7 +4712,7 @@ async function refreshLiveState() {
         checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
         fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
         autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
-        managedChatLimit:Number(state.turnBudget.managedChatLimit)||3,
+        managedChatLimit:Number(state.turnBudget.managedChatLimit??3),
         workerLimit:Number(state.turnBudget.workerLimit)||2,
       };
     }
@@ -5091,6 +4818,12 @@ function renderRelatedFolderOptions(selected:readonly string[]){
     text.append(name,root);label.append(input,text);list.append(label);
     input.addEventListener("change",updateRelatedFolderLimit);
   }
+  for(const id of selected.filter(id=>!Object.hasOwn(state.config?.fileRoots??{},id))){
+    const label=document.createElement("label");label.className="related-folder-option";
+    const input=document.createElement("input");input.type="checkbox";input.value=id;input.checked=true;
+    const name=document.createElement("span");name.textContent=id+" ("+localizeUiText("Unavailable")+")";
+    label.append(input,name);list.append(label);input.addEventListener("change",updateRelatedFolderLimit);
+  }
   if(!list.childElementCount){const empty=document.createElement("p");empty.className="panel-note";empty.textContent=localizeUiText("Add a read-only folder first to link it here.");list.append(empty);}
   updateRelatedFolderLimit();
 }
@@ -5099,14 +4832,6 @@ function updateRelatedFolderLimit(){
   const count=choices.filter(choice=>choice.checked).length;
   for(const choice of choices)choice.disabled=!choice.checked&&count>=12;
   setText("related-folders-limit",count+"/12 "+localizeUiText("linked folders"));
-}
-function unlinkRelatedFolder(id:string){
-  for(const project of Object.values((state.config?.projects??{}) as Record<string,UiRemoteData>)){
-    if(Array.isArray(project.relatedFolders)&&project.relatedFolders.includes(id)){
-      project.relatedFolders=project.relatedFolders.filter((value:string)=>value!==id);
-      if(!project.relatedFolders.length)delete project.relatedFolders;
-    }
-  }
 }
 function openRootDialog({ mode, kind, id = null }:UiRemoteData) {
   if (!state.config || state.restartRequired) return;
@@ -5150,9 +4875,8 @@ function removeRoot(kind: UiRemoteData, id: UiRemoteData) {
     ? `“${definition.name}” taslak yapılandırmadan kaldırılsın mı? Diskten hiçbir şey silinmez.`
     : `Remove “${definition.name}” from the draft configuration? Nothing is deleted from disk.`);
   if (!confirmed) return;
-  if(kind==="fileRoot"&&Object.values((state.config.projects??{}) as Record<string,UiRemoteData>).some(p=>p.relatedFolders?.includes(id))&&!window.confirm(localizeUiText("This also removes the related-folder links from your projects.")))return;
   if (kind === "project") delete state.config.projects[id];
-  else {delete state.config.fileRoots[id];unlinkRelatedFolder(id);}
+  else delete state.config.fileRoots[id];
   markDirty();
   renderAll();
 }
@@ -5191,15 +4915,11 @@ function applyRootForm(event: UiRemoteData) {
 
   if (kind === "project") {
     const related=Array.from($("related-folders-options").querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked')).map(input=>input.value);
-    if(related.length>12||related.some(id=>!Object.hasOwn(state.config.fileRoots,id))){
+    if(related.length>12){
       setText("dialog-error","Choose up to 12 existing read-only folders.");$("dialog-error").hidden=false;return;
     }
     state.config.projects[id] = {name,root,worktrees:$("root-worktrees").checked,...(related.length?{relatedFolders:related}:{})};
   } else {
-    if(state.config.fileRoots[id]?.root!==undefined&&state.config.fileRoots[id].root!==root&&Object.values((state.config.projects??{}) as Record<string,UiRemoteData>).some(p=>p.relatedFolders?.includes(id))){
-      if(!window.confirm(localizeUiText("Changing this folder path removes its existing project links. Relink it after saving the new folder.")))return;
-      unlinkRelatedFolder(id);
-    }
     state.config.fileRoots[id] = {
       name,
       root,
@@ -6021,8 +5741,8 @@ async function saveTurnBudgetSettings() {
   const managedChatLimit=Number(state.turnBudgetDraft.managedChatLimit??3);
   const workerLimit=Number(state.turnBudgetDraft.workerLimit??2);
   if(!Number.isInteger(workerLimit)||workerLimit<1||workerLimit>8){showError(new Error("Worker limit must be an integer between 1 and 8."));return false;}
-  if(!Number.isInteger(managedChatLimit)||managedChatLimit<1||managedChatLimit>12){
-    showError(new Error("Managed chat limit must be an integer between 1 and 12."));return false;
+  if(!Number.isInteger(managedChatLimit)||managedChatLimit<0||managedChatLimit>12){
+    showError(new Error("Managed chat limit must be an integer between 0 and 12."));return false;
   }
   if (!Number.isInteger(cutoffMinutes) || cutoffMinutes < 5 || cutoffMinutes > 60) {
     showError(new Error("Turn Budget cutoff must be an integer between 5 and 60 minutes."));
@@ -6332,23 +6052,20 @@ function bindEvents() {
   $("connector-refresh-reload").addEventListener("click",()=>void refreshConnectorStatus());
   $("connector-refresh-save").addEventListener("click",()=>void saveConnectorRefresh());
   $("connector-refresh-disable").addEventListener("click",()=>void saveConnectorRefresh(true));
-  for(const id of ["context","url","enabled"])$("connector-refresh-"+id).addEventListener("input",()=>{($("connector-refresh-consent") as unknown as HTMLInputElement).checked=false;renderConnectorRefresh();});
-  $("connector-refresh-consent").addEventListener("change",renderConnectorRefresh);
+  for(const id of ["context","url","enabled"])$("connector-refresh-"+id).addEventListener("input",renderConnectorRefresh);
   $("mcp-manager-refresh").addEventListener("click",()=>void refreshMcpManager());
   $("mcp-manager-preview").addEventListener("click",()=>void previewMcpPlugin());
   $("mcp-review-close").addEventListener("click",()=>void dismissMcpReview());
   $("mcp-dismiss-pending").addEventListener("click",()=>void dismissMcpReview());
   $("mcp-review-approve").addEventListener("click",()=>void approveMcpPlugin());
-  for(const id of ["mcp-review-label","mcp-review-project","mcp-review-auto"])$(id).addEventListener("input",()=>{($("mcp-review-consent") as unknown as HTMLInputElement).checked=false;updateMcpReviewApproval();});
-  $("mcp-review-consent").addEventListener("change",updateMcpReviewApproval);
+  for(const id of ["mcp-review-label","mcp-review-project","mcp-review-auto"])$(id).addEventListener("input",updateMcpReviewApproval);
   $("skills-refresh").addEventListener("click",()=>{skillsPreview=null;$("skills-content").textContent="";void refreshSkillsLibrary();});
   $("skills-import").addEventListener("click",()=>void importSkillFolder());
   $("skills-close").addEventListener("click",()=>{skillsPreview=null;$("skills-content").textContent="";renderSkillsLibrary();});
   $("skills-name").addEventListener("input",renderSkillsLibrary);
-  $("skills-consent").addEventListener("change",renderSkillsLibrary);
   $("skills-copy").addEventListener("click",()=>{if(skillsPreview&&skillsPreviewMode==="read")void window.equinoxShell?.copyText(skillsPreview.content).then(()=>showToast("Skill entry copied.")).catch(showError);});
   $("skills-approve").addEventListener("click",()=>{
-    if(!skillsPreview||skillsPreviewMode==="read"||!($("skills-consent") as unknown as HTMLInputElement).checked)return;
+    if(!skillsPreview||skillsPreviewMode==="read")return;
     void mutateSkill("import",{...(skillsPreview.id?{id:skillsPreview.id}:{}),source:skillsPreview.source,sha256:skillsPreview.sha256,name:String($("skills-name").value??"").trim(),projectId:String($("skills-project").value??"")||null},skillsPreviewRevision);
   });
   $("brain-connect").addEventListener("click", () => { void connectBrain(); });
@@ -6361,8 +6078,6 @@ function bindEvents() {
   $("brain-review-toggle").addEventListener("click",toggleBrainReview);
   $("task-history-details").addEventListener("toggle",()=>{void refreshTaskHistory();});
   $("task-history-refresh").addEventListener("click",()=>{void refreshTaskHistory();});
-  $("usage-refresh").addEventListener("click",()=>void refreshUsageDashboard());
-  $("usage-window").addEventListener("change",()=>{usageDashboardData=null;void refreshUsageDashboard();});
   $("assistant-usage-open").addEventListener("click",()=>switchSection("activity",{remember:true}));
   $("terminal-dock-toggle").addEventListener("click",toggleTerminalDock);
   $("terminal-dock-close").addEventListener("click",()=>{closeTerminalDock();$("terminal-dock-toggle").focus();});
@@ -6464,40 +6179,18 @@ function bindEvents() {
   }
   for(const prefix of ["task-steering","assistant-steering"]){
     $(prefix+"-input").addEventListener("input",()=>{const view=steeringViews.get(prefix);if(view)renderSteering(prefix,view.task,view.editable);});
-    $(prefix+"-enqueue").addEventListener("click",()=>void changeSteering(prefix,"enqueue"));
-    $(prefix+"-arm").addEventListener("click",()=>void changeSteering(prefix,"arm"));
+    $(prefix+"-enqueue").addEventListener("click",()=>void changeSteering(prefix,$(prefix+"-input").value.trim()?"enqueue":"arm"));
   }
-  for(const action of ["request","sleep","start"] as const)$("task-admission-"+action).addEventListener("click",()=>void changeAdmission(action));
-  $("assistant-admission-review").addEventListener("click",()=>$("assistant-task-open-record").click());
+  for(const action of ["wake","sleep","start"] as const)$("task-admission-"+action).addEventListener("click",()=>void changeAdmission(action));
   $("task-schedule-save").addEventListener("click",()=>void changeTaskSchedule("configure"));
   $("task-schedule-cancel").addEventListener("click",()=>void changeTaskSchedule("cancel"));
   $("task-schedule-run").addEventListener("click",()=>void changeTaskSchedule("run_now"));
-  for(const action of ["configure","pause","resume","stop","accept","manual"] as const)$("task-goal-"+action).addEventListener("click",()=>void changeGoal(action));
+  for(const action of ["configure","pause","resume","stop"] as const)$("task-goal-"+action).addEventListener("click",()=>void changeGoal(action));
   $("task-goal-copy").addEventListener("click",copyGoalInstructions);
-  $("assistant-reviewer-review").addEventListener("click",()=>$("assistant-task-open-record").click());
-  $("task-reviewer-refresh-profiles").addEventListener("click",()=>void refreshReviewerProfiles());
-  $("task-reviewer-start").addEventListener("click",()=>void changeReviewer("start"));
-  $("task-reviewer-stop").addEventListener("click",()=>void changeReviewer("stop"));
-  $("task-reviewer-dismiss").addEventListener("click",()=>void changeReviewer("dismiss"));
-  $("task-reviewer-record").addEventListener("click",()=>void changeReviewer("disposition"));
-  for(const id of ["task-reviewer-profile","task-reviewer-model"])$(id).addEventListener("input",()=>{
-    ($("task-reviewer-consent") as unknown as HTMLInputElement).checked=false;saveReviewerDraft();renderTasks();
-  });
-  $("task-reviewer-consent").addEventListener("change",()=>renderTasks());
   $("assistant-goal-review").addEventListener("click",()=>$("assistant-task-open-record").click());
   $("assistant-worker-review").addEventListener("click",()=>$("assistant-task-open-record").click());
   $("task-worker-parent").addEventListener("click",()=>void selectTask(currentTaskRecord()?.worker?.parentTaskId));
-  $("task-worker-approve").addEventListener("click",()=>void changeWorker("approve"));
-  $("task-worker-send").addEventListener("click",()=>void changeWorker("message"));
-  $("task-worker-save-handoff").addEventListener("click",()=>void changeWorker("handoff"));
-  $("task-worker-dismiss-suggestion").addEventListener("click",()=>void changeWorker("dismiss_suggestion"));
-  $("task-worker-use-suggestion").addEventListener("click",()=>{
-    const task=currentTaskRecord(),suggestion=task?.worker?.suggestion;
-    if(state.taskBusy||state.taskDraftDirty||suggestion?.status!=="pending"||task.admission?.status!=="admitted")return;
-    const editor=$("task-worker-message");
-    if(editor.value.trim()&&editor.value!==suggestion.text&&!window.confirm(localizeUiText("Replace the unsent worker message draft?")))return;
-    editor.value=suggestion.text;editor.focus();
-  });
+  $("task-worker-send").addEventListener("click",()=>void sendWorkerMessage());
   $("task-human-step-done").addEventListener("click",()=>void resolveSelectedHumanStep("done"));
   $("task-human-step-skip").addEventListener("click",()=>void resolveSelectedHumanStep("skipped"));
   $("task-human-step-copy").addEventListener("click",()=>{

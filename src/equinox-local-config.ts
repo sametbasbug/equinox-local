@@ -190,11 +190,6 @@ export function validateEquinoxLocalConfig(rawConfig: unknown): ValidatedConfig 
       throw new Error(`Proje ve dosya kökü kimlikleri çakışamaz: ${id}`);
     }
   }
-  for(const project of Object.values(projects)){
-    for(const rootId of project.relatedFolders??[]){
-      if(!Object.hasOwn(fileRoots,rootId))throw new Error("Related folders must reference existing read-only folder IDs.");
-    }
-  }
   assertUniqueConfiguredRoots(projects, fileRoots);
 
   const defaultProject = normalizeId(raw.defaultProject, "defaultProject");

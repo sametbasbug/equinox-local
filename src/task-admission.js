@@ -20,9 +20,11 @@ export function normalizeAdmission(value) {
     const bridge = item.bridge === undefined ? undefined : normalizeBridge(item.bridge);
     // Older records stored the unconfirmed receipt in the active reservation field.
     const lastUncertainBridge = item.lastUncertainBridge === undefined ? undefined : normalizeBridge(item.lastUncertainBridge);
-    if ((bridge && item.status !== "admitted") || (lastUncertainBridge && lastUncertainBridge.status !== "ambiguous"))
+    if ((bridge && item.status !== "admitted" && item.status !== "idle") || (lastUncertainBridge && lastUncertainBridge.status !== "ambiguous"))
         throw new Error("Stored managed chat reservation is invalid.");
     const receipt = bridge?.status === "ambiguous" ? bridge : lastUncertainBridge;
-    return { status: item.status, revision: item.revision, requestedAt: item.requestedAt, updatedAt: item.updatedAt, ...(item.queueReason ? { queueReason: item.queueReason } : {}),
+    const status = item.status === "admitted" || item.queueReason === "manual" ? "idle" : item.status;
+    return { status, revision: item.revision, requestedAt: item.requestedAt, updatedAt: item.updatedAt,
+        ...(item.queueReason && item.queueReason !== "manual" ? { queueReason: item.queueReason } : {}),
         ...(bridge?.status === "reserved" ? { bridge } : {}), ...(receipt ? { lastUncertainBridge: receipt } : {}) };
 }

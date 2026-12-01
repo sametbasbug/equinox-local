@@ -554,9 +554,9 @@ export function createAutoContinueController({
       const reservation=await store.reserveContinuationDelivery(taskId, continuationId);
       clearMonitor(continuationId);
       const instructions=reservation.steering?.items.filter(item=>item.status==="reserved"&&item.reservationId===continuationId)??[];
-      // Read the authoritative criteria/evidence from the Capsule, not a
+      // Read the authoritative objective from the Capsule, not a
       // second copy in the prompt; preserve the 2000-character sender bound.
-      const goalInstruction=reservation.goal?"\n\nGoal mode: read the saved goal/report. Follow its next step and limits. Save a checkpoint without auto_continue, then task_goal_report. Arm only if permitted; stop for review if met, blocked, uncertain or exhausted.":"";
+      const goalInstruction=reservation.goal?.pendingDelivery===continuationId?"\n\nGoal mode: read the saved goal/report. Follow its next step and limits. Save a checkpoint without auto_continue, then task_goal_report. Arm only if permitted; stop if met, blocked, uncertain or exhausted.":"";
       const prompt=continuationPrompt(taskId,reservation.checkpointRevision)+goalInstruction+(instructions.length
         ? "\n\nAdditional instructions from the human (in order):\n"+instructions.map((item,index)=>String(index+1)+". "+item.text).join("\n")
         : "");

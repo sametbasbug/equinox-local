@@ -27,12 +27,9 @@ type ToolInputs = {
   task_checkpoint: TaskSnapshot & {auto_continue?: boolean;view?:TaskView};
   task_read: CancelInput & {view?:TaskView;section?:"completed"|"next"|"references";offset:number;limit:number};
   task_list: TaskListing;
-  task_reviewer_request:{task_id:TaskId;expected_revision:number;request_id:string;purpose:string;evidence:string};
-  task_reviewer_disposition:{task_id:TaskId;expected_revision:number;expected_reviewer_revision:number;note:string;decisions:{decision:"addressed"|"deferred"|"not_applicable";note:string}[]};
-  task_goal_report:{task_id:TaskId;expected_revision:number;expected_goal_revision:number;decision:"continue"|"met"|"blocked"|"uncertain";findings:{status:"met"|"unmet"|"unknown";evidence:string}[];next:string};
+  task_goal_report:{task_id:TaskId;expected_revision:number;expected_goal_revision:number;decision:"continue"|"met"|"blocked"|"uncertain";next:string};
   task_worker_request:{parent_task_id:TaskId;expected_revision:number;request_id:string;title:string;brief:string;model_choice?:string|undefined;effort_level?:number|undefined};
   task_workers:{parent_task_id:TaskId;offset:number;limit:number};
-  task_worker_message_request:{parent_task_id:TaskId;expected_revision:number;worker_task_id:TaskId;expected_worker_revision:number;request_id:string;text:string};
   task_human_step_request: HumanStepInput;
   task_plan_update: {task_id:TaskId;expected_revision:number;expected_plan_revision:number;steps:{id:string;title:string;status:"pending"|"in_progress"|"done"|"blocked";detail?:string}[]};
   task_finish: CancelInput & {view?:TerminalTaskView};
@@ -62,12 +59,9 @@ type Store = {
   updatePlan: (input:{taskId:string;expectedRevision:number;expectedPlanRevision:number;steps:unknown})=>Promise<unknown>;
   read: (taskId: TaskId) => Promise<unknown>;
   list: (query: TaskListing) => Promise<unknown>;
-  requestReviewer:(input:{taskId:string;expectedRevision:number;requestId:string;purpose:string;evidence:string})=>Promise<unknown>;
-  recordReviewerDisposition:(input:{taskId:string;expectedRevision:number;expectedReviewerRevision:number;note:string;decisions:unknown})=>Promise<unknown>;
-  reportGoal:(input:{taskId:string;expectedRevision:number;expectedGoalRevision:number;decision:"continue"|"met"|"blocked"|"uncertain";findings:unknown;next:unknown})=>Promise<unknown>;
+  reportGoal:(input:{taskId:string;expectedRevision:number;expectedGoalRevision:number;decision:"continue"|"met"|"blocked"|"uncertain";next:unknown})=>Promise<unknown>;
   requestWorker:(input:{parentTaskId:string;expectedRevision:number;requestId:string;title:string;brief:string;modelChoice?:string|undefined;effortLevel?:number|undefined})=>Promise<unknown>;
   listWorkers:(parentTaskId:string)=>Promise<unknown>;
-  requestWorkerMessage:(input:{parentTaskId:string;expectedRevision:number;taskId:string;expectedWorkerRevision:number;requestId:string;text:string})=>Promise<unknown>;
   finish: (taskId: TaskId) => Promise<unknown>;
   cancel: (taskId: TaskId) => Promise<unknown>;
 };
@@ -196,41 +190,26 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
   },async({task_id,expected_revision,expected_plan_revision,steps})=>jsonResult(await store.updatePlan({taskId:task_id,expectedRevision:expected_revision,expectedPlanRevision:expected_plan_revision,steps})),{capabilityDomain:"runtime"});
 
   registerRawTool("task_human_step_request",{
-    description:"Ask the human to perform a legitimate manual action for an active exact Task Capsule. Explain why it is necessary; optionally include a human-readable command with explicit accessible project and relative cwd. No execution occurs. Never use this to route a refused action, evade a security restriction, request secrets or bypass user consent. An open step holds continuation and completion until the human resolves it. Save remaining work first; then request and end normally. Read task_read to see the human's resolution.",
+    description:"Ask the human to perform a legitimate manual action for an active exact Task Capsule. Explain why it is necessary; optionally include a human-readable command with explicit accessible project and relative cwd. No execution occurs. Never use this to route a refused action, evade a security restriction, request secrets or bypass user consent. Continue any independent work while the request is open. Read task_read to see the human's resolution.",
     inputSchema:{task_id:taskIdSchema,expected_revision:z.number().int().min(1),purpose:z.string().min(1).max(160),instructions:z.string().min(1).max(2048),
       command:z.string().min(1).max(4096).optional(),project:z.string().min(1).max(100).optional(),cwd:z.string().min(1).max(1024).optional()},
     annotations:{title:"Request a human step",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
   },async input=>jsonResult(projectView(await requestHumanStep(input),"context")),{capabilityDomain:"runtime"});
 
-  registerRawTool("task_reviewer_request",{
-    description:"Propose a bounded independent review of explicitly supplied evidence for an active root Task Capsule. The human reviews the exact packet and chooses an API profile/model before any request. Do not include secrets, credentials, unrelated personal information, or evidence outside authorized scope. No provider call or additional tool access is granted by this proposal. Reuse request_id for retries. Read task_read to see the review outcome.",
-    inputSchema:{task_id:taskIdSchema,expected_revision:z.number().int().min(1),request_id:z.string().regex(/^[a-z0-9-]{8,64}$/u),purpose:z.string().min(1).max(800),evidence:z.string().min(1).max(16000)},
-    annotations:{title:"Propose independent review",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
-  },async input=>jsonResult(projectView(await store.requestReviewer({taskId:input.task_id,expectedRevision:input.expected_revision,requestId:input.request_id,purpose:input.purpose,evidence:input.evidence}),"context")),{capabilityDomain:"runtime"});
-  registerRawTool("task_reviewer_disposition",{
-    description:"Record the main agent's response to a saved reviewer outcome. Read current task and reviewer revisions; give one decision and rationale for every finding in saved order, or an empty decisions array with an explicit limitation if review was unavailable, interrupted, or timed out. Do not interpret unavailable review or zero findings as approval. Record actual remediation, unresolved risks and stale evidence; no code execution or reviewer call occurs.",
-    inputSchema:{task_id:taskIdSchema,expected_revision:z.number().int().min(1),expected_reviewer_revision:z.number().int().min(1),note:z.string().min(1).max(800),decisions:z.array(z.object({decision:z.enum(["addressed","deferred","not_applicable"]),note:z.string().min(1).max(400)}).strict()).max(6)},
-    annotations:{title:"Record review disposition",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
-  },async input=>jsonResult(projectView(await store.recordReviewerDisposition({taskId:input.task_id,expectedRevision:input.expected_revision,expectedReviewerRevision:input.expected_reviewer_revision,note:input.note,decisions:input.decisions}),"context")),{capabilityDomain:"runtime"});
 
   registerRawTool("task_goal_report",{
-    description:"Report evidence against every human-defined criterion of an already configured goal, in saved criterion order. First save the current Task Capsule checkpoint without auto_continue, then read its current goal and checkpoint revisions. Continue requires a concrete next step and remaining work; met requires evidence for every criterion, not just a claim. Blocked or uncertain requests human review. This tool never starts a chat, accepts a goal, or changes its budget. Only explicitly arm the existing continuation after a valid continue report and while budget remains. Never bypass a refusal or provider restriction.",
-    inputSchema:{task_id:taskIdSchema,expected_revision:z.number().int().min(1),expected_goal_revision:z.number().int().min(1),decision:z.enum(["continue","met","blocked","uncertain"]),findings:z.array(z.object({status:z.enum(["met","unmet","unknown"]),evidence:z.string().min(1).max(500)}).strict()).min(1).max(8),next:z.string().max(800)},
-    annotations:{title:"Report goal evidence",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
-  },async input=>jsonResult(projectView(await store.reportGoal({taskId:input.task_id,expectedRevision:input.expected_revision,expectedGoalRevision:input.expected_goal_revision,decision:input.decision,findings:input.findings,next:input.next}),"context")),{capabilityDomain:"runtime"});
+    description:"Report progress on the saved goal using its current task and goal revisions. Report met when the objective is reached. Blocked or uncertain pauses the goal. Continue requires a concrete next step and remaining budget before arming another turn.",
+    inputSchema:{task_id:taskIdSchema,expected_revision:z.number().int().min(1),expected_goal_revision:z.number().int().min(1),decision:z.enum(["continue","met","blocked","uncertain"]),next:z.string().max(800).default("")},
+    annotations:{title:"Report goal progress",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
+  },async input=>jsonResult(projectView(await store.reportGoal({taskId:input.task_id,expectedRevision:input.expected_revision,expectedGoalRevision:input.expected_goal_revision,decision:input.decision,next:input.next}),"context")),{capabilityDomain:"runtime"});
 
   registerRawTool("task_worker_request",{
-    description:"Propose an independent advisory worker for an active bound root task. Does not launch or grant authority. Human reviews the immutable brief, model and browser in Tasks. Reuse request_id for a repeated proposal. Never use another worker to evade a refusal, provider limit, or perform concurrent local writes.",
+    description:"Propose an independent advisory worker for an active bound root task. Does not launch or grant authority. The human can start it from Tasks. Reuse request_id for a repeated proposal. Never use another worker to evade a refusal, provider limit, or perform concurrent local writes.",
     inputSchema:{parent_task_id:taskIdSchema,expected_revision:z.number().int().min(1),request_id:z.string().regex(/^[a-z0-9-]{8,64}$/u),title:z.string().min(1).max(160),brief:z.string().min(1).max(2400),model_choice:z.string().min(1).max(80).optional(),effort_level:z.number().int().min(0).max(12).optional()},
     annotations:{title:"Propose a worker",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
   },async input=>jsonResult(projectView(await store.requestWorker({parentTaskId:input.parent_task_id,expectedRevision:input.expected_revision,requestId:input.request_id,title:input.title,brief:input.brief,modelChoice:input.model_choice,effortLevel:input.effort_level}),"context")),{capabilityDomain:"runtime"});
-  registerRawTool("task_worker_message_request",{
-    description:"Suggest the next instruction for an approved worker belonging to the specified root task. This saves a draft for human review, not a send or a grant of authority. Only one pending suggestion per worker. Reuse the request_id for retries; read task_workers for status.",
-    inputSchema:{parent_task_id:taskIdSchema,expected_revision:z.number().int().min(1),worker_task_id:taskIdSchema,expected_worker_revision:z.number().int().min(1),request_id:z.string().regex(/^[a-z0-9-]{8,64}$/u),text:z.string().min(1).max(2400)},
-    annotations:{title:"Suggest worker message",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
-  },async input=>jsonResult(projectView(await store.requestWorkerMessage({parentTaskId:input.parent_task_id,expectedRevision:input.expected_revision,taskId:input.worker_task_id,expectedWorkerRevision:input.expected_worker_revision,requestId:input.request_id,text:input.text}),"context")),{capabilityDomain:"runtime"});
   registerRawTool("task_workers",{
-    description:"Read retained worker proposals, status and reviewed handoffs for a specified root task. A task ID is not proof of caller identity or permission to execute a worker.",
+    description:"Read retained worker proposals, and status for a specified root task. A task ID is not proof of caller identity or permission to execute a worker.",
     inputSchema:{parent_task_id:taskIdSchema,offset:z.number().int().min(0).max(100).default(0),limit:z.number().int().min(1).max(8).default(8)},
     annotations:{title:"Read worker status",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
   },async({parent_task_id,offset,limit})=>{

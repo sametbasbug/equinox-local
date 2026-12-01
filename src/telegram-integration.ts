@@ -1215,11 +1215,7 @@ function normalizeInlineKeyboard(value:TelegramBoundary) {
       if (!text) throw new Error("Telegram inline button text is required.");
       if (typeof button.callbackData === "string") {
         const callback_data = button.callbackData.trim();
-        // Human-step buttons carry an additional exact-step fingerprint. Keep the
-        // legacy route grammar and admit only the two fingerprinted actions.
-        if ((!/^eqx:[a-z]:[a-z0-9-]{6,40}$/u.test(callback_data) &&
-            !/^eqx:[hk]:[a-z0-9-]{6,40}:[a-f0-9]{16}$/u.test(callback_data)) ||
-            Buffer.byteLength(callback_data, "utf8") > 64) throw new Error("Telegram callback data is invalid.");
+        if (!/^eqx:[a-z]:[a-z0-9-]{6,40}$/u.test(callback_data) || Buffer.byteLength(callback_data, "utf8") > 64) throw new Error("Telegram callback data is invalid.");
         return { text, callback_data };
       }
       if (typeof button.url === "string") {

@@ -1,7 +1,6 @@
 import { createTaskSchedule, disableSchedule, normalizeTaskSchedule, prepareScheduleOccurrence, reconcileSchedule, scheduleBindingHash, schedulePending } from "./task-schedule.js";
-import { normalizeReviewer, normalizeReviewResult, normalizeReviewDisposition, reviewText, assertReviewPacketSafe, reviewerNeedsDisposition } from "./task-reviewer.js";
 import { normalizeGoal, createGoal, goalAction, recordGoalReport, assertGoalContinuation, reserveGoalContinuation, settleGoalContinuation, pauseGoalForStop, goalExhausted } from "./task-goal.js";
-import { normalizeWorker, workerText } from "./task-worker.js";
+import { normalizeWorker } from "./task-worker.js";
 import { normalizeAdmission, admissionError } from "./task-admission.js";
 import { cloneSteering, normalizeSteering, steeringPending, steeringBlocked, enqueueSteering, cancelSteering, reserveSteering, settleSteering, cancelQueuedSteering } from "./task-steering.js";
 import { randomUUID } from "node:crypto";
@@ -339,7 +338,6 @@ function cloneContinuationRecord(record) {
         ...(record.plan ? { plan: cloneTaskPlan(record.plan) } : {}),
         ...(record.worker ? { worker: normalizeWorker(record.worker) } : {}),
         ...(record.goal ? { goal: normalizeGoal(record.goal) } : {}),
-        ...(record.reviewer ? { reviewer: normalizeReviewer(record.reviewer) } : {}),
         ...(record.admission ? { admission: normalizeAdmission(record.admission) } : {}),
         ...(record.humanStep ? { humanStep: { ...record.humanStep } } : {}),
         ...(record.steering ? { steering: cloneSteering(record.steering) } : {}),
@@ -370,7 +368,6 @@ function publicTask(record) {
         ...(record.plan ? { plan: cloneTaskPlan(record.plan) } : {}),
         ...(record.worker ? { worker: normalizeWorker(record.worker) } : {}),
         ...(record.goal ? { goal: normalizeGoal(record.goal) } : {}),
-        ...(record.reviewer ? { reviewer: normalizeReviewer(record.reviewer) } : {}),
         ...(record.admission ? { admission: normalizeAdmission(record.admission) } : {}),
         ...(record.humanStep ? { humanStep: { ...record.humanStep } } : {}),
         ...(record.steering ? { steering: cloneSteering(record.steering) } : {}),
@@ -438,20 +435,20 @@ function validateStoredRecord(record) {
     const steering = normalizeSteering(record.steering, continuation);
     const schedule = normalizeTaskSchedule(record.schedule);
     const admission = normalizeAdmission(record.admission);
-    const reviewer = normalizeReviewer(record.reviewer);
+    if (admission?.status === "sleeping" && !record.worker) {
+        admission.status = "idle";
+    }
     const goal = normalizeGoal(record.goal);
     const worker = normalizeWorker(record.worker);
-    if ((goal || reviewer) && worker)
-        throw new Error("Goal and reviewer modes are only for root tasks.");
-    if (reviewer?.status === "running" && record.status !== "active")
-        throw new Error("Terminal task cannot have a running reviewer.");
+    if (goal && worker)
+        throw new Error("Goal mode is only for root tasks.");
     if (goal?.pendingDelivery && (continuation?.status !== "delivering" || continuation.continuationId !== goal.pendingDelivery))
         throw new Error("Goal reservation does not match its continuation.");
     if (worker?.parentTaskId === record.taskId)
         throw new Error("Worker cannot be its own parent.");
-    return { ...record, ...normalized, ...(plan ? { plan } : {}), ...(humanStep ? { humanStep } : {}), ...(steering ? { steering } : {}), ...(schedule ? { schedule } : {}), ...(admission ? { admission } : {}), ...(worker ? { worker } : {}), ...(goal ? { goal } : {}), ...(reviewer ? { reviewer } : {}), contextCoveredCompleted: normalized.context ? coverage : 0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
+    return { ...record, ...normalized, ...(plan ? { plan } : {}), ...(humanStep ? { humanStep } : {}), ...(steering ? { steering } : {}), ...(schedule ? { schedule } : {}), ...(admission ? { admission } : {}), ...(worker ? { worker } : {}), ...(goal ? { goal } : {}), contextCoveredCompleted: normalized.context ? coverage : 0, continuation: cloneContinuation(continuation), freshResume: cloneFreshResume(freshResume), chatBinding: cloneChatBinding(chatBinding), humanInput: cloneHumanInput(humanInput), lastHumanInputSourceId };
 }
-export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), randomId = () => randomUUID().slice(0, 10), maxRetained = DEFAULT_MAX_RETAINED, maxStateBytes = DEFAULT_MAX_STATE_BYTES, getAdmissionLimit = () => 3, getWorkerLimit = () => 2, onEvent = null } = {}) {
+export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), randomId = () => randomUUID().slice(0, 10), maxRetained = DEFAULT_MAX_RETAINED, maxStateBytes = DEFAULT_MAX_STATE_BYTES, getAdmissionLimit = () => 3, getWorkerLimit = () => 2, isChatWorking = async () => false, onEvent = null } = {}) {
     if (typeof rootDir !== "string" || !path.isAbsolute(rootDir))
         throw new Error("Task Capsule storage root must be an absolute path.");
     const records = new Map();
@@ -465,7 +462,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     const persist = async (record) => {
         if (record.schedule) {
             let schedule = record.schedule;
-            if (record.status !== "active" || scheduleBindingHash(record.chatBinding) !== schedule.bindingHash || record.worker || record.goal) {
+            if (record.status !== "active" || scheduleBindingHash(record.chatBinding) !== schedule.bindingHash || record.worker) {
                 const queued = schedule.last?.status === "queued" && record.steering?.items.some(item => item.id === schedule.last?.steeringId && item.status === "queued");
                 if (queued) {
                     record.steering = cancelSteering(record.steering, schedule.last.steeringId, iso(now()));
@@ -483,10 +480,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             }
             record.schedule = reconcileSchedule(schedule, record.steering, now());
         }
-        if (record.status === "active" && record.goal?.status === "accepted" && record.goal.report?.checkpointRevision !== record.checkpointRevision)
-            record.goal = { ...record.goal, status: "review", revision: record.goal.revision + 1 };
-        // Remove an automatic queue intent when its authoritative arm ends.
-        // Explicit manual waiting survives until the human retries or sleeps.
+        // A capacity wait ends with its authoritative arm.
         if (record.admission?.status === "queued" && (record.admission.queueReason === "continuation" && record.continuation?.status !== "armed" ||
             record.admission.queueReason === "fresh_resume" && record.freshResume?.status !== "prepared")) {
             record.admission = nextAdmission(record, "idle");
@@ -581,14 +575,13 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     };
     function limit() {
         const value = getAdmissionLimit();
-        if (!Number.isInteger(value) || value < 1 || value > 12)
-            throw new Error("Managed chat limit must be between 1 and 12.");
+        if (!Number.isInteger(value) || value < 0 || value > 12)
+            throw new Error("Managed chat limit must be between 0 and 12.");
         return value;
     }
-    const admitted = () => [...records.values()].filter(record => record.status === "active" && record.admission?.status === "admitted");
-    const runningReviewers = () => [...records.values()].filter(record => record.status === "active" && record.reviewer?.status === "running");
-    const occupied = () => admitted().length + runningReviewers().length;
-    const workersOccupied = () => admitted().filter(record => Boolean(record.worker)).length + runningReviewers().length;
+    const activeRecords = () => [...records.values()].filter(record => record.status === "active");
+    const inFlight = (record) => record.admission?.bridge?.status === "reserved" ||
+        record.continuation?.status === "delivering" || record.freshResume?.status === "creating";
     const workerLimit = () => {
         const value = getWorkerLimit();
         if (!Number.isInteger(value) || value < 1 || value > 8)
@@ -596,67 +589,64 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         return value;
     };
     const childWorkers = (parentTaskId) => [...records.values()].filter(record => record.worker?.parentTaskId === parentTaskId);
-    const assertWorkerApproved = (record) => {
+    const assertWorkerParent = (record) => {
         if (!record.worker)
             return;
         const parent = records.get(record.worker.parentTaskId);
-        if (record.worker.approval !== "approved" || !parent || parent.worker || parent.status !== "active")
-            throw admissionError("Worker proposal requires human approval and an active root task.", "TASK_ADMISSION_BLOCKED");
+        if (!parent || parent.worker || parent.status !== "active")
+            throw admissionError("Worker requires an active parent task.", "TASK_ADMISSION_BLOCKED");
     };
-    const workerSlotAvailable = (record) => !record.worker || workersOccupied() < workerLimit();
     const queued = () => [...records.values()].filter(record => record.status === "active" && record.admission?.status === "queued")
         .sort((a, b) => Date.parse(a.admission.requestedAt) - Date.parse(b.admission.requestedAt) || a.taskId.localeCompare(b.taskId));
     const checkConversationOwner = (record, binding) => {
-        if (binding && [...records.values()].some(other => other.taskId !== record.taskId && other.status === "active" && other.chatBinding?.conversationId === binding.conversationId && (other.admission?.status === "admitted" || Boolean(other.worker) || Boolean(record.worker))))
-            throw admissionError("Another admitted task already owns this conversation.", "TASK_ADMISSION_BLOCKED");
+        if (binding && [...records.values()].some(other => other.taskId !== record.taskId && other.status === "active" && other.chatBinding?.conversationId === binding.conversationId && (inFlight(other) || Boolean(other.worker) || Boolean(record.worker))))
+            throw admissionError("Another active operation or worker owns this conversation.", "TASK_ADMISSION_BLOCKED");
     };
-    const nextAdmission = (record, status, bridge, queueReason = "manual") => {
+    const nextAdmission = (record, status, bridge, queueReason) => {
         const timestamp = iso(now());
         const revision = (record.admission?.revision ?? 0) + 1;
         if (!Number.isSafeInteger(revision))
             throw new Error("Admission revision limit reached.");
         const lastUncertainBridge = bridge?.status === "ambiguous" ? bridge : record.admission?.lastUncertainBridge;
-        return { status, revision, requestedAt: record.admission?.status === "queued" || record.admission?.status === "admitted" ? record.admission.requestedAt : timestamp,
-            updatedAt: timestamp, ...(status === "queued" ? { queueReason } : {}), ...(bridge?.status === "reserved" ? { bridge } : {}), ...(lastUncertainBridge ? { lastUncertainBridge } : {}) };
-    };
-    const persistAdmission = async (record, admission) => {
-        const updated = { ...record, admission, updatedAt: admission.updatedAt };
-        await persist(updated);
-        records.set(record.taskId, updated);
-        emit({ component: "task-capsule", type: "task.admission_changed", severity: "info", status: admission.status, message: "Managed task admission changed.", details: { taskId: record.taskId, revision: admission.revision } });
-        return updated;
-    };
-    // The existing capsule mutation lock serializes all capacity decisions.
-    // No independent scheduler or cross-file transaction is required.
-    const admitWork = async (record, explicit = false, queueReason = "manual") => {
-        if (record.status !== "active")
-            throw admissionError("Only active tasks can occupy a managed slot.", "TASK_ADMISSION_BLOCKED");
-        if (loadErrors.length)
-            throw admissionError("Managed admission is unavailable until unreadable Task Capsules are reviewed.", "TASK_ADMISSION_BLOCKED");
-        if (record.admission?.bridge?.status === "reserved")
-            throw admissionError("A managed chat operation is reserved.", "TASK_ADMISSION_BLOCKED");
-        if (record.admission?.status === "sleeping" && !explicit)
-            throw admissionError("This managed task is sleeping. Wake it explicitly.", "TASK_ADMISSION_BLOCKED");
-        assertWorkerApproved(record);
-        checkConversationOwner(record, record.chatBinding);
-        if (record.admission?.status === "admitted")
-            return record;
-        const waiting = queued().filter(other => other.taskId !== record.taskId && workerSlotAvailable(other));
-        const ahead = record.admission?.status === "queued" ? waiting.filter(other => Date.parse(other.admission.requestedAt) < Date.parse(record.admission.requestedAt) ||
-            (other.admission.requestedAt === record.admission.requestedAt && other.taskId < record.taskId)) : waiting;
-        if (occupied() >= limit() || !workerSlotAvailable(record) || ahead.length) {
-            if (record.admission?.status !== "queued" || explicit && record.admission.queueReason !== "manual")
-                record = await persistAdmission(record, nextAdmission(record, "queued", undefined, queueReason));
-            if (explicit)
-                return record;
-            throw admissionError("Managed chat capacity is queued. No browser mutation was started.", "TASK_ADMISSION_QUEUED");
-        }
-        return persistAdmission(record, nextAdmission(record, "admitted"));
+        return { status, revision, requestedAt: record.admission?.status === "queued" ? record.admission.requestedAt : timestamp,
+            updatedAt: timestamp, ...(status === "queued" && queueReason ? { queueReason } : {}), ...(bridge?.status === "reserved" ? { bridge } : {}), ...(lastUncertainBridge ? { lastUncertainBridge } : {}) };
     };
     const assertAdmissionAwake = (record) => {
-        assertWorkerApproved(record);
-        if (record.admission?.status === "sleeping")
-            throw admissionError("This managed task is sleeping. Wake it explicitly.", "TASK_ADMISSION_BLOCKED");
+        assertWorkerParent(record);
+        if (record.worker && record.admission?.status === "sleeping")
+            throw admissionError("Wake this worker before sending.", "TASK_ADMISSION_BLOCKED");
+    };
+    const workingChatCount = async (excludedTaskId, workersOnly = false) => {
+        const chats = new Map();
+        for (const record of activeRecords()) {
+            if (record.taskId === excludedTaskId || workersOnly && !record.worker || record.admission?.status === "sleeping")
+                continue;
+            const binding = record.chatBinding;
+            if (!binding && !inFlight(record))
+                continue;
+            const key = binding ? JSON.stringify([binding.browserContext, binding.browserInstanceId, binding.conversationId]) : record.taskId;
+            if (!chats.has(key) || inFlight(record))
+                chats.set(key, record);
+        }
+        const working = await Promise.all([...chats.values()].map(async (record) => inFlight(record) || Boolean(record.chatBinding && await isChatWorking(record.chatBinding))));
+        return working.filter(Boolean).length;
+    };
+    const assertAutomaticCapacity = async (record, queueReason) => {
+        assertAdmissionAwake(record);
+        assertDeliveryNotCommitted(record, "reserve automatic delivery");
+        checkConversationOwner(record, record.chatBinding);
+        const maximum = limit();
+        if (!maximum)
+            return;
+        if (await workingChatCount(record.taskId) < maximum)
+            return;
+        if (record.admission?.status !== "queued") {
+            const admission = nextAdmission(record, "queued", undefined, queueReason);
+            const updated = { ...record, admission, updatedAt: admission.updatedAt };
+            await persist(updated);
+            records.set(record.taskId, updated);
+        }
+        throw admissionError("Automatic delivery is waiting for working chats.", "TASK_ADMISSION_QUEUED");
     };
     const initialize = async () => {
         if (initialized)
@@ -681,11 +671,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 }
                 if (record.admission?.bridge?.status === "reserved") {
                     const bridge = { ...record.admission.bridge, status: "ambiguous" };
-                    record = { ...record, admission: nextAdmission(record, "admitted", bridge), updatedAt: iso(now()) };
-                    await persist(record);
-                }
-                if (record.reviewer?.status === "running") {
-                    record = { ...record, reviewer: { ...record.reviewer, revision: record.reviewer.revision + 1, status: "interrupted", finishedAt: iso(now()) }, updatedAt: iso(now()) };
+                    record = { ...record, admission: nextAdmission(record, "idle", bridge), updatedAt: iso(now()) };
                     await persist(record);
                 }
                 records.set(record.taskId, record);
@@ -729,7 +715,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             // Validate and persist a candidate before replacing the authoritative in-memory
             // record; a failed write must not invalidate the previous continuation.
             if (record.worker && (snapshot.title !== record.worker.title || snapshot.objective !== record.worker.brief))
-                throw new Error("The approved worker title and brief cannot be changed by a checkpoint.");
+                throw new Error("The saved worker title and brief cannot be changed by a checkpoint.");
             const sameHistory = record.completed.length === snapshot.completed.length && record.completed.every((item, index) => item === snapshot.completed[index]);
             const contextCoveredCompleted = !snapshot.context ? 0 : input.context !== undefined ? snapshot.completed.length :
                 input.mode === "delta" || sameHistory ? record.contextCoveredCompleted ?? 0 : 0;
@@ -770,7 +756,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error("Worker proposals need an active, bound root task.");
         if (parent.checkpointRevision !== expectedRevision)
             throw revisionConflict(expectedRevision, parent.checkpointRevision);
-        const proposal = normalizeWorker({ parentTaskId, requestId, revision: 1, title, brief, approval: "pending", ...(modelChoice !== undefined ? { modelChoice } : {}), ...(effortLevel !== undefined ? { effortLevel } : {}) });
+        const proposal = normalizeWorker({ parentTaskId, requestId, revision: 1, title, brief, ...(modelChoice !== undefined ? { modelChoice } : {}), ...(effortLevel !== undefined ? { effortLevel } : {}) });
         const siblings = childWorkers(parentTaskId);
         const existing = siblings.find(child => child.worker?.requestId === requestId);
         if (existing) {
@@ -782,175 +768,19 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error("This task has eight active worker proposals. Resolve existing workers first.");
         await prune();
         const taskId = "task-" + randomId(), timestamp = iso(now());
-        const snapshot = normalizeSnapshot({ title: proposal.title, objective: proposal.brief, completed: [], next: ["Review the proposed worker with the human."], references: [] });
+        const snapshot = normalizeSnapshot({ title: proposal.title, objective: proposal.brief, completed: [], next: ["Start the worker from Tasks."], references: [] });
         const child = { taskId, schemaVersion: TASK_CAPSULE_SCHEMA_VERSION, ...snapshot, status: "active", checkpointRevision: 1, createdAt: timestamp, updatedAt: timestamp,
             completedAt: null, continuation: null, freshResume: null, chatBinding: null, humanInput: null, lastHumanInputSourceId: null, worker: proposal };
         await persist(child);
         records.set(taskId, child);
-        emit({ component: "task-capsule", type: "task.worker_proposed", severity: "info", status: "pending", message: "A worker proposal requires human review.", details: { taskId, parentTaskId } });
+        emit({ component: "task-capsule", type: "task.worker_proposed", severity: "info", status: "pending", message: "A worker is ready to start from Tasks.", details: { taskId, parentTaskId } });
         return publicTask(child);
-    });
-    const requestWorkerMessage = ({ parentTaskId, expectedRevision, taskId, expectedWorkerRevision, requestId, text }) => withMutation(async () => {
-        await initialize();
-        const parent = requireTask(parentTaskId), record = requireTask(taskId), worker = record.worker;
-        if (parent.status !== "active" || parent.worker || parent.checkpointRevision !== expectedRevision || record.status !== "active" || worker?.parentTaskId !== parentTaskId || worker.approval !== "approved" || !record.chatBinding)
-            throw new Error("A message proposal requires the active root and its approved bound worker.");
-        assertDeliveryNotCommitted(record, "propose worker message");
-        const message = workerText(text, 2400, "Worker suggestion");
-        if (!/^[a-z0-9-]{8,64}$/u.test(requestId))
-            throw new Error("Invalid worker suggestion request ID.");
-        if (worker.suggestion?.requestId === requestId) {
-            if (worker.suggestion.text !== message)
-                throw new Error("Worker suggestion request ID already has different text.");
-            return publicTask(record);
-        }
-        if (worker.revision !== expectedWorkerRevision)
-            throw admissionError("Worker changed. Refresh first.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
-        if (worker.suggestionIds?.includes(requestId))
-            throw new Error("That worker suggestion was already reviewed.");
-        if (worker.suggestion?.status === "pending")
-            throw new Error("The previous worker suggestion still needs review.");
-        if ((worker.suggestionIds?.length ?? 0) >= 32)
-            throw new Error("Worker suggestion history is full. Continue with manually reviewed messages.");
-        const updated = { ...record, worker: { ...worker, revision: worker.revision + 1, suggestionIds: [...(worker.suggestionIds ?? []), requestId],
-                suggestion: { requestId, text: message, status: "pending", requestedAt: iso(now()) } }, updatedAt: iso(now()) };
-        await persist(updated);
-        records.set(taskId, updated);
-        return publicTask(updated);
     });
     const listWorkers = async (parentTaskId) => {
         await initialize();
         requireTask(parentTaskId);
         return childWorkers(parentTaskId).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(publicTask);
     };
-    const updateWorker = ({ taskId, expectedRevision, expectedWorkerRevision, action, text, outcome }) => withMutation(async () => {
-        await initialize();
-        const record = requireTask(taskId), worker = record.worker;
-        if (record.status !== "active" || !worker)
-            throw new Error("Only an active worker can be changed.");
-        if (record.checkpointRevision !== expectedRevision)
-            throw revisionConflict(expectedRevision, record.checkpointRevision);
-        if (worker.revision !== expectedWorkerRevision)
-            throw admissionError("Worker changed. Refresh first.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
-        const parent = requireTask(worker.parentTaskId);
-        if (parent.status !== "active" || parent.worker)
-            throw new Error("Worker parent is no longer active.");
-        assertDeliveryNotCommitted(record, "update worker");
-        const timestamp = iso(now()), revision = worker.revision + 1;
-        if (!Number.isSafeInteger(revision))
-            throw new Error("Worker revision limit reached.");
-        let next;
-        if (action === "approve") {
-            if (worker.approval !== "pending" || record.chatBinding)
-                throw new Error("Worker proposal is no longer awaiting approval.");
-            next = { ...worker, revision, approval: "approved", approvedAt: timestamp };
-        }
-        else if (action === "handoff") {
-            if (worker.approval !== "approved" || !record.chatBinding || record.admission?.status !== "sleeping" || !["done", "blocked"].includes(outcome ?? ""))
-                throw new Error("Sleep the approved worker before saving a reviewed handoff.");
-            next = { ...worker, revision, handoff: { text: workerText(text, 2400, "Worker handoff"), outcome: outcome, savedAt: timestamp } };
-        }
-        else if (action === "dismiss_suggestion") {
-            if (worker.suggestion?.status !== "pending")
-                throw new Error("No pending worker suggestion.");
-            next = { ...worker, revision, suggestion: { ...worker.suggestion, status: "dismissed" } };
-        }
-        else
-            throw new Error("Invalid worker action.");
-        const updated = { ...record, worker: next, updatedAt: timestamp };
-        await persist(updated);
-        records.set(taskId, updated);
-        return publicTask(updated);
-    });
-    // Internal only until the human review UI and agent report tool are wired.
-    const requestReviewer = ({ taskId, expectedRevision, requestId, purpose, evidence }) => withMutation(async () => {
-        await initialize();
-        const record = requireTask(taskId), prior = record.reviewer;
-        if (record.status !== "active" || record.worker || !record.chatBinding)
-            throw new Error("Reviewer needs an active bound root task.");
-        if (record.checkpointRevision !== expectedRevision)
-            throw revisionConflict(expectedRevision, record.checkpointRevision);
-        const proposal = { purpose: reviewText(purpose, 800, "Review purpose"), evidence: reviewText(evidence, 16000, "Review evidence") };
-        assertReviewPacketSafe(proposal.purpose, proposal.evidence);
-        if (prior?.requestId === requestId) {
-            if (prior.purpose !== proposal.purpose || prior.evidence !== proposal.evidence || prior.checkpointRevision !== expectedRevision)
-                throw new Error("Review request ID already has different evidence.");
-            return publicTask(record);
-        }
-        if (prior?.requestIds.includes(requestId))
-            throw new Error("Review request ID was already used.");
-        if (reviewerNeedsDisposition(prior))
-            throw new Error("Resolve the previous review before proposing another.");
-        if ((prior?.requestIds.length ?? 0) >= 32)
-            throw new Error("Reviewer request history is full.");
-        const reviewer = normalizeReviewer({ reviewerId: prior?.reviewerId ?? "reviewer-" + randomId(), revision: (prior?.revision ?? 0) + 1, requestId,
-            requestIds: [...(prior?.requestIds ?? []), requestId], checkpointRevision: record.checkpointRevision, ...proposal, status: "pending", proposedAt: iso(now()), ...(prior?.profileId && prior.model ? { previousProvider: { profileId: prior.profileId, model: prior.model } } : prior?.previousProvider ? { previousProvider: prior.previousProvider } : {}) });
-        const updated = { ...record, reviewer, updatedAt: iso(now()) };
-        await persist(updated);
-        records.set(taskId, updated);
-        return publicTask(updated);
-    });
-    const reserveReviewer = ({ taskId, expectedRevision, expectedReviewerRevision, profileId, model }) => withMutation(async () => {
-        await initialize();
-        const record = requireTask(taskId), prior = record.reviewer;
-        if (record.checkpointRevision !== expectedRevision)
-            throw revisionConflict(expectedRevision, record.checkpointRevision);
-        if (prior?.revision !== expectedReviewerRevision)
-            throw admissionError("Reviewer changed. Refresh first.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
-        if (record.status !== "active" || record.worker || prior.status !== "pending" || prior.checkpointRevision !== record.checkpointRevision)
-            throw new Error("A current pending review is required.");
-        if (record.admission?.status === "sleeping" || loadErrors.length)
-            throw admissionError("Reviewer capacity is unavailable for this task.", "TASK_ADMISSION_BLOCKED");
-        if (occupied() >= limit() || workersOccupied() >= workerLimit() || queued().some(workerSlotAvailable))
-            throw admissionError("Reviewer capacity is busy. Retry from the reviewed proposal when a slot is free.", "TASK_ADMISSION_QUEUED");
-        const reviewer = normalizeReviewer({ ...prior, revision: prior.revision + 1, status: "running", profileId, model, startedAt: iso(now()) });
-        const updated = { ...record, reviewer, updatedAt: iso(now()) };
-        await persist(updated);
-        records.set(taskId, updated);
-        return reviewer;
-    });
-    const settleReviewer = ({ taskId, requestId, status, result }) => withMutation(async () => {
-        await initialize();
-        const record = requireTask(taskId), prior = record.reviewer;
-        if (!prior || prior.status !== "running" || prior.requestId !== requestId)
-            throw admissionError("Review reservation changed.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
-        if (!["completed", "unavailable", "timeout", "interrupted"].includes(status))
-            throw new Error("Invalid reviewer outcome.");
-        const reviewer = normalizeReviewer({ ...prior, revision: prior.revision + 1, status, finishedAt: iso(now()), ...(status === "completed" ? { result: normalizeReviewResult(result) } : {}) });
-        const updated = { ...record, reviewer, updatedAt: iso(now()) };
-        await persist(updated);
-        records.set(taskId, updated);
-        return publicTask(updated);
-    });
-    const dismissReviewer = ({ taskId, expectedRevision, expectedReviewerRevision }) => withMutation(async () => {
-        await initialize();
-        const record = requireTask(taskId), prior = record.reviewer;
-        if (record.checkpointRevision !== expectedRevision)
-            throw revisionConflict(expectedRevision, record.checkpointRevision);
-        if (prior?.revision !== expectedReviewerRevision)
-            throw admissionError("Reviewer changed. Refresh first.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
-        if (prior.status !== "pending" || record.status !== "active")
-            throw new Error("Only pending review proposals can be dismissed.");
-        const updated = { ...record, reviewer: normalizeReviewer({ ...prior, revision: prior.revision + 1, status: "dismissed", finishedAt: iso(now()) }), updatedAt: iso(now()) };
-        await persist(updated);
-        records.set(taskId, updated);
-        return publicTask(updated);
-    });
-    const recordReviewerDisposition = ({ taskId, expectedRevision, expectedReviewerRevision, note, decisions }) => withMutation(async () => {
-        await initialize();
-        const record = requireTask(taskId), prior = record.reviewer;
-        if (record.checkpointRevision !== expectedRevision)
-            throw revisionConflict(expectedRevision, record.checkpointRevision);
-        if (prior?.revision !== expectedReviewerRevision)
-            throw admissionError("Reviewer changed. Refresh first.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
-        if (record.status !== "active" || !["completed", "unavailable", "timeout", "interrupted"].includes(prior.status))
-            throw new Error("Review has no outcome to record.");
-        const disposition = normalizeReviewDisposition({ note, decisions, checkpointRevision: record.checkpointRevision, savedAt: iso(now()) }, prior.result?.findings.length ?? 0);
-        const updated = { ...record, reviewer: normalizeReviewer({ ...prior, revision: prior.revision + 1, disposition }), updatedAt: iso(now()) };
-        await persist(updated);
-        records.set(taskId, updated);
-        return publicTask(updated);
-    });
     const updateGoal = ({ taskId, expectedRevision, expectedGoalRevision, action, configuration }) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId), prior = record.goal;
@@ -964,23 +794,18 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         assertFreshResumeNotUnresolved(record, "change goal");
         let goal;
         if (action === "configure") {
-            if (!configuration || prior && !["stopped", "accepted", "exhausted"].includes(prior.status) && !goalExhausted(prior, now()))
+            if (!configuration || prior && !["stopped", "reached", "exhausted"].includes(prior.status) && !goalExhausted(prior, now()))
                 throw new Error("Stop the existing goal before configuring another.");
             goal = createGoal(configuration, now(), (prior?.revision ?? 0) + 1);
-        }
-        else if (action === "manual") {
-            if (!prior || !["stopped", "accepted"].includes(prior.status))
-                throw new Error("Explicitly stop the goal before switching to manual mode.");
-            goal = undefined;
         }
         else {
             if (!prior)
                 throw new Error("No goal is configured.");
             if (action === "resume" && record.admission?.status === "sleeping")
                 throw new Error("Wake the task before resuming its goal.");
-            goal = goalAction(prior, action, record.checkpointRevision, now());
+            goal = goalAction(prior, action, now());
         }
-        const updated = { ...record, goal, checkpointRevision: record.checkpointRevision + (action === "manual" ? 1 : 0), updatedAt: iso(now()) };
+        const updated = { ...record, goal, updatedAt: iso(now()) };
         const cancelled = clearContinuation(updated, "goal_changed"), resumeCancelled = clearPreparedFreshResume(updated, "goal_changed");
         await persist(updated);
         records.set(taskId, updated);
@@ -990,7 +815,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             emitFreshResumeState(updated);
         return publicTask(updated);
     });
-    const reportGoal = ({ taskId, expectedRevision, expectedGoalRevision, decision, findings, next }) => withMutation(async () => {
+    const reportGoal = ({ taskId, expectedRevision, expectedGoalRevision, decision, next }) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId), goal = record.goal;
         if (record.status !== "active" || !goal)
@@ -1002,7 +827,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         assertDeliveryNotCommitted(record, "report goal");
         if (decision === "continue" && ((goal.lastAttemptCheckpointRevision ?? 0) >= record.checkpointRevision || goal.report?.consumed && goal.report.checkpointRevision === record.checkpointRevision))
             throw new Error("Save a new checkpoint before proposing another goal continuation.");
-        const updated = { ...record, goal: recordGoalReport(goal, record.checkpointRevision, { decision, findings, next }, now()), updatedAt: iso(now()) };
+        const updated = { ...record, goal: recordGoalReport(goal, record.checkpointRevision, { decision, next }, now()), updatedAt: iso(now()) };
         const cancelled = clearContinuation(updated, "goal_report_changed");
         await persist(updated);
         records.set(taskId, updated);
@@ -1052,19 +877,13 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         const timestamp = iso(now());
         const updated = { ...record, humanStep: { ...normalized, stepId: "step-" + randomId(), status: "open", requestedAt: timestamp },
-            checkpointRevision: record.checkpointRevision + 1, updatedAt: timestamp };
-        const continuationCancelled = clearContinuation(updated, "human_step_requested");
-        const resumeCancelled = clearPreparedFreshResume(updated, "human_step_requested");
+            updatedAt: timestamp };
         await persist(updated);
         records.set(updated.taskId, updated);
-        if (continuationCancelled)
-            emitContinuationState(updated);
-        if (resumeCancelled)
-            emitFreshResumeState(updated);
         emit({ component: "task-capsule", type: "task.human_step_requested", severity: "info", status: "waiting", message: "A task is waiting for an explicit human step.", details: { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision } });
         return publicTask(updated);
     });
-    const resolveHumanStep = ({ taskId, stepId, expectedRevision, outcome, source, note }) => withMutation(async () => {
+    const resolveHumanStep = ({ taskId, stepId, expectedRevision, outcome, note }) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId);
         if (record.status !== "active")
@@ -1074,17 +893,17 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const step = record.humanStep;
         if (!step || step.stepId !== stepId || step.status !== "open")
             throw new Error("The open human step changed. Refresh before responding.");
-        if (!["done", "skipped"].includes(outcome) || !["local", "telegram"].includes(source))
+        if (!["done", "skipped"].includes(outcome))
             throw new Error("Human step resolution is invalid.");
         assertDeliveryNotCommitted(record, "resolve a human step");
         assertFreshResumeNotUnresolved(record, "resolve a human step");
         const timestamp = iso(now());
-        const updated = { ...record, humanStep: { ...step, status: outcome, resolvedAt: timestamp, resolutionSource: source,
+        const updated = { ...record, humanStep: { ...step, status: outcome, resolvedAt: timestamp, resolutionSource: "local",
                 ...(note === undefined ? {} : { note: boundedText(note, { label: "human step note", maxBytes: 2048, allowEmpty: true }) }) },
-            checkpointRevision: record.checkpointRevision + 1, updatedAt: timestamp };
+            updatedAt: timestamp };
         await persist(updated);
         records.set(updated.taskId, updated);
-        emit({ component: "task-capsule", type: "task.human_step_resolved", severity: "info", status: outcome, message: "A human explicitly resolved a task step.", details: { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision, source } });
+        emit({ component: "task-capsule", type: "task.human_step_resolved", severity: "info", status: outcome, message: "A human explicitly resolved a task step.", details: { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision, source: "local" } });
         return publicTask(updated);
     });
     const updateSteering = ({ taskId, expectedRevision, expectedSteeringRevision, action, text, itemId }) => withMutation(async () => {
@@ -1128,8 +947,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw revisionConflict(expectedRevision, record.checkpointRevision);
         if ((record.schedule?.revision ?? 0) !== expectedScheduleRevision)
             throw Object.assign(new Error("Schedule changed. Refresh first."), { code: TASK_CAPSULE_ERROR_CODES.revisionConflict });
-        if (record.status !== "active" || !record.chatBinding || record.worker || record.goal)
-            throw new Error("Scheduling requires an active bound root task in manual mode.");
+        if (record.status !== "active" || !record.chatBinding || record.worker)
+            throw new Error("Scheduling requires an active, bound root task.");
         if (schedulePending(record.schedule))
             throw new Error("Resolve the existing scheduled occurrence before replacing its schedule.");
         assertDeliveryNotCommitted(record, "configure schedule");
@@ -1165,15 +984,15 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw revisionConflict(expectedRevision, record.checkpointRevision);
         if (!schedule || schedule.revision !== expectedScheduleRevision)
             throw Object.assign(new Error("Schedule changed. Refresh first."), { code: TASK_CAPSULE_ERROR_CODES.revisionConflict });
-        if (record.status !== "active" || !record.chatBinding || record.worker || record.goal || schedule.bindingHash !== scheduleBindingHash(record.chatBinding))
-            throw new Error("Scheduled task binding or mode changed.");
-        if (!schedule.enabled || schedulePending(schedule) || schedule.last?.settledAt && !schedule.last.noticeAt)
+        if (record.status !== "active" || !record.chatBinding || record.worker || schedule.bindingHash !== scheduleBindingHash(record.chatBinding))
+            throw new Error("Scheduled task binding changed.");
+        if (!schedule.enabled || schedulePending(schedule))
             return { task: publicTask(record), outcome: "waiting" };
         const prepared = prepareScheduleOccurrence(schedule, now(), runNow);
         if (!prepared)
             return { task: publicTask(record), outcome: "waiting" };
         if (prepared.last?.status !== "skipped") {
-            if (record.humanStep?.status === "open" || record.humanInput || record.reviewer?.status === "running" || record.continuation?.status === "armed" || steeringBlocked(record.steering))
+            if (record.humanInput || record.continuation?.status === "armed" || steeringBlocked(record.steering))
                 return { task: publicTask(record), outcome: "blocked" };
             assertAdmissionAwake(record);
             assertDeliveryNotCommitted(record, "schedule occurrence");
@@ -1190,86 +1009,55 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     });
     const scheduledTasks = async () => {
         await initialize();
-        return [...records.values()].filter(record => record.schedule && (record.status === "active" && (record.schedule.enabled || schedulePending(record.schedule)) || record.schedule.last?.settledAt && !record.schedule.last.noticeAt)).map(publicTask);
+        return [...records.values()].filter(record => record.schedule && record.status === "active" && (record.schedule.enabled || schedulePending(record.schedule))).map(publicTask);
     };
-    const claimScheduleNotice = (taskId, occurrenceId) => withMutation(async () => {
-        await initialize();
-        const record = requireTask(taskId), schedule = record.schedule, last = schedule?.last;
-        if (!schedule || !last || last.id !== occurrenceId || !last.settledAt || last.noticeAt)
-            return null;
-        const updated = { ...record, schedule: { ...schedule, revision: schedule.revision + 1, last: { ...last, noticeAt: iso(now()) } }, updatedAt: iso(now()) };
-        await persist(updated);
-        records.set(taskId, updated);
-        return { taskId, status: last.status, notifyTelegram: schedule.notifyTelegram === true };
-    });
     const admissionSnapshot = async () => {
         await initialize();
-        return { limit: limit(), occupied: occupied(), queued: queued().length,
-            waiting: queued().map(record => record.taskId), workerLimit: workerLimit(), workersOccupied: workersOccupied(), reviewersOccupied: runningReviewers().length, unreadable: loadErrors.length,
-            scope: "managed_tasks", overLimit: occupied() > limit() };
+        return { occupied: activeRecords().filter(inFlight).length, queued: queued().length };
     };
     const updateAdmission = ({ taskId, expectedRevision, expectedAdmissionRevision, action, expectedBinding }) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId);
-        if (record.status !== "active")
-            throw admissionError("Only active tasks can change admission.", "TASK_ADMISSION_BLOCKED");
+        if (record.status !== "active" || !record.worker || !record.chatBinding)
+            throw admissionError("Only active bound workers can sleep or wake.", "TASK_ADMISSION_BLOCKED");
+        assertWorkerParent(record);
         if (record.checkpointRevision !== expectedRevision)
             throw revisionConflict(expectedRevision, record.checkpointRevision);
-        if ((record.admission?.revision ?? 0) !== expectedAdmissionRevision)
-            throw admissionError("The managed admission changed. Refresh first.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
-        if (action === "request") {
-            return publicTask(await admitWork(record, true));
-        }
-        if (action !== "sleep")
-            throw new Error("Invalid admission action.");
-        if (JSON.stringify(record.chatBinding) !== JSON.stringify(expectedBinding ?? null))
-            throw admissionError("The task conversation changed. Refresh first.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
-        assertDeliveryNotCommitted(record, "sleep");
-        if (record.reviewer?.status === "running")
-            throw new Error("Stop the running reviewer before sleeping its parent.");
-        assertFreshResumeNotUnresolved(record, "sleep");
-        if (record.admission?.status === "sleeping")
+        if ((record.admission?.revision ?? 0) !== expectedAdmissionRevision || !exactTarget(record, expectedBinding))
+            throw admissionError("The saved worker changed. Refresh first.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
+        assertDeliveryNotCommitted(record, action);
+        assertFreshResumeNotUnresolved(record, action);
+        const status = action === "sleep" ? "sleeping" : "idle";
+        if (record.admission?.status === status)
             return publicTask(record);
-        const updated = { ...record, admission: nextAdmission(record, "sleeping"), ...(record.goal ? { goal: pauseGoalForStop(record.goal) } : {}), updatedAt: iso(now()) };
-        const cancelled = clearContinuation(updated, "task_sleeping"), resumeCancelled = clearPreparedFreshResume(updated, "task_sleeping");
+        const updated = { ...record, admission: nextAdmission(record, status), updatedAt: iso(now()) };
         await persist(updated);
         records.set(taskId, updated);
-        if (cancelled)
-            emitContinuationState(updated);
-        if (resumeCancelled)
-            emitFreshResumeState(updated);
         return publicTask(updated);
     });
-    // CLI and Telegram use the same slot and reservation as task continuation.
-    // The existing browser bridge remains the only external send implementation.
-    const reserveManagedChat = ({ taskId, expectedRevision, expectedAdmissionRevision, expectedWorkerRevision, kind, binding, message }) => withMutation(async () => {
+    const reserveManagedChat = ({ taskId, expectedRevision, expectedAdmissionRevision, expectedWorkerRevision, kind, binding }) => withMutation(async () => {
         await initialize();
-        let record = requireTask(taskId);
+        const record = requireTask(taskId);
+        if (record.status !== "active")
+            throw new Error("Only active tasks can send to ChatGPT.");
         if (record.checkpointRevision !== expectedRevision)
             throw revisionConflict(expectedRevision, record.checkpointRevision);
         if (expectedAdmissionRevision !== undefined && (record.admission?.revision ?? 0) !== expectedAdmissionRevision)
             throw admissionError("Managed admission changed.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
         if (record.worker && record.worker.revision !== expectedWorkerRevision)
-            throw admissionError("Worker revision changed or local review is missing.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
+            throw admissionError("Worker revision changed or the request is missing its revision.", TASK_CAPSULE_ERROR_CODES.revisionConflict);
         assertDeliveryNotCommitted(record, "start a managed chat operation");
-        if (record.goal)
-            throw new Error("Use the evidence-based goal continuation, or explicitly switch to manual mode.");
         assertNoLiveFreshResume(record, "start a managed chat operation");
-        if (record.continuation?.status === "armed" || record.humanStep?.status === "open" || steeringBlocked(record.steering))
-            throw admissionError("Resolve pending continuation, human step or steering before a separate chat send.", "TASK_ADMISSION_BLOCKED");
+        if (record.continuation?.status === "armed" || steeringBlocked(record.steering))
+            throw admissionError("Resolve pending continuation or steering before a separate chat send.", "TASK_ADMISSION_BLOCKED");
         if (kind === "start" ? Boolean(record.chatBinding) : !binding || JSON.stringify(record.chatBinding) !== JSON.stringify(normalizeChatBinding(binding)))
             throw admissionError("Managed chat operation does not match the saved conversation.", "TASK_ADMISSION_BLOCKED");
-        record = await admitWork(record);
+        assertAdmissionAwake(record);
+        checkConversationOwner(record, record.chatBinding);
+        if (record.worker && await workingChatCount(record.taskId, true) >= workerLimit())
+            throw admissionError("Other workers are still working.", "TASK_ADMISSION_BLOCKED");
         const bridge = { id: "chatop-" + randomId(), kind, status: "reserved", reservedAt: iso(now()) };
-        const updated = { ...record, admission: nextAdmission(record, "admitted", bridge), updatedAt: iso(now()) };
-        if (kind === "send" && updated.worker) {
-            const worker = updated.worker, suggestion = worker.suggestion;
-            const consumed = suggestion?.status === "pending" && suggestion.text === message;
-            if (worker.handoff || consumed) {
-                const { handoff, ...rest } = worker;
-                updated.worker = { ...rest, revision: worker.revision + 1, ...(consumed ? { suggestion: { ...suggestion, status: "used" } } : {}) };
-            }
-        }
+        const updated = { ...record, admission: nextAdmission(record, "idle", bridge), updatedAt: iso(now()) };
         await persist(updated);
         records.set(taskId, updated);
         return bridge.id;
@@ -1292,7 +1080,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             checkConversationOwner(record, normalized);
         }
         const updated = { ...record, chatBinding: normalized ?? record.chatBinding,
-            admission: nextAdmission(record, "admitted", outcome === "ambiguous" ? { ...bridge, status: "ambiguous" } : undefined), updatedAt: iso(now()) };
+            admission: nextAdmission(record, "idle", outcome === "ambiguous" ? { ...bridge, status: "ambiguous" } : undefined), updatedAt: iso(now()) };
         await persist(updated);
         records.set(taskId, updated);
         return publicTask(updated);
@@ -1313,26 +1101,24 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error("A cancelled Task Capsule cannot be marked completed.");
         if (record.status === "completed")
             return publicTask(record);
-        if (reviewerNeedsDisposition(record.reviewer))
-            throw new Error("Resolve the reviewer proposal or record its outcome before finishing.");
-        if (record.goal && (record.goal.status !== "accepted" || record.goal.report?.checkpointRevision !== record.checkpointRevision))
-            throw new Error("Goal completion requires current evidence accepted by the human; stop and switch to manual mode if needed.");
         if (childWorkers(taskId).some(child => child.status === "active"))
             throw new Error("Finish or cancel active workers before finishing their parent.");
-        if (record.worker && (!record.worker.handoff || record.admission?.status !== "sleeping" || record.worker.suggestion?.status === "pending"))
-            throw new Error("Sleep the worker and save a reviewed handoff before finishing.");
-        if (record.humanStep?.status === "open")
-            throw new Error("Resolve the open human step before finishing the task.");
+        if (record.worker && record.chatBinding && record.admission?.status !== "sleeping")
+            throw new Error("Sleep the bound worker before finishing.");
         if (steeringBlocked(record.steering))
             throw new Error("Resolve pending human steering before finishing the task.");
         assertDeliveryNotCommitted(record, "finish");
         assertFreshResumeNotUnresolved(record, "finish");
         const continuationCancelled = clearContinuation(record, "task_completed");
         const resumeCancelled = clearPreparedFreshResume(record, "task_completed");
+        if (record.goal && !["stopped", "reached"].includes(record.goal.status))
+            record.goal = goalAction(record.goal, "stop", now());
         record.status = "completed";
         record.humanInput = null;
         record.completedAt = iso(now());
         record.updatedAt = record.completedAt;
+        if (record.humanStep?.status === "open")
+            record.humanStep = { ...record.humanStep, status: "cancelled", resolvedAt: record.completedAt };
         await persist(record);
         if (continuationCancelled)
             emitContinuationState(record);
@@ -1348,8 +1134,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error("A completed Task Capsule cannot be cancelled.");
         if (record.status === "cancelled")
             return publicTask(record);
-        if (record.reviewer?.status === "running")
-            throw new Error("Stop the running reviewer before cancelling its parent.");
         if (childWorkers(taskId).some(child => child.status === "active"))
             throw new Error("Cancel or finish active workers before cancelling their parent.");
         if (record.worker && record.chatBinding && record.admission?.status !== "sleeping")
@@ -1358,10 +1142,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         assertFreshResumeNotUnresolved(record, "cancel");
         const continuationCancelled = clearContinuation(record, "task_cancelled");
         const resumeCancelled = clearPreparedFreshResume(record, "task_cancelled");
-        if (record.goal && !["stopped", "accepted"].includes(record.goal.status))
-            record.goal = goalAction(record.goal, "stop", record.checkpointRevision, now());
-        if (record.reviewer?.status === "pending")
-            record.reviewer = normalizeReviewer({ ...record.reviewer, revision: record.reviewer.revision + 1, status: "dismissed", finishedAt: iso(now()) });
+        if (record.goal && !["stopped", "reached"].includes(record.goal.status))
+            record.goal = goalAction(record.goal, "stop", now());
         record.status = "cancelled";
         record.humanInput = null;
         record.completedAt = iso(now());
@@ -1402,21 +1184,20 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error("Task chat binding is required.");
         const current = record.chatBinding;
         if (record.worker && (!current || current.conversationId !== normalized.conversationId || current.browserContext !== normalized.browserContext))
-            throw new Error("Worker chat ownership is set only by its approved start receipt.");
+            throw new Error("Worker chat ownership is set only by its confirmed start receipt.");
         if (record.admission?.bridge?.status === "reserved")
             throw admissionError("Managed chat operation has not settled.", "TASK_ADMISSION_BLOCKED");
         if (record.continuation?.status === "delivering" || record.freshResume?.status === "creating")
             throw new Error("A conversation delivery is in progress.");
-        if (record.admission?.status === "admitted" || record.worker || [...records.values()].some(other => other.worker && other.status === "active" && other.chatBinding?.conversationId === normalized.conversationId))
-            checkConversationOwner(record, normalized);
+        checkConversationOwner(record, normalized);
         if (steeringBlocked(record.steering) && (!current || current.browserContext !== normalized.browserContext ||
             current.browserInstanceId !== normalized.browserInstanceId || current.conversationId !== normalized.conversationId || current.canonicalUrl !== normalized.canonicalUrl))
             throw new Error("Pending steering belongs to the saved conversation.");
         if (current && current.browserContext === normalized.browserContext && current.browserInstanceId === normalized.browserInstanceId && current.tabId === normalized.tabId && current.conversationId === normalized.conversationId && current.canonicalUrl === normalized.canonicalUrl) {
             return publicTask(record);
         }
-        if (record.goal)
-            throw new Error("Goal mode retains its saved conversation; use explicit rebind while paused.");
+        if (record.goal?.status === "running")
+            throw new Error("Pause the goal before changing its conversation binding.");
         record.chatBinding = normalized;
         await persist(record);
         emit({ component: "task-capsule", type: "task.chat_bound", severity: "info", status: "updated", message: "Task Capsule was bound to a ChatGPT conversation.", details: { taskId: record.taskId, browserContext: normalized.browserContext } });
@@ -1433,8 +1214,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         assertDeliveryNotCommitted(record, "rebind task chat");
         if (record.worker && (!record.chatBinding || record.chatBinding.conversationId !== binding.conversationId || record.chatBinding.browserContext !== binding.browserContext))
             throw new Error("Worker cannot transfer to another conversation or browser context.");
-        if (record.admission?.status === "admitted" || record.worker || [...records.values()].some(other => other.worker && other.status === "active" && other.chatBinding?.conversationId === binding.conversationId))
-            checkConversationOwner(record, binding);
+        checkConversationOwner(record, binding);
         if (steeringBlocked(record.steering))
             throw new Error("Resolve steering before rebinding this task.");
         assertNoLiveFreshResume(record, "rebind task chat");
@@ -1454,8 +1234,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         if (current && JSON.stringify(current) === JSON.stringify(normalized))
             return publicTask(record);
-        if (record.goal && (record.goal.status === "running" || prior?.conversationId !== normalized.conversationId))
-            throw new Error("Pause the goal before recovering its existing conversation; switch to manual mode to change conversations.");
+        if (record.goal?.status === "running")
+            throw new Error("Pause the goal before rebinding its conversation.");
         const continuationCancelled = clearContinuation(record, "chat_rebound");
         record.chatBinding = normalized;
         record.checkpointRevision += 1;
@@ -1507,8 +1287,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const record = requireTask(taskId);
         if (record.status !== "active")
             throw new Error("Only active Task Capsules can arm Auto Continue.");
-        if (record.humanStep?.status === "open")
-            throw new Error("Auto Continue is waiting for an explicit human step.");
         assertAdmissionAwake(record);
         if (expectedRevision !== undefined) {
             if (record.checkpointRevision !== expectedRevision)
@@ -1531,7 +1309,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error("No queued steering remains.");
         const scheduled = record.schedule?.last;
         if (scheduled?.status === "queued") {
-            if (!steeringOnly || scheduled.id !== scheduledOccurrenceId || scheduled.armId || !record.schedule?.enabled || record.humanInput || record.reviewer?.status === "running")
+            if (!steeringOnly || scheduled.id !== scheduledOccurrenceId || scheduled.armId || !record.schedule?.enabled || record.humanInput)
                 throw new Error("The scheduled occurrence requires its exact delivery owner.");
         }
         else if (scheduledOccurrenceId)
@@ -1541,10 +1319,9 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error("Auto Continue target differs from the saved conversation.");
         if (record.worker)
             throw new Error("Worker messages require explicit local review; use the saved worker conversation.");
-        if (record.goal)
+        if (!steeringOnly && record.goal && !["reached", "stopped"].includes(record.goal.status))
             assertGoalContinuation(record.goal, record.checkpointRevision, now());
-        if (target && (record.admission?.status === "admitted" || [...records.values()].some(other => other.worker && other.status === "active" && other.chatBinding?.conversationId === target.conversationId)))
-            checkConversationOwner(record, target);
+        checkConversationOwner(record, target);
         if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > MAX_TTL_MINUTES)
             throw new Error(`Auto Continue TTL must be between 1 and ${MAX_TTL_MINUTES} minutes.`);
         if (!Number.isInteger(hop) || hop < 1 || hop > 100)
@@ -1600,13 +1377,11 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     const prepareFreshResume = ({ taskId, source } = {}) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId);
-        if (record.humanStep?.status === "open")
-            throw new Error("Fresh Chat Resume is waiting for an explicit human step.");
         assertAdmissionAwake(record);
         if (record.worker)
-            throw new Error("A persistent worker retains its approved conversation.");
-        if (record.goal)
-            throw new Error("Switch explicitly to manual mode before a fresh-chat handoff.");
+            throw new Error("A persistent worker retains its saved conversation.");
+        if (record.goal?.status === "running")
+            throw new Error("Pause the goal before a fresh-chat handoff.");
         assertDeliveryNotCommitted(record, "prepare Fresh Chat Resume");
         if (steeringBlocked(record.steering))
             throw new Error("Resolve steering before handing off to a fresh chat.");
@@ -1624,8 +1399,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const normalizedSource = normalizeFreshResumeSource(source);
         if (record.chatBinding && !exactTarget(record, normalizedSource))
             throw new Error("Fresh Chat Resume source differs from the saved conversation.");
-        if (record.admission?.status === "admitted" || [...records.values()].some(other => other.worker && other.status === "active" && other.chatBinding?.conversationId === normalizedSource.conversationId))
-            checkConversationOwner(record, normalizedSource);
+        checkConversationOwner(record, normalizedSource);
         if (!record.chatBinding)
             record.chatBinding = normalizeChatBinding(normalizedSource);
         const preparedAt = iso(now());
@@ -1655,11 +1429,11 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error(`Fresh Chat Resume cannot reserve browser mutation from state ${freshResume.status}.`);
         if (freshResume.checkpointRevision !== record.checkpointRevision)
             throw new Error("Fresh Chat Resume checkpoint changed before browser mutation.");
-        if (record.status !== "active" || !exactTarget(record, freshResume.source) || record.humanStep?.status === "open" || steeringBlocked(record.steering))
+        if (record.status !== "active" || !exactTarget(record, freshResume.source) || steeringBlocked(record.steering))
             throw admissionError("Fresh Chat Resume no longer matches the saved task.", "TASK_ADMISSION_BLOCKED");
-        const admittedRecord = await admitWork(record, false, "fresh_resume");
+        await assertAutomaticCapacity(record, "fresh_resume");
         const started = iso(now());
-        const updated = { ...admittedRecord, freshResume: { ...freshResume, status: "creating", mutationStartedAt: started, reason: null }, updatedAt: started };
+        const updated = { ...record, admission: record.admission?.status === "queued" ? nextAdmission(record, "idle") : record.admission, freshResume: { ...freshResume, status: "creating", mutationStartedAt: started, reason: null }, updatedAt: started };
         await persist(updated);
         records.set(taskId, updated);
         emit({ component: "task-capsule", type: "fresh_resume.mutation_reserved", severity: "info", status: "creating", message: "Fresh Chat Resume reserved browser mutation before creating a destination chat.", details: { taskId: record.taskId, resumeId } });
@@ -1828,7 +1602,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             emitContinuationState(record);
             throw new Error("Auto Continue expired before delivery reservation.");
         }
-        if (record.status !== "active" || continuation.checkpointRevision !== record.checkpointRevision || record.humanStep?.status === "open" ||
+        if (record.status !== "active" || continuation.checkpointRevision !== record.checkpointRevision ||
             (continuation.target && !exactTarget(record, continuation.target)) ||
             ((steeringPending(record.steering) || continuation.steeringOnly) && !exactTarget(record, continuation.target)) ||
             (continuation.steeringOnly && !steeringPending(record.steering))) {
@@ -1838,9 +1612,10 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             emitContinuationState(updated);
             throw new Error("Continuation reservation no longer matches the saved task.");
         }
-        if (record.schedule?.last?.armId === continuationId && (record.humanInput || record.reviewer?.status === "running"))
-            throw new Error("Scheduled delivery is waiting for human input or review.");
-        if (record.goal) {
+        if (record.schedule?.last?.armId === continuationId && record.humanInput)
+            throw new Error("Scheduled delivery is waiting for human input.");
+        const goalDirected = !continuation.steeringOnly && record.goal && !["reached", "stopped"].includes(record.goal.status);
+        if (goalDirected && record.goal) {
             if (goalExhausted(record.goal, now()) && record.goal.status === "running") {
                 const updated = { ...record, goal: { ...record.goal, status: "exhausted", revision: record.goal.revision + 1 }, continuation: { ...continuation, status: "cancelled", reason: "goal_budget_exhausted" }, updatedAt: iso(now()) };
                 await persist(updated);
@@ -1850,15 +1625,11 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             }
             assertGoalContinuation(record.goal, record.checkpointRevision, now());
         }
-        const admittedRecord = await admitWork(record, false, "continuation");
+        await assertAutomaticCapacity(record, "continuation");
         const started = iso(now());
-        const updated = { ...admittedRecord, continuation: { ...continuation, status: "delivering", reason: null, deliveryStartedAt: started },
+        const updated = { ...record, admission: record.admission?.status === "queued" ? nextAdmission(record, "idle") : record.admission, continuation: { ...continuation, status: "delivering", reason: null, deliveryStartedAt: started },
             steering: reserveSteering(record.steering, continuationId), updatedAt: started };
-        if (updated.worker?.handoff) {
-            const { handoff, ...worker } = updated.worker;
-            updated.worker = { ...worker, revision: worker.revision + 1 };
-        }
-        if (updated.goal)
+        if (goalDirected && updated.goal)
             updated.goal = reserveGoalContinuation(updated.goal, updated.checkpointRevision, continuationId, now());
         await persist(updated);
         records.set(taskId, updated);
@@ -1937,5 +1708,5 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         return { resumable, retired };
     });
-    return Object.freeze({ initialize, checkpoint, requestReviewer, reserveReviewer, settleReviewer, dismissReviewer, recordReviewerDisposition, updateGoal, reportGoal, requestWorker, requestWorkerMessage, listWorkers, updateWorker, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, configureSchedule, cancelSchedule, queueScheduledOccurrence, scheduledTasks, claimScheduleNotice, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+    return Object.freeze({ initialize, checkpoint, updateGoal, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, configureSchedule, cancelSchedule, queueScheduledOccurrence, scheduledTasks, admissionSnapshot, updateAdmission, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

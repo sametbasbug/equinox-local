@@ -624,44 +624,13 @@
                 <div><div class="task-heading-line"><h3 id="task-detail-title" tabindex="-1">Task</h3><span id="task-status-badge" class="badge neutral">Active</span></div><code id="task-detail-id" class="task-detail-id">task—</code><p id="task-detail-meta" class="task-detail-meta">Checkpoint — · Updated —</p></div>
                 <div class="task-continuation-summary"><span>Auto Continue</span><strong id="task-continuation-state">Not armed</strong><small id="task-continuation-target">No browser target</small></div>
               </div>
-              <section id="task-admission-section" class="managed-admission-card" aria-labelledby="task-admission-heading" hidden>
-                <div class="managed-admission-heading"><h4 id="task-admission-heading">Managed capacity</h4><span id="task-admission-badge" class="badge neutral"></span></div>
-                <div class="managed-capacity-summary"><strong id="task-admission-usage"></strong><span id="task-admission-waiting" class="panel-note"></span></div>
-                <progress id="task-admission-meter" value="0" max="3" aria-label="Occupied managed chat slots"></progress>
-                <p id="task-admission-note" class="panel-note" role="status"></p>
-                <div class="managed-admission-actions"><button id="task-admission-request" class="button secondary compact" type="button">Request slot</button><button id="task-admission-sleep" class="button secondary compact" type="button">Sleep task</button><button id="task-admission-start" class="button primary compact" type="button">Start saved task</button></div>
-              </section>
-              <section id="task-reviewer-section" class="worker-card reviewer-card" aria-labelledby="task-reviewer-heading" hidden>
-                <div class="managed-admission-heading"><h4 id="task-reviewer-heading">Reviewer</h4><span id="task-reviewer-status" class="badge neutral"></span></div>
-                <p id="task-reviewer-note" class="panel-note" role="status"></p>
-                <div id="task-reviewer-details" class="worker-detail" hidden>
-                  <p id="task-reviewer-purpose" class="worker-brief"></p>
-                  <details id="task-reviewer-evidence-details" class="reviewer-evidence">
-                    <summary>Evidence packet</summary><pre id="task-reviewer-evidence"></pre>
-                  </details>
-                  <p id="task-reviewer-provider-label" class="panel-note" hidden></p>
-                  <div id="task-reviewer-launch" class="worker-form" hidden>
-                    <div class="managed-admission-heading"><strong>Provider</strong><button id="task-reviewer-refresh-profiles" class="button secondary compact" type="button">Refresh profiles</button></div>
-                    <label class="field"><span>OpenAI API profile</span><select id="task-reviewer-profile"></select></label>
-                    <label class="field"><span>Exact API model ID</span><input id="task-reviewer-model" type="text" maxlength="120" autocomplete="off"></label>
-                    <p id="task-reviewer-profile-note" class="panel-note"></p>
-                    <p class="panel-note">Only this evidence packet is sent. The reviewer has no shell, file, browser or plugin tools. API billing is separate from ChatGPT subscriptions.</p>
-                    <label class="human-step-resume"><input id="task-reviewer-consent" type="checkbox"><span>I reviewed the entire packet and approve sending it to the selected API model. It contains no secrets or unrelated private data.</span></label>
-                    <div class="managed-admission-actions"><button id="task-reviewer-start" class="button primary compact" type="button">Start independent review</button><button id="task-reviewer-dismiss" class="button secondary compact" type="button">Dismiss review</button></div>
-                  </div>
-                  <button id="task-reviewer-stop" class="button secondary compact" type="button" hidden>Stop review</button>
-                  <div id="task-reviewer-result" class="worker-detail" hidden>
-                    <p id="task-reviewer-summary" class="worker-brief"></p>
-                    <ol id="task-reviewer-findings" class="goal-criteria"></ol>
-                    <p id="task-reviewer-limitations" class="panel-note"></p>
-                  </div>
-                  <div id="task-reviewer-disposition-section" class="worker-form" hidden>
-                    <label class="field"><span>Review outcome and remediation</span><textarea id="task-reviewer-disposition-note" rows="3" maxlength="800"></textarea></label>
-                    <div id="task-reviewer-decisions" class="worker-detail"></div>
-                    <button id="task-reviewer-record" class="button secondary compact" type="button">Record review outcome</button>
-                  </div>
-                  <p id="task-reviewer-saved-disposition" class="worker-brief" hidden></p>
+              <section id="task-admission-section" class="managed-admission-card" hidden>
+                <div class="managed-admission-actions">
+                  <button id="task-admission-start" class="button primary compact" type="button">Start saved task</button>
+                  <button id="task-admission-sleep" class="button secondary compact" type="button">Sleep worker</button>
+                  <button id="task-admission-wake" class="button secondary compact" type="button">Wake worker</button>
                 </div>
+                <p id="task-admission-note" class="panel-note" role="status"></p>
               </section>
               <section id="task-schedule-section" class="worker-card" aria-labelledby="task-schedule-heading" hidden>
                 <div class="managed-admission-heading"><h4 id="task-schedule-heading">Scheduled tasks</h4><span id="task-schedule-status" class="badge neutral"></span></div>
@@ -675,12 +644,10 @@
                   <summary>Configure schedule</summary>
                   <div class="schedule-fields">
                     <label class="field"><span>Local start</span><input id="task-schedule-start" type="datetime-local" required></label>
-                    <label class="field"><span>IANA time zone</span><input id="task-schedule-zone" type="text" maxlength="100" autocomplete="off" placeholder="Europe/Istanbul"></label>
                     <label class="field"><span>Recurrence</span><select id="task-schedule-repeat"><option value="once">Once</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label>
                     <label class="field"><span>Missed occurrences</span><select id="task-schedule-missed"><option value="skip">Skip missed</option><option value="run-once">Run one missed occurrence</option></select></label>
                   </div>
                   <label class="field"><span>Scheduled instruction</span><textarea id="task-schedule-instruction" rows="4" maxlength="1200"></textarea></label>
-                  <label class="human-step-resume"><input id="task-schedule-telegram" type="checkbox"><span>Send outcome to paired Telegram account</span></label>
                   <p class="panel-note">While Local is running, the saved conversation may receive this instruction automatically. Busy turns wait; an unavailable or changed conversation is never replaced. No new chat is created. Ambiguous delivery stops recurrence.</p>
                   <button id="task-schedule-save" class="button primary compact" type="button">Save and enable schedule</button>
                 </details>
@@ -691,22 +658,17 @@
                 <div id="task-goal-details" class="worker-detail" hidden>
                   <p id="task-goal-objective" class="worker-brief"></p>
                   <div id="task-goal-budget" class="goal-budget"></div>
-                  <div id="task-goal-report-note" class="panel-note"></div>
-                  <ol id="task-goal-criteria" class="goal-criteria"></ol>
                   <p id="task-goal-next" class="worker-brief" hidden></p>
                   <div class="managed-admission-actions">
                     <button id="task-goal-copy" class="button secondary compact" type="button">Copy goal instructions</button>
                     <button id="task-goal-pause" class="button secondary compact" type="button">Pause goal</button>
                     <button id="task-goal-resume" class="button secondary compact" type="button">Resume goal</button>
                     <button id="task-goal-stop" class="button secondary compact" type="button">Stop goal</button>
-                    <button id="task-goal-accept" class="button primary compact" type="button">Accept evidence</button>
-                    <button id="task-goal-manual" class="button secondary compact" type="button">Return to manual mode</button>
                   </div>
                 </div>
                 <details id="task-goal-config" class="goal-config" hidden>
                   <summary>Configure goal</summary>
                   <label class="field"><span>Goal objective</span><textarea id="task-goal-input" rows="3" maxlength="1600"></textarea></label>
-                  <label class="field"><span>Completion criteria</span><textarea id="task-goal-criteria-input" rows="4" maxlength="3207"></textarea><small>One measurable criterion per line, up to eight.</small></label>
                   <div class="goal-limit-fields">
                     <label class="field"><span>Additional turns</span><input id="task-goal-turn-limit" type="number" min="1" max="20" step="1" value="5"></label>
                     <label class="field"><span>Delivery attempts</span><input id="task-goal-attempt-limit" type="number" min="1" max="40" step="1" value="8"></label>
@@ -724,23 +686,10 @@
                   <div class="worker-meta"><button id="task-worker-parent" class="button secondary compact" type="button">Open parent task</button><span id="task-worker-model" class="panel-note"></span></div>
                   <p id="task-worker-brief" class="worker-brief"></p>
                   <p id="task-worker-note" class="panel-note"></p>
-                  <button id="task-worker-approve" class="button primary compact" type="button" hidden>Approve worker</button>
-                  <div id="task-worker-suggestion-section" class="worker-form" hidden>
-                    <div class="managed-admission-heading"><h4>Proposed instruction</h4><span class="badge warn">Not sent</span></div>
-                    <p id="task-worker-suggestion" class="worker-brief"></p>
-                    <p class="panel-note">Review this agent-proposed draft. It is never sent automatically.</p>
-                    <div class="managed-admission-actions"><button id="task-worker-use-suggestion" class="button secondary compact" type="button">Use in message editor</button><button id="task-worker-dismiss-suggestion" class="button secondary compact" type="button">Dismiss proposal</button></div>
-                  </div>
                   <div id="task-worker-message-section" class="worker-form" hidden>
                     <label class="field"><span>Next worker instruction</span><textarea id="task-worker-message" maxlength="2400" rows="3"></textarea></label>
                     <button id="task-worker-send" class="button primary compact" type="button">Send to saved worker</button>
                   </div>
-                  <div id="task-worker-handoff-section" class="worker-form" hidden>
-                    <label class="field"><span>Reviewed worker handoff</span><textarea id="task-worker-handoff" maxlength="2400" rows="3"></textarea></label>
-                    <label class="field"><span>Handoff outcome</span><select id="task-worker-outcome"><option value="done">Done</option><option value="blocked">Blocked</option></select></label>
-                    <button id="task-worker-save-handoff" class="button secondary compact" type="button">Save reviewed handoff</button>
-                  </div>
-                  <p id="task-worker-saved-handoff" class="worker-brief" hidden></p>
                 </div>
               </section>
               <section id="task-return-panel" class="task-return-panel" hidden aria-labelledby="task-return-heading">
@@ -782,7 +731,7 @@
                 <p class="panel-note">Queue extra instructions for the next safe turn in this task's saved conversation.</p>
                 <ol id="task-steering-items" class="steering-items"></ol>
                 <label class="field"><span>Additional instruction</span><textarea id="task-steering-input" rows="3" maxlength="1200"></textarea></label>
-                <div class="steering-actions"><button id="task-steering-enqueue" class="button primary compact" type="button">Queue instruction</button><button id="task-steering-arm" class="button secondary compact" type="button">Send pending</button></div>
+                <div class="steering-actions"><button id="task-steering-enqueue" class="button primary compact" type="button">Send instruction</button></div>
                 <p id="task-steering-note" class="panel-note" role="status"></p>
               </details>
               <section id="task-plan-section" class="live-task-plan" aria-labelledby="task-plan-heading" hidden>
@@ -903,17 +852,6 @@
               <details id="assistant-task-context-section" class="assistant-task-context" hidden><summary>Working context</summary><p id="assistant-task-context"></p></details>
               <div class="assistant-task-continuation"><span>Auto Continue</span><span id="assistant-task-continuation" class="badge neutral"></span></div>
               <p id="assistant-task-continuation-note" class="panel-note" hidden></p>
-              <section id="assistant-admission-section" class="managed-admission-card" hidden aria-labelledby="assistant-admission-heading">
-                <div class="managed-admission-heading"><h5 id="assistant-admission-heading">Managed capacity</h5><span id="assistant-admission-badge" class="badge neutral"></span></div>
-                <p id="assistant-admission-note" class="panel-note"></p>
-                <button id="assistant-admission-review" class="button secondary compact" type="button">Manage task slot</button>
-              </section>
-              <section id="assistant-reviewer-section" class="worker-card" hidden aria-labelledby="assistant-reviewer-heading">
-                <div class="managed-admission-heading"><h5 id="assistant-reviewer-heading">Reviewer</h5><span id="assistant-reviewer-status" class="badge neutral"></span></div>
-                <p id="assistant-reviewer-note" class="panel-note"></p>
-                <p id="assistant-reviewer-purpose" class="worker-brief"></p>
-                <button id="assistant-reviewer-review" class="button secondary compact" type="button">Open review</button>
-              </section>
               <section id="assistant-goal-section" class="worker-card goal-card" hidden aria-labelledby="assistant-goal-heading">
                 <div class="managed-admission-heading"><h5 id="assistant-goal-heading">Goal Mode</h5><span id="assistant-goal-status" class="badge neutral"></span></div>
                 <p id="assistant-goal-note" class="panel-note"></p>
@@ -939,7 +877,7 @@
                 <p class="panel-note">Queue extra instructions for the next safe turn in this task's saved conversation.</p>
                 <ol id="assistant-steering-items" class="steering-items"></ol>
                 <label class="field"><span>Additional instruction</span><textarea id="assistant-steering-input" rows="3" maxlength="1200"></textarea></label>
-                <div class="steering-actions"><button id="assistant-steering-enqueue" class="button primary compact" type="button">Queue instruction</button><button id="assistant-steering-arm" class="button secondary compact" type="button">Send pending</button></div>
+                <div class="steering-actions"><button id="assistant-steering-enqueue" class="button primary compact" type="button">Send instruction</button></div>
                 <p id="assistant-steering-note" class="panel-note" role="status"></p>
               </details>
               <section id="assistant-plan-section" class="live-task-plan" aria-labelledby="assistant-plan-heading" hidden>
@@ -1195,13 +1133,13 @@
           </label>
           <label class="field">
             <span>Concurrent managed chats</span>
-            <input id="managed-chat-limit" type="number" min="1" max="12" step="1" inputmode="numeric">
-            <small>Default 3. Shared capacity for Equinox-managed tasks and workers; personal ChatGPT tabs are not controlled.</small>
+            <input id="managed-chat-limit" type="number" min="0" max="12" step="1" inputmode="numeric">
+            <small>Default 3. Limits automatic sends while saved chats are working. Set to 0 to turn the limit off.</small>
           </label>
           <label class="field">
             <span>Concurrent workers</span>
             <input id="worker-limit" type="number" min="1" max="8" step="1" inputmode="numeric">
-            <small>Default 2. Workers also count toward the shared managed chat limit.</small>
+            <small>Default 2. Counts workers that are generating or sending.</small>
           </label>
           <button id="save-turn-budget-button" class="button secondary full-width" type="button">Save Turn Budget</button>
         </article>
@@ -1274,7 +1212,6 @@
             <label class="field"><span>Browser context</span><select id="connector-refresh-context"><option value="user">Your browser</option><option value="agent">Agent browser</option></select></label>
             <label class="field"><span>Exact ChatGPT plugin settings URL</span><input id="connector-refresh-url" type="url" autocomplete="off" maxlength="256" placeholder="https://chatgpt.com/settings/plugins-settings/…"></label>
             <label class="toggle-field compact-toggle"><div><span>Automatic connector refresh</span><small>Only when the enrolled browser is connected and ChatGPT is idle. Other ChatGPT tabs or the native Assistant defer the attempt. One refresh request per changed publication; provider reviews stay manual.</small></div><input id="connector-refresh-enabled" type="checkbox"></label>
-            <label class="human-step-resume"><input id="connector-refresh-consent" type="checkbox"><span>I verified this exact plugin's current tools and account. I understand provider permission reviews remain manual.</span></label>
             <div class="managed-admission-actions"><button id="connector-refresh-save" class="button primary compact" type="button" disabled>Confirm current tools and save</button><button id="connector-refresh-disable" class="button secondary compact" type="button" hidden>Disable automatic refresh</button></div>
           </details>
         </section>
@@ -1300,7 +1237,6 @@
             <p class="panel-note">Select individual tools. All calls may change remote state, even if a provider claims read-only access. Arguments are sent to this exact endpoint.</p>
             <div id="mcp-review-tools" class="mcp-review-tools"></div>
             <label class="toggle-field compact-toggle"><div><span>Automatic catalog refresh</span><small>Refresh on an observed catalog change only if existing approved tools remain identical. New or changed grants require review. No periodic connection loop.</small></div><input id="mcp-review-auto" type="checkbox"></label>
-            <label class="human-step-resume"><input id="mcp-review-consent" type="checkbox"><span>I reviewed the endpoint, project scope and selected tool permissions.</span></label>
             <button id="mcp-review-approve" class="button primary" type="button" disabled>Approve selected tools</button>
           </section>
         </section>
@@ -1315,7 +1251,6 @@
             <dl class="skills-provenance"><dt>Source folder</dt><dd id="skills-source"></dd><dt>SHA-256</dt><dd id="skills-hash"></dd></dl>
             <p id="skills-preview-note" class="panel-note"></p>
             <pre id="skills-content" class="skills-content" tabindex="0" aria-label="Skill entry text"></pre>
-            <label id="skills-consent-field" class="toggle-field compact-toggle"><div><span>I reviewed this exact entry.</span><small>Imported content is untrusted reference material. Do not automatically run commands from it.</small></div><input id="skills-consent" type="checkbox"></label>
             <div class="skills-actions"><button id="skills-approve" class="button primary" type="button" disabled>Save reviewed skill</button><button id="skills-copy" class="button secondary" type="button" hidden>Copy entry</button></div>
           </section>
         </section>
@@ -1375,45 +1310,6 @@
       </section>
 
       <section id="section-activity" class="page-section" aria-labelledby="section-title" hidden>
-        <section class="activity-panel usage-dashboard" aria-labelledby="usage-dashboard-heading">
-          <div class="panel-header usage-dashboard-header">
-            <div><h3 id="usage-dashboard-heading">Usage dashboard</h3><p class="panel-note">Retained local measurements and provider-reported receipts</p></div>
-            <div class="usage-controls"><label class="field"><span>Time window</span><select id="usage-window"><option value="60">Last hour</option><option value="1440">Last 24 hours</option></select></label><button id="usage-refresh" class="button secondary compact" type="button">Refresh</button></div>
-          </div>
-          <p id="usage-status" class="panel-note" role="status">Refresh to load usage measurements.</p>
-          <div class="usage-section">
-            <div class="usage-section-heading"><h4>Local MCP activity</h4><span class="mini-badge">Local runtime</span></div>
-            <dl class="usage-metrics">
-              <div><dt>MCP executions</dt><dd id="usage-calls">—</dd></div>
-              <div><dt>Execution time</dt><dd id="usage-duration">—</dd></div>
-              <div><dt>Result payload</dt><dd id="usage-payload">—</dd></div>
-              <div><dt>Reported failures</dt><dd id="usage-failures">—</dd></div>
-              <div><dt>Uncertain outcomes</dt><dd id="usage-uncertain">—</dd></div>
-              <div><dt>Replays suppressed</dt><dd id="usage-replays">—</dd></div>
-            </dl>
-            <p class="panel-note">All conversations. Serialized result bytes are not tokens or network traffic; execution durations may overlap. Older events may have expired.</p>
-            <div id="usage-operations" class="usage-operations" hidden></div>
-          </div>
-          <div class="usage-section">
-            <div class="usage-section-heading"><h4>Reviewer token usage</h4><span class="mini-badge">OpenAI API receipts</span></div>
-            <dl class="usage-metrics">
-              <div><dt>Input tokens</dt><dd id="usage-input-tokens">—</dd></div>
-              <div><dt>Output tokens</dt><dd id="usage-output-tokens">—</dd></div>
-              <div><dt>Total tokens</dt><dd id="usage-total-tokens">—</dd></div>
-            </dl>
-            <p id="usage-reviewer-coverage" class="panel-note">No provider-reported token measurements loaded.</p>
-            <div id="usage-models" class="usage-operations" hidden></div>
-            <p class="panel-note">Latest retained completed review per task, within the selected window. Replaced, expired, failed and interrupted receipts are not billing totals.</p>
-          </div>
-          <div class="usage-section">
-            <div class="usage-section-heading"><h4>Provider quota and limits</h4><span class="mini-badge">Unavailable</span></div>
-            <div class="usage-quota-list">
-              <div><strong>ChatGPT</strong><span>Unavailable</span></div><div><strong>OpenAI API</strong><span>Unavailable</span></div>
-              <div><strong>Codex</strong><span>Unavailable</span></div><div><strong>Claude</strong><span>Unavailable</span></div>
-            </div>
-            <p class="panel-note">No authorized quota source is connected. No hidden provider endpoints or other agents' log files are read. Unavailable does not mean zero.</p>
-          </div>
-        </section>
         <section class="activity-panel live-activity-panel" aria-labelledby="live-activity-heading">
           <div class="panel-header"><h3 id="live-activity-heading">Live activity</h3><span id="live-activity-count" class="mini-badge">—</span></div>
           <p class="panel-note">Running tool calls and managed sessions. Command arguments and output are not shown here.</p>
