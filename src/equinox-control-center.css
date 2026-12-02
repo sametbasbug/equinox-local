@@ -812,11 +812,10 @@ body.plugins-workspace-active .app-shell { grid-template-columns: minmax(0, 1fr)
 body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .plugin-navigation { display: grid; gap: 4px; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
 .plugin-navigation > p { margin: 0 10px 5px; font-size: 11px; text-transform: uppercase; letter-spacing: .075em; font-weight: 650; color: var(--muted); }
-.plugin-catalog-intro { padding: 22px 0 24px; }
-.plugin-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--accent); }
-.plugin-catalog-intro h2 { font-size: clamp(26px, 4vw, 36px); letter-spacing: -.045em; margin: 8px 0; line-height: 1.18; }
-.plugin-catalog-intro p { margin: 0; line-height: 1.6; color: var(--muted); }
-.plugin-catalog-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 18px; max-width: 790px; }
+/* Compact, responsive workspace catalogue; keep every integration aligned
+   to the same card, header and action rhythm. */
+.plugins-description { margin: 0 0 18px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.plugin-catalog-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: 16px; }
 .plugin-card { display: grid; gap: 20px; padding: clamp(18px, 3vw, 26px); border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius-lg); }
 .plugin-card-header { display: flex; align-items: center; gap: 14px; }
 .plugin-mark { width: 64px; height: 64px; flex: 0 0 64px; border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line)); border-radius: 17px; display: grid; place-items: center; color: var(--accent); background: var(--accent-soft); }
@@ -1144,3 +1143,61 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .connector-refresh-card .goal-config .human-step-resume{margin:12px 0;}
 .connector-refresh-card .skills-provenance{margin:8px 0 4px;}\n.connector-refresh-technical{font-size:11px;color:var(--muted);min-width:0;}\n.connector-refresh-technical summary{cursor:pointer;width:fit-content;}\n.connector-refresh-card .plugin-meta{overflow-wrap:anywhere;}
 .connector-refresh-card .managed-admission-heading{justify-content:flex-start;}
+
+/* Plugins workspace, scoped so Brain settings and task panels retain their own layout. */
+#section-plugins .plugin-card { min-width: 0; max-width: none; margin: 0; gap: 12px; padding: 20px; border-radius: 12px; }
+#section-plugins .plugin-card-header { gap: 12px; align-items: center; flex-wrap: wrap; }
+#section-plugins .plugin-mark { width: 42px; height: 42px; flex: 0 0 42px; border-radius: 11px; }
+#section-plugins .plugin-mark svg { width: 24px; height: 24px; }
+#section-plugins .plugin-identity { flex: 1 1 140px; }
+#section-plugins .plugin-identity h3 { font-size: 16px; line-height: 1.3; margin: 0 0 3px; font-weight: 650; letter-spacing: -.02em; }
+#section-plugins .plugin-identity p { font-size: 12px; line-height: 1.45; }
+#section-plugins .plugin-description { font-size: 13px; line-height: 1.5; }
+#section-plugins .plugin-meta { gap: 5px 10px; font-size: 11px; }
+#section-plugins .plugin-meta span + span::before { margin-right: 8px; }
+#section-plugins .plugin-card-footer { justify-content: flex-end; gap: 8px; padding-top: 12px; }
+#section-plugins .plugin-card-footer .button { min-height: 35px; padding: 8px 12px; font-size: 12px; }
+#section-plugins .plugin-availability { flex: 1 1 100%; min-width: 0; }
+#section-plugins .plugin-status-line { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+#section-plugins .panel-note { color: var(--muted); font-size: 12px; line-height: 1.5; }
+#section-plugins p[role="status"]:empty, #section-plugins .skills-list:empty { display: none; }
+#section-plugins .skills-list > .panel-note:only-child { padding: 13px 14px; background: var(--surface-2); border-radius: 8px; color: var(--text-2); }
+#section-plugins .skills-row { grid-template-columns: minmax(0,1fr); gap: 9px; padding: 12px; border-radius: 8px; }
+#section-plugins .skills-row-actions { justify-content: flex-start; max-width: none; gap: 6px; }
+#section-plugins .skills-row-actions .button { min-height: 30px; padding: 6px 9px; }
+#section-plugins .skills-preview { gap: 13px; padding-top: 14px; }
+#section-plugins .skills-preview .skills-header { align-items: flex-start; }
+#section-plugins .skills-preview .skills-header h4 { font-size: 14px; }
+#section-plugins .skills-provenance { min-width: 0; gap: 5px 10px; }
+#section-plugins .skills-fields { grid-template-columns: repeat(auto-fit,minmax(min(100%,150px),1fr)); }
+#section-plugins .goal-config { border-top: 1px solid var(--line); padding-top: 12px; }
+#section-plugins .goal-config > summary { display: flex; align-items: center; gap: 8px; width: fit-content; font-size: 12px; font-weight: 600; list-style: none; cursor: pointer; }
+#section-plugins .goal-config > summary::-webkit-details-marker { display: none; }
+#section-plugins .goal-config > summary::after { content: ""; width: 7px; height: 7px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg) translateY(-2px); margin-left: 3px; }
+#section-plugins .goal-config[open] > summary::after { transform: rotate(225deg) translate(-2px,-1px); }
+#section-plugins .goal-config[open] > summary { margin-bottom: 12px; }
+#section-plugins .goal-config > .field { margin-block: 12px; }
+#section-plugins .goal-config .goal-config { border: 0; padding: 0; }
+#section-plugins .goal-config .field small { font-size: 11px; line-height: 1.45; }
+#section-plugins #mcp-manager-connect > summary { display: inline-flex; min-height: 35px; padding: 8px 11px; box-sizing: border-box; border-radius: 8px; background: var(--accent); color: #fff; }
+#section-plugins #mcp-manager-connect[open] > summary svg { transform: rotate(45deg); }
+#section-plugins #mcp-manager-connect > summary:focus-visible { outline-offset: 3px; }
+#section-plugins #mcp-manager-connect > summary svg, #section-plugins #skills-import svg { width: 15px; height: 15px; flex: none; }
+#section-plugins #mcp-manager-connect > summary::after { display: none; }
+#section-plugins #mcp-manager-connect > summary:hover { background: var(--accent-hover); }
+#section-plugins .plugin-skill-actions { display: grid; justify-items: start; gap: 9px; border-top: 1px solid var(--line); padding-top: 12px; }
+#section-plugins #skills-import { gap: 6px; }
+#section-plugins .connector-refresh-technical { font-size: 11px; }
+@media (min-width: 901px) {
+  .plugin-catalog-grid:not(:has(#connector-refresh-config[open])) > :is(.brain-catalog-card,.connector-refresh-card) { align-self: stretch; align-content: start; }
+  .plugin-catalog-grid:not(:has(#connector-refresh-config[open])) > .brain-catalog-card { grid-template-rows: auto auto auto 1fr; }
+  .plugin-catalog-grid:not(:has(#connector-refresh-config[open])) .brain-catalog-card .plugin-card-footer { align-self: end; }
+}
+@media (max-width: 900px) {
+  .plugin-catalog-grid { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 480px) {
+  #section-plugins .plugin-card { padding: 16px; }
+  #section-plugins .plugin-card-header { gap: 9px; }
+  #section-plugins .plugin-identity { flex-basis: 130px; }
+}

@@ -1202,15 +1202,15 @@
       </section>
 
       <section id="section-plugins" class="page-section" aria-labelledby="section-title" hidden>
-        <div class="plugin-catalog-intro"><span class="plugin-eyebrow">EQUINOX LOCAL</span><h2>Extend your workspace</h2><p>Optional integrations, curated for Equinox Local. Connect only what you need.</p></div>
+        <p class="plugins-description">Manage connected tools, skills and shared memory.</p>
         <div class="plugin-catalog-grid">
-          <article class="plugin-card">
+          <article class="plugin-card brain-catalog-card">
             <div class="plugin-card-header">
               <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M24 36V11a6 6 0 0 0-11.6-2A8 8 0 0 0 6 21a8 8 0 0 0 2 14 8 8 0 0 0 16 1Zm0 0V11a6 6 0 0 1 11.6-2A8 8 0 0 1 42 21a8 8 0 0 1-2 14 8 8 0 0 1-16 1ZM14 17h5m10 0h5M14 30h5m10 0h5"/><circle cx="14" cy="17" r="1.5"/><circle cx="34" cy="30" r="1.5"/></svg></div>
               <div class="plugin-identity"><h3>Equinox Brain</h3><p>Powered by Avenox Beyin</p></div>
               <span id="brain-catalog-status" class="badge neutral">Not connected</span>
             </div>
-            <p class="plugin-description">Persistent memory, shared knowledge and continuity across your AI agents.</p>
+            <p class="plugin-description">Shared memory and continuity across your AI agents.</p>
             <div class="plugin-meta"><span>MIT License</span><span id="brain-offered-version">—</span><span>Local-first</span><span>Markdown + SQLite</span></div>
             <div class="plugin-card-footer">
               <div class="plugin-availability" id="brain-install-note">Requires Python 3.11 or newer.</div>
@@ -1219,10 +1219,12 @@
               <button id="brain-settings" class="button primary" type="button" data-jump-section="brain" hidden>Settings</button>
             </div>
           </article>
-        </div>
         <section class="plugin-card skills-library connector-refresh-card" aria-labelledby="connector-refresh-heading">
-          <div class="skills-header"><div><h3 id="connector-refresh-heading">ChatGPT connector refresh</h3><p class="panel-note">Refresh the exact enrolled development plugin when Local's published tool metadata changes.</p></div><button id="connector-refresh-reload" class="button secondary compact" type="button">Refresh status</button></div>
-          <div class="managed-admission-heading"><span id="connector-refresh-state" class="badge neutral"></span></div>
+          <div class="plugin-card-header">
+            <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M4.6 10a8 8 0 0 1 13-4l2.4 6M4 12l2.4 6a8 8 0 0 0 13-4"/></svg></div>
+            <div class="plugin-identity"><h3 id="connector-refresh-heading">ChatGPT connector refresh</h3><p>Keep your development connector up to date.</p></div>
+          </div>
+          <div class="plugin-status-line"><span id="connector-refresh-state" class="badge neutral"></span><button id="connector-refresh-reload" class="button secondary compact" type="button">Refresh status</button></div>
           <p id="connector-refresh-note" class="panel-note" role="status"></p>
           <div id="connector-refresh-binding" class="plugin-meta" hidden><span id="connector-refresh-name"></span><span id="connector-refresh-context-value"></span></div>
           <details id="connector-refresh-meta" class="connector-refresh-technical" hidden><summary>Technical details</summary><dl class="skills-provenance"><dt>Published metadata SHA-256</dt><dd id="connector-refresh-publication"></dd><dt>Local baseline SHA-256</dt><dd id="connector-refresh-confirmed"></dd></dl></details>
@@ -1236,8 +1238,11 @@
           </details>
         </section>
         <section class="plugin-card skills-library mcp-manager" aria-labelledby="mcp-manager-heading">
-          <div class="skills-header"><div><h3 id="mcp-manager-heading">MCP Plugin Manager</h3><p class="panel-note">Connect reviewed tools from local or remote MCP servers.</p></div><button id="mcp-manager-refresh" class="button secondary compact" type="button">Refresh</button></div>
-          <p class="panel-note">Supports Streamable HTTP and explicitly configured local stdio servers. No package installation or OAuth login. Brain remains separate.</p>
+          <div class="plugin-card-header">
+            <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10v5a5 5 0 0 1-10 0zM9 3v4m6-4v4m-3 10v4M5 7h14"/></svg></div>
+            <div class="plugin-identity"><h3 id="mcp-manager-heading">MCP Plugin Manager</h3><p>Local stdio and remote Streamable HTTP.</p></div>
+            <button id="mcp-manager-refresh" class="button secondary compact" type="button">Refresh</button>
+          </div>
           <p id="mcp-manager-status" class="panel-note" role="status"></p>
           <div id="mcp-pending-review" class="worker-detail" hidden>
             <p class="panel-note">An MCP catalog review is pending. Other installed connections remain available.</p>
@@ -1245,7 +1250,8 @@
           </div>
           <div id="mcp-manager-list" class="skills-list"></div>
           <details id="mcp-manager-connect" class="goal-config">
-            <summary>Connect MCP server</summary>
+            <summary><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>Connect MCP server</span></summary>
+            <p class="panel-note">Supports Streamable HTTP and explicitly configured local stdio servers. No package installation or OAuth login. Brain remains separate.</p>
             <label class="field"><span>Transport</span><select id="mcp-manager-transport"><option value="http">Streamable HTTP</option><option value="stdio">Local stdio</option></select></label>
             <div id="mcp-manager-http-fields" class="goal-config">
               <label class="field"><span>Exact MCP endpoint</span><input id="mcp-manager-endpoint" type="url" maxlength="1024" autocomplete="off" placeholder="https://example.com/mcp"></label>
@@ -1271,10 +1277,14 @@
           </section>
         </section>
         <section class="plugin-card skills-library" aria-labelledby="skills-heading">
-          <div class="skills-header"><div><h3 id="skills-heading">Skills</h3><p class="panel-note">Local skill packages for your agents.</p></div><button id="skills-refresh" class="button secondary compact" type="button">Refresh</button><button id="skills-import" class="button primary compact" type="button">Import skill</button></div>
-          <p class="panel-note">Skill packages include SKILL.md and companion files. Scripts are never executed automatically. Skills do not grant tool permissions.</p>
+          <div class="plugin-card-header">
+            <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7m-7 4h5"/></svg></div>
+            <div class="plugin-identity"><h3 id="skills-heading">Skills</h3><p>Reusable local skill packages for your agents.</p></div>
+            <button id="skills-refresh" class="button secondary compact" type="button">Refresh</button>
+          </div>
           <p id="skills-status" class="panel-note" role="status"></p>
           <div id="skills-list" class="skills-list"></div>
+          <div class="plugin-skill-actions"><button id="skills-import" class="button primary compact" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>Import skill</span></button><p class="panel-note">Skill packages include SKILL.md and companion files. Scripts are never executed automatically. Skills do not grant tool permissions.</p></div>
           <section id="skills-preview" class="skills-preview" hidden aria-labelledby="skills-preview-heading">
             <div class="skills-header"><h4 id="skills-preview-heading">Review skill</h4><button id="skills-close" class="button secondary compact" type="button">Close</button></div>
             <div class="skills-fields"><label class="field"><span>Skill name</span><input id="skills-name" maxlength="100" autocomplete="off"></label><label class="field"><span>Project scope</span><select id="skills-project"></select></label></div>
@@ -1285,6 +1295,7 @@
             <div class="skills-actions"><button id="skills-approve" class="button primary" type="button" disabled>Save reviewed skill</button><button id="skills-copy" class="button secondary" type="button" hidden>Copy file</button></div>
           </section>
         </section>
+        </div>
         <p id="plugin-catalog-error" class="plugin-inline-error" role="alert" hidden></p>
         <button id="plugins-retry" class="button secondary" type="button" hidden>Retry</button>
       </section>

@@ -3,6 +3,7 @@ const REQUIRED_AUTO_CONTINUE_VERSION = 1;
 const DEFAULT_POLL_MS = 600;
 const DEFAULT_QUIET_MS = 1_200;
 const IDENTITY_RECOVERY_MS = 5_000;
+const RESTART_RECONNECT_MS = 30_000;
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
@@ -24,6 +25,8 @@ export function createAutoContinueController({ store, browserBridge, agentContro
     const identityMissingSince = new Map();
     // Only one classified, read-only timeout retry per armed delivery.
     const inspectRetries = new Set();
+    const restartReconnectUntil = new Map();
+    const reconnectWaiting = new Set();
     const activeDeliveries = new Set();
     const inFlightTicks = new Set();
     let stopped = true;
@@ -41,6 +44,8 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         quietSince.delete(continuationId);
         identityMissingSince.delete(continuationId);
         inspectRetries.delete(continuationId);
+        restartReconnectUntil.delete(continuationId);
+        reconnectWaiting.delete(continuationId);
     };
     const schedule = (taskId, continuationId, delayMs = pollMs) => {
         if (stopped || timers.has(continuationId))
@@ -377,11 +382,35 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             await cancelForReason(taskId, continuationId, "missing_browser_target");
             return;
         }
+        // An armed, never-dispatched checkpoint survives an orderly runtime
+        // update. Native Messaging can reconnect after the controller starts.
+        // Wait only for its saved browser instance, and never replay delivery.
+        const waitForRestartBrowser = () => {
+            const deadline = restartReconnectUntil.get(continuationId) ?? 0;
+            if (now() >= deadline || stopped || agentControl.snapshot().paused)
+                return false;
+            const current = browserBridge.snapshot()?.contexts?.[target.browserContext];
+            const identity = current?.extension?.instanceId || current?.host?.instanceId;
+            if (current?.ready && identity && identity !== target.browserInstanceId)
+                return false;
+            if (!reconnectWaiting.has(continuationId)) {
+                reconnectWaiting.add(continuationId);
+                emit({ component: "auto-continue", type: "continuation.browser_reconnecting", severity: "info", status: "waiting", message: "Waiting for the saved browser to reconnect after runtime restart.", details: { taskId } });
+            }
+            quietSince.delete(continuationId);
+            schedule(taskId, continuationId, Math.min(1000, deadline - now()));
+            return true;
+        };
         let state;
         try {
             const context = browserBridge.snapshot()?.contexts?.[target.browserContext];
             const liveInstance = context?.extension?.instanceId || context?.host?.instanceId;
-            if (!context?.ready || liveInstance !== target.browserInstanceId)
+            if (!context?.ready || !liveInstance) {
+                if (waitForRestartBrowser())
+                    return;
+                throw new Error("Bound browser is unavailable.");
+            }
+            if (liveInstance !== target.browserInstanceId)
                 throw new Error("Bound browser identity changed.");
             if (target.browserContext === "native") {
                 // A local navigation, dialog or minimize does not change the bound
@@ -420,8 +449,14 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             }
         }
         catch {
+            if (waitForRestartBrowser())
+                return;
             await cancelForReason(taskId, continuationId, "browser_target_unavailable");
             return;
+        }
+        restartReconnectUntil.delete(continuationId);
+        if (reconnectWaiting.delete(continuationId)) {
+            emit({ component: "auto-continue", type: "continuation.browser_reconnected", severity: "info", status: "recovering", message: "Saved browser reconnected after runtime restart; verifying the original turn.", details: { taskId } });
         }
         if (state?.conversationId !== target.conversationId || state?.canonicalUrl !== target.canonicalUrl || state?.tabId !== target.tabId) {
             await cancelForReason(taskId, continuationId, "conversation_changed");
@@ -638,8 +673,11 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         const reconciled = await store.reconcileContinuationsAfterRestart();
         stopped = false;
         for (const task of reconciled.resumable) {
-            if (task.continuation?.continuationId)
-                schedule(task.taskId, task.continuation.continuationId);
+            if (task.continuation?.continuationId) {
+                const id = task.continuation.continuationId;
+                restartReconnectUntil.set(id, Math.min(now() + RESTART_RECONNECT_MS, Date.parse(task.continuation.expiresAt)));
+                schedule(task.taskId, id);
+            }
         }
         return { resumed: reconciled.resumable.length, retired: reconciled.retired.length };
     };

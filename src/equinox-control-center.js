@@ -3367,6 +3367,8 @@ const TASK_HISTORY_LABELS = {
     "continuation.identity_changed": ["Observed turn identity changed", "neutral"],
     "continuation.inspect_retry": ["Retrying a timed-out read", "warn"],
     "continuation.inspect_recovered": ["Bound conversation read recovered", "good"],
+    "continuation.browser_reconnecting": ["Waiting for browser reconnection", "warn"],
+    "continuation.browser_reconnected": ["Bound browser reconnected", "good"],
     "continuation.guard_failed": ["Continuation safety check stopped delivery", "warn"],
     "fresh_resume.prepared": ["Fresh-chat handoff prepared", "neutral"],
     "fresh_resume.mutation_reserved": ["Fresh-chat handoff reserved", "warn"],

@@ -10,6 +10,8 @@ const sources = Object.freeze({
     "continuation.identity_changed": "auto-continue",
     "continuation.inspect_retry": "auto-continue",
     "continuation.inspect_recovered": "auto-continue",
+    "continuation.browser_reconnecting": "auto-continue",
+    "continuation.browser_reconnected": "auto-continue",
     "continuation.guard_failed": "auto-continue",
     "fresh_resume.prepared": "task-capsule",
     "fresh_resume.mutation_reserved": "task-capsule",
