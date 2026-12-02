@@ -1,7 +1,7 @@
 ## [Unreleased]
 
 - Preserve armed Auto Continue checkpoints during the short reconnect window after a runtime restart. Verify the saved browser and original turn before sending, and show reconnection events in recovery history.
-- Reorganize Plugins into a compact, responsive catalogue with consistent headers, icons, actions, empty states and connection forms.
+- Reorganize Plugins into a compact, responsive catalogue with consistent headers, icons, actions, empty states and connection forms. Load all visible integration lists when reopening directly into Plugins, and keep collapsed card actions aligned.
 
 - Support explicitly configured environment variables for local MCP stdio servers using the existing private connection settings and best-effort result redaction. Correct the Git review comparison hint for branch and revision references.
 

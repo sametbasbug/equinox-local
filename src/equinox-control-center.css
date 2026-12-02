@@ -1141,7 +1141,10 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 
 .connector-refresh-card .goal-config>.field{margin:12px 0;min-width:0;}
 .connector-refresh-card .goal-config .human-step-resume{margin:12px 0;}
-.connector-refresh-card .skills-provenance{margin:8px 0 4px;}\n.connector-refresh-technical{font-size:11px;color:var(--muted);min-width:0;}\n.connector-refresh-technical summary{cursor:pointer;width:fit-content;}\n.connector-refresh-card .plugin-meta{overflow-wrap:anywhere;}
+.connector-refresh-card .skills-provenance{margin:8px 0 4px;}
+.connector-refresh-technical{font-size:11px;color:var(--muted);min-width:0;}
+.connector-refresh-technical summary{cursor:pointer;width:fit-content;}
+.connector-refresh-card .plugin-meta{overflow-wrap:anywhere;}
 .connector-refresh-card .managed-admission-heading{justify-content:flex-start;}
 
 /* Plugins workspace, scoped so Brain settings and task panels retain their own layout. */
@@ -1179,19 +1182,24 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 #section-plugins .goal-config > .field { margin-block: 12px; }
 #section-plugins .goal-config .goal-config { border: 0; padding: 0; }
 #section-plugins .goal-config .field small { font-size: 11px; line-height: 1.45; }
+#section-plugins #mcp-manager-connect { text-align: end; }
+#section-plugins #mcp-manager-connect[open] { text-align: start; }
 #section-plugins #mcp-manager-connect > summary { display: inline-flex; min-height: 35px; padding: 8px 11px; box-sizing: border-box; border-radius: 8px; background: var(--accent); color: #fff; }
 #section-plugins #mcp-manager-connect[open] > summary svg { transform: rotate(45deg); }
 #section-plugins #mcp-manager-connect > summary:focus-visible { outline-offset: 3px; }
 #section-plugins #mcp-manager-connect > summary svg, #section-plugins #skills-import svg { width: 15px; height: 15px; flex: none; }
 #section-plugins #mcp-manager-connect > summary::after { display: none; }
 #section-plugins #mcp-manager-connect > summary:hover { background: var(--accent-hover); }
-#section-plugins .plugin-skill-actions { display: grid; justify-items: start; gap: 9px; border-top: 1px solid var(--line); padding-top: 12px; }
+#section-plugins .plugin-skill-actions { display: grid; justify-items: end; gap: 9px; border-top: 1px solid var(--line); padding-top: 12px; }
 #section-plugins #skills-import { gap: 6px; }
 #section-plugins .connector-refresh-technical { font-size: 11px; }
 @media (min-width: 901px) {
   .plugin-catalog-grid:not(:has(#connector-refresh-config[open])) > :is(.brain-catalog-card,.connector-refresh-card) { align-self: stretch; align-content: start; }
   .plugin-catalog-grid:not(:has(#connector-refresh-config[open])) > .brain-catalog-card { grid-template-rows: auto auto auto 1fr; }
   .plugin-catalog-grid:not(:has(#connector-refresh-config[open])) .brain-catalog-card .plugin-card-footer { align-self: end; }
+  .plugin-catalog-grid:not(:has(#mcp-manager-connect[open],#mcp-manager-review:not([hidden]),#skills-preview:not([hidden]))) > :is(.mcp-manager,section[aria-labelledby="skills-heading"]) { align-self: stretch; display: flex; flex-direction: column; }
+  .plugin-catalog-grid:not(:has(#mcp-manager-connect[open],#mcp-manager-review:not([hidden]),#skills-preview:not([hidden]))) > .mcp-manager > #mcp-manager-connect,
+  .plugin-catalog-grid:not(:has(#mcp-manager-connect[open],#mcp-manager-review:not([hidden]),#skills-preview:not([hidden]))) .plugin-skill-actions { margin-top: auto; }
 }
 @media (max-width: 900px) {
   .plugin-catalog-grid { grid-template-columns: minmax(0,1fr); }

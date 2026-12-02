@@ -662,14 +662,10 @@ function switchSection(section, { remember = false } = {}) {
                 renderDoctor();
             else if (section === "permissions")
                 renderAgentControl();
-            else if (section === "plugins" || section === "brain") {
+            else if (section === "plugins")
+                refreshPluginWorkspace();
+            else if (section === "brain")
                 void refreshPlugins();
-                if (section === "plugins") {
-                    void refreshSkillsLibrary();
-                    void refreshMcpManager();
-                    void refreshConnectorStatus();
-                }
-            }
         }
     }
 }
@@ -4060,7 +4056,7 @@ function renderMcpManager() {
     $("mcp-manager-stdio-fields").hidden = !local;
     for (const id of ["transport", "endpoint", "profile", "executable", "cwd", "args", "env"])
         $("mcp-manager-" + id).disabled = blocked || pending;
-    setText("mcp-manager-status", mcpManagerBusy ? "Reading MCP connection…" : mcpManagerStatus || (mcpManager?.busy ? "MCP manager is busy. Refresh after the current call." : ""));
+    setText("mcp-manager-status", mcpManagerBusy ? "Reading MCP connection…" : mcpManagerStatus || (!mcpManager ? "Reading MCP connection…" : mcpManager.busy ? "MCP manager is busy. Refresh after the current call." : ""));
     const list = $("mcp-manager-list");
     list.replaceChildren();
     for (const p of mcpManager?.plugins ?? []) {
@@ -4101,7 +4097,7 @@ function renderMcpManager() {
     if (mcpManager && !mcpManager.plugins?.length) {
         const empty = document.createElement("p");
         empty.className = "panel-note";
-        empty.textContent = localizeUiText("No MCP servers connected. Inspect an exact endpoint to get started.");
+        empty.textContent = localizeUiText("No MCP servers connected.");
         list.append(empty);
     }
     $("mcp-manager-review").hidden = !mcpReview;
@@ -4337,7 +4333,7 @@ let skillsStatus = "";
 function renderSkillsLibrary() {
     $("skills-refresh").disabled = skillsBusy;
     $("skills-import").disabled = skillsBusy || !skillsLibrary;
-    setText("skills-status", skillsBusy ? "Loading skill library…" : skillsStatus);
+    setText("skills-status", skillsBusy || !skillsLibrary && !skillsStatus ? "Loading skill library…" : skillsStatus);
     const list = $("skills-list");
     list.replaceChildren();
     for (const skill of skillsLibrary?.skills ?? []) {
@@ -4368,7 +4364,7 @@ function renderSkillsLibrary() {
     if (skillsLibrary && !skillsLibrary.skills?.length) {
         const empty = document.createElement("p");
         empty.className = "panel-note";
-        empty.textContent = localizeUiText("No skills imported. Choose a local folder containing SKILL.md.");
+        empty.textContent = localizeUiText("No skills imported.");
         list.append(empty);
     }
     $("skills-preview").hidden = !skillsPreview;
@@ -4527,7 +4523,7 @@ async function mutateSkill(action, body, expectedRevision = skillsLibrary?.revis
         skillsLibrary = result.library;
         skillsPreview = null;
         $("skills-content").textContent = "";
-        skillsStatus = localizeUiText(action === "import" ? "Reviewed skill saved. Enable it when ready." : "Skill library updated.");
+        skillsStatus = localizeUiText(action === "import" ? "Skill imported and enabled." : "Skill library updated.");
     }
     catch (error) {
         skillsStatus = error instanceof Error ? error.message : "Skill library is unavailable.";
@@ -4629,6 +4625,12 @@ function renderPlugins() {
         if (state.activeSection === "brain")
             switchSection("plugins", { remember: true });
     }
+}
+function refreshPluginWorkspace() {
+    void refreshPlugins();
+    void refreshSkillsLibrary();
+    void refreshMcpManager();
+    void refreshConnectorStatus();
 }
 async function refreshPlugins() {
     if (state.pluginsBusy || state.setupMode)
@@ -5900,7 +5902,10 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
             // actual workspace before update, desktop and optional service checks.
             renderAll();
             document.body.classList.remove("control-loading");
-            void refreshPlugins();
+            if (state.activeSection === "plugins")
+                refreshPluginWorkspace();
+            else
+                void refreshPlugins();
             state.lastRefreshedAt = new Date();
             renderLastRefreshed();
             // Let the browser paint the usable workspace before background work.
