@@ -127,7 +127,10 @@ export function createMcpToolReplayGuard({
   const run = <T>({toolName,input,extra,invoke}:Invocation<T>):T|Promise<T> => {
     if (typeof invoke !== "function") throw new Error("MCP replay guard invoke callback is required.");
     const key = requestKey(toolName, extra);
-    if (!key) return invoke();
+    // Stateless HTTP has no SDK session identity. When the authenticated
+    // tunnel did not supply a usable provider workflow ID, unrelated calls
+    // must not collide on JSON-RPC IDs or identical arguments.
+    if (!key || (extra?.requestInfo && !providerRequestIdFromExtra(extra) && !extra.sessionId)) return invoke();
 
     cleanup();
     // Identical calls in unrelated HTTP workflows must never share a

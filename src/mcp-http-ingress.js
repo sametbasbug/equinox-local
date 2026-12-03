@@ -1,9 +1,9 @@
 import { createServer } from "node:http";
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-// Register tools once against the shared runtime. Each HTTP session gets
-// its own SDK protocol instance, not another Local process or task executor.
+// Register tools once against the shared runtime. Each HTTP request gets
+// a short-lived SDK protocol instance, not another Local process or task executor.
 export function recordMcpRegistrations(primary, create) {
     const registrations = [];
     for (const method of ["registerTool", "registerResource"]) {
@@ -32,8 +32,9 @@ export function normalizeProviderRequestId(value) {
     const id = value.split("/")[0] ?? "";
     return /^(?:wfr_[A-Za-z0-9_-]{1,96}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/iu.test(id) ? id : null;
 }
-const MAX_SESSIONS = 32;
-const SESSION_IDLE_MS = 20 * 60_000;
+// The tunnel uses independent HTTP calls and does not need retained SDK
+// sessions. Bound simultaneous requests, not the historical request count.
+const MAX_ACTIVE_REQUESTS = 128;
 const MAX_BODY = 2 * 1024 * 1024;
 function oneHeader(req, name) {
     const values = req.headersDistinct[name];
@@ -63,8 +64,7 @@ export async function startMcpHttpIngress(createMcp, token) {
     if (!/^[a-f0-9]{64}$/u.test(token))
         throw new Error("Invalid private tunnel token.");
     const key = Buffer.from(token);
-    const sessions = new Map();
-    let pending = 0;
+    const active = new Set();
     let port = 0;
     let closed = false;
     function authorized(req) {
@@ -85,27 +85,35 @@ export async function startMcpHttpIngress(createMcp, token) {
         for (let i = req.rawHeaders.length - 2; i >= 0; i -= 2)
             if (req.rawHeaders[i]?.toLowerCase() === MCP_HTTP_TOKEN_HEADER)
                 req.rawHeaders.splice(i, 2);
-        if (req.url !== "/mcp" || !["POST", "GET", "DELETE"].includes(req.method ?? "")) {
+        if (req.url !== "/mcp") {
             fail(res, 404, "Unknown MCP endpoint.");
             return;
         }
-        // Multiple or malformed ownership headers never become caller evidence.
+        // Streamable HTTP permits stateless servers to reject GET and DELETE.
+        if (req.method !== "POST") {
+            res.setHeader("allow", "POST");
+            fail(res, 405, "Method not allowed.");
+            return;
+        }
         if (req.headersDistinct["x-request-id"] && !oneHeader(req, "x-request-id")) {
             fail(res, 400, "Ambiguous request identity.");
             return;
         }
-        const id = oneHeader(req, "mcp-session-id");
-        if (req.headersDistinct["mcp-session-id"] && !id) {
-            fail(res, 400, "Ambiguous MCP session.");
-            return;
-        }
-        let entry = id ? sessions.get(id) : undefined;
-        if (id && !entry) {
+        // A previously issued stateful session is no longer valid. The client
+        // can initialize again without a session ID per Streamable HTTP.
+        if (req.headersDistinct["mcp-session-id"]) {
             fail(res, 404, "MCP session not found.");
             return;
         }
-        let body;
-        if (req.method === "POST") {
+        if (active.size >= MAX_ACTIVE_REQUESTS) {
+            res.setHeader("retry-after", "1");
+            fail(res, 503, "MCP concurrent request capacity reached.");
+            return;
+        }
+        const server = createMcp();
+        active.add(server);
+        try {
+            let body;
             try {
                 body = await readBody(req);
             }
@@ -113,62 +121,19 @@ export async function startMcpHttpIngress(createMcp, token) {
                 fail(res, 400, "Invalid or oversized MCP request.");
                 return;
             }
-        }
-        let initializing = false;
-        if (!entry) {
-            const message = body;
-            if (req.method !== "POST" || !message || Array.isArray(message) || message.method !== "initialize") {
-                fail(res, 400, "MCP initialize required.");
-                return;
-            }
-            if (sessions.size + pending >= MAX_SESSIONS) {
-                fail(res, 503, "MCP session capacity reached.");
-                return;
-            }
-            pending++;
-            initializing = true;
             const transport = new StreamableHTTPServerTransport({
-                sessionIdGenerator: randomUUID,
                 enableJsonResponse: true,
-                onsessioninitialized: sessionId => { if (entry)
-                    sessions.set(sessionId, entry); },
             });
-            let server;
-            try {
-                server = createMcp();
-            }
-            catch (error) {
-                pending--;
-                throw error;
-            }
-            entry = { transport, server, lastUsed: Date.now(), inFlight: 0 };
-            transport.onclose = () => { if (transport.sessionId)
-                sessions.delete(transport.sessionId); };
-            try {
-                await server.connect(transport);
-            }
-            catch {
-                pending--;
-                await server.close().catch(() => { });
-                throw new Error("MCP session initialization failed.");
-            }
-        }
-        const active = entry;
-        active.lastUsed = Date.now();
-        active.inFlight++;
-        // GET SSE streams do not prevent idle session reclamation.
-        if (req.method === "GET")
-            active.inFlight--;
-        try {
-            await active.transport.handleRequest(req, res, body);
+            if (closed || res.destroyed)
+                return;
+            await server.connect(transport);
+            await transport.handleRequest(req, res, body);
         }
         finally {
-            if (initializing)
-                pending--;
-            if (req.method !== "GET")
-                active.inFlight--;
-            if (!active.transport.sessionId)
-                await active.server.close().catch(() => { });
+            // With JSON responses the SDK resolves only after the response is
+            // produced. No idle sessions survive an initialize or tool call.
+            active.delete(server);
+            await server.close().catch(() => { });
         }
     }
     const listener = createServer((req, res) => {
@@ -185,23 +150,14 @@ export async function startMcpHttpIngress(createMcp, token) {
         throw new Error("MCP listener unavailable.");
     }
     port = address.port;
-    const sweep = setInterval(() => {
-        for (const [id, session] of sessions)
-            if (!session.inFlight && Date.now() - session.lastUsed > SESSION_IDLE_MS) {
-                sessions.delete(id);
-                void session.server.close().catch(() => { });
-            }
-    }, 60_000);
-    sweep.unref();
     return {
         port,
         async close() {
             if (closed)
                 return;
             closed = true;
-            clearInterval(sweep);
-            const closing = [...sessions.values()].map(entry => entry.server.close());
-            sessions.clear();
+            const closing = [...active].map(server => server.close());
+            active.clear();
             listener.closeAllConnections();
             await Promise.allSettled(closing);
             await new Promise(resolve => listener.close(() => resolve()));

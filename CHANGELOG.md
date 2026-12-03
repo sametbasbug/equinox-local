@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Fix HTTP tunnel calls being rejected after idle MCP sessions accumulate: use request-scoped stateless SDK transports, retaining provider request identity and bounded concurrent execution.
+
 - Prepare native worker request correlation using the official tunnel’s Streamable HTTP transport and passive Assistant request metadata. Preserve one runtime owner, independent MCP sessions and workflow-scoped replay. Live provider acceptance and worker/reviewer control remain open.
 
 - Preserve armed Auto Continue checkpoints during the short reconnect window after a runtime restart. Verify the saved browser and original turn before sending, and show reconnection events in recovery history.
