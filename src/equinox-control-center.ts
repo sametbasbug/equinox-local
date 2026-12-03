@@ -2851,11 +2851,13 @@ function renderAdmission(task:UiRemoteData,editable:boolean){
   const sleeping=task?.admission?.status==="sleeping";
   const uncertain=task?.admission?.lastUncertainBridge;
   const workerBound=Boolean(task?.worker&&task.chatBinding);
+  const showStart=Boolean(task?.worker&&!workerBound&&!reserved);
+  const showSleep=workerBound&&!sleeping;
   $("task-admission-section").hidden=task?.status!=="active"||
-    !task.worker&&!reserved&&!uncertain;
-  $("task-admission-start").hidden=!task?.worker||workerBound||reserved;
+    (!showStart&&!showSleep&&!reserved&&!uncertain);
+  $("task-admission-start").hidden=!showStart;
   $("task-admission-start").disabled=!editable||reserved;
-  $("task-admission-sleep").hidden=!workerBound||sleeping;
+  $("task-admission-sleep").hidden=!showSleep;
   $("task-admission-sleep").disabled=!editable||reserved;
   setText("task-admission-note",reserved?"A chat operation is in progress.":uncertain?
     "An earlier send could not be confirmed. Inspect the conversation before retrying.":"");
