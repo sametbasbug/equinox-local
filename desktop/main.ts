@@ -19,7 +19,7 @@ import { prepareWindowsUninstallHandoff, UninstallCleanupError } from "./uninsta
 import { createCompanionController } from "./companion.js";
 import type { CompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
-import { createEmbeddedChat } from "./embedded-chat.js";
+import { createEmbeddedChat, type EmbeddedChatLoadState } from "./embedded-chat.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
 import type { NativeActivityHistory } from "./native-activity-history.js";
@@ -44,7 +44,12 @@ const execFile = promisify(execFileCallback);
 let backgroundLaunch = process.argv.includes("--startup");
 let revealOnFirstLoad = !backgroundLaunch;
 let window: BrowserWindow | null = null;
-let embeddedChat: ReturnType<typeof createEmbeddedChat> | null = null;
+type AssistantView=ReturnType<typeof createEmbeddedChat>;
+type AssistantTab={id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState};
+let embeddedChat: AssistantView | null = null;
+const assistantTabs=new Map<string,AssistantTab>();
+let selectedAssistantTab:string|null=null;
+let assistantBounds:Electron.Rectangle|null=null;
 let nativeWorkers:ReturnType<typeof createNativeWorkerViews>|null=null;
 let tray: Tray | null = null;
 let quitting = false;
@@ -170,7 +175,7 @@ function chatIdentity() {
 }
 function publishChatIdentity() {
   const identity = chatIdentity();
-  embeddedChat?.setIdentity(identity);
+  for(const tab of assistantTabs.values())tab.view.setIdentity(identity);
   return identity;
 }
 function trustedSender(event: IpcMainInvokeEvent): boolean {
@@ -549,11 +554,74 @@ function importLegacyShellPreferences(): void {
   } finally { if(fd!==undefined) { try { fs.closeSync(fd); } catch { /* Optional handoff cannot stop core startup. */ } } }
 }
 
+function sendAssistantTabs(){
+  const contents=window?.webContents;
+  if(contents&&!contents.isDestroyed()&&isControlDocument(contents.getURL()))
+    contents.send("equinox-shell:assistant-tabs",assistantTabSnapshot());
+}
+function assistantTabSnapshot(){
+  return {activeId:selectedAssistantTab,tabs:[...assistantTabs.values()].map(({id,title,working,worker})=>({id,title,working,worker}))};
+}
+function selectAssistantTab(id:string){
+  const tab=assistantTabs.get(id);
+  if(!tab||!window||window.isDestroyed())return false;
+  if(selectedAssistantTab!==id){
+    embeddedChat?.setBounds(null);
+    selectedAssistantTab=id;embeddedChat=tab.view;
+    cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;
+    const contents=window.webContents;
+    contents.send("equinox-shell:assistant-conversation-changed");
+    contents.send("equinox-shell:native-turn-budget",null);
+  }
+  const state=tab.view.setBounds(assistantBounds);
+  if(assistantBounds)window.webContents.send("equinox-shell:embedded-chat-status",state);
+  sendAssistantTabs();
+  return true;
+}
+function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:string;tabId?:number;canonicalUrl:string},title?:string){
+  if(!window||window.isDestroyed()||assistantTabs.has(id)||assistantTabs.size>=24)return null;
+  const host=window.webContents;
+  const composition=shellPreferences?.read().assistantHome??"portrait";
+  const view=createEmbeddedChat(window,language==="tr"?"tr":"en",chatIdentity(),chatAccent,composition,value=>{
+    const tab=assistantTabs.get(id);if(tab)tab.loadState=value;
+    if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:embedded-chat-status",value);
+  },remaining=>{
+    if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:native-turn-budget",remaining);
+  },runtimeRole==="source",activityHistory,()=>{
+    if(selectedAssistantTab===id){cancelAssistantDraftContext();if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed");}
+  },{worker,...(binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),onTabState:state=>{
+    const tab=assistantTabs.get(id);if(!tab)return;
+    const title=state.title==="New chat"&&tab.worker?tab.title:state.title;
+    if(tab.title!==title||tab.working!==state.working){
+      tab.title=title;tab.working=state.working;sendAssistantTabs();
+    }
+  }});
+  assistantTabs.set(id,{id,view,title:title??(worker?"Worker":"New chat"),working:false,worker,loadState:"loading"});
+  sendAssistantTabs();
+  return view;
+}
+function removeAssistantTab(id:string){
+  const tab=assistantTabs.get(id);if(!tab)return;
+  const ids=[...assistantTabs.keys()],index=ids.indexOf(id);
+  assistantTabs.delete(id);
+  if(selectedAssistantTab===id){selectedAssistantTab=null;embeddedChat=null;}
+  tab.view.dispose();
+  if(!selectedAssistantTab){
+    const next=ids[index-1]??ids[index+1];
+    if(next&&assistantTabs.has(next))selectAssistantTab(next);
+    else if(!quitting){const fresh=randomUUID();if(createAssistantTab(fresh))selectAssistantTab(fresh);}
+  }
+  sendAssistantTabs();
+}
+function disposeAssistantTabs(){
+  assistantBounds=null;selectedAssistantTab=null;embeddedChat=null;
+  for(const tab of assistantTabs.values())tab.view.dispose();
+  assistantTabs.clear();
+}
 function cleanupPresentation(): void {
   try { companion?.dispose(); } catch { /* Optional companion cannot obstruct shutdown. */ }
-  embeddedChat?.dispose();
-  embeddedChat = null;
   nativeWorkers?.dispose();nativeWorkers=null;
+  disposeAssistantTabs();
   companion = null;
   restartPending = false;
   if (timer) { clearTimeout(timer); timer = null; }
@@ -738,7 +806,7 @@ function createWindow(): void {
     deliverCompanionWorkspace();
   });
   contents.on("page-title-updated", (event) => { event.preventDefault(); window?.setTitle("Equinox Local"); });
-  contents.on("did-start-loading", () => embeddedChat?.setBounds(null));
+  contents.on("did-start-loading", () => {assistantBounds=null;embeddedChat?.setBounds(null);});
   contents.on("render-process-gone", () => {
     embeddedChat?.setBounds(null);
     rendererFailed = true;
@@ -751,7 +819,7 @@ function createWindow(): void {
     revealOnFirstLoad = false;
     window?.hide();
   });
-  window.on("closed", () => { embeddedChat?.dispose(); embeddedChat = null; window = null; });
+  window.on("closed", () => { window=null;disposeAssistantTabs(); });
   // The original macOS status item was plain "EL" text, not the app logo.
   const trayImage = process.platform === "darwin"
     ? nativeImage.createEmpty()
@@ -773,7 +841,7 @@ ipcMain.handle("equinox-shell:chat-accent", (event, value: unknown) => {
   if (!trustedSender(event) || quitting || typeof value !== "string" || !/^#[0-9a-fA-F]{6}$/u.test(value))
     throw new Error("Invalid accent preference.");
   chatAccent = value.toUpperCase();
-  embeddedChat?.setAccent(chatAccent);
+  for(const tab of assistantTabs.values())tab.view.setAccent(chatAccent);
   return true;
 });
 
@@ -788,7 +856,7 @@ ipcMain.handle("equinox-shell:appearance", (event, value: unknown) => {
 // CSS coordinates are clipped to the window's content bounds in native DIP.
 ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value: unknown) => {
   if (!trustedSender(event) || quitting || !window) throw new Error("Untrusted embedded chat layout.");
-  if (value === null) { embeddedChat?.setBounds(null); return; }
+  if (value === null) { assistantBounds=null;embeddedChat?.setBounds(null); return; }
   if (typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid embedded chat bounds.");
   const rect = value as Record<string, unknown>;
   const keys = ["x", "y", "width", "height"];
@@ -799,18 +867,29 @@ ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value: unknown) => 
   const y = Math.max(0, Math.round(Number(rect.y) * scale));
   const right = Math.min(width, Math.round((Number(rect.x) + Number(rect.width)) * scale));
   const bottom = Math.min(height, Math.round((Number(rect.y) + Number(rect.height)) * scale));
-  if (right <= x || bottom <= y) { embeddedChat?.setBounds(null); return; }
-  const host = window.webContents;
-  const composition = shellPreferences?.read().assistantHome ?? (development && process.env.EQUINOX_LOCAL_ASSISTANT_PREVIEW === "type" ? "type" : "portrait");
-  embeddedChat ??= createEmbeddedChat(window, language === "tr" ? "tr" : "en", chatIdentity(), chatAccent, composition, value => {
-    if (!host.isDestroyed() && isControlDocument(host.getURL())) host.send("equinox-shell:embedded-chat-status", value);
-  }, remainingMs => {
-    if (!host.isDestroyed() && isControlDocument(host.getURL())) host.send("equinox-shell:native-turn-budget", remainingMs);
-  }, runtimeRole === "source", activityHistory, () => {
-    cancelAssistantDraftContext();
-    if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed");
-  });
-  return embeddedChat.setBounds({ x, y, width: right - x, height: bottom - y });
+  if (right <= x || bottom <= y) { assistantBounds=null;embeddedChat?.setBounds(null); return; }
+  assistantBounds={x,y,width:right-x,height:bottom-y};
+  if(!embeddedChat){
+    const id=randomUUID();
+    if(!createAssistantTab(id)||!selectAssistantTab(id))return "failed";
+  }
+  return embeddedChat?.setBounds(assistantBounds);
+
+});
+ipcMain.handle("equinox-shell:assistant-tabs", (event,value:unknown)=>{
+  if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value))throw new Error("Invalid Assistant tab request.");
+  const input=value as {action?:string;id?:string};
+  if(input.action==="list")return assistantTabSnapshot();
+  if(input.action==="new"){
+    const id=randomUUID();if(createAssistantTab(id))selectAssistantTab(id);
+  }else if(input.action==="select"&&typeof input.id==="string")selectAssistantTab(input.id);
+  else if(input.action==="close"&&typeof input.id==="string"){
+    const tab=assistantTabs.get(input.id);
+    if(tab){
+      if(tab.worker)nativeWorkers?.close(tab.id);else removeAssistantTab(tab.id);
+    }
+  }else throw new Error("Unsupported Assistant tab action.");
+  return assistantTabSnapshot();
 });
 ipcMain.handle("equinox-shell:embedded-chat-retry", (event) => {
   if (trustedSender(event) && !quitting) embeddedChat?.retry();
@@ -1121,12 +1200,20 @@ ipcMain.handle("equinox-shell:task-return", async(event,value:unknown)=>{
     if(result.worker===true){
       if(!nativeWorkers||!await nativeWorkers.show(args.taskId,result.binding))
         throw new Error(text("The saved worker conversation could not be opened.","Kayıtlı worker sohbeti açılamadı."));
-      return true;
+      openCompanionWorkspace("chat");return true;
     }
-    if(!embeddedChat)throw new Error(text("Open Assistant first, then return to the task.","Önce Asistan'ı aç, ardından göreve dön."));
-    if(typeof result.canonicalUrl!=="string"||typeof result.conversationId!=="string"||
-      !await embeddedChat.returnToConversation(result.canonicalUrl,result.conversationId))
-      throw new Error(text("The saved native conversation could not be opened safely. Check the current chat or draft.","Kayıtlı yerel sohbet güvenli şekilde açılamadı. Mevcut sohbeti veya taslağı kontrol et."));
+    if(typeof result.canonicalUrl!=="string"||typeof result.conversationId!=="string")throw new Error("Invalid saved native conversation.");
+    const savedUrl=new URL(result.canonicalUrl);
+    if(savedUrl.origin!=="https://chatgpt.com"||savedUrl.username||savedUrl.password||savedUrl.search||savedUrl.hash||
+      !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/([A-Za-z0-9-]{8,160})\/?$/u.exec(savedUrl.pathname)?.[1]||
+      savedUrl.pathname.replace(/\/$/u,"").split("/").at(-1)!==result.conversationId)throw new Error("Invalid saved native conversation.");
+    const existing=[...assistantTabs.values()].find(tab=>tab.view.workerContinuity.tabIdentity()?.canonicalUrl===result.canonicalUrl);
+    if(existing)selectAssistantTab(existing.id);
+    else{
+      const id=randomUUID();
+      if(!createAssistantTab(id,false,{canonicalUrl:result.canonicalUrl})||!selectAssistantTab(id))
+        throw new Error(text("The saved native conversation could not be opened safely.","Kayıtlı yerel sohbet güvenli şekilde açılamadı."));
+    }
     if(!trustedSender(event)||quitting)throw new Error("Task return window changed.");
     openCompanionWorkspace("chat");
   }else if(result.context!=="user"&&result.context!=="agent")throw new Error("Unsupported saved conversation.");
@@ -1166,7 +1253,7 @@ ipcMain.handle("equinox-shell:command-history-clear", async event => {
 ipcMain.handle("equinox-shell:assistant-home", (event, value: unknown) => {
   if (!trustedSender(event) || quitting || (value !== "portrait" && value !== "type")) throw new Error("Unsupported Assistant home.");
   if (!shellPreferences?.write({assistantHome:value})) throw new Error("Could not save Assistant home.");
-  embeddedChat?.setComposition(value);
+  for(const tab of assistantTabs.values())tab.view.setComposition(value);
   return value;
 });
 ipcMain.on("equinox-shell:assistant-home-snapshot", event => {
@@ -1175,7 +1262,7 @@ ipcMain.on("equinox-shell:assistant-home-snapshot", event => {
 ipcMain.handle("equinox-shell:language", (event, value: unknown) => {
   if (!trustedSender(event) || (value !== "en" && value !== "tr")) return;
   language = value;
-  embeddedChat?.setLanguage(value);
+  for(const tab of assistantTabs.values())tab.view.setLanguage(value);
   shellPreferences?.write({ language: value });
   updateMenus();
 });
@@ -1286,7 +1373,11 @@ if (installerProfile) {
       initializationComplete = true;
       try { await runtimeOwner?.start(); } finally { lifecycleBusy = false; drainRestart(); }
       if (controlLost || quitting) throw new Error("Application lifecycle ownership was lost during backend startup.");
-      nativeWorkers=createNativeWorkerViews();
+      nativeWorkers=createNativeWorkerViews({
+        create:(taskId,binding,title)=>createAssistantTab(taskId,true,binding,title),
+        remove:removeAssistantTab,
+        select:id=>{const ok=selectAssistantTab(id);if(ok)openCompanionWorkspace("chat");return ok;},
+      });
       updateMenus();
       drainRestart();
       void refresh();

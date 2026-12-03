@@ -40,7 +40,7 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
     let closed = false;
     const observed = new Map();
     let primaryId = null;
-    let pending = null;
+    const pendingByView = new Map();
     const requestCorrelation = createNativeRequestCorrelation();
     const workerPending = new Map();
     let workerController = null;
@@ -156,11 +156,11 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
             if (Date.now() - view.at > MAX_AGE)
                 observed.delete(id);
     }
-    function finish(error, result) {
-        if (!pending)
+    function finish(instanceId, error, result) {
+        const entry = pendingByView.get(instanceId);
+        if (!entry)
             return;
-        const entry = pending;
-        pending = null;
+        pendingByView.delete(instanceId);
         clearTimeout(entry.timer);
         if (error)
             entry.reject(error);
@@ -178,22 +178,19 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
             throw new Error("Invalid native view role.");
         const worker = input.worker === true;
         prune();
-        if (worker && input.instanceId === primaryId || !worker && observed.get(input.instanceId)?.worker)
+        if (observed.has(input.instanceId) && observed.get(input.instanceId)?.worker !== worker)
             throw new Error("Native view role cannot change.");
-        if (!worker) {
-            if (primaryId && primaryId !== input.instanceId) {
-                if (pending)
-                    finish(new Error("Native view instance changed."));
-                observed.delete(primaryId);
-            }
+        // Keep every live tab independently addressable. Background polls
+        // cannot replace the foreground conversation or erase its ownership.
+        if (input.viewVisible || !primaryId && !worker)
             primaryId = input.instanceId;
-        }
         if (observed.size >= 64 && !observed.has(input.instanceId))
             throw new Error("Native view capacity reached.");
         observed.set(input.instanceId, { instanceId: input.instanceId, viewVisible: input.viewVisible, state, at: Date.now(), worker });
         if (state)
             requestCorrelation.observe({ instanceId: input.instanceId, tabId: state.tabId,
                 conversationId: state.conversationId, canonicalUrl: state.canonicalUrl }, input.requestEvidence);
+        const pending = pendingByView.get(input.instanceId);
         if (input.reply !== undefined && input.reply !== null) {
             const reply = input.reply;
             if (!reply || typeof reply !== "object" || typeof reply.id !== "string" || typeof reply.confirmed !== "boolean")
@@ -205,45 +202,48 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
                         || !state || state.tabId !== reply.destinationTabId || state.conversationId !== reply.destinationConversationId
                         || state.canonicalUrl !== reply.destinationCanonicalUrl || state.conversationId === request.args.conversationId
                         || !projectScope(String(request.args.canonicalUrl)) || projectScope(state.canonicalUrl) !== projectScope(String(request.args.canonicalUrl)))
-                        finish(new Error("Native fresh destination was not observed."));
+                        finish(input.instanceId, new Error("Native fresh destination was not observed."));
                     else
-                        finish(null, { confirmed: true, destinationTabId: state.tabId, destinationConversationId: state.conversationId, destinationCanonicalUrl: state.canonicalUrl });
+                        finish(input.instanceId, null, { confirmed: true, destinationTabId: state.tabId, destinationConversationId: state.conversationId, destinationCanonicalUrl: state.canonicalUrl });
                 }
                 else if (reply.confirmed && (!state || state.tabId !== request.args.tabId || state.conversationId !== request.args.conversationId
                     || state.canonicalUrl !== request.args.canonicalUrl || !state.userEpoch || state.userEpoch === request.args.userEpoch))
-                    finish(new Error("Native continuation destination was not observed."));
+                    finish(input.instanceId, new Error("Native continuation destination was not observed."));
                 else
-                    finish(null, { confirmed: reply.confirmed });
+                    finish(input.instanceId, null, { confirmed: reply.confirmed });
             }
         }
         if (!pending || pending.claimed || pending.request.instanceId !== input.instanceId)
             return { request: null };
-        if (!state || !input.viewVisible || Date.now() >= pending.request.expiresAt) {
-            finish(new Error("Native view is unavailable before delivery."));
+        if (!state || Date.now() >= pending.request.expiresAt) {
+            finish(input.instanceId, new Error("Native view is unavailable before delivery."));
             return { request: null };
         }
         try {
             assertMutationAllowed();
         }
         catch {
-            finish(new Error("Native Chat delivery was stopped by the mutation guard."));
+            finish(input.instanceId, new Error("Native Chat delivery was stopped by the mutation guard."));
             return { request: null };
         }
         pending.claimed = true;
         return { request: pending.request };
     }
     async function call(method, args, timeoutMs) {
-        const target = current();
+        const requestedInstance = typeof args?.browserInstanceId === "string" ? args.browserInstanceId : null;
+        const requestedTab = args?.tabId ?? args?.sourceTabId;
+        const matches = Number.isSafeInteger(requestedTab) ? views().filter(view => view.state.tabId === requestedTab) : [];
+        const target = requestedInstance ? current(requestedInstance) : Number.isSafeInteger(requestedTab) ? matches.length === 1 ? matches[0] : null : current();
         if (method === "continuation.target.resolve") {
             const state = target?.state;
-            return { mode: "task-tab", status: target?.viewVisible && state?.generationActive && state.userEpoch && state.assistantTurnKey ? "ready" : "idle",
+            return { mode: "task-tab", status: state?.generationActive && state.userEpoch && state.assistantTurnKey ? "ready" : "idle",
                 target: state ? { ...state, autoContinueVersion: 1 } : null };
         }
         if (!target)
             throw new Error("Native Chat is not open on an exact conversation.");
         const state = target.state;
         if (method === "tabs.list")
-            return [{ id: state.tabId, url: state.canonicalUrl }];
+            return views().map(view => ({ id: view.state.tabId, url: view.state.canonicalUrl }));
         if (method === "continuation.inspect") {
             if (args?.tabId !== state.tabId)
                 throw new Error("Native Chat view changed.");
@@ -252,9 +252,7 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
         if (method !== "continuation.deliver" && method !== "resume.create")
             throw new Error("Unsupported native Chat operation.");
         assertMutationAllowed();
-        if (!target.viewVisible)
-            throw new Error("Native Chat delivery requires the active Chat view.");
-        if (pending)
+        if (pendingByView.has(target.instanceId))
             throw new Error("Native Chat already has a delivery in progress.");
         const fresh = method === "resume.create";
         if (args?.browserInstanceId !== target.instanceId || (fresh ? args?.sourceTabId : args?.tabId) !== state.tabId
@@ -270,24 +268,33 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
                 userEpoch: state.userEpoch, assistantTurnKey: state.assistantTurnKey, prompt: args.prompt,
             }, expiresAt: Date.now() + Math.min(40_000, Math.max(1_000, timeoutMs)) };
         return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => finish(new Error("Native delivery was not confirmed; do not retry.")), request.expiresAt - Date.now());
+            const timer = setTimeout(() => finish(target.instanceId, new Error("Native delivery was not confirmed; do not retry.")), request.expiresAt - Date.now());
             timer.unref?.();
-            pending = { request, claimed: false, resolve, reject, timer };
+            pendingByView.set(target.instanceId, { request, claimed: false, resolve, reject, timer });
         });
     }
     // Only continuity controllers use this adapter. The Chrome/Telegram bridge
     // and public Browser capabilities never receive a synthetic Chrome context.
-    function adapt(browser) {
+    function adapt(browser, callerRequestId = () => null) {
         return {
-            snapshot: () => {
+            snapshot: target => {
                 const snapshot = browser.snapshot();
-                const native = currentView();
+                const owner = requestOwner(callerRequestId());
+                const native = target?.browserContext === "native" && target.browserInstanceId
+                    ? currentView(target.browserInstanceId) : owner ? currentView(owner.instanceId) : currentView();
                 return { ...snapshot, contexts: { ...snapshot?.contexts, ...(native ? { native: {
-                                ready: Boolean(native.state), nativeViewVisible: native.viewVisible,
+                                ready: Boolean(native.state), nativeViewVisible: native.viewVisible, nativeViewAvailable: Boolean(native.state),
                                 extension: { instanceId: native.instanceId, capabilityVersions: { autoContinue: 1, freshChatResume: 1 } },
                             } } : {}) } };
             },
-            call: (method, args, options) => options.context === "native" ? call(method, args, options.timeoutMs) : browser.call(method, args, options),
+            call: (method, args, options) => {
+                if (options.context !== "native")
+                    return browser.call(method, args, options);
+                const owner = method === "continuation.target.resolve" ? requestOwner(callerRequestId()) : null;
+                if (method === "continuation.target.resolve" && !owner && views().filter(view => view.state.generationActive).length > 1)
+                    return Promise.resolve({ mode: "task-tab", status: "idle", target: null });
+                return call(method, owner ? { ...args, browserInstanceId: owner.instanceId } : args, options.timeoutMs);
+            },
         };
     }
     const hasFreshObservation = () => Boolean(currentView());
@@ -297,7 +304,7 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
         return { connected: hasFreshObservation(), viewVisible: currentView()?.viewVisible ?? false, conversationReady: Boolean(state),
             turnIdentityReady: Boolean(state?.userEpoch && state.assistantTurnKey),
             generationActive: state?.generationActive === true, composerReady: state?.composerReady === true,
-            composerEmpty: state?.composerEmpty === true, deliveryPending: Boolean(pending) };
+            composerEmpty: state?.composerEmpty === true, deliveryPending: pendingByView.size > 0 };
     };
     const requestOwner = (requestId) => {
         const owner = requestCorrelation.lookup(requestId), view = owner ? current(owner.instanceId) : null;
@@ -306,5 +313,6 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
     };
     return { exchange, workerExchange, workerCall, current, views, hasFreshObservation, status, adapt, requestOwner,
         close: () => { closed = true; observed.clear(); primaryId = null; requestCorrelation.clear(); for (const entry of workerPending.values())
-            finishWorker(entry, new Error("Native channel closed.")); finish(new Error("Native channel closed.")); } };
+            finishWorker(entry, new Error("Native channel closed.")); for (const id of pendingByView.keys())
+            finish(id, new Error("Native channel closed.")); } };
 }

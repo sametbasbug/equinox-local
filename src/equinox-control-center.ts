@@ -14,6 +14,7 @@ type UiRemoteData = any;
 type UiDomControl = HTMLInputElement & HTMLSelectElement & HTMLDialogElement & HTMLMetaElement & HTMLAnchorElement;
 type ChatLoadState = "loading" | "ready" | "offline" | "failed";
 type UiState = Record<string, UiRemoteData>;
+type AssistantTabSnapshot={activeId:string|null;tabs:Array<{id:string;title:string;working:boolean;worker:boolean}>};
 type AssistantDraftSelection = {
   id:string;
   project:{projectId:string;name:string;folders:Array<{rootId:string;name:string;access:"project"|"read-only"}>}|null;
@@ -21,7 +22,7 @@ type AssistantDraftSelection = {
 };
 declare global {
   interface Window {
-    equinoxShell?: {returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<boolean>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<boolean>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:()=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean})=>Promise<{status:number;body:UiRemoteData}>};
+    equinoxShell?: {assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<boolean>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<boolean>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:()=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean})=>Promise<{status:number;body:UiRemoteData}>};
   }
 }
 const $ = (id:string) => document.getElementById(id) as UiDomControl;
@@ -565,7 +566,53 @@ function syncEmbeddedChatLayout() {
     if (bounds) renderChatLoadState("failed");
   });
 }
+function bindAssistantTabs(){
+  const bridge=window.equinoxShell;
+  if(!bridge?.assistantTabs)return;
+  const host=$("assistant-tabs"),add=document.getElementById("assistant-tab-new") as HTMLButtonElement;
+  let pending=false;
+  function render(snapshot:AssistantTabSnapshot){
+    if(!snapshot||!Array.isArray(snapshot.tabs))return;
+    const existing=new Map([...host.children].map(child=>[(child as HTMLElement).dataset.tabId,child]));
+    const wanted=new Set(snapshot.tabs.map(tab=>tab.id));
+    for(const [id,child] of existing)if(!id||!wanted.has(id))child.remove();
+    for(const tab of snapshot.tabs){
+      let row=existing.get(tab.id) as HTMLElement|undefined;
+      if(!row){
+        row=document.createElement("div");row.className="assistant-tab";row.dataset.tabId=tab.id;
+        const select=document.createElement("button");select.type="button";select.className="assistant-tab-select";select.setAttribute("role","tab");
+        const icon=document.createElementNS("http://www.w3.org/2000/svg","svg");icon.setAttribute("viewBox","0 0 24 24");icon.setAttribute("fill","none");icon.setAttribute("stroke","currentColor");icon.setAttribute("stroke-width","1.6");icon.classList.add("assistant-tab-icon");icon.setAttribute("aria-hidden","true");
+        const path=document.createElementNS("http://www.w3.org/2000/svg","path");path.setAttribute("d",tab.worker?"M8 5h8v5H8zM5 10h14v8H5zM9 18v2m6-2v2M9 14h1m4 0h1":"M20 11a8 8 0 0 1-8 8H5l1.5-4A8 8 0 1 1 20 11Z");icon.append(path);
+        const label=document.createElement("span");label.className="assistant-tab-label";
+        const dot=document.createElement("span");dot.className="assistant-tab-working";dot.hidden=true;
+        select.append(icon,label,dot);
+        const close=document.createElement("button");close.type="button";close.className="assistant-tab-close";close.textContent="×";
+        select.addEventListener("click",()=>void action("select",tab.id));
+        close.addEventListener("click",()=>void action("close",tab.id));
+        row.append(select,close);host.append(row);
+      }
+      const selected=tab.id===snapshot.activeId;
+      row.classList.toggle("is-active",selected);
+      const select=row.querySelector("button")!,label=row.querySelector(".assistant-tab-label")!,dot=row.querySelector(".assistant-tab-working") as HTMLElement,close=row.querySelector(".assistant-tab-close") as HTMLButtonElement;
+      const title=tab.title==="New chat"?localizeUiText("New chat"):tab.title;
+      label.textContent=title;select.title=title;select.setAttribute("aria-selected",String(selected));dot.hidden=!tab.working;dot.style.display=tab.working?"block":"none";
+      close.title=localizeUiText("Close tab");close.setAttribute("aria-label",localizeUiText("Close tab")+": "+title);
+    }
+    add.disabled=snapshot.tabs.length>=24;
+    add.title=localizeUiText("New tab");add.setAttribute("aria-label",add.title);
+  }
+  async function action(action:"new"|"select"|"close",id?:string){
+    if(pending)return;pending=true;
+    try{render(await bridge!.assistantTabs({action,...(id?{id}:{})}));}
+    catch{/* The selected native conversation remains intact. */}
+    finally{pending=false;}
+  }
+  bridge.onAssistantTabs(render);
+  add.addEventListener("click",()=>void action("new"));
+  void bridge.assistantTabs({action:"list"}).then(render).catch(()=>{});
+}
 function bindEmbeddedChatLayout() {
+  bindAssistantTabs();
   const unsubscribeStatus = window.equinoxShell?.onEmbeddedChatStatus(value => {
     chatStatusRevision += 1;
     renderChatLoadState(value);

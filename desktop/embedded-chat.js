@@ -1737,7 +1737,10 @@ function decorateProviderIdentity(update, generation) {
         }
     }
 }
-export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity = { name: "", avatar: null }, initialAccent = "#8B6CF0", composition = "portrait", onLoadState = () => { }, onBudget = () => { }, diagnoseActivity = false, history, onConversationChanged = () => { }) {
+const providerPermissions = new Map();
+const providerDownloads = new Map();
+const providerDownloadSessions = new WeakSet();
+export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity = { name: "", avatar: null }, initialAccent = "#8B6CF0", composition = "portrait", onLoadState = () => { }, onBudget = () => { }, diagnoseActivity = false, history, onConversationChanged = () => { }, options = {}) {
     let language = initialLanguage;
     const layoutDiagnostics = new Set();
     const isolated = session.fromPartition("persist:equinox-chatgpt-web-pilot");
@@ -1754,7 +1757,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             nodeIntegration: false, nodeIntegrationInWorker: false,
             nodeIntegrationInSubFrames: false, webviewTag: false,
             webSecurity: true, allowRunningInsecureContent: false,
-            spellcheck: true, devTools: false,
+            spellcheck: true, devTools: false, backgroundThrottling: false,
         },
     });
     view.setBorderRadius(0);
@@ -1794,8 +1797,8 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         }
     };
     const isProviderView = (contents, origin) => contents?.id === view.webContents.id && isChatGPTOrigin(origin);
-    isolated.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
-        if (!isProviderView(contents, requestingOrigin))
+    const checkPermission = (contents, permission, requestingOrigin, details) => {
+        if (options.worker || !isProviderView(contents, requestingOrigin))
             return false;
         if (permission === "clipboard-sanitized-write")
             return true;
@@ -1804,9 +1807,9 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
                 !!details.filePath && approvedFileWrites.has(details.filePath);
         }
         return permission === "media" && microphoneGranted && details.mediaType === "audio";
-    });
-    isolated.setPermissionRequestHandler((contents, permission, reply, details) => {
-        if (!isProviderView(contents, details.requestingUrl)) {
+    };
+    const requestPermission = (contents, permission, reply, details) => {
+        if (options.worker || !isProviderView(contents, details.requestingUrl)) {
             reply(false);
             return;
         }
@@ -1855,6 +1858,16 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             return;
         }
         void askMicrophonePermission().then(reply).catch(() => reply(false));
+    };
+    const contentsId = view.webContents.id;
+    providerPermissions.set(contentsId, { check: checkPermission, request: requestPermission });
+    isolated.setPermissionCheckHandler((contents, ...args) => providerPermissions.get(contents?.id ?? -1)?.check(contents, ...args) ?? false);
+    isolated.setPermissionRequestHandler((contents, permission, reply, details) => {
+        const policy = providerPermissions.get(contents.id);
+        if (policy)
+            policy.request(contents, permission, reply, details);
+        else
+            reply(false);
     });
     // A real file chooser can attach files; downloaded ChatGPT attachments must
     // additionally use Electron's native Save dialog rather than a silent path.
@@ -1863,7 +1876,9 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         // explicitly documents getInitiatorOrigin() as the security identity.
         // Never trust top-level WebContents alone: untrusted subframes could
         // otherwise initiate their own file downloads under ChatGPT's page.
-        if (contents.id !== view.webContents.id || !isChatGPTOrigin(contents.getURL()) ||
+        if (contents.id !== contentsId)
+            return;
+        if (options.worker || !isChatGPTOrigin(contents.getURL()) ||
             item.getInitiatorOrigin() !== CHATGPT) {
             event.preventDefault();
             return;
@@ -1872,11 +1887,25 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             title: language === "tr" ? "ChatGPT dosyasını kaydet" : "Save ChatGPT download",
         });
     };
-    isolated.on("will-download", onDownload);
+    providerDownloads.set(contentsId, onDownload);
+    if (!providerDownloadSessions.has(isolated)) {
+        providerDownloadSessions.add(isolated);
+        isolated.on("will-download", (event, item, contents) => {
+            const handler = providerDownloads.get(contents.id);
+            if (handler)
+                handler(event, item, contents);
+            else
+                event.preventDefault();
+        });
+    }
     view.setVisible(false);
     let chatVisible = false;
     let attached = false;
-    const continuity = createNativeChatContinuity(win, view.webContents, () => chatVisible, onBudget);
+    const [initialWidth = 980, initialHeight = 700] = win.getContentSize();
+    view.setBounds({ x: 0, y: 0, width: Math.max(1, initialWidth), height: Math.max(1, initialHeight) });
+    win.contentView.addChildView(view);
+    attached = true;
+    const continuity = createNativeChatContinuity(win, view.webContents, () => chatVisible, onBudget, options.worker === true, options.savedIdentity, options.onTabState);
     const syncViewBackground = () => {
         if (!view.webContents.isDestroyed())
             view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#161822" : "#f8faff");
@@ -1921,7 +1950,20 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
                 openProvider();
         });
     };
+    let workerPinnedUrl = options.worker ? options.initialUrl ?? null : null;
+    function workerRouteAllowed(value) {
+        try {
+            const url = new URL(value);
+            return url.origin === CHATGPT && !url.username && !url.password && !url.search && !url.hash &&
+                (workerPinnedUrl ? url.origin + url.pathname.replace(/\/$/u, "") === workerPinnedUrl : url.pathname === "/" || /^\/c\/[A-Za-z0-9-]{8,160}\/?$/u.test(url.pathname));
+        }
+        catch {
+            return false;
+        }
+    }
     view.webContents.setWindowOpenHandler(({ url }) => {
+        if (options.worker)
+            return { action: "deny" };
         if (url === SIGN_IN_URL) {
             openAuthentication();
             return { action: "deny" };
@@ -1935,6 +1977,10 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         return { action: "deny" };
     });
     view.webContents.on("will-navigate", (event, url) => {
+        if (options.worker && !workerRouteAllowed(url)) {
+            event.preventDefault();
+            return;
+        }
         if (url === SIGN_IN_URL) {
             event.preventDefault();
             openAuthentication();
@@ -1951,9 +1997,9 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     // A redirect is not an intentional external-link click. Block it without
     // showing an external-launch prompt.
     view.webContents.on("will-redirect", (event, url) => {
-        if (!admitted(url)) {
+        if (options.worker ? !workerRouteAllowed(url) : !admitted(url)) {
             event.preventDefault();
-            if (isEmbeddedGoogleAuth(url))
+            if (!options.worker && isEmbeddedGoogleAuth(url))
                 warnGoogleRestriction(win, language);
         }
     });
@@ -2103,10 +2149,6 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             onBudget(null);
             const wasFocused = view.webContents.isFocused();
             view.setVisible(false);
-            if (attached) {
-                win.contentView.removeChildView(view);
-                attached = false;
-            }
             if (hadPresentation)
                 void applyIdentity(false);
             if (wasFocused)
@@ -2239,18 +2281,19 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         microphoneGranted = false;
         microphonePromptOpen = false;
         approvedFileWrites.clear();
-        isolated.setPermissionCheckHandler(() => false);
-        isolated.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
-        isolated.removeListener("will-download", onDownload);
+        providerPermissions.delete(contentsId);
+        providerDownloads.delete(contentsId);
+        win.removeListener("closed", dispose);
         if (attached && !win.isDestroyed())
             win.contentView.removeChildView(view);
         if (!view.webContents.isDestroyed())
             view.webContents.close();
     };
     win.once("closed", dispose);
+    let initialUrl = options.initialUrl ?? CHATGPT + "/";
     const openProvider = () => {
         setLoadState("loading");
-        void view.webContents.loadURL(CHATGPT + "/").catch((error) => {
+        void view.webContents.loadURL(initialUrl).catch((error) => {
             // did-fail-load owns Chromium's confirmed network errors. An aborted
             // navigation can belong to a newer provider page, e.g. sign-in.
             if (error.code !== "ERR_ABORTED" && loadState === "loading")
@@ -2269,6 +2312,10 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
                 return;
             openProvider();
         },
+        workerContinuity: continuity,
+        pinWorkerConversation(url) { if (options.worker && workerRouteAllowed(url))
+            workerPinnedUrl = url; },
+        contents: view.webContents,
         returnToConversation: continuity.returnToConversation,
         currentTaskIdentity: continuity.currentTaskIdentity,
         captureBrainReview: continuity.captureBrainReview,

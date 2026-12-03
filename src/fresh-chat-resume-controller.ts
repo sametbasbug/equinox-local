@@ -26,6 +26,7 @@ type TaskRecord = {
 type BrowserState = {
   ready?:boolean;
   nativeViewVisible?: boolean;
+  nativeViewAvailable?:boolean;
   extension?: {instanceId?: string; capabilityVersions?: {freshChatResume?: number}};
   host?: {instanceId?: string};
 };
@@ -66,7 +67,7 @@ type TaskStore = {
 type FreshChatResumeControllerOptions = {
   store: TaskStore;
   browserBridge: {
-    snapshot: () => {contexts?: Record<string, BrowserState>} | null;
+    snapshot: (target?:{browserContext:string;browserInstanceId?:string}) => {contexts?: Record<string, BrowserState>} | null;
     call: (method: string, args: Record<string, unknown>, options: {context: string; timeoutMs: number}) => Promise<BrowserResult>;
   };
   autoContinueController: {resolveTarget: (preferredContext?: "agent" | "user" | "native") => Promise<SourceTarget>; resolveBoundTarget: (taskId: string) => Promise<SourceTarget>};
@@ -157,7 +158,7 @@ export function createFreshChatResumeController({
     const bound = task?.chatBinding;
     const target = bound && taskId ? await autoContinueController.resolveBoundTarget(taskId) : await autoContinueController.resolveTarget(bound?.browserContext === "agent" || bound?.browserContext === "user" ? bound.browserContext : undefined);
     if (bound && target.conversationId !== bound.conversationId) throw new Error("Fresh Chat Resume source differs from the bound task.");
-    const contextState = browserBridge.snapshot()?.contexts?.[target.browserContext];
+    const contextState = browserBridge.snapshot(target)?.contexts?.[target.browserContext];
     const freshChatResumeVersion = extensionFreshResumeVersion(contextState);
     if (freshChatResumeVersion < REQUIRED_FRESH_CHAT_RESUME_VERSION) {
       throw new Error("Fresh Chat Resume requires the current Equinox Browser extension in the selected Chrome profile.");
@@ -218,10 +219,10 @@ export function createFreshChatResumeController({
     const source = freshResume.source;
     let state;
     try {
-      const context=browserBridge.snapshot()?.contexts?.[source.browserContext];
+      const context=browserBridge.snapshot(source)?.contexts?.[source.browserContext];
       if(!context?.ready||(context.extension?.instanceId||context.host?.instanceId)!==source.browserInstanceId)throw new Error("Saved browser identity changed.");
       if (source.browserContext === "native") {
-        if (context.nativeViewVisible === false) {
+        if (context.nativeViewVisible === false&&context.nativeViewAvailable!==true) {
           quietSince.delete(resumeId);
           schedule(taskId, resumeId);
           return;

@@ -21,7 +21,7 @@ const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 
 /** Fixed isolated-world DOM operation, never a script or selector supplied by
  * the runtime, provider, renderer or MCP caller. Returns only identity/booleans. */
-function providerProbe(action: "inspect" | "focus" | "submit" | "fresh" | "return" | "brainCapture" | "brainAppend" | "workerResult", expected?: Expected): Probe {
+function providerProbe(action: "inspect" | "focus" | "submit" | "fresh" | "return" | "brainCapture" | "brainAppend" | "workerResult" | "workerSubmit", expected?: Expected): Probe {
   const last = (items: Element[]) => items.at(-1) ?? null;
   const id = (value: string | null | undefined) => {
     const token = String(value || "").trim().split(/\s+/u)[0] || "";
@@ -121,6 +121,11 @@ function providerProbe(action: "inspect" | "focus" | "submit" | "fresh" | "retur
     // Recheck the empty composer and current turn in the same DOM operation
     // that initiates the navigation. Do not discard a newly entered draft.
     if (destination === expected.freshUrl) { location.assign(destination); result.performed = true; }
+  } else if(action==="workerSubmit"&&expected.worker&&result.composerEmpty&&!composer.closest("form")?.hasAttribute("data-logged-out")){
+    composer.focus();
+    if(document.activeElement!==composer||!document.execCommand("insertText",false,expected.prompt))return result;
+    const normalized=(value:string)=>value.replace(/\s+/gu," ").trim();
+    result.performed=normalized(composer.innerText)===normalized(expected.prompt);
   } else if (action === "focus" && result.composerEmpty) {
     composer.focus(); result.performed = document.activeElement === composer;
   } else if (action === "submit" && (draft === expected.prompt || expected.worker===true&&composer.innerText.trim()===expected.prompt.trim()) && document.activeElement === composer) {
@@ -145,9 +150,9 @@ function routeIdentity(value: string): {canonicalUrl: string; conversationId: st
 }
 
 /** Bound to a single owned WebContents, with one outstanding exchange. */
-export function createNativeChatContinuity(win: BrowserWindow, contents: WebContents, isVisible: () => boolean, onBudget: (remainingMs: number | null) => void = () => {}, worker=false, savedIdentity?:{instanceId:string;tabId:number}) {
-  const instanceId = worker&&savedIdentity?savedIdentity.instanceId:"native-" + randomUUID();
-  const tabId = worker&&savedIdentity?savedIdentity.tabId:contents.id;
+export function createNativeChatContinuity(win: BrowserWindow, contents: WebContents, isVisible: () => boolean, onBudget: (remainingMs: number | null) => void = () => {}, worker=false, savedIdentity?:{instanceId:string;tabId:number}, onTabState?:(state:{title:string;working:boolean})=>void) {
+  const instanceId = savedIdentity?savedIdentity.instanceId:"native-" + randomUUID();
+  const tabId = savedIdentity?savedIdentity.tabId:contents.id;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let generation: {key: string; at: number} | null = null;
@@ -157,13 +162,13 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
   const inspectable = () => alive() && !contents.isLoadingMainFrame()
     && (() => { try {return new URL(contents.getURL()).origin === ORIGIN;} catch {return false;} })();
   const usable = () => aliveVisible() && inspectable();
-  async function probe(action: "inspect" | "focus" | "submit" | "fresh" | "return" | "brainCapture" | "brainAppend" | "workerResult" = "inspect", expected?: Expected): Promise<Probe | null> {
-    const available = action === "inspect" || action==="return" || worker&&(action==="focus"||action==="submit"||action==="workerResult") ? inspectable : usable;
+  async function probe(action: "inspect" | "focus" | "submit" | "fresh" | "return" | "brainCapture" | "brainAppend" | "workerResult" | "workerSubmit" = "inspect", expected?: Expected): Promise<Probe | null> {
+    const available = action === "inspect" || action==="return" || action==="fresh" || action==="workerSubmit" || action==="submit"&&expected?.worker || worker&&action==="workerResult" ? inspectable : usable;
     if (!available()) return null;
     const before = contents.getURL();
     try {
       const result = await contents.executeJavaScriptInIsolatedWorld(1001, [{code: "(" + providerProbe.toString() + ")(" + JSON.stringify(action) + "," + JSON.stringify(expected ?? null) + ")"}]) as Probe;
-      if (!available() || contents.getURL() !== before) return (action === "submit" || action === "fresh" || action==="return") && result?.performed ? result : null;
+      if (!available() || contents.getURL() !== before) return (action === "submit" || action === "fresh" || action==="return" || action==="workerSubmit") && result?.performed ? result : null;
       return result;
     } catch { return null; }
   }
@@ -183,8 +188,8 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
     const fail = {id: request.id, confirmed: false};
     const args = request.args;
     const source = routeIdentity(contents.getURL());
-    if (!usable() || request.instanceId !== instanceId || !/^[a-f0-9-]{36}$/u.test(request.id) || !Number.isSafeInteger(request.expiresAt)
-      || request.expiresAt <= Date.now() || request.expiresAt > Date.now() + 40_000 || !args || args.tabId !== contents.id || !source || source.canonicalUrl !== args.canonicalUrl || source.conversationId !== args.conversationId
+    if (!inspectable() || request.instanceId !== instanceId || !/^[a-f0-9-]{36}$/u.test(request.id) || !Number.isSafeInteger(request.expiresAt)
+      || request.expiresAt <= Date.now() || request.expiresAt > Date.now() + 40_000 || !args || args.tabId !== tabId || !source || source.canonicalUrl !== args.canonicalUrl || source.conversationId !== args.conversationId
       || !args.userEpoch || !args.assistantTurnKey || typeof args.prompt !== "string" || args.prompt.length > 2000
       || !/^Continue task task-[a-z0-9-]{6,80} from checkpoint [1-9][0-9]*(?: in this fresh chat)?\./u.test(args.prompt)
       || !["continuation.deliver", "resume.create"].includes(request.method)) return fail;
@@ -194,7 +199,7 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
     if (!initial || initial.canonicalUrl !== source.canonicalUrl || initial.userEpoch !== expected.userEpoch || initial.assistantTurnKey !== expected.assistantTurnKey
       || initial.generationActive || !initial.composerReady || !initial.composerEmpty) return fail;
     if (fresh) {
-      if (!source.freshUrl || Date.now() >= request.expiresAt || !usable()) return fail;
+      if (!source.freshUrl || Date.now() >= request.expiresAt || !inspectable()) return fail;
       // Same owned view and provider account; preserve the source conversation
       // in provider history. A failed transition is ambiguous and never retried.
       const navigation = await probe("fresh", {...expected, freshUrl: source.freshUrl});
@@ -210,13 +215,22 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
       }
       if (!ready) return fail;
     }
-    if (Date.now() >= request.expiresAt || !usable()) return fail;
-    const focused = await probe("focus", expected);
-    if (!focused?.performed || !usable() || Date.now() >= request.expiresAt || (!fresh && routeIdentity(contents.getURL())?.canonicalUrl !== source.canonicalUrl)) return fail;
-    // insertText targets only this WebContents, not an OS-global keyboard.
-    await contents.insertText(args.prompt);
-    if (!usable() || Date.now() >= request.expiresAt) return fail;
-    const submitted = await probe("submit", expected);
+    if (Date.now() >= request.expiresAt || !inspectable()) return fail;
+    // No OS focus or selected-tab dependency. An exact empty composer is
+    // rechecked inside the owned provider document before sending.
+    let submitted:Probe|null;
+    if(usable()){
+      // Preserve the previously working foreground delivery path.
+      const focused=await probe("focus",expected);
+      if(!focused?.performed||!usable()||Date.now()>=request.expiresAt)return fail;
+      await contents.insertText(args.prompt);
+      submitted=await probe("submit",{...expected,worker:true});
+    }else{
+      const inserted=await probe("workerSubmit",{...expected,worker:true});
+      if(!inserted?.performed)return fail;
+      await delay(120);
+      submitted=await probe("submit",{...expected,worker:true});
+    }
     if (!submitted?.performed) return fail;
     const deadline = Math.min(request.expiresAt - 200, Date.now() + (fresh ? 15_000 : 5_000));
     // After submission, confirm the receipt even if the local view is hidden.
@@ -227,7 +241,7 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
       const route = routeIdentity(contents.getURL());
       if (state && route && state.conversationId === route.conversationId && state.canonicalUrl === route.canonicalUrl && state.userEpoch && state.userEpoch !== expected.userEpoch && state.lastUserMatches) {
         if (!fresh && route.canonicalUrl === source.canonicalUrl) return {id: request.id, confirmed: true};
-        if (fresh && route.conversationId !== source.conversationId && route.scope === source.scope) return {id: request.id, confirmed: true, destinationTabId: contents.id, destinationConversationId: route.conversationId, destinationCanonicalUrl: route.canonicalUrl};
+        if (fresh && route.conversationId !== source.conversationId && route.scope === source.scope) return {id: request.id, confirmed: true, destinationTabId: tabId, destinationConversationId: route.conversationId, destinationCanonicalUrl: route.canonicalUrl};
       }
       if (!fresh && route?.canonicalUrl !== source.canonicalUrl) return fail;
       if (fresh && route && route.scope !== source.scope) return fail;
@@ -240,6 +254,10 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
     try {
       const state = await observe();
       if (stopped) return;
+      if(onTabState){
+        const snapshot=state??await probe();
+        if(snapshot)onTabState({title:state?.title??"New chat",working:snapshot.generationActive});
+      }
       // Only metadata from the exact currently observed provider route is
       // projected through the existing authenticated shell exchange.
       const requestEvidence=state&&state.conversationId===routeIdentity(contents.getURL())?.conversationId
@@ -278,11 +296,9 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
       if(!initial||Date.now()>=deadline)return refused;
       const expected:Expected={...(start?{home:"root"}:{canonicalUrl:initial.canonicalUrl!}),
         userEpoch:initial.userEpoch,assistantTurnKey:initial.assistantTurnKey,prompt:text,expiresAt:deadline,worker:true};
-      const focused=await probe("focus",expected);
-      if(!focused?.performed||Date.now()>=deadline)return refused;
-      // Exact WebContents insertion, not a global keyboard event. Never
-      // retry a click when the navigation or its receipt is ambiguous.
-      await contents.insertText(text);
+      const inserted=await probe("workerSubmit",expected);
+      if(!inserted?.performed)return ambiguous;
+      await delay(120);
       const submitted=await probe("submit",expected);
       if(!submitted?.performed)return ambiguous;
       while(Date.now()<expiresAt-1500&&alive()){
@@ -322,6 +338,12 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
       if(!worker)return false;
       const state=await probe();
       return Boolean(state?.canonicalUrl&&!state.generationActive&&state.composerReady&&state.composerEmpty);
+    },
+    tabIdentity(){
+      if(!inspectable())return null;
+      const route=routeIdentity(contents.getURL());
+      return route?{browserContext:"native",browserInstanceId:instanceId,tabId,
+        conversationId:route.conversationId,canonicalUrl:route.canonicalUrl}:null;
     },
     currentTaskIdentity(){
       if(!(worker?inspectable():usable())||contents.isLoadingMainFrame())return null;

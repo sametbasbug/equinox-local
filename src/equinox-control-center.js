@@ -546,7 +546,89 @@ function syncEmbeddedChatLayout() {
             renderChatLoadState("failed");
     });
 }
+function bindAssistantTabs() {
+    const bridge = window.equinoxShell;
+    if (!bridge?.assistantTabs)
+        return;
+    const host = $("assistant-tabs"), add = document.getElementById("assistant-tab-new");
+    let pending = false;
+    function render(snapshot) {
+        if (!snapshot || !Array.isArray(snapshot.tabs))
+            return;
+        const existing = new Map([...host.children].map(child => [child.dataset.tabId, child]));
+        const wanted = new Set(snapshot.tabs.map(tab => tab.id));
+        for (const [id, child] of existing)
+            if (!id || !wanted.has(id))
+                child.remove();
+        for (const tab of snapshot.tabs) {
+            let row = existing.get(tab.id);
+            if (!row) {
+                row = document.createElement("div");
+                row.className = "assistant-tab";
+                row.dataset.tabId = tab.id;
+                const select = document.createElement("button");
+                select.type = "button";
+                select.className = "assistant-tab-select";
+                select.setAttribute("role", "tab");
+                const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                icon.setAttribute("viewBox", "0 0 24 24");
+                icon.setAttribute("fill", "none");
+                icon.setAttribute("stroke", "currentColor");
+                icon.setAttribute("stroke-width", "1.6");
+                icon.classList.add("assistant-tab-icon");
+                icon.setAttribute("aria-hidden", "true");
+                const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+                path.setAttribute("d", tab.worker ? "M8 5h8v5H8zM5 10h14v8H5zM9 18v2m6-2v2M9 14h1m4 0h1" : "M20 11a8 8 0 0 1-8 8H5l1.5-4A8 8 0 1 1 20 11Z");
+                icon.append(path);
+                const label = document.createElement("span");
+                label.className = "assistant-tab-label";
+                const dot = document.createElement("span");
+                dot.className = "assistant-tab-working";
+                dot.hidden = true;
+                select.append(icon, label, dot);
+                const close = document.createElement("button");
+                close.type = "button";
+                close.className = "assistant-tab-close";
+                close.textContent = "×";
+                select.addEventListener("click", () => void action("select", tab.id));
+                close.addEventListener("click", () => void action("close", tab.id));
+                row.append(select, close);
+                host.append(row);
+            }
+            const selected = tab.id === snapshot.activeId;
+            row.classList.toggle("is-active", selected);
+            const select = row.querySelector("button"), label = row.querySelector(".assistant-tab-label"), dot = row.querySelector(".assistant-tab-working"), close = row.querySelector(".assistant-tab-close");
+            const title = tab.title === "New chat" ? localizeUiText("New chat") : tab.title;
+            label.textContent = title;
+            select.title = title;
+            select.setAttribute("aria-selected", String(selected));
+            dot.hidden = !tab.working;
+            dot.style.display = tab.working ? "block" : "none";
+            close.title = localizeUiText("Close tab");
+            close.setAttribute("aria-label", localizeUiText("Close tab") + ": " + title);
+        }
+        add.disabled = snapshot.tabs.length >= 24;
+        add.title = localizeUiText("New tab");
+        add.setAttribute("aria-label", add.title);
+    }
+    async function action(action, id) {
+        if (pending)
+            return;
+        pending = true;
+        try {
+            render(await bridge.assistantTabs({ action, ...(id ? { id } : {}) }));
+        }
+        catch { /* The selected native conversation remains intact. */ }
+        finally {
+            pending = false;
+        }
+    }
+    bridge.onAssistantTabs(render);
+    add.addEventListener("click", () => void action("new"));
+    void bridge.assistantTabs({ action: "list" }).then(render).catch(() => { });
+}
 function bindEmbeddedChatLayout() {
+    bindAssistantTabs();
     const unsubscribeStatus = window.equinoxShell?.onEmbeddedChatStatus(value => {
         chatStatusRevision += 1;
         renderChatLoadState(value);

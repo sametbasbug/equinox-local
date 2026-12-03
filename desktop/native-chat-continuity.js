@@ -134,6 +134,13 @@ function providerProbe(action, expected) {
             result.performed = true;
         }
     }
+    else if (action === "workerSubmit" && expected.worker && result.composerEmpty && !composer.closest("form")?.hasAttribute("data-logged-out")) {
+        composer.focus();
+        if (document.activeElement !== composer || !document.execCommand("insertText", false, expected.prompt))
+            return result;
+        const normalized = (value) => value.replace(/\s+/gu, " ").trim();
+        result.performed = normalized(composer.innerText) === normalized(expected.prompt);
+    }
     else if (action === "focus" && result.composerEmpty) {
         composer.focus();
         result.performed = document.activeElement === composer;
@@ -166,9 +173,9 @@ function routeIdentity(value) {
     }
 }
 /** Bound to a single owned WebContents, with one outstanding exchange. */
-export function createNativeChatContinuity(win, contents, isVisible, onBudget = () => { }, worker = false, savedIdentity) {
-    const instanceId = worker && savedIdentity ? savedIdentity.instanceId : "native-" + randomUUID();
-    const tabId = worker && savedIdentity ? savedIdentity.tabId : contents.id;
+export function createNativeChatContinuity(win, contents, isVisible, onBudget = () => { }, worker = false, savedIdentity, onTabState) {
+    const instanceId = savedIdentity ? savedIdentity.instanceId : "native-" + randomUUID();
+    const tabId = savedIdentity ? savedIdentity.tabId : contents.id;
     let stopped = false;
     let timer = null;
     let generation = null;
@@ -184,14 +191,14 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
         } })();
     const usable = () => aliveVisible() && inspectable();
     async function probe(action = "inspect", expected) {
-        const available = action === "inspect" || action === "return" || worker && (action === "focus" || action === "submit" || action === "workerResult") ? inspectable : usable;
+        const available = action === "inspect" || action === "return" || action === "fresh" || action === "workerSubmit" || action === "submit" && expected?.worker || worker && action === "workerResult" ? inspectable : usable;
         if (!available())
             return null;
         const before = contents.getURL();
         try {
             const result = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: "(" + providerProbe.toString() + ")(" + JSON.stringify(action) + "," + JSON.stringify(expected ?? null) + ")" }]);
             if (!available() || contents.getURL() !== before)
-                return (action === "submit" || action === "fresh" || action === "return") && result?.performed ? result : null;
+                return (action === "submit" || action === "fresh" || action === "return" || action === "workerSubmit") && result?.performed ? result : null;
             return result;
         }
         catch {
@@ -219,8 +226,8 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
         const fail = { id: request.id, confirmed: false };
         const args = request.args;
         const source = routeIdentity(contents.getURL());
-        if (!usable() || request.instanceId !== instanceId || !/^[a-f0-9-]{36}$/u.test(request.id) || !Number.isSafeInteger(request.expiresAt)
-            || request.expiresAt <= Date.now() || request.expiresAt > Date.now() + 40_000 || !args || args.tabId !== contents.id || !source || source.canonicalUrl !== args.canonicalUrl || source.conversationId !== args.conversationId
+        if (!inspectable() || request.instanceId !== instanceId || !/^[a-f0-9-]{36}$/u.test(request.id) || !Number.isSafeInteger(request.expiresAt)
+            || request.expiresAt <= Date.now() || request.expiresAt > Date.now() + 40_000 || !args || args.tabId !== tabId || !source || source.canonicalUrl !== args.canonicalUrl || source.conversationId !== args.conversationId
             || !args.userEpoch || !args.assistantTurnKey || typeof args.prompt !== "string" || args.prompt.length > 2000
             || !/^Continue task task-[a-z0-9-]{6,80} from checkpoint [1-9][0-9]*(?: in this fresh chat)?\./u.test(args.prompt)
             || !["continuation.deliver", "resume.create"].includes(request.method))
@@ -232,7 +239,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             || initial.generationActive || !initial.composerReady || !initial.composerEmpty)
             return fail;
         if (fresh) {
-            if (!source.freshUrl || Date.now() >= request.expiresAt || !usable())
+            if (!source.freshUrl || Date.now() >= request.expiresAt || !inspectable())
                 return fail;
             // Same owned view and provider account; preserve the source conversation
             // in provider history. A failed transition is ambiguous and never retried.
@@ -255,16 +262,26 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             if (!ready)
                 return fail;
         }
-        if (Date.now() >= request.expiresAt || !usable())
+        if (Date.now() >= request.expiresAt || !inspectable())
             return fail;
-        const focused = await probe("focus", expected);
-        if (!focused?.performed || !usable() || Date.now() >= request.expiresAt || (!fresh && routeIdentity(contents.getURL())?.canonicalUrl !== source.canonicalUrl))
-            return fail;
-        // insertText targets only this WebContents, not an OS-global keyboard.
-        await contents.insertText(args.prompt);
-        if (!usable() || Date.now() >= request.expiresAt)
-            return fail;
-        const submitted = await probe("submit", expected);
+        // No OS focus or selected-tab dependency. An exact empty composer is
+        // rechecked inside the owned provider document before sending.
+        let submitted;
+        if (usable()) {
+            // Preserve the previously working foreground delivery path.
+            const focused = await probe("focus", expected);
+            if (!focused?.performed || !usable() || Date.now() >= request.expiresAt)
+                return fail;
+            await contents.insertText(args.prompt);
+            submitted = await probe("submit", { ...expected, worker: true });
+        }
+        else {
+            const inserted = await probe("workerSubmit", { ...expected, worker: true });
+            if (!inserted?.performed)
+                return fail;
+            await delay(120);
+            submitted = await probe("submit", { ...expected, worker: true });
+        }
         if (!submitted?.performed)
             return fail;
         const deadline = Math.min(request.expiresAt - 200, Date.now() + (fresh ? 15_000 : 5_000));
@@ -281,7 +298,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
                 if (!fresh && route.canonicalUrl === source.canonicalUrl)
                     return { id: request.id, confirmed: true };
                 if (fresh && route.conversationId !== source.conversationId && route.scope === source.scope)
-                    return { id: request.id, confirmed: true, destinationTabId: contents.id, destinationConversationId: route.conversationId, destinationCanonicalUrl: route.canonicalUrl };
+                    return { id: request.id, confirmed: true, destinationTabId: tabId, destinationConversationId: route.conversationId, destinationCanonicalUrl: route.canonicalUrl };
             }
             if (!fresh && route?.canonicalUrl !== source.canonicalUrl)
                 return fail;
@@ -298,6 +315,11 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             const state = await observe();
             if (stopped)
                 return;
+            if (onTabState) {
+                const snapshot = state ?? await probe();
+                if (snapshot)
+                    onTabState({ title: state?.title ?? "New chat", working: snapshot.generationActive });
+            }
             // Only metadata from the exact currently observed provider route is
             // projected through the existing authenticated shell exchange.
             const requestEvidence = state && state.conversationId === routeIdentity(contents.getURL())?.conversationId
@@ -351,12 +373,10 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
                 return refused;
             const expected = { ...(start ? { home: "root" } : { canonicalUrl: initial.canonicalUrl }),
                 userEpoch: initial.userEpoch, assistantTurnKey: initial.assistantTurnKey, prompt: text, expiresAt: deadline, worker: true };
-            const focused = await probe("focus", expected);
-            if (!focused?.performed || Date.now() >= deadline)
-                return refused;
-            // Exact WebContents insertion, not a global keyboard event. Never
-            // retry a click when the navigation or its receipt is ambiguous.
-            await contents.insertText(text);
+            const inserted = await probe("workerSubmit", expected);
+            if (!inserted?.performed)
+                return ambiguous;
+            await delay(120);
             const submitted = await probe("submit", expected);
             if (!submitted?.performed)
                 return ambiguous;
@@ -403,6 +423,13 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
                 return false;
             const state = await probe();
             return Boolean(state?.canonicalUrl && !state.generationActive && state.composerReady && state.composerEmpty);
+        },
+        tabIdentity() {
+            if (!inspectable())
+                return null;
+            const route = routeIdentity(contents.getURL());
+            return route ? { browserContext: "native", browserInstanceId: instanceId, tabId,
+                conversationId: route.conversationId, canonicalUrl: route.canonicalUrl } : null;
         },
         currentTaskIdentity() {
             if (!(worker ? inspectable() : usable()) || contents.isLoadingMainFrame())

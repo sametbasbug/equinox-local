@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Use one Assistant conversation tab strip for ordinary chats and native workers, keeping independent background conversations and exact tab-scoped continuation delivery. Remove separate worker windows.
+
 - Include compiled native desktop modules automatically during packaging, preventing missing-module startup failures when new Assistant modules are added.
 
 - Add app-owned native worker conversations with exact per-view identity, task lifecycle cleanup, explicit model/effort controls, and root-family-scoped agent control and final-result reads. Live provider correlation and Reviewer Agent remain open.

@@ -1,12 +1,10 @@
-import { BrowserWindow, WebContentsView, nativeTheme, session } from "electron";
+import type { createEmbeddedChat } from "./embedded-chat.js";
 import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { exchangeNativeWorker } from "./control-client.js";
-import { createNativeChatContinuity } from "./native-chat-continuity.js";
 import { selectNativeWorkerModel } from "./native-worker-model.js";
 
 type Binding={browserContext:string;browserInstanceId:string;tabId:number;conversationId:string;canonicalUrl:string};
-type Command={id:string;taskId:string;method:"start"|"send"|"sleep"|"read";expiresAt:number;text?:string;binding?:Binding;modelChoice?:string;effortLevel?:number};
+type Command={id:string;taskId:string;method:"start"|"send"|"sleep"|"read";expiresAt:number;text?:string;binding?:Binding;modelChoice?:string;effortLevel?:number;title?:string};
 type Receipt={id:string;outcome:"confirmed"|"not_started"|"ambiguous";binding?:Binding;result?:unknown};
 const TASK=/^task-[a-z0-9-]{6,80}$/u;
 const INSTANCE=/^native-[a-f0-9-]{36}$/u;
@@ -19,72 +17,39 @@ const validBinding=(value:Binding|undefined):value is Binding=>{
 };
 const equal=(a:Binding|null,b:Binding|undefined)=>Boolean(a&&b&&a.browserContext===b.browserContext&&a.browserInstanceId===b.browserInstanceId&&a.tabId===b.tabId&&a.conversationId===b.conversationId&&a.canonicalUrl===b.canonicalUrl);
 
-/** Worker views are owned by this Electron application, never Chrome.
- * The primary Assistant and worker views share the existing sign-in session.
- * Remote pages receive no privileged preload or local IPC. */
-export function createNativeWorkerViews(){
+type ChatView=ReturnType<typeof createEmbeddedChat>;
+type TabHost={
+  create:(taskId:string,binding?:Binding,title?:string)=>ChatView|null;
+  remove:(taskId:string)=>void;
+  select:(taskId:string)=>boolean;
+};
+/** Worker commands use the same Assistant tab host as ordinary chats. */
+export function createNativeWorkerViews(host:TabHost){
   const controllerId="native-"+randomUUID();
-  const views=new Map<string,{window:BrowserWindow;view:WebContentsView;continuity:ReturnType<typeof createNativeChatContinuity>;dispose:()=>void;loaded:Promise<boolean>;pin:(url:string)=>void}>();
+  const views=new Map<string,{view:ChatView;continuity:ChatView["workerContinuity"];dispose:()=>void;loaded:Promise<boolean>}>();
   const busy=new Set<string>(),receipts:Receipt[]=[];
   const closeAfterReceipt=new Map<string,string>();
-  const ownedContents=new Set<number>();
   let stopped=false,timer:ReturnType<typeof setTimeout>|undefined;
-  const ownedSession=session.fromPartition("persist:equinox-chatgpt-web-pilot");
-  ownedSession.setUserAgent(ownedSession.getUserAgent().replace(/\sElectron\/[^\s]+(?=\s|$)/,""));
-  const denyDownload=(event:Electron.Event,_item:Electron.DownloadItem,source:Electron.WebContents)=>{
-    if(ownedContents.has(source.id))event.preventDefault();
-  };
-  ownedSession.on("will-download",denyDownload);
-  function create(taskId:string,binding?:Binding){
+  function create(taskId:string,binding?:Binding,title?:string){
     if(stopped||views.size>=24||views.has(taskId))return null;
-    const win=new BrowserWindow({title:"Equinox Local · Worker",show:false,width:980,height:760,minWidth:500,minHeight:440,
-      backgroundColor:nativeTheme.shouldUseDarkColors?"#161822":"#f8faff",autoHideMenuBar:true,
-      webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,devTools:false}});
-    win.setMenuBarVisibility(false);
-    const view=new WebContentsView({webPreferences:{
-      preload:fileURLToPath(new URL("./chatgpt-commentary-preload.cjs",import.meta.url)),
-      session:ownedSession,sandbox:true,contextIsolation:true,nodeIntegration:false,nodeIntegrationInWorker:false,
-      nodeIntegrationInSubFrames:false,webviewTag:false,webSecurity:true,allowRunningInsecureContent:false,
-      spellcheck:true,devTools:false,backgroundThrottling:false,
-    }});
-    const resize=()=>{if(!win.isDestroyed()){const [width,height]=win.getContentSize();view.setBounds({x:0,y:0,width:Math.max(1,width??1),height:Math.max(1,height??1)});}};
-    win.contentView.addChildView(view);resize();win.on("resize",resize);
-    view.setBackgroundColor(nativeTheme.shouldUseDarkColors?"#161822":"#f8faff");
-    const contents=view.webContents;
-    const contentsId=contents.id;
-    ownedContents.add(contentsId);
-    let pinned=binding?.canonicalUrl??null;
-    // Worker is a dedicated conversation, not an unrestricted browser.
-    // Cross-origin navigation, popups and downloads never open externally.
-    const allowed=(url:string)=>{
-      try{const u=new URL(url);return u.origin===ORIGIN&&!u.username&&!u.password&&!u.search&&!u.hash&&
-        (pinned?u.origin+u.pathname.replace(/\/$/u,"")===pinned:(u.pathname==="/"||/^\/c\/[A-Za-z0-9-]{8,160}\/?$/u.test(u.pathname)));}catch{return false;}
-    };
-    contents.setWindowOpenHandler(()=>({action:"deny"}));
-    contents.on("will-navigate",(event,url)=>{if(!allowed(url))event.preventDefault();});
-    contents.on("will-redirect",(event,url)=>{if(!allowed(url))event.preventDefault();});
-    contents.on("will-attach-webview",event=>event.preventDefault());
-    const continuity=createNativeChatContinuity(win,contents,()=>win.isVisible(),()=>{},true,
-      binding?{instanceId:binding.browserInstanceId,tabId:binding.tabId}:undefined);
-    let disposed=false;
-    const dispose=()=>{
-      if(disposed)return;disposed=true;views.delete(taskId);continuity.dispose();
-      ownedContents.delete(contentsId);
-      if(!contents.isDestroyed())contents.close();
-      if(!win.isDestroyed())win.destroy();
-    };
-    win.on("close",event=>{if(!disposed){event.preventDefault();win.hide();}});
-    win.on("closed",dispose);
-    contents.on("render-process-gone",dispose);
-    const loaded=contents.loadURL(binding?.canonicalUrl??ORIGIN+"/").then(()=>true,()=>false);
-    const entry={window:win,view,continuity,dispose,loaded,pin:(url:string)=>{pinned=url;}};views.set(taskId,entry);
+    const view=host.create(taskId,binding,title);
+    if(!view)return null;
+    const contents=view.contents;
+    const loaded=new Promise<boolean>(resolve=>{
+      if(!contents.isLoadingMainFrame()&&contents.getURL().startsWith(ORIGIN)){resolve(true);return;}
+      const done=()=>{contents.removeListener("did-finish-load",done);contents.removeListener("destroyed",gone);resolve(!contents.isDestroyed());};
+      const gone=()=>{contents.removeListener("did-finish-load",done);resolve(false);};
+      contents.once("did-finish-load",done);contents.once("destroyed",gone);
+    });
+    const entry={view,continuity:view.workerContinuity,dispose:()=>{views.delete(taskId);host.remove(taskId);},loaded};
+    views.set(taskId,entry);
     return entry;
   }
   async function get(taskId:string,binding:Binding,expiresAt:number){
     const existing=views.get(taskId);
     const entry=existing??create(taskId,binding);
     if(!entry)return null;
-    while(Date.now()<expiresAt&&!stopped&&!entry.window.isDestroyed()){
+    while(Date.now()<expiresAt&&!stopped&&!entry.view.contents.isDestroyed()){
       if(equal(entry.continuity.currentTaskIdentity(),binding))return entry;
       await wait(200);
     }
@@ -103,19 +68,18 @@ export function createNativeWorkerViews(){
         if(views.has(command.taskId)||typeof command.text!=="string"||!command.text.trim()||command.text.length>4000)return refused;
         if(command.modelChoice!==undefined&&(typeof command.modelChoice!=="string"||!command.modelChoice.trim()||command.modelChoice.length>80)||
           command.effortLevel!==undefined&&(!command.modelChoice||!Number.isInteger(command.effortLevel)||command.effortLevel<0||command.effortLevel>12))return refused;
-        entry=create(command.taskId);
+        entry=create(command.taskId,undefined,typeof command.title==="string"?command.title.slice(0,160):undefined);
         if(!entry||!await Promise.race([entry.loaded,wait(Math.max(0,Math.min(15_000,command.expiresAt-Date.now()-5000))).then(()=>false)]))return refused;
         if(command.modelChoice){
-          const ok=await entry.view.webContents.executeJavaScriptInIsolatedWorld(1001,[{code:"("+selectNativeWorkerModel.toString()+")("+JSON.stringify(command.modelChoice)+","+JSON.stringify(command.effortLevel??null)+","+Math.min(Date.now()+12_000,command.expiresAt-25_000)+")"}]).catch(()=>false);
+          const ok=await entry.view.contents.executeJavaScriptInIsolatedWorld(1001,[{code:"("+selectNativeWorkerModel.toString()+")("+JSON.stringify(command.modelChoice)+","+JSON.stringify(command.effortLevel??null)+","+Math.min(Date.now()+12_000,command.expiresAt-25_000)+")"}]).catch(()=>false);
           if(ok!==true)return refused;
         }
         attempted=true;
         const result=await entry.continuity.sendWorkerText(command.text,command.expiresAt,true);
         if(result.outcome==="not_started")attempted=false;
-        if(result.outcome==="confirmed"&&result.binding)entry.pin(result.binding.canonicalUrl);
         // An ambiguous send is never repeated or silently discarded. The
         // owned view remains available to the human for inspection.
-        if(result.outcome==="ambiguous"&&!entry.window.isDestroyed())entry.window.showInactive();
+        if(result.outcome==="confirmed"&&result.binding)entry.view.pinWorkerConversation(result.binding.canonicalUrl);
         return {id:command.id,...result};
       }
       if(!validBinding(command.binding)||!["send","sleep","read"].includes(command.method))return refused;
@@ -164,12 +128,13 @@ export function createNativeWorkerViews(){
   }
   void tick();
   return {
+    close(taskId:string){if(busy.has(taskId))return false;const entry=views.get(taskId);if(!entry)return false;entry.dispose();return true;},
     async show(taskId:string,binding:Binding){
       if(stopped||busy.has(taskId)||!TASK.test(taskId)||!validBinding(binding))return false;
       const entry=await get(taskId,binding,Date.now()+15_000);
       if(!entry)return false;
-      entry.window.show();entry.window.focus();return true;
+      return host.select(taskId);
     },
-    dispose(){stopped=true;clearTimeout(timer);for(const entry of views.values())entry.dispose();receipts.length=0;closeAfterReceipt.clear();ownedSession.removeListener("will-download",denyDownload);},
+    dispose(){stopped=true;clearTimeout(timer);for(const entry of views.values())entry.dispose();receipts.length=0;closeAfterReceipt.clear();},
   };
 }

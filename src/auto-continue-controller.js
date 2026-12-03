@@ -221,7 +221,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         }
         if (preferredContext && binding.browserContext !== preferredContext)
             throw new Error("The task is bound to another ChatGPT context. Use task_rebind_chat with the explicit context while the intended conversation is generating, then arm again.");
-        const snapshot = browserBridge.snapshot();
+        const snapshot = browserBridge.snapshot(binding);
         const contextState = snapshot?.contexts?.[binding.browserContext];
         if (!contextState?.ready)
             throw new Error("The task's bound ChatGPT browser context is not connected.");
@@ -233,7 +233,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         const autoContinueVersion = extensionAutoContinueVersion(contextState);
         if (autoContinueVersion < REQUIRED_AUTO_CONTINUE_VERSION)
             throw new Error("The task's bound browser needs the current Equinox Browser Auto Continue capability.");
-        if (scheduledOccurrenceId && contextState.nativeViewVisible === false)
+        if (scheduledOccurrenceId && contextState.nativeViewVisible === false && contextState.nativeViewAvailable !== true)
             throw new Error("The bound native Chat conversation is not visible.");
         let tabId = binding.tabId;
         let canonicalUrl = binding.canonicalUrl;
@@ -273,7 +273,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         if (!inspected?.userEpoch || !inspected?.assistantTurnKey)
             throw new Error("The task's bound ChatGPT conversation does not expose a complete turn identity yet.");
         if (scheduledOccurrenceId) {
-            const live = browserBridge.snapshot()?.contexts?.[binding.browserContext];
+            const live = browserBridge.snapshot(binding)?.contexts?.[binding.browserContext];
             if (!matchesScheduledTab() || !live?.ready || (live.extension?.instanceId || live.host?.instanceId) !== instanceId)
                 throw new Error("The scheduled ChatGPT conversation changed during inspection.");
             canonicalUrl = inspected.canonicalUrl;
@@ -389,7 +389,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             const deadline = restartReconnectUntil.get(continuationId) ?? 0;
             if (now() >= deadline || stopped || agentControl.snapshot().paused)
                 return false;
-            const current = browserBridge.snapshot()?.contexts?.[target.browserContext];
+            const current = browserBridge.snapshot(target)?.contexts?.[target.browserContext];
             const identity = current?.extension?.instanceId || current?.host?.instanceId;
             if (current?.ready && identity && identity !== target.browserInstanceId)
                 return false;
@@ -403,7 +403,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         };
         let state;
         try {
-            const context = browserBridge.snapshot()?.contexts?.[target.browserContext];
+            const context = browserBridge.snapshot(target)?.contexts?.[target.browserContext];
             const liveInstance = context?.extension?.instanceId || context?.host?.instanceId;
             if (!context?.ready || !liveInstance) {
                 if (waitForRestartBrowser())
@@ -415,7 +415,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             if (target.browserContext === "native") {
                 // A local navigation, dialog or minimize does not change the bound
                 // conversation. Wait on this exact live view, never a stale fallback.
-                if (context.nativeViewVisible === false) {
+                if (context.nativeViewVisible === false && context.nativeViewAvailable !== true) {
                     if (queuedSteeringArm) {
                         await cancelForReason(taskId, continuationId, "browser_target_unavailable");
                         return;
@@ -429,7 +429,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
                 state = await callContext(target.browserContext, "continuation.inspect", { tabId: target.tabId });
             }
             catch (error) {
-                const current = browserBridge.snapshot()?.contexts?.[target.browserContext];
+                const current = browserBridge.snapshot(target)?.contexts?.[target.browserContext];
                 const sameConnection = current?.ready && (current.extension?.instanceId || current.host?.instanceId) === target.browserInstanceId;
                 if (target.browserContext === "native" || !(error instanceof Error) || error.message !== "Equinox Browser command timed out: continuation.inspect" ||
                     !sameConnection || inspectRetries.has(continuationId) || stopped || agentControl.snapshot().paused ||
@@ -439,7 +439,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
                 quietSince.delete(continuationId);
                 emit({ component: "auto-continue", type: "continuation.inspect_retry", severity: "info", status: "recovering", message: "Retrying one timed-out read on the exact bound browser.", details: { taskId } });
                 state = await callContext(target.browserContext, "continuation.inspect", { tabId: target.tabId }, 1500);
-                const after = browserBridge.snapshot()?.contexts?.[target.browserContext];
+                const after = browserBridge.snapshot(target)?.contexts?.[target.browserContext];
                 if (!after?.ready || (after.extension?.instanceId || after.host?.instanceId) !== target.browserInstanceId)
                     throw new Error("Bound browser identity changed.");
                 if (state?.conversationId === target.conversationId && state.canonicalUrl === target.canonicalUrl && state.tabId === target.tabId &&
@@ -544,8 +544,8 @@ export function createAutoContinueController({ store, browserBridge, agentContro
                 const eligible = current?.revision === reservation.schedule.revision && scheduledArmCanRun(current) &&
                     current.last?.status === "reserved" && current.last.armId === continuationId &&
                     live.continuation?.continuationId === continuationId && live.continuation.status === "delivering";
-                const context = browserBridge.snapshot()?.contexts?.[target.browserContext];
-                if (!eligible || stopped || agentControl.snapshot().paused || !context?.ready || context.nativeViewVisible === false ||
+                const context = browserBridge.snapshot(target)?.contexts?.[target.browserContext];
+                if (!eligible || stopped || agentControl.snapshot().paused || !context?.ready || (context.nativeViewVisible === false && context.nativeViewAvailable !== true) ||
                     (context.extension?.instanceId || context.host?.instanceId) !== target.browserInstanceId) {
                     await store.settleScheduledBeforeDispatch(taskId, continuationId, reservation.schedule.revision, eligible);
                     return;
@@ -644,8 +644,8 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             const taskId = taskIds[(steeringCursor + i) % taskIds.length];
             try {
                 const task = await store.readInternal(taskId);
-                const context = task.chatBinding && browserBridge.snapshot().contexts?.[task.chatBinding.browserContext];
-                if (!context?.ready || context.nativeViewVisible === false)
+                const context = task.chatBinding && browserBridge.snapshot(task.chatBinding).contexts?.[task.chatBinding.browserContext];
+                if (!context?.ready || (context.nativeViewVisible === false && context.nativeViewAvailable !== true))
                     continue;
                 await armWithResolver({ taskId, expectedRevision: task.checkpointRevision, steeringOnly: true,
                     resolver: id => resolveBoundTarget(id, undefined, true, true, true) });

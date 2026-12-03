@@ -76,6 +76,14 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
             }
         },
         requestJson: (request) => ipcRenderer.invoke("equinox-shell:control-request", request),
+        assistantTabs: (value) => ipcRenderer.invoke("equinox-shell:assistant-tabs", value),
+        onAssistantTabs: (callback) => {
+            if (typeof callback !== "function")
+                return () => { };
+            const listener = (_event, value) => callback(value);
+            ipcRenderer.on("equinox-shell:assistant-tabs", listener);
+            return () => ipcRenderer.removeListener("equinox-shell:assistant-tabs", listener);
+        },
         setEmbeddedChatBounds: (bounds) => ipcRenderer.invoke("equinox-shell:embedded-chat-layout", bounds),
         retryEmbeddedChat: () => ipcRenderer.invoke("equinox-shell:embedded-chat-retry"),
         onEmbeddedChatStatus: (callback) => {

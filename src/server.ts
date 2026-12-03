@@ -1569,7 +1569,7 @@ function observeBrainBrowserTurn(browserContext:string,target:RuntimeBoundary) {
   observeBrainTurn("user",target.conversationId,target.userEpoch);
 }
 
-const continuityBridge = nativeChatChannel.adapt(equinoxBrowserBridge);
+const continuityBridge = nativeChatChannel.adapt(equinoxBrowserBridge,()=>invocationMetricContext.getStore()?.providerRequestId??null);
 
 // Reuse this invocation's existing turn probe. Never infer task ownership
 // from a tool argument, project, title, recency or stale cached observation.
@@ -1990,7 +1990,7 @@ async function startManagedTaskChat(input:RuntimeBoundary,localWorkerAction=fals
     agentControl.assertMutationAllowed("managed_chat_start");
     startedCall=true;
     const result=worker?await nativeChatChannel.workerCall({taskId,method:"start",
-      text:options.initialMessage,modelChoice:worker.modelChoice,effortLevel:worker.effortLevel})
+      text:options.initialMessage,title:worker.title,modelChoice:worker.modelChoice,effortLevel:worker.effortLevel})
       :await telegramChatBridgeController.startTaskChat(options);
     if(result?.confirmed!==true||!result.binding)throw new Error("Managed chat start could not be confirmed.");
     await taskCapsuleStore.settleManagedChat({taskId,operationId,outcome:"confirmed",binding:result.binding});
