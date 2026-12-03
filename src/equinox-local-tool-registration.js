@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z as schemaZ } from "zod";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 function createGuardedInvocation({ name, config, handler, options, exposeToMcp, beforeHandler, errorResult, runtimeRestartGuardError, agentControl, noteManagedAgentCommand, }) {
     return async (...args) => {
         const restartGuardError = runtimeRestartGuardError(name);
@@ -24,8 +25,9 @@ function createGuardedInvocation({ name, config, handler, options, exposeToMcp, 
 }
 // Count executions inside the replay guard, not duplicate MCP deliveries.
 // The callback receives only fixed tool/operation names and numeric metadata.
-// The provider does not supply a trusted MCP caller conversation ID. The
-// server may attach only an independently observed exact task association.
+// A provider workflow ID is not a conversation on its own. Only an
+// independently observed exact native ownership join can establish one.
+// Keep the ingress ID in invocation-local memory, not event payloads.
 export const invocationMetricContext = new AsyncLocalStorage();
 function normalizeInvocationOutcome(result, operation, input) {
     if (!result || typeof result !== "object")
@@ -120,7 +122,7 @@ function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, onI
         toolName: name,
         input: args[0],
         extra: args[1],
-        invoke: async () => invocationMetricContext.run({}, async () => {
+        invoke: async () => invocationMetricContext.run({ providerRequestId: providerRequestIdFromExtra(args[1]) }, async () => {
             const started = performance.now();
             let outcome = "uncertain";
             let payloadBytes = null;

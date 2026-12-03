@@ -6,6 +6,7 @@ import {createWorkspaceTerminalDock} from "./workspace-terminal-dock.js";
 import {createWorkspaceReview} from "./workspace-review.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { recordMcpRegistrations, startMcpHttpIngress, MCP_HTTP_TOKEN_ENV } from "./mcp-http-ingress.js";
 import * as z from "zod/v4";
 
 import fs from "node:fs/promises";
@@ -760,10 +761,13 @@ async function noteManagedAgentCommand() {
   }
 }
 
-const server = new McpServer({
+const createMcpServer = () => new McpServer({
   name: SERVER_NAME,
   version: SERVER_VERSION,
 }, { instructions: HARNESS_INSTRUCTIONS });
+const server = createMcpServer();
+const createMcpSession = recordMcpRegistrations(server,createMcpServer);
+let httpIngress: Awaited<ReturnType<typeof startMcpHttpIngress>> | null = null;
 
 const workspaceRuntime:RuntimeBoundary = createEquinoxLocalWorkspaceRuntime({
   workspaceProjectId: WORKSPACE_PROJECT_ID,
@@ -880,7 +884,9 @@ const toolRegistrar:RuntimeBoundary = createEquinoxLocalToolRegistrar({
   onInvocationStart: beginLiveInvocation,
   onInvocation: (metric:RuntimeBoundary) => runtimeObservability.record({
     component:"harness",type:"harness.invocation",severity:"info",status:metric.outcome,
-    message:"MCP invocation measurement",details:metric,
+    message:"MCP invocation measurement",details:{...metric,
+      providerRequestIdPresent:Boolean(invocationMetricContext.getStore()?.providerRequestId),
+      nativeRequestCorrelated:Boolean(nativeChatChannel.requestOwner(invocationMetricContext.getStore()?.providerRequestId??null))},
   }),
 });
 const { registerTextTool, registerRawTool } = toolRegistrar;
@@ -3540,6 +3546,7 @@ async function shutdownLocalResources({ reason = "api" } = {}) {
   }
 
   localShutdownStarted = true;
+  await httpIngress?.close();
   nativeChatChannel.close();
   await withMutationLocks(["plugins"],()=>pluginCatalog.shutdown()).catch(()=>{});
 
@@ -3590,7 +3597,7 @@ async function shutdownLocalResources({ reason = "api" } = {}) {
 
 let runtimeStarted = false;
 
-async function start({ transport = new StdioServerTransport() } = {}) {
+async function start({ transport = new StdioServerTransport(), httpToken }: {transport?:StdioServerTransport;httpToken?:string} = {}) {
   if (runtimeStarted) throw new Error("Equinox Local runtime already started.");
   runtimeStarted = true;
 
@@ -3768,10 +3775,15 @@ async function start({ transport = new StdioServerTransport() } = {}) {
   }
 
   return startRuntimeLifecycle({
-    connect: () => server.connect(transport),
+    connect: async () => {
+      if (!httpToken) return server.connect(transport);
+      if (!process.send) throw new Error("Private HTTP MCP requires its owned supervisor.");
+      httpIngress = await startMcpHttpIngress(createMcpSession,httpToken);
+      process.send({type:"equinox-mcp-http-ready",port:httpIngress.port});
+    },
     shutdown: shutdownLocalResources,
-    consumeOwnedStdin: process.platform === "win32"
-      && process.env.EQUINOX_LOCAL_SUPERVISOR_MODE === "local-only",
+    consumeOwnedStdin: Boolean(httpToken) || (process.platform === "win32"
+      && process.env.EQUINOX_LOCAL_SUPERVISOR_MODE === "local-only"),
   });
 }
 
@@ -3792,6 +3804,13 @@ const isDirectExecution = Boolean(
   process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href,
 );
 if (isDirectExecution) {
-  const runtime = await createEquinoxLocalRuntime();
-  await runtime.start();
+  const httpToken = process.env[MCP_HTTP_TOKEN_ENV];
+  delete process.env[MCP_HTTP_TOKEN_ENV];
+  let runtime:Awaited<ReturnType<typeof createEquinoxLocalRuntime>>|null=null;
+  if(httpToken)process.once("disconnect",()=>{
+    if(!runtime)process.exit(0);
+    else void runtime.shutdown().finally(()=>process.exit(0));
+  });
+  runtime = await createEquinoxLocalRuntime();
+  await runtime.start(httpToken?{httpToken}:{});
 }

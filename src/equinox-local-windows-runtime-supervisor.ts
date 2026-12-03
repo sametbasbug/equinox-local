@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { protectWindowsPrivateStatePath, verifyWindowsPrivateStateAcl } from "./equinox-local-private-state.js";
 import { repairWindowsPathext } from "./equinox-local-generic-execution.js";
 import { managedSupervisorPaths, readSupervisorTransport } from "./equinox-local-supervisor.js";
+import { runMcpHttpTunnel } from "./equinox-local-http-tunnel.js";
 
 type ShellEnvironment = NodeJS.ProcessEnv;
 type SupervisorPaths = ReturnType<typeof managedSupervisorPaths>;
@@ -45,7 +46,6 @@ type RunSupervisorOptions = {
   execFileImpl?: (command: string, args: string[], options: {cwd: string; env: ShellEnvironment; timeout: number; maxBuffer: number; windowsHide: true}) => Promise<unknown>;
   runChildImpl?: RunChild;
 };
-type TunnelInitOptions = {paths: SupervisorPaths; nodePath: string; serverPath: string; tunnelId: string};
 
 const execFile = promisify(execFileCallback);
 const PROFILE = "equinox-local";
@@ -55,28 +55,6 @@ const RECONNECT_MAX_DELAY_MS = 10 * 60_000;
 export function windowsTunnelReconnectDelay(attempt: number): number {
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new Error("Windows tunnel reconnect attempt is invalid.");
   return Math.min(RECONNECT_MAX_DELAY_MS, RECONNECT_BASE_DELAY_MS * 2 ** Math.min(attempt - 1, 8));
-}
-
-function quoteMcpPath(value: string): string {
-  if (typeof value !== "string" || !path.win32.isAbsolute(value) || /["%!\r\n\0]/u.test(value)) {
-    throw new Error("Windows MCP command path contains unsupported characters.");
-  }
-  // tunnel-client's stdio command parser interprets Windows backslashes as
-  // escapes (C:\Users -> C:Users). Go/Node on Windows accept forward slashes
-  // for absolute paths, so normalize only the --mcp-command executable/argv.
-  // Never change the underlying Windows filesystem or the file: key ref.
-  return `"${value.replaceAll("\\", "/")}"`;
-}
-
-export function windowsTunnelInitArguments({ paths, nodePath, serverPath, tunnelId }: TunnelInitOptions): string[] {
-  return [
-    "init", "--force", "--sample", "sample_mcp_stdio_local",
-    "--profile", PROFILE, "--profile-dir", paths.profileDir,
-    "--tunnel-id", tunnelId,
-    "--mcp-command", `${quoteMcpPath(nodePath)} ${quoteMcpPath(serverPath)}`,
-    "--control-plane-api-key-ref", `file:${paths.runtimeKeyPath}`,
-    "--health-listen-addr", "127.0.0.1:0",
-  ];
 }
 
 function childEnv(parent: ShellEnvironment, mode: "local-only" | "tunnel"): ShellEnvironment {
@@ -209,7 +187,7 @@ export async function runWindowsShellRuntimeSupervisor({
     if (protectProfileImpl !== protectWindowsPrivateStatePath || !(await verifyWindowsPrivateStateAcl(profile)).safe) {
       await protectProfileImpl(profile);
     }
-    await execFileImpl(tunnel, windowsTunnelInitArguments({ paths, nodePath: node, serverPath, tunnelId: transport.tunnelId }), {
+    await execFileImpl(tunnel, ["--version"], {
       cwd, env: childEnv(env, "tunnel"), timeout: 15_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
     });
   };
@@ -219,14 +197,9 @@ export async function runWindowsShellRuntimeSupervisor({
       await initializeTunnel();
       process.stderr.write("[Equinox Windows supervisor] state=tunnel-starting.\n");
       const tunnelStart = Date.now();
-      // Electron is the application owner. Do not let tunnel-client silently
-      // restart a crashed MCP stdio backend under a second recovery policy.
-      // A child failure exits this foreground tunnel; the existing bounded
-      // local-only fallback keeps Control Center available for diagnostics.
-      const result = await runChildImpl(tunnel, ["run", "--profile", PROFILE,
-        "--profile-dir", paths.profileDir, "--mcp.stdio-failure-policy", "exit", "--mcp.stdio-send-initialized-notification"], {
-        cwd, env: childEnv(env, "tunnel"), stdin: "ignore",
-      });
+      const result = await runMcpHttpTunnel({nodePath:node,serverPath,tunnelPath:tunnel,
+        profile:PROFILE,profileDir:paths.profileDir,tunnelId:transport.tunnelId,keyPath:paths.runtimeKeyPath,
+        cwd,env:childEnv(env,"tunnel")});
       if (result.terminatingSignal) return { mode: "tunnel", ...result };
       if (Date.now() - tunnelStart >= 5 * 60_000) failedAttempts = 0;
       process.stderr.write("[Equinox Windows supervisor] state=tunnel-exited; temporarily starting local-only Control Center.\n");

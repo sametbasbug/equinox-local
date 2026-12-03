@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createNativeRequestCorrelation } from "./native-request-correlation.js";
 
 type State = {
   tabId: number; conversationId: string; canonicalUrl: string; title: string;
@@ -43,6 +44,7 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
   let closed = false;
   let observed: {instanceId: string; viewVisible: boolean; state: State | null; at: number} | null = null;
   let pending: Pending | null = null;
+  const requestCorrelation = createNativeRequestCorrelation();
   const currentView = () => observed && Date.now() - observed.at <= MAX_AGE ? observed : null;
   const current = () => {
     const view = currentView();
@@ -55,11 +57,13 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
   }
   function exchange(input: any) {
     if (closed) throw new Error("Native Chat channel is closed.");
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["instanceId", "viewVisible", "state", "reply"].includes(key))
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["instanceId", "viewVisible", "state", "reply", "requestEvidence"].includes(key))
       || typeof input.instanceId !== "string" || !ID.test(input.instanceId) || typeof input.viewVisible !== "boolean") throw new Error("Invalid native exchange envelope.");
     const state = normalizeState(input.state);
     if (observed && observed.instanceId !== input.instanceId && pending) finish(new Error("Native view instance changed."));
     observed = {instanceId: input.instanceId, viewVisible: input.viewVisible, state, at: Date.now()};
+    if(state)requestCorrelation.observe({instanceId:input.instanceId,tabId:state.tabId,
+      conversationId:state.conversationId,canonicalUrl:state.canonicalUrl},input.requestEvidence);
     if (input.reply !== undefined && input.reply !== null) {
       const reply = input.reply;
       if (!reply || typeof reply !== "object" || typeof reply.id !== "string" || typeof reply.confirmed !== "boolean") throw new Error("Invalid native delivery receipt.");
@@ -146,5 +150,11 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
       generationActive: state?.generationActive === true, composerReady: state?.composerReady === true,
       composerEmpty: state?.composerEmpty === true, deliveryPending: Boolean(pending)};
   };
-  return {exchange, current, hasFreshObservation, status, adapt, close: () => { closed = true; observed = null; finish(new Error("Native channel closed.")); }};
+  const requestOwner=(requestId:string|null)=>{
+    const owner=requestCorrelation.lookup(requestId),view=current();
+    return owner&&view&&view.instanceId===owner.instanceId&&view.state.tabId===owner.tabId&&
+      view.state.conversationId===owner.conversationId&&view.state.canonicalUrl===owner.canonicalUrl?owner:null;
+  };
+  return {exchange, current, hasFreshObservation, status, adapt, requestOwner,
+    close: () => { closed = true; observed = null; requestCorrelation.clear(); finish(new Error("Native channel closed.")); }};
 }

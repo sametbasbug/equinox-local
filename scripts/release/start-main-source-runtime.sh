@@ -42,7 +42,7 @@ unset EQUINOX_LOCAL_PRIVATE_COMPOSITION_ROOT
 # Source Electron owns the lifetime of this foreground tunnel process.
 # The old `runtimes connect` detached its own daemon, whose watchdog then
 # caused a second recovery policy underneath Electron. Use the installed
-# tunnel-client's native stdio child/exit contract instead.
+# one foreground runtime/tunnel owner instead.
 [[ "$ALIAS" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { print -u2 -- "Invalid tunnel runtime alias."; exit 1; }
 PROFILE_DIR="$HOME_DIR/.config/tunnel-client"
 [[ -d "$PROFILE_DIR" && ! -L "$PROFILE_DIR" ]] || { print -u2 -- "Tunnel profile directory is unavailable."; exit 1; }
@@ -58,15 +58,7 @@ TUNNEL_ID="$("$TUNNEL_CLIENT" runtimes list 2>/dev/null | /usr/bin/awk -v alias=
 # Retire the prior detached alias before starting the new foreground owner.
 # Do not stop any other runtime alias, port listener or unrelated process.
 "$TUNNEL_CLIENT" runtimes stop "$ALIAS" >/dev/null 2>&1 || true
-# Rebuild only the exact product-owned profile at startup. Factory uses the
-# current checkout rather than a pinned previous SHA; its stdio child command
-# must never remain stuck on an earlier source path after an update.
-"$TUNNEL_CLIENT" init --force --sample sample_mcp_stdio_local \
-  --profile "$ALIAS" --profile-dir "$PROFILE_DIR" \
-  --tunnel-id "$TUNNEL_ID" --control-plane-api-key-ref "file:$KEY_FILE" \
-  --mcp-command "${(qq)NODE_BIN} ${(qq)MCP_SERVER}" \
-  --health-listen-addr 127.0.0.1:0 >/dev/null
-# The tunnel process stays in the wrapper's own process tree. Failure exits
-# to Electron's bounded runtime owner, not another daemon or a polling watcher.
-exec "$TUNNEL_CLIENT" run --profile "$ALIAS" --profile-dir "$PROFILE_DIR" \
-  --mcp.stdio-failure-policy exit --mcp.stdio-send-initialized-notification
+# The source application owns both the Local runtime and the official
+# foreground tunnel. A private loopback MCP listener preserves request IDs.
+exec "$NODE_BIN" "$SOURCE_ROOT/src/equinox-local-http-tunnel.js" \
+  "$MCP_SERVER" "$TUNNEL_CLIENT" "$ALIAS" "$PROFILE_DIR" "$TUNNEL_ID" "$KEY_FILE" "$SOURCE_ROOT"

@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Prepare native worker request correlation using the official tunnel’s Streamable HTTP transport and passive Assistant request metadata. Preserve one runtime owner, independent MCP sessions and workflow-scoped replay. Live provider acceptance and worker/reviewer control remain open.
+
 - Preserve armed Auto Continue checkpoints during the short reconnect window after a runtime restart. Verify the saved browser and original turn before sending, and show reconnection events in recovery history.
 - Reorganize Plugins into a compact, responsive catalogue with consistent headers, icons, actions, empty states and connection forms. Load all visible integration lists when reopening directly into Plugins, and keep collapsed card actions aligned.
 

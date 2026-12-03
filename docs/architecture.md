@@ -230,7 +230,7 @@ The desktop Task Capsule detail exposes the saved next step, actual continuation
 
 ### Tunnel initialization compatibility
 
-All foreground OpenAI stdio tunnel launch paths opt into the pinned tunnel client’s initialized-notification shim. The client supplies the standard notification only after a successful initialize exchange and suppresses a later duplicate. The normal initialization guard, request identity, replay protection and recovery ownership remain intact; no rejected tool call is automatically retried. This addresses callers that omit or delay the notification, not missing initialize requests or unrelated provider errors.
+Foreground OpenAI tunnel launch paths use the official client's Streamable HTTP transport to an ephemeral IPv4 loopback listener owned by the same runtime supervisor. The per-launch local authentication token is passed through process environments, not saved in the tunnel profile, and removed before tool dispatch. Independent SDK sessions share the one runtime and tool registry. The official tunnel forwards the provider's X-Request-Id; request replay remains scoped to the provider workflow or SDK session. The native Assistant passively observes only conversation/request metadata in its existing conversation response stream and sends it through the existing private shell exchange. No separate Chrome process, provider API requests, transcript archive or additional tunnel is required. A matching identifier is evidence only when the observed native conversation and view still match. Worker family control and reviewer dispatch enforcement remain separate implementation steps; real provider acceptance of the new transport is required.
 
 ## Curated plugins and Equinox Brain
 

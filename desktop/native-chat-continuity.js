@@ -280,7 +280,13 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             const state = await observe();
             if (stopped)
                 return;
-            const result = await exchangeNativeChat({ instanceId, viewVisible: aliveVisible(), state, ...(reply ? { reply } : {}) });
+            // Only metadata from the exact currently observed provider route is
+            // projected through the existing authenticated shell exchange.
+            const requestEvidence = state && state.conversationId === routeIdentity(contents.getURL())?.conversationId
+                ? await contents.executeJavaScript("window.__equinoxNativeRequestEvidence?.(" + JSON.stringify(state.conversationId) + ") ?? []").catch(() => [])
+                : [];
+            const result = await exchangeNativeChat({ instanceId, viewVisible: aliveVisible(), state,
+                ...(Array.isArray(requestEvidence) ? { requestEvidence } : {}), ...(reply ? { reply } : {}) });
             reply = undefined;
             if (!stopped) {
                 const remaining = result.budgetRemainingMs;
