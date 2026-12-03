@@ -59,6 +59,23 @@ function providerProbe(action, expected) {
     const result = { canonicalUrl, conversationId: canonicalUrl ? route?.[2] ?? null : null, home,
         title: (document.title || "ChatGPT").trim().slice(0, 200), userEpoch, assistantTurnKey, generationActive,
         composerReady: Boolean(composer), composerEmpty: Boolean(composer && !draft.trim() && !attachments), lastUserMatches: matches, performed: false };
+    if (action === "workerResult") {
+        if (!expected?.worker || Date.now() >= expected.expiresAt || canonicalUrl !== expected.canonicalUrl ||
+            generationActive || !userEpoch || !assistantTurnKey)
+            return result;
+        // Only the assistant response belonging to the latest user turn, not
+        // an earlier answer, hidden page data, or the user's draft.
+        const answer = modern ? modernAssistant : (assistant || assistantTurn);
+        if (!answer || !latestUser || !(latestUser.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING) || !visible(answer))
+            return result;
+        const body = last([...answer.querySelectorAll(".markdown")]) ?? answer;
+        const text = body.innerText?.trim() ?? "";
+        if (text) {
+            result.finalText = text.slice(0, 12000);
+            result.truncated = text.length > 12000;
+        }
+        return result;
+    }
     if (action === "inspect" || !expected || Date.now() >= expected.expiresAt || !composer || generationActive || attachments
         || (expected.home ? home !== expected.home || canonicalUrl !== null : canonicalUrl !== expected.canonicalUrl)
         || userEpoch !== expected.userEpoch || assistantTurnKey !== expected.assistantTurnKey)
@@ -121,7 +138,7 @@ function providerProbe(action, expected) {
         composer.focus();
         result.performed = document.activeElement === composer;
     }
-    else if (action === "submit" && draft === expected.prompt && document.activeElement === composer) {
+    else if (action === "submit" && (draft === expected.prompt || expected.worker === true && composer.innerText.trim() === expected.prompt.trim()) && document.activeElement === composer) {
         const form = composer.closest("form");
         const buttons = [...(form?.querySelectorAll('[data-composer-body] button.bg-composer-primary[type="submit"],button[data-testid="send-button"][type="submit"],button#composer-submit-button[type="submit"]:not([data-testid="stop-button"])') || [])]
             .filter(button => visible(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true");
@@ -149,8 +166,9 @@ function routeIdentity(value) {
     }
 }
 /** Bound to a single owned WebContents, with one outstanding exchange. */
-export function createNativeChatContinuity(win, contents, isVisible, onBudget = () => { }) {
-    const instanceId = "native-" + randomUUID();
+export function createNativeChatContinuity(win, contents, isVisible, onBudget = () => { }, worker = false, savedIdentity) {
+    const instanceId = worker && savedIdentity ? savedIdentity.instanceId : "native-" + randomUUID();
+    const tabId = worker && savedIdentity ? savedIdentity.tabId : contents.id;
     let stopped = false;
     let timer = null;
     let generation = null;
@@ -166,7 +184,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
         } })();
     const usable = () => aliveVisible() && inspectable();
     async function probe(action = "inspect", expected) {
-        const available = action === "inspect" || action === "return" ? inspectable : usable;
+        const available = action === "inspect" || action === "return" || worker && (action === "focus" || action === "submit" || action === "workerResult") ? inspectable : usable;
         if (!available())
             return null;
         const before = contents.getURL();
@@ -193,7 +211,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             generation = null;
         else if (generation?.key !== key)
             generation = { key, at: Date.now() };
-        return { tabId: contents.id, conversationId: route.conversationId, canonicalUrl: route.canonicalUrl, title: state.title || "ChatGPT",
+        return { tabId: tabId, conversationId: route.conversationId, canonicalUrl: route.canonicalUrl, title: state.title || "ChatGPT",
             userEpoch: state.userEpoch, assistantTurnKey: state.assistantTurnKey, generationActive: state.generationActive,
             composerReady: state.composerReady, composerEmpty: state.composerEmpty, generationStartedAtMs: generation?.at ?? null };
     }
@@ -285,7 +303,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             const requestEvidence = state && state.conversationId === routeIdentity(contents.getURL())?.conversationId
                 ? await contents.executeJavaScript("window.__equinoxNativeRequestEvidence?.(" + JSON.stringify(state.conversationId) + ") ?? []").catch(() => [])
                 : [];
-            const result = await exchangeNativeChat({ instanceId, viewVisible: aliveVisible(), state,
+            const result = await exchangeNativeChat({ instanceId, viewVisible: aliveVisible(), state, ...(worker ? { worker: true } : {}),
                 ...(Array.isArray(requestEvidence) ? { requestEvidence } : {}), ...(reply ? { reply } : {}) });
             reply = undefined;
             if (!stopped) {
@@ -314,11 +332,83 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
     }
     void tick();
     return {
-        currentTaskIdentity() {
-            if (!usable() || contents.isLoadingMainFrame())
+        async sendWorkerText(text, expiresAt, start, savedUrl) {
+            const refused = { outcome: "not_started" };
+            const ambiguous = { outcome: "ambiguous" };
+            if (!worker || typeof text !== "string" || !text.trim() || text.length > 4000 || text.includes("\0"))
+                return refused;
+            const deadline = Math.min(expiresAt - 3000, Date.now() + 25_000);
+            let initial = null;
+            while (Date.now() < deadline && alive()) {
+                initial = await probe();
+                if (initial?.composerReady && initial.composerEmpty && !initial.generationActive &&
+                    (start ? initial.home === "root" && !initial.canonicalUrl && !initial.userEpoch && !initial.assistantTurnKey : Boolean(initial.canonicalUrl === savedUrl && initial.userEpoch && initial.assistantTurnKey)))
+                    break;
+                initial = null;
+                await delay(200);
+            }
+            if (!initial || Date.now() >= deadline)
+                return refused;
+            const expected = { ...(start ? { home: "root" } : { canonicalUrl: initial.canonicalUrl }),
+                userEpoch: initial.userEpoch, assistantTurnKey: initial.assistantTurnKey, prompt: text, expiresAt: deadline, worker: true };
+            const focused = await probe("focus", expected);
+            if (!focused?.performed || Date.now() >= deadline)
+                return refused;
+            // Exact WebContents insertion, not a global keyboard event. Never
+            // retry a click when the navigation or its receipt is ambiguous.
+            await contents.insertText(text);
+            const submitted = await probe("submit", expected);
+            if (!submitted?.performed)
+                return ambiguous;
+            while (Date.now() < expiresAt - 1500 && alive()) {
+                const state = await probe("inspect", expected), route = routeIdentity(contents.getURL());
+                if (state && route && state.conversationId === route.conversationId && state.canonicalUrl === route.canonicalUrl &&
+                    state.userEpoch && state.userEpoch !== expected.userEpoch && state.lastUserMatches &&
+                    (start ? route.scope === "root" : route.canonicalUrl === expected.canonicalUrl)) {
+                    const observed = await observe();
+                    if (!observed || observed.conversationId !== route.conversationId)
+                        return ambiguous;
+                    const evidence = await contents.executeJavaScript("window.__equinoxNativeRequestEvidence?.(" + JSON.stringify(route.conversationId) + ") ?? []").catch(() => []);
+                    await exchangeNativeChat({ instanceId, viewVisible: aliveVisible(), worker: true, state: observed,
+                        ...(Array.isArray(evidence) ? { requestEvidence: evidence } : {}) });
+                    return { outcome: "confirmed", binding: { browserContext: "native", browserInstanceId: instanceId,
+                            tabId: tabId, conversationId: route.conversationId, canonicalUrl: route.canonicalUrl } };
+                }
+                await delay(200);
+            }
+            return ambiguous;
+        },
+        async readWorkerResult(savedUrl, expiresAt) {
+            if (!worker)
                 return null;
             const route = routeIdentity(contents.getURL());
-            return route ? { browserContext: "native", browserInstanceId: instanceId, tabId: contents.id,
+            if (!route || route.canonicalUrl !== savedUrl)
+                return null;
+            const state = await probe("workerResult", { worker: true, canonicalUrl: savedUrl,
+                userEpoch: null, assistantTurnKey: null, prompt: "", expiresAt });
+            if (!state || state.canonicalUrl !== savedUrl)
+                return null;
+            const observed = await observe();
+            if (!observed || observed.canonicalUrl !== savedUrl)
+                return null;
+            await exchangeNativeChat({ instanceId, viewVisible: aliveVisible(), worker: true, state: observed });
+            if (state.generationActive || observed.generationActive || !state.finalText ||
+                state.userEpoch !== observed.userEpoch || state.assistantTurnKey !== observed.assistantTurnKey)
+                return { status: "waiting" };
+            return { status: "ready", text: state.finalText, truncated: state.truncated === true,
+                userEpoch: state.userEpoch, assistantTurnKey: state.assistantTurnKey };
+        },
+        async workerIdle() {
+            if (!worker)
+                return false;
+            const state = await probe();
+            return Boolean(state?.canonicalUrl && !state.generationActive && state.composerReady && state.composerEmpty);
+        },
+        currentTaskIdentity() {
+            if (!(worker ? inspectable() : usable()) || contents.isLoadingMainFrame())
+                return null;
+            const route = routeIdentity(contents.getURL());
+            return route ? { browserContext: "native", browserInstanceId: instanceId, tabId: tabId,
                 conversationId: route.conversationId, canonicalUrl: route.canonicalUrl } : null;
         },
         async captureBrainReview(reviewId) {

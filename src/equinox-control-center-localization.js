@@ -356,7 +356,7 @@ const TR_UI = Object.freeze({
     "Reported next step": "Bildirilen sonraki adım",
     "The goal update could not be confirmed.": "Hedef güncellemesi doğrulanamadı.",
     "Goal updated.": "Hedef güncellendi.",
-    "Independent advisory worker in Your Browser.": "Tarayıcınızda bağımsız danışman ajan.",
+    "Independent worker in the native Assistant.": "Yerel Asistan içinde bağımsız worker.",
     "Ready to start": "Başlatmaya hazır",
     "Workers": "Çalışan ajanlar",
     "Concurrent workers": "Eş zamanlı çalışan ajanlar",

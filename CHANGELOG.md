@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Add app-owned native worker conversations with exact per-view identity, task lifecycle cleanup, explicit model/effort controls, and root-family-scoped agent control and final-result reads. Live provider correlation and Reviewer Agent remain open.
+
 - Upgrade the desktop bundle archive parser to tar 8.1, keeping authenticated extraction, bounded raw metadata, link and mode validation.
 
 - Fix HTTP tunnel calls being rejected after idle MCP sessions accumulate: use request-scoped stateless SDK transports, retaining provider request identity and bounded concurrent execution. Close aborted requests promptly and await shared runtime cleanup when IPC and signal shutdown overlap.

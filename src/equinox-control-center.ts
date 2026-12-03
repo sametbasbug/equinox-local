@@ -3002,7 +3002,7 @@ function renderWorkers(prefix:string,task:UiRemoteData,editable=false){
   const children=state.tasks.filter((child:UiRemoteData)=>child.worker?.parentTaskId===task.taskId);
   const [label,tone]=worker?workerPresentation(task):[String(children.length),"neutral"];
   setBadge(prefix+"-status",label,tone);
-  setText(prefix+"-summary",worker?"Independent advisory worker in Your Browser.":children.length?"Open a worker to see its brief and conversation.":"No worker proposals for this task.");
+  setText(prefix+"-summary",worker?"Independent worker in the native Assistant.":children.length?"Open a worker to see its brief and conversation.":"No worker proposals for this task.");
   const list=$(prefix+"-list");list.hidden=Boolean(worker)||!children.length;
   // Rebuild only on changes to avoid taking keyboard focus from worker rows.
   const key=JSON.stringify([state.language,state.taskBusy,children.map((child:UiRemoteData)=>[child.taskId,child.worker?.title,workerPresentation(child)])]);
@@ -3022,7 +3022,7 @@ function renderWorkers(prefix:string,task:UiRemoteData,editable=false){
   if(!worker){switchWorkerDraft("");return;}
   switchWorkerDraft(task.taskId);
   $("task-worker-brief").textContent=worker.brief;
-  $("task-worker-model").textContent=(worker.modelChoice||localizeUiText("Provider default"))+(worker.effortLevel!==undefined?" · "+localizeUiText("Effort")+" "+worker.effortLevel:"")+" · "+localizeUiText("Your Browser");
+  $("task-worker-model").textContent=(worker.modelChoice||localizeUiText("Provider default"))+(worker.effortLevel!==undefined?" · "+localizeUiText("Effort")+" "+worker.effortLevel:"")+" · "+localizeUiText(task.chatBinding?.browserContext==="user"?"Your Browser":"Native Chat");
   const active=task.status==="active",sleeping=task.admission?.status==="sleeping",bound=Boolean(task.chatBinding);
   const reserved=task.admission?.bridge?.status==="reserved";
   setText("task-worker-note",!bound?"Start this worker to open its conversation.":sleeping?"Sending a message wakes this worker.":"Messages go to this worker’s saved conversation.");

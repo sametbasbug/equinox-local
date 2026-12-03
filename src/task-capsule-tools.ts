@@ -31,6 +31,8 @@ type ToolInputs = {
   task_goal_report:{task_id:TaskId;expected_revision:number;expected_goal_revision:number;decision:"continue"|"met"|"blocked"|"uncertain";next:string};
   task_worker_request:{parent_task_id:TaskId;expected_revision:number;request_id:string;title:string;brief:string;model_choice?:string|undefined;effort_level?:number|undefined};
   task_workers:{parent_task_id:TaskId;offset:number;limit:number};
+  task_worker_control:{task_id:TaskId;expected_revision:number;expected_admission_revision:number;expected_worker_revision:number;action:"start"|"send"|"sleep";text?:string|undefined};
+  task_worker_result:{task_id:TaskId;expected_revision:number;expected_worker_revision:number};
   task_human_step_request: HumanStepInput;
   task_plan_update: {task_id:TaskId;expected_revision:number;expected_plan_revision:number;steps:{id:string;title:string;status:"pending"|"in_progress"|"done"|"blocked";detail?:string}[]};
   task_finish: CancelInput & {view?:TerminalTaskView};
@@ -80,6 +82,8 @@ type FreshChatResumeController = {
 type HumanStepInput={task_id:string;expected_revision:number;purpose:string;instructions:string;command?:string|undefined;project?:string|undefined;cwd?:string|undefined};
 type RegistrationOptions = {
   requestHumanStep: (input:HumanStepInput)=>Promise<unknown>;
+  controlWorker: (input:ToolInputs["task_worker_control"])=>Promise<unknown>;
+  readWorkerResult:(input:ToolInputs["task_worker_result"])=>Promise<unknown>;
   registerRawTool?: RegisterRawTool | undefined;
   z?: typeof zod | undefined;
   store?: Store | undefined;
@@ -87,7 +91,7 @@ type RegistrationOptions = {
   freshChatResumeController?: FreshChatResumeController | undefined;
 };
 
-export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep }:RegistrationOptions = {} as RegistrationOptions):void {
+export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep, controlWorker, readWorkerResult }:RegistrationOptions = {} as RegistrationOptions):void {
   if (typeof registerRawTool !== "function" || !z || !store || !autoContinueController || !freshChatResumeController) throw new Error("Task Capsule tool registration dependencies are missing.");
   const referenceSchema = z.object({
     type: z.enum(["project", "branch", "commit", "file", "url", "note"]),
@@ -211,6 +215,16 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
     inputSchema:{parent_task_id:taskIdSchema,expected_revision:z.number().int().min(1),request_id:z.string().regex(/^[a-z0-9-]{8,64}$/u),title:z.string().min(1).max(160),brief:z.string().min(1).max(2400),model_choice:z.string().min(1).max(80).optional(),effort_level:z.number().int().min(0).max(12).optional()},
     annotations:{title:"Propose a worker",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
   },async input=>jsonResult(projectView(await store.requestWorker({parentTaskId:input.parent_task_id,expectedRevision:input.expected_revision,requestId:input.request_id,title:input.title,brief:input.brief,modelChoice:input.model_choice,effortLevel:input.effort_level}),"context")),{capabilityDomain:"runtime"});
+  registerRawTool("task_worker_control",{
+    description:"Start, message or sleep a saved native worker belonging to the calling root task. Requires exact provider request-to-native-conversation ownership; a task ID alone is not authorization. Use task_workers for current revisions. Send only when the worker is idle; never repeat an ambiguous send.",
+    inputSchema:{task_id:taskIdSchema,expected_revision:z.number().int().min(1),expected_admission_revision:z.number().int().min(0),expected_worker_revision:z.number().int().min(1),action:z.enum(["start","send","sleep"]),text:z.string().min(1).max(4000).optional()},
+    annotations:{title:"Control native worker",readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
+  },async input=>jsonResult(await controlWorker(input)),{capabilityDomain:"runtime"});
+  registerRawTool("task_worker_result",{
+    description:"Read the latest completed reply from the exact native worker in the calling root task family. Returns waiting until its latest turn is complete; never reads other chats or sends a message.",
+    inputSchema:{task_id:taskIdSchema,expected_revision:z.number().int().min(1),expected_worker_revision:z.number().int().min(1)},
+    annotations:{title:"Read native worker result",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async input=>jsonResult(await readWorkerResult(input)),{capabilityDomain:"runtime"});
   registerRawTool("task_workers",{
     description:"Read retained worker proposals, and status for a specified root task. A task ID is not proof of caller identity or permission to execute a worker.",
     inputSchema:{parent_task_id:taskIdSchema,offset:z.number().int().min(0).max(100).default(0),limit:z.number().int().min(1).max(8).default(8)},

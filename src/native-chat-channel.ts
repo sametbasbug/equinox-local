@@ -42,14 +42,102 @@ function normalizeState(value: any): State | null {
  * A reserved mutation is claimed once, never replayed after a lost acknowledgement. */
 export function createNativeChatChannel({assertMutationAllowed = () => {}}: {assertMutationAllowed?: () => void} = {}) {
   let closed = false;
-  let observed: {instanceId: string; viewVisible: boolean; state: State | null; at: number} | null = null;
+  type Observation = {instanceId:string;viewVisible:boolean;state:State|null;at:number;worker:boolean};
+  const observed = new Map<string,Observation>();
+  let primaryId:string|null=null;
   let pending: Pending | null = null;
   const requestCorrelation = createNativeRequestCorrelation();
-  const currentView = () => observed && Date.now() - observed.at <= MAX_AGE ? observed : null;
-  const current = () => {
-    const view = currentView();
+  type WorkerCommand={id:string;taskId:string;method:"start"|"send"|"sleep"|"read";expiresAt:number;
+    text?:string;binding?:{browserContext:string;browserInstanceId:string;tabId:number;conversationId:string;canonicalUrl:string};modelChoice?:string;effortLevel?:number};
+  type WorkerPending={command:WorkerCommand;claimedBy:string|null;resolve:(value:any)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
+  const workerPending=new Map<string,WorkerPending>();
+  let workerController:{id:string;at:number}|null=null;
+  const workerError=(message:string,code:string)=>Object.assign(new Error(message),{code});
+  function finishWorker(entry:WorkerPending,error:Error|null,value?:unknown){
+    clearTimeout(entry.timer);workerPending.delete(entry.command.id);
+    if(error)entry.reject(error);else entry.resolve(value);
+  }
+  function workerExchange(input:any){
+    if(closed||!input||typeof input.controllerId!=="string"||!ID.test(input.controllerId)||
+       Object.keys(input).some(key=>!["controllerId","reply","ownedTasks"].includes(key)))throw new Error("Invalid worker controller exchange.");
+    if(workerController&&workerController.id!==input.controllerId){
+      if(Date.now()-workerController.at<=MAX_AGE)throw new Error("A native worker controller is already connected.");
+      for(const entry of workerPending.values())if(entry.claimedBy)
+        finishWorker(entry,new Error("Native worker controller changed after dispatch."));
+    }
+    if(input.ownedTasks!==undefined&&(!Array.isArray(input.ownedTasks)||input.ownedTasks.length>24||
+      input.ownedTasks.some((id:unknown)=>typeof id!=="string"||!/^task-[a-z0-9-]{6,80}$/u.test(id))))
+      throw new Error("Invalid owned worker list.");
+    workerController={id:input.controllerId,at:Date.now()};
+    if(input.reply!==undefined){
+      const reply=input.reply;
+      if(!reply||typeof reply.id!=="string"||!["confirmed","not_started","ambiguous"].includes(reply.outcome))
+        throw new Error("Invalid worker receipt.");
+      const entry=workerPending.get(reply.id);
+      if(entry&&entry.claimedBy===input.controllerId){
+        const command=entry.command;
+        if(reply.outcome==="not_started")finishWorker(entry,workerError("Native worker preflight refused; no message was sent.",command.method==="start"?"CHAT_BRIDGE_CREATE_NOT_STARTED":"CHAT_BRIDGE_NOT_READY"));
+        else if(reply.outcome!=="confirmed")finishWorker(entry,new Error("Native worker delivery was not confirmed."));
+        else if(command.method==="sleep")finishWorker(entry,null,{confirmed:true});
+        else {
+          const binding=reply.binding;
+          const view=binding&&current(binding.browserInstanceId);
+          const valid=binding?.browserContext==="native"&&view&&observed.get(view.instanceId)?.worker&&
+            view.state.tabId===binding.tabId&&view.state.conversationId===binding.conversationId&&view.state.canonicalUrl===binding.canonicalUrl&&
+            (command.method==="start"||JSON.stringify(binding)===JSON.stringify(command.binding));
+          if(!valid)finishWorker(entry,new Error("Native worker receipt does not match an observed conversation."));
+          else if(command.method==="read"){
+            const result=reply.result;
+            if(result?.status==="waiting")finishWorker(entry,null,{status:"waiting"});
+            else if(result?.status==="ready"&&!view.state.generationActive&&
+              typeof result.text==="string"&&result.text.length>0&&result.text.length<=12000&&
+              result.userEpoch===view.state.userEpoch&&result.assistantTurnKey===view.state.assistantTurnKey&&
+              result.userEpoch&&result.assistantTurnKey)
+              finishWorker(entry,null,{status:"ready",text:result.text,truncated:result.truncated===true,assistantTurnKey:result.assistantTurnKey});
+            else finishWorker(entry,new Error("Native worker result did not match the latest turn."));
+          }else finishWorker(entry,null,{confirmed:true,binding,tabId:binding.tabId});
+        }
+      }
+    }
+    for(const entry of workerPending.values()){
+      if(entry.claimedBy)continue;
+      try{if(entry.command.method!=="read")assertMutationAllowed();}catch{
+        finishWorker(entry,workerError("Native worker stopped before dispatch.",entry.command.method==="start"?"CHAT_BRIDGE_CREATE_NOT_STARTED":"CHAT_BRIDGE_NOT_READY"));continue;
+      }
+      entry.claimedBy=input.controllerId;
+      return {request:entry.command};
+    }
+    return {request:null};
+  }
+  function workerCall(input:Omit<WorkerCommand,"id"|"expiresAt">){
+    const refusal=input.method==="start"?"CHAT_BRIDGE_CREATE_NOT_STARTED":"CHAT_BRIDGE_NOT_READY";
+    if(input.method!=="read")assertMutationAllowed();
+    if(!workerController||Date.now()-workerController.at>MAX_AGE)throw workerError("Native worker controller is not connected.",refusal);
+    if(workerPending.size>=16||[...workerPending.values()].some(x=>x.command.taskId===input.taskId))
+      throw workerError("Native worker is busy.",refusal);
+    const command={...input,id:randomUUID(),expiresAt:Date.now()+60_000};
+    return new Promise<any>((resolve,reject)=>{
+      const entry:WorkerPending={command,claimedBy:null,resolve,reject,timer:setTimeout(()=>{
+        finishWorker(entry,entry.claimedBy?new Error("Native worker receipt timed out; do not retry."):workerError("Native worker was not dispatched.",refusal));
+      },60_000)};
+      entry.timer.unref?.();workerPending.set(command.id,entry);
+    });
+  }
+  const currentView = (instanceId=primaryId) => {
+    const view=instanceId?observed.get(instanceId):null;
+    return view&&Date.now()-view.at<=MAX_AGE?view:null;
+  };
+  const current = (instanceId?:string) => {
+    const view = currentView(instanceId);
     return view?.state ? {instanceId: view.instanceId, state: view.state, viewVisible: view.viewVisible} : null;
   };
+  const views=()=>[...observed.keys()].flatMap(id=>{
+    const view=current(id);
+    return view?[view]:[];
+  });
+  function prune(){
+    for(const [id,view] of observed)if(Date.now()-view.at>MAX_AGE)observed.delete(id);
+  }
   function finish(error: Error | null, result?: unknown) {
     if (!pending) return;
     const entry = pending; pending = null; clearTimeout(entry.timer);
@@ -57,11 +145,22 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
   }
   function exchange(input: any) {
     if (closed) throw new Error("Native Chat channel is closed.");
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["instanceId", "viewVisible", "state", "reply", "requestEvidence"].includes(key))
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["instanceId", "viewVisible", "state", "reply", "requestEvidence", "worker"].includes(key))
       || typeof input.instanceId !== "string" || !ID.test(input.instanceId) || typeof input.viewVisible !== "boolean") throw new Error("Invalid native exchange envelope.");
     const state = normalizeState(input.state);
-    if (observed && observed.instanceId !== input.instanceId && pending) finish(new Error("Native view instance changed."));
-    observed = {instanceId: input.instanceId, viewVisible: input.viewVisible, state, at: Date.now()};
+    if(input.worker!==undefined&&typeof input.worker!=="boolean")throw new Error("Invalid native view role.");
+    const worker=input.worker===true;
+    prune();
+    if(worker&&input.instanceId===primaryId||!worker&&observed.get(input.instanceId)?.worker)throw new Error("Native view role cannot change.");
+    if(!worker){
+      if(primaryId&&primaryId!==input.instanceId){
+        if(pending)finish(new Error("Native view instance changed."));
+        observed.delete(primaryId);
+      }
+      primaryId=input.instanceId;
+    }
+    if(observed.size>=64&&!observed.has(input.instanceId))throw new Error("Native view capacity reached.");
+    observed.set(input.instanceId,{instanceId:input.instanceId,viewVisible:input.viewVisible,state,at:Date.now(),worker});
     if(state)requestCorrelation.observe({instanceId:input.instanceId,tabId:state.tabId,
       conversationId:state.conversationId,canonicalUrl:state.canonicalUrl},input.requestEvidence);
     if (input.reply !== undefined && input.reply !== null) {
@@ -151,10 +250,10 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
       composerEmpty: state?.composerEmpty === true, deliveryPending: Boolean(pending)};
   };
   const requestOwner=(requestId:string|null)=>{
-    const owner=requestCorrelation.lookup(requestId),view=current();
+    const owner=requestCorrelation.lookup(requestId),view=owner?current(owner.instanceId):null;
     return owner&&view&&view.instanceId===owner.instanceId&&view.state.tabId===owner.tabId&&
       view.state.conversationId===owner.conversationId&&view.state.canonicalUrl===owner.canonicalUrl?owner:null;
   };
-  return {exchange, current, hasFreshObservation, status, adapt, requestOwner,
-    close: () => { closed = true; observed = null; requestCorrelation.clear(); finish(new Error("Native channel closed.")); }};
+  return {exchange, workerExchange, workerCall, current, views, hasFreshObservation, status, adapt, requestOwner,
+    close: () => { closed = true; observed.clear(); primaryId=null; requestCorrelation.clear(); for(const entry of workerPending.values())finishWorker(entry,new Error("Native channel closed.")); finish(new Error("Native channel closed.")); }};
 }

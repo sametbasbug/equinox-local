@@ -15,6 +15,7 @@ import { prepareWindowsUninstallHandoff, UninstallCleanupError } from "./uninsta
 import { createCompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
 import { createEmbeddedChat } from "./embedded-chat.js";
+import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
 registerControlScheme();
 const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,7 @@ let backgroundLaunch = process.argv.includes("--startup");
 let revealOnFirstLoad = !backgroundLaunch;
 let window = null;
 let embeddedChat = null;
+let nativeWorkers = null;
 let tray = null;
 let quitting = false;
 let navigating = false;
@@ -683,6 +685,8 @@ function cleanupPresentation() {
     catch { /* Optional companion cannot obstruct shutdown. */ }
     embeddedChat?.dispose();
     embeddedChat = null;
+    nativeWorkers?.dispose();
+    nativeWorkers = null;
     companion = null;
     restartPending = false;
     if (timer) {
@@ -1382,6 +1386,11 @@ ipcMain.handle("equinox-shell:task-return", async (event, value) => {
     if (!trustedSender(event) || quitting)
         throw new Error("Task return window changed.");
     if (result.context === "native") {
+        if (result.worker === true) {
+            if (!nativeWorkers || !await nativeWorkers.show(args.taskId, result.binding))
+                throw new Error(text("The saved worker conversation could not be opened.", "Kayıtlı worker sohbeti açılamadı."));
+            return true;
+        }
         if (!embeddedChat)
             throw new Error(text("Open Assistant first, then return to the task.", "Önce Asistan'ı aç, ardından göreve dön."));
         if (typeof result.canonicalUrl !== "string" || typeof result.conversationId !== "string" ||
@@ -1544,6 +1553,12 @@ else {
             backgroundLaunch = true;
             revealOnFirstLoad = false;
         }
+        // Install the deny-by-default shared provider policy before any native
+        // view exists. Assistant later grants only its own narrowly scoped
+        // permissions; worker views never receive those grants.
+        const nativeProviderSession = session.fromPartition("persist:equinox-chatgpt-web-pilot");
+        nativeProviderSession.setPermissionCheckHandler(() => false);
+        nativeProviderSession.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
         createWindow();
         process.stdout.write(`[Equinox Local shell] Electron ${process.versions.electron}; Node ${process.versions.node}; source=${development}\n`);
         try {
@@ -1580,6 +1595,7 @@ else {
             }
             if (controlLost || quitting)
                 throw new Error("Application lifecycle ownership was lost during backend startup.");
+            nativeWorkers = createNativeWorkerViews();
             updateMenus();
             drainRestart();
             void refresh();

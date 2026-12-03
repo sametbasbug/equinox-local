@@ -1365,9 +1365,9 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         const snapshot = continuityBridge.snapshot();
         const native = nativeChatChannel.current();
         const nativeContext = snapshot.contexts?.native;
-        const nativeInstance = nativeContext?.extension?.instanceId ?? nativeContext?.host?.instanceId;
-        if (nativeInstance && native?.state.generationActive === true && native.state.conversationId)
-            working.add(JSON.stringify(["native", nativeInstance, native.state.conversationId]));
+        for (const view of nativeChatChannel.views())
+            if (view.state.generationActive && view.state.conversationId)
+                working.add(JSON.stringify(["native", view.instanceId, view.state.conversationId]));
         const coverage = await Promise.all(["agent", "user"].map(async (browserContext) => {
             const context = snapshot.contexts?.[browserContext];
             const instance = context?.extension?.instanceId ?? context?.host?.instanceId;
@@ -1505,7 +1505,9 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         try {
             agentControl.assertMutationAllowed("managed_chat_start");
             startedCall = true;
-            const result = await telegramChatBridgeController.startTaskChat(options);
+            const result = worker ? await nativeChatChannel.workerCall({ taskId, method: "start",
+                text: options.initialMessage, modelChoice: worker.modelChoice, effortLevel: worker.effortLevel })
+                : await telegramChatBridgeController.startTaskChat(options);
             if (result?.confirmed !== true || !result.binding)
                 throw new Error("Managed chat start could not be confirmed.");
             await taskCapsuleStore.settleManagedChat({ taskId, operationId, outcome: "confirmed", binding: result.binding });
@@ -1532,7 +1534,9 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         try {
             agentControl.assertMutationAllowed("managed_chat_send");
             startedCall = true;
-            const result = await telegramChatBridgeController.deliverText(input);
+            const result = task.worker && task.chatBinding?.browserContext === "native"
+                ? await nativeChatChannel.workerCall({ taskId, method: "send", binding: task.chatBinding, text: input.text })
+                : await telegramChatBridgeController.deliverText(input);
             if (result?.confirmed !== true) {
                 await taskCapsuleStore.settleManagedChat({ taskId, operationId, outcome: "ambiguous" });
                 return result;
@@ -1562,12 +1566,17 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 throw new Error("Only a bound worker can sleep.");
             if (body.action === "sleep" && task.admission?.status !== "sleeping") {
                 const binding = task.chatBinding;
-                const context = continuityBridge.snapshot()?.contexts?.[binding.browserContext];
-                if (!context?.ready || (context.extension?.instanceId || context.host?.instanceId) !== binding.browserInstanceId)
-                    throw new Error("The worker conversation must be available before it can sleep.");
-                const observed = await continuityBridge.call("continuation.inspect", { tabId: binding.tabId }, { context: binding.browserContext, timeoutMs: 3000 });
-                if (observed?.generationActive !== false || observed.tabId !== binding.tabId || observed.conversationId !== binding.conversationId || observed.canonicalUrl !== binding.canonicalUrl)
-                    throw new Error("The worker conversation is working or its identity changed.");
+                if (binding.browserContext === "native") {
+                    await nativeChatChannel.workerCall({ taskId, method: "sleep", binding });
+                }
+                else {
+                    const context = continuityBridge.snapshot()?.contexts?.[binding.browserContext];
+                    if (!context?.ready || (context.extension?.instanceId || context.host?.instanceId) !== binding.browserInstanceId)
+                        throw new Error("The worker conversation must be available before it can sleep.");
+                    const observed = await continuityBridge.call("continuation.inspect", { tabId: binding.tabId }, { context: binding.browserContext, timeoutMs: 3000 });
+                    if (observed?.generationActive !== false || observed.tabId !== binding.tabId || observed.conversationId !== binding.conversationId || observed.canonicalUrl !== binding.canonicalUrl)
+                        throw new Error("The worker conversation is working or its identity changed.");
+                }
             }
             const updated = await taskCapsuleStore.sleepWorker({ taskId, expectedRevision: body.expectedRevision, expectedAdmissionRevision: body.expectedAdmissionRevision,
                 expectedBinding: task.chatBinding });
@@ -1579,8 +1588,8 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             const task = await taskCapsuleStore.readInternal(taskId), worker = task.worker;
             if (!worker || task.status !== "active" || task.checkpointRevision !== body.expectedRevision || worker.revision !== body.expectedWorkerRevision)
                 throw Object.assign(new Error("The saved worker changed. Refresh first."), { code: TASK_CAPSULE_ERROR_CODES.revisionConflict });
-            if (!task.chatBinding || task.chatBinding.browserContext !== "user")
-                throw Object.assign(new Error("The worker must have a saved Your Browser conversation."), { code: "TASK_ADMISSION_BLOCKED" });
+            if (!task.chatBinding || !["native", "user"].includes(task.chatBinding.browserContext))
+                throw Object.assign(new Error("The worker must have a saved conversation."), { code: "TASK_ADMISSION_BLOCKED" });
             const deliveryId = "tgb-worker-" + crypto.randomUUID().replace(/-/g, "");
             const result = await deliverManagedTaskChat({ taskId, checkpointRevision: body.expectedRevision, expectedWorkerRevision: body.expectedWorkerRevision,
                 expectedAdmissionRevision: body.expectedAdmissionRevision, binding: task.chatBinding, deliveryId, text: body.text, requireExactTab: true }, true);
@@ -1623,12 +1632,63 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         startTaskChat: (input) => startManagedTaskChat(input),
         onEvent: recordRuntimeEvent,
     });
+    // Agent-controlled worker operations require the exact authenticated
+    // provider workflow to match one live native root Task Capsule.
+    async function requireNativeWorkerParent(parentTaskId) {
+        const requestId = invocationMetricContext.getStore()?.providerRequestId;
+        if (!requestId)
+            throw new Error("Native worker control requires a verified Assistant request.");
+        let owner = nativeChatChannel.requestOwner(requestId);
+        for (let attempt = 0; !owner && attempt < 12; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 200));
+            owner = nativeChatChannel.requestOwner(requestId);
+        }
+        if (!owner)
+            throw new Error("The native request could not be matched to its conversation.");
+        const binding = { browserContext: "native", browserInstanceId: owner.instanceId, tabId: owner.tabId,
+            conversationId: owner.conversationId, canonicalUrl: owner.canonicalUrl };
+        const view = nativeChatChannel.current(owner.instanceId);
+        if (!view?.state.generationActive)
+            throw new Error("The native calling turn is no longer active.");
+        const matches = (await taskCapsuleStore.findBoundTasks(binding)).filter((task) => task.status === "active");
+        if (matches.length !== 1 || matches[0].worker || matches[0].taskId !== parentTaskId)
+            throw new Error("The calling conversation does not own this worker family.");
+        const metric = invocationMetricContext.getStore();
+        if (metric)
+            metric.observedTaskId = parentTaskId;
+    }
     registerTaskCapsuleTools({
         registerRawTool,
         z,
         store: taskCapsuleStore,
         autoContinueController,
         freshChatResumeController,
+        readWorkerResult: async (input) => {
+            const task = await taskCapsuleStore.readInternal(input.task_id);
+            if (!task.worker || task.status !== "active" || task.worker.revision !== input.expected_worker_revision ||
+                task.checkpointRevision !== input.expected_revision || task.chatBinding?.browserContext !== "native")
+                throw new Error("Worker state changed or has no native conversation.");
+            await requireNativeWorkerParent(task.worker.parentTaskId);
+            return nativeChatChannel.workerCall({ taskId: task.taskId, method: "read", binding: task.chatBinding });
+        },
+        controlWorker: async (input) => {
+            const task = await taskCapsuleStore.readInternal(input.task_id);
+            if (!task.worker || task.status !== "active" || task.worker.revision !== input.expected_worker_revision ||
+                task.checkpointRevision !== input.expected_revision || (task.admission?.revision ?? 0) !== input.expected_admission_revision)
+                throw new Error("Worker state changed; read task_workers first.");
+            if (task.chatBinding && task.chatBinding.browserContext !== "native")
+                throw new Error("This operation controls native workers only.");
+            await requireNativeWorkerParent(task.worker.parentTaskId);
+            const revisions = { expectedRevision: input.expected_revision, expectedAdmissionRevision: input.expected_admission_revision, expectedWorkerRevision: input.expected_worker_revision };
+            if (input.action === "send") {
+                if (typeof input.text !== "string" || !input.text.trim())
+                    throw new Error("A worker message is required.");
+                return updateManagedWorker(task.taskId, { ...revisions, text: input.text });
+            }
+            if (input.text !== undefined)
+                throw new Error("Only send accepts a message.");
+            return updateManagedTaskAdmission(task.taskId, { ...revisions, action: input.action });
+        },
         requestHumanStep: async ({ task_id, expected_revision, purpose, instructions, command, project, cwd }) => {
             if ((command !== undefined || cwd !== undefined) && project === undefined)
                 throw new Error("A command or working directory requires an explicit project.");
@@ -3003,13 +3063,31 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         },
         tasks: taskCapsuleStore,
         control: equinoxLocalControlApi,
+        nativeWorkerExchange: async (input) => {
+            const result = nativeChatChannel.workerExchange(input);
+            const owned = input.ownedTasks ?? [];
+            const retired = [];
+            for (const id of owned) {
+                try {
+                    const task = await taskCapsuleStore.readInternal(id);
+                    if (!task.worker || task.status !== "active")
+                        retired.push(id);
+                }
+                catch {
+                    retired.push(id);
+                }
+            }
+            return { ...result, retired };
+        },
         nativeChatExchange: (input) => {
             const exchange = nativeChatChannel.exchange(input);
-            const view = nativeChatChannel.current();
-            observeBrainNativeTurn(view);
+            const envelope = input;
+            const view = nativeChatChannel.current(envelope.instanceId);
+            if (envelope.worker !== true)
+                observeBrainNativeTurn(view);
             // Private authenticated exchange only; the general status and remote
             // provider never receive the conversation/turn identity or budget value.
-            const budgetRemainingMs = view?.viewVisible && view.state.generationActive
+            const budgetRemainingMs = envelope.worker !== true && view?.viewVisible && view.state.generationActive
                 ? turnBudgetController.nativeRemainingMs({
                     ...view.state, browserContext: "native", nativeInstanceId: view.instanceId, nativeTabId: view.state.tabId,
                 }) : null;

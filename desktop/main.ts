@@ -20,6 +20,7 @@ import { createCompanionController } from "./companion.js";
 import type { CompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
 import { createEmbeddedChat } from "./embedded-chat.js";
+import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
 import type { NativeActivityHistory } from "./native-activity-history.js";
 import type { ShellPreferences, ShellPreferenceStore } from "./shell-preferences.js";
@@ -44,6 +45,7 @@ let backgroundLaunch = process.argv.includes("--startup");
 let revealOnFirstLoad = !backgroundLaunch;
 let window: BrowserWindow | null = null;
 let embeddedChat: ReturnType<typeof createEmbeddedChat> | null = null;
+let nativeWorkers:ReturnType<typeof createNativeWorkerViews>|null=null;
 let tray: Tray | null = null;
 let quitting = false;
 let navigating = false;
@@ -551,6 +553,7 @@ function cleanupPresentation(): void {
   try { companion?.dispose(); } catch { /* Optional companion cannot obstruct shutdown. */ }
   embeddedChat?.dispose();
   embeddedChat = null;
+  nativeWorkers?.dispose();nativeWorkers=null;
   companion = null;
   restartPending = false;
   if (timer) { clearTimeout(timer); timer = null; }
@@ -1115,6 +1118,11 @@ ipcMain.handle("equinox-shell:task-return", async(event,value:unknown)=>{
   const result=await returnToTaskConversation(args.taskId,Number(args.checkpointRevision));
   if(!trustedSender(event)||quitting)throw new Error("Task return window changed.");
   if(result.context==="native"){
+    if(result.worker===true){
+      if(!nativeWorkers||!await nativeWorkers.show(args.taskId,result.binding))
+        throw new Error(text("The saved worker conversation could not be opened.","Kayıtlı worker sohbeti açılamadı."));
+      return true;
+    }
     if(!embeddedChat)throw new Error(text("Open Assistant first, then return to the task.","Önce Asistan'ı aç, ardından göreve dön."));
     if(typeof result.canonicalUrl!=="string"||typeof result.conversationId!=="string"||
       !await embeddedChat.returnToConversation(result.canonicalUrl,result.conversationId))
@@ -1251,6 +1259,12 @@ if (installerProfile) {
     if (!development && process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin) {
       backgroundLaunch = true; revealOnFirstLoad = false;
     }
+    // Install the deny-by-default shared provider policy before any native
+    // view exists. Assistant later grants only its own narrowly scoped
+    // permissions; worker views never receive those grants.
+    const nativeProviderSession=session.fromPartition("persist:equinox-chatgpt-web-pilot");
+    nativeProviderSession.setPermissionCheckHandler(()=>false);
+    nativeProviderSession.setPermissionRequestHandler((_contents,_permission,reply)=>reply(false));
     createWindow();
     process.stdout.write(`[Equinox Local shell] Electron ${process.versions.electron}; Node ${process.versions.node}; source=${development}\n`);
     try {
@@ -1272,6 +1286,7 @@ if (installerProfile) {
       initializationComplete = true;
       try { await runtimeOwner?.start(); } finally { lifecycleBusy = false; drainRestart(); }
       if (controlLost || quitting) throw new Error("Application lifecycle ownership was lost during backend startup.");
+      nativeWorkers=createNativeWorkerViews();
       updateMenus();
       drainRestart();
       void refresh();

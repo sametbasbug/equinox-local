@@ -191,9 +191,15 @@ async function readPrivateControlDescriptor(): Promise<{endpoint: string; token:
 // Reuse the already-running, private current-user CLI bridge. Main alone reads
 // its credential-bearing descriptor. No token, endpoint, arbitrary path or
 // generic socket API is exposed to the sandboxed renderer.
-export async function exchangeNativeChat(exchange: {instanceId: string; viewVisible: boolean; state: unknown; reply?: unknown}): Promise<Record<string, any>> {
+export async function exchangeNativeChat(exchange: {instanceId: string; viewVisible: boolean; state: unknown; reply?: unknown; requestEvidence?:unknown[]; worker?:boolean}): Promise<Record<string, any>> {
   const result = await callAuthenticatedControlSocket({nativeExchange: exchange});
   if (result.status !== 200 || result.body.ok !== true) throw new Error("Native Chat exchange unavailable.");
+  return result.body;
+}
+
+export async function exchangeNativeWorker(exchange:{controllerId:string;reply?:unknown;ownedTasks?:string[]}):Promise<Record<string,any>>{
+  const result=await callAuthenticatedControlSocket({nativeWorkerExchange:exchange});
+  if(result.status!==200||result.body.ok!==true)throw new Error("Native worker exchange unavailable.");
   return result.body;
 }
 
@@ -205,10 +211,11 @@ export async function returnToTaskConversation(taskId:string,checkpointRevision:
 
 async function callAuthenticatedControlSocket(request: {
   method: string; path: string; body?: string; backgroundRefresh: boolean;
-} | {nativeExchange: unknown} | {taskReturn:{taskId:string;checkpointRevision:number}}): Promise<{ status: number; body: Record<string, any> }> {
+} | {nativeExchange: unknown} | {nativeWorkerExchange:unknown} | {taskReturn:{taskId:string;checkpointRevision:number}}): Promise<{ status: number; body: Record<string, any> }> {
   const descriptor = await readPrivateControlDescriptor();
   const { endpoint } = descriptor;
   const message = JSON.stringify("nativeExchange" in request ? {token: descriptor.token, action: "native-chat.exchange", exchange: request.nativeExchange}
+    : "nativeWorkerExchange" in request ? {token:descriptor.token,action:"native-worker.exchange",exchange:request.nativeWorkerExchange}
     : "taskReturn" in request ? {token:descriptor.token,action:"task.return",...request.taskReturn}
     : { token: descriptor.token, action: "control.request", ...request });
   // Serialized JSON bodies are escaped again by the socket envelope. Bound
@@ -227,7 +234,7 @@ async function callAuthenticatedControlSocket(request: {
       socket.destroy();
       reject(error);
     };
-    socket.setTimeout("nativeExchange" in request ? 2_500 : "taskReturn" in request ? 45_000 : 150_000, () => fail(new Error("Desktop control IPC timed out; mutation outcome may be ambiguous.")));
+    socket.setTimeout("nativeExchange" in request || "nativeWorkerExchange" in request ? 2_500 : "taskReturn" in request ? 45_000 : 150_000, () => fail(new Error("Desktop control IPC timed out; mutation outcome may be ambiguous.")));
     socket.once("connect", () => socket.write(`${message}\n`));
     socket.on("data", (chunk: string) => {
       if (settled) return;
