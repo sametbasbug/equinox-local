@@ -12,15 +12,24 @@ import { buildEquinoxLocalProcessSessionHelper } from "../../src/equinox-local-n
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const execFile = promisify(execFileCallback);
 const TARGETS = new Set(["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"]);
-const SHELL_FILES = Object.freeze([
-  "desktop/main.js", "desktop/embedded-chat.js", "desktop/native-chat-continuity.js", "desktop/native-tool-activity.js", "desktop/native-activity-history.js", "desktop/chatgpt-commentary-preload.cjs", "desktop/control-client.js", "desktop/control-assets.js", "desktop/preload.cjs",
-  "desktop/native-worker-views.js", "desktop/native-worker-model.js",
-  "desktop/runtime-owner.js", "desktop/runtime-installation.js", "desktop/lifecycle-control.js",
-  "desktop/uninstall-handoff.js", "desktop/shell-preferences.js", "desktop/companion.js",
-  "desktop/companion-preload.cjs", "desktop/companion-renderer.js", "desktop/companion.html", "desktop/companion.css",
+const SHELL_ASSETS = Object.freeze([
+  "desktop/companion.html", "desktop/companion.css",
   "app/EquinoxLocal.png", "app/EquinoxLocalMenuBar.png", "app/EquinoxCompanionNyx.webp",
   "app/EquinoxCompanionHemera.webp", "app/EquinoxCompanionAsteria.webp", "app/EquinoxCompanionSelene.webp",
 ]);
+
+// The desktop compiler emits the application modules under desktop/.
+// Package its JavaScript output directly instead of maintaining a second
+// hand-written module list that can omit a newly imported dependency.
+async function desktopShellFiles(rootDir: string): Promise<string[]> {
+  const desktop = path.join(rootDir, "desktop");
+  const entries = await fs.readdir(desktop, { recursive: true, withFileTypes: true });
+  const modules = entries.filter(entry => /\.(?:js|cjs)$/u.test(entry.name) && !entry.isDirectory())
+    .map(entry => path.relative(rootDir, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"))
+    .sort();
+  if (!modules.includes("desktop/main.js")) throw new Error("Desktop entrypoint is missing.");
+  return [...modules, ...SHELL_ASSETS];
+}
 
 type DesktopBuildOptions = { rootDir?: string; outputDir?: string; target?: string };
 type ManagedDesktopIdentity = { sourceSha: string; shellVersion: number };
@@ -92,7 +101,7 @@ async function packageDesktopShell({ rootDir, outputDir, target }: Required<Desk
   try {
     const application = path.join(stage, "application");
     await fs.mkdir(application, { mode: 0o700 });
-    for (const relative of SHELL_FILES) {
+    for (const relative of await desktopShellFiles(rootDir)) {
       const source = path.join(rootDir, relative);
       const stat = await fs.lstat(source);
       if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Desktop build input is not a normal file: ${relative}`);

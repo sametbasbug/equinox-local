@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Include compiled native desktop modules automatically during packaging, preventing missing-module startup failures when new Assistant modules are added.
+
 - Add app-owned native worker conversations with exact per-view identity, task lifecycle cleanup, explicit model/effort controls, and root-family-scoped agent control and final-result reads. Live provider correlation and Reviewer Agent remain open.
 
 - Upgrade the desktop bundle archive parser to tar 8.1, keeping authenticated extraction, bounded raw metadata, link and mode validation.
