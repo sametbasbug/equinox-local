@@ -1,6 +1,8 @@
 ## [Unreleased]
 
-- Fix HTTP tunnel calls being rejected after idle MCP sessions accumulate: use request-scoped stateless SDK transports, retaining provider request identity and bounded concurrent execution.
+- Upgrade the desktop bundle archive parser to tar 8.1, keeping authenticated extraction, bounded raw metadata, link and mode validation.
+
+- Fix HTTP tunnel calls being rejected after idle MCP sessions accumulate: use request-scoped stateless SDK transports, retaining provider request identity and bounded concurrent execution. Close aborted requests promptly and await shared runtime cleanup when IPC and signal shutdown overlap.
 
 - Prepare native worker request correlation using the official tunnel’s Streamable HTTP transport and passive Assistant request metadata. Preserve one runtime owner, independent MCP sessions and workflow-scoped replay. Live provider acceptance and worker/reviewer control remain open.
 
