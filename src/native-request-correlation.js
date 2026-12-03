@@ -30,13 +30,19 @@ export function createNativeRequestCorrelation(now = Date.now) {
                 continue;
             const existing = entries.get(row.requestId);
             if (existing) {
+                // Ambiguous ownership cannot authorize a privileged action. Preserve
+                // previously established worker restrictions for this workflow even
+                // if a duplicate observation makes its exact owner unavailable.
+                existing.restricted ||= owner.worker === true;
                 if (existing.owner && (existing.owner.conversationId !== owner.conversationId ||
                     existing.owner.instanceId !== owner.instanceId || existing.owner.tabId !== owner.tabId ||
-                    existing.owner.canonicalUrl !== owner.canonicalUrl))
-                    entries.set(row.requestId, { owner: null, expiresAt: Math.max(existing.expiresAt, row.observedAt + TTL) });
+                    existing.owner.canonicalUrl !== owner.canonicalUrl || existing.owner.worker !== owner.worker)) {
+                    existing.owner = null;
+                    existing.expiresAt = Math.max(existing.expiresAt, row.observedAt + TTL);
+                }
                 continue;
             }
-            entries.set(row.requestId, { owner: { ...owner, observedAt: row.observedAt }, expiresAt: row.observedAt + TTL });
+            entries.set(row.requestId, { owner: { ...owner, observedAt: row.observedAt }, expiresAt: row.observedAt + TTL, restricted: owner.worker === true });
         }
         prune();
     }
@@ -47,5 +53,12 @@ export function createNativeRequestCorrelation(now = Date.now) {
         const evidence = entries.get(requestId)?.owner;
         return evidence ? { ...evidence } : null;
     }
-    return { observe, lookup, size: () => { prune(); return entries.size; }, clear: () => entries.clear() };
+    function role(requestId) {
+        if (!requestId)
+            return null;
+        prune();
+        const entry = entries.get(requestId);
+        return entry?.restricted ? "worker" : entry?.owner ? "assistant" : null;
+    }
+    return { observe, lookup, role, size: () => { prune(); return entries.size; }, clear: () => entries.clear() };
 }

@@ -638,6 +638,21 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             // Canonical known operation only; no schema serialization or caller data.
             return capabilityRegistry.metricOperation(operation, domains[name]) ?? name;
         },
+        authorizeMcpInvocation: async (requestId) => {
+            if (!requestId)
+                return;
+            let role = nativeChatChannel.requestRole(requestId);
+            // The official tunnel request can precede the matching passive stream
+            // observation by one poll. Only wait while a worker exists.
+            if (!role && nativeChatChannel.hasLiveWorker()) {
+                for (let i = 0; i < 12 && !role; i++) {
+                    await new Promise(resolve => setTimeout(resolve, 200));
+                    role = nativeChatChannel.requestRole(requestId);
+                }
+            }
+            if (role === "worker")
+                throw new Error("Advisory workers cannot invoke Equinox Local tools. Return your analysis to the parent task.");
+        },
         onInvocationStart: beginLiveInvocation,
         onInvocation: (metric) => runtimeObservability.record({
             component: "harness", type: "harness.invocation", severity: "info", status: metric.outcome,

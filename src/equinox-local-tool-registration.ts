@@ -56,6 +56,7 @@ type RegistrarDependencies = {
   resolveProjectContext: (project: unknown) => Promise<unknown>;
   z: {string: () => unknown};
   extractTextContent: (result: unknown) => string;
+  authorizeMcpInvocation?:(requestId:string|null)=>Promise<void>;
   onInvocation?: (metric:InvocationMetric)=>unknown;
   onInvocationStart?: (entry:Pick<InvocationMetric,"tool"|"operation">)=>void|(()=>void);
   resolveMetricOperation?: (name:string,input:unknown)=>string;
@@ -77,6 +78,8 @@ type McpBoundaryOptions = {
   exposeToMcp: boolean;
   handler: InvocationHandler;
   mcpToolReplayGuard: ReplayGuard;
+  authorizeMcpInvocation?: RegistrarDependencies["authorizeMcpInvocation"];
+  errorResult:RegistrarDependencies["errorResult"];
   onInvocation?: RegistrarDependencies["onInvocation"];
   onInvocationStart?: RegistrarDependencies["onInvocationStart"];
   resolveMetricOperation?: RegistrarDependencies["resolveMetricOperation"];
@@ -209,16 +212,24 @@ function wrapAtMcpBoundary({
   exposeToMcp,
   handler,
   mcpToolReplayGuard,
+  authorizeMcpInvocation,
+  errorResult,
   onInvocation,
   onInvocationStart,
   resolveMetricOperation,
 }: McpBoundaryOptions): InvocationHandler {
   if (!exposeToMcp) return handler;
-  return (...args: unknown[]) => mcpToolReplayGuard.run({
+  return async (...args: unknown[]) => {
+    const providerRequestId=providerRequestIdFromExtra(args[1]);
+    // Authorize the caller before replay/cache lookup and before any domain
+    // gateway can dispatch a command, file mutation or external plugin.
+    try{await authorizeMcpInvocation?.(providerRequestId);}
+    catch(error){return errorResult(error);}
+    return mcpToolReplayGuard.run({
     toolName: name,
     input: args[0],
     extra: args[1],
-    invoke: async () => invocationMetricContext.run({providerRequestId:providerRequestIdFromExtra(args[1])},async()=>{
+    invoke: async () => invocationMetricContext.run({providerRequestId},async()=>{
       const started=performance.now();
       let outcome:InvocationMetric["outcome"]="uncertain";
       let payloadBytes:number|null=null;
@@ -245,7 +256,8 @@ function wrapAtMcpBoundary({
         finally{try{if(typeof finishLive==="function")finishLive();}catch{}}
       }
     }),
-  });
+    });
+  };
 }
 
 export function createEquinoxLocalToolRegistrar({
@@ -265,6 +277,7 @@ export function createEquinoxLocalToolRegistrar({
   resolveProjectContext,
   z,
   extractTextContent,
+  authorizeMcpInvocation,
   onInvocation,
   onInvocationStart,
   resolveMetricOperation,
@@ -407,6 +420,8 @@ export function createEquinoxLocalToolRegistrar({
       exposeToMcp,
       handler: guardedHandler,
       mcpToolReplayGuard,
+      authorizeMcpInvocation,
+      errorResult,
       onInvocation,
       onInvocationStart,
       resolveMetricOperation,
@@ -448,6 +463,8 @@ export function createEquinoxLocalToolRegistrar({
       exposeToMcp,
       handler: guardedHandler,
       mcpToolReplayGuard,
+      authorizeMcpInvocation,
+      errorResult,
       onInvocation,
       onInvocationStart,
       resolveMetricOperation,

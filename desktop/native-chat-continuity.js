@@ -55,7 +55,8 @@ function providerProbe(action, expected) {
         ? last([...modern.querySelectorAll(".bg-user-message.text-user-message")])
             || last([...modern.querySelectorAll('[data-chatgpt-search-unit-key$=":user"][data-chatgpt-search-message-ids]')])
         : last(nodes(".bg-user-message.text-user-message")) || modernUser || user || userTurn;
-    const matches = Boolean(expected && latestUser?.textContent?.trim() === expected.prompt);
+    const normalizeText = (value) => value.replace(/\s+/gu, " ").trim();
+    const matches = Boolean(expected && latestUser && normalizeText(latestUser.innerText || latestUser.textContent || "") === normalizeText(expected.prompt));
     const result = { canonicalUrl, conversationId: canonicalUrl ? route?.[2] ?? null : null, home,
         title: (document.title || "ChatGPT").trim().slice(0, 200), userEpoch, assistantTurnKey, generationActive,
         composerReady: Boolean(composer), composerEmpty: Boolean(composer && !draft.trim() && !attachments), lastUserMatches: matches, performed: false };
@@ -145,12 +146,28 @@ function providerProbe(action, expected) {
         composer.focus();
         result.performed = document.activeElement === composer;
     }
-    else if (action === "submit" && (draft === expected.prompt || expected.worker === true && composer.innerText.trim() === expected.prompt.trim()) && document.activeElement === composer) {
+    else if (action === "discardInsertedDraft" && expected.worker && normalizeText(composer.innerText) === normalizeText(expected.prompt)) {
+        // Only called before any send click was attempted, on our own exact
+        // insertion. Do not touch an inherited or human-modified draft.
+        composer.focus();
+        if (document.activeElement !== composer)
+            return result;
+        const range = document.createRange();
+        range.selectNodeContents(composer);
+        const selection = getSelection();
+        if (!selection)
+            return result;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        result.performed = document.execCommand("delete", false) && !composer.innerText.trim();
+    }
+    else if ((action === "submit" || action === "submitReady") && (draft === expected.prompt || expected.worker === true && normalizeText(composer.innerText) === normalizeText(expected.prompt)) && (expected.worker === true || document.activeElement === composer)) {
         const form = composer.closest("form");
         const buttons = [...(form?.querySelectorAll('[data-composer-body] button.bg-composer-primary[type="submit"],button[data-testid="send-button"][type="submit"],button#composer-submit-button[type="submit"]:not([data-testid="stop-button"])') || [])]
             .filter(button => visible(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true");
         if (buttons.length === 1) {
-            buttons[0].click();
+            if (action === "submit")
+                buttons[0].click();
             result.performed = true;
         }
     }
@@ -191,7 +208,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
         } })();
     const usable = () => aliveVisible() && inspectable();
     async function probe(action = "inspect", expected) {
-        const available = action === "inspect" || action === "return" || action === "fresh" || action === "workerSubmit" || action === "submit" && expected?.worker || worker && action === "workerResult" ? inspectable : usable;
+        const available = action === "inspect" || action === "return" || action === "fresh" || action === "workerSubmit" || (action === "submit" || action === "submitReady" || action === "discardInsertedDraft") && expected?.worker || worker && action === "workerResult" ? inspectable : usable;
         if (!available())
             return null;
         const before = contents.getURL();
@@ -221,6 +238,23 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
         return { tabId: tabId, conversationId: route.conversationId, canonicalUrl: route.canonicalUrl, title: state.title || "ChatGPT",
             userEpoch: state.userEpoch, assistantTurnKey: state.assistantTurnKey, generationActive: state.generationActive,
             composerReady: state.composerReady, composerEmpty: state.composerEmpty, generationStartedAtMs: generation?.at ?? null };
+    }
+    async function submitInserted(expected) {
+        // React may not enable the provider send button in the same tick as
+        // insertion. Wait for readiness without issuing repeated mutations.
+        const workerExpected = { ...expected, worker: true };
+        const readyUntil = Math.min(expected.expiresAt - 500, Date.now() + 4000);
+        while (Date.now() < readyUntil && alive()) {
+            if ((await probe("submitReady", workerExpected))?.performed) {
+                const result = await probe("submit", workerExpected);
+                // A lost renderer response after the click is ambiguous. Never
+                // clear the draft or repeat the send after that point.
+                return result?.performed ? "submitted" : "ambiguous";
+            }
+            await delay(150);
+        }
+        const cleared = await probe("discardInsertedDraft", workerExpected);
+        return cleared?.performed ? "not_started" : "ambiguous";
     }
     async function deliver(request) {
         const fail = { id: request.id, confirmed: false };
@@ -266,23 +300,19 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             return fail;
         // No OS focus or selected-tab dependency. An exact empty composer is
         // rechecked inside the owned provider document before sending.
-        let submitted;
         if (usable()) {
             // Preserve the previously working foreground delivery path.
             const focused = await probe("focus", expected);
             if (!focused?.performed || !usable() || Date.now() >= request.expiresAt)
                 return fail;
             await contents.insertText(args.prompt);
-            submitted = await probe("submit", { ...expected, worker: true });
         }
         else {
             const inserted = await probe("workerSubmit", { ...expected, worker: true });
             if (!inserted?.performed)
                 return fail;
-            await delay(120);
-            submitted = await probe("submit", { ...expected, worker: true });
         }
-        if (!submitted?.performed)
+        if (await submitInserted(expected) !== "submitted")
             return fail;
         const deadline = Math.min(request.expiresAt - 200, Date.now() + (fresh ? 15_000 : 5_000));
         // After submission, confirm the receipt even if the local view is hidden.
@@ -361,8 +391,10 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
                 return refused;
             const deadline = Math.min(expiresAt - 3000, Date.now() + 25_000);
             let initial = null;
+            let composerNotEmpty = false;
             while (Date.now() < deadline && alive()) {
                 initial = await probe();
+                composerNotEmpty = Boolean(initial?.composerReady && !initial.composerEmpty);
                 if (initial?.composerReady && initial.composerEmpty && !initial.generationActive &&
                     (start ? initial.home === "root" && !initial.canonicalUrl && !initial.userEpoch && !initial.assistantTurnKey : Boolean(initial.canonicalUrl === savedUrl && initial.userEpoch && initial.assistantTurnKey)))
                     break;
@@ -370,16 +402,17 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
                 await delay(200);
             }
             if (!initial || Date.now() >= deadline)
-                return refused;
+                return { ...refused, reason: composerNotEmpty ? "composer_not_empty" : "composer_unavailable" };
             const expected = { ...(start ? { home: "root" } : { canonicalUrl: initial.canonicalUrl }),
                 userEpoch: initial.userEpoch, assistantTurnKey: initial.assistantTurnKey, prompt: text, expiresAt: deadline, worker: true };
             const inserted = await probe("workerSubmit", expected);
             if (!inserted?.performed)
-                return ambiguous;
-            await delay(120);
-            const submitted = await probe("submit", expected);
-            if (!submitted?.performed)
-                return ambiguous;
+                return { ...ambiguous, reason: "draft_insert_uncertain" };
+            const submitted = await submitInserted(expected);
+            if (submitted === "not_started")
+                return { ...refused, reason: "send_not_ready" };
+            if (submitted !== "submitted")
+                return { ...ambiguous, reason: "send_uncertain" };
             while (Date.now() < expiresAt - 1500 && alive()) {
                 const state = await probe("inspect", expected), route = routeIdentity(contents.getURL());
                 if (state && route && state.conversationId === route.conversationId && state.canonicalUrl === route.canonicalUrl &&
@@ -396,7 +429,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
                 }
                 await delay(200);
             }
-            return ambiguous;
+            return { ...ambiguous, reason: "receipt_missing" };
         },
         async readWorkerResult(savedUrl, expiresAt) {
             if (!worker)

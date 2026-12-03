@@ -27,7 +27,12 @@ export function createNativeWorkerViews(host) {
             return null;
         const contents = view.contents;
         const loaded = new Promise(resolve => {
-            if (!contents.isLoadingMainFrame() && contents.getURL().startsWith(ORIGIN)) {
+            let providerReady = false;
+            try {
+                providerReady = new URL(contents.getURL()).origin === ORIGIN;
+            }
+            catch { }
+            if (!contents.isLoadingMainFrame() && providerReady) {
                 resolve(true);
                 return;
             }
@@ -71,11 +76,11 @@ export function createNativeWorkerViews(host) {
                     return refused;
                 entry = create(command.taskId, undefined, typeof command.title === "string" ? command.title.slice(0, 160) : undefined);
                 if (!entry || !await Promise.race([entry.loaded, wait(Math.max(0, Math.min(15_000, command.expiresAt - Date.now() - 5000))).then(() => false)]))
-                    return refused;
+                    return { ...refused, reason: "view_unavailable" };
                 if (command.modelChoice) {
                     const ok = await entry.view.contents.executeJavaScriptInIsolatedWorld(1001, [{ code: "(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + Math.min(Date.now() + 12_000, command.expiresAt - 25_000) + ")" }]).catch(() => false);
                     if (ok !== true)
-                        return refused;
+                        return { ...refused, reason: "model_not_confirmed" };
                 }
                 attempted = true;
                 const result = await entry.continuity.sendWorkerText(command.text, command.expiresAt, true);
@@ -91,7 +96,7 @@ export function createNativeWorkerViews(host) {
                 return refused;
             entry = await get(command.taskId, command.binding, Math.min(Date.now() + 15_000, command.expiresAt - 5_000));
             if (!entry)
-                return refused;
+                return { ...refused, reason: "binding_unavailable" };
             if (command.method === "read") {
                 const result = await entry.continuity.readWorkerResult(command.binding.canonicalUrl, command.expiresAt);
                 if (!result)

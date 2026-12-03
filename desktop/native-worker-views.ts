@@ -5,7 +5,7 @@ import { selectNativeWorkerModel } from "./native-worker-model.js";
 
 type Binding={browserContext:string;browserInstanceId:string;tabId:number;conversationId:string;canonicalUrl:string};
 type Command={id:string;taskId:string;method:"start"|"send"|"sleep"|"read";expiresAt:number;text?:string;binding?:Binding;modelChoice?:string;effortLevel?:number;title?:string};
-type Receipt={id:string;outcome:"confirmed"|"not_started"|"ambiguous";binding?:Binding;result?:unknown};
+type Receipt={id:string;outcome:"confirmed"|"not_started"|"ambiguous";binding?:Binding;result?:unknown;reason?:string};
 const TASK=/^task-[a-z0-9-]{6,80}$/u;
 const INSTANCE=/^native-[a-f0-9-]{36}$/u;
 const ORIGIN="https://chatgpt.com";
@@ -36,7 +36,9 @@ export function createNativeWorkerViews(host:TabHost){
     if(!view)return null;
     const contents=view.contents;
     const loaded=new Promise<boolean>(resolve=>{
-      if(!contents.isLoadingMainFrame()&&contents.getURL().startsWith(ORIGIN)){resolve(true);return;}
+      let providerReady=false;
+      try{providerReady=new URL(contents.getURL()).origin===ORIGIN;}catch{}
+      if(!contents.isLoadingMainFrame()&&providerReady){resolve(true);return;}
       const done=()=>{contents.removeListener("did-finish-load",done);contents.removeListener("destroyed",gone);resolve(!contents.isDestroyed());};
       const gone=()=>{contents.removeListener("did-finish-load",done);resolve(false);};
       contents.once("did-finish-load",done);contents.once("destroyed",gone);
@@ -69,10 +71,10 @@ export function createNativeWorkerViews(host:TabHost){
         if(command.modelChoice!==undefined&&(typeof command.modelChoice!=="string"||!command.modelChoice.trim()||command.modelChoice.length>80)||
           command.effortLevel!==undefined&&(!command.modelChoice||!Number.isInteger(command.effortLevel)||command.effortLevel<0||command.effortLevel>12))return refused;
         entry=create(command.taskId,undefined,typeof command.title==="string"?command.title.slice(0,160):undefined);
-        if(!entry||!await Promise.race([entry.loaded,wait(Math.max(0,Math.min(15_000,command.expiresAt-Date.now()-5000))).then(()=>false)]))return refused;
+        if(!entry||!await Promise.race([entry.loaded,wait(Math.max(0,Math.min(15_000,command.expiresAt-Date.now()-5000))).then(()=>false)]))return {...refused,reason:"view_unavailable"};
         if(command.modelChoice){
           const ok=await entry.view.contents.executeJavaScriptInIsolatedWorld(1001,[{code:"("+selectNativeWorkerModel.toString()+")("+JSON.stringify(command.modelChoice)+","+JSON.stringify(command.effortLevel??null)+","+Math.min(Date.now()+12_000,command.expiresAt-25_000)+")"}]).catch(()=>false);
-          if(ok!==true)return refused;
+          if(ok!==true)return {...refused,reason:"model_not_confirmed"};
         }
         attempted=true;
         const result=await entry.continuity.sendWorkerText(command.text,command.expiresAt,true);
@@ -84,7 +86,7 @@ export function createNativeWorkerViews(host:TabHost){
       }
       if(!validBinding(command.binding)||!["send","sleep","read"].includes(command.method))return refused;
       entry=await get(command.taskId,command.binding,Math.min(Date.now()+15_000,command.expiresAt-5_000));
-      if(!entry)return refused;
+      if(!entry)return {...refused,reason:"binding_unavailable"};
       if(command.method==="read"){
         const result=await entry.continuity.readWorkerResult(command.binding.canonicalUrl,command.expiresAt);
         if(!result)return refused;

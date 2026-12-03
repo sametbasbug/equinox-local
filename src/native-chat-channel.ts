@@ -76,15 +76,18 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
       const entry=workerPending.get(reply.id);
       if(entry&&entry.claimedBy===input.controllerId){
         const command=entry.command;
-        if(reply.outcome==="not_started")finishWorker(entry,workerError("Native worker preflight refused; no message was sent.",command.method==="start"?"CHAT_BRIDGE_CREATE_NOT_STARTED":"CHAT_BRIDGE_NOT_READY"));
-        else if(reply.outcome!=="confirmed")finishWorker(entry,new Error("Native worker delivery was not confirmed."));
+        const reason=typeof reply.reason==="string"&&["view_unavailable","model_not_confirmed","composer_not_empty","composer_unavailable","draft_insert_uncertain","send_not_ready","send_uncertain","receipt_missing","binding_unavailable"].includes(reply.reason)?" ("+reply.reason+")":"";
+        if(reply.outcome==="not_started")finishWorker(entry,workerError("Native worker preflight refused; no message was sent."+reason,command.method==="start"?"CHAT_BRIDGE_CREATE_NOT_STARTED":"CHAT_BRIDGE_NOT_READY"));
+        else if(reply.outcome!=="confirmed")finishWorker(entry,new Error("Native worker delivery was not confirmed."+reason));
         else if(command.method==="sleep")finishWorker(entry,null,{confirmed:true});
         else {
           const binding=reply.binding;
           const view=binding&&current(binding.browserInstanceId);
           const valid=binding?.browserContext==="native"&&view&&observed.get(view.instanceId)?.worker&&
             view.state.tabId===binding.tabId&&view.state.conversationId===binding.conversationId&&view.state.canonicalUrl===binding.canonicalUrl&&
-            (command.method==="start"||JSON.stringify(binding)===JSON.stringify(command.binding));
+            (command.method==="start"||Boolean(command.binding&&binding.browserContext===command.binding.browserContext&&
+              binding.browserInstanceId===command.binding.browserInstanceId&&binding.tabId===command.binding.tabId&&
+              binding.conversationId===command.binding.conversationId&&binding.canonicalUrl===command.binding.canonicalUrl));
           if(!valid)finishWorker(entry,new Error("Native worker receipt does not match an observed conversation."));
           else if(command.method==="read"){
             const result=reply.result;
@@ -158,7 +161,7 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
     if(observed.size>=64&&!observed.has(input.instanceId))throw new Error("Native view capacity reached.");
     observed.set(input.instanceId,{instanceId:input.instanceId,viewVisible:input.viewVisible,state,at:Date.now(),worker});
     if(state)requestCorrelation.observe({instanceId:input.instanceId,tabId:state.tabId,
-      conversationId:state.conversationId,canonicalUrl:state.canonicalUrl},input.requestEvidence);
+      conversationId:state.conversationId,canonicalUrl:state.canonicalUrl,worker},input.requestEvidence);
     const pending=pendingByView.get(input.instanceId);
     if (input.reply !== undefined && input.reply !== null) {
       const reply = input.reply;
@@ -261,6 +264,9 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
     return owner&&view&&view.instanceId===owner.instanceId&&view.state.tabId===owner.tabId&&
       view.state.conversationId===owner.conversationId&&view.state.canonicalUrl===owner.canonicalUrl?owner:null;
   };
-  return {exchange, workerExchange, workerCall, current, views, hasFreshObservation, status, adapt, requestOwner,
+  const requestRole=requestCorrelation.role;
+  const hasLiveWorker=()=>[...observed.values()].some(view=>view.worker&&view.state?.generationActive&&Date.now()-view.at<=MAX_AGE)||
+    [...workerPending.values()].some(entry=>entry.command.method==="start"||entry.command.method==="send");
+  return {exchange, workerExchange, workerCall, current, views, hasFreshObservation, status, adapt, requestOwner,requestRole,hasLiveWorker,
     close: () => { closed = true; observed.clear(); primaryId=null; requestCorrelation.clear(); for(const entry of workerPending.values())finishWorker(entry,new Error("Native channel closed.")); for(const id of pendingByView.keys())finish(id,new Error("Native channel closed.")); }};
 }

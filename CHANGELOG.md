@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Wait for the native composer send control after inserting a reserved prompt, clean only a provably unsent own draft, and report bounded worker delivery failure reasons. Reject correlated advisory-worker MCP invocations before replay or gateway dispatch; preserve their restriction if ownership becomes ambiguous. Validate provider origin exactly.
+
 - Use one Assistant conversation tab strip for ordinary chats and native workers, keeping independent background conversations and exact tab-scoped continuation delivery. Remove separate worker windows.
 
 - Include compiled native desktop modules automatically during packaging, preventing missing-module startup failures when new Assistant modules are added.

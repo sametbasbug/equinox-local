@@ -1216,7 +1216,7 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 .assistant-tab-strip{display:flex;align-items:flex-end;flex:none;min-width:0;gap:4px;padding:5px 10px 0;background:var(--workspace-chrome);border-bottom:1px solid var(--line);}
 .assistant-tabs{display:flex;align-items:flex-end;min-width:0;gap:3px;overflow-x:auto;scrollbar-width:none;}
 .assistant-tabs::-webkit-scrollbar{display:none;}
-.assistant-tab{display:flex;align-items:center;flex:0 1 208px;min-width:116px;max-width:230px;height:34px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);background:transparent;gap:2px;}
+.assistant-tab{display:flex;align-items:center;flex:0 0 clamp(140px,16vw,200px);min-width:140px;max-width:200px;height:34px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:var(--muted);background:transparent;gap:2px;}
 .assistant-tab:hover{background:var(--surface-2);}
 .assistant-tab.is-active{background:var(--bg);border-color:var(--line);color:var(--text);position:relative;}
 .assistant-tab.is-active::after{content:"";position:absolute;bottom:-1px;left:0;right:0;height:1px;background:var(--bg);}

@@ -2290,10 +2290,10 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             view.webContents.close();
     };
     win.once("closed", dispose);
-    let initialUrl = options.initialUrl ?? CHATGPT + "/";
+    const initialUrl = options.initialUrl ?? CHATGPT + "/";
     const openProvider = () => {
         setLoadState("loading");
-        void view.webContents.loadURL(initialUrl).catch((error) => {
+        void view.webContents.loadURL(workerPinnedUrl ?? initialUrl).catch((error) => {
             // did-fail-load owns Chromium's confirmed network errors. An aborted
             // navigation can belong to a newer provider page, e.g. sign-in.
             if (error.code !== "ERR_ABORTED" && loadState === "loading")
