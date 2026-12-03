@@ -3018,12 +3018,13 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         chat: { ...telegramChatBridgeController, startTaskChat: (input) => startManagedTaskChat(input), deliverText: (input) => deliverManagedTaskChat(input) },
         assertMutationAllowed: (name) => agentControl.assertMutationAllowed(name),
     });
-    let localShutdownStarted = false;
-    async function shutdownLocalResources({ reason = "api" } = {}) {
-        if (localShutdownStarted) {
-            return;
-        }
-        localShutdownStarted = true;
+    let localShutdownPromise = null;
+    function shutdownLocalResources({ reason = "api" } = {}) {
+        // IPC disconnect, stdin EOF and signals can converge on shutdown. Every
+        // caller must await the same cleanup before the process exits.
+        return localShutdownPromise ??= Promise.resolve().then(() => closeLocalResources(reason));
+    }
+    async function closeLocalResources(reason) {
         await httpIngress?.close();
         nativeChatChannel.close();
         await withMutationLocks(["plugins"], () => pluginCatalog.shutdown()).catch(() => { });

@@ -3538,14 +3538,15 @@ const cliBridge = createEquinoxLocalCliBridge({
   assertMutationAllowed: (name: string) => agentControl.assertMutationAllowed(name),
 });
 
-let localShutdownStarted = false;
+let localShutdownPromise:Promise<void>|null=null;
 
-async function shutdownLocalResources({ reason = "api" } = {}) {
-  if (localShutdownStarted) {
-    return;
-  }
+function shutdownLocalResources({ reason = "api" } = {}):Promise<void> {
+  // IPC disconnect, stdin EOF and signals can converge on shutdown. Every
+  // caller must await the same cleanup before the process exits.
+  return localShutdownPromise??=Promise.resolve().then(()=>closeLocalResources(reason));
+}
 
-  localShutdownStarted = true;
+async function closeLocalResources(reason:string) {
   await httpIngress?.close();
   nativeChatChannel.close();
   await withMutationLocks(["plugins"],()=>pluginCatalog.shutdown()).catch(()=>{});

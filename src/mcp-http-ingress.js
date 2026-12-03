@@ -67,6 +67,7 @@ export async function startMcpHttpIngress(createMcp, token) {
     const active = new Set();
     let port = 0;
     let closed = false;
+    let shutdown;
     function authorized(req) {
         const value = oneHeader(req, MCP_HTTP_TOKEN_HEADER);
         return req.socket.remoteAddress === "127.0.0.1" &&
@@ -111,7 +112,23 @@ export async function startMcpHttpIngress(createMcp, token) {
             return;
         }
         const server = createMcp();
-        active.add(server);
+        let transport;
+        let closing;
+        let resolveDisconnected = () => { };
+        const disconnected = new Promise(resolve => { resolveDisconnected = resolve; });
+        const entry = { close: () => {
+                resolveDisconnected();
+                return closing ??= (async () => {
+                    // Closing the protocol aborts its in-flight tool signal. Close the
+                    // transport as well if disconnect happened before connect completed.
+                    await server.close().catch(() => { });
+                    await transport?.close().catch(() => { });
+                })();
+            } };
+        const onClose = () => { if (!res.writableFinished)
+            void entry.close(); };
+        active.add(entry);
+        res.once("close", onClose);
         try {
             let body;
             try {
@@ -121,25 +138,34 @@ export async function startMcpHttpIngress(createMcp, token) {
                 fail(res, 400, "Invalid or oversized MCP request.");
                 return;
             }
-            const transport = new StreamableHTTPServerTransport({
+            transport = new StreamableHTTPServerTransport({
                 enableJsonResponse: true,
             });
-            if (closed || res.destroyed)
+            if (closed || res.destroyed || closing)
                 return;
             await server.connect(transport);
-            await transport.handleRequest(req, res, body);
+            if (closing || closed || res.destroyed) {
+                await server.close().catch(() => { });
+                return;
+            }
+            // The SDK JSON response promise may remain pending after a peer
+            // disconnect. Race it with our explicit close, not a wall-clock tool
+            // deadline that would interrupt legitimate long-running operations.
+            await Promise.race([transport.handleRequest(req, res, body), disconnected]);
         }
         finally {
             // With JSON responses the SDK resolves only after the response is
             // produced. No idle sessions survive an initialize or tool call.
-            active.delete(server);
-            await server.close().catch(() => { });
+            res.off("close", onClose);
+            active.delete(entry);
+            await entry.close();
         }
     }
     const listener = createServer((req, res) => {
         void dispatch(req, res).catch(() => fail(res, 500, "MCP request could not be processed."));
     });
     listener.requestTimeout = 30_000;
+    listener.headersTimeout = 10_000;
     await new Promise((resolve, reject) => {
         listener.once("error", reject);
         listener.listen(0, "127.0.0.1", () => { listener.off("error", reject); resolve(); });
@@ -152,15 +178,17 @@ export async function startMcpHttpIngress(createMcp, token) {
     port = address.port;
     return {
         port,
-        async close() {
-            if (closed)
-                return;
+        close() {
+            if (shutdown)
+                return shutdown;
             closed = true;
-            const closing = [...active].map(server => server.close());
+            // Stop accepting sockets before closing existing connections.
+            const listenerClosed = new Promise(resolve => listener.close(() => resolve()));
+            const closing = [...active].map(entry => entry.close());
             active.clear();
             listener.closeAllConnections();
-            await Promise.allSettled(closing);
-            await new Promise(resolve => listener.close(() => resolve()));
+            shutdown = Promise.allSettled([...closing, listenerClosed]).then(() => { });
+            return shutdown;
         },
     };
 }
