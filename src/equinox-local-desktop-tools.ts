@@ -337,9 +337,14 @@ export function registerDesktopGatewayTools({
         // Peekaboo owns process/window identity, predicate evaluation and
         // completion-evidence debt. Never infer a successful action or debt
         // clearance from a returned string or the mere presence of a window.
+        const windowPresent=new RegExp("^Window: "+after.window_id+"(?:\\s|$)","mu").test(evidence);
+        // A successful window_exists:false receipt has no Window: line;
+        // accept only the engine's exact complete-inventory absence evidence.
+        const windowAbsent=after.predicates.length===1&&after.predicates[0]?.kind==="window_exists"&&
+          after.predicates[0].expected===false&&evidence.split("\n").includes(
+            `Reason: Window ${after.window_id} is absent from the complete inventory for PID ${after.pid}`);
         verificationSatisfied=verification.isError!==true&&/^Verification satisfied after [1-9]\d* sample\(s\)/u.test(evidence)&&
-          new RegExp("\\(PID "+after.pid+"\\)","u").test(evidence)&&
-          new RegExp("^Window: "+after.window_id+"(?:\\s|$)","mu").test(evidence);
+          new RegExp("\\(PID "+after.pid+"\\)","u").test(evidence)&&(windowPresent||windowAbsent);
         notes.push("Requested postcondition on exact PID/window:\n"+evidence.slice(0,6000));
       }catch(error){
         notes.push("Postcondition verification unavailable: "+(error instanceof Error?error.message:String(error)).slice(0,1000));

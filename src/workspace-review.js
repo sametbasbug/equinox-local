@@ -91,7 +91,17 @@ export function createWorkspaceReview({ resolveProject, gitPath, isProtectedPath
             const head = await getHead(), base = input.base ? await resolveCommit(input.base) : head;
             if (input.base && !base)
                 throw new Error("The selected local Git branch or commit is unavailable.");
-            const compare = base ? [base] : ["--cached"];
+            // An unborn HEAD has an empty tree baseline, not an index-only diff.
+            // Hash the canonical empty tree locally without writing a Git object;
+            // Git recognizes it in both SHA-1 and SHA-256 repositories.
+            let comparisonBase = base;
+            if (!comparisonBase) {
+                const format = (await run(["rev-parse", "--show-object-format"], 4096)).trim();
+                if (format !== "sha1" && format !== "sha256")
+                    throw new Error("Git object format is unsupported for review.");
+                comparisonBase = createHash(format).update("tree 0\0").digest("hex");
+            }
+            const compare = [comparisonBase];
             const flags = ["--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", "--no-color", "--relative"];
             const safePath = async (file) => {
                 if (invalidPath(file) || sensitivePath(file))
