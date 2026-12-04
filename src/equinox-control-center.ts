@@ -3131,14 +3131,16 @@ function renderHumanStep(prefix:string,task:UiRemoteData,editable=false){
     $("task-human-step-directory").textContent=command?[step.projectId,step.workingDirectory].filter(Boolean).join(" / "):"";
     $("task-human-step-copy").disabled=!command||!window.equinoxShell?.copyText;
     $("task-human-step-actions").hidden=step?.status!=="open";
-    for(const id of ["task-human-step-done","task-human-step-skip","task-human-step-note","task-human-step-resume"])$(id).disabled=!editable||step?.status!=="open";
+    for(const id of ["task-human-step-done","task-human-step-skip","task-human-step-note"])$(id).disabled=!editable||step?.status!=="open";
+    $("task-human-step-resume-option").hidden=!task?.chatBinding;
+    $("task-human-step-resume").disabled=!editable||step?.status!=="open"||!task?.chatBinding;
   }else $("assistant-human-step-review").hidden=!presentation||step.status!=="open";
 }
 async function resolveSelectedHumanStep(outcome:"done"|"skipped"){
   const task=currentTaskRecord(),step=task?.humanStep;
   if(!task||task.status!=="active"||step?.status!=="open"||state.taskBusy||state.taskDraftDirty)return;
   const note=$("task-human-step-note").value;
-  const resume=($("task-human-step-resume") as unknown as HTMLInputElement).checked;
+  const resume=Boolean(task.chatBinding)&&($("task-human-step-resume") as unknown as HTMLInputElement).checked;
   state.taskBusy=true;state.taskReadGeneration+=1;renderTasks();
   try{
     const result=await mutationJson("/api/v1/tasks/"+encodeURIComponent(task.taskId)+"/human-step/resolve","POST",

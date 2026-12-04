@@ -409,7 +409,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
             record.steering=cancelSteering(record.steering,item.id,iso(now()));
           }else if(last.armId&&(!current||!["armed","delivering"].includes(current.status))){
             const retry=current?.status==="cancelled"&&!current.deliveryStartedAt&&
-              ["scheduled_tab_moved","browser_target_unavailable","conversation_changed","agent_paused"].includes(current.reason??"");
+              ["scheduled_tab_moved","browser_target_unavailable","conversation_changed","agent_paused","human_step_requested"].includes(current.reason??"");
             if(retry){
               const {armId: _arm,...unarmed}=last;
               schedule={...schedule,revision:schedule.revision+1,last:unarmed};
@@ -761,8 +761,14 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const timestamp=iso(now());
     const updated:Capsule={...record,humanStep:{...normalized,stepId:"step-"+randomId(),status:"open",requestedAt:timestamp},
       updatedAt:timestamp};
+    // Cancel only work that has not reserved delivery. A scheduled occurrence
+    // retains its queued instruction and can re-arm after the step is resolved.
+    const continuationCancelled=clearContinuation(updated,"human_step_requested");
+    const resumeCancelled=clearPreparedFreshResume(updated,"human_step_requested");
     await persist(updated);
     records.set(updated.taskId,updated);
+    if(continuationCancelled)emitContinuationState(updated);
+    if(resumeCancelled)emitFreshResumeState(updated);
     emit({component:"task-capsule",type:"task.human_step_requested",severity:"info",status:"waiting",message:"A task is waiting for an explicit human step.",details:{taskId:updated.taskId,checkpointRevision:updated.checkpointRevision}});
     return publicTask(updated);
   });
@@ -1107,8 +1113,8 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
           binding.tabId!==target.tabId||binding.conversationId!==target.conversationId||binding.canonicalUrl!==target.canonicalUrl)
         throw new Error("The saved task conversation binding changed before continuation was armed.");
       if(record.continuation?.status==="armed")throw new Error("A continuation is already armed for this checkpoint.");
-      if(!steeringOnly&&(record.humanInput||record.humanStep?.status==="open"))throw new Error("Continuation is waiting for human input.");
     }
+    if(record.humanInput||record.humanStep?.status==="open")throw new Error("Continuation is waiting for human input.");
     assertDeliveryNotCommitted(record,"arm Auto Continue");
     const previous=record.continuation;
     if(!steeringOnly&&previous?.status==="failed"&&!previous.steeringOnly&&previous.checkpointRevision===record.checkpointRevision&&target&&
@@ -1118,7 +1124,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(steeringOnly&&!steeringPending(record.steering))throw new Error("No queued steering remains.");
     const scheduled=record.schedule?.last;
     if(scheduled?.status==="queued"){
-      if(!steeringOnly||scheduled.id!==scheduledOccurrenceId||scheduled.armId||!scheduledArmCanRun(record.schedule!)||record.humanInput||record.humanStep?.status==="open")
+      if(!steeringOnly||scheduled.id!==scheduledOccurrenceId||scheduled.armId||!scheduledArmCanRun(record.schedule!))
         throw new Error("The scheduled occurrence requires its exact delivery owner.");
     }else if(scheduledOccurrenceId)throw new Error("Scheduled occurrence changed.");
     assertNoLiveFreshResume(record, "arm Auto Continue");
@@ -1182,6 +1188,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(record.worker)throw new Error("A persistent worker retains its saved conversation.");
     if(record.goal?.status==="running"&&!goalExhausted(record.goal,now(),getGoalTurnLimit()))throw new Error("Pause the goal before a fresh-chat handoff.");
     assertDeliveryNotCommitted(record,"prepare Fresh Chat Resume");
+    if(record.humanInput||record.humanStep?.status==="open")throw new Error("Fresh Chat Resume is waiting for human input.");
     if(steeringBlocked(record.steering))throw new Error("Resolve steering before handing off to a fresh chat.");
     if (record.status !== "active") throw new Error("Only active Task Capsules can prepare Fresh Chat Resume.");
     if (["armed", "delivering"].includes(record.continuation?.status as string)) throw new Error("Fresh Chat Resume cannot start while Auto Continue is pending.");
@@ -1218,7 +1225,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if (!freshResume || freshResume.resumeId !== resumeId) throw new Error("Fresh Chat Resume reservation no longer matches the current task checkpoint.");
     if (freshResume.status !== "prepared") throw new Error(`Fresh Chat Resume cannot reserve browser mutation from state ${freshResume.status}.`);
     if (freshResume.checkpointRevision !== record.checkpointRevision) throw new Error("Fresh Chat Resume checkpoint changed before browser mutation.");
-    if(record.status!=="active"||!exactTarget(record,freshResume.source)||steeringBlocked(record.steering))
+    if(record.status!=="active"||!exactTarget(record,freshResume.source)||steeringBlocked(record.steering)||record.humanInput||record.humanStep?.status==="open")
       throw admissionError("Fresh Chat Resume no longer matches the saved task.","TASK_ADMISSION_BLOCKED");
     await assertCapacity(record,"fresh_resume");
     const started=iso(now());
@@ -1385,8 +1392,8 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const scheduled=record.schedule?.last?.armId===continuationId?record.schedule:undefined;
     if(scheduled&&(scheduled.last?.status!=="queued"||!scheduledArmCanRun(scheduled)))
       throw new Error("The scheduled occurrence is no longer eligible for delivery.");
-    if(continuation.steeringOnly&&(record.humanInput||record.humanStep?.status==="open"))
-      throw new Error("Queued delivery is waiting for human input.");
+    if(record.humanInput||record.humanStep?.status==="open")
+      throw new Error("Continuation delivery is waiting for human input.");
     if(continuation.goalDirected)assertGoalContinuation(record.goal,now(),getGoalTurnLimit());
     await assertCapacity(record,"continuation");
     const started=iso(now());
