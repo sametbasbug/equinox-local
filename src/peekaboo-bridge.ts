@@ -319,21 +319,39 @@ function isPeekabooTransportError(error:unknown):boolean {
   return /(?:connection\s+closed|transport|not\s+connected|broken\s+pipe|\bEPIPE\b|\bECONNRESET\b|\bEOF\b|MCP\s+error\s+-32000)/iu.test(message);
 }
 
+// Peekaboo distinguishes a dispatched event from its independently verified effect.
+// Use the engine's canonical projection, not error-message wording, whenever present.
+function peekabooUnconfirmedState(result:ToolResult|null|undefined):string|null {
+  if (!result?.isError) return null;
+  const meta=result._meta;
+  if (meta && typeof meta==="object" && !Array.isArray(meta) && Object.hasOwn(meta,"state")) {
+    const fields=meta as JsonRecord;
+    if (fields.retry_safe!==false || fields.requires_fresh_observation!==true) return null;
+    if (typeof fields.state!=="string" || !["dispatched_unverified","partial","indeterminate","suspected_noop"].includes(fields.state)) return null;
+    if (fields.state==="dispatched_unverified" && fields.mutation_dispatched!==true) return null;
+    return fields.state;
+  }
+  // Older hosts can omit canonical metadata; keep these explicit uncertainty
+  // messages unconfirmed, never infer delivery or override a native refusal.
+  const message=extractTextContent(result);
+  return /did not return (?:an? )?(?:confirmed|accepted) outcome[\s\S]*canonical escalation metadata/iu.test(message) ||
+    /^(?:Press sequence stopped after \d+ completed press\(es\)\. Raw chord |Typing failed after its element focus action completed\. Typing )[^\n]*did not return (?:an? )?(?:confirmed|accepted) outcome\. Observe the target before deciding whether to (?:continue the sequence|retry typing)\./iu.test(message)
+    ? "unknown" : null;
+}
+
 function isPeekabooAmbiguousOutcomeResult(result:ToolResult|null|undefined):boolean {
-  if (!result?.isError) return false;
-  const text = extractTextContent(result);
-  return /did not return (?:an? )?(?:confirmed|accepted) outcome[\s\S]*canonical escalation metadata/iu.test(text);
+  return peekabooUnconfirmedState(result)!==null;
 }
 
 function normalizePeekabooAmbiguousOutcomeResult(result:ToolResult) {
-  const text = extractTextContent(result);
+  const state=peekabooUnconfirmedState(result);
+  const explanation=state==="dispatched_unverified"?"Input was dispatched; its effect has not been verified.":
+    state==="partial"?"Only part of the operation was confirmed.":
+    state==="suspected_noop"?"The native engine observed a possible no-op.":"The action outcome is not confirmed.";
   return {
     ...result,
     isError: false,
-    content: [{
-      type: "text",
-      text: `[ambiguous] ${text}\nDo not retry blindly; observe the exact target before deciding whether another mutation is needed.`,
-    }],
+    content: [{type:"text",text:`[ambiguous] ${explanation} Native state: ${state??"unknown"}.\nDo not replay the input; inspect the exact target before the next mutation.`},...(result.content??[])],
   };
 }
 

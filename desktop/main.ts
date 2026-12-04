@@ -1352,6 +1352,15 @@ if (installerProfile) {
     const nativeProviderSession=session.fromPartition("persist:equinox-chatgpt-web-pilot");
     nativeProviderSession.setPermissionCheckHandler(()=>false);
     nativeProviderSession.setPermissionRequestHandler((_contents,_permission,reply)=>reply(false));
+    // Expose our Chromium UI to the existing macOS native accessibility bridge.
+    // Keep existing assistive modes and avoid forcing expensive inline text boxes.
+    if (process.platform === "darwin") {
+      try {
+        app.setAccessibilitySupportFeatures([...new Set([...app.getAccessibilitySupportFeatures(), "nativeAPIs", "webContents", "extendedProperties"])]);
+      } catch (error) {
+        console.warn("[Equinox Local shell] Native accessibility initialization unavailable", error instanceof Error?error.message:String(error));
+      }
+    }
     createWindow();
     process.stdout.write(`[Equinox Local shell] Electron ${process.versions.electron}; Node ${process.versions.node}; source=${development}\n`);
     try {

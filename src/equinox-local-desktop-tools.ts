@@ -187,6 +187,7 @@ export function registerDesktopGatewayTools({
   if (!bridge) throw new Error("Desktop bridge is required.");
   const resolvedDesktopLabel = desktopLabel ?? bridge.label ?? "Desktop";
   const isPeekaboo = resolvedDesktopLabel === "macOS desktop";
+  const followupOperations=new Set(["click","type","press","scroll"]);
   const outputField=(operation:string)=>isPeekaboo?(operation==="see"?"path":operation==="capture"?"output_dir":null):operation==="screenshot"?"output":null;
   const isWithin=(root:string,target:string)=>{
     const relative=path.relative(root,target);
@@ -269,13 +270,13 @@ export function registerDesktopGatewayTools({
       if(properties[field])result={...result,description:result.description+" Omit the output path for a managed temporary Workspace capture (one-hour retention); use an explicit path outside desktop-screenshots to keep it.",
         inputSchema:{...schema,properties:{...properties,[field]:{...properties[field],description:"Optional explicit durable output path outside desktop-screenshots. Omit for an automatic Workspace capture eligible for cleanup after one hour."}}}};
     }
-    if(isPeekaboo&&tool.name==="click"){
+    if(isPeekaboo&&followupOperations.has(tool.name)){
       const schema=result.inputSchema;
       const properties=(schema.properties??{}) as Record<string,unknown>;
       const after=z.toJSONSchema(afterSchema);
       // This is Local's optional wrapper field, not a new native tool.
       const {$schema:_,...definition}=after;
-      return {...result,description:result.description+" Optional after: verify explicit postconditions or observe the specified exact PID/window in the same call. Requires click.pid and an explicit snapshot/reference. Never retries the click.",
+      return {...result,description:result.description+" Optional after: verify postconditions or observe the exact PID/window in the same call. Click requires matching pid and snapshot/reference; type/press require matching pid and exact window or snapshot; scroll requires snapshot/reference. Never repeats the action.",
         inputSchema:{...schema,properties:{...properties,after:definition}}};
     }
     return result;
@@ -320,7 +321,7 @@ export function registerDesktopGatewayTools({
     },
   });
 
-  async function observeAfterClick(primary:DesktopMcpResult,after:Followup):Promise<DesktopMcpResult>{
+  async function observeAfterAction(primary:DesktopMcpResult,after:Followup):Promise<DesktopMcpResult>{
     const original=extractTextContent(primary);
     const ambiguous=/^\[ambiguous\]/u.test(original);
     const notes:string[]=[];
@@ -359,8 +360,8 @@ export function registerDesktopGatewayTools({
       }
     }
     const header=verificationSatisfied&&ambiguous?"[postcondition satisfied; action receipt ambiguous]\n":
-      ambiguous?"[ambiguous]\n":"[action receipt and follow-up]\n";
-    const caveat="The click was not replayed. Follow-up evidence is for the explicitly requested window; it does not establish click causality or clear native completion-evidence debt. Do not treat unknown/truncated observations as proof.";
+      ambiguous?"":"[action receipt and follow-up]\n";
+    const caveat="The action was not replayed. Follow-up evidence is for the specified window; it does not prove causality or clear native completion-evidence debt. Unknown/truncated observations are not proof.";
     const content:DesktopMcpContent[]=[{type:"text",text:header+original+"\n\n"+caveat+(notes.length?"\n\n"+notes.join("\n\n"):"")}];
     if(observation?.content)content.push(...observation.content);
     // Preserve the native primary receipt/metadata and exact observation
@@ -374,7 +375,7 @@ export function registerDesktopGatewayTools({
       ...(observation?._meta?{followupObservation:observation._meta}:{}),
     };
     if(Buffer.byteLength(JSON.stringify(combined),"utf8")>2*1024*1024){
-      return {...primaryMetadata,content:[{type:"text",text:content[0]!.text+"\nFollow-up observation exceeded the output cap; request a smaller region or tree. The click was not replayed."}]};
+      return {...primaryMetadata,content:[{type:"text",text:content[0]!.text+"\nFollow-up observation exceeded the output cap; request a smaller region or tree. The action was not replayed."}]};
     }
     return combined;
   }
@@ -383,7 +384,7 @@ export function registerDesktopGatewayTools({
     "desktop_call",
     {
       description:
-        "Platform desktop operation çağırır; bilinen operation için doğrudan çağır. macOS Peekaboo: window(action:list,app), see(app_target,window_id), click(on,snapshot,pid,after?), inspect_ui for text without images, see(roi) for an exact-window region, press, type. Click after is optional, validates explicit matching-PID/exact-window evidence and never repeats the click; prefer tree unless layout matters. Windows pinned Microsoft winapp: discover exact platform-specific operations when unfamiliar. Use capabilities(domain:desktop,operation:...) for exact schemas. Prefer browser_call for web content. Omit screenshot paths for temporary Workspace captures; explicit paths outside desktop-screenshots remain caller-owned.",
+        "Platform desktop operation çağırır; bilinen operation için doğrudan çağır. macOS Peekaboo: window(action:list,app), see(app_target,window_id), click(on,snapshot,pid,after?), inspect_ui for text without images, see(roi) for an exact-window region, press, type. Optional after for click/type/press/scroll observes the specified exact PID/window without replay; prefer tree unless layout matters. Windows pinned Microsoft winapp: discover exact platform-specific operations when unfamiliar. Use capabilities(domain:desktop,operation:...) for exact schemas. Prefer browser_call for web content. Omit screenshot paths for temporary Workspace captures; explicit paths outside desktop-screenshots remain caller-owned.",
       inputSchema: {
         operation: z.string().min(1).max(160).describe("Çağrılacak desktop operation adı"),
         arguments: z.record(z.string(), z.unknown()).default({}).describe("Seçilen operation'ın güncel giriş şemasına uyan argümanlar"),
@@ -428,23 +429,28 @@ export function registerDesktopGatewayTools({
           const args={...(operationArguments??{})};
           let after:Followup|undefined;
           if(Object.hasOwn(args,"after")){
-            if(!isPeekaboo||operation!=="click")throw new Error("Desktop after is supported only for macOS click.");
+            if(!isPeekaboo||!followupOperations.has(operation))throw new Error("Desktop after is supported only for macOS click, type, press and scroll.");
             after=afterSchema.parse(args.after);
             delete args.after;
-            if(args.pid!==after.pid||![args.snapshot,args.coordinate_reference].some(value=>typeof value==="string"&&value.trim()))
-              throw new Error("Desktop click after requires matching click.pid and an explicit snapshot/coordinate_reference.");
+            const hasReference=[args.snapshot,args.coordinate_reference].some(value=>typeof value==="string"&&value.trim());
+            const matchingPid=args.pid===after.pid;
+            const matchingWindow=args.window_id===after.window_id;
+            if ((operation==="click"&&(!matchingPid||!hasReference))||
+                ((operation==="type"||operation==="press")&&(!matchingPid||(!hasReference&&!matchingWindow)||(args.window_id!==undefined&&!matchingWindow)))||
+                (operation==="scroll"&&!hasReference))
+              throw new Error("Desktop after requires an explicit matching target (PID/window or snapshot/reference as supported by the operation).");
           }
           result = await withMutationLocks(["desktop"], async () => {
-            // Validate wrapper before any mutation. Native click continues
-            // to own its exact snapshot admission and dispatch guards.
+            // Validate wrapper before any mutation. The native operation owns
+            // its exact target admission and dispatch guards.
             const toolResult = await callDesktop(operation, args);
             let normalized = normalizeChromeToolResult(toolResult);
             if(after&&normalized.isError!==true){
-              try{normalized=await observeAfterClick(normalized,after);}
+              try{normalized=await observeAfterAction(normalized,after);}
               catch{
                 // Never replace an admitted action receipt with a follow-up
-                // exception that might invite the caller to repeat the click.
-                normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Follow-up could not be packaged. The original click was not replayed; observe the exact window separately."}]};
+                // exception that might invite the caller to repeat the action.
+                normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Follow-up could not be packaged. The original action was not replayed; observe the exact window separately."}]};
               }
             }
             // Preserve native image blocks as the canonical MCP response.
