@@ -105,14 +105,30 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
         if (buttons.length !== 1)
             return false;
         const before = selection(), nativeBefore = buttons[0].getAttribute("data-selected-reasoning-effort");
-        key(buttons[0], "Enter");
+        // The current Radix trigger opens on pointerdown, not a synthetic click.
+        // Verified against the signed-in provider in a hidden, unfocused tab:
+        // aria-expanded became true, native picker mounted, effort unchanged.
+        const original = buttons[0];
+        original.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, bubbles: true, cancelable: true }));
         for (let i = 0; i < 20 && !menu() && safe(); i++)
             await pause(60);
-        if (!menu() && ready()) {
+        const unchanged = () => {
             const next = trigger();
-            if (next.length !== 1 || JSON.stringify(before) !== JSON.stringify(selection()) || next[0].getAttribute("data-selected-reasoning-effort") !== nativeBefore)
+            return next.length === 1 && JSON.stringify(before) === JSON.stringify(selection()) && next[0].getAttribute("data-selected-reasoning-effort") === nativeBefore ? next[0] : null;
+        };
+        if (!menu() && ready()) {
+            const next = unchanged();
+            if (!next || next.getAttribute("aria-expanded") === "true")
                 return false;
-            next[0].click();
+            key(next, "Enter");
+            for (let i = 0; i < 20 && !menu() && safe(); i++)
+                await pause(60);
+        }
+        if (!menu() && ready()) {
+            const next = unchanged();
+            if (!next || next.getAttribute("aria-expanded") === "true")
+                return false;
+            next.click();
             for (let i = 0; i < 20 && !menu() && safe(); i++)
                 await pause(60);
         }

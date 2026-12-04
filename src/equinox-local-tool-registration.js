@@ -115,7 +115,7 @@ function normalizeInvocationOutcome(result, operation, input) {
     }
     return { result, outcome };
 }
-function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, authorizeMcpInvocation, errorResult, onInvocation, onInvocationStart, resolveMetricOperation, }) {
+function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplayGuard, authorizeMcpInvocation, errorResult, onInvocation, onInvocationStart, resolveMetricOperation, }) {
     if (!exposeToMcp)
         return handler;
     return async (...args) => {
@@ -123,7 +123,7 @@ function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, aut
         // Authorize the caller before replay/cache lookup and before any domain
         // gateway can dispatch a command, file mutation or external plugin.
         try {
-            await authorizeMcpInvocation?.(providerRequestId);
+            await authorizeMcpInvocation?.(providerRequestId, name, args[0], readOnly);
         }
         catch (error) {
             return errorResult(error);
@@ -292,6 +292,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
         });
         const wrappedHandler = wrapAtMcpBoundary({
             name,
+            readOnly: config.annotations?.readOnlyHint === true,
             exposeToMcp,
             handler: guardedHandler,
             mcpToolReplayGuard,
@@ -334,6 +335,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
         });
         const wrappedHandler = wrapAtMcpBoundary({
             name,
+            readOnly: config.annotations?.readOnlyHint === true,
             exposeToMcp,
             handler: guardedHandler,
             mcpToolReplayGuard,

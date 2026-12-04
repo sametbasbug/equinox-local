@@ -101,7 +101,7 @@ export function createEquinoxLocalCliBridge({ stateRoot, platform = process.plat
             if (task.freshResume?.status === "creating" || task.continuation?.status === "delivering")
                 throw new Error("A conversation transition is in progress.");
             if (binding.browserContext === "native")
-                return { status: 200, body: { ok: true, context: "native", canonicalUrl: binding.canonicalUrl, conversationId: binding.conversationId, ...(task.worker ? { worker: true, binding } : {}) } };
+                return { status: 200, body: { ok: true, context: "native", canonicalUrl: binding.canonicalUrl, conversationId: binding.conversationId, ...(task.worker ? { worker: true, reviewer: task.worker.reviewer === true, binding } : {}) } };
             if (binding.browserContext !== "agent" && binding.browserContext !== "user")
                 throw new Error("Unsupported conversation context.");
             await chat.focusBinding(binding);

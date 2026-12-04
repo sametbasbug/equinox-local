@@ -596,8 +596,8 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
                     !Number.isSafeInteger(body.expectedGoalRevision) || body.expectedGoalRevision < 0)
                     throw badRequest("Invalid goal action.");
                 if (body.action === "configure") {
-                    const c = validateExactObject(body.configuration, ["objective"], "Goal configuration");
-                    if (typeof c.objective !== "string" || !c.objective.trim() || c.objective.length > 1600)
+                    const c = validateExactObject(body.configuration, ["objective", "reviewer"], "Goal configuration");
+                    if (typeof c.objective !== "string" || !c.objective.trim() || c.objective.length > 1600 || c.reviewer !== undefined && typeof c.reviewer !== "boolean")
                         throw badRequest("Invalid goal configuration.");
                 }
                 else if (body.configuration !== undefined)

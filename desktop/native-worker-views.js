@@ -19,10 +19,10 @@ export function createNativeWorkerViews(host) {
     const busy = new Set(), receipts = [];
     const closeAfterReceipt = new Map();
     let stopped = false, timer;
-    function create(taskId, binding, title) {
+    function create(taskId, binding, title, reviewer = false) {
         if (stopped || views.size >= 24 || views.has(taskId))
             return null;
-        const view = host.create(taskId, binding, title);
+        const view = host.create(taskId, binding, title, reviewer);
         if (!view)
             return null;
         const contents = view.contents;
@@ -41,13 +41,15 @@ export function createNativeWorkerViews(host) {
             contents.once("did-finish-load", done);
             contents.once("destroyed", gone);
         });
-        const entry = { view, continuity: view.workerContinuity, dispose: () => { views.delete(taskId); host.remove(taskId); }, loaded };
+        const entry = { view, continuity: view.workerContinuity, dispose: () => { views.delete(taskId); host.remove(taskId); }, loaded, reviewer };
         views.set(taskId, entry);
         return entry;
     }
-    async function get(taskId, binding, expiresAt) {
+    async function get(taskId, binding, expiresAt, reviewer = false) {
         const existing = views.get(taskId);
-        const entry = existing ?? create(taskId, binding);
+        const entry = existing ?? create(taskId, binding, reviewer ? "Reviewer" : undefined, reviewer);
+        if (entry && entry.reviewer !== reviewer)
+            return null;
         if (!entry)
             return null;
         while (Date.now() < expiresAt && !stopped && !entry.view.contents.isDestroyed()) {
@@ -74,7 +76,7 @@ export function createNativeWorkerViews(host) {
                 if (command.modelChoice !== undefined && (typeof command.modelChoice !== "string" || !command.modelChoice.trim() || command.modelChoice.length > 80) ||
                     command.effortLevel !== undefined && (!command.modelChoice || !Number.isInteger(command.effortLevel) || command.effortLevel < 0 || command.effortLevel > 12))
                     return refused;
-                entry = create(command.taskId, undefined, typeof command.title === "string" ? command.title.slice(0, 160) : undefined);
+                entry = create(command.taskId, undefined, typeof command.title === "string" ? command.title.slice(0, 160) : undefined, command.reviewer === true);
                 if (!entry || !await Promise.race([entry.loaded, wait(Math.max(0, Math.min(15_000, command.expiresAt - Date.now() - 5000))).then(() => false)]))
                     return { ...refused, reason: "view_unavailable" };
                 if (command.modelChoice) {
@@ -94,7 +96,7 @@ export function createNativeWorkerViews(host) {
             }
             if (!validBinding(command.binding) || !["send", "sleep", "read"].includes(command.method))
                 return refused;
-            entry = await get(command.taskId, command.binding, Math.min(Date.now() + 15_000, command.expiresAt - 5_000));
+            entry = await get(command.taskId, command.binding, Math.min(Date.now() + 15_000, command.expiresAt - 5_000), command.reviewer === true);
             if (!entry)
                 return { ...refused, reason: "binding_unavailable" };
             if (command.method === "read") {
@@ -161,10 +163,10 @@ export function createNativeWorkerViews(host) {
         close(taskId) { if (busy.has(taskId))
             return false; const entry = views.get(taskId); if (!entry)
             return false; entry.dispose(); return true; },
-        async show(taskId, binding) {
+        async show(taskId, binding, reviewer = false) {
             if (stopped || busy.has(taskId) || !TASK.test(taskId) || !validBinding(binding))
                 return false;
-            const entry = await get(taskId, binding, Date.now() + 15_000);
+            const entry = await get(taskId, binding, Date.now() + 15_000, reviewer);
             if (!entry)
                 return false;
             return host.select(taskId);

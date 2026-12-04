@@ -578,7 +578,7 @@ function selectAssistantTab(id:string){
   sendAssistantTabs();
   return true;
 }
-function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:string;tabId?:number;canonicalUrl:string},title?:string){
+function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:string;tabId?:number;canonicalUrl:string},title?:string,reviewer=false){
   if(!window||window.isDestroyed()||assistantTabs.has(id)||assistantTabs.size>=24)return null;
   const host=window.webContents;
   const composition=shellPreferences?.read().assistantHome??"portrait";
@@ -589,7 +589,7 @@ function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:
     if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:native-turn-budget",remaining);
   },runtimeRole==="source",activityHistory,()=>{
     if(selectedAssistantTab===id){cancelAssistantDraftContext();if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed");}
-  },{worker,...(binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),onTabState:state=>{
+  },{worker,reviewer,...(binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),onTabState:state=>{
     const tab=assistantTabs.get(id);if(!tab)return;
     const title=state.title==="New chat"&&tab.worker?tab.title:state.title;
     if(tab.title!==title||tab.working!==state.working){
@@ -1198,7 +1198,7 @@ ipcMain.handle("equinox-shell:task-return", async(event,value:unknown)=>{
   if(!trustedSender(event)||quitting)throw new Error("Task return window changed.");
   if(result.context==="native"){
     if(result.worker===true){
-      if(!nativeWorkers||!await nativeWorkers.show(args.taskId,result.binding))
+      if(!nativeWorkers||!await nativeWorkers.show(args.taskId,result.binding,result.reviewer===true))
         throw new Error(text("The saved worker conversation could not be opened.","Kayıtlı worker sohbeti açılamadı."));
       openCompanionWorkspace("chat");return true;
     }
@@ -1383,7 +1383,7 @@ if (installerProfile) {
       try { await runtimeOwner?.start(); } finally { lifecycleBusy = false; drainRestart(); }
       if (controlLost || quitting) throw new Error("Application lifecycle ownership was lost during backend startup.");
       nativeWorkers=createNativeWorkerViews({
-        create:(taskId,binding,title)=>createAssistantTab(taskId,true,binding,title),
+        create:(taskId,binding,title,reviewer)=>createAssistantTab(taskId,true,binding,title,reviewer),
         remove:removeAssistantTab,
         select:id=>{const ok=selectAssistantTab(id);if(ok)openCompanionWorkspace("chat");return ok;},
       });

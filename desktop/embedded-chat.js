@@ -1905,7 +1905,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     view.setBounds({ x: 0, y: 0, width: Math.max(1, initialWidth), height: Math.max(1, initialHeight) });
     win.contentView.addChildView(view);
     attached = true;
-    const continuity = createNativeChatContinuity(win, view.webContents, () => chatVisible, onBudget, options.worker === true, options.savedIdentity, options.onTabState);
+    const continuity = createNativeChatContinuity(win, view.webContents, () => chatVisible, onBudget, options.worker === true, options.savedIdentity, options.onTabState, options.reviewer === true);
     const syncViewBackground = () => {
         if (!view.webContents.isDestroyed())
             view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#161822" : "#f8faff");

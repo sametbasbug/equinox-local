@@ -661,6 +661,7 @@
                 <p id="task-goal-note" class="panel-note" role="status"></p>
                 <div id="task-goal-details" class="worker-detail" hidden>
                   <p id="task-goal-objective" class="worker-brief"></p>
+                  <p id="task-goal-review-status" class="panel-note" hidden></p>
                   <div id="task-goal-budget" class="goal-budget"></div>
                   <p id="task-goal-next" class="worker-brief" hidden></p>
                   <div class="managed-admission-actions">
@@ -672,6 +673,7 @@
                 <details id="task-goal-config" class="goal-config" hidden>
                   <summary>Configure goal</summary>
                   <label class="field"><span>Goal objective</span><textarea id="task-goal-input" rows="3" maxlength="1600"></textarea></label>
+                  <label class="toggle-field"><div><span>Goal Reviewer</span><small>Review step evidence in a separate Assistant tab. The reviewer may run commands and tests, but does not author changes.</small></div><input id="task-goal-reviewer" type="checkbox" role="switch"></label>
                   <button id="task-goal-configure" class="button primary compact" type="button">Enable Goal Mode</button>
                   <p class="panel-note">Goal follow-ups use the saved conversation and Auto Continue limits.</p>
                 </details>

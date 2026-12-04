@@ -43,13 +43,13 @@ function normalizeState(value: any): State | null {
  * A reserved mutation is claimed once, never replayed after a lost acknowledgement. */
 export function createNativeChatChannel({assertMutationAllowed = () => {}}: {assertMutationAllowed?: () => void} = {}) {
   let closed = false;
-  type Observation = {instanceId:string;viewVisible:boolean;state:State|null;at:number;worker:boolean;quota:ChatGptQuota|null};
+  type Observation = {instanceId:string;viewVisible:boolean;state:State|null;at:number;worker:boolean;reviewer:boolean;quota:ChatGptQuota|null};
   const observed = new Map<string,Observation>();
   let primaryId:string|null=null;
   const pendingByView=new Map<string,Pending>();
   const requestCorrelation = createNativeRequestCorrelation();
   type WorkerCommand={id:string;taskId:string;method:"start"|"send"|"sleep"|"read";expiresAt:number;
-    text?:string;binding?:{browserContext:string;browserInstanceId:string;tabId:number;conversationId:string;canonicalUrl:string};modelChoice?:string;effortLevel?:number;title?:string};
+    text?:string;binding?:{browserContext:string;browserInstanceId:string;tabId:number;conversationId:string;canonicalUrl:string};modelChoice?:string;effortLevel?:number;title?:string;reviewer?:boolean};
   type WorkerPending={command:WorkerCommand;claimedBy:string|null;resolve:(value:any)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
   const workerPending=new Map<string,WorkerPending>();
   let workerController:{id:string;at:number}|null=null;
@@ -85,7 +85,7 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
         else {
           const binding=reply.binding;
           const view=binding&&current(binding.browserInstanceId);
-          const valid=binding?.browserContext==="native"&&view&&observed.get(view.instanceId)?.worker&&
+          const valid=binding?.browserContext==="native"&&view&&observed.get(view.instanceId)?.worker&&observed.get(view.instanceId)?.reviewer===(command.reviewer===true)&&
             view.state.tabId===binding.tabId&&view.state.conversationId===binding.conversationId&&view.state.canonicalUrl===binding.canonicalUrl&&
             (command.method==="start"||Boolean(command.binding&&binding.browserContext===command.binding.browserContext&&
               binding.browserInstanceId===command.binding.browserInstanceId&&binding.tabId===command.binding.tabId&&
@@ -98,7 +98,7 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
               typeof result.text==="string"&&result.text.length>0&&result.text.length<=12000&&
               result.userEpoch===view.state.userEpoch&&result.assistantTurnKey===view.state.assistantTurnKey&&
               result.userEpoch&&result.assistantTurnKey)
-              finishWorker(entry,null,{status:"ready",text:result.text,truncated:result.truncated===true,assistantTurnKey:result.assistantTurnKey});
+              finishWorker(entry,null,{status:"ready",text:result.text,truncated:result.truncated===true,userEpoch:result.userEpoch,assistantTurnKey:result.assistantTurnKey});
             else finishWorker(entry,new Error("Native worker result did not match the latest turn."));
           }else finishWorker(entry,null,{confirmed:true,binding,tabId:binding.tabId});
         }
@@ -168,20 +168,21 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
   }
   function exchange(input: any) {
     if (closed) throw new Error("Native Chat channel is closed.");
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["instanceId", "viewVisible", "state", "reply", "requestEvidence", "worker", "quota"].includes(key))
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["instanceId", "viewVisible", "state", "reply", "requestEvidence", "worker", "reviewer", "quota"].includes(key))
       || typeof input.instanceId !== "string" || !ID.test(input.instanceId) || typeof input.viewVisible !== "boolean") throw new Error("Invalid native exchange envelope.");
     const state = normalizeState(input.state);
     if(input.worker!==undefined&&typeof input.worker!=="boolean")throw new Error("Invalid native view role.");
-    const worker=input.worker===true;
+    const worker=input.worker===true,reviewer=input.reviewer===true;
+    if(input.reviewer!==undefined&&(typeof input.reviewer!=="boolean"||reviewer&&!worker))throw new Error("Invalid reviewer role.");
     prune();
-    if(observed.has(input.instanceId)&&observed.get(input.instanceId)?.worker!==worker)throw new Error("Native view role cannot change.");
+    if(observed.has(input.instanceId)&&(observed.get(input.instanceId)?.worker!==worker||observed.get(input.instanceId)?.reviewer!==reviewer))throw new Error("Native view role cannot change.");
     // Keep every live tab independently addressable. Background polls
     // cannot replace the foreground conversation or erase its ownership.
     if(input.viewVisible||!primaryId&&!worker)primaryId=input.instanceId;
     if(observed.size>=64&&!observed.has(input.instanceId))throw new Error("Native view capacity reached.");
-    observed.set(input.instanceId,{instanceId:input.instanceId,viewVisible:input.viewVisible,state,at:Date.now(),worker,quota:worker?null:normalizeQuota(input.quota)});
+    observed.set(input.instanceId,{instanceId:input.instanceId,viewVisible:input.viewVisible,state,at:Date.now(),worker,reviewer,quota:worker?null:normalizeQuota(input.quota)});
     if(state)requestCorrelation.observe({instanceId:input.instanceId,tabId:state.tabId,
-      conversationId:state.conversationId,canonicalUrl:state.canonicalUrl,worker},input.requestEvidence);
+      conversationId:state.conversationId,canonicalUrl:state.canonicalUrl,worker,reviewer},input.requestEvidence);
     const pending=pendingByView.get(input.instanceId);
     if (input.reply !== undefined && input.reply !== null) {
       const reply = input.reply;

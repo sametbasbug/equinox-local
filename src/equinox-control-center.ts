@@ -2894,18 +2894,19 @@ async function changeAdmission(action:"sleep"|"start"){
 }
 type GoalUiAction="configure"|"pause"|"resume"|"stop";
 const GOAL_STATUS:Record<string,[string,string]>={running:["Running","good"],paused:["Paused","neutral"],reached:["Goal reached","good"],stopped:["Stopped","neutral"],exhausted:["Budget exhausted","warn"]};
-const goalDrafts=new Map<string,{objective:string;open:boolean}>();
+const goalDrafts=new Map<string,{objective:string;open:boolean;reviewer:boolean}>();
 let goalDraftTask="";
 function switchGoalDraft(task:UiRemoteData){
   const id=task?.taskId??"";
   if(goalDraftTask===id)return;
   if(goalDraftTask){
-    goalDrafts.set(goalDraftTask,{objective:String($("task-goal-input").value),open:($("task-goal-config") as unknown as HTMLDetailsElement).open});
+    goalDrafts.set(goalDraftTask,{objective:String($("task-goal-input").value),reviewer:$("task-goal-reviewer").checked,open:($("task-goal-config") as unknown as HTMLDetailsElement).open});
     for(const key of goalDrafts.keys())if(!state.tasks.some((item:UiRemoteData)=>item.taskId===key))goalDrafts.delete(key);
   }
   goalDraftTask=id;
   const draft=goalDrafts.get(id);
   $("task-goal-input").value=draft?.objective??task?.goal?.objective??task?.objective??"";
+  $("task-goal-reviewer").checked=draft?.reviewer??task?.goal?.reviewer===true;
   ($("task-goal-config") as unknown as HTMLDetailsElement).open=draft?.open??false;
 }
 function goalBudgetExhausted(goal:UiRemoteData){
@@ -2927,10 +2928,15 @@ function renderGoal(prefix:string,task:UiRemoteData,editable=false){
   if(detail){
     $("task-goal-details").hidden=!goal;
     $("task-goal-config").hidden=!active||Boolean(goal&&!["reached","stopped","exhausted"].includes(goal.status)&&!exhausted)||pending;
-    for(const id of ["input","configure"])$("task-goal-"+id).disabled=!editable||pausedGlobally||task.admission?.bridge?.status==="reserved"||task.continuation?.status==="delivering"||["creating","ambiguous"].includes(task.freshResume?.status);
+    for(const id of ["input","configure","reviewer"])$("task-goal-"+id).disabled=!editable||pausedGlobally||task.admission?.bridge?.status==="reserved"||task.continuation?.status==="delivering"||["creating","ambiguous"].includes(task.freshResume?.status);
   }
   if(!goal)return;
   $(prefix+"-objective").textContent=goal.objective;
+  if(detail){
+    const node=$("task-goal-review-status"),review=goal.review;
+    node.hidden=!goal.reviewer;
+    node.textContent=goal.reviewer?localizeUiText("Goal Reviewer")+" · "+localizeUiText(({reserved:"Starting review",waiting:"Review in progress",ready:"Review findings",unavailable:"Review unavailable",skipped:"Review skipped"} as Record<string,string>)[review?.status]??"Enabled")+(review?.findings?"\n"+review.findings:""):"";
+  }
   const budget=$(prefix+"-budget");
   const metrics=[[String(goal.turns)+(goal.maxTurns?" / "+goal.maxTurns:""),"Additional turns"]];
   if(goal.deadline){
@@ -3027,7 +3033,7 @@ async function changeGoal(action:GoalUiAction){
   if(!task||task.status!=="active"||task.worker||state.taskBusy||state.taskDraftDirty)return;
   let configuration:UiRemoteData;
   if(action==="configure"){
-    configuration={objective:String($("task-goal-input").value).trim()};
+    configuration={objective:String($("task-goal-input").value).trim(),reviewer:$("task-goal-reviewer").checked};
     if(!configuration.objective||configuration.objective.length>1600){
       showError(new Error("Enter a goal objective."));return;
     }

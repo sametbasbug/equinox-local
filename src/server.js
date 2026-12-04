@@ -638,7 +638,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             // Canonical known operation only; no schema serialization or caller data.
             return capabilityRegistry.metricOperation(operation, domains[name]) ?? name;
         },
-        authorizeMcpInvocation: async (requestId) => {
+        authorizeMcpInvocation: async (requestId, name, input, readOnly) => {
             if (!requestId)
                 return;
             let role = nativeChatChannel.requestRole(requestId);
@@ -650,8 +650,39 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                     role = nativeChatChannel.requestRole(requestId);
                 }
             }
-            if (role === "worker")
-                throw new Error("Advisory workers cannot invoke Equinox Local tools. Return your analysis to the parent task.");
+            if (role !== "reviewer")
+                return;
+            // Reference parity: reviewer is an advisory role, not a shell sandbox.
+            // Gate the resolved gateway operation rather than the gateway itself.
+            const domains = { runtime_call: "runtime", files_call: "files", browser_call: "browser", integrations_call: "integrations" };
+            let operation = name, args = input;
+            if (Object.hasOwn(domains, name)) {
+                const domain = domains[name];
+                const resolved = capabilityRegistry.metricOperation(input?.operation, domain);
+                operation = resolved ?? name;
+                args = input?.arguments;
+                try {
+                    readOnly = capabilityRegistry.describe(domain, input?.operation)?.readOnly === true;
+                }
+                catch {
+                    readOnly = false;
+                }
+            }
+            const localName = operation.replace(/^runtime\./u, "");
+            if (["task_worker_request", "task_worker_control", "task_rebind_chat", "continuation_arm"].includes(localName))
+                throw new Error("Reviewer cannot manage workers or continuations.");
+            if (localName === "task_finish") {
+                const owner = nativeChatChannel.requestOwner(requestId);
+                if (owner) {
+                    const matches = await taskCapsuleStore.findBoundTasks({ browserContext: "native", browserInstanceId: owner.instanceId, tabId: owner.tabId, conversationId: owner.conversationId, canonicalUrl: owner.canonicalUrl });
+                    if (matches.some((task) => task.worker?.reviewer && task.taskId === args?.task_id))
+                        return;
+                }
+                throw new Error("Reviewer can finish only its own review.");
+            }
+            if (readOnly || ["terminal_exec", "terminal_start", "terminal_write", "terminal_read", "terminal_list", "terminal_resize", "terminal_stop", "process_wait", "process_logs", "process_stop"].includes(localName))
+                return;
+            throw new Error("Reviewer reviews and runs tests; report requested changes to the parent instead of authoring them.");
         },
         onInvocationStart: beginLiveInvocation,
         onInvocation: (metric) => runtimeObservability.record({
@@ -1440,6 +1471,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         agentControl,
         onEvent: recordRuntimeEvent,
         getMaxChainHops: () => turnBudgetController.snapshot().autoContinueMaxHops,
+        beforeGoalDelivery: prepareGoalReview,
     });
     // Reuse the Browser observer poll for queued steering even when Control Center
     // is closed. Each controller owns its work and suppresses overlapping polls.
@@ -1513,7 +1545,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         if (worker && !localWorkerAction)
             throw Object.assign(new Error("Start workers from the local Tasks panel."), { code: "CHAT_BRIDGE_CREATE_NOT_STARTED" });
         const options = worker ? { taskId, checkpointRevision: revision,
-            initialMessage: "Independent advisory worker for " + worker.parentTaskId + ". Provide concise analysis, limitations and a handoff. Do not invoke local tools, modify files, or delegate. Brief:\n" + worker.brief,
+            initialMessage: (worker.reviewer ? "Independent Goal reviewer. Read the evidence, inspect diffs and run relevant tests if needed. Do not author changes or manage other workers. Report findings and limitations to the parent. Brief:\n" : "Independent worker for " + worker.parentTaskId + ". Work on the assigned brief under the existing project permissions. Report results and limitations; do not manage other workers. Brief:\n") + worker.brief,
             ...(worker.modelChoice ? { modelChoice: worker.modelChoice } : {}), ...(worker.effortLevel !== undefined ? { effortLevel: worker.effortLevel } : {}) } : input;
         const operationId = await taskCapsuleStore.reserveManagedChat({ taskId, expectedRevision: revision, expectedAdmissionRevision: input.expectedAdmissionRevision, expectedWorkerRevision: worker?.revision, kind: "start" });
         let startedCall = false;
@@ -1521,7 +1553,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             agentControl.assertMutationAllowed("managed_chat_start");
             startedCall = true;
             const result = worker ? await nativeChatChannel.workerCall({ taskId, method: "start",
-                text: options.initialMessage, title: worker.title, modelChoice: worker.modelChoice, effortLevel: worker.effortLevel })
+                text: options.initialMessage, title: worker.title, modelChoice: worker.modelChoice, effortLevel: worker.effortLevel, reviewer: worker.reviewer === true })
                 : await telegramChatBridgeController.startTaskChat(options);
             if (result?.confirmed !== true || !result.binding)
                 throw new Error("Managed chat start could not be confirmed.");
@@ -1550,7 +1582,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             agentControl.assertMutationAllowed("managed_chat_send");
             startedCall = true;
             const result = task.worker && task.chatBinding?.browserContext === "native"
-                ? await nativeChatChannel.workerCall({ taskId, method: "send", binding: task.chatBinding, text: input.text })
+                ? await nativeChatChannel.workerCall({ taskId, method: "send", binding: task.chatBinding, text: input.text, reviewer: task.worker.reviewer === true })
                 : await telegramChatBridgeController.deliverText(input);
             if (result?.confirmed !== true) {
                 await taskCapsuleStore.settleManagedChat({ taskId, operationId, outcome: "ambiguous" });
@@ -1582,7 +1614,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             if (body.action === "sleep" && task.admission?.status !== "sleeping") {
                 const binding = task.chatBinding;
                 if (binding.browserContext === "native") {
-                    await nativeChatChannel.workerCall({ taskId, method: "sleep", binding });
+                    await nativeChatChannel.workerCall({ taskId, method: "sleep", binding, reviewer: task.worker.reviewer === true });
                 }
                 else {
                     const context = continuityBridge.snapshot()?.contexts?.[binding.browserContext];
@@ -1684,7 +1716,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 task.checkpointRevision !== input.expected_revision || task.chatBinding?.browserContext !== "native")
                 throw new Error("Worker state changed or has no native conversation.");
             await requireNativeWorkerParent(task.worker.parentTaskId);
-            return nativeChatChannel.workerCall({ taskId: task.taskId, method: "read", binding: task.chatBinding });
+            return nativeChatChannel.workerCall({ taskId: task.taskId, method: "read", binding: task.chatBinding, reviewer: task.worker.reviewer === true });
         },
         controlWorker: async (input) => {
             const task = await taskCapsuleStore.readInternal(input.task_id);
@@ -2434,6 +2466,178 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         gitPath: () => equinoxLocalInstallation.gitPath ?? (equinoxLocalInstallation.kind === "source" && platform === "darwin" ? "/usr/bin/git" : null),
         isProtectedPath: isProtectedAgentPath,
     });
+    // An opt-in Goal reviewer uses the existing worker slot, exact native tab,
+    // durable Capsule and delivery receipts. Never replay a reserved review.
+    const goalReviewChecks = new Set();
+    async function prepareGoalReview(taskId, continuationId) {
+        if (goalReviewChecks.has(taskId))
+            return "wait";
+        goalReviewChecks.add(taskId);
+        let childId;
+        const live = async () => {
+            const task = await taskCapsuleStore.readInternal(taskId), goal = task.goal, arm = task.continuation;
+            if (task.status !== "active" || goal?.status !== "running" || !goal.reviewer || arm?.status !== "armed" || !arm.goalDirected || arm.continuationId !== continuationId || agentControl.snapshot().paused)
+                return null;
+            return task;
+        };
+        async function save(task, review) {
+            return taskCapsuleStore.updateGoalReview({ taskId, expectedRevision: task.checkpointRevision, expectedGoalRevision: task.goal.revision, continuationId, review });
+        }
+        async function retire(childId) {
+            try {
+                const child = await taskCapsuleStore.readInternal(childId);
+                if (child.status === "active")
+                    await taskCapsuleStore.cancel(childId);
+            }
+            catch { /* existing reservation owns the receipt */ }
+        }
+        async function unavailable(task, review, reason) {
+            await save(task, { ...review, status: "unavailable", findings: reason });
+            if (review.workerTaskId)
+                await retire(review.workerTaskId);
+            return "wait";
+        }
+        try {
+            let task = await live();
+            if (!task)
+                return "wait";
+            const arm = task.continuation, goal = task.goal, turnKey = arm.target?.assistantTurnKey;
+            if (typeof turnKey !== "string" || !turnKey || turnKey.length > 200)
+                return "ready";
+            const prior = goal.review;
+            const same = prior?.turnKey === turnKey && prior.checkpointRevision === task.checkpointRevision;
+            const review = same ? prior : { checkpointRevision: task.checkpointRevision, turnKey, startedAt: new Date().toISOString(), status: "reserved" };
+            if (same && ["ready", "skipped", "unavailable"].includes(review.status))
+                return "ready";
+            if (same && review.status === "reserved")
+                return await unavailable(task, review, "Review was interrupted before a confirmed receipt; it will not be replayed.");
+            if (same && review.status === "waiting") {
+                childId = review.workerTaskId;
+                if (Date.now() - Date.parse(review.startedAt) >= 10 * 60_000 || Date.parse(arm.expiresAt) <= Date.now() + 5000 || goal.deadline && Date.parse(goal.deadline) <= Date.now())
+                    return await unavailable(task, review, "Review timed out; no approval was recorded.");
+                const child = await taskCapsuleStore.readInternal(childId);
+                if (child.status !== "active" || !child.worker?.reviewer || child.worker.parentTaskId !== taskId || child.chatBinding?.browserContext !== "native")
+                    return await unavailable(task, review, "The saved reviewer is unavailable.");
+                let result;
+                try {
+                    result = await nativeChatChannel.workerCall({ taskId: childId, method: "read", binding: child.chatBinding, reviewer: true });
+                }
+                catch {
+                    return "wait";
+                }
+                task = await live();
+                if (!task) {
+                    await retire(childId);
+                    return "wait";
+                }
+                if (result?.status !== "ready" || result.userEpoch !== review.userEpoch)
+                    return "wait";
+                const findings = String(result.text ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, " ").trim().slice(0, 930);
+                if (!findings)
+                    return await unavailable(task, review, "The reviewer returned no readable findings.");
+                await save(task, { ...review, status: "ready", findings: findings + (result.truncated || String(result.text).length > 930 ? "\n[Excerpt; see reviewer chat.]" : "") });
+                // Sleep releases the ordinary worker slot, preserving its chat for the next step.
+                try {
+                    await updateManagedTaskAdmission(childId, { action: "sleep", expectedRevision: child.checkpointRevision, expectedAdmissionRevision: child.admission?.revision ?? 0 });
+                }
+                catch { /* findings remain valid */ }
+                return "wait";
+            }
+            if (prior?.status === "waiting" || prior?.status === "reserved") {
+                if (prior.workerTaskId)
+                    await retire(prior.workerTaskId);
+            }
+            // Review the saved step evidence, not arbitrary chat history. If there is
+            // a single explicitly referenced project, provide the existing safe Git
+            // review's project-wide file inventory (never assert task attribution).
+            const evidence = (task.completed ?? []).slice(-4).map((line) => line.slice(0, 300)).join("\n");
+            const projects = [...new Set((task.references ?? []).filter((ref) => ref.type === "project" && Object.hasOwn(PROJECT_DEFINITIONS, ref.value)).map((ref) => ref.value))];
+            const refs = (task.references ?? []).filter((ref) => ref.type === "file" || ref.type === "commit").slice(-6).map((ref) => String(ref.type) + ": " + String(ref.value).slice(0, 160)).join("\n");
+            if (!evidence && !refs) {
+                await save(task, { ...review, status: "skipped", findings: "No saved step evidence to review." });
+                return "wait";
+            }
+            let inventory = "";
+            if (projects.length === 1) {
+                try {
+                    const diff = await workspaceReview.review({ projectId: projects[0] });
+                    inventory = "\nProject-wide Git evidence (not task-attributed): " + projects[0] + "; base " + diff.base + "; HEAD " + diff.head + ".\n" + diff.files.slice(0, 12).map(row => row.path + " (" + row.status + ")").join("\n");
+                    if (diff.omitted || diff.hidden)
+                        inventory += "\nSome files were omitted or protected.";
+                }
+                catch {
+                    inventory = "\nGit review unavailable for the referenced project.";
+                }
+            }
+            task = await live();
+            if (!task)
+                return "wait";
+            // Reservation precedes creation, wake or Send. A crash cannot trigger a
+            // second review on the same saved turn.
+            task = await save(task, review);
+            let children = (await taskCapsuleStore.listWorkers(taskId)).filter((item) => item.status === "active" && item.worker?.reviewer);
+            let child = children[0] ? await taskCapsuleStore.readInternal(children[0].taskId) : null;
+            if (child && (child.admission?.bridge?.status === "ambiguous" || child.admission?.bridge?.status === "reserved")) {
+                await retire(child.taskId);
+                child = null;
+            }
+            const brief = ("Review this saved Goal step. Findings only: correctness, regressions, validation gaps, and recommended corrections. Do not change files or delegate. Return the review in your reply; the parent makes changes.\nGoal: " + String(task.goal.objective).slice(0, 550) + "\nReported step evidence:\n" + evidence.slice(0, 850) + "\nReferences:\n" + refs.slice(0, 420) + inventory.slice(0, 500)).slice(0, 2400);
+            if (!child) {
+                const created = await taskCapsuleStore.requestWorker({ parentTaskId: taskId, expectedRevision: task.checkpointRevision, requestId: "goal-review-" + crypto.randomUUID().replace(/-/g, ""), title: "Goal Reviewer", brief, reviewer: true });
+                child = await taskCapsuleStore.readInternal(created.taskId);
+            }
+            childId = child.taskId;
+            task = await live();
+            if (!task) {
+                await retire(childId);
+                return "wait";
+            }
+            await save(task, { ...review, workerTaskId: childId });
+            if (child.chatBinding) {
+                // Only the retained sleeping/idle reviewer receives another step.
+                if (child.chatBinding.browserContext !== "native")
+                    throw new Error("Reviewer binding unavailable.");
+                const result = await updateManagedWorker(childId, { expectedRevision: child.checkpointRevision, expectedAdmissionRevision: child.admission?.revision ?? 0, expectedWorkerRevision: child.worker.revision, text: brief });
+                if (result.confirmed !== true)
+                    throw new Error("Reviewer wake was not confirmed.");
+            }
+            else {
+                const result = await startManagedTaskChat({ taskId: childId, checkpointRevision: child.checkpointRevision, expectedAdmissionRevision: child.admission?.revision ?? 0 }, true);
+                if (result.confirmed !== true)
+                    throw new Error("Reviewer start was not confirmed.");
+            }
+            task = await live();
+            if (!task) {
+                await retire(childId);
+                return "wait";
+            }
+            child = await taskCapsuleStore.readInternal(childId);
+            const observed = nativeChatChannel.current(child.chatBinding?.browserInstanceId);
+            const userEpoch = observed?.state.userEpoch;
+            if (!userEpoch || observed?.state.canonicalUrl !== child.chatBinding?.canonicalUrl)
+                throw new Error("Review turn identity unavailable.");
+            await save(task, { ...review, status: "waiting", workerTaskId: childId, userEpoch });
+            return "wait";
+        }
+        catch {
+            // Failure is not approval; the Goal continues after the recorded outcome.
+            try {
+                const task = await live();
+                if (task) {
+                    const old = task.goal.review;
+                    const review = old?.turnKey === task.continuation.target?.assistantTurnKey && old.checkpointRevision === task.checkpointRevision ? old : { checkpointRevision: task.checkpointRevision, turnKey: task.continuation.target?.assistantTurnKey, startedAt: new Date().toISOString() };
+                    await save(task, { ...review, status: "unavailable", ...(childId ? { workerTaskId: childId } : {}), findings: "Reviewer could not be started or verified; no review approval was recorded." });
+                }
+            }
+            catch { /* goal or continuation changed */ }
+            if (childId)
+                await retire(childId);
+            return "wait";
+        }
+        finally {
+            goalReviewChecks.delete(taskId);
+        }
+    }
     const workspaceTerminalDock = createWorkspaceTerminalDock({ processManager, terminalManager });
     const workspaceSkills = createWorkspaceSkills({
         stateRoot: runtimePlatformPaths.stateRoot, isProtectedPath: isProtectedAgentPath,
@@ -2683,6 +2887,13 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             if (["configure", "resume"].includes(body.action))
                 agentControl.assertMutationAllowed("goal_mode");
             const task = await taskCapsuleStore.updateGoal({ taskId, ...body });
+            if (["pause", "stop"].includes(body.action)) {
+                const children = await taskCapsuleStore.listWorkers(taskId);
+                for (const child of children)
+                    if (child.status === "active" && child.worker?.reviewer && (body.action === "stop" || child.admission?.status !== "sleeping")) {
+                        await taskCapsuleStore.cancel(child.taskId).catch(() => { });
+                    }
+            }
             if (task.goal?.status !== "running" || task.continuation?.status === "armed")
                 return { task };
             try {
@@ -3089,6 +3300,17 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                     const task = await taskCapsuleStore.readInternal(id);
                     if (!task.worker || task.status !== "active")
                         retired.push(id);
+                    else if (task.worker.reviewer && task.admission?.bridge?.status !== "reserved") {
+                        const parent = await taskCapsuleStore.readInternal(task.worker.parentTaskId);
+                        const goal = parent.goal, review = goal?.review;
+                        if (parent.status !== "active" || goal?.status !== "running" || review?.workerTaskId === id && review.status === "unavailable") {
+                            try {
+                                await taskCapsuleStore.cancel(id);
+                                retired.push(id);
+                            }
+                            catch { /* unresolved bridge receipt must be preserved */ }
+                        }
+                    }
                 }
                 catch {
                     retired.push(id);

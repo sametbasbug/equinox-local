@@ -539,9 +539,16 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         return Boolean(binding && target && binding.browserContext === target.browserContext && binding.browserInstanceId === target.browserInstanceId &&
             binding.tabId === target.tabId && binding.conversationId === target.conversationId && binding.canonicalUrl === target.canonicalUrl);
     };
+    const interruptGoalReview = (record) => {
+        const goal = record.goal, review = goal?.review;
+        if (goal && review && ["reserved", "waiting"].includes(review.status))
+            record.goal = normalizeGoal({ ...goal, revision: goal.revision + 1, review: { ...review, status: "unavailable", findings: "Review interrupted; no approval was recorded." } });
+    };
     const clearContinuation = (record, reason) => {
         if (!record.continuation || record.continuation.status !== "armed")
             return false;
+        if (record.continuation.goalDirected)
+            interruptGoalReview(record);
         record.continuation = { ...record.continuation, status: "cancelled", reason };
         return true;
     };
@@ -787,21 +794,23 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         emit({ component: "task-capsule", type: "task.created", severity: "info", status: "active", message: "Task Capsule was created.", details: { taskId, checkpointRevision: 1 } });
         return publicTask(record);
     });
-    const requestWorker = ({ parentTaskId, expectedRevision, requestId, title, brief, modelChoice, effortLevel }) => withMutation(async () => {
+    const requestWorker = ({ parentTaskId, expectedRevision, requestId, title, brief, modelChoice, effortLevel, reviewer }) => withMutation(async () => {
         await initialize();
         const parent = requireTask(parentTaskId);
         if (parent.status !== "active" || parent.worker || !parent.chatBinding)
             throw new Error("Worker proposals need an active, bound root task.");
         if (parent.checkpointRevision !== expectedRevision)
             throw revisionConflict(expectedRevision, parent.checkpointRevision);
-        const proposal = normalizeWorker({ parentTaskId, requestId, revision: 1, title, brief, ...(modelChoice !== undefined ? { modelChoice } : {}), ...(effortLevel !== undefined ? { effortLevel } : {}) });
+        const proposal = normalizeWorker({ parentTaskId, requestId, revision: 1, title, brief, ...(reviewer ? { reviewer: true } : {}), ...(modelChoice !== undefined ? { modelChoice } : {}), ...(effortLevel !== undefined ? { effortLevel } : {}) });
         const siblings = childWorkers(parentTaskId);
         const existing = siblings.find(child => child.worker?.requestId === requestId);
         if (existing) {
-            if (existing.worker.brief !== proposal.brief || existing.worker.modelChoice !== proposal.modelChoice || existing.worker.effortLevel !== proposal.effortLevel || existing.worker.title !== proposal.title)
+            if (existing.worker.brief !== proposal.brief || existing.worker.modelChoice !== proposal.modelChoice || existing.worker.effortLevel !== proposal.effortLevel || existing.worker.title !== proposal.title || existing.worker.reviewer !== proposal.reviewer)
                 throw new Error("Worker request ID already belongs to a different proposal.");
             return publicTask(existing);
         }
+        if (reviewer && siblings.some(child => child.status === "active" && child.worker?.reviewer))
+            throw new Error("A reviewer already exists for this goal.");
         if (siblings.filter(child => child.status === "active").length >= 8)
             throw new Error("This task has eight active worker proposals. Resolve existing workers first.");
         await prune();
@@ -847,6 +856,17 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         records.set(taskId, updated);
         if (cancelled)
             emitContinuationState(updated);
+        return publicTask(updated);
+    });
+    const updateGoalReview = ({ taskId, expectedRevision, expectedGoalRevision, continuationId, review }) => withMutation(async () => {
+        await initialize();
+        const record = requireTask(taskId), goal = record.goal, continuation = record.continuation;
+        if (record.status !== "active" || record.checkpointRevision !== expectedRevision || goal?.revision !== expectedGoalRevision || goal.status !== "running" || !goal.reviewer ||
+            continuation?.status !== "armed" || !continuation.goalDirected || continuation.continuationId !== continuationId || continuation.target?.assistantTurnKey !== review.turnKey || review.checkpointRevision !== expectedRevision)
+            throw new Error("Goal review target changed.");
+        const updated = { ...record, goal: normalizeGoal({ ...goal, revision: goal.revision + 1, review }), updatedAt: iso(now()) };
+        await persist(updated);
+        records.set(taskId, updated);
         return publicTask(updated);
     });
     const reportGoal = ({ taskId, expectedRevision, expectedGoalRevision, decision, next }) => withMutation(async () => {
@@ -1758,6 +1778,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const continuation = record.continuation;
         if (!continuation || continuation.continuationId !== continuationId || continuation.status !== "armed")
             return publicTask(record);
+        if (continuation.goalDirected)
+            interruptGoalReview(record);
         continuation.status = "expired";
         continuation.reason = "ttl_expired";
         record.updatedAt = iso(now());
@@ -1807,5 +1829,5 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         return { resumable, retired };
     });
-    return Object.freeze({ initialize, checkpoint, updateGoal, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, queuedSteeringTasks, configureSchedule, cancelSchedule, pauseSchedule, resumeSchedule, reacquireScheduledChat, queueScheduledOccurrence, scheduledTasks, admissionSnapshot, sleepWorker, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, settleScheduledBeforeDispatch, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+    return Object.freeze({ initialize, checkpoint, updateGoal, updateGoalReview, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, queuedSteeringTasks, configureSchedule, cancelSchedule, pauseSchedule, resumeSchedule, reacquireScheduledChat, queueScheduledOccurrence, scheduledTasks, admissionSnapshot, sleepWorker, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, settleScheduledBeforeDispatch, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

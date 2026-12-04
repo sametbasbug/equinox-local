@@ -1,8 +1,8 @@
 import { normalizeProviderRequestId } from "./mcp-http-ingress.js";
 
-type Owner = { instanceId:string; tabId:number; conversationId:string; canonicalUrl:string;worker?:boolean };
+type Owner = { instanceId:string; tabId:number; conversationId:string; canonicalUrl:string;worker?:boolean;reviewer?:boolean };
 type Evidence = Owner & { observedAt:number };
-type Entry = { owner:Evidence|null; expiresAt:number; restricted:boolean };
+type Entry = { owner:Evidence|null; expiresAt:number; restricted:boolean;reviewer:boolean };
 const TTL = 15*60_000;
 const MAX = 512;
 
@@ -32,18 +32,19 @@ export function createNativeRequestCorrelation(now=Date.now){
       const existing=entries.get(row.requestId);
       if(existing){
         // Ambiguous ownership cannot authorize a privileged action. Preserve
-        // previously established worker restrictions for this workflow even
+        // previously established reviewer restrictions for this workflow even
         // if a duplicate observation makes its exact owner unavailable.
         existing.restricted||=owner.worker===true;
+        existing.reviewer||=owner.reviewer===true;
         if(existing.owner&&(existing.owner.conversationId!==owner.conversationId||
           existing.owner.instanceId!==owner.instanceId||existing.owner.tabId!==owner.tabId||
-          existing.owner.canonicalUrl!==owner.canonicalUrl||existing.owner.worker!==owner.worker)){
+          existing.owner.canonicalUrl!==owner.canonicalUrl||existing.owner.worker!==owner.worker||existing.owner.reviewer!==owner.reviewer)){
           existing.owner=null;
           existing.expiresAt=Math.max(existing.expiresAt,row.observedAt+TTL);
         }
         continue;
       }
-      entries.set(row.requestId,{owner:{...owner,observedAt:row.observedAt},expiresAt:row.observedAt+TTL,restricted:owner.worker===true});
+      entries.set(row.requestId,{owner:{...owner,observedAt:row.observedAt},expiresAt:row.observedAt+TTL,restricted:owner.worker===true,reviewer:owner.reviewer===true});
     }
     prune();
   }
@@ -57,7 +58,7 @@ export function createNativeRequestCorrelation(now=Date.now){
     if(!requestId)return null;
     prune();
     const entry=entries.get(requestId);
-    return entry?.restricted?"worker" as const:entry?.owner?"assistant" as const:null;
+    return entry?.reviewer?"reviewer" as const:entry?.restricted?"worker" as const:entry?.owner?"assistant" as const:null;
   }
   return {observe,lookup,role,size:()=>{prune();return entries.size;},clear:()=>entries.clear()};
 }

@@ -4,7 +4,7 @@ import { exchangeNativeWorker } from "./control-client.js";
 import { selectNativeWorkerModel } from "./native-worker-model.js";
 
 type Binding={browserContext:string;browserInstanceId:string;tabId:number;conversationId:string;canonicalUrl:string};
-type Command={id:string;taskId:string;method:"start"|"send"|"sleep"|"read";expiresAt:number;text?:string;binding?:Binding;modelChoice?:string;effortLevel?:number;title?:string};
+type Command={id:string;taskId:string;method:"start"|"send"|"sleep"|"read";expiresAt:number;text?:string;binding?:Binding;modelChoice?:string;effortLevel?:number;title?:string;reviewer?:boolean};
 type Receipt={id:string;outcome:"confirmed"|"not_started"|"ambiguous";binding?:Binding;result?:unknown;reason?:string};
 const TASK=/^task-[a-z0-9-]{6,80}$/u;
 const INSTANCE=/^native-[a-f0-9-]{36}$/u;
@@ -19,20 +19,20 @@ const equal=(a:Binding|null,b:Binding|undefined)=>Boolean(a&&b&&a.browserContext
 
 type ChatView=ReturnType<typeof createEmbeddedChat>;
 type TabHost={
-  create:(taskId:string,binding?:Binding,title?:string)=>ChatView|null;
+  create:(taskId:string,binding?:Binding,title?:string,reviewer?:boolean)=>ChatView|null;
   remove:(taskId:string)=>void;
   select:(taskId:string)=>boolean;
 };
 /** Worker commands use the same Assistant tab host as ordinary chats. */
 export function createNativeWorkerViews(host:TabHost){
   const controllerId="native-"+randomUUID();
-  const views=new Map<string,{view:ChatView;continuity:ChatView["workerContinuity"];dispose:()=>void;loaded:Promise<boolean>}>();
+  const views=new Map<string,{view:ChatView;continuity:ChatView["workerContinuity"];dispose:()=>void;loaded:Promise<boolean>;reviewer:boolean}>();
   const busy=new Set<string>(),receipts:Receipt[]=[];
   const closeAfterReceipt=new Map<string,string>();
   let stopped=false,timer:ReturnType<typeof setTimeout>|undefined;
-  function create(taskId:string,binding?:Binding,title?:string){
+  function create(taskId:string,binding?:Binding,title?:string,reviewer=false){
     if(stopped||views.size>=24||views.has(taskId))return null;
-    const view=host.create(taskId,binding,title);
+    const view=host.create(taskId,binding,title,reviewer);
     if(!view)return null;
     const contents=view.contents;
     const loaded=new Promise<boolean>(resolve=>{
@@ -43,13 +43,14 @@ export function createNativeWorkerViews(host:TabHost){
       const gone=()=>{contents.removeListener("did-finish-load",done);resolve(false);};
       contents.once("did-finish-load",done);contents.once("destroyed",gone);
     });
-    const entry={view,continuity:view.workerContinuity,dispose:()=>{views.delete(taskId);host.remove(taskId);},loaded};
+    const entry={view,continuity:view.workerContinuity,dispose:()=>{views.delete(taskId);host.remove(taskId);},loaded,reviewer};
     views.set(taskId,entry);
     return entry;
   }
-  async function get(taskId:string,binding:Binding,expiresAt:number){
+  async function get(taskId:string,binding:Binding,expiresAt:number,reviewer=false){
     const existing=views.get(taskId);
-    const entry=existing??create(taskId,binding);
+    const entry=existing??create(taskId,binding,reviewer?"Reviewer":undefined,reviewer);
+    if(entry&&entry.reviewer!==reviewer)return null;
     if(!entry)return null;
     while(Date.now()<expiresAt&&!stopped&&!entry.view.contents.isDestroyed()){
       if(equal(entry.continuity.currentTaskIdentity(),binding))return entry;
@@ -70,7 +71,7 @@ export function createNativeWorkerViews(host:TabHost){
         if(views.has(command.taskId)||typeof command.text!=="string"||!command.text.trim()||command.text.length>4000)return refused;
         if(command.modelChoice!==undefined&&(typeof command.modelChoice!=="string"||!command.modelChoice.trim()||command.modelChoice.length>80)||
           command.effortLevel!==undefined&&(!command.modelChoice||!Number.isInteger(command.effortLevel)||command.effortLevel<0||command.effortLevel>12))return refused;
-        entry=create(command.taskId,undefined,typeof command.title==="string"?command.title.slice(0,160):undefined);
+        entry=create(command.taskId,undefined,typeof command.title==="string"?command.title.slice(0,160):undefined,command.reviewer===true);
         if(!entry||!await Promise.race([entry.loaded,wait(Math.max(0,Math.min(15_000,command.expiresAt-Date.now()-5000))).then(()=>false)]))return {...refused,reason:"view_unavailable"};
         if(command.modelChoice){
           const ok=await entry.view.contents.executeJavaScript("("+selectNativeWorkerModel.toString()+")("+JSON.stringify(command.modelChoice)+","+JSON.stringify(command.effortLevel??null)+","+Math.min(Date.now()+12_000,command.expiresAt-25_000)+")").catch(()=>false);
@@ -85,7 +86,7 @@ export function createNativeWorkerViews(host:TabHost){
         return {id:command.id,...result};
       }
       if(!validBinding(command.binding)||!["send","sleep","read"].includes(command.method))return refused;
-      entry=await get(command.taskId,command.binding,Math.min(Date.now()+15_000,command.expiresAt-5_000));
+      entry=await get(command.taskId,command.binding,Math.min(Date.now()+15_000,command.expiresAt-5_000),command.reviewer===true);
       if(!entry)return {...refused,reason:"binding_unavailable"};
       if(command.method==="read"){
         const result=await entry.continuity.readWorkerResult(command.binding.canonicalUrl,command.expiresAt);
@@ -131,9 +132,9 @@ export function createNativeWorkerViews(host:TabHost){
   void tick();
   return {
     close(taskId:string){if(busy.has(taskId))return false;const entry=views.get(taskId);if(!entry)return false;entry.dispose();return true;},
-    async show(taskId:string,binding:Binding){
+    async show(taskId:string,binding:Binding,reviewer=false){
       if(stopped||busy.has(taskId)||!TASK.test(taskId)||!validBinding(binding))return false;
-      const entry=await get(taskId,binding,Date.now()+15_000);
+      const entry=await get(taskId,binding,Date.now()+15_000,reviewer);
       if(!entry)return false;
       return host.select(taskId);
     },

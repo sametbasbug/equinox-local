@@ -2918,7 +2918,7 @@ function switchGoalDraft(task) {
     if (goalDraftTask === id)
         return;
     if (goalDraftTask) {
-        goalDrafts.set(goalDraftTask, { objective: String($("task-goal-input").value), open: $("task-goal-config").open });
+        goalDrafts.set(goalDraftTask, { objective: String($("task-goal-input").value), reviewer: $("task-goal-reviewer").checked, open: $("task-goal-config").open });
         for (const key of goalDrafts.keys())
             if (!state.tasks.some((item) => item.taskId === key))
                 goalDrafts.delete(key);
@@ -2926,6 +2926,7 @@ function switchGoalDraft(task) {
     goalDraftTask = id;
     const draft = goalDrafts.get(id);
     $("task-goal-input").value = draft?.objective ?? task?.goal?.objective ?? task?.objective ?? "";
+    $("task-goal-reviewer").checked = draft?.reviewer ?? task?.goal?.reviewer === true;
     $("task-goal-config").open = draft?.open ?? false;
 }
 function goalBudgetExhausted(goal) {
@@ -2949,12 +2950,17 @@ function renderGoal(prefix, task, editable = false) {
     if (detail) {
         $("task-goal-details").hidden = !goal;
         $("task-goal-config").hidden = !active || Boolean(goal && !["reached", "stopped", "exhausted"].includes(goal.status) && !exhausted) || pending;
-        for (const id of ["input", "configure"])
+        for (const id of ["input", "configure", "reviewer"])
             $("task-goal-" + id).disabled = !editable || pausedGlobally || task.admission?.bridge?.status === "reserved" || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
     }
     if (!goal)
         return;
     $(prefix + "-objective").textContent = goal.objective;
+    if (detail) {
+        const node = $("task-goal-review-status"), review = goal.review;
+        node.hidden = !goal.reviewer;
+        node.textContent = goal.reviewer ? localizeUiText("Goal Reviewer") + " · " + localizeUiText({ reserved: "Starting review", waiting: "Review in progress", ready: "Review findings", unavailable: "Review unavailable", skipped: "Review skipped" }[review?.status] ?? "Enabled") + (review?.findings ? "\n" + review.findings : "") : "";
+    }
     const budget = $(prefix + "-budget");
     const metrics = [[String(goal.turns) + (goal.maxTurns ? " / " + goal.maxTurns : ""), "Additional turns"]];
     if (goal.deadline) {
@@ -3081,7 +3087,7 @@ async function changeGoal(action) {
         return;
     let configuration;
     if (action === "configure") {
-        configuration = { objective: String($("task-goal-input").value).trim() };
+        configuration = { objective: String($("task-goal-input").value).trim(), reviewer: $("task-goal-reviewer").checked };
         if (!configuration.objective || configuration.objective.length > 1600) {
             showError(new Error("Enter a goal objective."));
             return;

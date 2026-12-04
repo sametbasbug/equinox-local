@@ -18,6 +18,21 @@ export function normalizeGoal(value) {
             Date.parse(g.deadline) - Date.parse(g.startedAt) !== g.minutes * 60_000))
         throw new Error("Stored goal limits are invalid.");
     const objective = text(g.objective, 1600, "Goal objective");
+    if (g.reviewer !== undefined && g.reviewer !== true && g.reviewer !== false)
+        throw new Error("Invalid goal reviewer setting.");
+    let review;
+    if (g.review !== undefined) {
+        const r = g.review;
+        if (g.reviewer !== true || !r || !integer(r.checkpointRevision, 1, Number.MAX_SAFE_INTEGER) || !date(r.startedAt) ||
+            !["reserved", "waiting", "ready", "unavailable", "skipped"].includes(r.status) || typeof r.turnKey !== "string" || !r.turnKey || r.turnKey.length > 200 ||
+            r.workerTaskId !== undefined && !/^task-[a-z0-9-]{6,80}$/u.test(r.workerTaskId) ||
+            r.userEpoch !== undefined && (typeof r.userEpoch !== "string" || !r.userEpoch || r.userEpoch.length > 200) ||
+            r.status === "waiting" && (!r.workerTaskId || !r.userEpoch))
+            throw new Error("Invalid goal review.");
+        review = { checkpointRevision: r.checkpointRevision, turnKey: r.turnKey, startedAt: r.startedAt, status: r.status,
+            ...(r.workerTaskId ? { workerTaskId: r.workerTaskId } : {}), ...(r.userEpoch ? { userEpoch: r.userEpoch } : {}),
+            ...(r.findings !== undefined ? { findings: text(r.findings, 1000, "Goal review findings", true) } : {}) };
+    }
     const r = g.report;
     let report;
     if (r !== undefined) {
@@ -36,7 +51,7 @@ export function normalizeGoal(value) {
     return { revision: g.revision, status, objective, startedAt: g.startedAt, turns: g.turns,
         ...(g.maxTurns !== undefined ? { maxTurns: g.maxTurns } : {}),
         ...(g.minutes !== undefined && g.deadline ? { minutes: g.minutes, deadline: g.deadline } : {}),
-        ...(report ? { report } : {}), ...(g.pendingDelivery ? { pendingDelivery: g.pendingDelivery } : {}),
+        ...(report ? { report } : {}), ...(g.reviewer === true ? { reviewer: true } : {}), ...(review ? { review } : {}), ...(g.pendingDelivery ? { pendingDelivery: g.pendingDelivery } : {}),
         ...(g.pauseAfterDelivery ? { pauseAfterDelivery: true } : {}) };
 }
 const bump = (g) => {

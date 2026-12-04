@@ -1,6 +1,11 @@
 // Durable policy for goal-directed continuation. The Capsule store remains
 // responsible for atomic persistence and the existing browser delivery owner.
 export type GoalDecision="continue"|"met"|"blocked"|"uncertain";
+export type GoalReview={
+  checkpointRevision:number;turnKey:string;startedAt:string;
+  status:"reserved"|"waiting"|"ready"|"unavailable"|"skipped";
+  workerTaskId?:string;userEpoch?:string;findings?:string;
+};
 export type GoalState={
   revision:number;status:"running"|"paused"|"reached"|"stopped"|"exhausted";
   objective:string;maxTurns?:number;minutes?:number;
@@ -8,6 +13,8 @@ export type GoalState={
   report?:{checkpointRevision:number;decision:GoalDecision;next:string;savedAt:string;consumed?:boolean};
   pendingDelivery?:string;
   pauseAfterDelivery?:boolean;
+  reviewer?:true;
+  review?:GoalReview;
 };
 const date=(v:unknown):v is string=>typeof v==="string"&&Number.isFinite(Date.parse(v));
 const integer=(v:unknown,min:number,max:number):v is number=>Number.isSafeInteger(v)&&Number(v)>=min&&Number(v)<=max;
@@ -27,6 +34,19 @@ export function normalizeGoal(value:unknown):GoalState|undefined{
        Date.parse(g.deadline)-Date.parse(g.startedAt)!==g.minutes*60_000))
     throw new Error("Stored goal limits are invalid.");
   const objective=text(g.objective,1600,"Goal objective");
+  if(g.reviewer!==undefined&&g.reviewer!==true&&g.reviewer!==false)throw new Error("Invalid goal reviewer setting.");
+  let review:GoalReview|undefined;
+  if(g.review!==undefined){
+    const r=g.review;
+    if(g.reviewer!==true||!r||!integer(r.checkpointRevision,1,Number.MAX_SAFE_INTEGER)||!date(r.startedAt)||
+      !["reserved","waiting","ready","unavailable","skipped"].includes(r.status)||typeof r.turnKey!=="string"||!r.turnKey||r.turnKey.length>200||
+      r.workerTaskId!==undefined&&!/^task-[a-z0-9-]{6,80}$/u.test(r.workerTaskId)||
+      r.userEpoch!==undefined&&(typeof r.userEpoch!=="string"||!r.userEpoch||r.userEpoch.length>200)||
+      r.status==="waiting"&&(!r.workerTaskId||!r.userEpoch))throw new Error("Invalid goal review.");
+    review={checkpointRevision:r.checkpointRevision,turnKey:r.turnKey,startedAt:r.startedAt,status:r.status,
+      ...(r.workerTaskId?{workerTaskId:r.workerTaskId}:{}),...(r.userEpoch?{userEpoch:r.userEpoch}:{}),
+      ...(r.findings!==undefined?{findings:text(r.findings,1000,"Goal review findings",true)}:{})};
+  }
   const r=g.report;
   let report:GoalState["report"];
   if(r!==undefined){
@@ -43,14 +63,14 @@ export function normalizeGoal(value:unknown):GoalState|undefined{
   return {revision:g.revision,status,objective,startedAt:g.startedAt,turns:g.turns,
     ...(g.maxTurns!==undefined?{maxTurns:g.maxTurns}:{}),
     ...(g.minutes!==undefined&&g.deadline?{minutes:g.minutes,deadline:g.deadline}:{}),
-    ...(report?{report}:{}),...(g.pendingDelivery?{pendingDelivery:g.pendingDelivery}:{}),
+    ...(report?{report}:{}),...(g.reviewer===true?{reviewer:true as const}:{}),...(review?{review}:{}),...(g.pendingDelivery?{pendingDelivery:g.pendingDelivery}:{}),
     ...(g.pauseAfterDelivery?{pauseAfterDelivery:true}:{})};
 }
 const bump=(g:GoalState)=>{
   if(g.revision>=Number.MAX_SAFE_INTEGER)throw new Error("Goal revision limit reached.");
   return g.revision+1;
 };
-export function createGoal(input:{objective:unknown},now:number,revision=1):GoalState{
+export function createGoal(input:{objective:unknown;reviewer?:boolean},now:number,revision=1):GoalState{
   return normalizeGoal({...input,revision,status:"running",startedAt:new Date(now).toISOString(),turns:0})!;
 }
 export function goalExhausted(g:GoalState,now:number,turnLimit=Infinity){

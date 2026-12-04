@@ -13,6 +13,8 @@ export function normalizeWorker(value) {
     if (!/^task-[a-z0-9-]{6,80}$/u.test(w.parentTaskId) || !/^[a-z0-9-]{8,64}$/u.test(w.requestId) ||
         !Number.isSafeInteger(w.revision) || w.revision < 1)
         throw new Error("Worker identity is invalid.");
+    if (w.reviewer !== undefined && w.reviewer !== true)
+        throw new Error("Invalid worker role.");
     const title = workerText(w.title, 160, "Worker title");
     const brief = workerText(w.brief, 2400, "Worker brief");
     const modelChoice = w.modelChoice === undefined ? undefined : workerText(w.modelChoice, 80, "Provider model");

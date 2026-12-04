@@ -1650,7 +1650,7 @@ const providerDownloads=new Map<number,(event:Electron.Event,item:Electron.Downl
 const providerDownloadSessions=new WeakSet<Session>();
 
 export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "tr" = "en", initialIdentity: ChatIdentity = {name:"",avatar:null}, initialAccent = "#8B6CF0", composition: HomeComposition = "portrait",
-  onLoadState: (value: EmbeddedChatLoadState) => void = () => {}, onBudget: (remainingMs: number | null) => void = () => {}, diagnoseActivity = false, history?: NativeActivityHistory, onConversationChanged:()=>void=()=>{}, options:{worker?:boolean;savedIdentity?:{instanceId:string;tabId:number};initialUrl?:string;onTabState?:(state:{title:string;working:boolean})=>void}={}) {
+  onLoadState: (value: EmbeddedChatLoadState) => void = () => {}, onBudget: (remainingMs: number | null) => void = () => {}, diagnoseActivity = false, history?: NativeActivityHistory, onConversationChanged:()=>void=()=>{}, options:{worker?:boolean;reviewer?:boolean;savedIdentity?:{instanceId:string;tabId:number};initialUrl?:string;onTabState?:(state:{title:string;working:boolean})=>void}={}) {
   let language = initialLanguage;
   const layoutDiagnostics = new Set<string>();
   const isolated = session.fromPartition("persist:equinox-chatgpt-web-pilot");
@@ -1790,7 +1790,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   const [initialWidth=980,initialHeight=700]=win.getContentSize();
   view.setBounds({x:0,y:0,width:Math.max(1,initialWidth),height:Math.max(1,initialHeight)});
   win.contentView.addChildView(view);attached=true;
-  const continuity = createNativeChatContinuity(win, view.webContents, () => chatVisible, onBudget,options.worker===true,options.savedIdentity,options.onTabState);
+  const continuity = createNativeChatContinuity(win, view.webContents, () => chatVisible, onBudget,options.worker===true,options.savedIdentity,options.onTabState,options.reviewer===true);
   const syncViewBackground = () => {
     if (!view.webContents.isDestroyed()) view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#161822" : "#f8faff");
   };

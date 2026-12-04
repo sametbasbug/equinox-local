@@ -56,7 +56,7 @@ type RegistrarDependencies = {
   resolveProjectContext: (project: unknown) => Promise<unknown>;
   z: {string: () => unknown};
   extractTextContent: (result: unknown) => string;
-  authorizeMcpInvocation?:(requestId:string|null)=>Promise<void>;
+  authorizeMcpInvocation?:(requestId:string|null,name:string,input:unknown,readOnly:boolean)=>Promise<void>;
   onInvocation?: (metric:InvocationMetric)=>unknown;
   onInvocationStart?: (entry:Pick<InvocationMetric,"tool"|"operation">)=>void|(()=>void);
   resolveMetricOperation?: (name:string,input:unknown)=>string;
@@ -75,6 +75,7 @@ type GuardedOptions = {
 };
 type McpBoundaryOptions = {
   name: string;
+  readOnly:boolean;
   exposeToMcp: boolean;
   handler: InvocationHandler;
   mcpToolReplayGuard: ReplayGuard;
@@ -209,6 +210,7 @@ function normalizeInvocationOutcome(result:unknown,operation:string,input:unknow
 
 function wrapAtMcpBoundary({
   name,
+  readOnly,
   exposeToMcp,
   handler,
   mcpToolReplayGuard,
@@ -223,7 +225,7 @@ function wrapAtMcpBoundary({
     const providerRequestId=providerRequestIdFromExtra(args[1]);
     // Authorize the caller before replay/cache lookup and before any domain
     // gateway can dispatch a command, file mutation or external plugin.
-    try{await authorizeMcpInvocation?.(providerRequestId);}
+    try{await authorizeMcpInvocation?.(providerRequestId,name,args[0],readOnly);}
     catch(error){return errorResult(error);}
     return mcpToolReplayGuard.run({
     toolName: name,
@@ -417,6 +419,7 @@ export function createEquinoxLocalToolRegistrar({
     });
     const wrappedHandler = wrapAtMcpBoundary({
       name,
+      readOnly:config.annotations?.readOnlyHint===true,
       exposeToMcp,
       handler: guardedHandler,
       mcpToolReplayGuard,
@@ -460,6 +463,7 @@ export function createEquinoxLocalToolRegistrar({
     });
     const wrappedHandler = wrapAtMcpBoundary({
       name,
+      readOnly:config.annotations?.readOnlyHint===true,
       exposeToMcp,
       handler: guardedHandler,
       mcpToolReplayGuard,

@@ -160,7 +160,7 @@ function routeIdentity(value: string): {canonicalUrl: string; conversationId: st
 }
 
 /** Bound to a single owned WebContents, with one outstanding exchange. */
-export function createNativeChatContinuity(win: BrowserWindow, contents: WebContents, isVisible: () => boolean, onBudget: (remainingMs: number | null) => void = () => {}, worker=false, savedIdentity?:{instanceId:string;tabId:number}, onTabState?:(state:{title:string;working:boolean})=>void) {
+export function createNativeChatContinuity(win: BrowserWindow, contents: WebContents, isVisible: () => boolean, onBudget: (remainingMs: number | null) => void = () => {}, worker=false, savedIdentity?:{instanceId:string;tabId:number}, onTabState?:(state:{title:string;working:boolean})=>void,reviewer=false) {
   const instanceId = savedIdentity?savedIdentity.instanceId:"native-" + randomUUID();
   const tabId = savedIdentity?savedIdentity.tabId:contents.id;
   let stopped = false;
@@ -287,7 +287,7 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
         ? await contents.executeJavaScript("window.__equinoxNativeRequestEvidence?.("+JSON.stringify(state.conversationId)+") ?? []").catch(()=>[])
         : [];
       const quota= !worker&&inspectable()?await contents.executeJavaScript("window.__equinoxNativeQuota?.() ?? null").catch(()=>null):null;
-      const result = await exchangeNativeChat({instanceId, viewVisible: aliveVisible(), state, ...(worker?{worker:true}:{}),
+      const result = await exchangeNativeChat({instanceId, viewVisible: aliveVisible(), state, ...(worker?{worker:true,reviewer}:{}),
         ...(!worker?{quota}:{}), ...(Array.isArray(requestEvidence)?{requestEvidence}:{}), ...(reply ? {reply} : {})});
       reply = undefined;
       if (!stopped) {
@@ -335,7 +335,7 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
           const observed=await observe();
           if(!observed||observed.conversationId!==route.conversationId)return ambiguous;
           const evidence=await contents.executeJavaScript("window.__equinoxNativeRequestEvidence?.("+JSON.stringify(route.conversationId)+") ?? []").catch(()=>[]);
-          await exchangeNativeChat({instanceId,viewVisible:aliveVisible(),worker:true,state:observed,
+          await exchangeNativeChat({instanceId,viewVisible:aliveVisible(),worker:true,reviewer,state:observed,
             ...(Array.isArray(evidence)?{requestEvidence:evidence}:{})});
           return {outcome:"confirmed" as const,binding:{browserContext:"native",browserInstanceId:instanceId,
             tabId:tabId,conversationId:route.conversationId,canonicalUrl:route.canonicalUrl}};
@@ -353,7 +353,7 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
       if(!state||state.canonicalUrl!==savedUrl)return null;
       const observed=await observe();
       if(!observed||observed.canonicalUrl!==savedUrl)return null;
-      await exchangeNativeChat({instanceId,viewVisible:aliveVisible(),worker:true,state:observed});
+      await exchangeNativeChat({instanceId,viewVisible:aliveVisible(),worker:true,reviewer,state:observed});
       if(state.generationActive||observed.generationActive||!state.finalText||
          state.userEpoch!==observed.userEpoch||state.assistantTurnKey!==observed.assistantTurnKey)
         return {status:"waiting" as const};
