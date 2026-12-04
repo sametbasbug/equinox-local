@@ -484,6 +484,7 @@ export function createEquinoxLocalToolRegistrar({
     registerTextTool,
     registerRawTool,
     publicationHash,
+    publicationCatalog:()=>publicationUnsupported?null:[...publishedTools.values()],
     get registeredToolCount() {
       return registeredToolCount;
     },

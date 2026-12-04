@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ChatGptQuota } from "./workspace-provider-usage.js";
 import { createNativeRequestCorrelation } from "./native-request-correlation.js";
 
 type State = {
@@ -42,7 +43,7 @@ function normalizeState(value: any): State | null {
  * A reserved mutation is claimed once, never replayed after a lost acknowledgement. */
 export function createNativeChatChannel({assertMutationAllowed = () => {}}: {assertMutationAllowed?: () => void} = {}) {
   let closed = false;
-  type Observation = {instanceId:string;viewVisible:boolean;state:State|null;at:number;worker:boolean};
+  type Observation = {instanceId:string;viewVisible:boolean;state:State|null;at:number;worker:boolean;quota:ChatGptQuota|null};
   const observed = new Map<string,Observation>();
   let primaryId:string|null=null;
   const pendingByView=new Map<string,Pending>();
@@ -147,9 +148,27 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
     pendingByView.delete(instanceId);clearTimeout(entry.timer);
     if(error)entry.reject(error);else entry.resolve(result);
   }
+  function normalizeQuota(value:any):ChatGptQuota|null{
+    const now=Date.now();
+    if(!value||!Number.isSafeInteger(value.observedAt)||value.observedAt>now||now-value.observedAt>=15*60_000||!Array.isArray(value.rows)||value.rows.length>80||!value.rows.length)return null;
+    const rows:ChatGptQuota["rows"]=[];
+    for(const row of value.rows){
+      if(!row||typeof row.label!=="string"||!/^[a-zA-Z0-9_. /-]{1,100}$/u.test(row.label)||!["model","feature"].includes(row.scope)||
+        !(row.remaining===null||typeof row.remaining==="number"&&Number.isFinite(row.remaining)&&row.remaining>=0)||
+        !(row.resetAt===null||Number.isSafeInteger(row.resetAt)&&row.resetAt>0&&row.resetAt<=8640000000000000)||row.remaining===null&&row.resetAt===null)return null;
+      rows.push({label:row.label,scope:row.scope,remaining:row.remaining,resetAt:row.resetAt});
+    }
+    return {observedAt:value.observedAt,rows};
+  }
+  // Retain only live native Assistant observations; never persist account data.
+  function providerQuota():ChatGptQuota|null{
+    prune();
+    const values=[...observed.values()].filter(v=>!v.worker).map(v=>normalizeQuota(v.quota)).filter((q):q is ChatGptQuota=>q!==null);
+    return values.sort((a,b)=>b.observedAt-a.observedAt)[0]??null;
+  }
   function exchange(input: any) {
     if (closed) throw new Error("Native Chat channel is closed.");
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["instanceId", "viewVisible", "state", "reply", "requestEvidence", "worker"].includes(key))
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["instanceId", "viewVisible", "state", "reply", "requestEvidence", "worker", "quota"].includes(key))
       || typeof input.instanceId !== "string" || !ID.test(input.instanceId) || typeof input.viewVisible !== "boolean") throw new Error("Invalid native exchange envelope.");
     const state = normalizeState(input.state);
     if(input.worker!==undefined&&typeof input.worker!=="boolean")throw new Error("Invalid native view role.");
@@ -160,7 +179,7 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
     // cannot replace the foreground conversation or erase its ownership.
     if(input.viewVisible||!primaryId&&!worker)primaryId=input.instanceId;
     if(observed.size>=64&&!observed.has(input.instanceId))throw new Error("Native view capacity reached.");
-    observed.set(input.instanceId,{instanceId:input.instanceId,viewVisible:input.viewVisible,state,at:Date.now(),worker});
+    observed.set(input.instanceId,{instanceId:input.instanceId,viewVisible:input.viewVisible,state,at:Date.now(),worker,quota:worker?null:normalizeQuota(input.quota)});
     if(state)requestCorrelation.observe({instanceId:input.instanceId,tabId:state.tabId,
       conversationId:state.conversationId,canonicalUrl:state.canonicalUrl,worker},input.requestEvidence);
     const pending=pendingByView.get(input.instanceId);
@@ -268,6 +287,6 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
   const requestRole=requestCorrelation.role;
   const hasLiveWorker=()=>[...observed.values()].some(view=>view.worker&&view.state?.generationActive&&Date.now()-view.at<=MAX_AGE)||
     [...workerPending.values()].some(entry=>entry.command.method==="start"||entry.command.method==="send");
-  return {exchange, workerExchange, workerCall, current, views, hasFreshObservation, status, adapt, requestOwner,requestRole,hasLiveWorker,
+  return {exchange, workerExchange, workerCall, current, views, hasFreshObservation, status, adapt, requestOwner,requestRole,hasLiveWorker,providerQuota,
     close: () => { closed = true; observed.clear(); primaryId=null; requestCorrelation.clear(); for(const entry of workerPending.values())finishWorker(entry,new Error("Native channel closed.")); for(const id of pendingByView.keys())finish(id,new Error("Native channel closed.")); }};
 }

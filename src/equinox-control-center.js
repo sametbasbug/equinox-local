@@ -2484,6 +2484,30 @@ function renderProviderUsage() {
             root.append(providerUsageNote(label("Unavailable")));
         }
     }
+    const chatgptRoot = $("chatgpt-usage");
+    chatgptRoot.replaceChildren();
+    if (usage?.enabled) {
+        const quota = usage.chatgpt;
+        if (quota) {
+            chatgptRoot.append(providerUsageNote(`${label("Observed")} · ${formatDate(quota.observedAt)}`));
+            const rows = document.createElement("ul");
+            rows.className = "provider-usage-limits";
+            const number = new Intl.NumberFormat(localeForLanguage(state.language));
+            for (const row of quota.rows) {
+                const item = document.createElement("li");
+                item.append(row.label);
+                const count = document.createElement("span");
+                count.textContent = `${label("Remaining")} · ${row.remaining === null ? label("Unavailable") : number.format(row.remaining)}`;
+                const reset = document.createElement("span");
+                reset.textContent = `${label(row.resetAt && row.resetAt <= Date.now() ? "Past reset" : "Reset time")} · ${row.resetAt ? formatDate(row.resetAt) : label("Unavailable")}`;
+                item.append(count, reset);
+                rows.append(item);
+            }
+            chatgptRoot.append(rows);
+        }
+        else
+            chatgptRoot.append(providerUsageNote(label("Usage and limits · Unavailable")));
+    }
     if (!usage?.enabled)
         return;
     const root = $("codex-usage");
@@ -4037,9 +4061,9 @@ let connectorRefreshState = null;
 let connectorRefreshBusy = false, connectorRefreshError = "", connectorRefreshDraftKey = "";
 function renderConnectorRefresh() {
     const r = connectorRefreshState, blocked = connectorRefreshBusy || r?.busy === true;
-    const status = r?.status ?? "unavailable", labels = { current: "Configured tools baseline", pending: "Refresh pending", review: "Refresh attempted", disabled: "Disabled", unconfigured: "Not configured", unavailable: "Unavailable" };
+    const status = r?.status ?? "unavailable", labels = { current: r?.verified ? "Provider catalog verified" : "Configured tools baseline", pending: "Refresh pending", review: "Refresh attempted", disabled: "Disabled", unconfigured: "Not configured", unavailable: "Unavailable" };
     setBadge("connector-refresh-state", labels[status] ?? "Unknown", status === "pending" || status === "review" ? "warn" : "neutral");
-    setText("connector-refresh-note", connectorRefreshBusy ? "Reading connector status…" : connectorRefreshError || r?.reason || { current: "Local metadata baseline saved. The provider tool catalog has not been verified.", pending: "Waiting for a safe idle browser boundary.", review: "Check the provider if its tools did not update.", disabled: "No automatic refresh will be attempted.", unconfigured: "Optional. Enroll one development plugin in its exact browser profile.", unavailable: "Local publication metadata is unavailable." }[status] || "Unavailable");
+    setText("connector-refresh-note", connectorRefreshBusy ? "Reading connector status…" : connectorRefreshError || r?.reason || { current: r?.verified ? "The provider tool catalog matches the local publication." : "Local metadata baseline saved. The provider tool catalog has not been verified.", pending: "Waiting for a safe idle browser boundary.", review: "Check the provider if its tools did not update.", disabled: "No automatic refresh will be attempted.", unconfigured: "Optional. Enroll one development plugin in its exact browser profile.", unavailable: "Local publication metadata is unavailable." }[status] || "Unavailable");
     $("connector-refresh-meta").hidden = !r?.publicationHash;
     $("connector-refresh-binding").hidden = !r?.binding;
     setText("connector-refresh-name", r?.binding?.name ?? "Not configured");

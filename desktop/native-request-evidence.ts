@@ -12,6 +12,40 @@ export function installNativeRequestEvidence(): void {
   if(scope.__equinoxNativeRequestEvidence)return;
   const conversationPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
   const requestPattern=/^(?:wfr_[A-Za-z0-9_-]{1,96}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/iu;
+  // Same passive response observation as Steroids (MIT, 6488f3d, usage.js).
+  // These are quotas reported to this signed-in page, not estimated usage.
+  // No new provider request, account identifier, credential or raw body is retained.
+  type Quota={label:string;scope:"model"|"feature";remaining:number|null;resetAt:number|null};
+  let quota:{observedAt:number;rows:Quota[]}|null=null,quotaOrder=0,nextOrder=0;
+  let quotaReaders=0;
+  Object.defineProperty(scope,"__equinoxNativeQuota",{value:()=>quota&&Date.now()-quota.observedAt<15*60_000?quota:null});
+  async function inspectQuota(response:Response,order:number,observedAt:number){
+    let url:URL;try{url=new URL(response.url);}catch{return;}
+    if(url.origin!==location.origin||!/^\/backend-api\/(?:conversation\/(?:init|prepare)|models)$/u.test(url.pathname)||!response.ok||!response.headers.get("content-type")?.includes("application/json")||!response.body||quotaReaders>=2)return;
+    let reader:ReadableStreamDefaultReader<Uint8Array>;try{reader=response.clone().body!.getReader();}catch{return;}
+    quotaReaders++;
+    const timeout=setTimeout(()=>void reader.cancel().catch(()=>{}),10_000);
+    try{
+      const decoder=new TextDecoder();let text="",bytes=0;
+      while(true){const chunk=await reader.read();if(chunk.done)break;bytes+=chunk.value.byteLength;if(bytes>512*1024)return;text+=decoder.decode(chunk.value,{stream:true});}
+      const data=JSON.parse(text+decoder.decode()),meta=data?.conversation_detail_metadata??data;
+      if(!meta||(!Array.isArray(meta.model_limits)&&!Array.isArray(meta.limits_progress))||order<quotaOrder)return;
+      const rows:Quota[]=[];
+      const label=(value:unknown)=>typeof value==="string"&&/^[a-zA-Z0-9_. /-]{1,100}$/u.test(value)?value:null;
+      const remaining=(value:unknown)=>typeof value==="number"&&Number.isFinite(value)&&value>=0?value:null;
+      const timestamp=(value:unknown)=>{const date=typeof value==="string"?Date.parse(value):NaN;return Number.isFinite(date)&&date>0?date:null;};
+      for(const row of (Array.isArray(meta.model_limits)?meta.model_limits:[]).slice(0,40)){
+        const name=label(row?.model_slug),count=remaining(row?.remaining),reset=timestamp(row?.resets_after);
+        if(name&&(count!==null||reset!==null))rows.push({label:name,scope:"model",remaining:count,resetAt:reset});
+      }
+      for(const row of (Array.isArray(meta.limits_progress)?meta.limits_progress:[]).slice(0,40)){
+        const model=label(row?.model_slug),name=model??label(row?.feature_name),count=remaining(row?.remaining);
+        if(name&&count!==null)rows.push({label:name,scope:model?"model":"feature",remaining:count,resetAt:timestamp(row?.reset_after)});
+      }
+      quotaOrder=order;quota=rows.length?{observedAt,rows}:null;
+    }catch{/* Unrecognized metadata is unavailable. */}
+    finally{clearTimeout(timeout);quotaReaders--;void reader.cancel().catch(()=>{});}
+  }
   const originalFetch=window.fetch;
   const readers=new Set<ReadableStreamDefaultReader<Uint8Array>>();
   const evidence=new Map<string,Evidence|null>();
@@ -92,7 +126,8 @@ export function installNativeRequestEvidence(): void {
   }
   window.fetch=function(...args:Parameters<typeof fetch>){
     const result=originalFetch.apply(this,args);
-    void result.then(response=>inspect(response)).catch(()=>{});
+    const order=++nextOrder;
+    void result.then(response=>{const observedAt=Date.now();void inspectQuota(response,order,observedAt).catch(()=>{});return inspect(response);}).catch(()=>{});
     return result;
   };
 }

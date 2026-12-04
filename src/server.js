@@ -1,4 +1,4 @@
-import { createConnectorRefresh } from "./connector-refresh.js";
+import { createConnectorRefresh, hashConnectorCatalog } from "./connector-refresh.js";
 import { createWorkspaceMcpPlugins } from "./workspace-mcp-plugins.js";
 import { createTaskScheduleController } from "./task-schedule-controller.js";
 import { createWorkspaceSkills } from "./workspace-skills.js";
@@ -2454,6 +2454,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     const connectorRefresh = createConnectorRefresh({
         stateRoot: runtimePlatformPaths.stateRoot,
         publicationHash: () => toolRegistrar.publicationHash(HARNESS_INSTRUCTIONS),
+        publicationCatalogHash: () => hashConnectorCatalog(toolRegistrar.publicationCatalog()),
         browser: equinoxBrowserBridge,
         isBusy: async () => {
             if (liveInvocations.size > 0 || agentControl.snapshot().paused || nativeChatChannel.status().generationActive === true || runtimeRestartPendingUntil > Date.now())
@@ -2467,6 +2468,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     await workspaceMcpPlugins.initialize().catch(() => { void recordRuntimeEvent({ component: "mcp-plugins", type: "mcp_plugins.unavailable", severity: "warn", status: "failed", message: "MCP plugin state could not be recovered. Review its private settings." }); });
     equinoxLocalControlApi = createEquinoxLocalControlApi({
         configManager: equinoxLocalConfigManager,
+        getChatGptQuota: nativeChatChannel.providerQuota,
         getWorkspaceReview: workspaceReview.review,
         getWorkspaceSkills: workspaceSkills.list,
         getWorkspaceMcpPlugins: workspaceMcpPlugins.list,

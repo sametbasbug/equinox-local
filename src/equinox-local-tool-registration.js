@@ -356,6 +356,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
         registerTextTool,
         registerRawTool,
         publicationHash,
+        publicationCatalog: () => publicationUnsupported ? null : [...publishedTools.values()],
         get registeredToolCount() {
             return registeredToolCount;
         },

@@ -1,4 +1,6 @@
-// Native equivalent of the existing Browser model-picker operation.
+// Native model picker: account-evaluated React state plus provider-owned controls.
+// Reference: Chat On Steroids (MIT), 6488f3d, extension/fiber.js and chatgpt-dom.js.
+// Independent bounded projection; never copy raw React objects out of the page.
 // Explicit model/effort requests must be confirmed by provider controls;
 // there is no silent fallback to a different model.
 export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresAt) {
@@ -9,16 +11,81 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
         return element.isConnected && rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
     };
     const normalize = (value) => value.replace(/\s+/gu, " ").trim();
-    const menu = () => [...document.querySelectorAll('[role="menu"]')].find(x => visible(x) && x.querySelector('[data-model-picker-view]'));
+    const named = (row) => {
+        let node = row;
+        for (let depth = 0; node && depth < 8; depth++) {
+            if (normalize(node.textContent ?? "") === modelChoice)
+                return true;
+            node = [...node.childNodes].find(child => Boolean(normalize(child.textContent ?? "")) && (child.nodeType === Node.TEXT_NODE || child instanceof Element && !child.matches('svg,[hidden],[aria-hidden="true"],[inert]')));
+        }
+        return false;
+    };
+    const pickerSelector = '[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]';
+    const menu = () => [...document.querySelectorAll(pickerSelector)].find(x => visible(x) && !x.closest('[data-state="closed"],[hidden],[inert]'));
+    const owners = (node) => {
+        const key = Object.keys(node).find(k => k.startsWith('__reactFiber$'));
+        let current = key ? node[key] : undefined;
+        const path = [];
+        for (let depth = 0; current && depth < 1024; depth++, current = current.return) {
+            if (current.tag === 3) {
+                const root = current.stateNode?.current;
+                if (!root || (root !== current && root !== current.alternate))
+                    return [];
+                let parent = root, budget = 4096;
+                const resolved = [];
+                for (const wanted of path.reverse()) {
+                    let match;
+                    for (let child = parent.child; child; child = child.sibling) {
+                        if (--budget < 0)
+                            return [];
+                        if (child === wanted || child === wanted.alternate) {
+                            if (match)
+                                return [];
+                            match = child;
+                        }
+                    }
+                    if (!match)
+                        return [];
+                    parent = match;
+                    resolved.push(match);
+                }
+                return resolved.reverse().slice(0, 40);
+            }
+            path.push(current);
+        }
+        return [];
+    };
+    const pickerState = (node) => {
+        if (!node)
+            return null;
+        for (const fiber of owners(node)) {
+            const p = fiber.memoizedProps;
+            // Unified Chat/Work picker (current shell).
+            const options = p?.modelListConfig?.options, selection = p?.selectedPowerSelection ?? p?.selectedLabelCandidate;
+            if (Array.isArray(options) && options.length <= 48 && Array.isArray(p?.powerSelections) && p.powerSelections.length <= 48 && selection) {
+                const active = options.filter((o) => o?.selected === true);
+                if (active.length !== 1 || typeof active[0].label !== "string" || typeof selection.model !== "string")
+                    continue;
+                return { label: normalize(active[0].label), model: selection.model, effort: selection.powerSettingIndex ?? null };
+            }
+            // Previous composer menu retains its state on dropdownContent.
+            const props = p?.composerIntelligencePickerState ? p : p?.dropdownContent?.props;
+            const state = props?.composerIntelligencePickerState;
+            if (state?.currentSelection && typeof state.selectedVersionEntry?.displayTextForIntelligence === "string" && typeof state.currentSelection.modelSlug === "string")
+                return { label: normalize(state.selectedVersionEntry.displayTextForIntelligence), model: state.currentSelection.modelSlug, effort: state.currentBucket ?? null };
+        }
+        return null;
+    };
     const composer = () => {
         const nodes = [...document.querySelectorAll('#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],form[data-chatgpt-composer] .ProseMirror[contenteditable="true"][role="textbox"]')].filter(visible);
         return nodes.length === 1 ? nodes[0] : null;
     };
     const trigger = () => {
         const form = composer()?.closest("form");
-        const buttons = [...(form ?? document).querySelectorAll("button")].filter(visible);
-        const exact = buttons.filter(b => b.getAttribute("data-composer-navigation-target") === "reasoning");
-        return exact.length ? exact : buttons.filter(b => /model/i.test(b.getAttribute("aria-label") || ""));
+        const buttons = [...new Set([...(form?.querySelectorAll("button[aria-haspopup=\"menu\"]") ?? []), ...document.querySelectorAll('[data-codex-intelligence-trigger],[data-composer-navigation-target="reasoning"]')])].filter(b => visible(b) && !b.closest('[hidden],[inert],[aria-hidden="true"],nav,aside,[data-turn-key]'));
+        const exact = buttons.filter(b => b.matches('[data-codex-intelligence-trigger],[data-composer-navigation-target="reasoning"]'));
+        const proven = buttons.filter(b => pickerState(b));
+        return exact.length === 1 ? exact : proven.length === 1 ? proven : [];
     };
     const ready = () => {
         const input = composer();
@@ -27,6 +94,8 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
             ![...document.querySelectorAll('[data-testid="stop-button"]')].some(visible) &&
             !document.querySelector('[data-turn-key],[data-message-author-role="user"]');
     };
+    const key = (node, value) => { node.focus(); node.dispatchEvent(new KeyboardEvent("keydown", { key: value, code: value, bubbles: true, cancelable: true })); };
+    const selection = () => pickerState(menu() ?? trigger()[0]);
     async function open() {
         if (!ready())
             return false;
@@ -35,29 +104,38 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
         const buttons = trigger();
         if (buttons.length !== 1)
             return false;
-        buttons[0].click();
-        for (let i = 0; i < 25 && !menu() && safe(); i++)
+        const before = selection(), nativeBefore = buttons[0].getAttribute("data-selected-reasoning-effort");
+        key(buttons[0], "Enter");
+        for (let i = 0; i < 20 && !menu() && safe(); i++)
             await pause(60);
+        if (!menu() && ready()) {
+            const next = trigger();
+            if (next.length !== 1 || JSON.stringify(before) !== JSON.stringify(selection()) || next[0].getAttribute("data-selected-reasoning-effort") !== nativeBefore)
+                return false;
+            next[0].click();
+            for (let i = 0; i < 20 && !menu() && safe(); i++)
+                await pause(60);
+        }
         return Boolean(menu() && ready());
     }
     const close = async () => {
         const value = menu();
         if (!value)
             return true;
-        value.focus();
-        value.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+        const focused = document.activeElement;
+        key(focused instanceof HTMLElement && value.contains(focused) ? focused : value, "Escape");
         for (let i = 0; i < 12 && menu(); i++)
             await pause(60);
         return !menu();
     };
-    const choices = () => [...(menu()?.querySelectorAll('[role="menuitemradio"]') || [])].filter(x => visible(x) && !x.closest('[inert],[aria-hidden="true"]'));
+    const choices = () => [...(menu()?.querySelectorAll('[role="menuitemradio"]') || [])].filter(x => visible(x) && !x.closest('[inert],[aria-hidden="true"]') && x.getAttribute("aria-disabled") !== "true");
     async function reveal() {
         if (!await open())
             return "picker";
         if (!choices().length) {
-            const toggle = menu()?.querySelector('[data-model-picker-view-toggle]');
-            if (toggle && visible(toggle) && !toggle.closest('[inert],[aria-hidden="true"]'))
-                toggle.click();
+            const toggles = [...(menu()?.querySelectorAll('[data-model-picker-view-toggle],[role="menuitem"][aria-expanded]') ?? [])].filter(x => visible(x) && !x.closest('[inert],[aria-hidden="true"]'));
+            if (toggles.length === 1)
+                toggles[0].click();
             // The catalog can be mounted lazily after the view transition.
             for (let i = 0; i < 25 && ready() && !choices().length; i++)
                 await pause(60);
@@ -78,24 +156,33 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
             await pause(100);
         if (!ready())
             return "context";
+        const passive = selection();
+        if (passive?.label === modelChoice && effortLevel === null)
+            return "confirmed";
         let phase = await reveal();
         if (phase !== "confirmed")
             return phase;
-        let rows = choices().filter(row => normalize(row.innerText) === modelChoice);
+        let rows = choices().filter(row => named(row));
         if (rows.length !== 1)
             return "choice";
         if (rows[0].getAttribute("aria-checked") !== "true") {
-            rows[0].click();
+            key(rows[0], "Enter");
             await pause(190);
         }
-        phase = await reveal();
-        if (phase !== "confirmed")
-            return "selection";
-        for (let i = 0; i < 20 && ready() && !choices().some(row => normalize(row.innerText) === modelChoice && row.getAttribute("aria-checked") === "true"); i++)
+        // Native model list can return straight to the effort panel instead of
+        // staying open on the checked model row.
+        for (let i = 0; i < 20 && ready() && selection()?.label !== modelChoice; i++)
             await pause(60);
-        rows = choices().filter(row => normalize(row.innerText) === modelChoice && row.getAttribute("aria-checked") === "true");
-        if (rows.length !== 1)
-            return "selection";
+        if (selection()?.label !== modelChoice) {
+            phase = await reveal();
+            if (phase !== "confirmed")
+                return "selection";
+            for (let i = 0; i < 20 && ready() && !choices().some(row => named(row) && row.getAttribute("aria-checked") === "true"); i++)
+                await pause(60);
+            rows = choices().filter(row => named(row) && row.getAttribute("aria-checked") === "true");
+            if (rows.length !== 1)
+                return "selection";
+        }
         if (effortLevel !== null) {
             if (!await close() || !await open())
                 return "effort";
@@ -121,12 +208,27 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
         }
         return ready() ? "confirmed" : "context";
     }
+    // Hidden Chromium tabs can suspend the picker exit animation. Limit the
+    // override to this native picker and remove it when the operation ends.
+    const motion = document.createElement("style");
+    motion.textContent = '[role="menu"]:has([data-testid="composer-intelligence-picker-content"]),[role="dialog"]:has([data-testid="composer-intelligence-picker-content"]),[role="menu"]:has([data-model-picker-view]),[role="menu"][data-model-picker-view]{animation:none!important}';
+    document.head.append(motion);
     try {
         result = await select();
     }
     finally {
-        if (!await close() && result === "confirmed")
-            result = "close";
+        try {
+            if (!await close() && result === "confirmed")
+                result = "close";
+        }
+        finally {
+            motion.remove();
+        }
     }
-    return result === "confirmed" && !ready() ? "context" : result;
+    if (result !== "confirmed")
+        return result;
+    if (!ready())
+        return "context";
+    const final = selection();
+    return final && final.label !== modelChoice ? "selection" : final && effortLevel !== null && final.effort !== null && final.effort !== effortLevel ? "effort" : result;
 }

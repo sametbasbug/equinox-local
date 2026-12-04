@@ -1369,8 +1369,8 @@
           </div>
           <label class="toggle-field">
             <div>
-              <span>Read local Codex and Claude usage</span>
-              <small>Read token counts and Codex limit snapshots from local session metadata on this device. Only aggregate usage and limit fields are displayed.</small>
+              <span>Read provider usage</span>
+              <small>Read local Codex and Claude counts, and limits observed in the native ChatGPT Assistant. Only usage and limit fields are displayed.</small>
             </div>
             <input id="provider-usage-enabled" type="checkbox" role="switch" disabled>
           </label>
@@ -1389,8 +1389,8 @@
             </article>
             <article class="provider-usage-card" aria-labelledby="chatgpt-usage-heading">
               <h4 id="chatgpt-usage-heading">ChatGPT</h4>
-              <p class="panel-note">Usage and limits · Unavailable</p>
-              <p class="panel-note">Equinox Browser and the native Assistant have no supported ChatGPT usage signal.</p>
+              <p class="panel-note">Source · Native Assistant provider responses</p>
+              <div id="chatgpt-usage"></div>
             </article>
           </div>
         </section>

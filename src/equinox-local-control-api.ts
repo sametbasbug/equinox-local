@@ -27,7 +27,7 @@ type ControlApiOptions={
   getWorkspaceMcpPlugins?:Callback|null;previewWorkspaceMcpPlugin?:Callback|null;approveWorkspaceMcpPlugin?:Callback|null;dismissWorkspaceMcpPlugin?:Callback|null;changeWorkspaceMcpPlugin?:Callback|null;
   getWorkspaceSkills?:Callback|null;previewWorkspaceSkill?:Callback|null;readWorkspaceSkill?:Callback|null;importWorkspaceSkill?:Callback|null;enableWorkspaceSkill?:Callback|null;removeWorkspaceSkill?:Callback|null;
   getAssistantProjectContext?:Callback|null;getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
-  getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
+  getChatGptQuota?:Callback|null;getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
   resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;updateTaskSchedule?:Callback|null;updateTaskAdmission?:Callback|null;updateTaskWorker?:Callback|null;updateTaskGoal?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
   cancelTaskContinuation?:Callback|null;cancelTaskFreshResume?:Callback|null;abandonTaskFreshResume?:Callback|null;
@@ -311,6 +311,7 @@ export function createEquinoxLocalControlApi({
   getAssistantProjectContext = null,
   getWorkspaceReview = null,
   getTerminalDock = null,readTerminalDock = null,stopTerminalDock = null,
+  getChatGptQuota = null,
   getActivity = async () => [],
   getAssistantTask = null,
   getUpdateStatus = async () => ({}),
@@ -585,7 +586,7 @@ export function createEquinoxLocalControlApi({
         const enabled = () => configManager.snapshot().config.controlCenter.localProviderUsage === true;
         if (method === "GET") {
           const usage = await readProviderUsage(enabled());
-          send(200, { ok: true, usage: usage.enabled && !enabled() ? await readProviderUsage() : usage });
+          send(200, { ok: true, usage: usage.enabled && !enabled() ? await readProviderUsage() : {...usage,chatgpt:usage.enabled?getChatGptQuota?.()??null:null} });
           return;
         }
         if (method === "PUT") {

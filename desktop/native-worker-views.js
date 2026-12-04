@@ -78,7 +78,7 @@ export function createNativeWorkerViews(host) {
                 if (!entry || !await Promise.race([entry.loaded, wait(Math.max(0, Math.min(15_000, command.expiresAt - Date.now() - 5000))).then(() => false)]))
                     return { ...refused, reason: "view_unavailable" };
                 if (command.modelChoice) {
-                    const ok = await entry.view.contents.executeJavaScriptInIsolatedWorld(1001, [{ code: "(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + Math.min(Date.now() + 12_000, command.expiresAt - 25_000) + ")" }]).catch(() => false);
+                    const ok = await entry.view.contents.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + Math.min(Date.now() + 12_000, command.expiresAt - 25_000) + ")").catch(() => false);
                     if (ok !== "confirmed")
                         return { ...refused, reason: typeof ok === "string" && ["context", "picker", "catalog", "choice", "selection", "effort", "close"].includes(ok) ? "model_not_confirmed:" + ok : "model_not_confirmed" };
                 }

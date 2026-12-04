@@ -355,8 +355,9 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             const requestEvidence = state && state.conversationId === routeIdentity(contents.getURL())?.conversationId
                 ? await contents.executeJavaScript("window.__equinoxNativeRequestEvidence?.(" + JSON.stringify(state.conversationId) + ") ?? []").catch(() => [])
                 : [];
+            const quota = !worker && inspectable() ? await contents.executeJavaScript("window.__equinoxNativeQuota?.() ?? null").catch(() => null) : null;
             const result = await exchangeNativeChat({ instanceId, viewVisible: aliveVisible(), state, ...(worker ? { worker: true } : {}),
-                ...(Array.isArray(requestEvidence) ? { requestEvidence } : {}), ...(reply ? { reply } : {}) });
+                ...(!worker ? { quota } : {}), ...(Array.isArray(requestEvidence) ? { requestEvidence } : {}), ...(reply ? { reply } : {}) });
             reply = undefined;
             if (!stopped) {
                 const remaining = result.budgetRemainingMs;

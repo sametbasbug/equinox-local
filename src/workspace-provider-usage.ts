@@ -57,12 +57,17 @@ interface ScanResult<Day> {
   days: Day[];
 }
 
+export interface ChatGptQuota {
+  observedAt:number;
+  rows:{label:string;scope:"model"|"feature";remaining:number|null;resetAt:number|null}[];
+}
+
 export interface ProviderUsage {
   enabled: boolean;
   readAt: number;
   codex: (ScanResult<{ date: string } & CodexTokens> & { limits: CodexLimit[] }) | null;
   claude: ScanResult<{ date: string; models: Array<{ model: string } & ClaudeTokens> }> | null;
-  chatgpt: null;
+  chatgpt: ChatGptQuota|null;
 }
 
 const DAYS = 7;
