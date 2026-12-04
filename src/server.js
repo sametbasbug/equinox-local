@@ -3303,7 +3303,12 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                     else if (task.worker.reviewer && task.admission?.bridge?.status !== "reserved") {
                         const parent = await taskCapsuleStore.readInternal(task.worker.parentTaskId);
                         const goal = parent.goal, review = goal?.review;
-                        if (parent.status !== "active" || goal?.status !== "running" || review?.workerTaskId === id && review.status === "unavailable") {
+                        // A completed blocking review pauses its parent, but its retained
+                        // sleeping/idle conversation is still available for inspection and
+                        // reuse after human resume. Stop only unfinished/invalid reviews.
+                        const pausedAfterReview = goal?.status === "paused" && review?.workerTaskId === id && review.status === "ready";
+                        const retainedSleeping = goal?.status === "paused" && task.admission?.status === "sleeping";
+                        if (parent.status !== "active" || !goal || goal.status !== "running" && !pausedAfterReview && !retainedSleeping || review?.workerTaskId === id && review.status === "unavailable") {
                             try {
                                 await taskCapsuleStore.cancel(id);
                                 retired.push(id);

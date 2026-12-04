@@ -78,8 +78,14 @@ function providerProbe(action: "inspect" | "focus" | "submit" | "fresh" | "retur
     // an earlier answer, hidden page data, or the user's draft.
     const answer=modern?modernAssistant:(assistant||assistantTurn);
     if(!answer||!latestUser||!(latestUser.compareDocumentPosition(answer)&Node.DOCUMENT_POSITION_FOLLOWING)||!visible(answer))return result;
-    const body=last([...answer.querySelectorAll(".markdown")])??answer;
-    const text=(body as HTMLElement).innerText?.trim()??"";
+    // The current provider wraps the answer with an accessibility-only
+    // author heading (e.g. "ChatGPT said:"). Use the observed response
+    // body, not the author wrapper, so structured findings keep their prefix.
+    const responseBodies=[...answer.querySelectorAll(":scope > [data-response-body]")];
+    if(responseBodies.length>1)return result;
+    const body=responseBodies[0]??last([...answer.querySelectorAll(".markdown")]);
+    if(!body&&answer.querySelector("[data-conversation-role]"))return result;
+    const text=((body??answer) as HTMLElement).innerText?.trim()??"";
     if(text){result.finalText=text.slice(0,12000);result.truncated=text.length>12000;}
     return result;
   }

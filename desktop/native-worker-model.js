@@ -21,7 +21,25 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
         return false;
     };
     const pickerSelector = '[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]';
-    const menu = () => [...document.querySelectorAll(pickerSelector)].find(x => visible(x) && !x.closest('[data-state="closed"],[hidden],[inert]'));
+    // Track the provider's own aria-controls identity across the modal opening.
+    // Electron may have no compositor for an inactive native tab; an exact
+    // expanded Radix popup is better evidence than its screen rectangle.
+    let anchor = null;
+    const active = (element) => element.isConnected && !element.closest('[data-state="closed"],[hidden],[inert],[aria-hidden="true"]');
+    const menu = () => {
+        const control = anchor?.isConnected && anchor.getAttribute("aria-expanded") === "true" ? anchor.getAttribute("aria-controls") : null;
+        const popup = control ? document.getElementById(control) : null;
+        if (popup?.matches('[role="menu"],[role="dialog"]') && active(popup)) {
+            const panels = [...(popup.matches(pickerSelector) ? [popup] : []), ...popup.querySelectorAll(pickerSelector)].filter(active);
+            if (panels.length === 1)
+                return panels[0];
+            if (!panels.length && popup.querySelector('[data-model-picker-view-toggle],[data-reasoning-slider],[role="menuitemradio"]'))
+                return popup;
+        }
+        const panels = [...document.querySelectorAll(pickerSelector)].filter(x => visible(x) && active(x));
+        return panels.length === 1 ? panels[0] : undefined;
+    };
+    const eligible = (element) => active(element) && (visible(element) || Boolean(anchor?.getAttribute("aria-expanded") === "true" && menu()?.contains(element)));
     const owners = (node) => {
         const key = Object.keys(node).find(k => k.startsWith('__reactFiber$'));
         let current = key ? node[key] : undefined;
@@ -96,14 +114,20 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
     };
     const key = (node, value) => { node.focus(); node.dispatchEvent(new KeyboardEvent("keydown", { key: value, code: value, bubbles: true, cancelable: true })); };
     const selection = () => pickerState(menu() ?? trigger()[0]);
+    let pickerFailure = "picker";
     async function open() {
-        if (!ready())
+        if (!ready()) {
+            pickerFailure = "picker-context";
             return false;
+        }
         if (menu())
             return true;
         const buttons = trigger();
-        if (buttons.length !== 1)
+        if (buttons.length !== 1) {
+            pickerFailure = "picker-trigger";
             return false;
+        }
+        anchor = buttons[0];
         const before = selection(), nativeBefore = buttons[0].getAttribute("data-selected-reasoning-effort");
         // The current Radix trigger opens on pointerdown, not a synthetic click.
         // Verified against the signed-in provider in a hidden, unfocused tab:
@@ -117,39 +141,62 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
             return next.length === 1 && JSON.stringify(before) === JSON.stringify(selection()) && next[0].getAttribute("data-selected-reasoning-effort") === nativeBefore ? next[0] : null;
         };
         if (!menu() && ready()) {
-            const next = unchanged();
-            if (!next || next.getAttribute("aria-expanded") === "true")
+            if (anchor?.getAttribute("aria-expanded") === "true") {
+                pickerFailure = "picker-unmounted";
                 return false;
+            }
+            const next = unchanged();
+            if (!next) {
+                pickerFailure = "picker-trigger";
+                return false;
+            }
+            anchor = next;
             key(next, "Enter");
             for (let i = 0; i < 20 && !menu() && safe(); i++)
                 await pause(60);
         }
         if (!menu() && ready()) {
-            const next = unchanged();
-            if (!next || next.getAttribute("aria-expanded") === "true")
+            if (anchor?.getAttribute("aria-expanded") === "true") {
+                pickerFailure = "picker-unmounted";
                 return false;
+            }
+            const next = unchanged();
+            if (!next) {
+                pickerFailure = "picker-trigger";
+                return false;
+            }
+            anchor = next;
             next.click();
             for (let i = 0; i < 20 && !menu() && safe(); i++)
                 await pause(60);
         }
-        return Boolean(menu() && ready());
+        if (!ready()) {
+            pickerFailure = "picker-context";
+            return false;
+        }
+        if (!menu()) {
+            pickerFailure = anchor?.getAttribute("aria-expanded") === "true" ? "picker-unmounted" : "picker-closed";
+            return false;
+        }
+        return true;
     }
     const close = async () => {
         const value = menu();
         if (!value)
             return true;
         const focused = document.activeElement;
-        key(focused instanceof HTMLElement && value.contains(focused) ? focused : value, "Escape");
+        const popup = value.closest('[role="menu"],[role="dialog"]');
+        key(focused instanceof HTMLElement && (popup ?? value).contains(focused) ? focused : popup ?? value, "Escape");
         for (let i = 0; i < 12 && menu(); i++)
             await pause(60);
         return !menu();
     };
-    const choices = () => [...(menu()?.querySelectorAll('[role="menuitemradio"]') || [])].filter(x => visible(x) && !x.closest('[inert],[aria-hidden="true"]') && x.getAttribute("aria-disabled") !== "true");
+    const choices = () => [...(menu()?.querySelectorAll('[role="menuitemradio"]') || [])].filter(x => eligible(x) && x.getAttribute("aria-disabled") !== "true");
     async function reveal() {
         if (!await open())
-            return "picker";
+            return pickerFailure;
         if (!choices().length) {
-            const toggles = [...(menu()?.querySelectorAll('[data-model-picker-view-toggle],[role="menuitem"][aria-expanded]') ?? [])].filter(x => visible(x) && !x.closest('[inert],[aria-hidden="true"]'));
+            const toggles = [...(menu()?.querySelectorAll('[data-model-picker-view-toggle],[role="menuitem"][aria-expanded]') ?? [])].filter(eligible);
             if (toggles.length === 1)
                 toggles[0].click();
             // The catalog can be mounted lazily after the view transition.

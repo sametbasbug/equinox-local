@@ -103,7 +103,7 @@ export function createNativeWorkerViews(host) {
                     // that delay consume the remaining send/receipt budget.
                     const ok = await Promise.race([entry.view.contents.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + pickerDeadline + ")").catch(() => false), wait(Math.max(0, pickerDeadline - Date.now())).then(() => "context")]);
                     if (ok !== "confirmed")
-                        return { ...refused, reason: typeof ok === "string" && ["context", "picker", "catalog", "choice", "selection", "effort", "close"].includes(ok) ? "model_not_confirmed:" + ok : "model_not_confirmed" };
+                        return { ...refused, reason: typeof ok === "string" && ["context", "picker", "picker-trigger", "picker-context", "picker-unmounted", "picker-closed", "catalog", "choice", "selection", "effort", "close"].includes(ok) ? "model_not_confirmed:" + ok : "model_not_confirmed" };
                 }
                 attempted = true;
                 const result = await entry.continuity.sendWorkerText(command.text, command.expiresAt, true);
