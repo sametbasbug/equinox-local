@@ -99,12 +99,33 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
         const nodes = [...document.querySelectorAll('#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],form[data-chatgpt-composer] .ProseMirror[contenteditable="true"][role="textbox"]')].filter(visible);
         return nodes.length === 1 ? nodes[0] : null;
     };
-    const trigger = () => {
+    const reported = '[data-codex-intelligence-trigger],[data-composer-navigation-target="reasoning"]';
+    const triggerCandidates = () => {
         const form = composer()?.closest("form");
-        const buttons = [...new Set([...(form?.querySelectorAll("button[aria-haspopup=\"menu\"]") ?? []), ...document.querySelectorAll('[data-codex-intelligence-trigger],[data-composer-navigation-target="reasoning"]')])].filter(b => visible(b) && !b.closest('[hidden],[inert],[aria-hidden="true"],nav,aside,[data-turn-key]'));
-        const exact = buttons.filter(b => b.matches('[data-codex-intelligence-trigger],[data-composer-navigation-target="reasoning"]'));
+        return [...new Set([...(form?.querySelectorAll('button[aria-haspopup="menu"]') ?? []), ...document.querySelectorAll(reported)])];
+    };
+    const excluded = (b) => Boolean(b.closest('[hidden],[inert],[aria-hidden="true"],nav,aside,[data-turn-key]'));
+    const trigger = () => {
+        const buttons = triggerCandidates().filter(b => visible(b) && !excluded(b));
+        const exact = buttons.filter(b => b.matches(reported));
+        if (exact.length === 1)
+            return exact;
         const proven = buttons.filter(b => pickerState(b));
-        return exact.length === 1 ? exact : proven.length === 1 ? proven : [];
+        return proven.length === 1 ? proven : [];
+    };
+    // Bounded diagnostic only: never export provider DOM, account data, or text.
+    const triggerFailure = () => {
+        const candidates = triggerCandidates(), reportedNodes = candidates.filter(b => b.matches(reported));
+        const relevant = reportedNodes.length ? reportedNodes : candidates;
+        if (!relevant.length)
+            return "picker-trigger-absent";
+        const laidOut = relevant.filter(visible);
+        if (!laidOut.length)
+            return "picker-trigger-layout";
+        const eligible = laidOut.filter(b => !excluded(b));
+        if (!eligible.length)
+            return "picker-trigger-excluded";
+        return eligible.length > 1 ? "picker-trigger-ambiguous" : "picker-trigger-unproven";
     };
     const ready = () => {
         const input = composer();
@@ -125,7 +146,7 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
             return true;
         const buttons = trigger();
         if (buttons.length !== 1) {
-            pickerFailure = "picker-trigger";
+            pickerFailure = triggerFailure();
             return false;
         }
         anchor = buttons[0];
@@ -148,7 +169,7 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
             }
             const next = unchanged();
             if (!next) {
-                pickerFailure = "picker-trigger";
+                pickerFailure = "picker-trigger-changed";
                 return false;
             }
             anchor = next;
@@ -163,7 +184,7 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
             }
             const next = unchanged();
             if (!next) {
-                pickerFailure = "picker-trigger";
+                pickerFailure = "picker-trigger-changed";
                 return false;
             }
             anchor = next;
@@ -226,7 +247,7 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
         if (input.textContent?.trim())
             return "composer-not-empty";
         if (trigger().length !== 1)
-            return "picker-trigger";
+            return triggerFailure();
         if (!safe())
             return "deadline";
         if (!ready())

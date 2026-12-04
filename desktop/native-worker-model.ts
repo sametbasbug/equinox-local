@@ -3,7 +3,7 @@
 // Independent bounded projection; never copy raw React objects out of the page.
 // Explicit model/effort requests must be confirmed by provider controls;
 // there is no silent fallback to a different model.
-export async function selectNativeWorkerModel(modelChoice:string,effortLevel:number|null,expiresAt:number):Promise<"confirmed"|"context"|"route"|"deadline"|"composer-not-ready"|"composer-not-empty"|"picker"|"picker-trigger"|"picker-context"|"picker-unmounted"|"picker-closed"|"catalog"|"choice"|"selection"|"effort"|"close">{
+export async function selectNativeWorkerModel(modelChoice:string,effortLevel:number|null,expiresAt:number):Promise<"confirmed"|"context"|"route"|"deadline"|"composer-not-ready"|"composer-not-empty"|"picker"|"picker-trigger"|"picker-trigger-absent"|"picker-trigger-layout"|"picker-trigger-excluded"|"picker-trigger-ambiguous"|"picker-trigger-unproven"|"picker-trigger-changed"|"picker-context"|"picker-unmounted"|"picker-closed"|"catalog"|"choice"|"selection"|"effort"|"close">{
   const pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
   const home=()=>location.origin==="https://chatgpt.com"&&location.pathname==="/"&&!location.search&&!location.hash;
   const safe=()=>home()&&Date.now()<expiresAt;
@@ -89,12 +89,29 @@ export async function selectNativeWorkerModel(modelChoice:string,effortLevel:num
     const nodes=[...document.querySelectorAll('#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],form[data-chatgpt-composer] .ProseMirror[contenteditable="true"][role="textbox"]')].filter(visible) as HTMLElement[];
     return nodes.length===1?nodes[0]!:null;
   };
-  const trigger=()=>{
+  const reported='[data-codex-intelligence-trigger],[data-composer-navigation-target="reasoning"]';
+  const triggerCandidates=()=>{
     const form=composer()?.closest("form");
-    const buttons=[...new Set([...(form?.querySelectorAll("button[aria-haspopup=\"menu\"]")??[]),...document.querySelectorAll('[data-codex-intelligence-trigger],[data-composer-navigation-target="reasoning"]')])].filter(b=>visible(b)&&!b.closest('[hidden],[inert],[aria-hidden="true"],nav,aside,[data-turn-key]')) as HTMLElement[];
-    const exact=buttons.filter(b=>b.matches('[data-codex-intelligence-trigger],[data-composer-navigation-target="reasoning"]'));
+    return [...new Set([...(form?.querySelectorAll('button[aria-haspopup="menu"]')??[]),...document.querySelectorAll(reported)])] as HTMLElement[];
+  };
+  const excluded=(b:Element)=>Boolean(b.closest('[hidden],[inert],[aria-hidden="true"],nav,aside,[data-turn-key]'));
+  const trigger=()=>{
+    const buttons=triggerCandidates().filter(b=>visible(b)&&!excluded(b));
+    const exact=buttons.filter(b=>b.matches(reported));
+    if(exact.length===1)return exact;
     const proven=buttons.filter(b=>pickerState(b));
-    return exact.length===1?exact:proven.length===1?proven:[];
+    return proven.length===1?proven:[];
+  };
+  // Bounded diagnostic only: never export provider DOM, account data, or text.
+  const triggerFailure=()=>{
+    const candidates=triggerCandidates(),reportedNodes=candidates.filter(b=>b.matches(reported));
+    const relevant=reportedNodes.length?reportedNodes:candidates;
+    if(!relevant.length)return "picker-trigger-absent" as const;
+    const laidOut=relevant.filter(visible);
+    if(!laidOut.length)return "picker-trigger-layout" as const;
+    const eligible=laidOut.filter(b=>!excluded(b));
+    if(!eligible.length)return "picker-trigger-excluded" as const;
+    return eligible.length>1?"picker-trigger-ambiguous" as const:"picker-trigger-unproven" as const;
   };
   const ready=()=>{
     const input=composer();
@@ -105,12 +122,12 @@ export async function selectNativeWorkerModel(modelChoice:string,effortLevel:num
   };
   const key=(node:HTMLElement,value:string)=>{node.focus();node.dispatchEvent(new KeyboardEvent("keydown",{key:value,code:value,bubbles:true,cancelable:true}));};
   const selection=()=>pickerState(menu()??trigger()[0]);
-  let pickerFailure:"picker"|"picker-trigger"|"picker-context"|"picker-unmounted"|"picker-closed"="picker";
+  let pickerFailure:"picker"|"picker-trigger"|"picker-trigger-absent"|"picker-trigger-layout"|"picker-trigger-excluded"|"picker-trigger-ambiguous"|"picker-trigger-unproven"|"picker-trigger-changed"|"picker-context"|"picker-unmounted"|"picker-closed"="picker";
   async function open(){
     if(!ready()){pickerFailure="picker-context";return false;}
     if(menu())return true;
     const buttons=trigger();
-    if(buttons.length!==1){pickerFailure="picker-trigger";return false;}
+    if(buttons.length!==1){pickerFailure=triggerFailure();return false;}
     anchor=buttons[0]!;
     const before=selection(),nativeBefore=buttons[0]!.getAttribute("data-selected-reasoning-effort");
     // The current Radix trigger opens on pointerdown, not a synthetic click.
@@ -125,13 +142,13 @@ export async function selectNativeWorkerModel(modelChoice:string,effortLevel:num
     };
     if(!menu()&&ready()){
       if(anchor?.getAttribute("aria-expanded")==="true"){pickerFailure="picker-unmounted";return false;}
-      const next=unchanged();if(!next){pickerFailure="picker-trigger";return false;}
+      const next=unchanged();if(!next){pickerFailure="picker-trigger-changed";return false;}
       anchor=next;key(next,"Enter");
       for(let i=0;i<20&&!menu()&&safe();i++)await pause(60);
     }
     if(!menu()&&ready()){
       if(anchor?.getAttribute("aria-expanded")==="true"){pickerFailure="picker-unmounted";return false;}
-      const next=unchanged();if(!next){pickerFailure="picker-trigger";return false;}
+      const next=unchanged();if(!next){pickerFailure="picker-trigger-changed";return false;}
       anchor=next;next.click();
       for(let i=0;i<20&&!menu()&&safe();i++)await pause(60);
     }
@@ -173,7 +190,7 @@ export async function selectNativeWorkerModel(modelChoice:string,effortLevel:num
     const input=composer();
     if(!input)return "composer-not-ready";
     if(input.textContent?.trim())return "composer-not-empty";
-    if(trigger().length!==1)return "picker-trigger";
+    if(trigger().length!==1)return triggerFailure();
     if(!safe())return "deadline";
     if(!ready())return "context";
     const passive=selection();
