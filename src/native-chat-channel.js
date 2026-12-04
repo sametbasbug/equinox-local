@@ -44,7 +44,8 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
     const requestCorrelation = createNativeRequestCorrelation();
     const workerPending = new Map();
     let workerController = null;
-    const workerError = (message, code) => Object.assign(new Error(message), { code });
+    // Fixed local preflight messages are safe to show in the Control Center.
+    const workerError = (message, code) => Object.assign(new Error(message), { code, statusCode: 409 });
     function finishWorker(entry, error, value) {
         clearTimeout(entry.timer);
         workerPending.delete(entry.command.id);
@@ -75,7 +76,7 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
             const entry = workerPending.get(reply.id);
             if (entry && entry.claimedBy === input.controllerId) {
                 const command = entry.command;
-                const reason = typeof reply.reason === "string" && ["view_unavailable", "model_not_confirmed", "composer_not_empty", "composer_unavailable", "draft_insert_uncertain", "send_not_ready", "send_uncertain", "receipt_missing", "binding_unavailable"].includes(reply.reason) ? " (" + reply.reason + ")" : "";
+                const reason = typeof reply.reason === "string" && (["view_unavailable", "model_not_confirmed", "composer_not_empty", "composer_unavailable", "draft_insert_uncertain", "send_not_ready", "send_uncertain", "receipt_missing", "binding_unavailable"].includes(reply.reason) || /^model_not_confirmed:(context|picker|catalog|choice|selection|effort|close)$/u.test(reply.reason)) ? " (" + reply.reason + ")" : "";
                 if (reply.outcome === "not_started")
                     finishWorker(entry, workerError("Native worker preflight refused; no message was sent." + reason, command.method === "start" ? "CHAT_BRIDGE_CREATE_NOT_STARTED" : "CHAT_BRIDGE_NOT_READY"));
                 else if (reply.outcome !== "confirmed")

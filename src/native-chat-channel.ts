@@ -52,7 +52,8 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
   type WorkerPending={command:WorkerCommand;claimedBy:string|null;resolve:(value:any)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
   const workerPending=new Map<string,WorkerPending>();
   let workerController:{id:string;at:number}|null=null;
-  const workerError=(message:string,code:string)=>Object.assign(new Error(message),{code});
+  // Fixed local preflight messages are safe to show in the Control Center.
+  const workerError=(message:string,code:string)=>Object.assign(new Error(message),{code,statusCode:409});
   function finishWorker(entry:WorkerPending,error:Error|null,value?:unknown){
     clearTimeout(entry.timer);workerPending.delete(entry.command.id);
     if(error)entry.reject(error);else entry.resolve(value);
@@ -76,7 +77,7 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
       const entry=workerPending.get(reply.id);
       if(entry&&entry.claimedBy===input.controllerId){
         const command=entry.command;
-        const reason=typeof reply.reason==="string"&&["view_unavailable","model_not_confirmed","composer_not_empty","composer_unavailable","draft_insert_uncertain","send_not_ready","send_uncertain","receipt_missing","binding_unavailable"].includes(reply.reason)?" ("+reply.reason+")":"";
+        const reason=typeof reply.reason==="string"&&(["view_unavailable","model_not_confirmed","composer_not_empty","composer_unavailable","draft_insert_uncertain","send_not_ready","send_uncertain","receipt_missing","binding_unavailable"].includes(reply.reason)||/^model_not_confirmed:(context|picker|catalog|choice|selection|effort|close)$/u.test(reply.reason))?" ("+reply.reason+")":"";
         if(reply.outcome==="not_started")finishWorker(entry,workerError("Native worker preflight refused; no message was sent."+reason,command.method==="start"?"CHAT_BRIDGE_CREATE_NOT_STARTED":"CHAT_BRIDGE_NOT_READY"));
         else if(reply.outcome!=="confirmed")finishWorker(entry,new Error("Native worker delivery was not confirmed."+reason));
         else if(command.method==="sleep")finishWorker(entry,null,{confirmed:true});
