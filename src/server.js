@@ -2619,14 +2619,18 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             await save(task, { ...review, status: "waiting", workerTaskId: childId, userEpoch });
             return "wait";
         }
-        catch {
-            // Failure is not approval; the Goal continues after the recorded outcome.
+        catch (error) {
+            // Failure is not approval. Preserve only the known native preflight
+            // phase, never raw provider data or arbitrary error text in the Goal.
+            const message = error instanceof Error ? error.message : "";
+            const phase = /\((view_unavailable|view_load_timeout|composer_unavailable|composer_not_empty|model_not_confirmed(?::[a-z-]{1,40})?|send_not_ready|draft_insert_uncertain|send_uncertain|receipt_missing|binding_unavailable)\)$/u.exec(message)?.[1];
+            const reason = phase ? "Reviewer could not be started or verified (" + phase + "); no review approval was recorded." : "Reviewer could not be started or verified; no review approval was recorded.";
             try {
                 const task = await live();
                 if (task) {
                     const old = task.goal.review;
                     const review = old?.turnKey === task.continuation.target?.assistantTurnKey && old.checkpointRevision === task.checkpointRevision ? old : { checkpointRevision: task.checkpointRevision, turnKey: task.continuation.target?.assistantTurnKey, startedAt: new Date().toISOString() };
-                    await save(task, { ...review, status: "unavailable", ...(childId ? { workerTaskId: childId } : {}), findings: "Reviewer could not be started or verified; no review approval was recorded." });
+                    await save(task, { ...review, status: "unavailable", ...(childId ? { workerTaskId: childId } : {}), findings: reason });
                 }
             }
             catch { /* goal or continuation changed */ }

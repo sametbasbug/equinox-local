@@ -3,9 +3,10 @@
 // Independent bounded projection; never copy raw React objects out of the page.
 // Explicit model/effort requests must be confirmed by provider controls;
 // there is no silent fallback to a different model.
-export async function selectNativeWorkerModel(modelChoice:string,effortLevel:number|null,expiresAt:number):Promise<"confirmed"|"context"|"picker"|"picker-trigger"|"picker-context"|"picker-unmounted"|"picker-closed"|"catalog"|"choice"|"selection"|"effort"|"close">{
+export async function selectNativeWorkerModel(modelChoice:string,effortLevel:number|null,expiresAt:number):Promise<"confirmed"|"context"|"route"|"deadline"|"composer-not-ready"|"composer-not-empty"|"picker"|"picker-trigger"|"picker-context"|"picker-unmounted"|"picker-closed"|"catalog"|"choice"|"selection"|"effort"|"close">{
   const pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
-  const safe=()=>location.origin==="https://chatgpt.com"&&location.pathname==="/"&&!location.search&&!location.hash&&Date.now()<expiresAt;
+  const home=()=>location.origin==="https://chatgpt.com"&&location.pathname==="/"&&!location.search&&!location.hash;
+  const safe=()=>home()&&Date.now()<expiresAt;
   const visible=(element:Element)=>{
     const rect=element.getBoundingClientRect(),style=getComputedStyle(element);
     return element.isConnected&&rect.width>0&&rect.height>0&&style.display!=="none"&&style.visibility!=="hidden";
@@ -168,6 +169,12 @@ export async function selectNativeWorkerModel(modelChoice:string,effortLevel:num
   // Return only a fixed phase identifier, never provider page contents.
   async function select():Promise<typeof result>{
     while(safe()&&(!ready()||trigger().length!==1))await pause(100);
+    if(!home())return "route";
+    const input=composer();
+    if(!input)return "composer-not-ready";
+    if(input.textContent?.trim())return "composer-not-empty";
+    if(trigger().length!==1)return "picker-trigger";
+    if(!safe())return "deadline";
     if(!ready())return "context";
     const passive=selection();
     if(passive?.label===modelChoice&&effortLevel===null)return "confirmed";

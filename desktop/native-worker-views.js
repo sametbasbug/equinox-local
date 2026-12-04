@@ -93,17 +93,28 @@ export function createNativeWorkerViews(host) {
                     command.effortLevel !== undefined && (!command.modelChoice || !Number.isInteger(command.effortLevel) || command.effortLevel < 0 || command.effortLevel > 12))
                     return refused;
                 entry = create(command.taskId, undefined, typeof command.title === "string" ? command.title.slice(0, 160) : undefined, command.reviewer === true);
-                if (!entry || !await Promise.race([entry.loaded, wait(Math.max(0, Math.min(command.modelChoice ? 23_000 : 30_000, command.expiresAt - Date.now() - (command.modelChoice ? 35_000 : 25_000)))).then(() => false)]))
+                if (!entry)
                     return { ...refused, reason: "view_unavailable" };
+                // Use one command deadline, not an independent load timeout plus a
+                // second short picker timeout. Keep time for the send and receipt.
+                const pickerDeadline = command.expiresAt - 20_000;
+                const loadDeadline = pickerDeadline - (command.modelChoice ? 5000 : 0);
+                if (!await Promise.race([entry.loaded, wait(Math.max(0, loadDeadline - Date.now())).then(() => false)]))
+                    return { ...refused, reason: "view_load_timeout" };
                 if (command.modelChoice) {
-                    const pickerDeadline = Math.min(Date.now() + 12_000, command.expiresAt - 25_000);
                     if (pickerDeadline <= Date.now())
-                        return { ...refused, reason: "model_not_confirmed:context" };
-                    // Electron can defer evaluation until loading finishes. Do not let
-                    // that delay consume the remaining send/receipt budget.
-                    const ok = await Promise.race([entry.view.contents.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + pickerDeadline + ")").catch(() => false), wait(Math.max(0, pickerDeadline - Date.now())).then(() => "context")]);
-                    if (ok !== "confirmed")
-                        return { ...refused, reason: typeof ok === "string" && ["context", "picker", "picker-trigger", "picker-context", "picker-unmounted", "picker-closed", "catalog", "choice", "selection", "effort", "close"].includes(ok) ? "model_not_confirmed:" + ok : "model_not_confirmed" };
+                        return { ...refused, reason: "model_not_confirmed:deadline" };
+                    const contents = entry.view.contents;
+                    // WebContents.executeJavaScript waits for the whole page to stop
+                    // loading. The provider DOM is already ready; evaluate the same
+                    // picker in its exact main frame instead. No debugger attachment,
+                    // new permissions, or provider API call is needed.
+                    const frame = contents.mainFrame;
+                    if (frame.isDestroyed() || frame.url !== ORIGIN + "/")
+                        return { ...refused, reason: "model_not_confirmed:route" };
+                    const ok = await Promise.race([frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + pickerDeadline + ")").catch(() => "evaluation-failed"), wait(Math.max(0, pickerDeadline - Date.now())).then(() => "evaluation-timeout")]);
+                    if (ok !== "confirmed" || frame.isDestroyed() || frame.url !== ORIGIN + "/")
+                        return { ...refused, reason: typeof ok === "string" && ["context", "route", "deadline", "composer-not-ready", "composer-not-empty", "evaluation-failed", "evaluation-timeout", "picker", "picker-trigger", "picker-context", "picker-unmounted", "picker-closed", "catalog", "choice", "selection", "effort", "close"].includes(ok) ? "model_not_confirmed:" + ok : "model_not_confirmed" };
                 }
                 attempted = true;
                 const result = await entry.continuity.sendWorkerText(command.text, command.expiresAt, true);
