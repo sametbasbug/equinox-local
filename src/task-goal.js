@@ -20,6 +20,9 @@ export function normalizeGoal(value) {
     const objective = text(g.objective, 1600, "Goal objective");
     if (g.reviewer !== undefined && g.reviewer !== true && g.reviewer !== false)
         throw new Error("Invalid goal reviewer setting.");
+    const reviewerModel = g.reviewerModel === undefined ? undefined : text(g.reviewerModel, 80, "Reviewer model");
+    if (reviewerModel && g.reviewer !== true)
+        throw new Error("Reviewer model requires an enabled reviewer.");
     let review;
     if (g.review !== undefined) {
         const r = g.review;
@@ -51,7 +54,7 @@ export function normalizeGoal(value) {
     return { revision: g.revision, status, objective, startedAt: g.startedAt, turns: g.turns,
         ...(g.maxTurns !== undefined ? { maxTurns: g.maxTurns } : {}),
         ...(g.minutes !== undefined && g.deadline ? { minutes: g.minutes, deadline: g.deadline } : {}),
-        ...(report ? { report } : {}), ...(g.reviewer === true ? { reviewer: true } : {}), ...(review ? { review } : {}), ...(g.pendingDelivery ? { pendingDelivery: g.pendingDelivery } : {}),
+        ...(report ? { report } : {}), ...(g.reviewer === true ? { reviewer: true } : {}), ...(reviewerModel ? { reviewerModel } : {}), ...(review ? { review } : {}), ...(g.pendingDelivery ? { pendingDelivery: g.pendingDelivery } : {}),
         ...(g.pauseAfterDelivery ? { pauseAfterDelivery: true } : {}) };
 }
 const bump = (g) => {

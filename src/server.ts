@@ -3018,12 +3018,12 @@ async function prepareGoalReview(taskId:string,continuationId:string):Promise<"w
     task=await save(task,review);
     let children=(await taskCapsuleStore.listWorkers(taskId)).filter((item:RuntimeBoundary)=>item.status==="active"&&item.worker?.reviewer);
     let child=children[0]?await taskCapsuleStore.readInternal(children[0].taskId):null;
-    if(child&&(child.admission?.bridge?.status==="ambiguous"||child.admission?.bridge?.status==="reserved")){
+    if(child&&(child.admission?.bridge?.status==="ambiguous"||child.admission?.bridge?.status==="reserved"||child.worker.modelChoice!==task.goal.reviewerModel)){
       await retire(child.taskId);child=null;
     }
-    const brief=("Review this saved Goal step. Findings only: correctness, regressions, validation gaps, and recommended corrections. Do not change files or delegate. Return the review in your reply; the parent makes changes.\nGoal: "+String(task.goal.objective).slice(0,550)+"\nReported step evidence:\n"+evidence.slice(0,850)+"\nReferences:\n"+refs.slice(0,420)+inventory.slice(0,500)).slice(0,2400);
+    const brief=("Review this saved Goal step. Findings only: correctness, regressions, validation gaps, and recommended corrections. Do not change files or delegate. Return the review in your final reply, without finishing the Task Capsule; the parent makes changes. Start with BLOCKING: only when Goal must pause for a blocking finding.\nGoal: "+String(task.goal.objective).slice(0,550)+"\nReported step evidence:\n"+evidence.slice(0,850)+"\nReferences:\n"+refs.slice(0,420)+inventory.slice(0,500)).slice(0,2400);
     if(!child){
-      const created=await taskCapsuleStore.requestWorker({parentTaskId:taskId,expectedRevision:task.checkpointRevision,requestId:"goal-review-"+crypto.randomUUID().replace(/-/g,""),title:"Goal Reviewer",brief,reviewer:true});
+      const created=await taskCapsuleStore.requestWorker({parentTaskId:taskId,expectedRevision:task.checkpointRevision,requestId:"goal-review-"+crypto.randomUUID().replace(/-/g,""),title:"Goal Reviewer",brief,reviewer:true,...(task.goal.reviewerModel?{modelChoice:task.goal.reviewerModel}:{})});
       child=await taskCapsuleStore.readInternal(created.taskId);
     }
     childId=child.taskId;

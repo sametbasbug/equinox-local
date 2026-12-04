@@ -674,6 +674,7 @@
                   <summary>Configure goal</summary>
                   <label class="field"><span>Goal objective</span><textarea id="task-goal-input" rows="3" maxlength="1600"></textarea></label>
                   <label class="toggle-field"><div><span>Goal Reviewer</span><small>Review step evidence in a separate Assistant tab. The reviewer may run commands and tests, but does not author changes.</small></div><input id="task-goal-reviewer" type="checkbox" role="switch"></label>
+                  <label id="task-goal-reviewer-model-field" class="field" hidden><span>Reviewer model (optional)</span><input id="task-goal-reviewer-model" maxlength="80" placeholder="Provider default"><small>Enter the exact model name shown in ChatGPT.</small></label>
                   <button id="task-goal-configure" class="button primary compact" type="button">Enable Goal Mode</button>
                   <p class="panel-note">Goal follow-ups use the saved conversation and Auto Continue limits.</p>
                 </details>

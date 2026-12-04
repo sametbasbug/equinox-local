@@ -14,6 +14,7 @@ export type GoalState={
   pendingDelivery?:string;
   pauseAfterDelivery?:boolean;
   reviewer?:true;
+  reviewerModel?:string;
   review?:GoalReview;
 };
 const date=(v:unknown):v is string=>typeof v==="string"&&Number.isFinite(Date.parse(v));
@@ -35,6 +36,8 @@ export function normalizeGoal(value:unknown):GoalState|undefined{
     throw new Error("Stored goal limits are invalid.");
   const objective=text(g.objective,1600,"Goal objective");
   if(g.reviewer!==undefined&&g.reviewer!==true&&g.reviewer!==false)throw new Error("Invalid goal reviewer setting.");
+  const reviewerModel=g.reviewerModel===undefined?undefined:text(g.reviewerModel,80,"Reviewer model");
+  if(reviewerModel&&g.reviewer!==true)throw new Error("Reviewer model requires an enabled reviewer.");
   let review:GoalReview|undefined;
   if(g.review!==undefined){
     const r=g.review;
@@ -63,14 +66,14 @@ export function normalizeGoal(value:unknown):GoalState|undefined{
   return {revision:g.revision,status,objective,startedAt:g.startedAt,turns:g.turns,
     ...(g.maxTurns!==undefined?{maxTurns:g.maxTurns}:{}),
     ...(g.minutes!==undefined&&g.deadline?{minutes:g.minutes,deadline:g.deadline}:{}),
-    ...(report?{report}:{}),...(g.reviewer===true?{reviewer:true as const}:{}),...(review?{review}:{}),...(g.pendingDelivery?{pendingDelivery:g.pendingDelivery}:{}),
+    ...(report?{report}:{}),...(g.reviewer===true?{reviewer:true as const}:{}),...(reviewerModel?{reviewerModel}:{}),...(review?{review}:{}),...(g.pendingDelivery?{pendingDelivery:g.pendingDelivery}:{}),
     ...(g.pauseAfterDelivery?{pauseAfterDelivery:true}:{})};
 }
 const bump=(g:GoalState)=>{
   if(g.revision>=Number.MAX_SAFE_INTEGER)throw new Error("Goal revision limit reached.");
   return g.revision+1;
 };
-export function createGoal(input:{objective:unknown;reviewer?:boolean},now:number,revision=1):GoalState{
+export function createGoal(input:{objective:unknown;reviewer?:boolean;reviewerModel?:string},now:number,revision=1):GoalState{
   return normalizeGoal({...input,revision,status:"running",startedAt:new Date(now).toISOString(),turns:0})!;
 }
 export function goalExhausted(g:GoalState,now:number,turnLimit=Infinity){

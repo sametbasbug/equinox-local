@@ -865,8 +865,17 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             continuation?.status !== "armed" || !continuation.goalDirected || continuation.continuationId !== continuationId || continuation.target?.assistantTurnKey !== review.turnKey || review.checkpointRevision !== expectedRevision)
             throw new Error("Goal review target changed.");
         const updated = { ...record, goal: normalizeGoal({ ...goal, revision: goal.revision + 1, review }), updatedAt: iso(now()) };
+        // Reference Reviewer convention: an explicit BLOCKING finding pauses
+        // Goal, retaining the evidence and cancelling only this armed follow-up.
+        const blocking = review.status === "ready" && /^BLOCKING:/iu.test(review.findings?.trim() ?? "");
+        if (blocking) {
+            updated.goal = goalAction(updated.goal, "pause", now());
+            clearContinuation(updated, "reviewer_blocking");
+        }
         await persist(updated);
         records.set(taskId, updated);
+        if (blocking)
+            emitContinuationState(updated);
         return publicTask(updated);
     });
     const reportGoal = ({ taskId, expectedRevision, expectedGoalRevision, decision, next }) => withMutation(async () => {

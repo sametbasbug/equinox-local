@@ -701,7 +701,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     await initialize();requireTask(parentTaskId);
     return childWorkers(parentTaskId).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).map(publicTask);
   };
-  const updateGoal=({taskId,expectedRevision,expectedGoalRevision,action,configuration}:{taskId:string;expectedRevision:number;expectedGoalRevision:number;action:"configure"|"pause"|"resume"|"stop";configuration?:{objective:unknown;reviewer?:boolean}})=>withMutation(async()=>{
+  const updateGoal=({taskId,expectedRevision,expectedGoalRevision,action,configuration}:{taskId:string;expectedRevision:number;expectedGoalRevision:number;action:"configure"|"pause"|"resume"|"stop";configuration?:{objective:unknown;reviewer?:boolean;reviewerModel?:string}})=>withMutation(async()=>{
     await initialize();
     const record=requireTask(taskId),prior=record.goal;
     if(record.status!=="active"||record.worker||!record.chatBinding)throw new Error("Goal mode requires an active bound root task.");
@@ -730,7 +730,13 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       continuation?.status!=="armed"||!continuation.goalDirected||continuation.continuationId!==continuationId||continuation.target?.assistantTurnKey!==review.turnKey||review.checkpointRevision!==expectedRevision)
       throw new Error("Goal review target changed.");
     const updated:Capsule={...record,goal:normalizeGoal({...goal,revision:goal.revision+1,review})!,updatedAt:iso(now())};
-    await persist(updated);records.set(taskId,updated);return publicTask(updated);
+    // Reference Reviewer convention: an explicit BLOCKING finding pauses
+    // Goal, retaining the evidence and cancelling only this armed follow-up.
+    const blocking=review.status==="ready"&&/^BLOCKING:/iu.test(review.findings?.trim()??"");
+    if(blocking){updated.goal=goalAction(updated.goal!,"pause",now());clearContinuation(updated,"reviewer_blocking");}
+    await persist(updated);records.set(taskId,updated);
+    if(blocking)emitContinuationState(updated);
+    return publicTask(updated);
   });
   const reportGoal=({taskId,expectedRevision,expectedGoalRevision,decision,next}:{taskId:string;expectedRevision:number;expectedGoalRevision:number;decision:GoalDecision;next:unknown})=>withMutation(async()=>{
     await initialize();

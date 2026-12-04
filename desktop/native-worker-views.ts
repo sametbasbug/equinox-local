@@ -39,9 +39,16 @@ export function createNativeWorkerViews(host:TabHost){
       let providerReady=false;
       try{providerReady=new URL(contents.getURL()).origin===ORIGIN;}catch{}
       if(!contents.isLoadingMainFrame()&&providerReady){resolve(true);return;}
-      const done=()=>{contents.removeListener("did-finish-load",done);contents.removeListener("destroyed",gone);resolve(!contents.isDestroyed());};
-      const gone=()=>{contents.removeListener("did-finish-load",done);resolve(false);};
-      contents.once("did-finish-load",done);contents.once("destroyed",gone);
+      // A provider DOM can be usable before every subresource finishes.
+      // Keep the same one-shot owner and overall command deadline.
+      const cleanup=()=>{contents.removeListener("dom-ready",done);contents.removeListener("did-finish-load",done);contents.removeListener("destroyed",gone);};
+      const done=()=>{
+        if(contents.isDestroyed())return gone();
+        try{if(new URL(contents.getURL()).origin!==ORIGIN)return;}catch{return;}
+        cleanup();resolve(true);
+      };
+      const gone=()=>{cleanup();resolve(false);};
+      contents.on("dom-ready",done);contents.on("did-finish-load",done);contents.once("destroyed",gone);
     });
     const entry={view,continuity:view.workerContinuity,dispose:()=>{views.delete(taskId);host.remove(taskId);},loaded,reviewer};
     views.set(taskId,entry);
@@ -72,9 +79,13 @@ export function createNativeWorkerViews(host:TabHost){
         if(command.modelChoice!==undefined&&(typeof command.modelChoice!=="string"||!command.modelChoice.trim()||command.modelChoice.length>80)||
           command.effortLevel!==undefined&&(!command.modelChoice||!Number.isInteger(command.effortLevel)||command.effortLevel<0||command.effortLevel>12))return refused;
         entry=create(command.taskId,undefined,typeof command.title==="string"?command.title.slice(0,160):undefined,command.reviewer===true);
-        if(!entry||!await Promise.race([entry.loaded,wait(Math.max(0,Math.min(15_000,command.expiresAt-Date.now()-5000))).then(()=>false)]))return {...refused,reason:"view_unavailable"};
+        if(!entry||!await Promise.race([entry.loaded,wait(Math.max(0,Math.min(command.modelChoice?23_000:30_000,command.expiresAt-Date.now()-(command.modelChoice?35_000:25_000)))).then(()=>false)]))return {...refused,reason:"view_unavailable"};
         if(command.modelChoice){
-          const ok=await entry.view.contents.executeJavaScript("("+selectNativeWorkerModel.toString()+")("+JSON.stringify(command.modelChoice)+","+JSON.stringify(command.effortLevel??null)+","+Math.min(Date.now()+12_000,command.expiresAt-25_000)+")").catch(()=>false);
+          const pickerDeadline=Math.min(Date.now()+12_000,command.expiresAt-25_000);
+          if(pickerDeadline<=Date.now())return {...refused,reason:"model_not_confirmed:context"};
+          // Electron can defer evaluation until loading finishes. Do not let
+          // that delay consume the remaining send/receipt budget.
+          const ok=await Promise.race([entry.view.contents.executeJavaScript("("+selectNativeWorkerModel.toString()+")("+JSON.stringify(command.modelChoice)+","+JSON.stringify(command.effortLevel??null)+","+pickerDeadline+")").catch(()=>false),wait(Math.max(0,pickerDeadline-Date.now())).then(()=>"context")]);
           if(ok!=="confirmed")return {...refused,reason:typeof ok==="string"&&["context","picker","catalog","choice","selection","effort","close"].includes(ok)?"model_not_confirmed:"+ok:"model_not_confirmed"};
         }
         attempted=true;

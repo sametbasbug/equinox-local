@@ -2918,7 +2918,7 @@ function switchGoalDraft(task) {
     if (goalDraftTask === id)
         return;
     if (goalDraftTask) {
-        goalDrafts.set(goalDraftTask, { objective: String($("task-goal-input").value), reviewer: $("task-goal-reviewer").checked, open: $("task-goal-config").open });
+        goalDrafts.set(goalDraftTask, { objective: String($("task-goal-input").value), reviewer: $("task-goal-reviewer").checked, reviewerModel: String($("task-goal-reviewer-model").value), open: $("task-goal-config").open });
         for (const key of goalDrafts.keys())
             if (!state.tasks.some((item) => item.taskId === key))
                 goalDrafts.delete(key);
@@ -2927,6 +2927,8 @@ function switchGoalDraft(task) {
     const draft = goalDrafts.get(id);
     $("task-goal-input").value = draft?.objective ?? task?.goal?.objective ?? task?.objective ?? "";
     $("task-goal-reviewer").checked = draft?.reviewer ?? task?.goal?.reviewer === true;
+    $("task-goal-reviewer-model").value = draft?.reviewerModel ?? task?.goal?.reviewerModel ?? "";
+    $("task-goal-reviewer-model-field").hidden = !$("task-goal-reviewer").checked;
     $("task-goal-config").open = draft?.open ?? false;
 }
 function goalBudgetExhausted(goal) {
@@ -2950,7 +2952,7 @@ function renderGoal(prefix, task, editable = false) {
     if (detail) {
         $("task-goal-details").hidden = !goal;
         $("task-goal-config").hidden = !active || Boolean(goal && !["reached", "stopped", "exhausted"].includes(goal.status) && !exhausted) || pending;
-        for (const id of ["input", "configure", "reviewer"])
+        for (const id of ["input", "configure", "reviewer", "reviewer-model"])
             $("task-goal-" + id).disabled = !editable || pausedGlobally || task.admission?.bridge?.status === "reserved" || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
     }
     if (!goal)
@@ -3088,6 +3090,9 @@ async function changeGoal(action) {
     let configuration;
     if (action === "configure") {
         configuration = { objective: String($("task-goal-input").value).trim(), reviewer: $("task-goal-reviewer").checked };
+        const reviewerModel = String($("task-goal-reviewer-model").value).trim();
+        if (configuration.reviewer && reviewerModel)
+            configuration.reviewerModel = reviewerModel;
         if (!configuration.objective || configuration.objective.length > 1600) {
             showError(new Error("Enter a goal objective."));
             return;
@@ -7884,6 +7889,7 @@ function bindEvents() {
     $("task-schedule-run").addEventListener("click", () => void changeTaskSchedule("run_now"));
     for (const action of ["configure", "pause", "resume", "stop"])
         $("task-goal-" + action).addEventListener("click", () => void changeGoal(action));
+    $("task-goal-reviewer").addEventListener("change", () => { $("task-goal-reviewer-model-field").hidden = !$("task-goal-reviewer").checked; });
     $("assistant-goal-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("assistant-worker-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("task-worker-parent").addEventListener("click", () => void selectTask(currentTaskRecord()?.worker?.parentTaskId));

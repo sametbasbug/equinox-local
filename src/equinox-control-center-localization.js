@@ -339,6 +339,8 @@ const TR_UI = Object.freeze({
     "Goal Mode": "Hedef modu",
     "Goal objective": "Hedef",
     "Goal Reviewer": "Hedef denetçisi",
+    "Reviewer model (optional)": "Denetçi modeli (isteğe bağlı)",
+    "Enter the exact model name shown in ChatGPT.": "ChatGPT menüsünde görünen model adını girin.",
     "Review step evidence in a separate Assistant tab. The reviewer may run commands and tests, but does not author changes.": "Adımın kanıtlarını ayrı Asistan sekmesinde incele. Denetçi komut ve test çalıştırabilir, ancak değişiklik yazmaz.",
     "Starting review": "İnceleme başlatılıyor",
     "Review in progress": "İnceleme sürüyor",
