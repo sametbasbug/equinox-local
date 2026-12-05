@@ -187,6 +187,11 @@ export function registerDesktopGatewayTools({
   if (!bridge) throw new Error("Desktop bridge is required.");
   const resolvedDesktopLabel = desktopLabel ?? bridge.label ?? "Desktop";
   const isPeekaboo = resolvedDesktopLabel === "macOS desktop";
+  // WindowServer can retain a hidden window while macOS exposes no AX window.
+  // In the pinned engine the list may still report ON-SCREEN. Activation alone
+  // does not reopen a close-to-tray window; do not retry an impossible focus.
+  const unavailableWindowGuidance="If the window is hidden or closed to tray, reopen the exact application/window using its normal reopen action (for an installed macOS app, open -a with its verified bundle path), then refresh the window inventory. App focus alone may not reopen it. Do not restart the bridge or retry a mutation merely because AX evidence is missing.";
+
   const followupOperations=new Set(["click","type","press","scroll"]);
   const outputField=(operation:string)=>isPeekaboo?(operation==="see"?"path":operation==="capture"?"output_dir":null):operation==="screenshot"?"output":null;
   const isWithin=(root:string,target:string)=>{
@@ -270,6 +275,8 @@ export function registerDesktopGatewayTools({
       if(properties[field])result={...result,description:result.description+" Omit the output path for a managed temporary Workspace capture (one-hour retention); use an explicit path outside desktop-screenshots to keep it.",
         inputSchema:{...schema,properties:{...properties,[field]:{...properties[field],description:"Optional explicit durable output path outside desktop-screenshots. Omit for an automatic Workspace capture eligible for cleanup after one hour."}}}};
     }
+    if(isPeekaboo&&tool.name==="window")result={...result,description:result.description+" A pixels_only/no_matching_accessibility_window row is not proof of visible or actionable UI, even if the native inventory says ON-SCREEN. For a hidden app, explicitly reopen it before refreshing the inventory. Use the app bundle ID or PID if its display name is unavailable."};
+    if(isPeekaboo&&(tool.name==="see"||tool.name==="inspect_ui"))result={...result,description:result.description+" Hidden/closed-to-tray windows may have no AX identity. Reopen the exact app if necessary; app focus alone may not reveal it."};
     if(isPeekaboo&&tool.name==="see"){
       const schema=result.inputSchema;
       const properties=(schema.properties??{}) as Record<string,unknown>;
@@ -477,6 +484,9 @@ export function registerDesktopGatewayTools({
               const note="Window focus completed, but the subsequent capture was unavailable. Observe the window separately; focus was not repeated.";
               return {...focusReceipt,isError:true,content:[{type:"text",text:note},...(focusReceipt.content??[])],structuredContent:{text:note+"\n\n"+extractTextContent(focusReceipt)}};
             }
+            if(isPeekaboo&&operation==="window"&&args.action==="list"&&extractTextContent(normalized).includes("pixels_only (no_matching_accessibility_window")){
+              normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Window inventory caveat: ON-SCREEN on a pixels_only/no_matching_accessibility_window row does not establish current visibility or AX eligibility. The native no_elements suggestion may not be available in the MCP see schema. "+unavailableWindowGuidance}]};
+            }
             if(focusReceipt)normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Exact window focus completed before capture. The screenshot is a compositor observation; check visible state against the fresh tree when necessary."}]};
             if(after&&normalized.isError!==true){
               try{normalized=await observeAfterAction(normalized,after);}
@@ -497,7 +507,10 @@ export function registerDesktopGatewayTools({
           });
         }
       } catch (error) {
-        result = errorResult(error);
+        const message=error instanceof Error?error.message:String(error);
+        const isWindowObservation=operation==="see"||operation==="inspect_ui"||(operation==="window"&&operationArguments?.action==="focus");
+        result = errorResult(isPeekaboo&&isWindowObservation&&/axElementNotFound|accessible window for PID|AX tree incomplete|accessibility element for window ID/u.test(message)
+          ?new Error(message+"\n\n"+unavailableWindowGuidance,{cause:error}):error);
       }
       return turnBudgetController?.decorateResult
         ? turnBudgetController.decorateResult(result, prepared)
