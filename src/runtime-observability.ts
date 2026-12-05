@@ -145,7 +145,7 @@ function healthKeyForEvent(event: StoredEvent): string {
   if (type.startsWith("peekaboo.compatibility")) {
     return "peekaboo:compatibility";
   }
-  if (["peekaboo.error", "peekaboo.unexpected_close", "peekaboo.started", "peekaboo.reconnected"].includes(type)) {
+  if (["peekaboo.error", "peekaboo.framing_error", "peekaboo.unexpected_close", "peekaboo.started", "peekaboo.reconnected"].includes(type)) {
     return "peekaboo:transport";
   }
   if (type.startsWith("chrome.")) {

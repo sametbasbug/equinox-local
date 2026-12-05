@@ -61,7 +61,23 @@ async function readBody(req: IncomingMessage) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
 }
 
-type TransportIssue = Readonly<{status:"peer_disconnected"|"http_error";phase:"validation"|"body"|"connect"|"dispatch";durationMs:number;httpStatus:number|null}>;
+// Only fixed categories derived from the pinned SDK's protocol errors.
+// Do not retain the SDK message: it can contain a client header or payload.
+type TransportReason = "ambiguous_request_identity"|"obsolete_session"|"capacity"|"invalid_body"|
+  "invalid_json"|"invalid_jsonrpc"|"batch_limit"|"multiple_initialize"|"unsupported_protocol_version"|
+  "not_acceptable"|"unsupported_media_type"|"sdk_error";
+type TransportIssue = Readonly<{status:"peer_disconnected"|"http_error";phase:"validation"|"body"|"connect"|"dispatch";durationMs:number;httpStatus:number|null;reason?:TransportReason}>;
+function sdkTransportReason(error: Error):TransportReason {
+  const message=error.message;
+  if(message==="Parse error: Invalid JSON")return "invalid_json";
+  if(message==="Parse error: Invalid JSON-RPC message")return "invalid_jsonrpc";
+  if(/^Invalid Request: Batch must not exceed \d+ messages$/u.test(message))return "batch_limit";
+  if(message==="Invalid Request: Only one initialization request is allowed")return "multiple_initialize";
+  if(message.startsWith("Bad Request: Unsupported protocol version: "))return "unsupported_protocol_version";
+  if(message==="Not Acceptable: Client must accept both application/json and text/event-stream")return "not_acceptable";
+  if(message==="Unsupported Media Type: Content-Type must be application/json")return "unsupported_media_type";
+  return "sdk_error";
+}
 
 export async function startMcpHttpIngress(createMcp: () => McpServer, token: string,
   onTransportIssue?: (issue:TransportIssue)=>unknown) {
@@ -96,24 +112,28 @@ export async function startMcpHttpIngress(createMcp: () => McpServer, token: str
     // without payloads, identities, or introducing a retry/restart policy.
     const started=performance.now();
     let phase:TransportIssue["phase"]="validation",reported=false;
+    let reason:TransportReason|undefined;
     const report=(status:TransportIssue["status"])=>{
       if(reported||closed)return;
       reported=true;
       try{void Promise.resolve(onTransportIssue?.({status,phase,
         durationMs:Math.max(0,Math.round(performance.now()-started)),
-        httpStatus:res.headersSent?res.statusCode:null})).catch(()=>{});}catch{/* Diagnostics do not affect delivery. */}
+        httpStatus:res.headersSent?res.statusCode:null,...(reason?{reason}:{})})).catch(()=>{});}catch{/* Diagnostics do not affect delivery. */}
     };
     res.once("finish",()=>{if(res.statusCode>=400)report("http_error");});
     res.once("close",()=>{if(!res.writableFinished)report("peer_disconnected");});
     if (req.headersDistinct["x-request-id"] && !oneHeader(req,"x-request-id")) {
+      reason="ambiguous_request_identity";
       fail(res,400,"Ambiguous request identity."); return;
     }
     // A previously issued stateful session is no longer valid. The client
     // can initialize again without a session ID per Streamable HTTP.
     if(req.headersDistinct["mcp-session-id"]){
+      reason="obsolete_session";
       fail(res,404,"MCP session not found.");return;
     }
     if(active.size>=MAX_ACTIVE_REQUESTS){
+      reason="capacity";
       res.setHeader("retry-after","1");
       fail(res,503,"MCP concurrent request capacity reached.");return;
     }
@@ -138,12 +158,13 @@ export async function startMcpHttpIngress(createMcp: () => McpServer, token: str
       phase="body";
       let body:unknown;
       try{body=await readBody(req);}
-      catch{fail(res,400,"Invalid or oversized MCP request.");return;}
+      catch{reason="invalid_body";fail(res,400,"Invalid or oversized MCP request.");return;}
       transport=new StreamableHTTPServerTransport({
         enableJsonResponse:true,
       });
       if(closed||res.destroyed||closing)return;
       phase="connect";
+      transport.onerror=error=>{reason=sdkTransportReason(error);};
       await server.connect(transport);
       if(closing||closed||res.destroyed){await server.close().catch(()=>{});return;}
       // The SDK JSON response promise may remain pending after a peer

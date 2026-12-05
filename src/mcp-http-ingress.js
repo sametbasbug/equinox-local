@@ -60,6 +60,24 @@ async function readBody(req) {
     }
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
+function sdkTransportReason(error) {
+    const message = error.message;
+    if (message === "Parse error: Invalid JSON")
+        return "invalid_json";
+    if (message === "Parse error: Invalid JSON-RPC message")
+        return "invalid_jsonrpc";
+    if (/^Invalid Request: Batch must not exceed \d+ messages$/u.test(message))
+        return "batch_limit";
+    if (message === "Invalid Request: Only one initialization request is allowed")
+        return "multiple_initialize";
+    if (message.startsWith("Bad Request: Unsupported protocol version: "))
+        return "unsupported_protocol_version";
+    if (message === "Not Acceptable: Client must accept both application/json and text/event-stream")
+        return "not_acceptable";
+    if (message === "Unsupported Media Type: Content-Type must be application/json")
+        return "unsupported_media_type";
+    return "sdk_error";
+}
 export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
     if (!/^[a-f0-9]{64}$/u.test(token))
         throw new Error("Invalid private tunnel token.");
@@ -101,6 +119,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
         // without payloads, identities, or introducing a retry/restart policy.
         const started = performance.now();
         let phase = "validation", reported = false;
+        let reason;
         const report = (status) => {
             if (reported || closed)
                 return;
@@ -108,7 +127,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
             try {
                 void Promise.resolve(onTransportIssue?.({ status, phase,
                     durationMs: Math.max(0, Math.round(performance.now() - started)),
-                    httpStatus: res.headersSent ? res.statusCode : null })).catch(() => { });
+                    httpStatus: res.headersSent ? res.statusCode : null, ...(reason ? { reason } : {}) })).catch(() => { });
             }
             catch { /* Diagnostics do not affect delivery. */ }
         };
@@ -117,16 +136,19 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
         res.once("close", () => { if (!res.writableFinished)
             report("peer_disconnected"); });
         if (req.headersDistinct["x-request-id"] && !oneHeader(req, "x-request-id")) {
+            reason = "ambiguous_request_identity";
             fail(res, 400, "Ambiguous request identity.");
             return;
         }
         // A previously issued stateful session is no longer valid. The client
         // can initialize again without a session ID per Streamable HTTP.
         if (req.headersDistinct["mcp-session-id"]) {
+            reason = "obsolete_session";
             fail(res, 404, "MCP session not found.");
             return;
         }
         if (active.size >= MAX_ACTIVE_REQUESTS) {
+            reason = "capacity";
             res.setHeader("retry-after", "1");
             fail(res, 503, "MCP concurrent request capacity reached.");
             return;
@@ -156,6 +178,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
                 body = await readBody(req);
             }
             catch {
+                reason = "invalid_body";
                 fail(res, 400, "Invalid or oversized MCP request.");
                 return;
             }
@@ -165,6 +188,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
             if (closed || res.destroyed || closing)
                 return;
             phase = "connect";
+            transport.onerror = error => { reason = sdkTransportReason(error); };
             await server.connect(transport);
             if (closing || closed || res.destroyed) {
                 await server.close().catch(() => { });
