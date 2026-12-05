@@ -374,7 +374,7 @@ ${WORKSPACE_ROOT} #app-shell-sidebar :is(button,a) { border-radius: 7px; }
     padding: 5px 10px !important;
     border-bottom: 0;
   }
-  ${WORKSPACE_ROOT} :where([data-app-shell-sidebar-open="true"][data-app-shell-feature-navigation="true"]:has(#app-shell-sidebar > div > nav[data-app-navigation-rail]):has(#app-shell-sidebar > div > .sidebar-navigation)) #app-shell-sidebar nav[data-app-navigation-rail] > [data-appearance="plain"] {
+  ${WORKSPACE_ROOT} :where([data-app-shell-sidebar-open="true"][data-app-shell-feature-navigation="true"]:has(#app-shell-sidebar > div > nav[data-app-navigation-rail]):has(#app-shell-sidebar > div > .sidebar-navigation)) #app-shell-sidebar nav[data-app-navigation-rail] > :is([data-appearance="plain"],div:has([data-sidebar-destination="builtin:home"])) {
     flex: 0 0 auto !important;
     flex-direction: row !important;
     flex-wrap: wrap;
@@ -387,8 +387,8 @@ ${WORKSPACE_ROOT} #app-shell-sidebar :is(button,a) { border-radius: 7px; }
     mask-image: none !important;
     padding: 0 !important;
   }
-  ${WORKSPACE_ROOT} :where([data-app-shell-sidebar-open="true"][data-app-shell-feature-navigation="true"]:has(#app-shell-sidebar > div > nav[data-app-navigation-rail]):has(#app-shell-sidebar > div > .sidebar-navigation)) #app-shell-sidebar nav[data-app-navigation-rail] > [data-appearance="plain"] > div:not([data-appearance]) { width: auto !important; }
-  ${WORKSPACE_ROOT} :where([data-app-shell-sidebar-open="true"][data-app-shell-feature-navigation="true"]:has(#app-shell-sidebar > div > nav[data-app-navigation-rail]):has(#app-shell-sidebar > div > .sidebar-navigation)) #app-shell-sidebar nav[data-app-navigation-rail] > [data-appearance="plain"] > [data-appearance="plain"] {
+  ${WORKSPACE_ROOT} :where([data-app-shell-sidebar-open="true"][data-app-shell-feature-navigation="true"]:has(#app-shell-sidebar > div > nav[data-app-navigation-rail]):has(#app-shell-sidebar > div > .sidebar-navigation)) #app-shell-sidebar nav[data-app-navigation-rail] > :is([data-appearance="plain"],div:has([data-sidebar-destination="builtin:home"])) > div:not([data-appearance]) { width: auto !important; }
+  ${WORKSPACE_ROOT} :where([data-app-shell-sidebar-open="true"][data-app-shell-feature-navigation="true"]:has(#app-shell-sidebar > div > nav[data-app-navigation-rail]):has(#app-shell-sidebar > div > .sidebar-navigation)) #app-shell-sidebar nav[data-app-navigation-rail] > :is([data-appearance="plain"],div:has([data-sidebar-destination="builtin:home"])) > :is([data-appearance="plain"],div:has(> [data-sidebar-destination])) {
     flex-direction: row !important;
     flex-wrap: wrap;
     gap: 3px !important;
@@ -399,7 +399,7 @@ ${WORKSPACE_ROOT} #app-shell-sidebar :is(button,a) { border-radius: 7px; }
     height: 32px !important;
     flex: 0 0 30px !important;
   }
-  ${WORKSPACE_ROOT} :where([data-app-shell-sidebar-open="true"][data-app-shell-feature-navigation="true"]:has(#app-shell-sidebar > div > nav[data-app-navigation-rail]):has(#app-shell-sidebar > div > .sidebar-navigation)) #app-shell-sidebar nav[data-app-navigation-rail] > [data-appearance="plain"] > div.border-t {
+  ${WORKSPACE_ROOT} :where([data-app-shell-sidebar-open="true"][data-app-shell-feature-navigation="true"]:has(#app-shell-sidebar > div > nav[data-app-navigation-rail]):has(#app-shell-sidebar > div > .sidebar-navigation)) #app-shell-sidebar nav[data-app-navigation-rail] > :is([data-appearance="plain"],div:has([data-sidebar-destination="builtin:home"])) > div.border-t {
     width: 1px !important;
     height: 18px;
     margin: 0 1px !important;

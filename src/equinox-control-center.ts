@@ -1203,6 +1203,10 @@ function renderUpdate() {
       setText("update-title", "Updating Factory");
       setText("update-copy", `Preparing the local Source package${targetSha ? ` (${targetSha})` : ""}. The application will close and reopen; private settings will be preserved.`);
       setBadge("update-badge", "Updating", "warn");
+    } else if (factory.lastError) {
+      setText("update-title", "Update failed");
+      setText("update-copy", factory.lastError);
+      setBadge("update-badge", "Update failed", "bad");
     } else if (factory.state === "behind") {
       setText("update-title", `Factory update available${targetSha ? ` · ${targetSha}` : ""}`);
       setText("update-copy", "Rebuild the Mac Factory application from the current clean main checkout. No public downloads or Git pull.");

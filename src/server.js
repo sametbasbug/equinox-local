@@ -392,7 +392,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             ]);
             if (repositoryRoot !== factoryCheckout || branch !== "main" || dirty || role !== "source" ||
                 !/^[a-f0-9]{40}$/u.test(installedSha) || !/^[a-f0-9]{40}$/u.test(targetSha)) {
-                return { mode: "factory-source", state: "blocked", currentSha: installedSha, targetSha, applying: Boolean(current), reason: "Factory requires a clean main checkout and an installed Source-role Electron application." };
+                return { mode: "factory-source", state: "blocked", currentSha: installedSha, targetSha, updateAvailable: false, applying: Boolean(current), reason: "Factory requires a clean main checkout and an installed Source-role Electron application." };
             }
             const [targetVersionSource, node, tunnel, peekaboo] = await Promise.all([
                 git("show", `${targetSha}:src/equinox-local-version.ts`),
@@ -403,11 +403,31 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             const targetVersion = targetVersionSource.match(/EQUINOX_LOCAL_VERSION\s*=\s*"((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))"/u)?.[1] ?? null;
             const runtimeDrift = [node, tunnel, peekaboo].some(item => item.synchronized !== true);
             const updateAvailable = installedSha !== targetSha || runtimeDrift;
+            // The helper can fail after the GUI owner exits. Bind the private receipt
+            // to the exact still-needed update and do not display raw build errors.
+            let failurePhase = null;
+            if (updateAvailable) {
+                try {
+                    const file = path.join(runtimeHomeDir, "Library", "Logs", "Equinox Local", "factory-update.json");
+                    const stat = await fs.lstat(file);
+                    if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 8192 && (stat.mode & 0o077) === 0) {
+                        const receipt = JSON.parse(await fs.readFile(file, "utf8"));
+                        if (receipt.status === "failed" && receipt.targetSha === targetSha && receipt.previousSha === installedSha &&
+                            (!current || Date.parse(receipt.updatedAt) >= factoryUpdateRequestedAt) &&
+                            ["preflight", "shutdown-request", "waiting-for-owner", "runtime-sync", "package-and-install", "verify-installation"].includes(receipt.phase))
+                            failurePhase = receipt.phase;
+                    }
+                }
+                catch { /* Missing receipt does not obstruct the existing update flow. */ }
+            }
+            if (failurePhase)
+                factoryUpdatePending = null;
             return { mode: "factory-source", state: updateAvailable ? "behind" : "up_to_date", currentSha: installedSha, targetSha, targetVersion,
-                updateAvailable, applying: Boolean(current), restartScheduledFor: current ? factoryUpdatePending : null };
+                updateAvailable, applying: Boolean(current && !failurePhase), restartScheduledFor: current && !failurePhase ? factoryUpdatePending : null,
+                ...(failurePhase ? { lastError: `Factory update failed (${failurePhase}).` } : {}) };
         }
         catch {
-            return { mode: "factory-source", state: "unavailable", applying: Boolean(current), reason: "Factory source identity could not be verified." };
+            return { mode: "factory-source", state: "unavailable", updateAvailable: false, applying: Boolean(current), reason: "Factory source identity could not be verified." };
         }
     }
     async function scheduleFactorySourceUpdate() {

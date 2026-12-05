@@ -32,6 +32,16 @@ const applicationMetadata = JSON.parse(fs.readFileSync(path.join(root, "package.
 const runtimeRole = app.isPackaged ? applicationMetadata.equinoxRuntimeRole : "development";
 if (!["development", "managed", "source"].includes(runtimeRole)) throw new Error("Unknown desktop application role.");
 const development = runtimeRole === "development";
+// Factory GUI launches can discard stderr. Keep the last uncaught main-process
+// exception locally without intercepting Electron's default error handling.
+if (runtimeRole === "source") process.on("uncaughtExceptionMonitor", (error, origin) => {
+  try {
+    const file = path.join(app.getPath("logs"), "main-process-error.json");
+    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o600);
+    try { fs.writeFileSync(fd, JSON.stringify({ time: new Date().toISOString(), sourceSha: applicationMetadata.equinoxSourceSha, origin, stack: String(error?.stack ?? error).slice(0, 6000) }) + "\n"); }
+    finally { fs.closeSync(fd); }
+  } catch { /* Diagnostic failure must not replace the original exception. */ }
+});
 const expectedElectron = development
   ? JSON.parse(fs.readFileSync(path.join(root, "node_modules", "electron", "package.json"), "utf8")).version
   : applicationMetadata.equinoxElectronVersion;
