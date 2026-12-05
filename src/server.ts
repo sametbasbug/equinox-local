@@ -2653,7 +2653,7 @@ async function getAssistantTaskSnapshot(){
     task:task?{taskId:task.taskId,title:task.title,objective:task.objective,context:task.context??null,status:task.status,
       checkpointRevision:task.checkpointRevision,plan:task.plan??null,next:task.next,completed:task.completed.slice(-8),
       completedCount:task.completed.length,updatedAt:task.updatedAt,continuation:task.continuation,
-      freshResume:task.freshResume,humanInputPending:Boolean(task.humanInput),
+      freshResume:task.freshResume,chatBinding:task.chatBinding,humanInputPending:Boolean(task.humanInput),
       humanStep:task.humanStep??null,
       steering:task.steering??null,
       admission:task.admission??null,
