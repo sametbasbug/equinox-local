@@ -32,6 +32,7 @@ function openProviderAuthentication(parent: BrowserWindow, isolated: Session, la
   popup.setMenuBarVisibility(false);
   const provider = new WebContentsView({webPreferences:{session:isolated,sandbox:true,contextIsolation:true,nodeIntegration:false,
     nodeIntegrationInWorker:false,nodeIntegrationInSubFrames:false,webviewTag:false,webSecurity:true,allowRunningInsecureContent:false,devTools:false}});
+  const authContents = provider.webContents;
   const header = 90;
   let closed = false;
   let busy = false;
@@ -60,42 +61,42 @@ function openProviderAuthentication(parent: BrowserWindow, isolated: Session, la
     if (isEmbeddedGoogleAuth(url)) warnGoogleRestriction(popup,language);
     return false;
   };
-  provider.webContents.setWindowOpenHandler(({url})=>{
-    if (navigateAllowed(url)) void provider.webContents.loadURL(url).catch(()=>{});
+  authContents.setWindowOpenHandler(({url})=>{
+    if (navigateAllowed(url)) void authContents.loadURL(url).catch(()=>{});
     return {action:"deny"};
   });
-  provider.webContents.on("will-navigate",(event,url)=>{if(!navigateAllowed(url))event.preventDefault();});
-  provider.webContents.on("will-redirect",(event,url)=>{if(!navigateAllowed(url))event.preventDefault();});
-  provider.webContents.on("did-start-navigation",({isMainFrame,isSameDocument})=>{
+  authContents.on("will-navigate",(event,url)=>{if(!navigateAllowed(url))event.preventDefault();});
+  authContents.on("will-redirect",(event,url)=>{if(!navigateAllowed(url))event.preventDefault();});
+  authContents.on("did-start-navigation",({isMainFrame,isSameDocument})=>{
     if(isMainFrame&&!isSameDocument){documentGeneration++;committedOrigin="";updateHeader("");}
   });
   const commit = (url: string) => {
     committedOrigin = admitted(url) ? new URL(url).origin : "";
     updateHeader(committedOrigin);
   };
-  provider.webContents.on("did-navigate",(_event,url)=>commit(url));
-  provider.webContents.on("did-navigate-in-page",(_event,url,isMainFrame)=>{if(isMainFrame)commit(url);});
-  provider.webContents.on("did-fail-load",(_event,code,_description,_url,isMainFrame)=>{
+  authContents.on("did-navigate",(_event,url)=>commit(url));
+  authContents.on("did-navigate-in-page",(_event,url,isMainFrame)=>{if(isMainFrame)commit(url);});
+  authContents.on("did-fail-load",(_event,code,_description,_url,isMainFrame)=>{
     if(isMainFrame&&code!==-3){committedOrigin="";updateHeader("",blocked);}
   });
   // A return to the genuine signed-in workspace is a positive success signal;
   // absence of a guest form alone does not prove authentication.
   const inspect = async () => {
-    if (busy||closed||provider.webContents.isDestroyed()||committedOrigin!==CHATGPT) return;
-    const url=provider.webContents.getURL();
+    if (busy||closed||authContents.isDestroyed()||committedOrigin!==CHATGPT) return;
+    const url=authContents.getURL();
     if(!isChatGPTOrigin(url)||/^\/auth(?:\/|$)/u.test(new URL(url).pathname))return;
     const generation=documentGeneration;
     busy=true;
     try {
-      const ready=await provider.webContents.executeJavaScriptInIsolatedWorld(1002,[{code:`Boolean(document.querySelector('#app-shell-sidebar') && document.querySelector('form[data-chatgpt-composer]:not([data-logged-out])') && !document.querySelector('form[data-logged-out]'))`}]);
-      if(ready===true&&!closed&&generation===documentGeneration&&provider.webContents.getURL()===url)popup.close();
+      const ready=await authContents.executeJavaScriptInIsolatedWorld(1002,[{code:`Boolean(document.querySelector('#app-shell-sidebar') && document.querySelector('form[data-chatgpt-composer]:not([data-logged-out])') && !document.querySelector('form[data-logged-out]'))`}]);
+      if(ready===true&&!closed&&!authContents.isDestroyed()&&generation===documentGeneration&&authContents.getURL()===url)popup.close();
     }catch{/* document may be navigating */}finally{busy=false;}
   };
   const timer=setInterval(()=>{void inspect();},350);timer.unref();
-  provider.webContents.on("did-finish-load",()=>{void inspect();});
+  authContents.on("did-finish-load",()=>{void inspect();});
   popup.once("closed",()=>{
     closed=true;clearInterval(timer);
-    if(!provider.webContents.isDestroyed())provider.webContents.close();
+    if(!authContents.isDestroyed())authContents.close();
     onClose();
   });
   // Static trusted chrome. Provider web contents never share its renderer,
@@ -104,9 +105,9 @@ function openProviderAuthentication(parent: BrowserWindow, isolated: Session, la
   :root{color-scheme:light dark;--bg:#f1f4fa;--surface:#fff;--text:#181a29;--muted:#61677b;--border:#e2e6ef;--accent:#6546b5}@media(prefers-color-scheme:dark){:root{--bg:#20222e;--surface:#161822;--text:#f0f1f7;--muted:#a7aabd;--border:#393c4a;--accent:#b6a6ff}}
   *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:13px system-ui,sans-serif;padding:9px 16px;border-bottom:1px solid var(--border);height:90px;overflow:hidden}.label{font-size:11px;font-weight:650;letter-spacing:.06em;color:var(--accent);margin-bottom:5px}.address{background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:7px 10px;font:600 13px ui-monospace,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.note{color:var(--muted);font-size:11px;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style><body><div class="label">${tr?"EQUINOX • GİRİŞ":"EQUINOX • AUTHENTICATION"}</div><div class="address" id="origin">${loading}</div><div class="note">${tr?"Adres uygulama tarafından gösterilir. Giriş formu OpenAI'ye aittir.":"Address shown by Equinox. The sign-in form belongs to OpenAI."}</div></body></html>`;
   void popup.loadURL("data:text/html;charset=utf-8,"+encodeURIComponent(html)).then(()=>{
-    if(closed||popup.isDestroyed())return;
+    if(closed||popup.isDestroyed()||authContents.isDestroyed())return;
     popup.contentView.addChildView(provider);resize();popup.show();
-    void provider.webContents.loadURL(SIGN_IN_URL).catch(()=>{if(!closed)updateHeader("",blocked);});
+    void authContents.loadURL(SIGN_IN_URL).catch(()=>{if(!closed)updateHeader("",blocked);});
   }).catch(()=>{if(!popup.isDestroyed())popup.close();});
   return popup;
 }
@@ -1670,6 +1671,18 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       spellcheck: true, devTools: false, backgroundThrottling:false,
     },
   });
+  const providerContents = view.webContents;
+  let disposed = false;
+  const diagnosticTimers = new Set<ReturnType<typeof setTimeout>>();
+  function scheduleDiagnostic(callback: () => void, delay: number) {
+    if (disposed || providerContents.isDestroyed()) return;
+    const timer = setTimeout(() => {
+      diagnosticTimers.delete(timer);
+      if (!disposed && !providerContents.isDestroyed()) callback();
+    }, delay);
+    diagnosticTimers.add(timer);
+    timer.unref();
+  }
   view.setBorderRadius(0);
   // Only this exact provider view can request a basic clipboard write or an
   // audio-only microphone grant. No camera, screen capture, clipboard read,
@@ -1694,7 +1707,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
         buttons: language === "tr" ? ["İzin ver", "Vazgeç"] : ["Allow", "Cancel"],
         defaultId: 1, cancelId: 1, noLink: true,
       });
-      microphoneGranted = response === 0 && !win.isDestroyed() && !view.webContents.isDestroyed();
+      microphoneGranted = response === 0 && !win.isDestroyed() && !providerContents.isDestroyed();
       return microphoneGranted;
     } catch {
       return false;
@@ -1703,7 +1716,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     }
   };
   const isProviderView = (contents: { id: number } | null, origin: string): boolean =>
-    contents?.id === view.webContents.id && isChatGPTOrigin(origin);
+    !disposed && !providerContents.isDestroyed() && contents?.id === providerContents.id && isChatGPTOrigin(origin);
   const checkPermission:ProviderPermissionCheck=(contents, permission, requestingOrigin, details) => {
     if (options.worker || !isProviderView(contents, requestingOrigin)) return false;
     if (permission === "clipboard-sanitized-write") return true;
@@ -1734,7 +1747,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
         buttons: language === "tr" ? ["İzin ver", "Vazgeç"] : ["Allow", "Cancel"],
         defaultId: 1, cancelId: 1, noLink: true,
       }).then(({ response }) => {
-        const accepted = response === 0 && !win.isDestroyed() && !view.webContents.isDestroyed();
+        const accepted = response === 0 && !win.isDestroyed() && !providerContents.isDestroyed();
         if (accepted) approvedFileWrites.add(file);
         reply(accepted);
       }).catch(() => reply(false));
@@ -1748,7 +1761,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     }
     void askMicrophonePermission().then(reply).catch(() => reply(false));
   };
-  const contentsId=view.webContents.id;
+  const contentsId=providerContents.id;
   providerPermissions.set(contentsId,{check:checkPermission,request:requestPermission});
   isolated.setPermissionCheckHandler((contents,...args)=>providerPermissions.get(contents?.id??-1)?.check(contents,...args)??false);
   isolated.setPermissionRequestHandler((contents,permission,reply,details)=>{
@@ -1794,9 +1807,9 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   // their existing viewport size, but attach only for presentation.
   const detachHiddenViews = process.platform === "darwin";
   if (!detachHiddenViews) { win.contentView.addChildView(view); attached = true; }
-  const continuity = createNativeChatContinuity(win, view.webContents, () => chatVisible, onBudget,options.worker===true,options.savedIdentity,options.onTabState,options.reviewer===true);
+  const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible, onBudget,options.worker===true,options.savedIdentity,options.onTabState,options.reviewer===true);
   const syncViewBackground = () => {
-    if (!view.webContents.isDestroyed()) view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#161822" : "#f8faff");
+    if (!providerContents.isDestroyed()) view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#161822" : "#f8faff");
   };
   syncViewBackground();
   nativeTheme.on("updated", syncViewBackground);
@@ -1828,7 +1841,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     if (authWindow && !authWindow.isDestroyed()) { authWindow.focus(); return; }
     authWindow = openProviderAuthentication(win, isolated, language, () => {
       authWindow = null;
-      if (!disposed && !win.isDestroyed() && !view.webContents.isDestroyed()) openProvider();
+      if (!disposed && !win.isDestroyed() && !providerContents.isDestroyed()) openProvider();
     });
   };
   let workerPinnedUrl=options.worker?options.initialUrl??null:null;
@@ -1839,15 +1852,15 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
         (workerPinnedUrl?url.origin+url.pathname.replace(/\/$/u,"")===workerPinnedUrl:url.pathname==="/"||/^\/c\/[A-Za-z0-9-]{8,160}\/?$/u.test(url.pathname));
     }catch{return false;}
   }
-  view.webContents.setWindowOpenHandler(({ url }) => {
+  providerContents.setWindowOpenHandler(({ url }) => {
     if(options.worker)return {action:"deny"};
     if (url === SIGN_IN_URL) { openAuthentication(); return {action:"deny"}; }
     if (isEmbeddedGoogleAuth(url)) warnGoogleRestriction(win, language);
-    else if (admitted(url)) void view.webContents.loadURL(url).catch(() => {});
+    else if (admitted(url)) void providerContents.loadURL(url).catch(() => {});
     else offerExternalLink(url);
     return { action: "deny" };
   });
-  view.webContents.on("will-navigate", (event, url) => {
+  providerContents.on("will-navigate", (event, url) => {
     if(options.worker&&!workerRouteAllowed(url)){event.preventDefault();return;}
     if (url === SIGN_IN_URL) { event.preventDefault(); openAuthentication(); return; }
     if (admitted(url)) return;
@@ -1857,7 +1870,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   });
   // A redirect is not an intentional external-link click. Block it without
   // showing an external-launch prompt.
-  view.webContents.on("will-redirect", (event, url) => {
+  providerContents.on("will-redirect", (event, url) => {
     if (options.worker?!workerRouteAllowed(url):!admitted(url)) {
       event.preventDefault();
       if (!options.worker&&isEmbeddedGoogleAuth(url)) warnGoogleRestriction(win, language);
@@ -1875,20 +1888,20 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   let preparingReveal = false;
   let revealTimeout: ReturnType<typeof setTimeout> | undefined;
   const syncSignInGate = async () => {
-    if (view.webContents.isDestroyed() || !isChatGPTOrigin(view.webContents.getURL())) return;
+    if (disposed || providerContents.isDestroyed() || !isChatGPTOrigin(providerContents.getURL())) return;
     const code = "(" + renderAssistantSignInGate.toString() + ")(" + JSON.stringify(language) + "," + JSON.stringify(accent) + ")";
-    await view.webContents.executeJavaScriptInIsolatedWorld(1002, [{code}]).catch(() => {});
+    await providerContents.executeJavaScriptInIsolatedWorld(1002, [{code}]).catch(() => {});
   };
   const applyIdentity = async (visible = chatVisible, navigationURL?: string): Promise<boolean> => {
-    if (view.webContents.isDestroyed()) return false;
-    const url = navigationURL ?? view.webContents.getURL();
+    if (disposed || providerContents.isDestroyed()) return false;
+    const url = navigationURL ?? providerContents.getURL();
     if (!isChatGPTOrigin(url)) return admitted(url);
     decoratedPath = visible ? new URL(url).pathname : null;
     const update = decoratedPath === null ? null : { identity, language, accent, composition, pathname: decoratedPath };
     const revision = ++decorationGeneration;
     const code = "(" + decorateProviderIdentity.toString() + ")(" + JSON.stringify(update) + "," + revision + ");"
       + (update ? "window.__equinoxDecoration?.generation===" + revision + " && location.pathname===" + JSON.stringify(update.pathname) + " && document.documentElement.hasAttribute('data-equinox-workspace')" : "true");
-    const decorated = view.webContents.executeJavaScriptInIsolatedWorld(1002, [{code}]).then(value => value === true, () => false);
+    const decorated = providerContents.executeJavaScriptInIsolatedWorld(1002, [{code}]).then(value => value === true, () => false);
     let activityReady = Promise.resolve(true);
     // Settings, Control Center and minimize temporarily detach the same
     // provider view. Its route-local activity must survive that transition.
@@ -1898,27 +1911,27 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       const recording=history?.status().enabled===true&&history.status().available;
       const activityCode = "(" + decorateNativeToolActivity.toString() + ")(" + JSON.stringify({pathname:update.pathname,language:update.language,recording}) + "," + revision + ");"
         + (recording ? "if(location.pathname===" + JSON.stringify(update.pathname) + "){window.__equinoxRunTimeline?.restore(" + JSON.stringify(history!.read(update.pathname)) + ");}" : "");
-      activityReady = view.webContents.executeJavaScriptInIsolatedWorld(1002, [{code:activityCode}]).then(() => true, () => false);
+      activityReady = providerContents.executeJavaScriptInIsolatedWorld(1002, [{code:activityCode}]).then(() => true, () => false);
     }
     if (diagnoseActivity && update) {
       // Source-only bounded aggregate diagnostics, never tool or chat contents.
-      setTimeout(() => {
-        if (view.webContents.isDestroyed() || decorationGeneration !== revision || !chatVisible) return;
-        void view.webContents.executeJavaScriptInIsolatedWorld(1002, [{code:"window.__equinoxRunTimeline?.inspect() ?? null"}]).then((value: unknown) => {
-          if (!value || typeof value !== "object") return;
+      scheduleDiagnostic(() => {
+        if (decorationGeneration !== revision || !chatVisible) return;
+        void providerContents.executeJavaScriptInIsolatedWorld(1002, [{code:"window.__equinoxRunTimeline?.inspect() ?? null"}]).then((value: unknown) => {
+          if (disposed || providerContents.isDestroyed() || !value || typeof value !== "object") return;
           const sample = value as Record<string, unknown>;
           const keys = ["frames","candidates","requests","replies","accepted"];
           if (!keys.every(key => Number.isSafeInteger(sample[key]) && Number(sample[key]) >= 0 && Number(sample[key]) <= 10000)) return;
           if (Number(sample.frames) > 0) console.info("[Equinox Native Activity]", JSON.stringify(Object.fromEntries(keys.map(key => [key, sample[key]]))));
         }).catch(() => {});
-      }, 20_000).unref();
+      }, 20_000);
     }
     const [identityReady] = await Promise.all([decorated, activityReady]);
     if (diagnoseActivity && update && identityReady) {
-      setTimeout(() => {
-        if (view.webContents.isDestroyed() || decorationGeneration !== revision || !chatVisible) return;
-        void view.webContents.executeJavaScriptInIsolatedWorld(1002,[{code:"(" + inspectAssistantLayout.toString() + ")()"}]).then(value=>{
-          if (!value || (value.surface !== "home" && value.surface !== "thread") || layoutDiagnostics.has(value.surface)) return;
+      scheduleDiagnostic(() => {
+        if (decorationGeneration !== revision || !chatVisible) return;
+        void providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:"(" + inspectAssistantLayout.toString() + ")()"}]).then(value=>{
+          if (disposed || providerContents.isDestroyed() || !value || (value.surface !== "home" && value.surface !== "thread") || layoutDiagnostics.has(value.surface)) return;
           const serialized = JSON.stringify(value);
           if (serialized.length > 18000) return;
           layoutDiagnostics.add(value.surface);
@@ -1931,56 +1944,55 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
             try { await handle.writeFile(serialized, "utf8"); } finally { await handle.close(); }
           })().catch(()=>{});
         }).catch(()=>{});
-      }, 3_000).unref();
+      }, 3_000);
     }
     return identityReady && decorationGeneration === revision;
   };
-  view.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+  providerContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
     if (isMainFrame) {onBudget(null);onConversationChanged();}
     if (isMainFrame && isChatGPTOrigin(url)) {
       void syncSignInGate();
       if (chatVisible && new URL(url).pathname !== decoratedPath) applyIdentity(true, url);
     }
   });
-  view.webContents.on("dom-ready", () => {
-    if (!view.webContents.isDestroyed() && isChatGPTOrigin(view.webContents.getURL())) {
+  providerContents.on("dom-ready", () => {
+    if (!providerContents.isDestroyed() && isChatGPTOrigin(providerContents.getURL())) {
       const style = Promise.all([
-        view.webContents.insertCSS(STYLE),
-        view.webContents.insertCSS(LAYOUT_STYLE, {cssOrigin:"user"}),
+        providerContents.insertCSS(STYLE),
+        providerContents.insertCSS(LAYOUT_STYLE, {cssOrigin:"user"}),
       ]).then(async () => { await syncSignInGate(); return true; }).catch(() => false);
       providerStyleReady = style;
       // DOM readiness and the current document's CSS are sufficient.
       // Waiting for every subresource or comparing an exact SPA URL can
       // strand an already interactive document in the loading screen.
       void style.then(ready => {
-        if (!view.webContents.isDestroyed() && loadState === "loading" && providerStyleReady === style && isChatGPTOrigin(view.webContents.getURL()))
+        if (!providerContents.isDestroyed() && loadState === "loading" && providerStyleReady === style && isChatGPTOrigin(providerContents.getURL()))
           setLoadState(ready ? "ready" : "failed");
       });
     }
   });
-  view.webContents.on("did-finish-load", () => {
-    if (view.webContents.isDestroyed() || loadState !== "loading") return;
-    const loaded = view.webContents.getURL();
+  providerContents.on("did-finish-load", () => {
+    if (providerContents.isDestroyed() || loadState !== "loading") return;
+    const loaded = providerContents.getURL();
     if (admitted(loaded) && !isChatGPTOrigin(loaded)) setLoadState("ready");
   });
-  view.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+  providerContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame) {onBudget(null);onConversationChanged();}
     if (isMainFrame && !isSameDocument) {
       beginLoading();
     }
   });
-  view.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
+  providerContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
     if (isMainFrame && errorCode !== -3) setLoadState(errorCode === -106 ? "offline" : "failed");
   });
-  view.webContents.on("render-process-gone", () => setLoadState("failed"));
-  let disposed = false;
-  const canReveal = () => !disposed && !win.isDestroyed() && !view.webContents.isDestroyed() &&
+  providerContents.on("render-process-gone", () => setLoadState("failed"));
+  const canReveal = () => !disposed && !win.isDestroyed() && !providerContents.isDestroyed() &&
     Boolean(bounds && loadState === "ready" && win.isVisible() && !win.isMinimized());
   const reportedLoadState = (): EmbeddedChatLoadState =>
     bounds && loadState === "ready" && !chatVisible ? "loading" : loadState;
 
   function syncVisibility() {
-    if (disposed || win.isDestroyed() || view.webContents.isDestroyed()) return;
+    if (disposed || win.isDestroyed() || providerContents.isDestroyed()) return;
     if (!canReveal()) {
       const hadPresentation = chatVisible || preparingReveal;
       ++revealGeneration;
@@ -1988,7 +2000,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       preparingReveal = false;
       chatVisible = false;
       onBudget(null);
-      const wasFocused = view.webContents.isFocused();
+      const wasFocused = providerContents.isFocused();
       view.setVisible(false);
       if (detachHiddenViews && attached) {
         win.contentView.removeChildView(view);
@@ -2010,7 +2022,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     }
     preparingReveal = true;
     const revision = ++revealGeneration;
-    const url = view.webContents.getURL();
+    const url = providerContents.getURL();
     const presentation = { identity, accent, language, composition };
     onLoadState("loading");
     // A stalled renderer must offer the existing Retry state rather than
@@ -2027,7 +2039,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       clearTimeout(revealTimeout);
       // Route/identity changes during preparation invalidate this reveal.
       // A later hide must never be undone by an older asynchronous result.
-      if (url !== view.webContents.getURL() || presentation.identity !== identity ||
+      if (url !== providerContents.getURL() || presentation.identity !== identity ||
           presentation.accent !== accent || presentation.language !== language || presentation.composition !== composition) {
         preparingReveal = false;
         syncVisibility();
@@ -2052,11 +2064,12 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     setLoadState("loading");
     // A stalled navigation or stylesheet install must expose Retry.
     loadTimeout = setTimeout(() => {
-      if (!disposed && loadState === "loading") setLoadState("failed");
+      if (!disposed && !providerContents.isDestroyed() && loadState === "loading") setLoadState("failed");
     }, 30_000);
     loadTimeout.unref();
   }
   function setLoadState(value: EmbeddedChatLoadState) {
+    if (disposed || providerContents.isDestroyed()) return;
     if (value !== "loading") clearTimeout(loadTimeout);
     if (loadState === value) return;
     loadState = value;
@@ -2069,14 +2082,15 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   let historyDiagnostic={polls:0,observed:0,owned:0,retained:0,queued:0,recording:false,errors:0,progressHook:0,progressPublic:0,progressSaved:0,progressRestored:0};
   const historyTimer=setInterval(async()=>{
     if(historyBusy||!chatVisible||disposed||!history?.status().enabled||!history.status().available||
-       view.webContents.isDestroyed()||!isChatGPTOrigin(view.webContents.getURL()))return;
+       providerContents.isDestroyed()||!isChatGPTOrigin(providerContents.getURL()))return;
     historyBusy=true;
-    const pathname=new URL(view.webContents.getURL()).pathname;
+    const pathname=new URL(providerContents.getURL()).pathname;
     const epoch=history.epoch();
     try{
-      const reply=await view.webContents.executeJavaScriptInIsolatedWorld(1002,[{code:"window.__equinoxRunTimeline?.take() ?? null"}]) as unknown;
+      const reply=await providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:"window.__equinoxRunTimeline?.take() ?? null"}]) as unknown;
+      if(disposed || providerContents.isDestroyed())return;
       if(diagnoseActivity)try{
-        const raw=await view.webContents.executeJavaScriptInIsolatedWorld(1002,[{code:'document.documentElement?.getAttribute("data-equinox-progress-counts") ?? null'}]) as unknown;
+        const raw=await providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:'document.documentElement?.getAttribute("data-equinox-progress-counts") ?? null'}]) as unknown;
         if(typeof raw==="string"&&raw.length<=40){
           const values=JSON.parse(raw);
           if(Array.isArray(values)&&values.length===3&&values.every(n=>Number.isSafeInteger(n)&&n>=0&&n<=240)){
@@ -2086,7 +2100,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       }catch{/* optional counters only */}
       if(typeof reply!=="string"||reply.length>10_000_000)return;
       const value=JSON.parse(reply) as {pathname?:unknown;items?:unknown;recording?:unknown;observed?:unknown;owned?:unknown;retained?:unknown};
-      if(value?.pathname===pathname&&isChatGPTOrigin(view.webContents.getURL())&&new URL(view.webContents.getURL()).pathname===pathname){
+      if(!disposed&&!providerContents.isDestroyed()&&value?.pathname===pathname&&isChatGPTOrigin(providerContents.getURL())&&new URL(providerContents.getURL()).pathname===pathname){
         if(diagnoseActivity){
           const count=(n:unknown)=>Number.isSafeInteger(n)&&Number(n)>=0&&Number(n)<=10000?Number(n):0;
           historyDiagnostic={...historyDiagnostic,polls:Math.min(10000,historyDiagnostic.polls+1),observed:count(value.observed),
@@ -2105,6 +2119,8 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     ++revealGeneration;
     clearTimeout(revealTimeout);
     clearTimeout(loadTimeout);
+    for (const timer of diagnosticTimers) clearTimeout(timer);
+    diagnosticTimers.clear();
     if (authWindow && !authWindow.isDestroyed()) authWindow.close();
     chatVisible = false;
     clearInterval(historyTimer);
@@ -2119,13 +2135,14 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     providerDownloads.delete(contentsId);
     win.removeListener("closed",dispose);
     if (attached && !win.isDestroyed()) win.contentView.removeChildView(view);
-    if (!view.webContents.isDestroyed()) view.webContents.close();
+    if (!providerContents.isDestroyed()) providerContents.close();
   };
   win.once("closed", dispose);
   const initialUrl=options.initialUrl??CHATGPT+"/";
   const openProvider = () => {
+    if (disposed || providerContents.isDestroyed()) return;
     beginLoading();
-    void view.webContents.loadURL(workerPinnedUrl??initialUrl).catch((error: NodeJS.ErrnoException) => {
+    void providerContents.loadURL(workerPinnedUrl??initialUrl).catch((error: NodeJS.ErrnoException) => {
       // did-fail-load owns Chromium's confirmed network errors. An aborted
       // navigation can belong to a newer provider page, e.g. sign-in.
       if (error.code !== "ERR_ABORTED" && loadState === "loading") setLoadState("failed");
@@ -2144,7 +2161,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     },
     workerContinuity:continuity,
     pinWorkerConversation(url:string){if(options.worker&&workerRouteAllowed(url))workerPinnedUrl=url;},
-    contents:view.webContents,
+    contents:providerContents,
     returnToConversation:continuity.returnToConversation,
     currentTaskIdentity:continuity.currentTaskIdentity,
     captureBrainReview:continuity.captureBrainReview,
@@ -2152,8 +2169,8 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     historyDiagnostics(): typeof historyDiagnostic { return {...historyDiagnostic}; },
     refreshHistory(): void { if(chatVisible)applyIdentity(); },
     async discardHistoryPending(clearRestored=false): Promise<void> {
-      if(!view.webContents.isDestroyed()&&isChatGPTOrigin(view.webContents.getURL()))
-        await view.webContents.executeJavaScriptInIsolatedWorld(1002,[{code:"window.__equinoxRunTimeline?.discardPending("+JSON.stringify(clearRestored)+")"}]).catch(()=>{});
+      if(!providerContents.isDestroyed()&&isChatGPTOrigin(providerContents.getURL()))
+        await providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:"window.__equinoxRunTimeline?.discardPending("+JSON.stringify(clearRestored)+")"}]).catch(()=>{});
     },
     setComposition(value: HomeComposition): void { composition = value; if (chatVisible) applyIdentity(); },
     setLanguage(value: "en" | "tr"): void { language = value; if (chatVisible) { void syncSignInGate(); applyIdentity(); } },
@@ -2161,7 +2178,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     setAccent(value: string): void { accent = value; if (chatVisible) { void syncSignInGate(); applyIdentity(); } },
     async requestMicrophone(): Promise<boolean> {
       const granted = await askMicrophonePermission();
-      if (granted && !view.webContents.isDestroyed()) view.webContents.reload();
+      if (granted && !disposed && !providerContents.isDestroyed()) providerContents.reload();
       return granted;
     },
     dispose,
