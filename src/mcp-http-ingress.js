@@ -60,7 +60,7 @@ async function readBody(req) {
     }
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-export async function startMcpHttpIngress(createMcp, token) {
+export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
     if (!/^[a-f0-9]{64}$/u.test(token))
         throw new Error("Invalid private tunnel token.");
     const key = Buffer.from(token);
@@ -96,6 +96,26 @@ export async function startMcpHttpIngress(createMcp, token) {
             fail(res, 405, "Method not allowed.");
             return;
         }
+        // A completed tool invocation does not imply its HTTP response reached
+        // the tunnel. Record only anomalous authenticated POST outcomes, once,
+        // without payloads, identities, or introducing a retry/restart policy.
+        const started = performance.now();
+        let phase = "validation", reported = false;
+        const report = (status) => {
+            if (reported || closed)
+                return;
+            reported = true;
+            try {
+                void Promise.resolve(onTransportIssue?.({ status, phase,
+                    durationMs: Math.max(0, Math.round(performance.now() - started)),
+                    httpStatus: res.headersSent ? res.statusCode : null })).catch(() => { });
+            }
+            catch { /* Diagnostics do not affect delivery. */ }
+        };
+        res.once("finish", () => { if (res.statusCode >= 400)
+            report("http_error"); });
+        res.once("close", () => { if (!res.writableFinished)
+            report("peer_disconnected"); });
         if (req.headersDistinct["x-request-id"] && !oneHeader(req, "x-request-id")) {
             fail(res, 400, "Ambiguous request identity.");
             return;
@@ -130,6 +150,7 @@ export async function startMcpHttpIngress(createMcp, token) {
         active.add(entry);
         res.once("close", onClose);
         try {
+            phase = "body";
             let body;
             try {
                 body = await readBody(req);
@@ -143,6 +164,7 @@ export async function startMcpHttpIngress(createMcp, token) {
             });
             if (closed || res.destroyed || closing)
                 return;
+            phase = "connect";
             await server.connect(transport);
             if (closing || closed || res.destroyed) {
                 await server.close().catch(() => { });
@@ -151,6 +173,7 @@ export async function startMcpHttpIngress(createMcp, token) {
             // The SDK JSON response promise may remain pending after a peer
             // disconnect. Race it with our explicit close, not a wall-clock tool
             // deadline that would interrupt legitimate long-running operations.
+            phase = "dispatch";
             await Promise.race([transport.handleRequest(req, res, body), disconnected]);
         }
         finally {

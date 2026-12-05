@@ -3600,7 +3600,10 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                     return server.connect(transport);
                 if (!process.send)
                     throw new Error("Private HTTP MCP requires its owned supervisor.");
-                httpIngress = await startMcpHttpIngress(createMcpSession, httpToken);
+                httpIngress = await startMcpHttpIngress(createMcpSession, httpToken, issue => runtimeObservability.record({
+                    component: "mcp-transport", type: "mcp.http_transport_issue", severity: "warn", status: issue.status,
+                    message: "Private HTTP MCP response did not complete normally", details: issue,
+                }));
                 process.send({ type: "equinox-mcp-http-ready", port: httpIngress.port });
             },
             shutdown: shutdownLocalResources,
