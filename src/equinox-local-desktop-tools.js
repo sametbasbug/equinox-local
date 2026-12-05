@@ -399,7 +399,10 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                     catch (error) {
                         if (!focusReceipt)
                             throw error;
-                        const note = "Window focus completed, but the subsequent capture was unavailable. Observe the window separately; focus was not repeated.";
+                        const message = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
+                        const guidance = /axElementNotFound|accessible window for PID|AX tree incomplete|accessibility element for window ID/u.test(message)
+                            ? "\n" + unavailableWindowGuidance : "";
+                        const note = "Window focus completed, but the subsequent capture was unavailable. Observe the window separately; focus was not repeated.\nCapture error: " + message + guidance;
                         return { ...focusReceipt, isError: true, content: [{ type: "text", text: note }, ...(focusReceipt.content ?? [])], structuredContent: { text: note + "\n\n" + extractTextContent(focusReceipt) } };
                     }
                     if (isPeekaboo && operation === "window" && args.action === "list" && extractTextContent(normalized).includes("pixels_only (no_matching_accessibility_window")) {

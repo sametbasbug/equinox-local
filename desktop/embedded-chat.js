@@ -1903,8 +1903,14 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     let attached = false;
     const [initialWidth = 980, initialHeight = 700] = win.getContentSize();
     view.setBounds({ x: 0, y: 0, width: Math.max(1, initialWidth), height: Math.max(1, initialHeight) });
-    win.contentView.addChildView(view);
-    attached = true;
+    // On macOS, a hidden attached Chromium view can still leak stale AX
+    // descendants into the host window. Keep inactive WebContents alive at
+    // their existing viewport size, but attach only for presentation.
+    const detachHiddenViews = process.platform === "darwin";
+    if (!detachHiddenViews) {
+        win.contentView.addChildView(view);
+        attached = true;
+    }
     const continuity = createNativeChatContinuity(win, view.webContents, () => chatVisible, onBudget, options.worker === true, options.savedIdentity, options.onTabState, options.reviewer === true);
     const syncViewBackground = () => {
         if (!view.webContents.isDestroyed())
@@ -2149,6 +2155,10 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             onBudget(null);
             const wasFocused = view.webContents.isFocused();
             view.setVisible(false);
+            if (detachHiddenViews && attached) {
+                win.contentView.removeChildView(view);
+                attached = false;
+            }
             if (hadPresentation)
                 void applyIdentity(false);
             if (wasFocused)

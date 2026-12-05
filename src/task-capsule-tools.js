@@ -51,6 +51,14 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         }
         return { ...projected, view: "bounded", omittedSections, historyHint: "Response exceeded transport budget. Read task_read(section=completed/next/references,offset=0,limit=16) to retrieve each omitted section; stored data is unchanged." };
     };
+    // Keep continuation identity before potentially large task history so
+    // the caller can verify the new revision even when a client clips text.
+    const continuationFirst = (value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value))
+            return value;
+        const task = value;
+        return { taskId: task.taskId, checkpointRevision: task.checkpointRevision, continuation: task.continuation, ...task };
+    };
     const terminalViewSchema = z.enum(["receipt", "context", "full"]).default("receipt").describe("Compact terminal receipt by default; context/full or task_read retrieve the preserved details.");
     const terminalView = (value, view = "receipt") => {
         if (view !== "receipt")
@@ -81,7 +89,7 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
             nextOffset: start + selected.length < items.length ? start + selected.length : null };
     };
     registerRawTool("task_checkpoint", {
-        description: "Save a durable checkpoint for long-running work. For existing tasks use mode=delta, task_id, expected_revision, newly completed items, updated context and next steps; do not resend old history. If work remains when ending this turn, set auto_continue=true to arm the next hop on the exact task/chat binding, then send a normal final response. With active Goal Mode, saving remaining work queues the next goal turn automatically. If blocked or uncertain, save with no next steps. Updating invalidates older pending continuations. The saved checkpoint survives a failed arm.",
+        description: "Save a durable checkpoint for long-running work. For existing tasks use mode=delta, task_id, expected_revision, newly completed items, updated context and next steps; do not resend old history. If work remains when ending this turn, set auto_continue=true to arm the next hop on the exact task/chat binding, then send a normal final response. With active Goal Mode, saving remaining work queues the next goal turn automatically. If blocked or uncertain, save with no next steps. Updating invalidates older pending continuations. The saved checkpoint survives a failed arm. Confirm continuation.status is armed for the returned checkpointRevision before reporting Auto Continue armed. If autoContinue.status is check_saved_state, read its error; when the task was manually resumed in a different conversation in the same context, explicitly task_rebind_chat while that conversation is generating, then arm again.",
         inputSchema: { task_id: taskIdSchema.optional(), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Use native inside Equinox Local Assistant, user in Your Browser, agent in Agent Browser; checkpointing never transfers an existing task to another context."), ...snapshotSchema, view: viewSchema, auto_continue: z.boolean().default(false).describe("Arm one bounded Auto Continue hop after saving this checkpoint; use only when work remains at turn end.") },
         annotations: { title: "Save task checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     }, async (input) => {
@@ -95,10 +103,10 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         if (!auto_continue && !goalDirected)
             return jsonResult(projectView(bound, view));
         try {
-            return jsonResult(projectView(await autoContinueController.armBound({ taskId: task.taskId, ttlMinutes: 15, ...(goalDirected ? { goalDirected, expectedRevision: goalTask.checkpointRevision } : {}), ...(snapshot.chat_context ? { preferredContext: snapshot.chat_context } : {}) }), view));
+            return jsonResult(continuationFirst(projectView(await autoContinueController.armBound({ taskId: task.taskId, ttlMinutes: 15, ...(goalDirected ? { goalDirected, expectedRevision: goalTask.checkpointRevision } : {}), ...(snapshot.chat_context ? { preferredContext: snapshot.chat_context } : {}) }), view)));
         }
         catch (error) {
-            return jsonResult({ checkpoint: projectView(await store.read(task.taskId), view), autoContinue: { status: "check_saved_state", error: (error instanceof Error ? error.message : String(error)).slice(0, 500) } });
+            return jsonResult({ autoContinue: { status: "check_saved_state", error: (error instanceof Error ? error.message : String(error)).slice(0, 500) }, checkpoint: continuationFirst(projectView(await store.read(task.taskId), view)) });
         }
     }, { capabilityDomain: "runtime" });
     registerRawTool("task_read", {
@@ -171,7 +179,7 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         description: "Arm one bounded next-turn Auto Continue for an active Task Capsule. Use chat_context native when working inside Equinox Local Assistant, user for personal Chrome, agent for Agent Browser. A saved binding must match; if the human moved the same conversation, explicitly rebind first. Without a saved binding or explicit context, resolve the existing pinned/current generating target. Every automatic hop must be armed again.",
         inputSchema: { task_id: taskIdSchema, ttl_minutes: z.number().int().min(1).max(60).default(15), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Explicit conversation context; does not silently transfer an existing task binding.") },
         annotations: { title: "Arm Auto Continue", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    }, async ({ task_id, ttl_minutes, chat_context }) => jsonResult(await autoContinueController.armBound({ taskId: task_id, ttlMinutes: ttl_minutes, ...(chat_context ? { preferredContext: chat_context } : {}) })), { capabilityDomain: "runtime" });
+    }, async ({ task_id, ttl_minutes, chat_context }) => jsonResult(continuationFirst(await autoContinueController.armBound({ taskId: task_id, ttlMinutes: ttl_minutes, ...(chat_context ? { preferredContext: chat_context } : {}) }))), { capabilityDomain: "runtime" });
     registerRawTool("continuation_cancel", {
         description: "Cancel the pending Auto Continue arm for a Task Capsule without cancelling the task.",
         inputSchema: { task_id: taskIdSchema },

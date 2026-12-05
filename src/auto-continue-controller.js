@@ -204,7 +204,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         if (matches.length !== 1) {
             if (matches.length > 1)
                 throw new Error("More than one ChatGPT tab matches the task's exact conversation; Auto Continue will not guess.");
-            throw new Error("The task's bound ChatGPT conversation is not open in the expected Browser context.");
+            throw new Error("The task's bound ChatGPT conversation is not open in the expected Browser context. If the user manually resumed this task in another conversation in the same context, use task_rebind_chat while that conversation is generating, then arm again.");
         }
         const tabId = Number(matches[0]?.id ?? matches[0]?.tabId);
         if (!Number.isInteger(tabId) || tabId < 1)
