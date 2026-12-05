@@ -60,7 +60,10 @@ export async function selectNativeWorkerModel(modelChoice:string,effortLevel:num
           if(!match)return [];
           parent=match;resolved.push(match);
         }
-        return resolved.reverse().slice(0,40);
+        // The current closed reasoning trigger nests its evaluated model
+        // catalog 44 ancestors up. Keep a finite bound, but do not truncate
+        // the real owner chain before reaching its committed selection.
+        return resolved.reverse().slice(0,128);
       }
       path.push(current);
     }
@@ -138,7 +141,12 @@ export async function selectNativeWorkerModel(modelChoice:string,effortLevel:num
     for(let i=0;i<20&&!menu()&&safe();i++)await pause(60);
     const unchanged=()=>{
       const next=trigger();
-      return next.length===1&&JSON.stringify(before)===JSON.stringify(selection())&&next[0]!.getAttribute("data-selected-reasoning-effort")===nativeBefore?next[0]!:null;
+      const after=selection();
+      // Reference behavior: hydration from unreadable to readable is not
+      // proof of a selection mutation. A known drift or native effort change
+      // stops fallback input; do not repeat it on a different selection.
+      const changed=before&&after&&(before.label!==after.label||before.model!==after.model||before.effort!==after.effort);
+      return next.length===1&&!changed&&next[0]!.getAttribute("data-selected-reasoning-effort")===nativeBefore?next[0]!:null;
     };
     if(!menu()&&ready()){
       if(anchor?.getAttribute("aria-expanded")==="true"){pickerFailure="picker-unmounted";return false;}
@@ -193,10 +201,17 @@ export async function selectNativeWorkerModel(modelChoice:string,effortLevel:num
     if(trigger().length!==1)return triggerFailure();
     if(!safe())return "deadline";
     if(!ready())return "context";
+    const matchesRequested=(state:ReturnType<typeof selection>)=>state?.label===modelChoice&&(effortLevel===null||state.effort===effortLevel);
     const passive=selection();
-    if(passive?.label===modelChoice&&effortLevel===null)return "confirmed";
+    if(matchesRequested(passive))return "confirmed";
     let phase=await reveal();
-    if(phase!=="confirmed")return phase;
+    if(phase!=="confirmed"){
+      // Some native trigger actions can change the selection without mounting
+      // a popup. As in the reference, accept only an exact fresh proof of the
+      // requested selection; never toggle again after proven drift.
+      if(phase==="picker-trigger-changed"&&matchesRequested(selection()))return "confirmed";
+      return phase;
+    }
     let rows=choices().filter(row=>named(row));
     if(rows.length!==1)return "choice";
     if(rows[0]!.getAttribute("aria-checked")!=="true"){key(rows[0]!,"Enter");await pause(190);}
@@ -239,5 +254,5 @@ export async function selectNativeWorkerModel(modelChoice:string,effortLevel:num
   if(result!=="confirmed")return result;
   if(!ready())return "context";
   const final=selection();
-  return final&&final.label!==modelChoice?"selection":final&&effortLevel!==null&&final.effort!==null&&final.effort!==effortLevel?"effort":result;
+  return !final||final.label!==modelChoice?"selection":effortLevel!==null&&final.effort!==effortLevel?"effort":result;
 }
