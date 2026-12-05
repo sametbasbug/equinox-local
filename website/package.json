@@ -22,5 +22,6 @@
     "miniflare": {
       "sharp": "0.35.6"
     }
-  }
+  },
+  "packageManager": "npm@11.21.3"
 }
