@@ -462,8 +462,9 @@ export function createRuntimeObservability({
     const latestByHealthKey = new Map<string, StoredEvent>();
     for (const event of events) {
       // Failed commands launched by the user are diagnostics/workload outcomes,
-      // not failures of the Equinox Local runtime itself.
-      if (event.component === "harness" || (event.component === "process" && event.type === "process.crashed")) continue;
+      // not failures of the Equinox Local runtime itself. A known modern
+      // discovery rejection is protocol negotiation, not a transport recovery.
+      if (event.component === "harness" || (event.component === "process" && event.type === "process.crashed") || event.type === "mcp.legacy_discovery_probe") continue;
       latestByHealthKey.set(healthKeyForEvent(event), event);
     }
 

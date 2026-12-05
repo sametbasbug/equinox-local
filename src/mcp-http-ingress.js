@@ -182,13 +182,26 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
                 fail(res, 400, "Invalid or oversized MCP request.");
                 return;
             }
+            // The official tunnel's Go SDK 1.7 tries the 2026-07-28
+            // server/discover handshake before falling back to 2025-11-25.
+            // Keep the SDK's rejection intact, but identify only this known
+            // non-mutating probe in diagnostics, not ordinary bad-version calls.
+            const discovery = body !== null && typeof body === "object" && !Array.isArray(body)
+                ? body : null;
+            const legacyDiscovery = oneHeader(req, "mcp-protocol-version") === "2026-07-28" &&
+                discovery?.jsonrpc === "2.0" && discovery.method === "server/discover" &&
+                (typeof discovery.id === "string" || typeof discovery.id === "number");
             transport = new StreamableHTTPServerTransport({
                 enableJsonResponse: true,
             });
             if (closed || res.destroyed || closing)
                 return;
             phase = "connect";
-            transport.onerror = error => { reason = sdkTransportReason(error); };
+            transport.onerror = error => {
+                reason = sdkTransportReason(error);
+                if (reason === "unsupported_protocol_version" && legacyDiscovery)
+                    reason = "legacy_discovery_probe";
+            };
             await server.connect(transport);
             if (closing || closed || res.destroyed) {
                 await server.close().catch(() => { });

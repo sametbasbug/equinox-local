@@ -2013,6 +2013,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     let accent = initialAccent;
     let bounds = null;
     let loadState = "loading";
+    let loadTimeout;
     let decorationGeneration = 0;
     let decoratedPath = null;
     let providerStyleReady = Promise.resolve(false);
@@ -2108,21 +2109,26 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     });
     view.webContents.on("dom-ready", () => {
         if (!view.webContents.isDestroyed() && isChatGPTOrigin(view.webContents.getURL())) {
-            providerStyleReady = Promise.all([
+            const style = Promise.all([
                 view.webContents.insertCSS(STYLE),
                 view.webContents.insertCSS(LAYOUT_STYLE, { cssOrigin: "user" }),
-            ]).then(async () => { await syncSignInGate(); return true; }, () => false);
+            ]).then(async () => { await syncSignInGate(); return true; }).catch(() => false);
+            providerStyleReady = style;
+            // DOM readiness and the current document's CSS are sufficient.
+            // Waiting for every subresource or comparing an exact SPA URL can
+            // strand an already interactive document in the loading screen.
+            void style.then(ready => {
+                if (!view.webContents.isDestroyed() && loadState === "loading" && providerStyleReady === style && isChatGPTOrigin(view.webContents.getURL()))
+                    setLoadState(ready ? "ready" : "failed");
+            });
         }
     });
     view.webContents.on("did-finish-load", () => {
-        if (view.webContents.isDestroyed() || loadState !== "loading" || !admitted(view.webContents.getURL()))
+        if (view.webContents.isDestroyed() || loadState !== "loading")
             return;
         const loaded = view.webContents.getURL();
-        const style = providerStyleReady;
-        void style.then(ready => {
-            if (!view.webContents.isDestroyed() && loadState === "loading" && providerStyleReady === style && view.webContents.getURL() === loaded)
-                setLoadState(ready || !isChatGPTOrigin(loaded) ? "ready" : "failed");
-        });
+        if (admitted(loaded) && !isChatGPTOrigin(loaded))
+            setLoadState("ready");
     });
     view.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
         if (isMainFrame) {
@@ -2130,8 +2136,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             onConversationChanged();
         }
         if (isMainFrame && !isSameDocument) {
-            providerStyleReady = Promise.resolve(false);
-            setLoadState("loading");
+            beginLoading();
         }
     });
     view.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
@@ -2219,7 +2224,20 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             setLoadState("failed");
         });
     }
+    function beginLoading() {
+        clearTimeout(loadTimeout);
+        providerStyleReady = Promise.resolve(false);
+        setLoadState("loading");
+        // A stalled navigation or stylesheet install must expose Retry.
+        loadTimeout = setTimeout(() => {
+            if (!disposed && loadState === "loading")
+                setLoadState("failed");
+        }, 30_000);
+        loadTimeout.unref();
+    }
     function setLoadState(value) {
+        if (value !== "loading")
+            clearTimeout(loadTimeout);
         if (loadState === value)
             return;
         loadState = value;
@@ -2280,6 +2298,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         disposed = true;
         ++revealGeneration;
         clearTimeout(revealTimeout);
+        clearTimeout(loadTimeout);
         if (authWindow && !authWindow.isDestroyed())
             authWindow.close();
         chatVisible = false;
@@ -2302,7 +2321,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     win.once("closed", dispose);
     const initialUrl = options.initialUrl ?? CHATGPT + "/";
     const openProvider = () => {
-        setLoadState("loading");
+        beginLoading();
         void view.webContents.loadURL(workerPinnedUrl ?? initialUrl).catch((error) => {
             // did-fail-load owns Chromium's confirmed network errors. An aborted
             // navigation can belong to a newer provider page, e.g. sign-in.
