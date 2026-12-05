@@ -373,6 +373,11 @@ export function buildSafePeekabooEnvironment(baseEnvironment = process.env) {
         NO_COLOR: "1",
         CLICOLOR: "0",
         PEEKABOO_ALLOW_TOOLS: PEEKABOO_ALLOWED_TOOLS.join(","),
+        // The pinned engine's verify_state has no per-call depth option.
+        // A depth of 48 resolves nested Chromium/Electron accessibility trees
+        // within the existing 50-level public bound. Keep all other native
+        // traversal limits unchanged and honor explicit shallower observations.
+        PEEKABOO_AX_MAX_DEPTH: "48",
     };
 }
 export async function resolvePeekabooBinary(baseEnvironment = process.env) {
