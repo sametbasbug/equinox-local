@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
+import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 
 type ReplaySignal = Readonly<{aborted?:boolean}>;
 type ReplayExtra = Readonly<{
   requestId?:unknown;
   sessionId?:unknown;
   signal?:ReplaySignal|null;
+  requestInfo?: {headers?:Record<string,unknown>};
 }>;
 type ReplayEvent = Readonly<{
   toolName:string;
@@ -66,7 +68,7 @@ function requestKey(toolName:string,extra:ReplayExtra|null|undefined):string|nul
   const requestId = normalizeRequestId(extra?.requestId);
   if (!requestId) return null;
   const sessionId = typeof extra?.sessionId === "string" ? extra.sessionId : "";
-  return `${toolName}\0${sessionId}\0${requestId}`;
+  return `${toolName}\0${sessionId}\0${providerRequestIdFromExtra(extra)??""}\0${requestId}`;
 }
 
 export function createMcpToolReplayGuard({
@@ -125,10 +127,16 @@ export function createMcpToolReplayGuard({
   const run = <T>({toolName,input,extra,invoke}:Invocation<T>):T|Promise<T> => {
     if (typeof invoke !== "function") throw new Error("MCP replay guard invoke callback is required.");
     const key = requestKey(toolName, extra);
-    if (!key) return invoke();
+    // Stateless HTTP has no SDK session identity. When the authenticated
+    // tunnel did not supply a usable provider workflow ID, unrelated calls
+    // must not collide on JSON-RPC IDs or identical arguments.
+    if (!key || (extra?.requestInfo && !providerRequestIdFromExtra(extra) && !extra.sessionId)) return invoke();
 
     cleanup();
-    const inputFingerprint = fingerprint(toolName, input);
+    // Identical calls in unrelated HTTP workflows must never share a
+    // result (or a mutation) merely because their arguments match.
+    const scope=providerRequestIdFromExtra(extra)??(typeof extra?.sessionId==="string"?extra.sessionId:"");
+    const inputFingerprint = fingerprint(toolName+"\0"+scope, input);
     const exact = byRequest.get(key);
     const sameFingerprint = exact?.fingerprint === inputFingerprint;
     const sameSignal = Boolean(

@@ -16,6 +16,7 @@ type Dependencies = {
   chat: {focusBinding:(binding:unknown)=>Promise<unknown>;inspectTurnIdentity: (args: JsonRecord) => Promise<any>;startTaskChat: (args: JsonRecord) => Promise<any>;deliverText: (args: JsonRecord) => Promise<any>;readFinal: (args: JsonRecord) => Promise<any>};
   assertMutationAllowed: (operation: string) => void;
   nativeChatExchange?: (input: unknown) => unknown;
+  nativeWorkerExchange?: (input: unknown) => unknown;
 };
 const MAX_REQUEST_BYTES = 256 * 1024 * 2 + 4096; // double-escaped desktop JSON envelope; decoded body remains 256 KiB
 const MAX_LEGACY_CLI_REQUEST_BYTES = 128 * 1024;
@@ -52,7 +53,7 @@ function unpack(result: any): unknown {
   return result;
 }
 
-export function createEquinoxLocalCliBridge({stateRoot, platform = process.platform, namespace = null, registry, desktop, tasks, chat, control, assertMutationAllowed, nativeChatExchange}: Dependencies) {
+export function createEquinoxLocalCliBridge({stateRoot, platform = process.platform, namespace = null, registry, desktop, tasks, chat, control, assertMutationAllowed, nativeChatExchange, nativeWorkerExchange}: Dependencies) {
   const discoveryPath = path.join(stateRoot, "cli-ipc.json");
   let server: net.Server | null = null;
   let socketPath: string | null = null;
@@ -79,6 +80,10 @@ export function createEquinoxLocalCliBridge({stateRoot, platform = process.platf
       if (!nativeChatExchange || Object.keys(input).some(key => !["token", "action", "exchange"].includes(key))) throw new Error("Unsupported native Chat exchange.");
       return {status: 200, body: {ok: true, ...nativeChatExchange(input.exchange) as object}};
     }
+    if(action==="native-worker.exchange"){
+      if(!nativeWorkerExchange||Object.keys(input).some(key=>!["token","action","exchange"].includes(key)))throw new Error("Unsupported native worker exchange.");
+      return {status:200,body:{ok:true,...await nativeWorkerExchange(input.exchange) as object}};
+    }
     if(action==="task.return"){
       // Private current-user socket only. The renderer never provides or
       // receives a conversation URL or a browser target to substitute.
@@ -91,7 +96,7 @@ export function createEquinoxLocalCliBridge({stateRoot, platform = process.platf
       if(!binding)throw new Error("This task has no verified conversation.");
       if(task.freshResume?.status==="creating"||task.continuation?.status==="delivering")
         throw new Error("A conversation transition is in progress.");
-      if(binding.browserContext==="native")return {status:200,body:{ok:true,context:"native",canonicalUrl:binding.canonicalUrl,conversationId:binding.conversationId}};
+      if(binding.browserContext==="native")return {status:200,body:{ok:true,context:"native",canonicalUrl:binding.canonicalUrl,conversationId:binding.conversationId,...(task.worker?{worker:true,reviewer:task.worker.reviewer===true,binding}: {})}};
       if(binding.browserContext!=="agent"&&binding.browserContext!=="user")throw new Error("Unsupported conversation context.");
       await chat.focusBinding(binding);
       return {status:200,body:{ok:true,context:binding.browserContext}};
@@ -175,7 +180,7 @@ export function createEquinoxLocalCliBridge({stateRoot, platform = process.platf
       if (!/^[a-z0-9-]{8,64}$/u.test(idempotency)) throw new Error("requestId must contain 8–64 lowercase alphanumeric/hyphen characters.");
       inflight.add(id);
       try {
-        const delivered = await chat.deliverText({binding: task.chatBinding, deliveryId: `tgb-${idempotency}`, text: message});
+        const delivered = await chat.deliverText({taskId:id,checkpointRevision:task.checkpointRevision,binding: task.chatBinding, deliveryId: `tgb-${idempotency}`, text: message});
         return {taskId: id, ...delivered};
       } finally { inflight.delete(id); }
     }

@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
+import { z as schemaZ } from "zod";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 function createGuardedInvocation({ name, config, handler, options, exposeToMcp, beforeHandler, errorResult, runtimeRestartGuardError, agentControl, noteManagedAgentCommand, }) {
     return async (...args) => {
         const restartGuardError = runtimeRestartGuardError(name);
@@ -22,8 +25,9 @@ function createGuardedInvocation({ name, config, handler, options, exposeToMcp, 
 }
 // Count executions inside the replay guard, not duplicate MCP deliveries.
 // The callback receives only fixed tool/operation names and numeric metadata.
-// The provider does not supply a trusted MCP caller conversation ID. The
-// server may attach only an independently observed exact task association.
+// A provider workflow ID is not a conversation on its own. Only an
+// independently observed exact native ownership join can establish one.
+// Keep the ingress ID in invocation-local memory, not event payloads.
 export const invocationMetricContext = new AsyncLocalStorage();
 function normalizeInvocationOutcome(result, operation, input) {
     if (!result || typeof result !== "object")
@@ -111,64 +115,89 @@ function normalizeInvocationOutcome(result, operation, input) {
     }
     return { result, outcome };
 }
-function wrapAtMcpBoundary({ name, exposeToMcp, handler, mcpToolReplayGuard, onInvocation, onInvocationStart, resolveMetricOperation, }) {
+function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplayGuard, authorizeMcpInvocation, errorResult, onInvocation, onInvocationStart, resolveMetricOperation, }) {
     if (!exposeToMcp)
         return handler;
-    return (...args) => mcpToolReplayGuard.run({
-        toolName: name,
-        input: args[0],
-        extra: args[1],
-        invoke: async () => invocationMetricContext.run({}, async () => {
-            const started = performance.now();
-            let outcome = "uncertain";
-            let payloadBytes = null;
-            let operation = name;
-            try {
-                operation = resolveMetricOperation?.(name, args[0]) ?? name;
-            }
-            catch { }
-            let finishLive = undefined;
-            try {
-                finishLive = onInvocationStart?.({ tool: name, operation });
-            }
-            catch { }
-            try {
-                const raw = await handler(...args);
-                const normalized = normalizeInvocationOutcome(raw, operation, args[0]);
-                const result = normalized.result;
-                outcome = normalized.outcome;
+    return async (...args) => {
+        const providerRequestId = providerRequestIdFromExtra(args[1]);
+        // Authorize the caller before replay/cache lookup and before any domain
+        // gateway can dispatch a command, file mutation or external plugin.
+        try {
+            await authorizeMcpInvocation?.(providerRequestId, name, args[0], readOnly);
+        }
+        catch (error) {
+            return errorResult(error);
+        }
+        return mcpToolReplayGuard.run({
+            toolName: name,
+            input: args[0],
+            extra: args[1],
+            invoke: async () => invocationMetricContext.run({ providerRequestId }, async () => {
+                const started = performance.now();
+                let outcome = "uncertain";
+                let payloadBytes = null;
+                let operation = name;
                 try {
-                    const encoded = JSON.stringify(result);
-                    if (typeof encoded === "string")
-                        payloadBytes = Buffer.byteLength(encoded, "utf8");
+                    operation = resolveMetricOperation?.(name, args[0]) ?? name;
                 }
                 catch { }
-                return result;
-            }
-            catch (error) {
-                outcome = "reported_failure";
-                throw error;
-            }
-            finally {
+                let finishLive = undefined;
                 try {
-                    await onInvocation?.({ tool: name, operation,
-                        durationMs: Math.max(0, Math.round(performance.now() - started)), payloadBytes, outcome,
-                        ...(invocationMetricContext.getStore()?.observedTaskId ? { observedTaskId: invocationMetricContext.getStore().observedTaskId } : {}) });
+                    finishLive = onInvocationStart?.({ tool: name, operation });
                 }
-                catch { /* observability cannot break an owned invocation */ }
-                finally {
+                catch { }
+                try {
+                    const raw = await handler(...args);
+                    const normalized = normalizeInvocationOutcome(raw, operation, args[0]);
+                    const result = normalized.result;
+                    outcome = normalized.outcome;
                     try {
-                        if (typeof finishLive === "function")
-                            finishLive();
+                        const encoded = JSON.stringify(result);
+                        if (typeof encoded === "string")
+                            payloadBytes = Buffer.byteLength(encoded, "utf8");
                     }
                     catch { }
+                    return result;
                 }
-            }
-        }),
-    });
+                catch (error) {
+                    outcome = "reported_failure";
+                    throw error;
+                }
+                finally {
+                    try {
+                        await onInvocation?.({ tool: name, operation,
+                            durationMs: Math.max(0, Math.round(performance.now() - started)), payloadBytes, outcome,
+                            ...(invocationMetricContext.getStore()?.observedTaskId ? { observedTaskId: invocationMetricContext.getStore().observedTaskId } : {}) });
+                    }
+                    catch { /* observability cannot break an owned invocation */ }
+                    finally {
+                        try {
+                            if (typeof finishLive === "function")
+                                finishLive();
+                        }
+                        catch { }
+                    }
+                }
+            }),
+        });
+    };
 }
-export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, onInvocation, onInvocationStart, resolveMetricOperation, } = {}) {
+export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, authorizeMcpInvocation, onInvocation, onInvocationStart, resolveMetricOperation, } = {}) {
     let registeredToolCount = 0;
+    const publishedTools = new Map();
+    let publicationUnsupported = false;
+    function publicationHash(instructions) {
+        if (publicationUnsupported || !publishedTools.size)
+            return null;
+        function ordered(value) {
+            if (Array.isArray(value))
+                return value.map(ordered);
+            if (value && typeof value === "object")
+                return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, ordered(v)]));
+            return value;
+        }
+        return createHash("sha256").update(JSON.stringify(ordered({ instructions, tools: [...publishedTools.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, v]) => v) }))).digest("hex");
+    }
     const registerBoundary = ({ name, config, inputSchema, registeredConfig, options, wrappedHandler, }) => {
         const exposeToMcp = options.mcpExposed ?? false;
         const registerCapability = options.capability ?? true;
@@ -177,6 +206,14 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             : null;
         if (exposeToMcp) {
             registeredToolCount += 1;
+            try {
+                const { inputSchema, outputSchema, title, description, annotations, execution, _meta } = registeredConfig;
+                const schema = (shape, io) => schemaZ.toJSONSchema(schemaZ.object((shape ?? {})), { io });
+                publishedTools.set(name, { name, title, description, annotations, execution, _meta, inputSchema: schema(inputSchema, "input"), ...(outputSchema ? { outputSchema: schema(outputSchema, "output") } : {}) });
+            }
+            catch {
+                publicationUnsupported = true;
+            }
         }
         if (registerCapability) {
             capabilityRegistry.register({
@@ -255,9 +292,12 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
         });
         const wrappedHandler = wrapAtMcpBoundary({
             name,
+            readOnly: config.annotations?.readOnlyHint === true,
             exposeToMcp,
             handler: guardedHandler,
             mcpToolReplayGuard,
+            authorizeMcpInvocation,
+            errorResult,
             onInvocation,
             onInvocationStart,
             resolveMetricOperation,
@@ -295,9 +335,12 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
         });
         const wrappedHandler = wrapAtMcpBoundary({
             name,
+            readOnly: config.annotations?.readOnlyHint === true,
             exposeToMcp,
             handler: guardedHandler,
             mcpToolReplayGuard,
+            authorizeMcpInvocation,
+            errorResult,
             onInvocation,
             onInvocationStart,
             resolveMetricOperation,
@@ -314,6 +357,8 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
     return Object.freeze({
         registerTextTool,
         registerRawTool,
+        publicationHash,
+        publicationCatalog: () => publicationUnsupported ? null : [...publishedTools.values()],
         get registeredToolCount() {
             return registeredToolCount;
         },

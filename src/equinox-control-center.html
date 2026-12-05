@@ -45,11 +45,20 @@
       </nav>
 
       <div class="rail-bottom">
+        <button id="assistant-draft-toggle" class="rail-button brain-review-toggle" type="button" aria-label="Skills and project context" title="Skills and project context" aria-expanded="false" aria-controls="assistant-draft-panel" hidden>
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h7v7H4zm9 0h7v7h-7zM4 15h7v5H4zm9 2.5h7m-3.5-3.5v7"/></svg>
+        </button>
         <button id="brain-review-toggle" class="rail-button brain-review-toggle" type="button" aria-label="Brain context" title="Brain context" aria-expanded="false" aria-controls="brain-review-panel" hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 18V5a3 3 0 0 0-5.8-1.1A4 4 0 0 0 4 10a4.5 4.5 0 0 0 1 7.7A3.5 3.5 0 0 0 12 18Zm0 0V5a3 3 0 0 1 5.8-1.1A4 4 0 0 1 20 10a4.5 4.5 0 0 1-1 7.7A3.5 3.5 0 0 1 12 18ZM7 9a3 3 0 0 0 3 3m4 0a3 3 0 0 0 3-3M8 16a3 3 0 0 0 2-2m4 0a3 3 0 0 0 2 2"/></svg>
         </button>
         <button id="assistant-task-toggle" class="rail-button assistant-task-toggle" type="button" aria-label="Task panel" title="Task panel" aria-expanded="false" aria-controls="assistant-task-panel" hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16M17 8h1m-1 4h1m-1 4h1"/></svg>
+        </button>
+        <button id="workspace-review-toggle" class="rail-button" type="button" aria-label="Review changes" title="Review changes" aria-expanded="false" aria-controls="workspace-review-panel" hidden>
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M12 9v6M9 18h6"/></svg>
+        </button>
+        <button id="terminal-dock-toggle" class="rail-button" type="button" aria-label="Terminal Dock" title="Terminal Dock" aria-expanded="false" aria-controls="terminal-dock" hidden>
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>
         </button>
         <span id="native-turn-budget" class="native-turn-budget" hidden></span>
         <button id="settings-open-button" type="button" class="rail-button" aria-label="Settings" title="Settings" aria-haspopup="dialog" aria-controls="settings-dialog">
@@ -601,8 +610,10 @@
       <section id="section-tasks" class="page-section" aria-labelledby="section-title" hidden>
         <div id="tasks-workspace" class="tasks-workspace">
           <aside class="task-list-pane" aria-label="Task list">
-            <div class="task-pane-heading"><h3>Recent tasks</h3><span id="task-count-label" class="muted">Loading…</span></div>
-            <div id="task-list" class="task-list" aria-live="polite"></div>
+            <div class="task-list-inner">
+              <div class="task-pane-heading"><h3>Recent tasks</h3><span id="task-count-label" class="muted">Loading…</span></div>
+              <div id="task-list" class="task-list" aria-live="polite"></div>
+            </div>
           </aside>
           <section class="task-detail-pane" aria-label="Task details">
             <button id="task-list-back" class="button secondary task-list-back" type="button">Back to tasks</button>
@@ -616,6 +627,72 @@
                 <div><div class="task-heading-line"><h3 id="task-detail-title" tabindex="-1">Task</h3><span id="task-status-badge" class="badge neutral">Active</span></div><code id="task-detail-id" class="task-detail-id">task—</code><p id="task-detail-meta" class="task-detail-meta">Checkpoint — · Updated —</p></div>
                 <div class="task-continuation-summary"><span>Auto Continue</span><strong id="task-continuation-state">Not armed</strong><small id="task-continuation-target">No browser target</small></div>
               </div>
+              <section id="task-admission-section" class="managed-admission-card" hidden>
+                <div class="managed-admission-actions">
+                  <button id="task-admission-start" class="button primary compact" type="button" hidden>Start worker</button>
+                  <button id="task-admission-sleep" class="button secondary compact" type="button">Sleep worker</button>
+                </div>
+                <p id="task-admission-note" class="panel-note" role="status"></p>
+              </section>
+              <section id="task-schedule-section" class="worker-card" aria-labelledby="task-schedule-heading" hidden>
+                <div class="managed-admission-heading"><h4 id="task-schedule-heading">Scheduled tasks</h4><span id="task-schedule-status" class="badge neutral"></span></div>
+                <p id="task-schedule-note" class="panel-note" role="status"></p>
+                <div id="task-schedule-details" class="worker-detail" hidden>
+                  <dl class="schedule-meta"><dt>Next occurrence</dt><dd id="task-schedule-next"></dd><dt>Recurrence</dt><dd id="task-schedule-recurrence"></dd><dt>Time zone</dt><dd id="task-schedule-zone-value"></dd><dt>Last occurrence</dt><dd id="task-schedule-last"></dd></dl>
+                  <p id="task-schedule-text" class="worker-brief"></p>
+                  <div class="managed-admission-actions"><button id="task-schedule-run" class="button secondary compact" type="button">Run now</button><button id="task-schedule-toggle" class="button secondary compact" type="button">Pause schedule</button><button id="task-schedule-cancel" class="button secondary compact" type="button">Cancel schedule</button></div>
+                </div>
+                <details id="task-schedule-config" class="goal-config" hidden>
+                  <summary>Configure schedule</summary>
+                  <div class="schedule-fields">
+                    <label class="field"><span>Local start</span><input id="task-schedule-start" type="datetime-local" required></label>
+                    <label class="field"><span>Recurrence</span><select id="task-schedule-repeat"><option value="once">Once</option><option value="hours">Hourly</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option></select></label>
+                    <label id="task-schedule-interval-field" class="field" hidden><span>Interval (hours)</span><input id="task-schedule-interval" type="number" min="1" max="24" value="1"></label>
+                    <label class="field"><span>Time zone</span><input id="task-schedule-zone" maxlength="100" placeholder="Europe/Istanbul" autocomplete="off"></label>
+                    <label class="field"><span>Missed occurrences</span><select id="task-schedule-missed"><option value="skip">Skip missed</option><option value="run-once">Run one missed occurrence</option></select></label>
+                  </div>
+                  <label class="field"><span>Scheduled instruction</span><textarea id="task-schedule-instruction" rows="4" maxlength="1200"></textarea></label>
+                  <p class="panel-note">While Local is running, the saved conversation may receive this instruction automatically. Busy turns wait; an unavailable or changed conversation is never replaced. No new chat is created. Unconfirmed occurrences are not retried; later occurrences remain scheduled.</p>
+                  <button id="task-schedule-save" class="button primary compact" type="button">Save and enable schedule</button>
+                </details>
+              </section>
+              <section id="task-goal-section" class="worker-card goal-card" aria-labelledby="task-goal-heading" hidden>
+                <div class="managed-admission-heading"><h4 id="task-goal-heading">Goal Mode</h4><span id="task-goal-status" class="badge neutral"></span></div>
+                <p id="task-goal-note" class="panel-note" role="status"></p>
+                <div id="task-goal-details" class="worker-detail" hidden>
+                  <p id="task-goal-objective" class="worker-brief"></p>
+                  <p id="task-goal-review-status" class="panel-note" hidden></p>
+                  <div id="task-goal-budget" class="goal-budget"></div>
+                  <p id="task-goal-next" class="worker-brief" hidden></p>
+                  <div class="managed-admission-actions">
+                    <button id="task-goal-pause" class="button secondary compact" type="button">Pause goal</button>
+                    <button id="task-goal-resume" class="button secondary compact" type="button">Resume goal</button>
+                    <button id="task-goal-stop" class="button secondary compact" type="button">Stop goal</button>
+                  </div>
+                </div>
+                <details id="task-goal-config" class="goal-config" hidden>
+                  <summary>Configure goal</summary>
+                  <label class="field"><span>Goal objective</span><textarea id="task-goal-input" rows="3" maxlength="1600"></textarea></label>
+                  <label class="toggle-field"><div><span>Goal Reviewer</span><small>Review step evidence in a separate Assistant tab. The reviewer may run commands and tests, but does not author changes.</small></div><input id="task-goal-reviewer" type="checkbox" role="switch"></label>
+                  <label id="task-goal-reviewer-model-field" class="field" hidden><span>Reviewer model (optional)</span><input id="task-goal-reviewer-model" maxlength="80" placeholder="Provider default"><small>Enter the exact model name shown in ChatGPT.</small></label>
+                  <button id="task-goal-configure" class="button primary compact" type="button">Enable Goal Mode</button>
+                  <p class="panel-note">Goal follow-ups use the saved conversation and Auto Continue limits.</p>
+                </details>
+              </section>
+              <section id="task-worker-section" class="worker-card" aria-labelledby="task-worker-heading" hidden>
+                <div class="managed-admission-heading"><h4 id="task-worker-heading">Workers</h4><span id="task-worker-status" class="badge neutral"></span></div>
+                <p id="task-worker-summary" class="panel-note"></p>
+                <div id="task-worker-list" class="worker-list" hidden></div>
+                <div id="task-worker-detail" class="worker-detail" hidden>
+                  <div class="worker-meta"><button id="task-worker-parent" class="button secondary compact" type="button">Open parent task</button><span id="task-worker-model" class="panel-note"></span></div>
+                  <p id="task-worker-brief" class="worker-brief"></p>
+                  <p id="task-worker-note" class="panel-note"></p>
+                  <div id="task-worker-message-section" class="worker-form" hidden>
+                    <label class="field"><span>Next worker instruction</span><textarea id="task-worker-message" maxlength="2400" rows="3"></textarea></label>
+                    <button id="task-worker-send" class="button primary compact" type="button">Send to saved worker</button>
+                  </div>
+                </div>
+              </section>
               <section id="task-return-panel" class="task-return-panel" hidden aria-labelledby="task-return-heading">
                 <div class="task-return-heading"><div><h4 id="task-return-heading">Return to work</h4><p id="task-return-context"></p></div><span id="task-return-checkpoint" class="badge neutral"></span></div>
                 <div class="task-return-next"><span>Next saved step</span><p id="task-return-next"></p></div>
@@ -632,6 +709,43 @@
                   <button id="task-abandon-fresh-resume-button" class="button secondary" type="button">Clear blocked transition</button>
                 </div>
               </section>
+              <section id="task-human-step-section" class="human-step-card" aria-labelledby="task-human-step-heading" hidden>
+                <div class="human-step-heading"><h4 id="task-human-step-heading">Step for you</h4><span id="task-human-step-status" class="badge neutral"></span></div>
+                <strong id="task-human-step-purpose"></strong>
+                <p id="task-human-step-instructions" class="human-step-instructions"></p>
+                <div id="task-human-step-command-wrap" class="human-step-command-wrap" hidden>
+                  <span id="task-human-step-directory" class="panel-note"></span>
+                  <pre id="task-human-step-command"></pre>
+                  <button id="task-human-step-copy" class="button secondary compact" type="button">Copy command</button>
+                  <p class="panel-note">Review the command yourself. Equinox does not run it.</p>
+                </div>
+                <p id="task-human-step-result" class="panel-note" hidden></p>
+                <div id="task-human-step-actions" class="human-step-actions">
+                  <label class="field"><span>Note for the agent (optional)</span><textarea id="task-human-step-note" rows="2" maxlength="500"></textarea></label>
+                  <label id="task-human-step-resume-option" class="human-step-resume"><input id="task-human-step-resume" type="checkbox" checked><span>Continue in the saved conversation after my decision</span></label>
+                  <div class="human-step-buttons"><button id="task-human-step-done" class="button primary" type="button">Mark done</button><button id="task-human-step-skip" class="button secondary" type="button">Skip step</button></div>
+                  <p class="panel-note">Your decision is saved even if continuation cannot be confirmed.</p>
+                </div>
+              </section>
+              <details id="task-steering-section" class="steering-card" hidden>
+                <summary><span>Steering</span><span id="task-steering-count" class="panel-note"></span></summary>
+                <p class="panel-note">Queue extra instructions for the next safe turn in this task's saved conversation.</p>
+                <ol id="task-steering-items" class="steering-items"></ol>
+                <label class="field"><span>Additional instruction</span><textarea id="task-steering-input" rows="3" maxlength="1200"></textarea></label>
+                <div class="steering-actions"><button id="task-steering-enqueue" class="button primary compact" type="button">Queue instruction</button></div>
+                <p id="task-steering-note" class="panel-note" role="status"></p>
+              </details>
+              <section id="task-plan-section" class="live-task-plan" aria-labelledby="task-plan-heading" hidden>
+                <div class="live-task-plan-heading"><h4 id="task-plan-heading">Live plan</h4><span id="task-plan-count" class="panel-note"></span></div>
+                <ol id="task-plan-steps" class="live-task-plan-steps"></ol>
+                <p id="task-plan-updated" class="panel-note"></p>
+              </section>
+              <details id="task-history-details" class="task-history-details">
+                <summary>Recovery history</summary>
+                <div class="task-history-summary"><p id="task-history-summary" class="panel-note" role="status"></p><button id="task-history-refresh" class="button secondary compact" type="button">Refresh</button></div>
+                <ol id="task-history-events" class="task-history-events"></ol>
+                <p id="task-history-note" class="panel-note"></p>
+              </details>
               <div id="task-draft-panel" class="task-draft-panel" hidden>
                 <p id="task-draft-note" role="status"></p>
                 <button id="task-discard-draft" class="button secondary compact" type="button">Discard draft</button>
@@ -660,6 +774,28 @@
       </section>
 
       <section id="section-chat" class="page-section" aria-labelledby="section-title" hidden>
+        <section id="assistant-draft-panel" class="brain-review-panel assistant-draft-panel" aria-labelledby="assistant-draft-heading" hidden>
+          <header class="brain-review-heading">
+            <h3 id="assistant-draft-heading">Skills and project context</h3>
+            <button id="assistant-draft-close" class="button secondary compact" type="button">Close</button>
+          </header>
+          <label class="field"><span>Local project (optional)</span><select id="assistant-draft-project-select"></select></label>
+          <div id="assistant-draft-fields" class="assistant-draft-fields" hidden>
+            <div>
+              <label class="field"><span>Skill</span><select id="assistant-draft-skill" aria-describedby="assistant-draft-skill-detail"></select></label>
+              <p id="assistant-draft-skill-detail" class="panel-note assistant-draft-detail"></p>
+            </div>
+            <div>
+              <label class="assistant-draft-project-choice"><input id="assistant-draft-project" type="checkbox" aria-describedby="assistant-draft-project-detail"><span>Include related folders</span></label>
+              <p id="assistant-draft-project-detail" class="panel-note assistant-draft-detail"></p>
+              <ul id="assistant-draft-folders" class="assistant-draft-folders"></ul>
+            </div>
+          </div>
+          <div class="brain-review-actions">
+            <button id="assistant-draft-add" class="button primary compact" type="button" disabled>Add to draft</button>
+            <p id="assistant-draft-status" class="panel-note" role="status"></p>
+          </div>
+        </section>
         <div id="brain-review-panel" class="brain-review-panel" hidden>
           <div class="brain-review-heading"><div><h3>Review memory context</h3><p>Search a topic locally. Choose the sources you want to include. Nothing is sent automatically.</p></div><button id="brain-review-close" class="button secondary compact" type="button">Close</button></div>
           <form id="brain-review-form" class="brain-review-form" novalidate>
@@ -672,12 +808,64 @@
           <div class="brain-review-actions"><button id="brain-review-append" class="button primary" type="button" disabled>Insert selected into draft</button><span class="panel-note">Review the resulting draft before sending.</span></div>
         </div>
         <div class="assistant-workspace">
+          <div class="assistant-chat-column">
+          <div class="assistant-tab-strip" aria-label="Conversation tabs">
+            <div id="assistant-tabs" class="assistant-tabs" role="tablist" aria-label="Conversation tabs"></div>
+            <button id="assistant-tab-new" class="assistant-tab-new" type="button" aria-label="New tab" title="New tab"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+          </div>
           <div id="chat-provider-host" class="chat-provider-host">
             <div id="chat-provider-fallback" class="chat-provider-fallback">
               <p id="chat-provider-status" role="status">Loading ChatGPT…</p>
               <button id="chat-provider-retry" class="button secondary" type="button" hidden>Try again</button>
             </div>
           </div>
+          <section id="terminal-dock" class="terminal-dock" aria-labelledby="terminal-dock-heading" hidden>
+            <header class="terminal-dock-header">
+              <div class="terminal-dock-title"><h3 id="terminal-dock-heading">Terminal Dock</h3><span id="terminal-dock-scope" class="panel-note">All conversations · Owned sessions</span></div>
+              <span id="terminal-dock-active" class="panel-note"></span>
+              <button id="terminal-dock-refresh" class="button secondary compact" type="button">Refresh</button>
+              <button id="terminal-dock-close" class="rail-button" type="button" aria-label="Close" title="Close"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+            </header>
+            <div class="terminal-dock-body">
+              <nav id="terminal-dock-list" class="terminal-dock-list" aria-label="Managed sessions"></nav>
+              <div class="terminal-dock-content">
+                <div class="terminal-dock-toolbar">
+                  <div class="terminal-dock-selection"><strong id="terminal-dock-name"></strong><span id="terminal-dock-detail" class="panel-note"></span></div>
+                  <button id="terminal-dock-start-output" class="button secondary compact" type="button" hidden>Read retained output</button>
+                  <button id="terminal-dock-stop" class="button secondary compact" type="button" hidden>Stop session</button>
+                </div>
+                <p id="terminal-dock-status" class="panel-note" role="status">Choose a managed session to inspect its output.</p>
+                <pre id="terminal-dock-output" class="terminal-dock-output" tabindex="0" aria-label="Managed session output" hidden></pre>
+              </div>
+            </div>
+            <footer class="terminal-dock-footer"><span>Read-only text · Best-effort redaction · No shell input</span><span id="terminal-dock-cursor"></span></footer>
+          </section>
+          </div>
+          <aside id="workspace-review-panel" class="assistant-task-panel workspace-review-panel" aria-labelledby="workspace-review-heading" hidden>
+            <header class="assistant-task-header">
+              <div><h3 id="workspace-review-heading">Review changes</h3><p>Git project · Read only</p></div>
+              <button id="workspace-review-close" class="rail-button" type="button" aria-label="Close" title="Close"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+            </header>
+            <p class="panel-note">Project-wide changes, not attributed to this conversation. Custom Git filters are disabled.</p>
+            <label class="field"><span>Git project</span><select id="workspace-review-project"></select></label>
+            <details class="workspace-review-baseline"><summary>Comparison baseline</summary>
+              <label class="field"><span>Local branch or commit (optional)</span><input id="workspace-review-base" maxlength="200" autocomplete="off" placeholder="HEAD"></label>
+              <p class="panel-note">Blank compares with current HEAD. Enter a local branch, commit or revision such as HEAD~1 to inspect older changes.</p>
+            </details>
+            <button id="workspace-review-refresh" class="button primary compact" type="button">Refresh changes</button>
+            <p id="workspace-review-status" class="panel-note" role="status"></p>
+            <section id="workspace-review-result" class="workspace-review-result" hidden>
+              <div class="workspace-review-meta"><span>Baseline</span><code id="workspace-review-base-value"></code><span>HEAD</span><code id="workspace-review-head"></code><span>Observed</span><span id="workspace-review-time"></span></div>
+              <div class="workspace-review-summary"><strong id="workspace-review-count"></strong><span class="review-added" id="workspace-review-additions"></span><span class="review-removed" id="workspace-review-deletions"></span></div>
+              <p id="workspace-review-omitted" class="panel-note" hidden></p>
+              <div id="workspace-review-files" class="workspace-review-files" aria-label="Changed files"></div>
+              <div id="workspace-review-preview" class="workspace-review-preview" hidden>
+                <div class="workspace-review-preview-heading"><strong id="workspace-review-file-name"></strong><button id="workspace-review-preview-close" class="button secondary compact" type="button">Close diff</button></div>
+                <p id="workspace-review-preview-note" class="panel-note" role="status"></p>
+                <pre id="workspace-review-diff" class="workspace-review-diff" tabindex="0" aria-label="File diff"></pre>
+              </div>
+            </section>
+          </aside>
           <aside id="assistant-task-panel" class="assistant-task-panel" aria-labelledby="assistant-task-heading" hidden>
             <header class="assistant-task-header">
               <div><h3 id="assistant-task-heading">Task panel</h3><p>Current conversation</p></div>
@@ -691,6 +879,45 @@
               <details id="assistant-task-context-section" class="assistant-task-context" hidden><summary>Working context</summary><p id="assistant-task-context"></p></details>
               <div class="assistant-task-continuation"><span>Auto Continue</span><span id="assistant-task-continuation" class="badge neutral"></span></div>
               <p id="assistant-task-continuation-note" class="panel-note" hidden></p>
+              <section id="assistant-goal-section" class="worker-card goal-card" hidden aria-labelledby="assistant-goal-heading">
+                <div class="managed-admission-heading"><h5 id="assistant-goal-heading">Goal Mode</h5><span id="assistant-goal-status" class="badge neutral"></span></div>
+                <p id="assistant-goal-note" class="panel-note"></p>
+                <p id="assistant-goal-objective" class="worker-brief"></p>
+                <div id="assistant-goal-budget" class="goal-budget"></div>
+                <button id="assistant-goal-review" class="button secondary compact" type="button">Review goal</button>
+              </section>
+              <section id="assistant-worker-section" class="worker-card" hidden aria-labelledby="assistant-worker-heading">
+                <div class="managed-admission-heading"><h5 id="assistant-worker-heading">Workers</h5><span id="assistant-worker-status" class="badge neutral"></span></div>
+                <p id="assistant-worker-summary" class="panel-note"></p>
+                <div id="assistant-worker-list" class="worker-list" hidden></div>
+                <button id="assistant-worker-review" class="button secondary compact" type="button">Manage workers</button>
+              </section>
+              <section id="assistant-human-step-section" class="human-step-card" aria-labelledby="assistant-human-step-heading" hidden>
+                <div class="human-step-heading"><h5 id="assistant-human-step-heading">Step for you</h5><span id="assistant-human-step-status" class="badge neutral"></span></div>
+                <strong id="assistant-human-step-purpose"></strong>
+                <p id="assistant-human-step-instructions" class="human-step-instructions"></p>
+                <p id="assistant-human-step-result" class="panel-note" hidden></p>
+                <button id="assistant-human-step-review" class="button secondary compact" type="button">Review request</button>
+              </section>
+              <details id="assistant-steering-section" class="steering-card" hidden>
+                <summary><span>Steering</span><span id="assistant-steering-count" class="panel-note"></span></summary>
+                <p class="panel-note">Queue extra instructions for the next safe turn in this task's saved conversation.</p>
+                <ol id="assistant-steering-items" class="steering-items"></ol>
+                <label class="field"><span>Additional instruction</span><textarea id="assistant-steering-input" rows="3" maxlength="1200"></textarea></label>
+                <div class="steering-actions"><button id="assistant-steering-enqueue" class="button primary compact" type="button">Queue instruction</button></div>
+                <p id="assistant-steering-note" class="panel-note" role="status"></p>
+              </details>
+              <section id="assistant-plan-section" class="live-task-plan" aria-labelledby="assistant-plan-heading" hidden>
+                <div class="live-task-plan-heading"><h5 id="assistant-plan-heading">Live plan</h5><span id="assistant-plan-count" class="panel-note"></span></div>
+                <ol id="assistant-plan-steps" class="live-task-plan-steps"></ol>
+                <p id="assistant-plan-updated" class="panel-note"></p>
+              </section>
+              <details id="assistant-history-details" class="task-history-details">
+                <summary>Recovery history</summary>
+                <p id="assistant-history-summary" class="panel-note"></p>
+                <ol id="assistant-history-events" class="task-history-events"></ol>
+                <p id="assistant-history-note" class="panel-note"></p>
+              </details>
               <div class="assistant-task-section"><h5>Next steps</h5><ol id="assistant-task-next" class="assistant-task-steps"></ol><p id="assistant-task-no-next" class="panel-note" hidden>No remaining steps saved.</p></div>
               <div class="assistant-task-section"><div class="assistant-task-section-heading"><h5>Completed work</h5><span id="assistant-task-completed-count" class="panel-note"></span></div><ul id="assistant-task-completed" class="assistant-task-steps completed"></ul></div>
               <div class="assistant-task-section">
@@ -930,6 +1157,17 @@
             <input id="auto-continue-max-hops" type="number" min="1" max="100" step="1" inputmode="numeric">
             <small>Default 20. Each hop must still be armed explicitly; this only changes the maximum chain length.</small>
           </label>
+          <label class="field">
+            <span>Concurrent managed chats</span>
+            <input id="managed-chat-limit" type="number" min="0" max="10" step="1" inputmode="numeric">
+            <small>Default 0 (off). Limits automatic deliveries and worker sends while chats are working.</small>
+            <small id="managed-chat-occupancy"></small>
+          </label>
+          <label class="field">
+            <span>Concurrent workers</span>
+            <input id="worker-limit" type="number" min="1" max="8" step="1" inputmode="numeric">
+            <small>Default 2. Counts workers that are generating or sending.</small>
+          </label>
           <button id="save-turn-budget-button" class="button secondary full-width" type="button">Save Turn Budget</button>
         </article>
 
@@ -971,15 +1209,15 @@
       </section>
 
       <section id="section-plugins" class="page-section" aria-labelledby="section-title" hidden>
-        <div class="plugin-catalog-intro"><span class="plugin-eyebrow">EQUINOX LOCAL</span><h2>Extend your workspace</h2><p>Optional integrations, curated for Equinox Local. Connect only what you need.</p></div>
+        <p class="plugins-description">Manage connected tools, skills and shared memory.</p>
         <div class="plugin-catalog-grid">
-          <article class="plugin-card">
+          <article class="plugin-card brain-catalog-card">
             <div class="plugin-card-header">
               <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M24 36V11a6 6 0 0 0-11.6-2A8 8 0 0 0 6 21a8 8 0 0 0 2 14 8 8 0 0 0 16 1Zm0 0V11a6 6 0 0 1 11.6-2A8 8 0 0 1 42 21a8 8 0 0 1-2 14 8 8 0 0 1-16 1ZM14 17h5m10 0h5M14 30h5m10 0h5"/><circle cx="14" cy="17" r="1.5"/><circle cx="34" cy="30" r="1.5"/></svg></div>
               <div class="plugin-identity"><h3>Equinox Brain</h3><p>Powered by Avenox Beyin</p></div>
               <span id="brain-catalog-status" class="badge neutral">Not connected</span>
             </div>
-            <p class="plugin-description">Persistent memory, shared knowledge and continuity across your AI agents.</p>
+            <p class="plugin-description">Shared memory and continuity across your AI agents.</p>
             <div class="plugin-meta"><span>MIT License</span><span id="brain-offered-version">—</span><span>Local-first</span><span>Markdown + SQLite</span></div>
             <div class="plugin-card-footer">
               <div class="plugin-availability" id="brain-install-note">Requires Python 3.11 or newer.</div>
@@ -988,6 +1226,83 @@
               <button id="brain-settings" class="button primary" type="button" data-jump-section="brain" hidden>Settings</button>
             </div>
           </article>
+        <section class="plugin-card skills-library connector-refresh-card" aria-labelledby="connector-refresh-heading">
+          <div class="plugin-card-header">
+            <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M4.6 10a8 8 0 0 1 13-4l2.4 6M4 12l2.4 6a8 8 0 0 0 13-4"/></svg></div>
+            <div class="plugin-identity"><h3 id="connector-refresh-heading">ChatGPT connector refresh</h3><p>Keep your development connector up to date.</p></div>
+          </div>
+          <div class="plugin-status-line"><span id="connector-refresh-state" class="badge neutral"></span><button id="connector-refresh-reload" class="button secondary compact" type="button">Refresh status</button></div>
+          <p id="connector-refresh-note" class="panel-note" role="status"></p>
+          <div id="connector-refresh-binding" class="plugin-meta" hidden><span id="connector-refresh-name"></span><span id="connector-refresh-context-value"></span></div>
+          <details id="connector-refresh-meta" class="connector-refresh-technical" hidden><summary>Technical details</summary><dl class="skills-provenance"><dt>Published metadata SHA-256</dt><dd id="connector-refresh-publication"></dd><dt>Local baseline SHA-256</dt><dd id="connector-refresh-confirmed"></dd></dl></details>
+          <details id="connector-refresh-config" class="goal-config">
+            <summary>Configure connector</summary>
+            <p class="panel-note">Open the intended development plugin's settings in the selected Chrome profile. Only a unique matching settings page is accepted. Provider catalog verification is unavailable.</p>
+            <label class="field"><span>Browser context</span><select id="connector-refresh-context"><option value="user">Your browser</option><option value="agent">Agent browser</option></select></label>
+            <label class="field"><span>Exact ChatGPT plugin settings URL</span><input id="connector-refresh-url" type="url" autocomplete="off" maxlength="256" placeholder="https://chatgpt.com/settings/plugins-settings/…"></label>
+            <label class="toggle-field compact-toggle"><div><span>Automatic connector refresh</span><small>Only when the enrolled browser is connected and observed chat activity is idle. One refresh request per changed publication; provider reviews stay manual.</small></div><input id="connector-refresh-enabled" type="checkbox"></label>
+            <div class="managed-admission-actions"><button id="connector-refresh-save" class="button primary compact" type="button" disabled>Save connector</button><button id="connector-refresh-disable" class="button secondary compact" type="button" hidden>Disable automatic refresh</button></div>
+          </details>
+        </section>
+        <section class="plugin-card skills-library mcp-manager" aria-labelledby="mcp-manager-heading">
+          <div class="plugin-card-header">
+            <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10v5a5 5 0 0 1-10 0zM9 3v4m6-4v4m-3 10v4M5 7h14"/></svg></div>
+            <div class="plugin-identity"><h3 id="mcp-manager-heading">MCP Plugin Manager</h3><p>Local stdio and remote Streamable HTTP.</p></div>
+            <button id="mcp-manager-refresh" class="button secondary compact" type="button">Refresh</button>
+          </div>
+          <p id="mcp-manager-status" class="panel-note" role="status"></p>
+          <div id="mcp-pending-review" class="worker-detail" hidden>
+            <p class="panel-note">An MCP catalog review is pending. Other installed connections remain available.</p>
+            <button id="mcp-dismiss-pending" class="button secondary compact" type="button">Dismiss pending review</button>
+          </div>
+          <div id="mcp-manager-list" class="skills-list"></div>
+          <details id="mcp-manager-connect" class="goal-config">
+            <summary><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>Connect MCP server</span></summary>
+            <p class="panel-note">Supports Streamable HTTP and explicitly configured local stdio servers. No package installation or OAuth login. Brain remains separate.</p>
+            <label class="field"><span>Transport</span><select id="mcp-manager-transport"><option value="http">Streamable HTTP</option><option value="stdio">Local stdio</option></select></label>
+            <div id="mcp-manager-http-fields" class="goal-config">
+              <label class="field"><span>Exact MCP endpoint</span><input id="mcp-manager-endpoint" type="url" maxlength="1024" autocomplete="off" placeholder="https://example.com/mcp"></label>
+              <label class="field"><span>Credential profile</span><select id="mcp-manager-profile"></select><small>Use an existing matching HTTPS profile from Integrations, or no authentication. Never paste credentials into the endpoint.</small></label>
+            </div>
+            <div id="mcp-manager-stdio-fields" class="goal-config" hidden>
+              <p class="panel-note">Inspecting starts the selected local program. Only use software you trust. Arguments are passed directly, without shell expansion. Do not put credentials in arguments.</p>
+              <label class="field"><span>Executable (absolute path)</span><input id="mcp-manager-executable" type="text" maxlength="4096" autocomplete="off"></label>
+              <label class="field"><span>Working directory (absolute path)</span><input id="mcp-manager-cwd" type="text" maxlength="4096" autocomplete="off"></label>
+              <label class="field"><span>Arguments (JSON array of strings)</span><textarea id="mcp-manager-args" rows="3" maxlength="8192" autocomplete="off">[]</textarea></label>
+              <label class="field"><span>Environment variables (JSON object, optional)</span><input id="mcp-manager-env" type="password" maxlength="16384" autocomplete="off" spellcheck="false" placeholder="{}"><small>Values are kept in private MCP settings and passed only to this server. Results use best-effort redaction.</small></label>
+            </div>
+            <button id="mcp-manager-preview" class="button primary compact" type="button">Inspect tool catalog</button>
+          </details>
+          <section id="mcp-manager-review" class="skills-preview" hidden aria-labelledby="mcp-review-heading">
+            <div class="skills-header"><h4 id="mcp-review-heading">Review MCP connection</h4><button id="mcp-review-close" class="button secondary compact" type="button">Dismiss review</button></div>
+            <p id="mcp-credential-changed" class="panel-note" hidden>Credential binding changed. Verify the intended account and select tool permissions again.</p><dl class="skills-provenance"><dt>Server</dt><dd id="mcp-review-server"></dd><dt>Connection</dt><dd id="mcp-review-endpoint"></dd><dt>Credential profile</dt><dd id="mcp-review-profile"></dd><dt>Catalog SHA-256</dt><dd id="mcp-review-hash"></dd></dl>
+            <div class="skills-fields"><label class="field"><span>Plugin name</span><input id="mcp-review-label" maxlength="100" autocomplete="off"></label><label class="field"><span>Project scope</span><select id="mcp-review-project"></select></label></div>
+            <p class="panel-note">Select individual tools. Calls may change local or remote state, even if a provider claims read-only access. Arguments are sent to the configured server.</p>
+            <div id="mcp-review-tools" class="mcp-review-tools"></div>
+            <label class="toggle-field compact-toggle"><div><span>Automatic catalog refresh</span><small>Refresh on an observed catalog change only if existing approved tools remain identical. New or changed grants require review. No periodic connection loop.</small></div><input id="mcp-review-auto" type="checkbox"></label>
+            <button id="mcp-review-approve" class="button primary" type="button" disabled>Approve selected tools</button>
+          </section>
+        </section>
+        <section class="plugin-card skills-library" aria-labelledby="skills-heading">
+          <div class="plugin-card-header">
+            <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7m-7 4h5"/></svg></div>
+            <div class="plugin-identity"><h3 id="skills-heading">Skills</h3><p>Reusable local skill packages for your agents.</p></div>
+            <button id="skills-refresh" class="button secondary compact" type="button">Refresh</button>
+          </div>
+          <p id="skills-status" class="panel-note" role="status"></p>
+          <div id="skills-list" class="skills-list"></div>
+          <p class="panel-note plugin-skills-note">Skill packages include SKILL.md and companion files. Scripts are never executed automatically. Skills do not grant tool permissions.</p>
+          <div class="plugin-skill-actions"><button id="skills-import" class="button primary compact" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>Import skill</span></button></div>
+          <section id="skills-preview" class="skills-preview" hidden aria-labelledby="skills-preview-heading">
+            <div class="skills-header"><h4 id="skills-preview-heading">Review skill</h4><button id="skills-close" class="button secondary compact" type="button">Close</button></div>
+            <div class="skills-fields"><label class="field"><span>Skill name</span><input id="skills-name" maxlength="100" autocomplete="off"></label><label class="field"><span>Project scope</span><select id="skills-project"></select></label></div>
+            <dl class="skills-provenance"><dt>Source folder</dt><dd id="skills-source"></dd><dt>SHA-256</dt><dd id="skills-hash"></dd></dl>
+            <p id="skills-preview-note" class="panel-note"></p>
+            <label class="field"><span>Package file</span><select id="skills-file"></select></label>
+            <pre id="skills-content" class="skills-content" tabindex="0" aria-label="Skill file content"></pre>
+            <div class="skills-actions"><button id="skills-approve" class="button primary" type="button" disabled>Save reviewed skill</button><button id="skills-copy" class="button secondary" type="button" hidden>Copy file</button></div>
+          </section>
+        </section>
         </div>
         <p id="plugin-catalog-error" class="plugin-inline-error" role="alert" hidden></p>
         <button id="plugins-retry" class="button secondary" type="button" hidden>Retry</button>
@@ -1049,6 +1364,38 @@
           <div class="panel-header"><h3 id="live-activity-heading">Live activity</h3><span id="live-activity-count" class="mini-badge">—</span></div>
           <p class="panel-note">Running tool calls and managed sessions. Command arguments and output are not shown here.</p>
           <div id="live-activity-timeline" class="activity-timeline" aria-live="polite"></div>
+        </section>
+        <section class="activity-panel provider-usage-panel" aria-labelledby="provider-usage-heading">
+          <div class="panel-header">
+            <h3 id="provider-usage-heading">Provider usage</h3>
+            <button id="provider-usage-refresh" class="button secondary" type="button" disabled>Refresh</button>
+          </div>
+          <label class="toggle-field">
+            <div>
+              <span>Read provider usage</span>
+              <small>Read local Codex and Claude counts, and limits observed in the native ChatGPT Assistant. Only usage and limit fields are displayed.</small>
+            </div>
+            <input id="provider-usage-enabled" type="checkbox" role="switch" disabled>
+          </label>
+          <p id="provider-usage-status" class="panel-note" role="status"></p>
+          <div class="provider-usage-grid">
+            <article class="provider-usage-card" aria-labelledby="codex-usage-heading">
+              <h4 id="codex-usage-heading">Codex</h4>
+              <p class="panel-note">Source · Local Codex session logs</p>
+              <div id="codex-usage"></div>
+            </article>
+            <article class="provider-usage-card" aria-labelledby="claude-usage-heading">
+              <h4 id="claude-usage-heading">Claude</h4>
+              <p class="panel-note">Source · Local Claude Code project logs</p>
+              <div id="claude-usage"></div>
+              <p class="panel-note">Provider quota · Unavailable</p>
+            </article>
+            <article class="provider-usage-card" aria-labelledby="chatgpt-usage-heading">
+              <h4 id="chatgpt-usage-heading">ChatGPT</h4>
+              <p class="panel-note">Source · Native Assistant provider responses</p>
+              <div id="chatgpt-usage"></div>
+            </article>
+          </div>
         </section>
         <dl class="activity-summary" aria-label="Activity summary">
           <div>
@@ -1152,6 +1499,11 @@
         <input id="root-worktrees" type="checkbox" checked>
       </label>
 
+      <details id="related-folders-field" class="related-folders-field" aria-labelledby="related-folders-title" hidden>
+        <summary><span id="related-folders-title">Related folders</span><small id="related-folders-limit"></small></summary>
+        <p class="panel-note">Link existing authorized projects and folders as project context. This does not change the working directory or grant access.</p>
+        <div id="related-folders-options" class="related-folders-options"></div>
+      </details>
       <div id="readonly-note" class="readonly-note" hidden>
         <strong>Read-only folder</strong>
         <p>Additional folders are read-only. This screen cannot grant write access.</p>

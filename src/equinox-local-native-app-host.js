@@ -355,11 +355,17 @@ async function stampDesktopHost(bundle, payload, execFileImpl) {
 // Tar timestamps/uid are not payload; paths, types, modes, links and every byte are.
 async function sealedDesktopContentIdentity(archive) {
     const entries = [];
-    await listTar({ file: archive, strict: true, onReadEntry(entry) {
+    await listTar({ file: archive, strict: true, async onEntry(entry) {
             const hash = createHash("sha256");
-            entry.on("data", (chunk) => hash.update(chunk));
-            entry.on("end", () => entries.push(JSON.stringify([entry.path, entry.type, entry.mode, entry.size, entry.linkpath, hash.digest("hex")])));
-            entry.resume();
+            const reader = entry.body.getReader();
+            try {
+                for (let part = await reader.read(); !part.done; part = await reader.read())
+                    hash.update(part.value);
+            }
+            finally {
+                reader.releaseLock();
+            }
+            entries.push(JSON.stringify([entry.path, entry.type, entry.mode, entry.size, entry.linkpath, hash.digest("hex")]));
         } });
     return createHash("sha256").update(entries.sort().join("\n")).digest("hex");
 }

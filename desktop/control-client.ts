@@ -17,7 +17,7 @@ const MUTATION_PATHS = new Set([
 export function isControlDocument(value: string): boolean {
   try {
     const url = new URL(value);
-    const sections = new Set(["dashboard", "projects", "tasks", "browser", "chat", "permissions", "integrations", "activity"]);
+    const sections = new Set(["dashboard", "projects", "tasks", "browser", "chat", "permissions", "integrations", "activity", "plugins", "brain"]);
     const section = url.searchParams.get("section");
     const task = url.searchParams.get("task");
     return url.protocol === "equinox:" && url.host === "control" && !url.username && !url.password && !url.port && !url.hash
@@ -51,7 +51,8 @@ export async function mutateControl(route: string): Promise<void> {
 // the preload bridge. The renderer connects to the existing current-user authenticated IPC socket
 // through Electron main, without a browser-accessible management route.
 const UI_READ_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task",
+  "/api/v1/workspace/provider-usage",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins", "/api/v1/workspace/connector-refresh",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
@@ -60,6 +61,10 @@ const UI_READ_PATHS = new Set([
 ]);
 const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
   POST: new Set([
+    "/api/v1/workspace/connector-refresh",
+    "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change", "/api/v1/workspace/mcp-plugins/dismiss",
+    "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
+    "/api/v1/workspace/assistant-project-context", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
     "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
     "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",
     "/api/v1/update/apply", "/api/v1/uninstall", "/api/v1/folder-picker",
@@ -71,6 +76,7 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
     "/api/v1/plugins/brain/search-access", "/api/v1/plugins/brain/sync", "/api/v1/plugins/brain/write-access", "/api/v1/plugins/brain/preferences", "/api/v1/plugins/brain/diagnostics", "/api/v1/plugins/brain/update/plan", "/api/v1/plugins/brain/update/apply", "/api/v1/plugins/brain/lifecycle-access", "/api/v1/plugins/brain/context-review", "/api/v1/plugins/brain/browser-lifecycle-access",
   ]),
   PUT: new Set([
+    "/api/v1/workspace/provider-usage",
     "/api/v1/config", "/api/v1/turn-budget", "/api/v1/browser/settings",
     "/api/v1/files/import-settings", "/api/v1/integrations/telegram/downloads",
     "/api/v1/integrations/telegram/remote-control", "/api/v1/integrations/telegram",
@@ -81,7 +87,7 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
 function allowedUiOperation(method: string, route: string): boolean {
   if (method === "GET" && (UI_READ_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))) return true;
   if (UI_WRITE_PATHS[method]?.has(route)) return true;
-  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon))?$/u.exec(route);
+  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|schedule))?$/u.exec(route);
   return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
 }
 
@@ -185,9 +191,15 @@ async function readPrivateControlDescriptor(): Promise<{endpoint: string; token:
 // Reuse the already-running, private current-user CLI bridge. Main alone reads
 // its credential-bearing descriptor. No token, endpoint, arbitrary path or
 // generic socket API is exposed to the sandboxed renderer.
-export async function exchangeNativeChat(exchange: {instanceId: string; viewVisible: boolean; state: unknown; reply?: unknown}): Promise<Record<string, any>> {
+export async function exchangeNativeChat(exchange: {instanceId: string; viewVisible: boolean; state: unknown; reply?: unknown; requestEvidence?:unknown[]; worker?:boolean; reviewer?:boolean; quota?:unknown}): Promise<Record<string, any>> {
   const result = await callAuthenticatedControlSocket({nativeExchange: exchange});
   if (result.status !== 200 || result.body.ok !== true) throw new Error("Native Chat exchange unavailable.");
+  return result.body;
+}
+
+export async function exchangeNativeWorker(exchange:{controllerId:string;reply?:unknown;ownedTasks?:string[]}):Promise<Record<string,any>>{
+  const result=await callAuthenticatedControlSocket({nativeWorkerExchange:exchange});
+  if(result.status!==200||result.body.ok!==true)throw new Error("Native worker exchange unavailable.");
   return result.body;
 }
 
@@ -199,10 +211,11 @@ export async function returnToTaskConversation(taskId:string,checkpointRevision:
 
 async function callAuthenticatedControlSocket(request: {
   method: string; path: string; body?: string; backgroundRefresh: boolean;
-} | {nativeExchange: unknown} | {taskReturn:{taskId:string;checkpointRevision:number}}): Promise<{ status: number; body: Record<string, any> }> {
+} | {nativeExchange: unknown} | {nativeWorkerExchange:unknown} | {taskReturn:{taskId:string;checkpointRevision:number}}): Promise<{ status: number; body: Record<string, any> }> {
   const descriptor = await readPrivateControlDescriptor();
   const { endpoint } = descriptor;
   const message = JSON.stringify("nativeExchange" in request ? {token: descriptor.token, action: "native-chat.exchange", exchange: request.nativeExchange}
+    : "nativeWorkerExchange" in request ? {token:descriptor.token,action:"native-worker.exchange",exchange:request.nativeWorkerExchange}
     : "taskReturn" in request ? {token:descriptor.token,action:"task.return",...request.taskReturn}
     : { token: descriptor.token, action: "control.request", ...request });
   // Serialized JSON bodies are escaped again by the socket envelope. Bound
@@ -221,7 +234,7 @@ async function callAuthenticatedControlSocket(request: {
       socket.destroy();
       reject(error);
     };
-    socket.setTimeout("nativeExchange" in request ? 2_500 : "taskReturn" in request ? 45_000 : 150_000, () => fail(new Error("Desktop control IPC timed out; mutation outcome may be ambiguous.")));
+    socket.setTimeout("nativeExchange" in request || "nativeWorkerExchange" in request ? 2_500 : "taskReturn" in request ? 45_000 : 150_000, () => fail(new Error("Desktop control IPC timed out; mutation outcome may be ambiguous.")));
     socket.once("connect", () => socket.write(`${message}\n`));
     socket.on("data", (chunk: string) => {
       if (settled) return;

@@ -18,6 +18,9 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
     prepareBrainReview:(value:unknown)=>ipcRenderer.invoke("equinox-shell:brain-review-prepare",value),
     appendBrainReview:(value:unknown)=>ipcRenderer.invoke("equinox-shell:brain-review-append",value),
     cancelBrainReview:()=>ipcRenderer.invoke("equinox-shell:brain-review-cancel"),
+    prepareAssistantDraft:(projectId:string|null=null)=>ipcRenderer.invoke("equinox-shell:assistant-draft-prepare",projectId),
+    appendAssistantDraft:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-draft-append",value),
+    cancelAssistantDraft:()=>ipcRenderer.invoke("equinox-shell:assistant-draft-cancel"),
     copyText: (value: unknown) => ipcRenderer.invoke("equinox-shell:copy-text", value),
     returnToTask:(taskId:unknown,checkpointRevision:unknown)=>ipcRenderer.invoke("equinox-shell:task-return",{taskId,checkpointRevision}),
     getCommandHistory: () => ipcRenderer.invoke("equinox-shell:command-history-status"),
@@ -66,6 +69,13 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
       }
     },
     requestJson: (request: unknown) => ipcRenderer.invoke("equinox-shell:control-request", request),
+    assistantTabs:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-tabs",value),
+    onAssistantTabs:(callback:unknown)=>{
+      if(typeof callback!=="function")return ()=>{};
+      const listener=(_event:unknown,value:unknown)=>callback(value);
+      ipcRenderer.on("equinox-shell:assistant-tabs",listener);
+      return ()=>ipcRenderer.removeListener("equinox-shell:assistant-tabs",listener);
+    },
     setEmbeddedChatBounds: (bounds: unknown) => ipcRenderer.invoke("equinox-shell:embedded-chat-layout", bounds),
     retryEmbeddedChat: () => ipcRenderer.invoke("equinox-shell:embedded-chat-retry"),
     onEmbeddedChatStatus: (callback: unknown) => {

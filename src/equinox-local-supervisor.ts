@@ -10,6 +10,7 @@ import { resolveEquinoxLocalManagedSourceInstallation } from "./equinox-local-ma
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { verifyWindowsPrivateStateAcl } from "./equinox-local-private-state.js";
 import { equinoxLocalUpdateTarget, parseEquinoxVersion } from "./equinox-local-updater.js";
+import { runMcpHttpTunnel } from "./equinox-local-http-tunnel.js";
 
 import type { SpawnOptions } from "node:child_process";
 
@@ -58,10 +59,7 @@ type ManagedSupervisorOptions = {
   }) => Promise<ManagedInstall | null | undefined>;
 };
 type EnvironmentOptions = {paths: SupervisorPaths; releaseDir: string; sourceEnv?: NodeJS.ProcessEnv};
-type TunnelInitOptions = {
-  paths: SupervisorPaths; releaseDir: string; transport: Transport;
-  nodePath?: string | null; serverPath?: string | null;
-};
+
 
 const execFile = promisify(execFileCallback);
 const TRANSPORT_CONFIG_VERSION = 1;
@@ -268,22 +266,6 @@ export function supervisorChildEnvironment({ paths, releaseDir, sourceEnv = proc
   return Object.freeze(env);
 }
 
-export function tunnelInitArguments({ paths, releaseDir, transport, nodePath = null, serverPath = null }: TunnelInitOptions): readonly string[] {
-  const nodeBinary = nodePath || path.join(releaseDir, "runtime", "node", "bin", "node");
-  const serverEntry = serverPath || path.join(releaseDir, "server.js");
-  const mcpCommand = `${shellQuote(nodeBinary)} ${shellQuote(serverEntry)}`;
-  return Object.freeze([
-    "init",
-    "--force",
-    "--sample", "sample_mcp_stdio_local",
-    "--profile", PROFILE_NAME,
-    "--profile-dir", paths.profileDir,
-    "--tunnel-id", transport.tunnelId,
-    "--mcp-command", mcpCommand,
-    "--control-plane-api-key-ref", `file:${paths.runtimeKeyPath}`,
-    "--health-listen-addr", "127.0.0.1:0",
-  ]);
-}
 
 async function runChild(command: string, args: string[], options: SpawnOptions = {}): Promise<ManagedChildResult> {
   return await new Promise<ManagedChildResult>((resolve, reject) => {
@@ -369,18 +351,9 @@ export async function runManagedSupervisor({
     try {
       await fs.mkdir(paths.profileDir, { recursive: true, mode: 0o700 });
       await fs.chmod(paths.profileDir, 0o700).catch(() => {});
-      await execFileImpl(tunnelBinary, [...tunnelInitArguments({ paths, releaseDir: release.releaseDir, transport, nodePath: nodeBinary, serverPath })], {
-        cwd: sourceRoot,
-        env,
-        timeout: 15_000,
-        maxBuffer: 4 * 1024 * 1024,
-      });
       log(`Starting Equinox Local ${release.version}${managedSource ? " managed-source" : ""} through the OpenAI tunnel transport.`);
-      const result = await runChildImpl(tunnelBinary, ["run", "--profile", PROFILE_NAME, "--profile-dir", paths.profileDir, "--mcp.stdio-send-initialized-notification"], {
-        cwd: sourceRoot,
-        env: tunnelEnv,
-        stdio: ["ignore", "inherit", "inherit"],
-      });
+      const result = await runMcpHttpTunnel({nodePath:nodeBinary,serverPath,tunnelPath:tunnelBinary,
+        profile:PROFILE_NAME,profileDir:paths.profileDir,tunnelId:transport.tunnelId,keyPath:paths.runtimeKeyPath,cwd:sourceRoot,env:tunnelEnv});
       if (result.terminatingSignal) return Object.freeze({ mode: "tunnel", ...result });
       log(`Tunnel transport exited (${result.signal || result.code || "unknown"}); falling back to local-only Control Center.`);
     } catch (error) {

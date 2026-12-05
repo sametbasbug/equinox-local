@@ -18,6 +18,9 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
         prepareBrainReview: (value) => ipcRenderer.invoke("equinox-shell:brain-review-prepare", value),
         appendBrainReview: (value) => ipcRenderer.invoke("equinox-shell:brain-review-append", value),
         cancelBrainReview: () => ipcRenderer.invoke("equinox-shell:brain-review-cancel"),
+        prepareAssistantDraft: (projectId = null) => ipcRenderer.invoke("equinox-shell:assistant-draft-prepare", projectId),
+        appendAssistantDraft: (value) => ipcRenderer.invoke("equinox-shell:assistant-draft-append", value),
+        cancelAssistantDraft: () => ipcRenderer.invoke("equinox-shell:assistant-draft-cancel"),
         copyText: (value) => ipcRenderer.invoke("equinox-shell:copy-text", value),
         returnToTask: (taskId, checkpointRevision) => ipcRenderer.invoke("equinox-shell:task-return", { taskId, checkpointRevision }),
         getCommandHistory: () => ipcRenderer.invoke("equinox-shell:command-history-status"),
@@ -73,6 +76,14 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
             }
         },
         requestJson: (request) => ipcRenderer.invoke("equinox-shell:control-request", request),
+        assistantTabs: (value) => ipcRenderer.invoke("equinox-shell:assistant-tabs", value),
+        onAssistantTabs: (callback) => {
+            if (typeof callback !== "function")
+                return () => { };
+            const listener = (_event, value) => callback(value);
+            ipcRenderer.on("equinox-shell:assistant-tabs", listener);
+            return () => ipcRenderer.removeListener("equinox-shell:assistant-tabs", listener);
+        },
         setEmbeddedChatBounds: (bounds) => ipcRenderer.invoke("equinox-shell:embedded-chat-layout", bounds),
         retryEmbeddedChat: () => ipcRenderer.invoke("equinox-shell:embedded-chat-retry"),
         onEmbeddedChatStatus: (callback) => {

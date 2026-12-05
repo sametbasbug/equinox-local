@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 const DEFAULT_SETTLED_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_ABORT_REPLAY_WINDOW_MS = 5 * 60 * 1000;
 const DEFAULT_IN_FLIGHT_REPLAY_WINDOW_MS = 5 * 60 * 1000;
@@ -32,7 +33,7 @@ function requestKey(toolName, extra) {
     if (!requestId)
         return null;
     const sessionId = typeof extra?.sessionId === "string" ? extra.sessionId : "";
-    return `${toolName}\0${sessionId}\0${requestId}`;
+    return `${toolName}\0${sessionId}\0${providerRequestIdFromExtra(extra) ?? ""}\0${requestId}`;
 }
 export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs = DEFAULT_SETTLED_TTL_MS, abortReplayWindowMs = DEFAULT_ABORT_REPLAY_WINDOW_MS, inFlightReplayWindowMs = DEFAULT_IN_FLIGHT_REPLAY_WINDOW_MS, maxRecords = DEFAULT_MAX_RECORDS, onReplay = null, } = {}) {
     const records = new Set();
@@ -83,10 +84,16 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
         if (typeof invoke !== "function")
             throw new Error("MCP replay guard invoke callback is required.");
         const key = requestKey(toolName, extra);
-        if (!key)
+        // Stateless HTTP has no SDK session identity. When the authenticated
+        // tunnel did not supply a usable provider workflow ID, unrelated calls
+        // must not collide on JSON-RPC IDs or identical arguments.
+        if (!key || (extra?.requestInfo && !providerRequestIdFromExtra(extra) && !extra.sessionId))
             return invoke();
         cleanup();
-        const inputFingerprint = fingerprint(toolName, input);
+        // Identical calls in unrelated HTTP workflows must never share a
+        // result (or a mutation) merely because their arguments match.
+        const scope = providerRequestIdFromExtra(extra) ?? (typeof extra?.sessionId === "string" ? extra.sessionId : "");
+        const inputFingerprint = fingerprint(toolName + "\0" + scope, input);
         const exact = byRequest.get(key);
         const sameFingerprint = exact?.fingerprint === inputFingerprint;
         const sameSignal = Boolean(exact &&

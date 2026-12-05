@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import type { ChatGptQuota } from "./workspace-provider-usage.js";
+import { createNativeRequestCorrelation } from "./native-request-correlation.js";
 
 type State = {
   tabId: number; conversationId: string; canonicalUrl: string; title: string;
@@ -8,7 +10,7 @@ type State = {
 };
 type Request = { id: string; instanceId: string; method: "continuation.deliver" | "resume.create"; args: Record<string, unknown>; expiresAt: number };
 type Pending = { request: Request; claimed: boolean; resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
-type Bridge = {snapshot: () => any; call: (method: string, args: any, options: any) => Promise<any>};
+type Bridge = {snapshot: (target?:{browserContext:string;browserInstanceId?:string}) => any; call: (method: string, args: any, options: any) => Promise<any>};
 const ID = /^native-[a-f0-9-]{36}$/u;
 const CONVERSATION = /^[A-Za-z0-9-]{8,160}$/u;
 const MAX_AGE = 3_000;
@@ -41,25 +43,147 @@ function normalizeState(value: any): State | null {
  * A reserved mutation is claimed once, never replayed after a lost acknowledgement. */
 export function createNativeChatChannel({assertMutationAllowed = () => {}}: {assertMutationAllowed?: () => void} = {}) {
   let closed = false;
-  let observed: {instanceId: string; viewVisible: boolean; state: State | null; at: number} | null = null;
-  let pending: Pending | null = null;
-  const currentView = () => observed && Date.now() - observed.at <= MAX_AGE ? observed : null;
-  const current = () => {
-    const view = currentView();
+  type Observation = {instanceId:string;viewVisible:boolean;state:State|null;at:number;worker:boolean;reviewer:boolean;quota:ChatGptQuota|null};
+  const observed = new Map<string,Observation>();
+  let primaryId:string|null=null;
+  const pendingByView=new Map<string,Pending>();
+  const requestCorrelation = createNativeRequestCorrelation();
+  type WorkerCommand={id:string;taskId:string;method:"start"|"send"|"sleep"|"read";expiresAt:number;
+    text?:string;binding?:{browserContext:string;browserInstanceId:string;tabId:number;conversationId:string;canonicalUrl:string};modelChoice?:string;effortLevel?:number;title?:string;reviewer?:boolean};
+  type WorkerPending={command:WorkerCommand;claimedBy:string|null;resolve:(value:any)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
+  const workerPending=new Map<string,WorkerPending>();
+  let workerController:{id:string;at:number}|null=null;
+  // Fixed local preflight messages are safe to show in the Control Center.
+  const workerError=(message:string,code:string)=>Object.assign(new Error(message),{code,statusCode:409});
+  function finishWorker(entry:WorkerPending,error:Error|null,value?:unknown){
+    clearTimeout(entry.timer);workerPending.delete(entry.command.id);
+    if(error)entry.reject(error);else entry.resolve(value);
+  }
+  function workerExchange(input:any){
+    if(closed||!input||typeof input.controllerId!=="string"||!ID.test(input.controllerId)||
+       Object.keys(input).some(key=>!["controllerId","reply","ownedTasks"].includes(key)))throw new Error("Invalid worker controller exchange.");
+    if(workerController&&workerController.id!==input.controllerId){
+      if(Date.now()-workerController.at<=MAX_AGE)throw new Error("A native worker controller is already connected.");
+      for(const entry of workerPending.values())if(entry.claimedBy)
+        finishWorker(entry,new Error("Native worker controller changed after dispatch."));
+    }
+    if(input.ownedTasks!==undefined&&(!Array.isArray(input.ownedTasks)||input.ownedTasks.length>24||
+      input.ownedTasks.some((id:unknown)=>typeof id!=="string"||!/^task-[a-z0-9-]{6,80}$/u.test(id))))
+      throw new Error("Invalid owned worker list.");
+    workerController={id:input.controllerId,at:Date.now()};
+    if(input.reply!==undefined){
+      const reply=input.reply;
+      if(!reply||typeof reply.id!=="string"||!["confirmed","not_started","ambiguous"].includes(reply.outcome))
+        throw new Error("Invalid worker receipt.");
+      const entry=workerPending.get(reply.id);
+      if(entry&&entry.claimedBy===input.controllerId){
+        const command=entry.command;
+        const reason=typeof reply.reason==="string"&&(["view_unavailable","view_load_timeout","model_not_confirmed","composer_not_empty","composer_unavailable","draft_insert_uncertain","send_not_ready","send_uncertain","receipt_missing","binding_unavailable"].includes(reply.reason)||/^model_not_confirmed:(before-send|context|route|deadline|composer-not-ready|composer-not-empty|evaluation-failed|evaluation-timeout|picker(?:-trigger(?:-absent|-layout|-excluded|-ambiguous|-unproven|-changed)?|-context|-unmounted|-closed)?|catalog|choice|selection|effort|close)$/u.test(reply.reason))?" ("+reply.reason+")":"";
+        if(reply.outcome==="not_started")finishWorker(entry,workerError("Native worker preflight refused; no message was sent."+reason,command.method==="start"?"CHAT_BRIDGE_CREATE_NOT_STARTED":"CHAT_BRIDGE_NOT_READY"));
+        else if(reply.outcome!=="confirmed")finishWorker(entry,new Error("Native worker delivery was not confirmed."+reason));
+        else if(command.method==="sleep")finishWorker(entry,null,{confirmed:true});
+        else {
+          const binding=reply.binding;
+          const view=binding&&current(binding.browserInstanceId);
+          const valid=binding?.browserContext==="native"&&view&&observed.get(view.instanceId)?.worker&&observed.get(view.instanceId)?.reviewer===(command.reviewer===true)&&
+            view.state.tabId===binding.tabId&&view.state.conversationId===binding.conversationId&&view.state.canonicalUrl===binding.canonicalUrl&&
+            (command.method==="start"||Boolean(command.binding&&binding.browserContext===command.binding.browserContext&&
+              binding.browserInstanceId===command.binding.browserInstanceId&&binding.tabId===command.binding.tabId&&
+              binding.conversationId===command.binding.conversationId&&binding.canonicalUrl===command.binding.canonicalUrl));
+          if(!valid)finishWorker(entry,new Error("Native worker receipt does not match an observed conversation."));
+          else if(command.method==="read"){
+            const result=reply.result;
+            if(result?.status==="waiting")finishWorker(entry,null,{status:"waiting"});
+            else if(result?.status==="ready"&&!view.state.generationActive&&
+              typeof result.text==="string"&&result.text.length>0&&result.text.length<=12000&&
+              result.userEpoch===view.state.userEpoch&&result.assistantTurnKey===view.state.assistantTurnKey&&
+              result.userEpoch&&result.assistantTurnKey)
+              finishWorker(entry,null,{status:"ready",text:result.text,truncated:result.truncated===true,userEpoch:result.userEpoch,assistantTurnKey:result.assistantTurnKey});
+            else finishWorker(entry,new Error("Native worker result did not match the latest turn."));
+          }else finishWorker(entry,null,{confirmed:true,binding,tabId:binding.tabId});
+        }
+      }
+    }
+    for(const entry of workerPending.values()){
+      if(entry.claimedBy)continue;
+      try{if(entry.command.method!=="read")assertMutationAllowed();}catch{
+        finishWorker(entry,workerError("Native worker stopped before dispatch.",entry.command.method==="start"?"CHAT_BRIDGE_CREATE_NOT_STARTED":"CHAT_BRIDGE_NOT_READY"));continue;
+      }
+      entry.claimedBy=input.controllerId;
+      return {request:entry.command};
+    }
+    return {request:null};
+  }
+  function workerCall(input:Omit<WorkerCommand,"id"|"expiresAt">){
+    const refusal=input.method==="start"?"CHAT_BRIDGE_CREATE_NOT_STARTED":"CHAT_BRIDGE_NOT_READY";
+    if(input.method!=="read")assertMutationAllowed();
+    if(!workerController||Date.now()-workerController.at>MAX_AGE)throw workerError("Native worker controller is not connected.",refusal);
+    if(workerPending.size>=16||[...workerPending.values()].some(x=>x.command.taskId===input.taskId))
+      throw workerError("Native worker is busy.",refusal);
+    const command={...input,id:randomUUID(),expiresAt:Date.now()+60_000};
+    return new Promise<any>((resolve,reject)=>{
+      const entry:WorkerPending={command,claimedBy:null,resolve,reject,timer:setTimeout(()=>{
+        finishWorker(entry,entry.claimedBy?new Error("Native worker receipt timed out; do not retry."):workerError("Native worker was not dispatched.",refusal));
+      },60_000)};
+      entry.timer.unref?.();workerPending.set(command.id,entry);
+    });
+  }
+  const currentView = (instanceId=primaryId) => {
+    const view=instanceId?observed.get(instanceId):null;
+    return view&&Date.now()-view.at<=MAX_AGE?view:null;
+  };
+  const current = (instanceId?:string) => {
+    const view = currentView(instanceId);
     return view?.state ? {instanceId: view.instanceId, state: view.state, viewVisible: view.viewVisible} : null;
   };
-  function finish(error: Error | null, result?: unknown) {
-    if (!pending) return;
-    const entry = pending; pending = null; clearTimeout(entry.timer);
-    if (error) entry.reject(error); else entry.resolve(result);
+  const views=()=>[...observed.keys()].flatMap(id=>{
+    const view=current(id);
+    return view?[view]:[];
+  });
+  function prune(){
+    for(const [id,view] of observed)if(Date.now()-view.at>MAX_AGE)observed.delete(id);
+  }
+  function finish(instanceId:string,error: Error | null, result?: unknown) {
+    const entry=pendingByView.get(instanceId);if(!entry)return;
+    pendingByView.delete(instanceId);clearTimeout(entry.timer);
+    if(error)entry.reject(error);else entry.resolve(result);
+  }
+  function normalizeQuota(value:any):ChatGptQuota|null{
+    const now=Date.now();
+    if(!value||!Number.isSafeInteger(value.observedAt)||value.observedAt>now||now-value.observedAt>=15*60_000||!Array.isArray(value.rows)||value.rows.length>80||!value.rows.length)return null;
+    const rows:ChatGptQuota["rows"]=[];
+    for(const row of value.rows){
+      if(!row||typeof row.label!=="string"||!/^[a-zA-Z0-9_. /-]{1,100}$/u.test(row.label)||!["model","feature"].includes(row.scope)||
+        !(row.remaining===null||typeof row.remaining==="number"&&Number.isFinite(row.remaining)&&row.remaining>=0)||
+        !(row.resetAt===null||Number.isSafeInteger(row.resetAt)&&row.resetAt>0&&row.resetAt<=8640000000000000)||row.remaining===null&&row.resetAt===null)return null;
+      rows.push({label:row.label,scope:row.scope,remaining:row.remaining,resetAt:row.resetAt});
+    }
+    return {observedAt:value.observedAt,rows};
+  }
+  // Retain only live native Assistant observations; never persist account data.
+  function providerQuota():ChatGptQuota|null{
+    prune();
+    const values=[...observed.values()].filter(v=>!v.worker).map(v=>normalizeQuota(v.quota)).filter((q):q is ChatGptQuota=>q!==null);
+    return values.sort((a,b)=>b.observedAt-a.observedAt)[0]??null;
   }
   function exchange(input: any) {
     if (closed) throw new Error("Native Chat channel is closed.");
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["instanceId", "viewVisible", "state", "reply"].includes(key))
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !["instanceId", "viewVisible", "state", "reply", "requestEvidence", "worker", "reviewer", "quota"].includes(key))
       || typeof input.instanceId !== "string" || !ID.test(input.instanceId) || typeof input.viewVisible !== "boolean") throw new Error("Invalid native exchange envelope.");
     const state = normalizeState(input.state);
-    if (observed && observed.instanceId !== input.instanceId && pending) finish(new Error("Native view instance changed."));
-    observed = {instanceId: input.instanceId, viewVisible: input.viewVisible, state, at: Date.now()};
+    if(input.worker!==undefined&&typeof input.worker!=="boolean")throw new Error("Invalid native view role.");
+    const worker=input.worker===true,reviewer=input.reviewer===true;
+    if(input.reviewer!==undefined&&(typeof input.reviewer!=="boolean"||reviewer&&!worker))throw new Error("Invalid reviewer role.");
+    prune();
+    if(observed.has(input.instanceId)&&(observed.get(input.instanceId)?.worker!==worker||observed.get(input.instanceId)?.reviewer!==reviewer))throw new Error("Native view role cannot change.");
+    // Keep every live tab independently addressable. Background polls
+    // cannot replace the foreground conversation or erase its ownership.
+    if(input.viewVisible||!primaryId&&!worker)primaryId=input.instanceId;
+    if(observed.size>=64&&!observed.has(input.instanceId))throw new Error("Native view capacity reached.");
+    observed.set(input.instanceId,{instanceId:input.instanceId,viewVisible:input.viewVisible,state,at:Date.now(),worker,reviewer,quota:worker?null:normalizeQuota(input.quota)});
+    if(state)requestCorrelation.observe({instanceId:input.instanceId,tabId:state.tabId,
+      conversationId:state.conversationId,canonicalUrl:state.canonicalUrl,worker,reviewer},input.requestEvidence);
+    const pending=pendingByView.get(input.instanceId);
     if (input.reply !== undefined && input.reply !== null) {
       const reply = input.reply;
       if (!reply || typeof reply !== "object" || typeof reply.id !== "string" || typeof reply.confirmed !== "boolean") throw new Error("Invalid native delivery receipt.");
@@ -69,41 +193,43 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
           if (!Number.isSafeInteger(reply.destinationTabId) || !canonical(reply.destinationCanonicalUrl, reply.destinationConversationId)
             || !state || state.tabId !== reply.destinationTabId || state.conversationId !== reply.destinationConversationId
             || state.canonicalUrl !== reply.destinationCanonicalUrl || state.conversationId === request.args.conversationId
-            || !projectScope(String(request.args.canonicalUrl)) || projectScope(state.canonicalUrl) !== projectScope(String(request.args.canonicalUrl))) finish(new Error("Native fresh destination was not observed."));
-          else finish(null, {confirmed: true, destinationTabId: state.tabId, destinationConversationId: state.conversationId, destinationCanonicalUrl: state.canonicalUrl});
+            || !projectScope(String(request.args.canonicalUrl)) || projectScope(state.canonicalUrl) !== projectScope(String(request.args.canonicalUrl))) finish(input.instanceId,new Error("Native fresh destination was not observed."));
+          else finish(input.instanceId,null, {confirmed: true, destinationTabId: state.tabId, destinationConversationId: state.conversationId, destinationCanonicalUrl: state.canonicalUrl});
         } else if (reply.confirmed && (!state || state.tabId !== request.args.tabId || state.conversationId !== request.args.conversationId
-          || state.canonicalUrl !== request.args.canonicalUrl || !state.userEpoch || state.userEpoch === request.args.userEpoch)) finish(new Error("Native continuation destination was not observed."));
-        else finish(null, {confirmed: reply.confirmed});
+          || state.canonicalUrl !== request.args.canonicalUrl || !state.userEpoch || state.userEpoch === request.args.userEpoch)) finish(input.instanceId,new Error("Native continuation destination was not observed."));
+        else finish(input.instanceId,null, {confirmed: reply.confirmed});
       }
     }
     if (!pending || pending.claimed || pending.request.instanceId !== input.instanceId) return {request: null};
-    if (!state || !input.viewVisible || Date.now() >= pending.request.expiresAt) {
-      finish(new Error("Native view is unavailable before delivery."));
+    if (!state || Date.now() >= pending.request.expiresAt) {
+      finish(input.instanceId,new Error("Native view is unavailable before delivery."));
       return {request: null};
     }
     try { assertMutationAllowed(); }
-    catch { finish(new Error("Native Chat delivery was stopped by the mutation guard.")); return {request: null}; }
+    catch { finish(input.instanceId,new Error("Native Chat delivery was stopped by the mutation guard.")); return {request: null}; }
     pending.claimed = true;
     return {request: pending.request};
   }
   async function call(method: string, args: any, timeoutMs: number): Promise<any> {
-    const target = current();
+    const requestedInstance=typeof args?.browserInstanceId==="string"?args.browserInstanceId:null;
+    const requestedTab=args?.tabId??args?.sourceTabId;
+    const matches=Number.isSafeInteger(requestedTab)?views().filter(view=>view.state.tabId===requestedTab):[];
+    const target=requestedInstance?current(requestedInstance):Number.isSafeInteger(requestedTab)?matches.length===1?matches[0]!:null:current();
     if (method === "continuation.target.resolve") {
       const state = target?.state;
-      return {mode: "task-tab", status: target?.viewVisible && state?.generationActive && state.userEpoch && state.assistantTurnKey ? "ready" : "idle",
+      return {mode: "task-tab", status: state?.generationActive && state.userEpoch && state.assistantTurnKey ? "ready" : "idle",
         target: state ? {...state, autoContinueVersion: 1} : null};
     }
     if (!target) throw new Error("Native Chat is not open on an exact conversation.");
     const state = target.state;
-    if (method === "tabs.list") return [{id: state.tabId, url: state.canonicalUrl}];
+    if (method === "tabs.list") return views().map(view=>({id:view.state.tabId,url:view.state.canonicalUrl}));
     if (method === "continuation.inspect") {
       if (args?.tabId !== state.tabId) throw new Error("Native Chat view changed.");
       return {...state, autoContinueVersion: 1};
     }
     if (method !== "continuation.deliver" && method !== "resume.create") throw new Error("Unsupported native Chat operation.");
     assertMutationAllowed();
-    if (!target.viewVisible) throw new Error("Native Chat delivery requires the active Chat view.");
-    if (pending) throw new Error("Native Chat already has a delivery in progress.");
+    if(pendingByView.has(target.instanceId))throw new Error("Native Chat already has a delivery in progress.");
     const fresh = method === "resume.create";
     if (args?.browserInstanceId !== target.instanceId || (fresh ? args?.sourceTabId : args?.tabId) !== state.tabId
       || (fresh ? args?.sourceConversationId : args?.conversationId) !== state.conversationId
@@ -117,24 +243,32 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
       userEpoch: state.userEpoch, assistantTurnKey: state.assistantTurnKey, prompt: args.prompt,
     }, expiresAt: Date.now() + Math.min(40_000, Math.max(1_000, timeoutMs))};
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => finish(new Error("Native delivery was not confirmed; do not retry.")), request.expiresAt - Date.now());
+      const timer = setTimeout(() => finish(target.instanceId,new Error("Native delivery was not confirmed; do not retry.")), request.expiresAt - Date.now());
       timer.unref?.();
-      pending = {request, claimed: false, resolve, reject, timer};
+      pendingByView.set(target.instanceId,{request, claimed: false, resolve, reject, timer});
     });
   }
   // Only continuity controllers use this adapter. The Chrome/Telegram bridge
   // and public Browser capabilities never receive a synthetic Chrome context.
-  function adapt(browser: Bridge): Bridge {
+  function adapt(browser: Bridge,callerRequestId:()=>string|null=()=>null): Bridge {
     return {
-      snapshot: () => {
+      snapshot: target => {
         const snapshot = browser.snapshot();
-        const native = currentView();
+        const owner=requestOwner(callerRequestId());
+        const native = target?.browserContext==="native"&&target.browserInstanceId
+          ?currentView(target.browserInstanceId):owner?currentView(owner.instanceId):currentView();
         return {...snapshot, contexts: {...snapshot?.contexts, ...(native ? {native: {
-          ready: Boolean(native.state), nativeViewVisible: native.viewVisible,
+          ready: Boolean(native.state), nativeViewVisible: native.viewVisible,nativeViewAvailable:Boolean(native.state),
           extension: {instanceId: native.instanceId, capabilityVersions: {autoContinue: 1, freshChatResume: 1}},
         }} : {})}};
       },
-      call: (method, args, options) => options.context === "native" ? call(method, args, options.timeoutMs) : browser.call(method, args, options),
+      call: (method, args, options) => {
+        if(options.context!=="native")return browser.call(method,args,options);
+        const owner=method==="continuation.target.resolve"?requestOwner(callerRequestId()):null;
+        if(method==="continuation.target.resolve"&&!owner&&views().filter(view=>view.state.generationActive).length>1)
+          return Promise.resolve({mode:"task-tab",status:"idle",target:null});
+        return call(method,owner?{...args,browserInstanceId:owner.instanceId}:args,options.timeoutMs);
+      },
     };
   }
   const hasFreshObservation = () => Boolean(currentView());
@@ -144,7 +278,16 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
     return {connected: hasFreshObservation(), viewVisible: currentView()?.viewVisible ?? false, conversationReady: Boolean(state),
       turnIdentityReady: Boolean(state?.userEpoch && state.assistantTurnKey),
       generationActive: state?.generationActive === true, composerReady: state?.composerReady === true,
-      composerEmpty: state?.composerEmpty === true, deliveryPending: Boolean(pending)};
+      composerEmpty: state?.composerEmpty === true, deliveryPending: pendingByView.size>0};
   };
-  return {exchange, current, hasFreshObservation, status, adapt, close: () => { closed = true; observed = null; finish(new Error("Native channel closed.")); }};
+  const requestOwner=(requestId:string|null)=>{
+    const owner=requestCorrelation.lookup(requestId),view=owner?current(owner.instanceId):null;
+    return owner&&view&&view.instanceId===owner.instanceId&&view.state.tabId===owner.tabId&&
+      view.state.conversationId===owner.conversationId&&view.state.canonicalUrl===owner.canonicalUrl?owner:null;
+  };
+  const requestRole=requestCorrelation.role;
+  const hasLiveWorker=()=>[...observed.values()].some(view=>view.worker&&view.state?.generationActive&&Date.now()-view.at<=MAX_AGE)||
+    [...workerPending.values()].some(entry=>entry.command.method==="start"||entry.command.method==="send");
+  return {exchange, workerExchange, workerCall, current, views, hasFreshObservation, status, adapt, requestOwner,requestRole,hasLiveWorker,providerQuota,
+    close: () => { closed = true; observed.clear(); primaryId=null; requestCorrelation.clear(); for(const entry of workerPending.values())finishWorker(entry,new Error("Native channel closed.")); for(const id of pendingByView.keys())finish(id,new Error("Native channel closed.")); }};
 }

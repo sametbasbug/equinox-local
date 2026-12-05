@@ -42,6 +42,8 @@ const MAX_RELEASE_SOURCE_BYTES = 2 * 1024 * 1024;
 const LOCAL_MODULE_PATTERN = /(?:from\s+|import\s*\(\s*)["'](\.\.?\/[^"']+)["']/gu;
 const SOURCE_SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const STATIC_RELEASE_FILES = Object.freeze([
+  "THIRD_PARTY_NOTICES.md",
+  "licenses/chat-on-steroids.txt",
   "src/equinox-control-center.html",
   "src/equinox-control-center.css",
   "src/equinox-control-center.js",

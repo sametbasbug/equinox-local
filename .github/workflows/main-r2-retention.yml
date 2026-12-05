@@ -33,9 +33,9 @@ jobs:
       AWS_MAX_ATTEMPTS: '8'
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.13.1
+          node-version: 26.14.0
       - name: Preflight R2 inventory and protected Main references
         shell: bash
         run: |

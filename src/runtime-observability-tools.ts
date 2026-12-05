@@ -104,19 +104,32 @@ export function registerRuntimeObservabilityTools({
           type: type ?? null,
           newestFirst: newest_first,
         });
-        return processJsonResult({
-          ok: true,
-          query: {
-            sinceMinutes: since_minutes,
-            limit,
-            component: component ?? null,
-            severity: severity ?? null,
-            type: type ?? null,
-            newestFirst: newest_first,
-          },
-          count: events.length,
-          events,
+        // Keep JSON intact at the MCP text boundary. The outer text limit
+        // must never cut an event in half or produce an unparsable response.
+        const query = {
+          sinceMinutes: since_minutes,
+          limit,
+          component: component ?? null,
+          severity: severity ?? null,
+          type: type ?? null,
+          newestFirst: newest_first,
+        };
+        const response = (count: number) => ({
+          ok: true, query, count, events: events.slice(0, count),
+          ...(count < events.length ? {
+            outputLimited: true, omittedCount: events.length - count,
+            note: "Result size limit reached; narrow the time window, component or type, or request fewer events.",
+          } : {}),
         });
+        // Match the indented JSON projection used by processJsonResult and
+        // leave room for the normal harness metadata and turn-budget notice.
+        let low = 0, high = events.length;
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2);
+          if (Buffer.byteLength(JSON.stringify(response(mid), null, 2), "utf8") <= 100_000) low = mid;
+          else high = mid - 1;
+        }
+        return processJsonResult(response(low));
       } catch (error) {
         return errorResult(error);
       }

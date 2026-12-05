@@ -53,7 +53,7 @@ function unpack(result) {
     }
     return result;
 }
-export function createEquinoxLocalCliBridge({ stateRoot, platform = process.platform, namespace = null, registry, desktop, tasks, chat, control, assertMutationAllowed, nativeChatExchange }) {
+export function createEquinoxLocalCliBridge({ stateRoot, platform = process.platform, namespace = null, registry, desktop, tasks, chat, control, assertMutationAllowed, nativeChatExchange, nativeWorkerExchange }) {
     const discoveryPath = path.join(stateRoot, "cli-ipc.json");
     let server = null;
     let socketPath = null;
@@ -81,6 +81,11 @@ export function createEquinoxLocalCliBridge({ stateRoot, platform = process.plat
                 throw new Error("Unsupported native Chat exchange.");
             return { status: 200, body: { ok: true, ...nativeChatExchange(input.exchange) } };
         }
+        if (action === "native-worker.exchange") {
+            if (!nativeWorkerExchange || Object.keys(input).some(key => !["token", "action", "exchange"].includes(key)))
+                throw new Error("Unsupported native worker exchange.");
+            return { status: 200, body: { ok: true, ...await nativeWorkerExchange(input.exchange) } };
+        }
         if (action === "task.return") {
             // Private current-user socket only. The renderer never provides or
             // receives a conversation URL or a browser target to substitute.
@@ -96,7 +101,7 @@ export function createEquinoxLocalCliBridge({ stateRoot, platform = process.plat
             if (task.freshResume?.status === "creating" || task.continuation?.status === "delivering")
                 throw new Error("A conversation transition is in progress.");
             if (binding.browserContext === "native")
-                return { status: 200, body: { ok: true, context: "native", canonicalUrl: binding.canonicalUrl, conversationId: binding.conversationId } };
+                return { status: 200, body: { ok: true, context: "native", canonicalUrl: binding.canonicalUrl, conversationId: binding.conversationId, ...(task.worker ? { worker: true, reviewer: task.worker.reviewer === true, binding } : {}) } };
             if (binding.browserContext !== "agent" && binding.browserContext !== "user")
                 throw new Error("Unsupported conversation context.");
             await chat.focusBinding(binding);
@@ -200,7 +205,7 @@ export function createEquinoxLocalCliBridge({ stateRoot, platform = process.plat
                 throw new Error("requestId must contain 8–64 lowercase alphanumeric/hyphen characters.");
             inflight.add(id);
             try {
-                const delivered = await chat.deliverText({ binding: task.chatBinding, deliveryId: `tgb-${idempotency}`, text: message });
+                const delivered = await chat.deliverText({ taskId: id, checkpointRevision: task.checkpointRevision, binding: task.chatBinding, deliveryId: `tgb-${idempotency}`, text: message });
                 return { taskId: id, ...delivered };
             }
             finally {

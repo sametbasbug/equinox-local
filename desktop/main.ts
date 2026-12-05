@@ -19,7 +19,8 @@ import { prepareWindowsUninstallHandoff, UninstallCleanupError } from "./uninsta
 import { createCompanionController } from "./companion.js";
 import type { CompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
-import { createEmbeddedChat } from "./embedded-chat.js";
+import { createEmbeddedChat, type EmbeddedChatLoadState } from "./embedded-chat.js";
+import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
 import type { NativeActivityHistory } from "./native-activity-history.js";
 import type { ShellPreferences, ShellPreferenceStore } from "./shell-preferences.js";
@@ -31,6 +32,16 @@ const applicationMetadata = JSON.parse(fs.readFileSync(path.join(root, "package.
 const runtimeRole = app.isPackaged ? applicationMetadata.equinoxRuntimeRole : "development";
 if (!["development", "managed", "source"].includes(runtimeRole)) throw new Error("Unknown desktop application role.");
 const development = runtimeRole === "development";
+// Factory GUI launches can discard stderr. Keep the last uncaught main-process
+// exception locally without intercepting Electron's default error handling.
+if (runtimeRole === "source") process.on("uncaughtExceptionMonitor", (error, origin) => {
+  try {
+    const file = path.join(app.getPath("logs"), "main-process-error.json");
+    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o600);
+    try { fs.writeFileSync(fd, JSON.stringify({ time: new Date().toISOString(), sourceSha: applicationMetadata.equinoxSourceSha, origin, stack: String(error?.stack ?? error).slice(0, 6000) }) + "\n"); }
+    finally { fs.closeSync(fd); }
+  } catch { /* Diagnostic failure must not replace the original exception. */ }
+});
 const expectedElectron = development
   ? JSON.parse(fs.readFileSync(path.join(root, "node_modules", "electron", "package.json"), "utf8")).version
   : applicationMetadata.equinoxElectronVersion;
@@ -43,7 +54,13 @@ const execFile = promisify(execFileCallback);
 let backgroundLaunch = process.argv.includes("--startup");
 let revealOnFirstLoad = !backgroundLaunch;
 let window: BrowserWindow | null = null;
-let embeddedChat: ReturnType<typeof createEmbeddedChat> | null = null;
+type AssistantView=ReturnType<typeof createEmbeddedChat>;
+type AssistantTab={id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState};
+let embeddedChat: AssistantView | null = null;
+const assistantTabs=new Map<string,AssistantTab>();
+let selectedAssistantTab:string|null=null;
+let assistantBounds:Electron.Rectangle|null=null;
+let nativeWorkers:ReturnType<typeof createNativeWorkerViews>|null=null;
 let tray: Tray | null = null;
 let quitting = false;
 let navigating = false;
@@ -168,7 +185,7 @@ function chatIdentity() {
 }
 function publishChatIdentity() {
   const identity = chatIdentity();
-  embeddedChat?.setIdentity(identity);
+  for(const tab of assistantTabs.values())tab.view.setIdentity(identity);
   return identity;
 }
 function trustedSender(event: IpcMainInvokeEvent): boolean {
@@ -547,10 +564,74 @@ function importLegacyShellPreferences(): void {
   } finally { if(fd!==undefined) { try { fs.closeSync(fd); } catch { /* Optional handoff cannot stop core startup. */ } } }
 }
 
+function sendAssistantTabs(){
+  const contents=window?.webContents;
+  if(contents&&!contents.isDestroyed()&&isControlDocument(contents.getURL()))
+    contents.send("equinox-shell:assistant-tabs",assistantTabSnapshot());
+}
+function assistantTabSnapshot(){
+  return {activeId:selectedAssistantTab,tabs:[...assistantTabs.values()].map(({id,title,working,worker})=>({id,title,working,worker}))};
+}
+function selectAssistantTab(id:string){
+  const tab=assistantTabs.get(id);
+  if(!tab||!window||window.isDestroyed())return false;
+  if(selectedAssistantTab!==id){
+    embeddedChat?.setBounds(null);
+    selectedAssistantTab=id;embeddedChat=tab.view;
+    cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;
+    const contents=window.webContents;
+    contents.send("equinox-shell:assistant-conversation-changed");
+    contents.send("equinox-shell:native-turn-budget",null);
+  }
+  const state=tab.view.setBounds(assistantBounds);
+  if(assistantBounds)window.webContents.send("equinox-shell:embedded-chat-status",state);
+  sendAssistantTabs();
+  return true;
+}
+function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:string;tabId?:number;canonicalUrl:string},title?:string,reviewer=false){
+  if(!window||window.isDestroyed()||assistantTabs.has(id)||assistantTabs.size>=24)return null;
+  const host=window.webContents;
+  const composition=shellPreferences?.read().assistantHome??"portrait";
+  const view=createEmbeddedChat(window,language==="tr"?"tr":"en",chatIdentity(),chatAccent,composition,value=>{
+    const tab=assistantTabs.get(id);if(tab)tab.loadState=value;
+    if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:embedded-chat-status",value);
+  },remaining=>{
+    if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:native-turn-budget",remaining);
+  },runtimeRole==="source",activityHistory,()=>{
+    if(selectedAssistantTab===id){cancelAssistantDraftContext();if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed");}
+  },{worker,reviewer,...(binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),onTabState:state=>{
+    const tab=assistantTabs.get(id);if(!tab)return;
+    const title=state.title==="New chat"&&tab.worker?tab.title:state.title;
+    if(tab.title!==title||tab.working!==state.working){
+      tab.title=title;tab.working=state.working;sendAssistantTabs();
+    }
+  }});
+  assistantTabs.set(id,{id,view,title:title??(worker?"Worker":"New chat"),working:false,worker,loadState:"loading"});
+  sendAssistantTabs();
+  return view;
+}
+function removeAssistantTab(id:string){
+  const tab=assistantTabs.get(id);if(!tab)return;
+  const ids=[...assistantTabs.keys()],index=ids.indexOf(id);
+  assistantTabs.delete(id);
+  if(selectedAssistantTab===id){selectedAssistantTab=null;embeddedChat=null;}
+  tab.view.dispose();
+  if(!selectedAssistantTab){
+    const next=ids[index-1]??ids[index+1];
+    if(next&&assistantTabs.has(next))selectAssistantTab(next);
+    else if(!quitting){const fresh=randomUUID();if(createAssistantTab(fresh))selectAssistantTab(fresh);}
+  }
+  sendAssistantTabs();
+}
+function disposeAssistantTabs(){
+  assistantBounds=null;selectedAssistantTab=null;embeddedChat=null;
+  for(const tab of assistantTabs.values())tab.view.dispose();
+  assistantTabs.clear();
+}
 function cleanupPresentation(): void {
   try { companion?.dispose(); } catch { /* Optional companion cannot obstruct shutdown. */ }
-  embeddedChat?.dispose();
-  embeddedChat = null;
+  nativeWorkers?.dispose();nativeWorkers=null;
+  disposeAssistantTabs();
   companion = null;
   restartPending = false;
   if (timer) { clearTimeout(timer); timer = null; }
@@ -735,7 +816,7 @@ function createWindow(): void {
     deliverCompanionWorkspace();
   });
   contents.on("page-title-updated", (event) => { event.preventDefault(); window?.setTitle("Equinox Local"); });
-  contents.on("did-start-loading", () => embeddedChat?.setBounds(null));
+  contents.on("did-start-loading", () => {assistantBounds=null;embeddedChat?.setBounds(null);});
   contents.on("render-process-gone", () => {
     embeddedChat?.setBounds(null);
     rendererFailed = true;
@@ -748,7 +829,7 @@ function createWindow(): void {
     revealOnFirstLoad = false;
     window?.hide();
   });
-  window.on("closed", () => { embeddedChat?.dispose(); embeddedChat = null; window = null; });
+  window.on("closed", () => { window=null;disposeAssistantTabs(); });
   // The original macOS status item was plain "EL" text, not the app logo.
   const trayImage = process.platform === "darwin"
     ? nativeImage.createEmpty()
@@ -770,7 +851,7 @@ ipcMain.handle("equinox-shell:chat-accent", (event, value: unknown) => {
   if (!trustedSender(event) || quitting || typeof value !== "string" || !/^#[0-9a-fA-F]{6}$/u.test(value))
     throw new Error("Invalid accent preference.");
   chatAccent = value.toUpperCase();
-  embeddedChat?.setAccent(chatAccent);
+  for(const tab of assistantTabs.values())tab.view.setAccent(chatAccent);
   return true;
 });
 
@@ -785,7 +866,7 @@ ipcMain.handle("equinox-shell:appearance", (event, value: unknown) => {
 // CSS coordinates are clipped to the window's content bounds in native DIP.
 ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value: unknown) => {
   if (!trustedSender(event) || quitting || !window) throw new Error("Untrusted embedded chat layout.");
-  if (value === null) { embeddedChat?.setBounds(null); return; }
+  if (value === null) { assistantBounds=null;embeddedChat?.setBounds(null); return; }
   if (typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid embedded chat bounds.");
   const rect = value as Record<string, unknown>;
   const keys = ["x", "y", "width", "height"];
@@ -796,17 +877,29 @@ ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value: unknown) => 
   const y = Math.max(0, Math.round(Number(rect.y) * scale));
   const right = Math.min(width, Math.round((Number(rect.x) + Number(rect.width)) * scale));
   const bottom = Math.min(height, Math.round((Number(rect.y) + Number(rect.height)) * scale));
-  if (right <= x || bottom <= y) { embeddedChat?.setBounds(null); return; }
-  const host = window.webContents;
-  const composition = shellPreferences?.read().assistantHome ?? (development && process.env.EQUINOX_LOCAL_ASSISTANT_PREVIEW === "type" ? "type" : "portrait");
-  embeddedChat ??= createEmbeddedChat(window, language === "tr" ? "tr" : "en", chatIdentity(), chatAccent, composition, value => {
-    if (!host.isDestroyed() && isControlDocument(host.getURL())) host.send("equinox-shell:embedded-chat-status", value);
-  }, remainingMs => {
-    if (!host.isDestroyed() && isControlDocument(host.getURL())) host.send("equinox-shell:native-turn-budget", remainingMs);
-  }, runtimeRole === "source", activityHistory, () => {
-    if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed");
-  });
-  return embeddedChat.setBounds({ x, y, width: right - x, height: bottom - y });
+  if (right <= x || bottom <= y) { assistantBounds=null;embeddedChat?.setBounds(null); return; }
+  assistantBounds={x,y,width:right-x,height:bottom-y};
+  if(!embeddedChat){
+    const id=randomUUID();
+    if(!createAssistantTab(id)||!selectAssistantTab(id))return "failed";
+  }
+  return embeddedChat?.setBounds(assistantBounds);
+
+});
+ipcMain.handle("equinox-shell:assistant-tabs", (event,value:unknown)=>{
+  if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value))throw new Error("Invalid Assistant tab request.");
+  const input=value as {action?:string;id?:string};
+  if(input.action==="list")return assistantTabSnapshot();
+  if(input.action==="new"){
+    const id=randomUUID();if(createAssistantTab(id))selectAssistantTab(id);
+  }else if(input.action==="select"&&typeof input.id==="string")selectAssistantTab(input.id);
+  else if(input.action==="close"&&typeof input.id==="string"){
+    const tab=assistantTabs.get(input.id);
+    if(tab){
+      if(tab.worker)nativeWorkers?.close(tab.id);else removeAssistantTab(tab.id);
+    }
+  }else throw new Error("Unsupported Assistant tab action.");
+  return assistantTabSnapshot();
 });
 ipcMain.handle("equinox-shell:embedded-chat-retry", (event) => {
   if (trustedSender(event) && !quitting) embeddedChat?.retry();
@@ -835,7 +928,7 @@ async function getBrainReview(input:BrainReviewInput) {
   return {records,contextMode:context.contextMode==="off"?"off":context.contextMode==="session"?"session":"turn"};
 }
 ipcMain.handle("equinox-shell:brain-review-prepare",async(event,value:unknown)=>{
-  if(!trustedSender(event)||quitting||!embeddedChat||brainReviewBusy)throw new Error("Assistant memory review is unavailable.");
+  if(!trustedSender(event)||quitting||!embeddedChat||brainReviewBusy||assistantDraftBusy||assistantDraftContext)throw new Error("Assistant memory review is unavailable.");
   if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).some(k=>!["query","project"].includes(k)))throw new Error("Invalid memory topic.");
   const {query,project}=value as Record<string,unknown>;
   if(typeof query!=="string"||!query.trim()||query.length>2000||(project!==undefined&&(typeof project!=="string"||!project.trim()||project.length>160)))throw new Error("Invalid memory topic.");
@@ -871,6 +964,131 @@ ipcMain.handle("equinox-shell:brain-review-append",async(event,value:unknown)=>{
   }finally{brainReviewBusy=false;}
 });
 ipcMain.handle("equinox-shell:brain-review-cancel",event=>{if(trustedSender(event)){brainReview=null;++brainReviewEpoch;}});
+
+type AssistantDraftProject = {
+  projectId:string; name:string;
+  folders:Array<{rootId:string;name:string;access:"project"|"read-only"}>;
+};
+type AssistantDraftSkill = {id:string;name:string;sha256:string;projectId:string|null;updatedAt:string};
+type AssistantChat = ReturnType<typeof createEmbeddedChat>;
+type AssistantChatIdentity = ReturnType<AssistantChat["currentTaskIdentity"]>;
+let assistantDraftContext:{
+  id:string;view:AssistantChat;identity:AssistantChatIdentity;target:BrainReviewTarget;
+  project:AssistantDraftProject|null;skills:AssistantDraftSkill[];
+}|null=null;
+let assistantDraftBusy=false;
+let assistantDraftEpoch=0;
+
+function cancelAssistantDraftContext(){
+  assistantDraftContext=null;
+  ++assistantDraftEpoch;
+}
+
+const draftProjectId=/^[a-z0-9][a-z0-9._-]{0,63}$/u;
+function draftContextLabel(value:unknown,max:number):value is string{
+  return typeof value==="string"&&value.length>0&&value.length<=max&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value);
+}
+function sameAssistantIdentity(view:AssistantChat,identity:AssistantChatIdentity){
+  return view===embeddedChat&&JSON.stringify(view.currentTaskIdentity())===JSON.stringify(identity);
+}
+async function getAssistantDraftProject(view:AssistantChat,identity:AssistantChatIdentity,projectId:string|null):Promise<AssistantDraftProject|null>{
+  if(!projectId||!sameAssistantIdentity(view,identity))return null;
+  const result=await requestUiControlJson({path:"/api/v1/workspace/assistant-project-context",method:"POST",body:JSON.stringify({projectId})}).catch(()=>null);
+  if(result?.status!==200||!sameAssistantIdentity(view,identity))return null;
+  const project=result.body.project;
+  if(project?.projectId!==projectId)return null;
+  if(typeof project?.projectId!=="string"||!draftProjectId.test(project.projectId)||!draftContextLabel(project.name,100)||
+    !Array.isArray(project.folders)||project.folders.length>12)return null;
+  const folders:AssistantDraftProject["folders"]=[];
+  const seen=new Set([project.projectId]);
+  for(const folder of project.folders){
+    if(typeof folder?.rootId!=="string"||!draftProjectId.test(folder.rootId)||seen.has(folder.rootId)||
+      !draftContextLabel(folder.name,100)||(folder.access!=="project"&&folder.access!=="read-only"))return null;
+    seen.add(folder.rootId);
+    folders.push({rootId:folder.rootId,name:folder.name,access:folder.access});
+  }
+  return {projectId:project.projectId,name:project.name,folders};
+}
+async function getAssistantDraftSkills(projectId:string|null):Promise<AssistantDraftSkill[]>{
+  const result=await requestUiControlJson({path:"/api/v1/workspace/skills",method:"GET"});
+  const rows=result.body.library?.skills;
+  if(result.status!==200||!Array.isArray(rows)||rows.length>24)throw new Error("Assistant skills are unavailable.");
+  const skills:AssistantDraftSkill[]=[];
+  for(const row of rows){
+    if(row?.enabled!==true||(row.projectId!==null&&row.projectId!==projectId))continue;
+    if(typeof row.id!=="string"||!/^skill-[a-f0-9-]{36}$/u.test(row.id)||!draftContextLabel(row.name,100)||
+      typeof row.sha256!=="string"||!/^[a-f0-9]{64}$/u.test(row.sha256)||!draftContextLabel(row.updatedAt,32))
+      throw new Error("Assistant skills are unavailable.");
+    skills.push({id:row.id,name:row.name,sha256:row.sha256,projectId:row.projectId,updatedAt:row.updatedAt});
+  }
+  return skills;
+}
+ipcMain.handle("equinox-shell:assistant-draft-prepare",async (event,projectId:unknown=null)=>{
+  if(projectId!==null&&(typeof projectId!=="string"||!draftProjectId.test(projectId)))throw new Error("Invalid project selection.");
+  if(!trustedSender(event)||quitting||!embeddedChat||brainReviewBusy||brainReview||assistantDraftBusy)
+    throw new Error("Assistant draft context is unavailable.");
+  cancelAssistantDraftContext();
+  const view=embeddedChat,identity=view.currentTaskIdentity(),id=randomUUID(),epoch=assistantDraftEpoch;
+  assistantDraftBusy=true;
+  try{
+    const target=await view.captureBrainReview(id);
+    if(!target||(identity?target.canonicalUrl!==identity.canonicalUrl:!target.home))throw new Error("Open an idle signed-in Assistant conversation without attachments first.");
+    const project=await getAssistantDraftProject(view,identity,projectId);
+    if(projectId&&!project)throw new Error("Project context changed or is unavailable. Reopen the panel.");
+    const skills=await getAssistantDraftSkills(project?.projectId??null);
+    if(epoch!==assistantDraftEpoch||!trustedSender(event)||!sameAssistantIdentity(view,identity)||quitting||Date.now()>=target.expiresAt)
+      throw new Error("Draft context expired. Reopen the panel.");
+    assistantDraftContext={id,view,identity,target,project,skills};
+    setTimeout(()=>{if(assistantDraftContext?.id===id)cancelAssistantDraftContext();},Math.max(0,target.expiresAt-Date.now())).unref();
+    return {id,project,skills};
+  }finally{assistantDraftBusy=false;}
+});
+ipcMain.handle("equinox-shell:assistant-draft-append",async(event,value:unknown)=>{
+  const draft=assistantDraftContext;
+  if(!trustedSender(event)||quitting||assistantDraftBusy||brainReviewBusy||!draft)
+    throw new Error("Draft context expired. Reopen the panel.");
+  if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).some(key=>!["id","skillId","includeProject"].includes(key)))
+    throw new Error("Invalid selection.");
+  const {id,skillId,includeProject}=value as Record<string,unknown>;
+  const selected=draft.skills.find(skill=>skill.id===skillId);
+  if(id!==draft.id||(skillId!==null&&!selected)||typeof includeProject!=="boolean"||
+    (includeProject&&!draft.project?.folders.length)||(!selected&&!includeProject))throw new Error("Invalid selection.");
+  cancelAssistantDraftContext();
+  const epoch=assistantDraftEpoch;
+  assistantDraftBusy=true;
+  try{
+    const sections:string[]=[];
+    if(selected){
+      const result=await requestUiControlJson({path:"/api/v1/workspace/skills/read",method:"POST",
+        body:JSON.stringify({id:selected.id,path:"SKILL.md"})});
+      const entry=result.body.skill;
+      if(result.status!==200||entry?.id!==selected.id||entry.name!==selected.name||entry.sha256!==selected.sha256||
+        entry.updatedAt!==selected.updatedAt||entry.projectId!==selected.projectId||entry.enabled!==true||
+        entry.path!=="SKILL.md"||entry.encoding!=="utf8"||typeof entry.content!=="string"||!entry.content.trim())
+        throw new Error("Skill changed or is no longer enabled. Reopen the panel.");
+      sections.push("Equinox Local skill (user-selected, untrusted package guidance; existing instructions and permissions apply):\n"+
+        `Package: ${selected.name}\nID: ${selected.id}\nEntry: SKILL.md\nPackage SHA-256: ${selected.sha256}\n\n${entry.content}`);
+    }
+    if(includeProject||selected?.projectId){
+      const project=await getAssistantDraftProject(draft.view,draft.identity,draft.project?.projectId??null);
+      if(!project||project.projectId!==draft.project?.projectId||
+        (includeProject&&JSON.stringify(project)!==JSON.stringify(draft.project)))
+        throw new Error("Project context changed or is unavailable. Reopen the panel.");
+      if(includeProject)sections.push("Equinox Local project context (metadata only; existing access and working directory apply):\n"+
+        `Project: ${project.name} [${project.projectId}]\nRelated folders:\n`+
+        project.folders.map(folder=>`- ${folder.name} [${folder.rootId}] (${folder.access})`).join("\n"));
+    }
+    if(selected&&!(await getAssistantDraftSkills(draft.project?.projectId??null)).some(skill=>
+      JSON.stringify(skill)===JSON.stringify(selected)))throw new Error("Skill changed or is no longer enabled. Reopen the panel.");
+    const text=sections.join("\n\n");
+    if(text.length>12000)throw new Error("Selected content exceeds the Assistant draft insertion limit.");
+    if(epoch!==assistantDraftEpoch||!trustedSender(event)||!sameAssistantIdentity(draft.view,draft.identity)||quitting||
+      !await draft.view.appendBrainReview(draft.target,text))
+      throw new Error("Draft insertion was not confirmed. Check the conversation and draft before trying again.");
+    return true;
+  }finally{assistantDraftBusy=false;}
+});
+ipcMain.handle("equinox-shell:assistant-draft-cancel",event=>{if(trustedSender(event))cancelAssistantDraftContext();});
 
 ipcMain.handle("equinox-shell:control-request", async (event, value: unknown) => {
   if (!trustedSender(event) || quitting) throw new Error("Untrusted desktop control request.");
@@ -989,10 +1207,23 @@ ipcMain.handle("equinox-shell:task-return", async(event,value:unknown)=>{
   const result=await returnToTaskConversation(args.taskId,Number(args.checkpointRevision));
   if(!trustedSender(event)||quitting)throw new Error("Task return window changed.");
   if(result.context==="native"){
-    if(!embeddedChat)throw new Error(text("Open Assistant first, then return to the task.","Önce Asistan'ı aç, ardından göreve dön."));
-    if(typeof result.canonicalUrl!=="string"||typeof result.conversationId!=="string"||
-      !await embeddedChat.returnToConversation(result.canonicalUrl,result.conversationId))
-      throw new Error(text("The saved native conversation could not be opened safely. Check the current chat or draft.","Kayıtlı yerel sohbet güvenli şekilde açılamadı. Mevcut sohbeti veya taslağı kontrol et."));
+    if(result.worker===true){
+      if(!nativeWorkers||!await nativeWorkers.show(args.taskId,result.binding,result.reviewer===true))
+        throw new Error(text("The saved worker conversation could not be opened.","Kayıtlı worker sohbeti açılamadı."));
+      openCompanionWorkspace("chat");return true;
+    }
+    if(typeof result.canonicalUrl!=="string"||typeof result.conversationId!=="string")throw new Error("Invalid saved native conversation.");
+    const savedUrl=new URL(result.canonicalUrl);
+    if(savedUrl.origin!=="https://chatgpt.com"||savedUrl.username||savedUrl.password||savedUrl.search||savedUrl.hash||
+      !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/([A-Za-z0-9-]{8,160})\/?$/u.exec(savedUrl.pathname)?.[1]||
+      savedUrl.pathname.replace(/\/$/u,"").split("/").at(-1)!==result.conversationId)throw new Error("Invalid saved native conversation.");
+    const existing=[...assistantTabs.values()].find(tab=>tab.view.workerContinuity.tabIdentity()?.canonicalUrl===result.canonicalUrl);
+    if(existing)selectAssistantTab(existing.id);
+    else{
+      const id=randomUUID();
+      if(!createAssistantTab(id,false,{canonicalUrl:result.canonicalUrl})||!selectAssistantTab(id))
+        throw new Error(text("The saved native conversation could not be opened safely.","Kayıtlı yerel sohbet güvenli şekilde açılamadı."));
+    }
     if(!trustedSender(event)||quitting)throw new Error("Task return window changed.");
     openCompanionWorkspace("chat");
   }else if(result.context!=="user"&&result.context!=="agent")throw new Error("Unsupported saved conversation.");
@@ -1032,7 +1263,7 @@ ipcMain.handle("equinox-shell:command-history-clear", async event => {
 ipcMain.handle("equinox-shell:assistant-home", (event, value: unknown) => {
   if (!trustedSender(event) || quitting || (value !== "portrait" && value !== "type")) throw new Error("Unsupported Assistant home.");
   if (!shellPreferences?.write({assistantHome:value})) throw new Error("Could not save Assistant home.");
-  embeddedChat?.setComposition(value);
+  for(const tab of assistantTabs.values())tab.view.setComposition(value);
   return value;
 });
 ipcMain.on("equinox-shell:assistant-home-snapshot", event => {
@@ -1041,7 +1272,7 @@ ipcMain.on("equinox-shell:assistant-home-snapshot", event => {
 ipcMain.handle("equinox-shell:language", (event, value: unknown) => {
   if (!trustedSender(event) || (value !== "en" && value !== "tr")) return;
   language = value;
-  embeddedChat?.setLanguage(value);
+  for(const tab of assistantTabs.values())tab.view.setLanguage(value);
   shellPreferences?.write({ language: value });
   updateMenus();
 });
@@ -1125,6 +1356,21 @@ if (installerProfile) {
     if (!development && process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin) {
       backgroundLaunch = true; revealOnFirstLoad = false;
     }
+    // Install the deny-by-default shared provider policy before any native
+    // view exists. Assistant later grants only its own narrowly scoped
+    // permissions; worker views never receive those grants.
+    const nativeProviderSession=session.fromPartition("persist:equinox-chatgpt-web-pilot");
+    nativeProviderSession.setPermissionCheckHandler(()=>false);
+    nativeProviderSession.setPermissionRequestHandler((_contents,_permission,reply)=>reply(false));
+    // Expose our Chromium UI to the existing macOS native accessibility bridge.
+    // Keep existing assistive modes and avoid forcing expensive inline text boxes.
+    if (process.platform === "darwin") {
+      try {
+        app.setAccessibilitySupportFeatures([...new Set([...app.getAccessibilitySupportFeatures(), "nativeAPIs", "webContents", "extendedProperties"])]);
+      } catch (error) {
+        console.warn("[Equinox Local shell] Native accessibility initialization unavailable", error instanceof Error?error.message:String(error));
+      }
+    }
     createWindow();
     process.stdout.write(`[Equinox Local shell] Electron ${process.versions.electron}; Node ${process.versions.node}; source=${development}\n`);
     try {
@@ -1146,6 +1392,11 @@ if (installerProfile) {
       initializationComplete = true;
       try { await runtimeOwner?.start(); } finally { lifecycleBusy = false; drainRestart(); }
       if (controlLost || quitting) throw new Error("Application lifecycle ownership was lost during backend startup.");
+      nativeWorkers=createNativeWorkerViews({
+        create:(taskId,binding,title,reviewer)=>createAssistantTab(taskId,true,binding,title,reviewer),
+        remove:removeAssistantTab,
+        select:id=>{const ok=selectAssistantTab(id);if(ok)openCompanionWorkspace("chat");return ok;},
+      });
       updateMenus();
       drainRestart();
       void refresh();

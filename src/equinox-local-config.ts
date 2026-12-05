@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 type ConfigObject = Record<string, unknown>;
-type ProjectDefinition = Readonly<{ name: string; root: string; worktrees: boolean }>;
+type ProjectDefinition = Readonly<{ name: string; root: string; worktrees: boolean; relatedFolders?:readonly string[] }>;
 type FileRootDefinition = Readonly<{ name: string; root: string; access: "read-only" }>;
 
 type ValidatedConfig = Readonly<{
@@ -14,7 +14,7 @@ type ValidatedConfig = Readonly<{
   projects: Readonly<Record<string, ProjectDefinition>>;
   fileRoots: Readonly<Record<string, FileRootDefinition>>;
   agentAccess: Readonly<{ files: "selected" | "full"; terminal: boolean; desktop: boolean; browser: boolean }>;
-  controlCenter: Readonly<{ enabled: boolean }>;
+  controlCenter: Readonly<{ enabled: boolean; localProviderUsage?: true }>;
 }>;
 
 type ConfigHostOptions = {
@@ -109,13 +109,18 @@ function normalizeProjects(rawProjects: unknown): Record<string, ProjectDefiniti
   return sortedObject(entries.map(([rawId, rawDefinition]) => {
     const id = normalizeId(rawId, "Proje kimliği");
     const definition = assertPlainObject(rawDefinition, `projects.${id}`);
-    const allowedKeys = new Set(["name", "root", "worktrees"]);
+    const allowedKeys = new Set(["name", "root", "worktrees", "relatedFolders"]);
     for (const key of Object.keys(definition)) {
       if (!allowedKeys.has(key)) {
         throw new Error(`projects.${id}.${key} desteklenmiyor.`);
       }
     }
+    const related=definition.relatedFolders===undefined?[]:definition.relatedFolders;
+    if(!Array.isArray(related)||related.length>12)throw new Error("A project may link at most 12 related authorized folders.");
+    const relatedIds=related.map(value=>normalizeId(value,"Related folder ID"));
+    if(new Set(relatedIds).size!==relatedIds.length)throw new Error("Related folder IDs must be unique.");
     return [id, Object.freeze({
+      ...(relatedIds.length?{relatedFolders:Object.freeze(relatedIds.sort())}:{}),
       name: assertSafeText(definition.name, `projects.${id}.name`, { min: 1, max: 100 }),
       root: normalizeAbsoluteRoot(definition.root, `projects.${id}.root`),
       worktrees: definition.worktrees === undefined ? true : Boolean(definition.worktrees),
@@ -233,13 +238,14 @@ export function validateEquinoxLocalConfig(rawConfig: unknown): ValidatedConfig 
   const controlRaw = raw.controlCenter === undefined
     ? {}
     : assertPlainObject(raw.controlCenter, "controlCenter");
-  const controlKeys = new Set(["enabled", "port"]);
+  const controlKeys = new Set(["enabled", "port", "localProviderUsage"]);
   for (const key of Object.keys(controlRaw)) {
     if (!controlKeys.has(key)) {
       throw new Error(`controlCenter.${key} desteklenmiyor.`);
     }
   }
   const enabled = controlRaw.enabled === undefined ? true : Boolean(controlRaw.enabled);
+  const localProviderUsage = normalizeOptionalBoolean(controlRaw.localProviderUsage, "controlCenter.localProviderUsage", false);
   // Previous HTTP-based installations may still have this key on disk.
   // Admit only its previous validated range, but never expose or persist it
   // in a new Electron-only config. The current runtime opens no TCP port.
@@ -256,7 +262,7 @@ export function validateEquinoxLocalConfig(rawConfig: unknown): ValidatedConfig 
     projects: Object.freeze(projects),
     fileRoots: Object.freeze(fileRoots),
     agentAccess,
-    controlCenter: Object.freeze({ enabled }),
+    controlCenter: Object.freeze({ enabled, ...(localProviderUsage ? { localProviderUsage: true as const } : {}) }),
   });
 }
 
@@ -399,19 +405,34 @@ export function createEquinoxLocalConfigManager({
     });
   };
 
-  const replacePersisted = (nextConfig: unknown, options: { expectedRevision?: unknown } = {}) => {
-    const task = replaceTail.then(() => persistReplacement(nextConfig, options));
+  function queueWrite<T>(write: () => Promise<T>): Promise<T> {
+    const task = replaceTail.then(write);
     replaceTail = task.then(
       () => undefined,
       () => undefined,
     );
     return task;
-  };
+  }
+
+  const replacePersisted = (nextConfig: unknown, options: { expectedRevision?: unknown } = {}) =>
+    queueWrite(() => persistReplacement(nextConfig, options));
+
+  const setLocalProviderUsage = (enabled: boolean, expectedRevision: string) => queueWrite(async () => {
+    const config = requireConfig();
+    const result = await persistReplacement({
+      ...config,
+      controlCenter: { ...config.controlCenter, localProviderUsage: enabled },
+    }, { expectedRevision });
+    state.config = result.config;
+    state.revision = result.persistedRevision;
+    return { previousRevision: result.previousRevision, revision: result.persistedRevision };
+  });
 
   return Object.freeze({
     initialize,
     snapshot,
     replacePersisted,
+    setLocalProviderUsage,
     get configPath() { return state.configPath; },
     get config() { return requireConfig(); },
     get revision() { requireConfig(); return state.revision; },

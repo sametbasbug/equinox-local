@@ -1,4 +1,5 @@
-export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController } = {}) {
+import { goalExhausted } from "./task-goal.js";
+export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep, controlWorker, readWorkerResult } = {}) {
     if (typeof registerRawTool !== "function" || !z || !store || !autoContinueController || !freshChatResumeController)
         throw new Error("Task Capsule tool registration dependencies are missing.");
     const referenceSchema = z.object({
@@ -50,6 +51,14 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         }
         return { ...projected, view: "bounded", omittedSections, historyHint: "Response exceeded transport budget. Read task_read(section=completed/next/references,offset=0,limit=16) to retrieve each omitted section; stored data is unchanged." };
     };
+    // Keep continuation identity before potentially large task history so
+    // the caller can verify the new revision even when a client clips text.
+    const continuationFirst = (value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value))
+            return value;
+        const task = value;
+        return { taskId: task.taskId, checkpointRevision: task.checkpointRevision, continuation: task.continuation, ...task };
+    };
     const terminalViewSchema = z.enum(["receipt", "context", "full"]).default("receipt").describe("Compact terminal receipt by default; context/full or task_read retrieve the preserved details.");
     const terminalView = (value, view = "receipt") => {
         if (view !== "receipt")
@@ -80,7 +89,7 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
             nextOffset: start + selected.length < items.length ? start + selected.length : null };
     };
     registerRawTool("task_checkpoint", {
-        description: "Save a durable checkpoint for long-running work. For existing tasks use mode=delta, task_id, expected_revision, newly completed items, updated context and next steps; do not resend old history. If work remains when ending this turn, set auto_continue=true to arm the next hop on the exact task/chat binding, then send a normal final response. Updating invalidates older pending continuations. The saved checkpoint survives a failed arm.",
+        description: "Save a durable checkpoint for long-running work. For existing tasks use mode=delta, task_id, expected_revision, newly completed items, updated context and next steps; do not resend old history. If work remains when ending this turn, set auto_continue=true to arm the next hop on the exact task/chat binding, then send a normal final response. With active Goal Mode, saving remaining work queues the next goal turn automatically. If blocked or uncertain, save with no next steps. Updating invalidates older pending continuations. The saved checkpoint survives a failed arm. Confirm continuation.status is armed for the returned checkpointRevision before reporting Auto Continue armed. If autoContinue.status is check_saved_state, read its error; when the task was manually resumed in a different conversation in the same context, explicitly task_rebind_chat while that conversation is generating, then arm again.",
         inputSchema: { task_id: taskIdSchema.optional(), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Use native inside Equinox Local Assistant, user in Your Browser, agent in Agent Browser; checkpointing never transfers an existing task to another context."), ...snapshotSchema, view: viewSchema, auto_continue: z.boolean().default(false).describe("Arm one bounded Auto Continue hop after saving this checkpoint; use only when work remains at turn end.") },
         annotations: { title: "Save task checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     }, async (input) => {
@@ -89,13 +98,15 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
             throw new Error("Auto Continue requires remaining work in next.");
         const task = await store.checkpoint({ ...snapshot, taskId: snapshot.task_id });
         const bound = await autoContinueController.captureBinding(task.taskId, snapshot.chat_context);
-        if (!auto_continue)
+        const goalTask = bound;
+        const goalDirected = Boolean(goalTask.goal?.status === "running" && !goalExhausted(goalTask.goal, Date.now()) && snapshot.next?.length);
+        if (!auto_continue && !goalDirected)
             return jsonResult(projectView(bound, view));
         try {
-            return jsonResult(projectView(await autoContinueController.armBound({ taskId: task.taskId, ttlMinutes: 15, ...(snapshot.chat_context ? { preferredContext: snapshot.chat_context } : {}) }), view));
+            return jsonResult(continuationFirst(projectView(await autoContinueController.armBound({ taskId: task.taskId, ttlMinutes: 15, ...(goalDirected ? { goalDirected, expectedRevision: goalTask.checkpointRevision } : {}), ...(snapshot.chat_context ? { preferredContext: snapshot.chat_context } : {}) }), view)));
         }
         catch (error) {
-            return jsonResult({ checkpoint: projectView(await store.read(task.taskId), view), autoContinue: { status: "check_saved_state", error: (error instanceof Error ? error.message : String(error)).slice(0, 500) } });
+            return jsonResult({ autoContinue: { status: "check_saved_state", error: (error instanceof Error ? error.message : String(error)).slice(0, 500) }, checkpoint: continuationFirst(projectView(await store.read(task.taskId), view)) });
         }
     }, { capabilityDomain: "runtime" });
     registerRawTool("task_read", {
@@ -103,6 +114,47 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         inputSchema: { task_id: taskIdSchema, view: viewSchema, section: z.enum(["completed", "next", "references"]).optional().describe("Page one exact stored section, including older history."), offset: z.number().int().min(0).max(128).default(0), limit: z.number().int().min(1).max(16).default(16) },
         annotations: { title: "Read task checkpoint", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async ({ task_id, view, section, offset, limit }) => { const value = await store.read(task_id); return jsonResult(section ? sectionView(value, section, offset, limit) : projectView(value, view)); }, { capabilityDomain: "runtime" });
+    registerRawTool("task_plan_update", {
+        description: "Set the explicit live plan for an existing active Task Capsule. Use stable unique step IDs, at most one in-progress step and concise details. Send the complete ordered plan, with expected_revision and expected_plan_revision from task_read (0 if absent). Empty steps clears the plan without resetting its revision. This only changes display progress; it does not execute, advance or arm work, consume human input or replace the checkpoint.",
+        inputSchema: { task_id: taskIdSchema, expected_revision: z.number().int().min(1), expected_plan_revision: z.number().int().min(0),
+            steps: z.array(z.object({ id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/u), title: z.string().min(1).max(120), status: z.enum(["pending", "in_progress", "done", "blocked"]), detail: z.string().max(240).optional() }).strict()).max(16) },
+        annotations: { title: "Update live task plan", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    }, async ({ task_id, expected_revision, expected_plan_revision, steps }) => jsonResult(await store.updatePlan({ taskId: task_id, expectedRevision: expected_revision, expectedPlanRevision: expected_plan_revision, steps })), { capabilityDomain: "runtime" });
+    registerRawTool("task_human_step_request", {
+        description: "Ask the human to perform a legitimate manual action for an active exact Task Capsule. Explain why it is necessary; optionally include a human-readable command with explicit accessible project and relative cwd. No execution occurs. Never use this to route a refused action, evade a security restriction, request secrets or bypass user consent. Continue any independent work while the request is open. Read task_read to see the human's resolution.",
+        inputSchema: { task_id: taskIdSchema, expected_revision: z.number().int().min(1), purpose: z.string().min(1).max(160), instructions: z.string().min(1).max(2048),
+            command: z.string().min(1).max(4096).optional(), project: z.string().min(1).max(100).optional(), cwd: z.string().min(1).max(1024).optional() },
+        annotations: { title: "Request a human step", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    }, async (input) => jsonResult(projectView(await requestHumanStep(input), "context")), { capabilityDomain: "runtime" });
+    registerRawTool("task_goal_report", {
+        description: "Optionally record a goal outcome using the current task and goal revisions. Met ends goal automation. Blocked or uncertain pauses it.",
+        inputSchema: { task_id: taskIdSchema, expected_revision: z.number().int().min(1), expected_goal_revision: z.number().int().min(1), decision: z.enum(["continue", "met", "blocked", "uncertain"]), next: z.string().max(800).default("") },
+        annotations: { title: "Report goal progress", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    }, async (input) => jsonResult(projectView(await store.reportGoal({ taskId: input.task_id, expectedRevision: input.expected_revision, expectedGoalRevision: input.expected_goal_revision, decision: input.decision, next: input.next }), "context")), { capabilityDomain: "runtime" });
+    registerRawTool("task_worker_request", {
+        description: "Propose an independent advisory worker for an active bound root task. Does not launch or grant authority. Start it from Tasks or, when the caller owns its exact native root conversation, via runtime_call operation task_worker_control. Reuse request_id for a repeated proposal. Never use another worker to evade a refusal, provider limit, or perform concurrent local writes.",
+        inputSchema: { parent_task_id: taskIdSchema, expected_revision: z.number().int().min(1), request_id: z.string().regex(/^[a-z0-9-]{8,64}$/u), title: z.string().min(1).max(160), brief: z.string().min(1).max(2400), model_choice: z.string().min(1).max(80).optional(), effort_level: z.number().int().min(0).max(12).optional() },
+        annotations: { title: "Propose a worker", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    }, async (input) => jsonResult(projectView(await store.requestWorker({ parentTaskId: input.parent_task_id, expectedRevision: input.expected_revision, requestId: input.request_id, title: input.title, brief: input.brief, modelChoice: input.model_choice, effortLevel: input.effort_level }), "context")), { capabilityDomain: "runtime" });
+    registerRawTool("task_worker_control", {
+        description: "Start, message or sleep a saved native worker belonging to the calling root task. Requires exact provider request-to-native-conversation ownership; a task ID alone is not authorization. Use runtime_call operation task_workers for current revisions; a newly proposed worker has admission revision 0 if absent. Send only when the worker is idle; never repeat an ambiguous send.",
+        inputSchema: { task_id: taskIdSchema, expected_revision: z.number().int().min(1), expected_admission_revision: z.number().int().min(0), expected_worker_revision: z.number().int().min(1), action: z.enum(["start", "send", "sleep"]), text: z.string().min(1).max(4000).optional() },
+        annotations: { title: "Control native worker", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    }, async (input) => jsonResult(await controlWorker(input)), { capabilityDomain: "runtime" });
+    registerRawTool("task_worker_result", {
+        description: "Read the latest completed reply from the exact native worker in the calling root task family. Returns waiting until its latest turn is complete; never reads other chats or sends a message.",
+        inputSchema: { task_id: taskIdSchema, expected_revision: z.number().int().min(1), expected_worker_revision: z.number().int().min(1) },
+        annotations: { title: "Read native worker result", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async (input) => jsonResult(await readWorkerResult(input)), { capabilityDomain: "runtime" });
+    registerRawTool("task_workers", {
+        description: "Read retained worker proposals, and status for a specified root task. A task ID is not proof of caller identity or permission to execute a worker.",
+        inputSchema: { parent_task_id: taskIdSchema, offset: z.number().int().min(0).max(100).default(0), limit: z.number().int().min(1).max(8).default(8) },
+        annotations: { title: "Read worker status", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async ({ parent_task_id, offset, limit }) => {
+        const workers = await store.listWorkers(parent_task_id);
+        const rows = Array.isArray(workers) ? workers : [];
+        return jsonResult({ totalCount: rows.length, nextOffset: offset + limit < rows.length ? offset + limit : null, workers: rows.slice(offset, offset + limit).map(w => ({ taskId: w.taskId, title: w.title, status: w.status, checkpointRevision: w.checkpointRevision, worker: w.worker, admission: w.admission ?? null, chatBound: Boolean(w.chatBinding) })) });
+    }, { capabilityDomain: "runtime" });
     registerRawTool("task_list", {
         description: "List bounded recent Task Capsules, newest first.",
         inputSchema: { status: z.enum(["active", "completed", "cancelled"]).optional(), limit: z.number().int().min(1).max(100).default(50) },
@@ -127,7 +179,7 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         description: "Arm one bounded next-turn Auto Continue for an active Task Capsule. Use chat_context native when working inside Equinox Local Assistant, user for personal Chrome, agent for Agent Browser. A saved binding must match; if the human moved the same conversation, explicitly rebind first. Without a saved binding or explicit context, resolve the existing pinned/current generating target. Every automatic hop must be armed again.",
         inputSchema: { task_id: taskIdSchema, ttl_minutes: z.number().int().min(1).max(60).default(15), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Explicit conversation context; does not silently transfer an existing task binding.") },
         annotations: { title: "Arm Auto Continue", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    }, async ({ task_id, ttl_minutes, chat_context }) => jsonResult(await autoContinueController.armBound({ taskId: task_id, ttlMinutes: ttl_minutes, ...(chat_context ? { preferredContext: chat_context } : {}) })), { capabilityDomain: "runtime" });
+    }, async ({ task_id, ttl_minutes, chat_context }) => jsonResult(continuationFirst(await autoContinueController.armBound({ taskId: task_id, ttlMinutes: ttl_minutes, ...(chat_context ? { preferredContext: chat_context } : {}) }))), { capabilityDomain: "runtime" });
     registerRawTool("continuation_cancel", {
         description: "Cancel the pending Auto Continue arm for a Task Capsule without cancelling the task.",
         inputSchema: { task_id: taskIdSchema },

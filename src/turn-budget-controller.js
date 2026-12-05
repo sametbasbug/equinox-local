@@ -11,6 +11,8 @@ export const TURN_BUDGET_DEFAULTS = Object.freeze({
     minCutoffMinutes: 5,
     fallbackResetMinutes: 2,
     autoContinueMaxHops: 20,
+    managedChatLimit: 0,
+    workerLimit: 2,
     minAutoContinueMaxHops: 1,
     maxAutoContinueMaxHops: 100,
     minFallbackResetMinutes: 1,
@@ -52,7 +54,14 @@ export function normalizeTurnBudgetSettings(value = {}, { legacy = false } = {})
     if (typeof autoContinueMaxHops !== "number" || !Number.isInteger(autoContinueMaxHops) || autoContinueMaxHops < TURN_BUDGET_DEFAULTS.minAutoContinueMaxHops || autoContinueMaxHops > TURN_BUDGET_DEFAULTS.maxAutoContinueMaxHops) {
         throw new Error(`Auto Continue max hops must be between ${TURN_BUDGET_DEFAULTS.minAutoContinueMaxHops} and ${TURN_BUDGET_DEFAULTS.maxAutoContinueMaxHops}.`);
     }
-    return Object.freeze({ enabled, warningMinutes, checkpointMinutes, cutoffMinutes, fallbackResetMinutes, autoContinueMaxHops });
+    const savedChatLimit = settingsInput.managedChatLimit ?? TURN_BUDGET_DEFAULTS.managedChatLimit;
+    const managedChatLimit = legacy && (savedChatLimit === 11 || savedChatLimit === 12) ? 10 : savedChatLimit;
+    if (typeof managedChatLimit !== "number" || !Number.isInteger(managedChatLimit) || managedChatLimit < 0 || managedChatLimit > 10)
+        throw new Error("Managed chat limit must be between 0 and 10.");
+    const workerLimit = settingsInput.workerLimit ?? TURN_BUDGET_DEFAULTS.workerLimit;
+    if (typeof workerLimit !== "number" || !Number.isInteger(workerLimit) || workerLimit < 1 || workerLimit > 8)
+        throw new Error("Worker limit must be between 1 and 8.");
+    return Object.freeze({ enabled, warningMinutes, checkpointMinutes, cutoffMinutes, fallbackResetMinutes, autoContinueMaxHops, managedChatLimit, workerLimit });
 }
 export function defaultTurnBudgetSettingsPath(homeDir = os.homedir(), { platform = process.platform, arch = process.arch, env = process.env } = {}) {
     return equinoxLocalPlatformPaths({ platform, arch, homeDir, env }).turnBudgetPath;
@@ -309,7 +318,7 @@ export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSet
         const timestamp = now();
         if (settings.enabled)
             expireStaleFallback(timestamp);
-        const base = { enabled: settings.enabled, cutoffMinutes: settings.cutoffMinutes, warningMinutes: settings.warningMinutes, checkpointMinutes: settings.checkpointMinutes, fallbackResetMinutes: settings.fallbackResetMinutes, autoContinueMaxHops: settings.autoContinueMaxHops };
+        const base = { enabled: settings.enabled, cutoffMinutes: settings.cutoffMinutes, warningMinutes: settings.warningMinutes, checkpointMinutes: settings.checkpointMinutes, fallbackResetMinutes: settings.fallbackResetMinutes, autoContinueMaxHops: settings.autoContinueMaxHops, managedChatLimit: settings.managedChatLimit, workerLimit: settings.workerLimit };
         if (!settings.enabled)
             return Object.freeze({ ...base, active: null });
         if (!active)

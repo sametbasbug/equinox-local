@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { Transform, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
-import { create, list, extract, Header, type ReadEntry } from 'tar';
+import { create, extract, Parser, type EntryData } from 'tar';
 
 const ROOT = 'Equinox Local.app';
 const COMPRESSED = 256 * 1024 * 1024;
@@ -33,22 +33,43 @@ class Limit extends Transform {
     done(null, chunk);
   }
 }
-// Refuse nested compression before tar's automatic compression detection.
+// Validate the raw gzip payload with tar's maintained parser before it
+// reaches extraction. The parser's offsets bound metadata overhead as
+// well as physical entries; no automatic nested decompression is allowed.
 class RawTar extends Transform {
-  private prefix = Buffer.alloc(0);
-  private checked = false;
-  override _transform(chunk: Buffer, _encoding: BufferEncoding, done: TransformCallback): void {
-    if (this.checked) { done(null, chunk); return; }
-    this.prefix = Buffer.concat([this.prefix, chunk]);
-    if (this.prefix.length < 512) { done(); return; }
-    try {
-      const header = new Header(this.prefix.subarray(0, 512));
-      if (!header.cksumValid || header.nullBlock) fail('expected raw tar after gzip');
-      this.checked = true; done(null, this.prefix); this.prefix = Buffer.alloc(0);
-    } catch (error) { done(error as Error); }
+  private readonly parser = new Parser({strict:true,maxMetaEntrySize:META_BYTES});
+  private records = 0;
+  private previousEnd = 0;
+  private ended = false;
+  constructor(private readonly tree:Tree,private readonly folds:Set<string>){super();}
+  private drain():void {
+    for(let event=this.parser.next();event;event=this.parser.next()){
+      if(event.type==="entry"){
+        const e=event.entry;
+        if(e.ignore)fail("ignored archive entry");
+        const metadataBlocks=(this.parser.offset-this.previousEnd-512)/512;
+        if(!Number.isSafeInteger(metadataBlocks)||metadataBlocks<0)fail("invalid archive offset");
+        this.records+=metadataBlocks+1;
+        if(this.records>ENTRIES)fail("metadata/entry count limit");
+        add(this.tree,this.folds,e.path,fromRead(e));
+        this.previousEnd=this.parser.offset+Math.ceil(e.size/512)*512;
+      }else if(event.type==="end"){
+        this.ended=true;
+      }
+    }
+    if(!this.ended&&this.records+Math.max(0,Math.ceil((this.parser.offset-this.previousEnd)/512))>ENTRIES)
+      fail("metadata/entry count limit");
   }
-  override _flush(done: TransformCallback): void {
-    done(this.checked ? undefined : new Error('Desktop bundle: truncated tar header'));
+  override _transform(chunk:Buffer,_encoding:BufferEncoding,done:TransformCallback):void{
+    try{this.parser.push(chunk);this.drain();done(null,chunk);}
+    catch(error){done(error as Error);}
+  }
+  override _flush(done:TransformCallback):void{
+    try{
+      this.parser.end();this.drain();
+      if(!this.ended||!this.tree.size)fail("truncated or empty tar");
+      validate(this.tree);done();
+    }catch(error){done(error as Error);}
   }
 }
 function platform(): void {
@@ -206,23 +227,21 @@ async function physical(bundle: string): Promise<Tree> {
   await walk(bundle, ROOT); validate(tree); return tree;
 }
 const parserOptions = { strict: true, preservePaths: false, maxMetaEntrySize: META_BYTES, maxDepth: 64 } as const;
-function fromRead(e: ReadEntry): Entry {
+function fromRead(e: EntryData): Entry {
   if (e.type !== 'File' && e.type !== 'Directory' && e.type !== 'SymbolicLink') fail('unsupported archive entry type');
   return { type: e.type, size: e.size, mode: e.mode ?? -1, link: e.linkpath ?? '' };
 }
 async function readArchive(archive: string, destination?: string): Promise<Tree> {
   const tree: Tree = new Map(); const folds = new Set<string>();
-  const parser = destination === undefined ? list(parserOptions) : extract({ ...parserOptions, cwd: destination, preserveOwner: false, chmod: true, noMtime: true });
-  // Event handlers must not throw out of stream callbacks: abort via the parser.
-  let records = 0;
-  const count = (): void => { if (++records > ENTRIES) parser.abort(new Error('Desktop bundle: metadata/entry count limit')); };
-  parser.on('meta', count);
-  parser.on('entry', (e: ReadEntry) => {
-    count();
-    try { add(tree, folds, e.path, fromRead(e)); } catch (error) { parser.abort(error as Error); }
+  await pipeline(createReadStream(archive),new Limit(COMPRESSED),createGunzip(),new Limit(EXPANDED),new RawTar(tree,folds),async source=>{
+    if(destination===undefined){for await(const _chunk of source){};return;}
+    // tar stops at the archive end marker. Keep consuming the bounded
+    // gzip stream to verify its trailer and total expanded size.
+    const iterator=source[Symbol.asyncIterator]();
+    const input={ [Symbol.asyncIterator]:()=>({next:()=>iterator.next()}) };
+    await extract({...parserOptions,input,cwd:destination,preserveOwner:false,chmod:true,noMtime:true,jobs:1});
+    while(!(await iterator.next()).done){}
   });
-  parser.on('ignoredEntry', () => parser.abort(new Error('Desktop bundle: ignored archive entry')));
-  await pipeline(createReadStream(archive), new Limit(COMPRESSED), createGunzip(), new Limit(EXPANDED), new RawTar(), parser);
   validate(tree); return tree;
 }
 function equalTrees(a: Tree, b: Tree): void {

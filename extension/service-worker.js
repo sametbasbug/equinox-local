@@ -720,6 +720,16 @@ const VISIBLE_CHATGPT_COMPOSER_JS = `(() => {
   });
   return visible.length === 1 ? visible[0] : null;
 })()`;
+// ChatGPT's ProseMirror composer represents inserted line breaks as separate
+// paragraphs. textContent alone concatenates those paragraphs and rejects
+// valid multi-line Goal / steering prompts. Preserve actual text and line
+// boundaries rather than weakening the postcondition to substring matching.
+const CHATGPT_COMPOSER_PLAIN_TEXT_JS = `(node => {
+  const children = Array.from(node.childNodes);
+  return children.length && children.every(child => child.nodeType === 1 && child.tagName === 'P')
+    ? children.map(child => String(child.textContent || '')).join('\\n')
+    : String(node.textContent || '');
+})`;
 async function freshChatComposerState(tabId) {
     const tab = await workerTabs().get(tabId);
     const homeRoute = chatGptFreshHomeRoute(tab);
@@ -960,7 +970,7 @@ async function createFreshChatResume({ resumeId, sourceTabId, sourceConversation
             const turns = document.querySelectorAll('[data-message-author-role], section[data-turn], [data-turn-key]');
             if (turns.length) return { ready: false, reason: "destination_not_empty" };
             if (!composer || !button || !button.isConnected) return { ready: false, reason: "send_button_missing" };
-            if (String(composer.textContent || "") !== ${JSON.stringify(message)}) return { ready: false, reason: "composer_changed" };
+            if (${CHATGPT_COMPOSER_PLAIN_TEXT_JS}(composer) !== ${JSON.stringify(message)}) return { ready: false, reason: "composer_changed" };
             if (Boolean(button.disabled) || button.getAttribute("aria-disabled") === "true") return { ready: false, reason: "send_disabled" };
             return { ready: true };
           })()`,
@@ -1492,7 +1502,7 @@ async function deliverAutoContinuation({ continuationId, tabId, conversationId, 
         const fillResult = await send(tabId, "Runtime.evaluate", {
             expression: `(() => {
       const composer = ${VISIBLE_CHATGPT_COMPOSER_JS};
-      return composer ? String(composer.textContent || '') : null;
+      return composer ? ${CHATGPT_COMPOSER_PLAIN_TEXT_JS}(composer) : null;
     })()`,
             returnByValue: true,
         });

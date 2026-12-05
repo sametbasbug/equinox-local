@@ -16,7 +16,7 @@ $MaxShellExecutableBytes = 450 * 1024 * 1024
 $MainVerifyUrl = 'https://local.sametbasbug.dev/downloads/updates/install-main-verify.mjs'
 $MainVerifySha256 = '7a34d70e65c5b641c63baba1b5bd00f6b64ab9237d47f01fabce67702c4f99a5'
 $MainVerifyBytes = 9728
-$MainNodeVersion = '26.13.1'
+$MainNodeVersion = '26.14.0'
 $script:InstallClock = [Diagnostics.Stopwatch]::StartNew()
 
 function Fail([string]$Message) { throw $Message }
@@ -134,8 +134,8 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
   $nodeSha = ''
   $nodeExeSha = ''
   switch ($Target) {
-    'win32-arm64' { $nodeBytes = 37036542; $nodeSha = '181ebe431b90787113a9e4fc80d38ce86d37888a353a0386de44d2872e48cb97'; $nodeExeSha = '00edc356a01d7fe586beebe7519bb1acdff9dd62064ce4cf12ff1ed4a8d1810e' }
-    'win32-x64' { $nodeBytes = 41166246; $nodeSha = 'e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7'; $nodeExeSha = 'f5109dc868ec38703ad8f305e0aceece717cb60d4889873f434017af4e96cccb' }
+    'win32-arm64' { $nodeBytes = 36824372; $nodeSha = '0ac064b041fe012ca8f95ee97f021f1d9538bb01b891d069a26a1874d1a17c20'; $nodeExeSha = '9293a4d810886722876081fb58cbc0eef998dbc680e49dbe05d7a38af5b909b3' }
+    'win32-x64' { $nodeBytes = 41097160; $nodeSha = '3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c'; $nodeExeSha = '14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623' }
     default { Fail 'unsupported Main verification architecture' }
   }
   $architecture = if ($Target -ceq 'win32-arm64') { 'arm64' } else { 'x64' }

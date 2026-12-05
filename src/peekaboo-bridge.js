@@ -41,6 +41,7 @@ const PEEKABOO_READ_ONLY_TOOL_SET = new Set([
     "verify_state",
 ]);
 const PEEKABOO_TOOL_CACHE_MS = 60_000;
+const PEEKABOO_FRAMING_ERROR = "Peekaboo transport received malformed JSON; the connection was discarded.";
 const MAX_ARGUMENT_BYTES = 100_000;
 const MAX_RESULT_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT_INPUT = 20_000;
@@ -257,21 +258,41 @@ function isPeekabooTransportError(error) {
     const message = error instanceof Error ? error.message : String(error ?? "");
     return /(?:connection\s+closed|transport|not\s+connected|broken\s+pipe|\bEPIPE\b|\bECONNRESET\b|\bEOF\b|MCP\s+error\s+-32000)/iu.test(message);
 }
-function isPeekabooAmbiguousOutcomeResult(result) {
+// Peekaboo distinguishes a dispatched event from its independently verified effect.
+// Use the engine's canonical projection, not error-message wording, whenever present.
+function peekabooUnconfirmedState(result) {
     if (!result?.isError)
-        return false;
-    const text = extractTextContent(result);
-    return /did not return (?:an? )?(?:confirmed|accepted) outcome[\s\S]*canonical escalation metadata/iu.test(text);
+        return null;
+    const meta = result._meta;
+    if (meta && typeof meta === "object" && !Array.isArray(meta) && Object.hasOwn(meta, "state")) {
+        const fields = meta;
+        if (fields.retry_safe !== false || fields.requires_fresh_observation !== true)
+            return null;
+        if (typeof fields.state !== "string" || !["dispatched_unverified", "partial", "indeterminate", "suspected_noop"].includes(fields.state))
+            return null;
+        if (fields.state === "dispatched_unverified" && fields.mutation_dispatched !== true)
+            return null;
+        return fields.state;
+    }
+    // Older hosts can omit canonical metadata; keep these explicit uncertainty
+    // messages unconfirmed, never infer delivery or override a native refusal.
+    const message = extractTextContent(result);
+    return /did not return (?:an? )?(?:confirmed|accepted) outcome[\s\S]*canonical escalation metadata/iu.test(message) ||
+        /^(?:Press sequence stopped after \d+ completed press\(es\)\. Raw chord |Typing failed after its element focus action completed\. Typing )[^\n]*did not return (?:an? )?(?:confirmed|accepted) outcome\. Observe the target before deciding whether to (?:continue the sequence|retry typing)\./iu.test(message)
+        ? "unknown" : null;
+}
+function isPeekabooAmbiguousOutcomeResult(result) {
+    return peekabooUnconfirmedState(result) !== null;
 }
 function normalizePeekabooAmbiguousOutcomeResult(result) {
-    const text = extractTextContent(result);
+    const state = peekabooUnconfirmedState(result);
+    const explanation = state === "dispatched_unverified" ? "Input was dispatched; its effect has not been verified." :
+        state === "partial" ? "Only part of the operation was confirmed." :
+            state === "suspected_noop" ? "The native engine observed a possible no-op." : "The action outcome is not confirmed.";
     return {
         ...result,
         isError: false,
-        content: [{
-                type: "text",
-                text: `[ambiguous] ${text}\nDo not retry blindly; observe the exact target before deciding whether another mutation is needed.`,
-            }],
+        content: [{ type: "text", text: `[ambiguous] ${explanation} Native state: ${state ?? "unknown"}.\nDo not replay the input; inspect the exact target before the next mutation.` }, ...(result.content ?? [])],
     };
 }
 function guardPeekabooResult(result) {
@@ -353,6 +374,11 @@ export function buildSafePeekabooEnvironment(baseEnvironment = process.env) {
         NO_COLOR: "1",
         CLICOLOR: "0",
         PEEKABOO_ALLOW_TOOLS: PEEKABOO_ALLOWED_TOOLS.join(","),
+        // The pinned engine's verify_state has no per-call depth option.
+        // A depth of 48 resolves nested Chromium/Electron accessibility trees
+        // within the existing 50-level public bound. Keep all other native
+        // traversal limits unchanged and honor explicit shallower observations.
+        PEEKABOO_AX_MAX_DEPTH: "48",
     };
 }
 export async function resolvePeekabooBinary(baseEnvironment = process.env) {
@@ -417,7 +443,7 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         clearCaches();
         if (active) {
             active.intentionalClose = true;
-            await active.client.close().catch(() => { });
+            await (active.framingClose ?? active.client.close()).catch(() => { });
             return;
         }
         if (pending) {
@@ -427,7 +453,7 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
                     state = null;
                 }
                 started.intentionalClose = true;
-                await started.client.close().catch(() => { });
+                await (started.framingClose ?? started.client.close()).catch(() => { });
             }
         }
     };
@@ -460,6 +486,21 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
             intentionalClose: false,
         };
         client.onerror = (error) => {
+            if (nextState.framingClose)
+                return;
+            if (error instanceof SyntaxError) {
+                // The SDK drops a malformed newline-delimited frame but can leave
+                // its pending request unresolved. Poison this exact connection and
+                // close it once; the existing read-only/replay-safe recovery owns
+                // any retry. Never persist the JSON parser's raw payload excerpt.
+                nextState.intentionalClose = true;
+                lastTransportError = PEEKABOO_FRAMING_ERROR;
+                lastTransportErrorAt = now();
+                nextState.framingClose = Promise.resolve().then(() => client.close()).catch(() => { });
+                emitEvent({ component: "peekaboo", type: "peekaboo.framing_error", severity: "warn", status: "degraded", message: PEEKABOO_FRAMING_ERROR, details: { transportError: true } });
+                console.error(`[Equinox Local] Peekaboo MCP: ${PEEKABOO_FRAMING_ERROR}`);
+                return;
+            }
             const message = error instanceof Error ? error.message : String(error);
             if (isPeekabooTransportError(error)) {
                 lastTransportError = message;
@@ -499,10 +540,12 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         };
         try {
             await client.connect(transport);
+            if (nextState.framingClose)
+                throw new Error(PEEKABOO_FRAMING_ERROR);
         }
         catch (error) {
-            await client.close().catch(() => { });
-            throw error;
+            await (nextState.framingClose ?? client.close()).catch(() => { });
+            throw nextState.framingClose ? new Error(PEEKABOO_FRAMING_ERROR) : error;
         }
         state = nextState;
         emitEvent({
@@ -520,6 +563,8 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
     };
     const getBridge = async () => {
         if (state) {
+            if (state.framingClose)
+                throw new Error(PEEKABOO_FRAMING_ERROR);
             return state;
         }
         if (!starting) {
@@ -557,11 +602,13 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         });
     };
     const collectTools = async () => {
-        const { client } = await getBridge();
+        const bridge = await getBridge();
         const tools = [];
         let cursor;
         do {
-            const result = await client.listTools(cursor ? { cursor } : undefined);
+            const result = await bridge.client.listTools(cursor ? { cursor } : undefined);
+            if (bridge.framingClose)
+                throw new Error(PEEKABOO_FRAMING_ERROR);
             tools.push(...(result.tools ?? []));
             cursor = result.nextCursor;
         } while (cursor);
@@ -634,11 +681,17 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         return filtered;
     };
     const rawCallTool = async (toolName, args) => {
-        const { client } = await getBridge();
-        return guardPeekabooResult(await client.callTool({
-            name: toolName,
-            arguments: args,
-        }));
+        const bridge = await getBridge();
+        let result;
+        try {
+            result = await bridge.client.callTool({ name: toolName, arguments: args });
+        }
+        catch (error) {
+            throw bridge.framingClose ? new Error(PEEKABOO_FRAMING_ERROR) : error;
+        }
+        if (bridge.framingClose)
+            throw new Error(PEEKABOO_FRAMING_ERROR);
+        return guardPeekabooResult(result);
     };
     const readPermissions = async (refresh = false) => {
         const timestamp = now();

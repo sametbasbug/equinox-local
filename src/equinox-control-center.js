@@ -546,13 +546,98 @@ function syncEmbeddedChatLayout() {
             renderChatLoadState("failed");
     });
 }
+function bindAssistantTabs() {
+    const bridge = window.equinoxShell;
+    if (!bridge?.assistantTabs)
+        return;
+    const host = $("assistant-tabs"), add = document.getElementById("assistant-tab-new");
+    let pending = false;
+    function render(snapshot) {
+        if (!snapshot || !Array.isArray(snapshot.tabs))
+            return;
+        const existing = new Map([...host.children].map(child => [child.dataset.tabId, child]));
+        const wanted = new Set(snapshot.tabs.map(tab => tab.id));
+        for (const [id, child] of existing)
+            if (!id || !wanted.has(id))
+                child.remove();
+        for (const tab of snapshot.tabs) {
+            let row = existing.get(tab.id);
+            if (!row) {
+                row = document.createElement("div");
+                row.className = "assistant-tab";
+                row.dataset.tabId = tab.id;
+                const select = document.createElement("button");
+                select.type = "button";
+                select.className = "assistant-tab-select";
+                select.setAttribute("role", "tab");
+                const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                icon.setAttribute("viewBox", "0 0 24 24");
+                icon.setAttribute("fill", "none");
+                icon.setAttribute("stroke", "currentColor");
+                icon.setAttribute("stroke-width", "1.6");
+                icon.classList.add("assistant-tab-icon");
+                icon.setAttribute("aria-hidden", "true");
+                const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+                path.setAttribute("d", tab.worker ? "M8 5h8v5H8zM5 10h14v8H5zM9 18v2m6-2v2M9 14h1m4 0h1" : "M20 11a8 8 0 0 1-8 8H5l1.5-4A8 8 0 1 1 20 11Z");
+                icon.append(path);
+                const label = document.createElement("span");
+                label.className = "assistant-tab-label";
+                const dot = document.createElement("span");
+                dot.className = "assistant-tab-working";
+                dot.hidden = true;
+                select.append(icon, label, dot);
+                const close = document.createElement("button");
+                close.type = "button";
+                close.className = "assistant-tab-close";
+                close.textContent = "×";
+                select.addEventListener("click", () => void action("select", tab.id));
+                close.addEventListener("click", () => void action("close", tab.id));
+                row.append(select, close);
+                host.append(row);
+            }
+            const selected = tab.id === snapshot.activeId;
+            row.classList.toggle("is-active", selected);
+            const select = row.querySelector("button"), label = row.querySelector(".assistant-tab-label"), dot = row.querySelector(".assistant-tab-working"), close = row.querySelector(".assistant-tab-close");
+            const title = tab.title === "New chat" ? localizeUiText("New chat") : tab.title;
+            label.textContent = title;
+            select.title = title;
+            select.setAttribute("aria-selected", String(selected));
+            dot.hidden = !tab.working;
+            dot.style.display = tab.working ? "block" : "none";
+            close.title = localizeUiText("Close tab");
+            close.setAttribute("aria-label", localizeUiText("Close tab") + ": " + title);
+        }
+        add.disabled = snapshot.tabs.length >= 24;
+        add.title = localizeUiText("New tab");
+        add.setAttribute("aria-label", add.title);
+    }
+    async function action(action, id) {
+        if (pending)
+            return;
+        pending = true;
+        try {
+            render(await bridge.assistantTabs({ action, ...(id ? { id } : {}) }));
+        }
+        catch { /* The selected native conversation remains intact. */ }
+        finally {
+            pending = false;
+        }
+    }
+    bridge.onAssistantTabs(render);
+    add.addEventListener("click", () => void action("new"));
+    void bridge.assistantTabs({ action: "list" }).then(render).catch(() => { });
+}
 function bindEmbeddedChatLayout() {
+    bindAssistantTabs();
     const unsubscribeStatus = window.equinoxShell?.onEmbeddedChatStatus(value => {
         chatStatusRevision += 1;
         renderChatLoadState(value);
     });
     const unsubscribeBudget = window.equinoxShell?.onNativeTurnBudget(renderNativeTurnBudget);
-    const unsubscribeTaskIdentity = window.equinoxShell?.onAssistantConversationChanged(invalidateAssistantTaskPanel);
+    const unsubscribeTaskIdentity = window.equinoxShell?.onAssistantConversationChanged(() => {
+        invalidateAssistantTaskPanel();
+        closeAssistantDraftPanel();
+    });
     $("chat-provider-retry").addEventListener("click", () => {
         if (lastEmbeddedLayout)
             void window.equinoxShell?.retryEmbeddedChat().catch(() => renderChatLoadState("failed"));
@@ -592,7 +677,10 @@ function switchSection(section, { remember = false } = {}) {
     state.activeSection = section;
     if (section !== "chat") {
         closeBrainReview();
+        closeAssistantDraftPanel();
         closeAssistantTaskPanel();
+        closeWorkspaceReview();
+        closeTerminalDock();
     }
     const chatActive = section === "chat";
     const pluginsActive = section === "plugins";
@@ -604,6 +692,9 @@ function switchSection(section, { remember = false } = {}) {
     $("control-center-nav").hidden = !localActive;
     $("chat-microphone-button").hidden = !chatActive;
     $("assistant-task-toggle").hidden = !chatActive || state.setupMode;
+    $("assistant-draft-toggle").hidden = !chatActive || state.setupMode || !window.equinoxShell?.prepareAssistantDraft;
+    $("workspace-review-toggle").hidden = !chatActive || state.setupMode;
+    $("terminal-dock-toggle").hidden = !chatActive || state.setupMode;
     renderBrainReviewAvailability();
     if (remember && section !== "setup") {
         try {
@@ -641,8 +732,10 @@ function switchSection(section, { remember = false } = {}) {
             // rather than continuously recreating their DOM during live polling.
             if (section === "tasks")
                 renderTasks();
-            else if (section === "activity")
+            else if (section === "activity") {
                 renderActivity();
+                void refreshProviderUsage();
+            }
             else if (section === "browser")
                 renderBrowserPage();
             else if (section === "integrations")
@@ -651,7 +744,9 @@ function switchSection(section, { remember = false } = {}) {
                 renderDoctor();
             else if (section === "permissions")
                 renderAgentControl();
-            else if (section === "plugins" || section === "brain")
+            else if (section === "plugins")
+                refreshPluginWorkspace();
+            else if (section === "brain")
                 void refreshPlugins();
         }
     }
@@ -1152,6 +1247,11 @@ function renderUpdate() {
             setText("update-copy", `Preparing the local Source package${targetSha ? ` (${targetSha})` : ""}. The application will close and reopen; private settings will be preserved.`);
             setBadge("update-badge", "Updating", "warn");
         }
+        else if (factory.lastError) {
+            setText("update-title", "Update failed");
+            setText("update-copy", factory.lastError);
+            setBadge("update-badge", "Update failed", "bad");
+        }
         else if (factory.state === "behind") {
             setText("update-title", `Factory update available${targetSha ? ` · ${targetSha}` : ""}`);
             setText("update-copy", "Rebuild the Mac Factory application from the current clean main checkout. No public downloads or Git pull.");
@@ -1419,6 +1519,11 @@ function createRootRow(kind, id, definition) {
             badges.append(makeMiniBadge("Default"));
         if (state.config.runtime?.workspaceProject === id)
             badges.append(makeMiniBadge("Workspace"));
+        if (definition.relatedFolders?.length) {
+            const related = makeMiniBadge(String(definition.relatedFolders.length) + " " + localizeUiText("linked folders"));
+            related.title = definition.relatedFolders.map((id) => state.config.fileRoots?.[id]?.name ?? state.config.projects?.[id]?.name ?? id).join(", ");
+            badges.append(related);
+        }
     }
     else {
         if (state.config.runtime?.downloadsRoot === id)
@@ -2300,6 +2405,201 @@ function renderActivity() {
     renderActivityRows($("live-activity-timeline"), active, "No active local calls or sessions. The assistant may still be thinking.");
     renderActivityRows($("activity-timeline"), recent, "No sanitized runtime events were recorded in the last six hours.");
 }
+const PROVIDER_USAGE_PATH = "/api/v1/workspace/provider-usage";
+let providerUsage = null;
+let providerUsageRead = 0;
+let providerUsageReading = false;
+let providerUsageSaving = false;
+let providerUsageError = "";
+function providerUsageNote(text) {
+    const note = document.createElement("p");
+    note.className = "panel-note";
+    note.textContent = text;
+    return note;
+}
+function providerUsageTable(heading, columns, days) {
+    const locale = localeForLanguage(state.language);
+    const number = new Intl.NumberFormat(locale);
+    const date = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone: "UTC" });
+    const scroll = document.createElement("div");
+    scroll.className = "provider-usage-table";
+    scroll.tabIndex = 0;
+    scroll.setAttribute("role", "region");
+    scroll.setAttribute("aria-labelledby", heading.id);
+    const table = document.createElement("table");
+    table.setAttribute("aria-labelledby", heading.id);
+    const header = table.createTHead().insertRow();
+    for (const label of ["Date", ...columns]) {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = localizeUiText(label);
+        header.append(cell);
+    }
+    const body = table.createTBody();
+    for (const day of [...days].reverse()) {
+        const row = body.insertRow();
+        const label = document.createElement("th");
+        label.scope = "row";
+        label.textContent = date.format(new Date(day.date));
+        row.append(label);
+        for (const count of day.counts)
+            row.insertCell().textContent = number.format(count);
+    }
+    scroll.append(table);
+    return scroll;
+}
+function renderProviderUsage() {
+    const enabled = state.config?.controlCenter?.localProviderUsage === true;
+    $("provider-usage-enabled").checked = enabled;
+    $("provider-usage-enabled").disabled = !state.config || providerUsageSaving;
+    $("provider-usage-refresh").disabled = !enabled || providerUsageReading || providerUsageSaving;
+    const usage = enabled && !providerUsageSaving ? providerUsage : null;
+    const label = localizeUiText;
+    const status = providerUsageSaving ? label("Saving…")
+        : providerUsageError ? label(providerUsageError)
+            : providerUsageReading ? label("Reading local usage…")
+                : usage?.enabled ? `${label("Read at")} · ${formatDate(usage.readAt)}`
+                    : enabled ? "" : label("Local usage collection is off.");
+    if ($("provider-usage-status").textContent !== status)
+        $("provider-usage-status").textContent = status;
+    for (const provider of ["codex", "claude"]) {
+        const root = $(provider + "-usage");
+        root.replaceChildren();
+        if (!usage?.enabled)
+            continue;
+        const snapshot = usage[provider];
+        if (snapshot?.partial)
+            root.append(makeMiniBadge("Partial local scan"));
+        const heading = document.createElement("h5");
+        heading.id = provider + "-usage-period";
+        heading.textContent = label("Local token counts · Last 7 days");
+        root.append(heading);
+        if (provider === "codex" && usage.codex?.days.length) {
+            const days = usage.codex.days.map(day => ({ date: day.date, counts: [day.input, day.cachedInput, day.output] }));
+            root.append(providerUsageTable(heading, ["Input", "Cached input (included)", "Output"], days));
+        }
+        else if (provider === "claude" && usage.claude?.days.length) {
+            const days = usage.claude.days.map(day => ({
+                date: day.date,
+                counts: day.models.reduce(([input, written, cached, output], model) => [input + model.input, written + model.cacheWrite, cached + model.cacheRead, output + model.output], [0, 0, 0, 0]),
+            }));
+            root.append(providerUsageTable(heading, ["Input", "Cache write", "Cache read", "Output"], days));
+        }
+        else {
+            root.append(providerUsageNote(label("Unavailable")));
+        }
+    }
+    const chatgptRoot = $("chatgpt-usage");
+    chatgptRoot.replaceChildren();
+    if (usage?.enabled) {
+        const quota = usage.chatgpt;
+        if (quota) {
+            chatgptRoot.append(providerUsageNote(`${label("Observed")} · ${formatDate(quota.observedAt)}`));
+            const rows = document.createElement("ul");
+            rows.className = "provider-usage-limits";
+            const number = new Intl.NumberFormat(localeForLanguage(state.language));
+            for (const row of quota.rows) {
+                const item = document.createElement("li");
+                item.append(row.label);
+                const count = document.createElement("span");
+                count.textContent = `${label("Remaining")} · ${row.remaining === null ? label("Unavailable") : number.format(row.remaining)}`;
+                const reset = document.createElement("span");
+                reset.textContent = `${label(row.resetAt && row.resetAt <= Date.now() ? "Past reset" : "Reset time")} · ${row.resetAt ? formatDate(row.resetAt) : label("Unavailable")}`;
+                item.append(count, reset);
+                rows.append(item);
+            }
+            chatgptRoot.append(rows);
+        }
+        else
+            chatgptRoot.append(providerUsageNote(label("Usage and limits · Unavailable")));
+    }
+    if (!usage?.enabled)
+        return;
+    const root = $("codex-usage");
+    const heading = document.createElement("h5");
+    heading.textContent = label("Provider-reported reset windows");
+    root.append(heading);
+    const list = document.createElement("ul");
+    list.className = "provider-usage-limits";
+    const locale = localeForLanguage(state.language);
+    const number = new Intl.NumberFormat(locale);
+    const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 2 });
+    for (const limit of usage.codex?.limits ?? []) {
+        const pool = label(limit.pool === "codex" ? "Codex pool" : limit.pool === "other" ? "Other provider pool" : "Unspecified pool");
+        for (const window of limit.windows) {
+            const item = document.createElement("li");
+            const kind = label(window.kind === "primary" ? "Primary window" : "Secondary window");
+            item.append(`${pool} · ${kind} · ${number.format(window.windowMinutes)} ${label("min")}`);
+            const used = document.createElement("span");
+            used.textContent = `${label("Used at observation")} · ${percent.format(window.usedPercent / 100)}`;
+            const observed = document.createElement("span");
+            observed.textContent = `${label("Observed")} · ${formatDate(limit.observedAt)}`;
+            const reset = document.createElement("span");
+            const resetLabel = window.resetsAt && window.resetsAt <= Date.now() ? "Past reset" : "Reset time";
+            reset.textContent = `${label(resetLabel)} · ${window.resetsAt ? formatDate(window.resetsAt) : label("Unavailable")}`;
+            item.append(used, observed, reset);
+            list.append(item);
+        }
+    }
+    root.append(list.childElementCount ? list : providerUsageNote(label("Unavailable")));
+}
+async function refreshProviderUsage() {
+    if (!state.config || providerUsageReading || providerUsageSaving)
+        return;
+    if (state.config.controlCenter?.localProviderUsage !== true) {
+        providerUsage = null;
+        renderProviderUsage();
+        return;
+    }
+    const read = ++providerUsageRead;
+    providerUsageReading = true;
+    providerUsageError = "";
+    renderProviderUsage();
+    try {
+        const result = await requestJson(PROVIDER_USAGE_PATH);
+        if (read === providerUsageRead)
+            providerUsage = result.usage;
+    }
+    catch {
+        if (read === providerUsageRead)
+            providerUsageError = "Local usage could not be read.";
+    }
+    finally {
+        if (read === providerUsageRead) {
+            providerUsageReading = false;
+            renderProviderUsage();
+        }
+    }
+}
+async function saveProviderUsage(enabled) {
+    if (!state.config || providerUsageSaving)
+        return;
+    ++providerUsageRead;
+    providerUsageReading = false;
+    providerUsageSaving = true;
+    providerUsage = null;
+    providerUsageError = "";
+    renderProviderUsage();
+    try {
+        const result = await mutationJson(PROVIDER_USAGE_PATH, "PUT", { enabled, expectedRevision: state.revision });
+        if (state.revision === result.previousRevision || state.revision === result.revision) {
+            if (result.enabled)
+                state.config.controlCenter.localProviderUsage = true;
+            else
+                delete state.config.controlCenter.localProviderUsage;
+            state.revision = result.revision;
+        }
+    }
+    catch {
+        providerUsageError = "The local usage setting could not be saved. Refresh Control Center to check the current setting.";
+    }
+    finally {
+        providerUsageSaving = false;
+        renderProviderUsage();
+    }
+    if (!providerUsageError && enabled)
+        void refreshProviderUsage();
+}
 function formatTurnBudgetDuration(ms) {
     if (!Number.isFinite(ms))
         return "—";
@@ -2386,6 +2686,25 @@ function renderTurnBudget() {
     if (autoContinueMaxHops) {
         autoContinueMaxHops.value = String(draft.autoContinueMaxHops || 20);
         autoContinueMaxHops.disabled = state.turnBudgetBusy;
+    }
+    const managedLimit = $("managed-chat-limit");
+    if (managedLimit) {
+        if (document.activeElement !== managedLimit)
+            managedLimit.value = String(draft.managedChatLimit ?? 0);
+        managedLimit.disabled = state.turnBudgetBusy;
+    }
+    const admission = state.status?.taskAdmission;
+    const occupancy = $("managed-chat-occupancy");
+    occupancy.textContent = admission ? [
+        admission.occupied + (admission.limit ? " / " + admission.limit : "") + " " + localizeUiText("occupied"),
+        admission.queued + " " + localizeUiText("waiting"),
+        ...(admission.partial ? [localizeUiText("Browser coverage incomplete")] : []),
+    ].join(" · ") : localizeUiText("Chat occupancy unavailable");
+    const workerLimit = $("worker-limit");
+    if (workerLimit) {
+        if (document.activeElement !== workerLimit)
+            workerLimit.value = String(draft.workerLimit ?? 2);
+        workerLimit.disabled = state.turnBudgetBusy;
     }
     if (enabled)
         enabled.disabled = state.turnBudgetBusy;
@@ -2475,6 +2794,8 @@ function freshResumeReasonMessage(freshResume) {
             return "Emergency Stop cancelled the handoff before browser mutation. The saved checkpoint is still available.";
         if (reason === "checkpoint_changed")
             return "The task checkpoint changed, so the pending fresh-chat handoff was cancelled. The latest checkpoint is ready to continue.";
+        if (reason === "browser_source_unavailable")
+            return "The source browser for the handoff was unavailable.";
         return "The fresh-chat handoff was cancelled before browser mutation. The saved checkpoint is still available.";
     }
     return "";
@@ -2543,6 +2864,784 @@ function taskReturnReason(task) {
         return "The last continuation was delivered.";
     return "Continue manually from the saved checkpoint.";
 }
+function admissionPresentation(task) {
+    if (task?.admission?.bridge?.status === "reserved")
+        return ["Delivering", "warn"];
+    if (task?.admission?.status === "queued")
+        return ["Capacity queued", "warn"];
+    if (state.status?.taskAdmission?.workingTaskIds?.includes(task?.taskId))
+        return ["Working", "warn"];
+    if (task?.admission?.status === "sleeping")
+        return ["Sleeping", "neutral"];
+    return task?.chatBinding ? ["Conversation saved", "neutral"] : ["Ready to start", "neutral"];
+}
+function renderAdmission(task, editable) {
+    const reserved = task?.admission?.bridge?.status === "reserved";
+    const sleeping = task?.admission?.status === "sleeping";
+    const uncertain = task?.admission?.lastUncertainBridge;
+    const workerBound = Boolean(task?.worker && task.chatBinding);
+    const showStart = Boolean(task?.worker && !workerBound && !reserved);
+    const showSleep = workerBound && !sleeping;
+    $("task-admission-section").hidden = task?.status !== "active" ||
+        (!showStart && !showSleep && !reserved && !uncertain);
+    $("task-admission-start").hidden = !showStart;
+    $("task-admission-start").disabled = !editable || reserved;
+    $("task-admission-sleep").hidden = !showSleep;
+    $("task-admission-sleep").disabled = !editable || reserved;
+    setText("task-admission-note", reserved ? "A chat operation is in progress." : uncertain ?
+        "An earlier send could not be confirmed. Inspect the conversation before retrying." : "");
+}
+async function changeAdmission(action) {
+    const task = currentTaskRecord();
+    if (!task?.worker || task.status !== "active" || state.taskBusy || state.taskDraftDirty)
+        return;
+    state.taskBusy = true;
+    state.taskReadGeneration += 1;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/admission", "POST", { action, expectedRevision: task.checkpointRevision, expectedAdmissionRevision: task.admission?.revision ?? 0 });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("The managed admission could not be confirmed.");
+        replaceTaskInState(result.task);
+        showToast(action === "start" ? (result.started ? "Worker started." : "Worker start could not be confirmed.") : "Worker sleeping.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration += 1;
+        renderTasks();
+    }
+}
+const GOAL_STATUS = { running: ["Running", "good"], paused: ["Paused", "neutral"], reached: ["Goal reached", "good"], stopped: ["Stopped", "neutral"], exhausted: ["Budget exhausted", "warn"] };
+const goalDrafts = new Map();
+let goalDraftTask = "";
+function switchGoalDraft(task) {
+    const id = task?.taskId ?? "";
+    if (goalDraftTask === id)
+        return;
+    if (goalDraftTask) {
+        goalDrafts.set(goalDraftTask, { objective: String($("task-goal-input").value), reviewer: $("task-goal-reviewer").checked, reviewerModel: String($("task-goal-reviewer-model").value), open: $("task-goal-config").open });
+        for (const key of goalDrafts.keys())
+            if (!state.tasks.some((item) => item.taskId === key))
+                goalDrafts.delete(key);
+    }
+    goalDraftTask = id;
+    const draft = goalDrafts.get(id);
+    $("task-goal-input").value = draft?.objective ?? task?.goal?.objective ?? task?.objective ?? "";
+    $("task-goal-reviewer").checked = draft?.reviewer ?? task?.goal?.reviewer === true;
+    $("task-goal-reviewer-model").value = draft?.reviewerModel ?? task?.goal?.reviewerModel ?? "";
+    $("task-goal-reviewer-model-field").hidden = !$("task-goal-reviewer").checked;
+    $("task-goal-config").open = draft?.open ?? false;
+}
+function goalBudgetExhausted(goal) {
+    return Boolean(goal.deadline && Date.now() >= Date.parse(goal.deadline)) || (goal.turns >= Math.min(goal.maxTurns ?? Infinity, state.turnBudget?.autoContinueMaxHops ?? 20));
+}
+function renderGoal(prefix, task, editable = false) {
+    const detail = prefix === "task-goal", goal = task?.goal, active = task?.status === "active";
+    if (detail)
+        switchGoalDraft(task?.worker ? null : task);
+    const section = $(prefix + "-section");
+    section.hidden = !task?.taskId || Boolean(task.worker) || (!goal && (!detail || !active || !task.chatBinding));
+    if (section.hidden)
+        return;
+    const pausedGlobally = state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED";
+    const exhausted = goal && goalBudgetExhausted(goal);
+    const report = goal?.report;
+    const pending = Boolean(goal?.pendingDelivery);
+    const presentation = goal ? (GOAL_STATUS[exhausted && goal.status === "running" && !pending ? "exhausted" : goal.status] ?? ["Needs review", "warn"]) : ["Manual mode", "neutral"];
+    setBadge(prefix + "-status", presentation[0], presentation[1]);
+    setText(prefix + "-note", !goal ? "Set an objective for this conversation." : pending ? "A continuation delivery is reserved. Wait for its receipt." : goal.status === "reached" ? "The objective was reported met." : goal.status === "stopped" ? "Goal automation has stopped." : exhausted ? "The goal limit is exhausted." : goal.status === "paused" ? "Goal automation is paused." : pausedGlobally ? "Agent mutations are paused." : task.continuation?.goalDirected && task.continuation.status === "armed" ? "A goal follow-up is queued." : "Goal follow-ups use the saved conversation and Auto Continue limits.");
+    if (detail) {
+        $("task-goal-details").hidden = !goal;
+        $("task-goal-config").hidden = !active || Boolean(goal && !["reached", "stopped", "exhausted"].includes(goal.status) && !exhausted) || pending;
+        for (const id of ["input", "configure", "reviewer", "reviewer-model"])
+            $("task-goal-" + id).disabled = !editable || pausedGlobally || task.admission?.bridge?.status === "reserved" || task.continuation?.status === "delivering" || ["creating", "ambiguous"].includes(task.freshResume?.status);
+    }
+    if (!goal)
+        return;
+    $(prefix + "-objective").textContent = goal.objective;
+    if (detail) {
+        const node = $("task-goal-review-status"), review = goal.review;
+        node.hidden = !goal.reviewer;
+        node.textContent = goal.reviewer ? localizeUiText("Goal Reviewer") + " · " + localizeUiText({ reserved: "Starting review", waiting: "Review in progress", ready: "Review findings", unavailable: "Review unavailable", skipped: "Review skipped" }[review?.status] ?? "Enabled") + (review?.findings ? "\n" + review.findings : "") : "";
+    }
+    const budget = $(prefix + "-budget");
+    const metrics = [[String(goal.turns) + (goal.maxTurns ? " / " + goal.maxTurns : ""), "Additional turns"]];
+    if (goal.deadline) {
+        const remaining = Math.max(0, Math.ceil((Date.parse(goal.deadline) - Date.now()) / 60000));
+        metrics.push([remaining + " " + localizeUiText("min"), "Time remaining"]);
+    }
+    const metricKey = JSON.stringify([state.language, metrics]);
+    if (budget.dataset.key !== metricKey) {
+        budget.dataset.key = metricKey;
+        budget.replaceChildren();
+        for (const [value, label] of metrics) {
+            const box = document.createElement("div");
+            box.className = "goal-metric";
+            const strong = document.createElement("strong");
+            strong.textContent = value ?? "";
+            const caption = document.createElement("span");
+            caption.textContent = localizeUiText(label);
+            box.append(strong, caption);
+            budget.append(box);
+        }
+    }
+    if (!detail)
+        return;
+    $("task-goal-next").hidden = !report?.next;
+    $("task-goal-next").textContent = report?.next ? localizeUiText("Reported next step") + ": " + report.next : "";
+    const blocked = task.admission?.bridge?.status === "reserved" || task.continuation?.status === "delivering" || pending || ["creating", "ambiguous"].includes(task.freshResume?.status);
+    for (const action of ["pause", "resume", "stop"]) {
+        const control = $("task-goal-" + action);
+        control.hidden = !active || !(action === "pause" ? goal.status === "running" && !exhausted : action === "resume" ? goal.status === "paused" && !exhausted : !["reached", "stopped"].includes(goal.status));
+        control.disabled = !editable || blocked || Boolean(action === "resume" && (pausedGlobally || task.admission?.status === "sleeping"));
+    }
+}
+let scheduleDraftKey = "";
+function renderTaskSchedule(task, editable) {
+    const section = $("task-schedule-section"), schedule = task?.schedule;
+    section.hidden = !task?.taskId || Boolean(task.worker) || (!schedule && (task.status !== "active" || !task.chatBinding));
+    if (section.hidden) {
+        scheduleDraftKey = "";
+        return;
+    }
+    const pending = Boolean(schedule?.last && ["queued", "reserved"].includes(schedule.last.status));
+    const status = schedule?.last?.status === "ambiguous" ? ["Unconfirmed", "warn"] : schedule?.enabled ? [pending ? "Waiting for delivery" : "Scheduled", "good"] : schedule?.last?.status === "sent" ? ["Sent", "neutral"] : ["Disabled", "neutral"];
+    setBadge("task-schedule-status", status[0], status[1]);
+    setText("task-schedule-note", !schedule ? "Schedule an instruction in this saved conversation." : schedule.last?.status === "ambiguous" ? "Scheduled delivery could not be confirmed. This occurrence will not be replayed." : schedule.last?.status === "queued" && schedule.last.armId ? "Waiting for the current turn or available capacity." : schedule.last?.status === "queued" ? "Waiting for the exact bound conversation." : schedule.last?.status === "reserved" ? "Delivery is reserved; cancellation cannot recall an already started request." : schedule.enabled ? "Scheduled instructions use the existing Auto Continue controls." : "No further scheduled occurrence will be started.");
+    $("task-schedule-details").hidden = !schedule;
+    const config = $("task-schedule-config");
+    config.hidden = task.status !== "active" || !task.chatBinding || pending;
+    const key = task.taskId + ":" + (schedule?.id ?? "new");
+    if (scheduleDraftKey !== key) {
+        scheduleDraftKey = key;
+        config.open = false;
+        const start = new Date(Date.now() + 600000);
+        const local = new Date(start.getTime() - start.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+        const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        $("task-schedule-start").value = schedule?.localStart ?? local;
+        $("task-schedule-zone").value = schedule?.timeZone ?? localZone;
+        $("task-schedule-interval").value = String(schedule?.intervalHours ?? 1);
+        $("task-schedule-repeat").value = schedule?.repeat ?? "once";
+        $("task-schedule-missed").value = schedule?.missed ?? "skip";
+        $("task-schedule-instruction").value = schedule?.text ?? "";
+    }
+    const paused = state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED";
+    const reserved = task.admission?.bridge?.status === "reserved" || task.continuation?.status === "delivering";
+    $("task-schedule-interval-field").hidden = $("task-schedule-repeat").value !== "hours";
+    for (const id of ["start", "repeat", "interval", "zone", "missed", "instruction", "save"])
+        $("task-schedule-" + id).disabled = !editable || paused || pending || reserved;
+    if (schedule) {
+        const scheduleDate = (value) => new Intl.DateTimeFormat(state.language === "tr" ? "tr-TR" : "en-US", { timeZone: schedule.timeZone, dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+        setText("task-schedule-next", schedule.nextDueAt ? scheduleDate(schedule.nextDueAt) : "None");
+        setText("task-schedule-recurrence", schedule.repeat === "hours" ? localizeUiText("Hourly") + " (" + schedule.intervalHours + "h)" : schedule.repeat === "weekdays" ? "Weekdays" : schedule.repeat === "daily" ? "Daily" : schedule.repeat === "weekly" ? "Weekly" : "Once");
+        $("task-schedule-zone-value").textContent = schedule.timeZone;
+        const labels = { queued: "Waiting for delivery", reserved: "Reserved", sent: "Sent", skipped: "Skipped", cancelled: "Cancelled", ambiguous: "Unconfirmed" };
+        setText("task-schedule-last", schedule.last ? localizeUiText(labels[schedule.last.status] ?? "Unknown") + " · " + scheduleDate(schedule.last.dueAt) : "None");
+        $("task-schedule-text").textContent = schedule.text;
+        $("task-schedule-run").hidden = !schedule.enabled;
+        $("task-schedule-run").disabled = !editable || paused || pending || reserved || task.admission?.status === "sleeping";
+        $("task-schedule-toggle").hidden = !schedule.enabled;
+        setText("task-schedule-toggle", schedule.paused ? "Resume schedule" : "Pause schedule");
+        $("task-schedule-toggle").disabled = !editable || Boolean(schedule.paused && paused);
+        if (schedule.paused)
+            setBadge("task-schedule-status", "Paused", "neutral");
+        $("task-schedule-cancel").hidden = !schedule.enabled && !pending;
+        $("task-schedule-cancel").disabled = !editable;
+    }
+}
+async function changeTaskSchedule(action) {
+    const task = currentTaskRecord();
+    if (!task || task.status !== "active" || task.worker || state.taskBusy || state.taskDraftDirty)
+        return;
+    let configuration;
+    if (action === "configure") {
+        configuration = { localStart: String($("task-schedule-start").value), repeat: String($("task-schedule-repeat").value), missed: String($("task-schedule-missed").value), text: String($("task-schedule-instruction").value).trim() };
+        configuration.timeZone = String($("task-schedule-zone").value).trim();
+        if (configuration.repeat === "hours")
+            configuration.intervalHours = Number($("task-schedule-interval").value);
+        if (!configuration.localStart || !configuration.text || !configuration.timeZone) {
+            showError(new Error("Enter a start time and instruction."));
+            return;
+        }
+    }
+    state.taskBusy = true;
+    state.taskReadGeneration++;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/schedule", "POST", { action, expectedRevision: task.checkpointRevision, expectedScheduleRevision: task.schedule?.revision ?? 0, ...(configuration ? { configuration } : {}) });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("Schedule update could not be confirmed.");
+        replaceTaskInState(result.task);
+        showToast(result.outcome === "blocked" ? "Schedule is blocked by current task state." : result.outcome === "waiting" ? "No new occurrence was queued." : "Schedule updated.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration++;
+        renderTasks();
+    }
+}
+async function changeGoal(action) {
+    const task = currentTaskRecord();
+    if (!task || task.status !== "active" || task.worker || state.taskBusy || state.taskDraftDirty)
+        return;
+    let configuration;
+    if (action === "configure") {
+        configuration = { objective: String($("task-goal-input").value).trim(), reviewer: $("task-goal-reviewer").checked };
+        const reviewerModel = String($("task-goal-reviewer-model").value).trim();
+        if (configuration.reviewer && reviewerModel)
+            configuration.reviewerModel = reviewerModel;
+        if (!configuration.objective || configuration.objective.length > 1600) {
+            showError(new Error("Enter a goal objective."));
+            return;
+        }
+    }
+    state.taskBusy = true;
+    state.taskReadGeneration += 1;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/goal", "POST", { action, expectedRevision: task.checkpointRevision, expectedGoalRevision: task.goal?.revision ?? 0, ...(configuration ? { configuration } : {}) });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("The goal update could not be confirmed.");
+        replaceTaskInState(result.task);
+        if (action === "configure") {
+            goalDrafts.delete(task.taskId);
+            $("task-goal-config").open = false;
+        }
+        showToast(result.followUp === "not_armed" ? "Goal saved. Follow-up could not be armed in the saved conversation." : "Goal updated.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration += 1;
+        renderTasks();
+    }
+}
+function workerPresentation(task) {
+    if (task?.status === "completed")
+        return ["Completed", "good"];
+    if (task?.status === "cancelled")
+        return ["Cancelled", "neutral"];
+    if (task?.worker && !task.chatBinding && task.admission?.bridge?.status !== "reserved" && (!task.admission || task.admission.status === "idle"))
+        return ["Ready to start", "neutral"];
+    return admissionPresentation(task);
+}
+let workerDraftKey = "";
+const workerDrafts = new Map();
+function switchWorkerDraft(taskId) {
+    if (workerDraftKey === taskId)
+        return;
+    if (workerDraftKey) {
+        workerDrafts.set(workerDraftKey, { message: String($("task-worker-message").value ?? "") });
+        for (const key of workerDrafts.keys())
+            if (!state.tasks.some((task) => task.taskId === key))
+                workerDrafts.delete(key);
+    }
+    workerDraftKey = taskId;
+    const draft = workerDrafts.get(taskId);
+    $("task-worker-message").value = draft?.message ?? "";
+}
+function renderWorkers(prefix, task, editable = false) {
+    const section = $(prefix + "-section"), isDetail = prefix === "task-worker";
+    section.hidden = !task?.taskId;
+    if (!task?.taskId) {
+        if (isDetail)
+            switchWorkerDraft("");
+        return;
+    }
+    const worker = task.worker;
+    const children = state.tasks.filter((child) => child.worker?.parentTaskId === task.taskId);
+    const [label, tone] = worker ? workerPresentation(task) : [String(children.length), "neutral"];
+    setBadge(prefix + "-status", label, tone);
+    setText(prefix + "-summary", worker ? "Independent worker in the native Assistant." : children.length ? "Open a worker to see its brief and conversation." : "No worker proposals for this task.");
+    const list = $(prefix + "-list");
+    list.hidden = Boolean(worker) || !children.length;
+    // Rebuild only on changes to avoid taking keyboard focus from worker rows.
+    const key = JSON.stringify([state.language, state.taskBusy, children.map((child) => [child.taskId, child.worker?.title, workerPresentation(child)])]);
+    if (list.dataset.key !== key) {
+        list.dataset.key = key;
+        list.replaceChildren();
+        for (const child of children) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "worker-list-row";
+            button.disabled = state.taskBusy;
+            const name = document.createElement("span");
+            name.textContent = child.worker?.title ?? child.title;
+            const badge = document.createElement("span");
+            const [label, tone] = workerPresentation(child);
+            badge.className = "badge " + tone;
+            badge.textContent = localizeUiText(label);
+            button.append(name, badge);
+            button.addEventListener("click", () => { if (!isDetail) {
+                void selectTask(child.taskId).then(() => { if (state.selectedTaskId === child.taskId)
+                    switchSection("tasks", { remember: true }); }).catch(showError);
+                return;
+            } void selectTask(child.taskId); });
+            list.append(button);
+        }
+    }
+    if (!isDetail)
+        return;
+    $("task-worker-detail").hidden = !worker;
+    if (!worker) {
+        switchWorkerDraft("");
+        return;
+    }
+    switchWorkerDraft(task.taskId);
+    $("task-worker-brief").textContent = worker.brief;
+    $("task-worker-model").textContent = (worker.modelChoice || localizeUiText("Provider default")) + (worker.effortLevel !== undefined ? " · " + localizeUiText("Effort") + " " + worker.effortLevel : "") + " · " + localizeUiText(task.chatBinding?.browserContext === "user" ? "Your Browser" : "Native Chat");
+    const active = task.status === "active", sleeping = task.admission?.status === "sleeping", bound = Boolean(task.chatBinding);
+    const reserved = task.admission?.bridge?.status === "reserved";
+    setText("task-worker-note", !bound ? "Start this worker to open its conversation." : sleeping ? "Sending a message wakes this worker." : "Messages go to this worker’s saved conversation.");
+    $("task-worker-parent").disabled = state.taskBusy;
+    $("task-worker-message-section").hidden = !active || !bound;
+    $("task-worker-send").disabled = !editable || reserved;
+    $("task-worker-message").disabled = !editable || reserved;
+}
+async function sendWorkerMessage() {
+    const task = currentTaskRecord(), worker = task?.worker;
+    if (!task || !worker || task.status !== "active" || state.taskBusy || state.taskDraftDirty)
+        return;
+    const text = String($("task-worker-message").value).trim();
+    if (!text)
+        return;
+    state.taskBusy = true;
+    state.taskReadGeneration += 1;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/worker", "POST", {
+            action: "message", expectedRevision: task.checkpointRevision, expectedWorkerRevision: worker.revision,
+            text, expectedAdmissionRevision: task.admission?.revision ?? 0,
+        });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("The worker update could not be confirmed.");
+        replaceTaskInState(result.task);
+        if (result.confirmed !== true)
+            throw new Error("Worker message was not confirmed. Inspect the saved conversation before any retry.");
+        $("task-worker-message").value = "";
+        showToast("Worker instruction sent.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+        try {
+            const refreshed = await requestJson("/api/v1/tasks/" + encodeURIComponent(task.taskId));
+            if (refreshed.task?.taskId === task.taskId)
+                replaceTaskInState(refreshed.task);
+        }
+        catch { /* Keep the original error visible. */ }
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration += 1;
+        renderTasks();
+    }
+}
+const HUMAN_STEP_STATUS = { open: ["Waiting for you", "warn"], done: ["Done", "good"], skipped: ["Skipped", "neutral"], cancelled: ["Cancelled", "neutral"] };
+let humanStepDraftKey = "";
+function renderHumanStep(prefix, task, editable = false) {
+    const step = task?.humanStep;
+    const presentation = step ? HUMAN_STEP_STATUS[step.status] : null;
+    const section = $(prefix + "-section");
+    section.hidden = !presentation;
+    if (!presentation) {
+        $(prefix + "-purpose").textContent = "";
+        $(prefix + "-instructions").textContent = "";
+        $(prefix + "-result").textContent = "";
+    }
+    else {
+        section.dataset.status = step.status;
+        setBadge(prefix + "-status", presentation[0], presentation[1]);
+        $(prefix + "-purpose").textContent = step.purpose;
+        $(prefix + "-instructions").textContent = step.instructions;
+        const result = $(prefix + "-result");
+        result.hidden = step.status === "open";
+        result.textContent = step.status === "open" ? "" : [localizeUiText(presentation[0]), formatDate(step.resolvedAt), step.note ?? ""].filter(Boolean).join(" · ");
+    }
+    if (prefix === "task-human-step") {
+        const key = presentation ? task.taskId + ":" + step.stepId : "";
+        if (humanStepDraftKey !== key) {
+            humanStepDraftKey = key;
+            $("task-human-step-note").value = "";
+            $("task-human-step-resume").checked = true;
+        }
+        const command = typeof step?.command === "string" ? step.command : "";
+        $("task-human-step-command-wrap").hidden = !command;
+        $("task-human-step-command").textContent = command;
+        $("task-human-step-directory").textContent = command ? [step.projectId, step.workingDirectory].filter(Boolean).join(" / ") : "";
+        $("task-human-step-copy").disabled = !command || !window.equinoxShell?.copyText;
+        $("task-human-step-actions").hidden = step?.status !== "open";
+        for (const id of ["task-human-step-done", "task-human-step-skip", "task-human-step-note"])
+            $(id).disabled = !editable || step?.status !== "open";
+        $("task-human-step-resume-option").hidden = !task?.chatBinding;
+        $("task-human-step-resume").disabled = !editable || step?.status !== "open" || !task?.chatBinding;
+    }
+    else
+        $("assistant-human-step-review").hidden = !presentation || step.status !== "open";
+}
+async function resolveSelectedHumanStep(outcome) {
+    const task = currentTaskRecord(), step = task?.humanStep;
+    if (!task || task.status !== "active" || step?.status !== "open" || state.taskBusy || state.taskDraftDirty)
+        return;
+    const note = $("task-human-step-note").value;
+    const resume = Boolean(task.chatBinding) && $("task-human-step-resume").checked;
+    state.taskBusy = true;
+    state.taskReadGeneration += 1;
+    renderTasks();
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/human-step/resolve", "POST", { stepId: step.stepId, expectedRevision: task.checkpointRevision, outcome, note, resume });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("The saved decision could not be confirmed.");
+        replaceTaskInState(result.task);
+        showToast(result.resume === "armed" ? "Decision saved. Continuation armed." : result.resume === "manual" ? "Decision saved. Continue manually." : "Decision saved. Continuation was not confirmed.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        state.taskBusy = false;
+        state.taskReadGeneration += 1;
+        renderTasks();
+    }
+}
+const STEERING_STATUS = { queued: ["Queued", "neutral"], reserved: ["Delivering", "warn"], sent: ["Sent", "good"], cancelled: ["Cancelled", "neutral"], ambiguous: ["Unconfirmed", "bad"] };
+const steeringViews = new Map();
+const steeringBusy = new Set();
+const steeringKeys = new Map();
+function renderSteering(prefix, task, editable = false) {
+    const section = $(prefix + "-section"), list = $(prefix + "-items"), input = $(prefix + "-input");
+    const prior = steeringViews.get(prefix)?.task;
+    if (prior?.taskId !== task?.taskId) {
+        input.value = "";
+        section.open = false;
+        steeringKeys.delete(prefix);
+    }
+    steeringViews.set(prefix, { task, editable });
+    const items = Array.isArray(task?.steering?.items) ? task.steering.items : [];
+    const active = task?.status === "active";
+    section.hidden = !task || (!active && !items.length);
+    const queued = items.filter((i) => i.status === "queued");
+    const uncertain = items.filter((i) => i.status === "ambiguous");
+    const reserved = task?.admission?.bridge?.status === "reserved" || task?.continuation?.status === "delivering" || items.some((i) => i.status === "reserved");
+    const writable = Boolean(active && editable && !reserved && !steeringBusy.has(prefix));
+    const canQueue = writable && !task.worker && Boolean(task.chatBinding);
+    setText(prefix + "-count", queued.length ? String(queued.length) + " " + localizeUiText("Queued") : uncertain.length ? localizeUiText("Unconfirmed") : "");
+    const key = JSON.stringify([task?.taskId, task?.steering?.revision, state.language, writable]);
+    if (steeringKeys.get(prefix) !== key) {
+        steeringKeys.set(prefix, key);
+        const scrollTop = list.scrollTop;
+        list.replaceChildren();
+        for (const item of items) {
+            const status = STEERING_STATUS[item.status];
+            if (!status)
+                continue;
+            const row = document.createElement("li"), head = document.createElement("div");
+            head.className = "steering-item-head";
+            const badge = document.createElement("span");
+            badge.className = "badge " + status[1];
+            badge.textContent = localizeUiText(status[0]);
+            head.append(badge);
+            if (item.status === "queued") {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "button secondary compact";
+                button.textContent = localizeUiText("Cancel");
+                button.disabled = !writable;
+                button.addEventListener("click", () => void changeSteering(prefix, "cancel", item.id));
+                head.append(button);
+            }
+            const copy = document.createElement("div");
+            copy.className = "steering-item-text";
+            copy.textContent = item.text;
+            row.append(head, copy);
+            list.append(row);
+        }
+        list.scrollTop = scrollTop;
+    }
+    input.disabled = !canQueue;
+    $(prefix + "-enqueue").disabled = !canQueue || !input.value.trim();
+    setText(prefix + "-note", reserved ? "Delivery reserved. Wait for confirmation." : queued.length ? "Instructions will send when the saved conversation is ready." : uncertain.length ? "An earlier steering send could not be confirmed. It will not be replayed." : !canQueue && active ? "Open a verified saved conversation to queue instructions." : "Up to 1,200 characters per instruction; 1,400 pending in total.");
+}
+async function changeSteering(prefix, action, itemId) {
+    const view = steeringViews.get(prefix), task = view?.task;
+    if (!task || !view?.editable || task.status !== "active" || steeringBusy.has(prefix))
+        return;
+    if (prefix === "task-steering" && (state.selectedTaskId !== task.taskId || state.taskBusy || state.taskDraftDirty))
+        return;
+    if (prefix === "assistant-steering" && (assistantTaskRecordId !== task.taskId || state.activeSection !== "chat" || $("assistant-task-panel").hidden))
+        return;
+    const text = $(prefix + "-input").value;
+    if (action === "enqueue" && !text.trim())
+        return;
+    steeringBusy.add(prefix);
+    if (prefix === "task-steering") {
+        state.taskBusy = true;
+        state.taskReadGeneration += 1;
+    }
+    renderSteering(prefix, task, view.editable);
+    try {
+        const result = await mutationJson("/api/v1/tasks/" + encodeURIComponent(task.taskId) + "/steering", "POST", { action, expectedRevision: task.checkpointRevision, expectedSteeringRevision: task.steering?.revision ?? 0, ...(action === "enqueue" ? { text } : itemId ? { itemId } : {}) });
+        if (result.task?.taskId !== task.taskId)
+            throw new Error("The steering action could not be confirmed. Refresh before retrying.");
+        if (steeringViews.get(prefix)?.task?.taskId === task.taskId) {
+            if (action === "enqueue")
+                $(prefix + "-input").value = "";
+            if (prefix === "task-steering" && state.selectedTaskId === task.taskId)
+                replaceTaskInState(result.task);
+            else
+                renderSteering(prefix, result.task, true);
+        }
+        showToast(action === "enqueue" ? "Instructions queued for the next safe turn." : "Steering updated.");
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        steeringBusy.delete(prefix);
+        if (prefix === "task-steering") {
+            state.taskBusy = false;
+            state.taskReadGeneration += 1;
+            renderTasks();
+        }
+        else {
+            const current = steeringViews.get(prefix);
+            if (current)
+                renderSteering(prefix, current.task, current.editable);
+            void refreshAssistantTaskPanel();
+        }
+    }
+}
+const LIVE_PLAN_STATUS = {
+    pending: ["Pending", "·"], in_progress: ["In progress", "→"], done: ["Done", "✓"], blocked: ["Blocked", "!"],
+};
+const livePlanKeys = new Map();
+function renderLiveTaskPlan(prefix, task) {
+    const plan = task?.plan;
+    const steps = Array.isArray(plan?.steps) ? plan.steps : [];
+    const key = JSON.stringify([task?.taskId ?? null, plan?.revision ?? null, state.language, steps]);
+    if (livePlanKeys.get(prefix) === key)
+        return;
+    livePlanKeys.set(prefix, key);
+    const section = $(prefix + "-section"), list = $(prefix + "-steps");
+    const scrollTop = list.scrollTop;
+    section.hidden = steps.length === 0;
+    list.replaceChildren();
+    if (!steps.length) {
+        setText(prefix + "-count", "");
+        setText(prefix + "-updated", "");
+        return;
+    }
+    const done = steps.filter((step) => step.status === "done").length;
+    setText(prefix + "-count", String(done) + "/" + String(steps.length) + " " + localizeUiText("Done"));
+    setText(prefix + "-updated", localizeUiText("Last updated") + " " + formatDate(plan.updatedAt));
+    for (const step of steps) {
+        const entry = LIVE_PLAN_STATUS[step.status];
+        if (!entry)
+            continue;
+        const row = document.createElement("li");
+        row.dataset.status = step.status;
+        const marker = document.createElement("span");
+        marker.className = "live-plan-icon";
+        marker.setAttribute("aria-hidden", "true");
+        marker.textContent = entry[1];
+        const copy = document.createElement("div");
+        copy.className = "live-plan-copy";
+        const title = document.createElement("strong");
+        title.className = "live-plan-title";
+        title.textContent = step.title;
+        const status = document.createElement("span");
+        status.className = "live-plan-status";
+        status.textContent = localizeUiText(entry[0]);
+        copy.append(title, status);
+        if (step.detail) {
+            const detail = document.createElement("span");
+            detail.className = "live-plan-detail";
+            detail.textContent = step.detail;
+            copy.append(detail);
+        }
+        row.append(marker, copy);
+        list.append(row);
+    }
+    list.scrollTop = scrollTop;
+}
+const TASK_HISTORY_LABELS = {
+    "continuation.armed": ["Continuation armed", "neutral"],
+    "continuation.cancelled": ["Continuation cancelled", "neutral"],
+    "continuation.expired": ["Continuation expired", "warn"],
+    "continuation.delivery_reserved": ["Continuation delivery reserved", "warn"],
+    "continuation.delivered": ["Continuation delivered", "good"],
+    "continuation.delivery_failed": ["Continuation delivery unconfirmed", "bad"],
+    "continuation.identity_missing": ["Waiting for original turn identity", "warn"],
+    "continuation.identity_restored": ["Original turn identity restored", "good"],
+    "continuation.identity_changed": ["Observed turn identity changed", "neutral"],
+    "continuation.inspect_retry": ["Retrying a timed-out read", "warn"],
+    "continuation.inspect_recovered": ["Bound conversation read recovered", "good"],
+    "continuation.browser_reconnecting": ["Waiting for browser reconnection", "warn"],
+    "continuation.browser_reconnected": ["Bound browser reconnected", "good"],
+    "continuation.guard_failed": ["Continuation safety check stopped delivery", "warn"],
+    "fresh_resume.prepared": ["Fresh-chat handoff prepared", "neutral"],
+    "fresh_resume.mutation_reserved": ["Fresh-chat handoff reserved", "warn"],
+    "fresh_resume.confirmed": ["Fresh-chat handoff confirmed", "good"],
+    "fresh_resume.cancelled": ["Fresh-chat handoff cancelled", "neutral"],
+    "fresh_resume.ambiguous": ["Fresh-chat handoff unconfirmed", "bad"],
+    "fresh_resume.browser_started": ["Browser handoff started", "neutral"],
+    "fresh_resume.browser_failed": ["Browser handoff failed", "bad"],
+    "fresh_resume.guard_failed": ["Handoff safety check stopped the transition", "warn"],
+};
+const TASK_HISTORY_REASONS = {
+    composer_not_empty: "A draft or attachment prevented Auto Continue.",
+    human_interruption: "The observed user turn identity changed; Auto Continue stopped.",
+    turn_identity_unavailable: "The original turn identity could not be verified.",
+    conversation_changed: "The bound conversation changed.",
+    assistant_turn_changed: "The assistant turn changed.",
+    browser_target_unavailable: "The bound browser was unavailable.",
+    browser_source_unavailable: "The source browser for the handoff was unavailable.",
+    browser_transition_ambiguous_error: "The browser reported an error during the handoff.",
+    chat_capacity_waiting: "Waiting for chat capacity.",
+    assistant_turn_active: "The assistant was still responding.",
+    missing_browser_target: "No verified browser target was available.",
+    agent_paused: "Agent execution was paused.",
+    checkpoint_changed: "The checkpoint changed.",
+    browser_delivery_ambiguous_error: "Continuation delivery could not be confirmed.",
+    browser_delivery_unconfirmed: "Continuation delivery could not be confirmed.",
+    duplicate_delivery_prevented: "A duplicate continuation was prevented.",
+    delivery_guard_failed: "Continuation safety checks failed.",
+    ttl_expired: "The continuation window expired.",
+    runtime_restart_ambiguous_delivery: "Runtime restarted after continuation delivery was reserved.",
+    runtime_restart_ambiguous_resume: "Runtime restarted after the handoff was reserved.",
+    emergency_stop: "Emergency Stop",
+    emergency_stop_during_creating: "Emergency Stop interrupted the handoff.",
+    agent_cancelled: "Cancelled by the agent.",
+    human_cancelled: "Cancelled by the user.",
+    agent_abandoned: "Recovery state cleared.",
+    task_completed: "Task completed.",
+    task_cancelled: "Task cancelled.",
+    chat_rebound: "Task conversation was rebound.",
+    human_input_received: "Human input received.",
+    human_step_requested: "Waiting for a human step.",
+    steering_cancelled: "The human cancelled queued steering.",
+    steering_binding_changed: "Steering could not verify the saved conversation.",
+    task_sleeping: "The human paused managed work for this task.",
+    resume_guard_failed: "Fresh-chat handoff safety checks failed.",
+    browser_transition_unconfirmed: "The browser handoff could not be confirmed.",
+    duplicate_transition_prevented: "A duplicate handoff was prevented.",
+    other_reason: "Another recorded reason.",
+};
+function renderTaskHistory(prefix, history, emptyMessage = "Recovery history unavailable.") {
+    const list = $(prefix + "-events");
+    const scrollTop = list.scrollTop;
+    list.replaceChildren();
+    setText(prefix + "-note", "");
+    if (!history || !Array.isArray(history.events)) {
+        setText(prefix + "-summary", emptyMessage);
+        return;
+    }
+    const count = history.reservationCount ?? 0;
+    const readRetries = history.observedReadRetries ?? 0;
+    const stateLines = [];
+    for (const [label, current] of [["Auto Continue", history.continuation], ["Fresh Chat Resume", history.freshResume]]) {
+        if (!current)
+            continue;
+        const status = current.status === "prepared" ? "Prepared" : current.status === "creating" ? "Delivering" : current.status === "confirmed" ? "Confirmed" : current.status === "ambiguous" ? "Unconfirmed" : continuationPresentation(current).label;
+        const reason = TASK_HISTORY_REASONS[current.reason];
+        const elapsed = typeof current.elapsedMs === "number" ? " · " + formatTurnBudgetDuration(current.elapsedMs) : "";
+        stateLines.push(localizeUiText(label) + ": " + localizeUiText(status) + elapsed + (reason ? " · " + localizeUiText(reason) : ""));
+    }
+    setText(prefix + "-summary", [...stateLines, history.events.length
+            ? localizeUiText("Recorded delivery reservations") + ": " + String(count) + " · " + localizeUiText("Observed read retries") + ": " + String(readRetries) + " · " + localizeUiText("Last observed event") + " " + formatDate(history.lastEventAt)
+            : localizeUiText("No recovery events retained.")].join("\n"));
+    for (const event of history.events) {
+        const presentation = TASK_HISTORY_LABELS[event.type];
+        if (!presentation)
+            continue;
+        const row = document.createElement("li");
+        row.dataset.tone = presentation[1];
+        const title = document.createElement("strong");
+        title.textContent = localizeUiText(presentation[0]);
+        const time = document.createElement("time");
+        time.textContent = formatDate(event.at);
+        if (typeof event.at === "string")
+            time.dateTime = event.at;
+        row.append(title, time);
+        if (event.reason && TASK_HISTORY_REASONS[event.reason]) {
+            const reason = document.createElement("small");
+            reason.textContent = localizeUiText(TASK_HISTORY_REASONS[event.reason]);
+            row.append(reason);
+        }
+        if (typeof event.checkpointRevision === "number") {
+            const revision = document.createElement("small");
+            revision.textContent = localizeUiText("Checkpoint") + " " + String(event.checkpointRevision);
+            row.append(revision);
+        }
+        list.append(row);
+    }
+    list.scrollTop = scrollTop;
+    setText(prefix + "-note", history.more
+        ? "Showing the latest retained events; older events are omitted. Reservations are not retries."
+        : "Retained events from the last seven days, where available. Reservations are not retries.");
+}
+let taskHistoryId = null;
+let taskHistoryEpoch = 0;
+let taskHistoryBusy = false;
+let taskHistoryData = null;
+let taskHistoryLanguage = "";
+function syncTaskHistory(taskId) {
+    if (taskHistoryId !== taskId) {
+        taskHistoryId = taskId;
+        taskHistoryData = null;
+        ++taskHistoryEpoch;
+        $("task-history-details").open = false;
+        renderTaskHistory("task-history", null, "Open to load recovery history.");
+        $("task-history-refresh").disabled = false;
+    }
+    else if (taskHistoryData && taskHistoryLanguage !== state.language) {
+        taskHistoryLanguage = state.language;
+        renderTaskHistory("task-history", taskHistoryData);
+    }
+}
+async function refreshTaskHistory() {
+    const taskId = taskHistoryId;
+    if (!taskId || state.selectedTaskId !== taskId || state.activeSection !== "tasks" || taskHistoryBusy || !$("task-history-details").open)
+        return;
+    taskHistoryBusy = true;
+    const epoch = taskHistoryEpoch;
+    $("task-history-refresh").disabled = true;
+    if (!taskHistoryData)
+        renderTaskHistory("task-history", null, "Loading recovery history…");
+    try {
+        const result = await requestJson("/api/v1/tasks/" + encodeURIComponent(taskId), { backgroundRefresh: true });
+        if (epoch !== taskHistoryEpoch || state.selectedTaskId !== taskId || state.activeSection !== "tasks")
+            return;
+        taskHistoryData = result.task?.taskId === taskId && result.task?.recoveryHistory?.taskId === taskId ? result.task.recoveryHistory : null;
+        taskHistoryLanguage = state.language;
+        renderTaskHistory("task-history", taskHistoryData);
+    }
+    catch {
+        if (epoch === taskHistoryEpoch) {
+            taskHistoryData = null;
+            renderTaskHistory("task-history", null);
+        }
+    }
+    finally {
+        taskHistoryBusy = false;
+        $("task-history-refresh").disabled = false;
+        if (epoch !== taskHistoryEpoch && state.activeSection === "tasks" && $("task-history-details").open)
+            void refreshTaskHistory();
+    }
+}
 function taskLines(value) {
     return String(value || "").split(/\r?\n/u).map((item) => item.trim()).filter(Boolean);
 }
@@ -2600,6 +3699,7 @@ function renderTasks() {
             task.taskId, task.title, task.status, task.checkpointRevision, task.updatedAt,
             continuationPresentation(task.continuation).label, taskTargetLabel(task.continuation),
             freshResumeRecoveryPresentation(task.freshResume)?.title,
+            task.admission?.revision,
         ]),
     ]);
     if (nextListKey !== taskListKey) {
@@ -2630,6 +3730,13 @@ function renderTasks() {
             statusBadge.className = `badge ${status.tone}`;
             statusBadge.textContent = localizeUiText(status.label);
             meta.append(statusBadge, document.createTextNode(`R${task.checkpointRevision} · ${formatDate(task.updatedAt)}`));
+            if (task.status === "active" && task.admission && task.admission.status !== "idle") {
+                const [label, tone] = admissionPresentation(task);
+                const capacityBadge = document.createElement("span");
+                capacityBadge.className = "badge " + tone;
+                capacityBadge.textContent = localizeUiText(label);
+                meta.append(capacityBadge);
+            }
             button.append(meta);
             const continuation = continuationPresentation(task.continuation);
             const continuationLine = document.createElement("span");
@@ -2660,6 +3767,15 @@ function renderTasks() {
     const task = state.taskDraft?.taskId === state.selectedTaskId ? state.taskDraft : null;
     $("task-detail-empty").hidden = Boolean(task);
     $("task-form").hidden = !task;
+    syncTaskHistory(task?.taskId ?? null);
+    const latestTask = task ? currentTaskRecord() : null;
+    renderLiveTaskPlan("task-plan", latestTask ?? task);
+    renderHumanStep("task-human-step", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderSteering("task-steering", (latestTask ?? task)?.worker ? null : latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderAdmission(latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderTaskSchedule(latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderGoal("task-goal", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
+    renderWorkers("task-worker", latestTask ?? task, Boolean(latestTask?.status === "active" && !state.taskBusy && !state.taskDraftDirty));
     if (!task)
         return;
     const current = currentTaskRecord();
@@ -2720,12 +3836,16 @@ function renderTasks() {
         $("task-next-input").value = (task.next || []).join("\n");
         $("task-references-input").value = formatTaskReferences(task.references);
     }
-    const editable = current?.status === "active" && !state.taskBusy && !recovery?.blocking;
+    const editable = current?.status === "active" && !state.taskBusy && !recovery?.blocking && saved.admission?.bridge?.status !== "reserved" && saved.continuation?.status !== "delivering";
     for (const id of ["task-title-input", "task-objective-input", "task-completed-input", "task-next-input", "task-references-input"])
         $(id).readOnly = !editable;
     $("task-save-button").disabled = !editable || revisionChanged;
     $("task-complete-button").disabled = !editable || state.taskDraftDirty;
     $("task-cancel-button").disabled = !editable || state.taskDraftDirty;
+    if (current?.worker) {
+        $("task-title-input").readOnly = true;
+        $("task-objective-input").readOnly = true;
+    }
     const deletable = task.status === "completed" || task.status === "cancelled";
     $("task-delete-button").hidden = !deletable;
     $("task-delete-button").disabled = state.taskBusy || state.taskDraftDirty || !deletable;
@@ -2953,7 +4073,603 @@ function renderBrainInstruction() {
         $("brain-instruction-" + choice).setAttribute("aria-pressed", String(choice === language));
     $("brain-instruction-copy").disabled = !window.equinoxShell?.copyText;
 }
+let connectorRefreshState = null;
+let connectorRefreshBusy = false, connectorRefreshError = "", connectorRefreshDraftKey = "";
+function renderConnectorRefresh() {
+    const r = connectorRefreshState, blocked = connectorRefreshBusy || r?.busy === true;
+    const status = r?.status ?? "unavailable", labels = { current: r?.verified ? "Provider catalog verified" : "Configured tools baseline", pending: "Refresh pending", review: "Refresh attempted", disabled: "Disabled", unconfigured: "Not configured", unavailable: "Unavailable" };
+    setBadge("connector-refresh-state", labels[status] ?? "Unknown", status === "pending" || status === "review" ? "warn" : "neutral");
+    setText("connector-refresh-note", connectorRefreshBusy ? "Reading connector status…" : connectorRefreshError || r?.reason || { current: r?.verified ? "The provider tool catalog matches the local publication." : "Local metadata baseline saved. The provider tool catalog has not been verified.", pending: "Waiting for a safe idle browser boundary.", review: "Check the provider if its tools did not update.", disabled: "No automatic refresh will be attempted.", unconfigured: "Optional. Enroll one development plugin in its exact browser profile.", unavailable: "Local publication metadata is unavailable." }[status] || "Unavailable");
+    $("connector-refresh-meta").hidden = !r?.publicationHash;
+    $("connector-refresh-binding").hidden = !r?.binding;
+    setText("connector-refresh-name", r?.binding?.name ?? "Not configured");
+    setText("connector-refresh-context-value", r?.binding?.context === "agent" ? "Agent browser" : r?.binding?.context === "user" ? "Your browser" : "None");
+    $("connector-refresh-publication").textContent = r?.publicationHash ?? "";
+    $("connector-refresh-confirmed").textContent = r?.confirmedHash ?? localizeUiText("Not configured");
+    const key = String(r?.revision ?? 0) + ":" + String(r?.publicationHash ?? "");
+    if (key !== connectorRefreshDraftKey) {
+        connectorRefreshDraftKey = key;
+        $("connector-refresh-context").value = r?.binding?.context ?? "user";
+        $("connector-refresh-url").value = r?.binding?.url ?? "";
+        $("connector-refresh-enabled").checked = r?.enabled === true;
+    }
+    $("connector-refresh-reload").disabled = connectorRefreshBusy;
+    for (const id of ["context", "url", "enabled"])
+        $("connector-refresh-" + id).disabled = blocked || !r?.publicationHash;
+    $("connector-refresh-save").disabled = blocked || !r?.publicationHash || !String($("connector-refresh-url").value ?? "").trim();
+    $("connector-refresh-disable").hidden = !r?.enabled;
+    $("connector-refresh-disable").disabled = blocked;
+}
+// A passive status refresh must not discard a draft or a human confirmation.
+function connectorRefreshEditing() {
+    const r = connectorRefreshState;
+    return $("connector-refresh-config").open ||
+        String($("connector-refresh-url").value ?? "") !== (r?.binding?.url ?? "") ||
+        $("connector-refresh-context").value !== (r?.binding?.context ?? "user") ||
+        $("connector-refresh-enabled").checked !== (r?.enabled === true);
+}
+function connectorRefreshPollAllowed() {
+    return autoRefreshAllowed() && state.activeSection === "plugins" && !connectorRefreshEditing();
+}
+async function refreshConnectorStatus(background = false) {
+    if (connectorRefreshBusy || state.setupMode || background && !connectorRefreshPollAllowed())
+        return;
+    connectorRefreshBusy = true;
+    if (!background) {
+        connectorRefreshError = "";
+        renderConnectorRefresh();
+    }
+    try {
+        const refresh = (await requestJson("/api/v1/workspace/connector-refresh", { backgroundRefresh: background })).refresh;
+        if (!background || connectorRefreshPollAllowed()) {
+            connectorRefreshState = refresh;
+            connectorRefreshError = "";
+        }
+    }
+    catch {
+        if (!background) {
+            connectorRefreshState = null;
+            connectorRefreshError = "Connector refresh is unavailable.";
+        }
+    }
+    finally {
+        connectorRefreshBusy = false;
+        renderConnectorRefresh();
+    }
+}
+async function saveConnectorRefresh(disable = false) {
+    if (connectorRefreshBusy || !connectorRefreshState)
+        return;
+    const r = connectorRefreshState;
+    if (!disable && $("connector-refresh-save").disabled)
+        return;
+    const body = disable ? { action: "disable", expectedRevision: r.revision } : { action: "configure", expectedRevision: r.revision, expectedHash: r.publicationHash, context: $("connector-refresh-context").value, url: String($("connector-refresh-url").value ?? "").trim(), enabled: $("connector-refresh-enabled").checked };
+    connectorRefreshBusy = true;
+    connectorRefreshError = "";
+    renderConnectorRefresh();
+    try {
+        connectorRefreshState = (await mutationJson("/api/v1/workspace/connector-refresh", "POST", body)).refresh;
+        connectorRefreshState.busy = false;
+        connectorRefreshDraftKey = "";
+        $("connector-refresh-config").open = false;
+    }
+    catch (error) {
+        connectorRefreshError = error instanceof Error ? error.message : "Connector refresh is unavailable.";
+    }
+    finally {
+        connectorRefreshBusy = false;
+        renderConnectorRefresh();
+    }
+}
+let mcpManager = null;
+let mcpManagerBusy = false;
+let mcpManagerStatus = "";
+let mcpReview = null;
+let mcpReviewRevision = 0;
+function updateMcpReviewApproval() {
+    const count = $("mcp-review-tools").querySelectorAll("input:checked").length;
+    $("mcp-review-approve").disabled = mcpManagerBusy || mcpManager?.busy === true || !mcpReview || !count || !String($("mcp-review-label").value ?? "").trim();
+}
+function renderMcpManager() {
+    const blocked = mcpManagerBusy || mcpManager?.busy === true;
+    const pending = Boolean(mcpManager?.pendingReview || mcpReview);
+    $("mcp-pending-review").hidden = !pending || Boolean(mcpReview);
+    $("mcp-dismiss-pending").disabled = blocked;
+    $("mcp-manager-refresh").disabled = mcpManagerBusy;
+    $("mcp-manager-preview").disabled = blocked || pending || !mcpManager;
+    const local = $("mcp-manager-transport").value === "stdio";
+    $("mcp-manager-http-fields").hidden = local;
+    $("mcp-manager-stdio-fields").hidden = !local;
+    for (const id of ["transport", "endpoint", "profile", "executable", "cwd", "args", "env"])
+        $("mcp-manager-" + id).disabled = blocked || pending;
+    setText("mcp-manager-status", mcpManagerBusy ? "Reading MCP connection…" : mcpManagerStatus || (!mcpManager ? "Reading MCP connection…" : mcpManager.busy ? "MCP manager is busy. Refresh after the current call." : ""));
+    const list = $("mcp-manager-list");
+    list.replaceChildren();
+    for (const p of mcpManager?.plugins ?? []) {
+        const row = document.createElement("div");
+        row.className = "skills-row";
+        const info = document.createElement("div");
+        info.className = "skills-row-info";
+        const name = document.createElement("strong");
+        name.textContent = p.label;
+        const status = document.createElement("small"), labels = { ready: p.enabled ? "Enabled" : "Disabled", review: "Needs review", unavailable: "Unavailable", uncertain: "Uncertain call" };
+        status.textContent = [localizeUiText(labels[p.status] ?? "Unknown"), p.projectId ?? localizeUiText("All projects"), p.catalog.approvedCount + "/" + p.catalog.toolCount + " " + localizeUiText("approved tools"), localizeUiText(p.autoRefresh ? "Auto refresh on" : "Auto refresh off")].join(" · ");
+        const server = document.createElement("small");
+        server.textContent = p.catalog.server.name + " " + p.catalog.server.version + " · " + (p.transport === "stdio" ? localizeUiText("Local stdio") + " · " + p.executableName : p.endpoint + " · " + (p.profileId ?? localizeUiText("No authentication")));
+        info.append(name, status, server);
+        const observed = document.createElement("small");
+        observed.textContent = localizeUiText("Observed") + ": " + formatDate(p.observedAt);
+        info.append(observed);
+        if (p.last) {
+            const last = document.createElement("small");
+            last.textContent = localizeUiText("Last call") + ": " + p.last.tool + " #" + p.last.sequence + " · " + localizeUiText({ reserved: "Reserved", returned: "Returned", returned_error: "Returned error", ambiguous: "Unconfirmed" }[p.last.status] ?? "Unknown");
+            info.append(last);
+        }
+        const actions = document.createElement("div");
+        actions.className = "skills-row-actions";
+        const add = (label, fn, disabled = false) => { const button = document.createElement("button"); button.type = "button"; button.className = "button secondary compact"; button.textContent = localizeUiText(label); button.disabled = blocked || disabled; button.addEventListener("click", fn); actions.append(button); };
+        {
+            add("Review catalog", () => void previewMcpPlugin(p), pending);
+            if (p.profileId)
+                add("Review credential binding", () => void previewMcpPlugin(p, true), pending);
+            if (p.status === "ready" || p.status === "uncertain")
+                add(p.enabled ? "Disable" : "Enable", () => void changeMcpPlugin(p, p.enabled ? "disable" : "enable"));
+            add(p.autoRefresh ? "Turn auto refresh off" : "Turn auto refresh on", () => void changeMcpPlugin(p, p.autoRefresh ? "auto_refresh_off" : "auto_refresh_on"));
+            add("Remove", () => void changeMcpPlugin(p, "remove"));
+        }
+        row.append(info, actions);
+        list.append(row);
+    }
+    if (mcpManager && !mcpManager.plugins?.length) {
+        const empty = document.createElement("p");
+        empty.className = "panel-note";
+        empty.textContent = localizeUiText("No MCP servers connected.");
+        list.append(empty);
+    }
+    $("mcp-manager-review").hidden = !mcpReview;
+    for (const id of ["mcp-review-label", "mcp-review-project", "mcp-review-auto", "mcp-review-close"])
+        $(id).disabled = blocked;
+    for (const input of $("mcp-review-tools").querySelectorAll("input"))
+        input.disabled = blocked || input.dataset.supported !== "true";
+    updateMcpReviewApproval();
+}
+function populateMcpProfiles() {
+    const select = $("mcp-manager-profile"), prior = String(select.value ?? "");
+    select.replaceChildren();
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = localizeUiText("No authentication");
+    select.append(none);
+    const profiles = (state.httpProfiles?.profiles ?? []).filter((p) => p.ready && p.allowedMethods?.includes("POST"));
+    for (const p of profiles) {
+        const option = document.createElement("option");
+        option.value = p.id;
+        option.textContent = p.label + " (" + p.id + ") · " + p.origin;
+        select.append(option);
+    }
+    select.value = profiles.some((p) => p.id === prior) ? prior : "";
+}
+async function refreshMcpManager() {
+    if (mcpManagerBusy || state.setupMode)
+        return;
+    mcpManagerBusy = true;
+    mcpManagerStatus = "";
+    renderMcpManager();
+    try {
+        const [data, profiles] = await Promise.all([requestJson("/api/v1/workspace/mcp-plugins"), requestJson("/api/v1/integrations/http-profiles").catch(() => null)]);
+        mcpManager = data.manager;
+        if (mcpReview && mcpManager?.pendingReview?.token !== mcpReview.token) {
+            mcpReview = null;
+            $("mcp-review-tools").replaceChildren();
+        }
+        if (profiles)
+            state.httpProfiles = profiles.httpProfiles ?? null;
+        populateMcpProfiles();
+    }
+    catch {
+        mcpManager = null;
+        mcpReview = null;
+        mcpManagerStatus = "MCP Plugin Manager is unavailable.";
+    }
+    finally {
+        mcpManagerBusy = false;
+        renderMcpManager();
+    }
+}
+function showMcpReview(data, prior, revision) {
+    mcpReview = data;
+    mcpReviewRevision = revision;
+    $("mcp-credential-changed").hidden = !data.credentialChanged;
+    $("mcp-review-server").textContent = data.catalog.server.name + " " + data.catalog.server.version;
+    $("mcp-review-endpoint").textContent = data.transport === "stdio" ? localizeUiText("Local stdio") + " · " + data.executableName : data.endpoint;
+    setText("mcp-review-profile", data.profileId ?? "No authentication");
+    $("mcp-review-hash").textContent = data.catalog.hash;
+    $("mcp-review-label").value = prior?.label ?? data.catalog.server.name.slice(0, 100);
+    const project = $("mcp-review-project");
+    project.replaceChildren();
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = localizeUiText("All projects");
+    project.append(all);
+    for (const [id, p] of Object.entries((state.config?.projects ?? {}))) {
+        const item = document.createElement("option");
+        item.value = id;
+        item.textContent = p.name + " (" + id + ")";
+        project.append(item);
+    }
+    if (prior?.projectId && !Array.from(project.options).some(o => o.value === prior.projectId)) {
+        const option = document.createElement("option");
+        option.value = prior.projectId;
+        option.textContent = prior.projectId + " (" + localizeUiText("Unavailable") + ")";
+        project.append(option);
+    }
+    project.value = prior ? prior.projectId ?? "" : state.config?.defaultProject ?? "";
+    $("mcp-review-auto").checked = prior?.autoRefresh === true;
+    const list = $("mcp-review-tools");
+    list.replaceChildren();
+    for (const tool of data.catalog.tools) {
+        const row = document.createElement("div");
+        row.className = "mcp-review-tool";
+        const label = document.createElement("label"), input = document.createElement("input"), name = document.createElement("strong");
+        input.type = "checkbox";
+        input.value = tool.hash;
+        input.dataset.supported = String(tool.supported);
+        input.disabled = !tool.supported;
+        input.checked = tool.supported && data.approved.includes(tool.hash);
+        name.textContent = tool.name;
+        label.append(input, name);
+        row.append(label);
+        const desc = document.createElement("p");
+        desc.textContent = tool.description || localizeUiText("No description supplied.");
+        row.append(desc);
+        const hint = document.createElement("p");
+        hint.textContent = localizeUiText(!tool.supported ? "Unsupported schema; cannot grant this tool." : tool.annotations?.readOnlyHint === true ? "Provider declares read-only; not independently verified." : "May modify local or remote state.");
+        row.append(hint);
+        const details = document.createElement("details"), summary = document.createElement("summary"), pre = document.createElement("pre");
+        summary.textContent = localizeUiText("Tool schemas and annotations");
+        pre.textContent = JSON.stringify({ inputSchema: tool.inputSchema, outputSchema: tool.outputSchema, annotations: tool.annotations }, null, 2);
+        details.append(summary, pre);
+        row.append(details);
+        list.append(row);
+        input.addEventListener("change", updateMcpReviewApproval);
+    }
+    renderMcpManager();
+}
+async function previewMcpPlugin(prior = null, rebindCredential = false) {
+    if (mcpManagerBusy || !mcpManager || mcpManager.pendingReview || mcpReview)
+        return;
+    const endpoint = String($("mcp-manager-endpoint").value ?? "").trim(), profileId = String($("mcp-manager-profile").value ?? "") || null;
+    let connection = { endpoint, profileId };
+    if (!prior && $("mcp-manager-transport").value === "stdio") {
+        const executable = String($("mcp-manager-executable").value ?? "").trim();
+        const cwd = String($("mcp-manager-cwd").value ?? "").trim();
+        let args, env;
+        try {
+            args = JSON.parse(String($("mcp-manager-args").value ?? "[]"));
+            env = JSON.parse(String($("mcp-manager-env").value ?? "").trim() || "{}");
+        }
+        catch { }
+        if (!executable || !cwd || !Array.isArray(args) || args.some(arg => typeof arg !== "string")) {
+            setText("mcp-manager-status", "Enter the executable, working directory and a JSON array of strings.");
+            return;
+        }
+        if (!env || typeof env !== "object" || Array.isArray(env) || Object.values(env).some(value => typeof value !== "string")) {
+            setText("mcp-manager-status", "Enter environment variables as a JSON object of strings.");
+            return;
+        }
+        connection = { stdio: { executable, args, cwd, env } };
+    }
+    else if (!prior && !endpoint) {
+        setText("mcp-manager-status", "Enter an exact MCP endpoint.");
+        return;
+    }
+    if (rebindCredential && !window.confirm(localizeUiText("Inspect the current credential profile for this same endpoint? The account may have changed. Review the new binding and permissions before enabling.")))
+        return;
+    const revision = mcpManager.revision;
+    mcpManagerBusy = true;
+    mcpReview = null;
+    mcpManagerStatus = "";
+    renderMcpManager();
+    try {
+        const result = await mutationJson("/api/v1/workspace/mcp-plugins/preview", "POST", { expectedRevision: revision, ...(prior ? { id: prior.id, ...(rebindCredential ? { rebindCredential: true } : {}) } : connection) });
+        $("mcp-manager-env").value = "";
+        mcpManager.pendingReview = { token: result.preview.token, pluginId: prior?.id ?? null };
+        showMcpReview(result.preview, prior, revision);
+    }
+    catch (error) {
+        mcpManagerStatus = error instanceof Error ? error.message : "MCP Plugin Manager is unavailable.";
+    }
+    finally {
+        mcpManagerBusy = false;
+        renderMcpManager();
+    }
+}
+async function approveMcpPlugin() {
+    if (mcpManagerBusy || !mcpReview || $("mcp-review-approve").disabled)
+        return;
+    const approved = Array.from($("mcp-review-tools").querySelectorAll("input:checked")).map(i => i.value);
+    const payload = { token: mcpReview.token, expectedRevision: mcpReviewRevision, label: String($("mcp-review-label").value ?? "").trim(), projectId: String($("mcp-review-project").value ?? "") || null, approved, autoRefresh: $("mcp-review-auto").checked };
+    mcpManagerBusy = true;
+    renderMcpManager();
+    try {
+        mcpManager = (await mutationJson("/api/v1/workspace/mcp-plugins/approve", "POST", payload)).manager;
+        mcpReview = null;
+        $("mcp-review-tools").replaceChildren();
+        mcpManagerStatus = "Reviewed MCP tools enabled.";
+        $("mcp-manager-executable").value = "";
+        $("mcp-manager-cwd").value = "";
+        $("mcp-manager-args").value = "[]";
+        $("mcp-manager-env").value = "";
+    }
+    catch (error) {
+        mcpManagerStatus = error instanceof Error ? error.message : "MCP Plugin Manager is unavailable.";
+    }
+    finally {
+        mcpManagerBusy = false;
+        renderMcpManager();
+    }
+}
+async function dismissMcpReview() {
+    const token = mcpReview?.token ?? mcpManager?.pendingReview?.token;
+    if (!token || mcpManagerBusy)
+        return;
+    mcpManagerBusy = true;
+    renderMcpManager();
+    try {
+        mcpManager = (await mutationJson("/api/v1/workspace/mcp-plugins/dismiss", "POST", { token })).manager;
+        mcpReview = null;
+        $("mcp-review-tools").replaceChildren();
+        mcpManagerStatus = "MCP review dismissed.";
+    }
+    catch (error) {
+        mcpManagerStatus = error instanceof Error ? error.message : "MCP Plugin Manager is unavailable.";
+    }
+    finally {
+        mcpManagerBusy = false;
+        renderMcpManager();
+    }
+}
+async function changeMcpPlugin(plugin, action) {
+    if (mcpManagerBusy || !mcpManager)
+        return;
+    const message = action === "remove" ? "Remove this MCP connection and its local tool grants? The server and credentials are unchanged." : null;
+    if (message && !window.confirm(localizeUiText(message)))
+        return;
+    mcpManagerBusy = true;
+    mcpReview = null;
+    renderMcpManager();
+    try {
+        mcpManager = (await mutationJson("/api/v1/workspace/mcp-plugins/change", "POST", { id: plugin.id, expectedRevision: mcpManager.revision, action })).manager;
+        mcpManagerStatus = "MCP plugin updated.";
+    }
+    catch (error) {
+        mcpManagerStatus = error instanceof Error ? error.message : "MCP Plugin Manager is unavailable.";
+    }
+    finally {
+        mcpManagerBusy = false;
+        renderMcpManager();
+    }
+}
+let skillsLibrary = null;
+let skillsBusy = false;
+let skillsPreview = null;
+let skillsPreviewMode = "read";
+let skillsPreviewRevision = 0;
+let skillsStatus = "";
+function renderSkillsLibrary() {
+    $("skills-refresh").disabled = skillsBusy;
+    $("skills-import").disabled = skillsBusy || !skillsLibrary;
+    setText("skills-status", skillsBusy || !skillsLibrary && !skillsStatus ? "Loading skill library…" : skillsStatus);
+    const list = $("skills-list");
+    list.replaceChildren();
+    for (const skill of skillsLibrary?.skills ?? []) {
+        const row = document.createElement("div");
+        row.className = "skills-row";
+        const info = document.createElement("div");
+        info.className = "skills-row-info";
+        const title = document.createElement("strong"), scope = document.createElement("small"), source = document.createElement("small");
+        title.textContent = skill.name;
+        scope.textContent = [localizeUiText(skill.enabled ? "Enabled" : "Disabled"), skill.projectId ? skill.projectId : localizeUiText("All projects"), skill.sha256.slice(0, 12)].join(" · ");
+        source.textContent = skill.source;
+        info.append(title, scope, source);
+        const actions = document.createElement("div");
+        actions.className = "skills-row-actions";
+        for (const [label, action] of [["View entry", () => void openInstalledSkill(skill, false)], [skill.enabled ? "Disable" : "Enable", () => void mutateSkill("enable", { id: skill.id, enabled: !skill.enabled })], ["Review update", () => void openInstalledSkill(skill, true)], ["Remove", () => { if (window.confirm(localizeUiText("Remove the pinned copy? The original folder will not be changed.")))
+                    void mutateSkill("remove", { id: skill.id }); }]]) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "button secondary compact";
+            button.textContent = localizeUiText(label);
+            button.disabled = skillsBusy;
+            button.addEventListener("click", action);
+            actions.append(button);
+        }
+        row.append(info, actions);
+        list.append(row);
+    }
+    if (skillsLibrary && !skillsLibrary.skills?.length) {
+        const empty = document.createElement("p");
+        empty.className = "panel-note";
+        empty.textContent = localizeUiText("No skills imported.");
+        list.append(empty);
+    }
+    $("skills-preview").hidden = !skillsPreview;
+    $("skills-close").disabled = skillsBusy;
+    const editing = Boolean(skillsPreview && skillsPreviewMode !== "read");
+    $("skills-approve").hidden = !editing;
+    $("skills-copy").hidden = !skillsPreview || editing;
+    $("skills-file").disabled = skillsBusy || !skillsPreview;
+    $("skills-name").disabled = !editing || skillsBusy;
+    $("skills-project").disabled = !editing || skillsBusy;
+    $("skills-approve").disabled = !editing || skillsBusy || !String($("skills-name").value ?? "").trim();
+}
+function showSkillPreview(data, mode, revision) {
+    skillsPreview = data;
+    skillsPreviewMode = mode;
+    skillsPreviewRevision = revision;
+    $("skills-name").value = data.name;
+    const select = $("skills-project");
+    select.replaceChildren();
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = localizeUiText("All projects");
+    select.append(all);
+    for (const [id, p] of Object.entries((state.config?.projects ?? {}))) {
+        const item = document.createElement("option");
+        item.value = id;
+        item.textContent = p.name + " (" + id + ")";
+        select.append(item);
+    }
+    if (data.projectId && !Array.from(select.options).some(o => o.value === data.projectId)) {
+        const item = document.createElement("option");
+        item.value = data.projectId;
+        item.textContent = data.projectId + " (" + localizeUiText("Unavailable") + ")";
+        select.append(item);
+    }
+    select.value = data.projectId ?? "";
+    $("skills-source").textContent = data.source;
+    $("skills-hash").textContent = data.sha256;
+    $("skills-content").textContent = data.content;
+    const files = $("skills-file");
+    files.replaceChildren();
+    for (const file of data.files ?? [{ path: "SKILL.md" }]) {
+        const option = document.createElement("option");
+        option.value = file.path;
+        option.textContent = file.path;
+        files.append(option);
+    }
+    files.value = data.path ?? "SKILL.md";
+    setText("skills-preview-heading", mode === "read" ? "Installed skill package" : mode === "update" ? "Review skill update" : "Review skill");
+    setText("skills-preview-note", mode === "read" ? "This is the installed package, not a live read of the source folder." : mode === "update" ? "Saving updates the package without changing its enabled state." : "Importing saves the package and enables it.");
+    renderSkillsLibrary();
+}
+async function refreshSkillsLibrary() {
+    if (skillsBusy || state.setupMode)
+        return;
+    skillsBusy = true;
+    skillsStatus = "";
+    renderSkillsLibrary();
+    try {
+        const response = await requestJson("/api/v1/workspace/skills");
+        skillsLibrary = response.library;
+    }
+    catch {
+        skillsLibrary = null;
+        skillsPreview = null;
+        skillsStatus = "Skill library is unavailable.";
+    }
+    finally {
+        skillsBusy = false;
+        renderSkillsLibrary();
+    }
+}
+async function openInstalledSkill(skill, update) {
+    if (skillsBusy || !skillsLibrary)
+        return;
+    const revision = skillsLibrary.revision;
+    skillsBusy = true;
+    skillsStatus = "";
+    renderSkillsLibrary();
+    try {
+        const folder = update ? await pickLocalFolder() : null;
+        if (update && (!folder || folder.cancelled || !folder.path))
+            return;
+        const result = await mutationJson("/api/v1/workspace/skills/" + (update ? "preview" : "read"), "POST", update ? { source: folder.path } : { id: skill.id });
+        if (update && result.skill.sha256 === skill.sha256 && result.skill.source === skill.source) {
+            skillsStatus = "The package has not changed.";
+            skillsPreview = null;
+        }
+        else
+            showSkillPreview(update ? { ...result.skill, id: skill.id, name: skill.name, projectId: skill.projectId } : result.skill, update ? "update" : "read", revision);
+    }
+    catch (error) {
+        skillsStatus = error instanceof Error ? error.message : "Skill library is unavailable.";
+        skillsPreview = null;
+    }
+    finally {
+        skillsBusy = false;
+        renderSkillsLibrary();
+    }
+}
+async function readSkillFile() {
+    if (skillsBusy || !skillsPreview)
+        return;
+    const prior = skillsPreview, path = String($("skills-file").value);
+    skillsBusy = true;
+    skillsStatus = "";
+    renderSkillsLibrary();
+    try {
+        const installed = skillsPreviewMode === "read";
+        const result = await mutationJson("/api/v1/workspace/skills/" + (installed ? "read" : "preview"), "POST", installed ? { id: prior.id, path } : { source: prior.source, path });
+        if (result.skill.sha256 !== prior.sha256)
+            throw new Error("Skill package changed. Reopen it.");
+        skillsPreview = { ...prior, path: result.skill.path ?? path, content: result.skill.content, encoding: result.skill.encoding };
+        $("skills-content").textContent = skillsPreview.content;
+    }
+    catch (error) {
+        skillsStatus = error instanceof Error ? error.message : "Skill library is unavailable.";
+        $("skills-file").value = prior.path ?? "SKILL.md";
+    }
+    finally {
+        skillsBusy = false;
+        renderSkillsLibrary();
+    }
+}
+async function importSkillFolder() {
+    if (skillsBusy || !skillsLibrary)
+        return;
+    const revision = skillsLibrary.revision;
+    skillsBusy = true;
+    skillsStatus = "";
+    renderSkillsLibrary();
+    try {
+        const selected = await pickLocalFolder();
+        if (selected.cancelled || !selected.path)
+            return;
+        const result = await mutationJson("/api/v1/workspace/skills/preview", "POST", { source: selected.path });
+        showSkillPreview(result.skill, "import", revision);
+    }
+    catch (error) {
+        skillsStatus = error instanceof Error ? error.message : "Skill library is unavailable.";
+        skillsPreview = null;
+    }
+    finally {
+        skillsBusy = false;
+        renderSkillsLibrary();
+    }
+}
+async function mutateSkill(action, body, expectedRevision = skillsLibrary?.revision) {
+    if (skillsBusy || !skillsLibrary)
+        return;
+    skillsBusy = true;
+    skillsStatus = "";
+    renderSkillsLibrary();
+    try {
+        const result = await mutationJson("/api/v1/workspace/skills/" + action, "POST", { ...body, expectedRevision });
+        skillsLibrary = result.library;
+        skillsPreview = null;
+        $("skills-content").textContent = "";
+        skillsStatus = localizeUiText(action === "import" ? "Skill imported and enabled." : "Skill library updated.");
+    }
+    catch (error) {
+        skillsStatus = error instanceof Error ? error.message : "Skill library is unavailable.";
+        skillsPreview = null;
+        try {
+            skillsLibrary = (await requestJson("/api/v1/workspace/skills")).library;
+        }
+        catch {
+            skillsLibrary = null;
+        }
+    }
+    finally {
+        skillsBusy = false;
+        renderSkillsLibrary();
+    }
+}
 function renderPlugins() {
+    renderConnectorRefresh();
+    renderMcpManager();
+    renderSkillsLibrary();
     renderBrainInstruction();
     const brain = state.plugins?.brain;
     const loaded = state.pluginsLoaded;
@@ -3035,6 +4751,12 @@ function renderPlugins() {
         if (state.activeSection === "brain")
             switchSection("plugins", { remember: true });
     }
+}
+function refreshPluginWorkspace() {
+    void refreshPlugins();
+    void refreshSkillsLibrary();
+    void refreshMcpManager();
+    void refreshConnectorStatus();
 }
 async function refreshPlugins() {
     if (state.pluginsBusy || state.setupMode)
@@ -3187,6 +4909,421 @@ function clearAssistantTaskRecord(message) {
     $("assistant-task-next").replaceChildren();
     $("assistant-task-completed").replaceChildren();
     $("assistant-task-context-section").open = false;
+    $("assistant-history-details").open = false;
+    renderTaskHistory("assistant-history", null);
+    renderLiveTaskPlan("assistant-plan", null);
+    renderHumanStep("assistant-human-step", null);
+    renderSteering("assistant-steering", null);
+    renderWorkers("assistant-worker", null);
+    renderGoal("assistant-goal", null);
+}
+let terminalDockEpoch = 0;
+let terminalDockBusy = false;
+let terminalDockStopping = false;
+let terminalDockRows = [];
+let terminalDockSelected = null;
+let terminalDockCursor;
+let terminalDockText = "";
+let terminalDockSkipped = 0;
+let terminalDockUiTrimmed = 0;
+let terminalDockInitialFromStart = false;
+let terminalDockListKey = "";
+let terminalDockNotice = "";
+const terminalIdentity = (row) => row ? { kind: row.kind, id: row.id, createdAt: row.createdAt } : null;
+const sameTerminal = (a, b) => Boolean(a && b && a.kind === b.kind && a.id === b.id && a.createdAt === b.createdAt);
+function terminalDockDuration(row) {
+    const start = Date.parse(row?.startedAt ?? row?.createdAt), end = row?.running ? Date.now() : Date.parse(row?.exitedAt);
+    return Number.isFinite(start) && Number.isFinite(end) ? formatTurnBudgetDuration(Math.max(0, end - start)) : "—";
+}
+function renderTerminalDock() {
+    const active = terminalDockRows.filter(row => row.running).length;
+    setText("terminal-dock-active", String(active) + " " + localizeUiText("running sessions"));
+    const key = JSON.stringify([state.language, terminalDockRows.map(row => [row.kind, row.id, row.createdAt, row.label, row.projectName, row.running, row.exitCode]), terminalIdentity(terminalDockSelected)]);
+    if (key !== terminalDockListKey) {
+        terminalDockListKey = key;
+        const list = $("terminal-dock-list");
+        list.replaceChildren();
+        for (const row of terminalDockRows) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "terminal-dock-row";
+            button.setAttribute("aria-pressed", String(sameTerminal(row, terminalDockSelected)));
+            button.title = row.label + " · " + row.projectName;
+            const dot = document.createElement("span");
+            dot.className = "terminal-dock-dot" + (row.running ? " running" : row.exitCode !== null && row.exitCode !== 0 ? " failed" : "");
+            const text = document.createElement("span"), strong = document.createElement("strong"), sub = document.createElement("small");
+            strong.textContent = row.label || row.id;
+            sub.textContent = (row.kind === "terminal" ? localizeUiText("PTY terminal") : localizeUiText("Managed process")) + " · " + (row.projectName || row.projectId);
+            text.append(strong, sub);
+            button.append(dot, text);
+            button.addEventListener("click", () => selectTerminalDock(row));
+            list.append(button);
+        }
+        if (!terminalDockRows.length) {
+            const empty = document.createElement("p");
+            empty.className = "panel-note";
+            empty.textContent = localizeUiText("No retained sessions.");
+            list.append(empty);
+        }
+    }
+    const row = terminalDockSelected;
+    $("terminal-dock-name").textContent = row?.label || row?.id || "";
+    setText("terminal-dock-detail", row ? [row.projectName || row.projectId, row.running ? localizeUiText("Running") : row.exitCode === null ? localizeUiText("Ended") : localizeUiText("Exit code") + " " + row.exitCode, terminalDockDuration(row)].join(" · ") : "");
+    $("terminal-dock-stop").hidden = !row?.running;
+    $("terminal-dock-stop").disabled = terminalDockBusy || terminalDockStopping;
+    $("terminal-dock-start-output").hidden = !row;
+    $("terminal-dock-start-output").disabled = terminalDockBusy || terminalDockStopping;
+    $("terminal-dock-refresh").disabled = terminalDockBusy || terminalDockStopping;
+    $("terminal-dock-output").hidden = !row;
+    const notices = [];
+    if (row) {
+        if (terminalDockNotice)
+            notices.push(terminalDockNotice);
+        if (row.droppedChars)
+            notices.push(String(row.droppedChars) + " " + localizeUiText("characters dropped by session buffer"));
+        if (terminalDockSkipped)
+            notices.push(String(terminalDockSkipped) + " " + localizeUiText("earlier retained characters skipped"));
+        if (terminalDockUiTrimmed)
+            notices.push(localizeUiText("Older displayed output was trimmed."));
+        if (row.kind === "terminal" && !row.running && row.cleanupVerified === false)
+            notices.push(localizeUiText("Terminal cleanup was not confirmed."));
+    }
+    setText("terminal-dock-status", row ? notices.join(" · ") || localizeUiText("Output follows the selected session.") : terminalDockNotice || "Choose a managed session to inspect its output.");
+    setText("terminal-dock-cursor", row && terminalDockCursor !== undefined ? localizeUiText("Cursor") + " " + terminalDockCursor + " / " + row.cursor : "");
+}
+function updateTerminalDockText(value, replace = false) {
+    const pre = $("terminal-dock-output");
+    const follow = replace || pre.scrollHeight - pre.scrollTop - pre.clientHeight < 45;
+    if (replace) {
+        terminalDockText = "";
+        terminalDockUiTrimmed = 0;
+    }
+    terminalDockText += value;
+    if (terminalDockText.length > 64000) {
+        terminalDockUiTrimmed += terminalDockText.length - 64000;
+        terminalDockText = terminalDockText.slice(-64000);
+    }
+    pre.textContent = terminalDockText;
+    if (follow)
+        pre.scrollTop = pre.scrollHeight;
+}
+function selectTerminalDock(row, fromStart = false) {
+    if (terminalDockStopping)
+        return;
+    terminalDockEpoch++;
+    terminalDockBusy = false;
+    terminalDockSelected = row;
+    terminalDockCursor = undefined;
+    terminalDockSkipped = 0;
+    terminalDockInitialFromStart = fromStart;
+    terminalDockNotice = "";
+    updateTerminalDockText("", true);
+    renderTerminalDock();
+    void refreshTerminalDock();
+}
+function closeTerminalDock() {
+    if ($("terminal-dock").hidden)
+        return;
+    terminalDockEpoch++;
+    terminalDockBusy = false;
+    terminalDockRows = [];
+    terminalDockSelected = null;
+    terminalDockCursor = undefined;
+    terminalDockNotice = "";
+    terminalDockListKey = "";
+    updateTerminalDockText("", true);
+    $("terminal-dock-list").replaceChildren();
+    $("terminal-dock").hidden = true;
+    $("terminal-dock-toggle").setAttribute("aria-expanded", "false");
+    syncEmbeddedChatLayout();
+}
+function toggleTerminalDock() {
+    if (!$("terminal-dock").hidden) {
+        closeTerminalDock();
+        return;
+    }
+    if ($("terminal-dock-toggle").hidden)
+        return;
+    $("terminal-dock").hidden = false;
+    $("terminal-dock-toggle").setAttribute("aria-expanded", "true");
+    renderTerminalDock();
+    syncEmbeddedChatLayout();
+    void refreshTerminalDock();
+}
+async function refreshTerminalDock() {
+    if ($("terminal-dock").hidden || document.hidden || state.activeSection !== "chat" || terminalDockBusy || terminalDockStopping)
+        return;
+    terminalDockBusy = true;
+    const epoch = terminalDockEpoch;
+    try {
+        const response = await requestJson("/api/v1/workspace/terminals", { backgroundRefresh: true });
+        if (epoch !== terminalDockEpoch || $("terminal-dock").hidden)
+            return;
+        terminalDockRows = response.dock?.sessions ?? [];
+        if (terminalDockSelected) {
+            const row = terminalDockRows.find(row => sameTerminal(row, terminalDockSelected));
+            if (!row) {
+                terminalDockNotice = localizeUiText("Session is no longer retained.");
+                terminalDockSelected = null;
+                terminalDockCursor = undefined;
+                updateTerminalDockText("", true);
+            }
+            else {
+                terminalDockSelected = row;
+                if (terminalDockCursor === undefined || terminalDockCursor < row.cursor) {
+                    const data = await mutationJson("/api/v1/workspace/terminal-output", "POST", { ...terminalIdentity(row), ...(terminalDockCursor !== undefined ? { cursor: terminalDockCursor } : terminalDockInitialFromStart ? { fromStart: true } : {}) });
+                    if (epoch !== terminalDockEpoch || $("terminal-dock").hidden)
+                        return;
+                    const result = data.dock;
+                    if (!sameTerminal(result.session, row))
+                        throw new Error("Managed output identity changed.");
+                    terminalDockSelected = result.session;
+                    terminalDockSkipped += result.initialSkipped ?? 0;
+                    if (result.cursorWasDropped) {
+                        updateTerminalDockText("\n[" + localizeUiText("Output gap: older characters were dropped.") + "]\n");
+                    }
+                    updateTerminalDockText(String(result.output ?? ""));
+                    terminalDockCursor = result.nextCursor;
+                    terminalDockInitialFromStart = false;
+                    terminalDockNotice = result.hasMore ? localizeUiText("More retained output is available.") : "";
+                }
+            }
+        }
+        else if (response.dock?.omitted)
+            terminalDockNotice = String(response.dock.omitted) + " " + localizeUiText("additional sessions omitted");
+    }
+    catch (error) {
+        if (epoch === terminalDockEpoch)
+            terminalDockNotice = error instanceof Error ? error.message : localizeUiText("Terminal Dock is unavailable.");
+    }
+    finally {
+        if (epoch === terminalDockEpoch) {
+            terminalDockBusy = false;
+            renderTerminalDock();
+        }
+    }
+}
+async function stopTerminalDock() {
+    const row = terminalDockSelected;
+    if (!row?.running || terminalDockBusy || terminalDockStopping)
+        return;
+    if (!window.confirm(localizeUiText("Stop this owned session? Running work may be interrupted.") + "\n\n" + (row.label || row.id)))
+        return;
+    terminalDockStopping = true;
+    const epoch = terminalDockEpoch;
+    renderTerminalDock();
+    try {
+        const result = await mutationJson("/api/v1/workspace/terminal-stop", "POST", terminalIdentity(row));
+        if (epoch === terminalDockEpoch && sameTerminal(result.dock?.session, row)) {
+            terminalDockSelected = result.dock.session;
+            terminalDockNotice = localizeUiText(result.dock.confirmed ? "Session stopped." : "Stop was not confirmed. Check the session before retrying.");
+        }
+    }
+    catch {
+        if (epoch === terminalDockEpoch)
+            terminalDockNotice = localizeUiText("Stop was not confirmed. Check the session before retrying.");
+    }
+    finally {
+        terminalDockStopping = false;
+        if (epoch === terminalDockEpoch) {
+            renderTerminalDock();
+            void refreshTerminalDock();
+        }
+    }
+}
+let workspaceReviewEpoch = 0;
+let workspaceReviewBusy = false;
+let workspaceReviewData = null;
+let workspaceReviewSelected = "";
+function resetWorkspaceReview() {
+    workspaceReviewEpoch++;
+    workspaceReviewBusy = false;
+    workspaceReviewData = null;
+    workspaceReviewSelected = "";
+    $("workspace-review-project").disabled = false;
+    $("workspace-review-base").disabled = false;
+    $("workspace-review-result").hidden = true;
+    $("workspace-review-preview").hidden = true;
+    $("workspace-review-files").replaceChildren();
+    $("workspace-review-diff").replaceChildren();
+    setText("workspace-review-status", "");
+    $("workspace-review-refresh").disabled = !$("workspace-review-project").value;
+}
+function closeWorkspaceReview() {
+    if ($("workspace-review-panel").hidden)
+        return;
+    resetWorkspaceReview();
+    $("workspace-review-panel").hidden = true;
+    $("workspace-review-toggle").setAttribute("aria-expanded", "false");
+    syncEmbeddedChatLayout();
+}
+function populateWorkspaceReviewProjects() {
+    const select = $("workspace-review-project"), previous = String(select.value ?? "");
+    select.replaceChildren();
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = localizeUiText("Choose Git project");
+    select.append(option);
+    const projects = Object.entries((state.config?.projects ?? {}));
+    for (const [id, p] of projects) {
+        const item = document.createElement("option");
+        item.value = id;
+        item.textContent = p.name + " (" + id + ")";
+        select.append(item);
+    }
+    select.value = projects.some(([id]) => id === previous) ? previous : "";
+    $("workspace-review-refresh").disabled = !select.value;
+}
+function toggleWorkspaceReview() {
+    if (!$("workspace-review-panel").hidden) {
+        closeWorkspaceReview();
+        return;
+    }
+    if ($("workspace-review-toggle").hidden)
+        return;
+    closeAssistantTaskPanel();
+    closeBrainReview();
+    populateWorkspaceReviewProjects();
+    resetWorkspaceReview();
+    $("workspace-review-panel").hidden = false;
+    $("workspace-review-toggle").setAttribute("aria-expanded", "true");
+    setText("workspace-review-status", "Choose a project and refresh to inspect its changes.");
+    syncEmbeddedChatLayout();
+}
+function workspaceReviewStatusLabel(status) {
+    if (status === "commit")
+        return "C";
+    return status === "??" ? "?" : status;
+}
+function renderWorkspaceReview(result) {
+    workspaceReviewData = result;
+    $("workspace-review-result").hidden = !result;
+    if (!result)
+        return;
+    const rows = result.files ?? [];
+    for (const [id, value] of [["base-value", result.base], ["head", result.head]]) {
+        const element = $("workspace-review-" + id);
+        element.textContent = value ? String(value).slice(0, 12) : localizeUiText("No commits yet");
+        element.title = String(value ?? "");
+    }
+    setText("workspace-review-time", formatDate(result.observedAt));
+    const additions = rows.reduce((sum, row) => sum + (row.additions ?? 0), 0), deletions = rows.reduce((sum, row) => sum + (row.deletions ?? 0), 0);
+    setText("workspace-review-count", String(rows.length) + " " + localizeUiText("shown files"));
+    setText("workspace-review-additions", "+" + additions);
+    setText("workspace-review-deletions", "−" + deletions);
+    const omissions = [result.hidden ? String(result.hidden) + " " + localizeUiText("protected files hidden") : null, result.omitted ? String(result.omitted) + " " + localizeUiText("additional files omitted") : null, rows.some((row) => row.additions === null || row.deletions === null) ? localizeUiText("Counts exclude unavailable and untracked changes.") : null].filter(Boolean);
+    $("workspace-review-omitted").hidden = !omissions.length;
+    setText("workspace-review-omitted", omissions.join(" · "));
+    const list = $("workspace-review-files");
+    list.replaceChildren();
+    for (const row of rows) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "workspace-review-file";
+        button.disabled = !row.preview || workspaceReviewBusy;
+        button.setAttribute("aria-pressed", String(workspaceReviewSelected === row.path));
+        button.title = row.path;
+        const status = document.createElement("span");
+        status.className = "workspace-review-file-status";
+        status.textContent = workspaceReviewStatusLabel(row.status);
+        const file = document.createElement("span");
+        file.className = "workspace-review-path";
+        file.textContent = row.path;
+        const counts = document.createElement("span");
+        counts.className = "workspace-review-file-counts";
+        for (const [value, kind] of [[row.additions, "added"], [row.deletions, "removed"]]) {
+            if (value === null)
+                continue;
+            const part = document.createElement("span");
+            part.className = "review-" + kind;
+            part.textContent = (kind === "added" ? "+" : "−") + String(value);
+            counts.append(part);
+        }
+        if (!row.preview) {
+            const note = document.createElement("span");
+            note.textContent = localizeUiText("No preview");
+            counts.append(note);
+        }
+        button.append(status, file, counts);
+        button.addEventListener("click", () => void loadWorkspaceReview(row.path));
+        list.append(button);
+    }
+    list.hidden = rows.length === 0;
+}
+async function loadWorkspaceReview(file) {
+    if (workspaceReviewBusy || $("workspace-review-panel").hidden)
+        return;
+    const projectId = String($("workspace-review-project").value ?? "");
+    const base = String($("workspace-review-base").value ?? "").trim();
+    if (!projectId)
+        return;
+    if (file && (!workspaceReviewData || workspaceReviewData.projectId !== projectId))
+        return;
+    const epoch = ++workspaceReviewEpoch;
+    workspaceReviewBusy = true;
+    $("workspace-review-refresh").disabled = true;
+    $("workspace-review-project").disabled = true;
+    $("workspace-review-base").disabled = true;
+    workspaceReviewSelected = file ?? "";
+    $("workspace-review-preview").hidden = !file;
+    $("workspace-review-diff").replaceChildren();
+    setText("workspace-review-preview-note", "");
+    if (file)
+        $("workspace-review-file-name").textContent = file;
+    if (workspaceReviewData)
+        renderWorkspaceReview(workspaceReviewData);
+    setText("workspace-review-status", "Reading Git changes…");
+    try {
+        const data = await mutationJson("/api/v1/workspace/review", "POST", { projectId, ...(file ? { ...(workspaceReviewData.base ? { base: workspaceReviewData.base } : {}), file, snapshot: workspaceReviewData.snapshot } : base ? { base } : {}) });
+        if (epoch !== workspaceReviewEpoch || $("workspace-review-panel").hidden)
+            return;
+        const result = data.review;
+        if (result?.projectId !== projectId)
+            throw new Error("The review could not be confirmed.");
+        workspaceReviewData = result;
+        if (result.stale) {
+            workspaceReviewSelected = "";
+            $("workspace-review-preview").hidden = true;
+            setText("workspace-review-status", "The project changed. Review the refreshed list before opening a diff.");
+        }
+        else {
+            setText("workspace-review-status", result.files.length || result.hidden || result.omitted ? "Snapshot of project changes. Refresh after editing." : "No visible changes in this comparison.");
+            if (file) {
+                if (result.protected || !result.patch)
+                    setText("workspace-review-preview-note", "Preview unavailable: protected, binary or unsupported content.");
+                else {
+                    const fragment = document.createDocumentFragment();
+                    for (const line of String(result.patch.text).split("\n")) {
+                        const span = document.createElement("span");
+                        span.textContent = line || " ";
+                        span.className = line.startsWith("@@") ? "diff-hunk" : line.startsWith("+") && !line.startsWith("+++") ? "diff-add" : line.startsWith("-") && !line.startsWith("---") ? "diff-remove" : "";
+                        fragment.append(span);
+                    }
+                    $("workspace-review-diff").append(fragment);
+                    if (result.patch.untracked)
+                        setText("workspace-review-preview-note", "Untracked file. This preview is not a tracked Git patch.");
+                }
+            }
+        }
+    }
+    catch (error) {
+        if (epoch === workspaceReviewEpoch) {
+            workspaceReviewData = null;
+            workspaceReviewSelected = "";
+            $("workspace-review-result").hidden = true;
+            $("workspace-review-preview").hidden = true;
+            setText("workspace-review-status", error instanceof Error ? error.message : "Review unavailable.");
+        }
+    }
+    finally {
+        if (epoch === workspaceReviewEpoch) {
+            workspaceReviewBusy = false;
+            $("workspace-review-project").disabled = false;
+            $("workspace-review-base").disabled = false;
+            $("workspace-review-refresh").disabled = !projectId;
+            renderWorkspaceReview(workspaceReviewData);
+        }
+    }
 }
 function closeAssistantTaskPanel() {
     if ($("assistant-task-panel").hidden)
@@ -3204,6 +5341,7 @@ function toggleAssistantTaskPanel() {
     }
     if ($("assistant-task-toggle").hidden)
         return;
+    closeWorkspaceReview();
     $("assistant-task-panel").hidden = false;
     $("assistant-task-toggle").setAttribute("aria-expanded", "true");
     syncEmbeddedChatLayout();
@@ -3217,8 +5355,10 @@ function renderAssistantTaskPanel(panel) {
     else {
         const key = JSON.stringify([task, state.language, panel.generationActive]);
         if (key !== assistantTaskViewKey) {
-            if (assistantTaskRecordId !== task.taskId)
+            if (assistantTaskRecordId !== task.taskId) {
                 $("assistant-task-context-section").open = false;
+                $("assistant-history-details").open = false;
+            }
             assistantTaskViewKey = key;
             assistantTaskRecordId = task.taskId;
             $("assistant-task-empty").hidden = true;
@@ -3236,6 +5376,12 @@ function renderAssistantTaskPanel(panel) {
             const note = task.humanInputPending ? "A human reply is saved for the next continuation." : task.freshResume?.status === "prepared" ? "Fresh Chat Resume is prepared." : task.continuation?.reason ? taskReturnReason(task) : "";
             $("assistant-task-continuation-note").hidden = !note;
             setText("assistant-task-continuation-note", note);
+            renderTaskHistory("assistant-history", task.recoveryHistory?.taskId === task.taskId ? task.recoveryHistory : null);
+            renderLiveTaskPlan("assistant-plan", task);
+            renderHumanStep("assistant-human-step", task);
+            renderSteering("assistant-steering", task.worker ? null : task, task.status === "active");
+            renderWorkers("assistant-worker", task);
+            renderGoal("assistant-goal", task);
             assistantTaskList("assistant-task-next", task.next);
             $("assistant-task-no-next").hidden = Boolean(task.next?.length);
             assistantTaskList("assistant-task-completed", task.completed);
@@ -3289,6 +5435,149 @@ function invalidateAssistantTaskPanel() {
         void refreshAssistantTaskPanel();
     }
 }
+let assistantDraftSelection = null;
+let assistantDraftRevision = 0;
+let assistantDraftPending = false;
+const assistantDraftUnconfirmed = "Draft insertion was not confirmed. Check the conversation and draft before trying again.";
+const assistantDraftErrors = [
+    "Assistant draft context is unavailable.", "Assistant skills are unavailable.",
+    "Open an idle signed-in Assistant conversation without attachments first.",
+    "Draft context expired. Reopen the panel.", "Skill changed or is no longer enabled. Reopen the panel.",
+    "Project context changed or is unavailable. Reopen the panel.", "Selected content exceeds the Assistant draft insertion limit.",
+    assistantDraftUnconfirmed,
+];
+function assistantDraftError(error) {
+    const message = error instanceof Error ? error.message : "";
+    return assistantDraftErrors.find(known => message.endsWith(known)) ?? "Assistant draft context is unavailable.";
+}
+function renderAssistantDraftSelection() {
+    const skill = assistantDraftSelection?.skills.find(item => item.id === $("assistant-draft-skill").value);
+    const project = assistantDraftSelection?.project;
+    $("assistant-draft-project-select").disabled = assistantDraftPending;
+    $("assistant-draft-skill").disabled = assistantDraftPending || !assistantDraftSelection?.skills.length;
+    $("assistant-draft-project").disabled = assistantDraftPending || !project?.folders.length;
+    $("assistant-draft-add").disabled = assistantDraftPending || !assistantDraftSelection || (!skill && !$("assistant-draft-project").checked);
+    if (skill) {
+        const scope = skill.projectId ? project?.name ?? skill.projectId : localizeUiText("All conversations");
+        $("assistant-draft-skill-detail").textContent = `${scope} · SKILL.md · SHA-256 ${skill.sha256.slice(0, 12)}`;
+        $("assistant-draft-skill-detail").title = skill.sha256;
+    }
+    else {
+        setText("assistant-draft-skill-detail", assistantDraftSelection?.skills.length ? "" : "No enabled skills for this conversation.");
+        $("assistant-draft-skill-detail").title = "";
+    }
+}
+function closeAssistantDraftPanel() {
+    if ($("assistant-draft-panel").hidden)
+        return;
+    ++assistantDraftRevision;
+    assistantDraftSelection = null;
+    assistantDraftPending = false;
+    $("assistant-draft-panel").hidden = true;
+    $("assistant-draft-toggle").setAttribute("aria-expanded", "false");
+    $("assistant-draft-fields").hidden = true;
+    $("assistant-draft-skill").replaceChildren();
+    $("assistant-draft-project").checked = false;
+    $("assistant-draft-folders").replaceChildren();
+    setText("assistant-draft-status", "");
+    renderAssistantDraftSelection();
+    void window.equinoxShell?.cancelAssistantDraft().catch(() => { });
+    syncEmbeddedChatLayout();
+}
+async function toggleAssistantDraftPanel() {
+    if (!$("assistant-draft-panel").hidden) {
+        closeAssistantDraftPanel();
+        return;
+    }
+    const bridge = window.equinoxShell;
+    if ($("assistant-draft-toggle").hidden || !bridge?.prepareAssistantDraft)
+        return;
+    closeBrainReview();
+    $("assistant-draft-panel").hidden = false;
+    $("assistant-draft-toggle").setAttribute("aria-expanded", "true");
+    const select = $("assistant-draft-project-select");
+    select.replaceChildren(new Option(localizeUiText("No project"), ""));
+    for (const [id, project] of Object.entries((state.config?.projects ?? {})))
+        select.append(new Option(project.name + " (" + id + ")", id));
+    $("assistant-draft-close").focus();
+    await loadAssistantDraftContext();
+}
+async function loadAssistantDraftContext() {
+    const bridge = window.equinoxShell;
+    if (!bridge?.prepareAssistantDraft || $("assistant-draft-panel").hidden)
+        return;
+    const revision = ++assistantDraftRevision;
+    assistantDraftSelection = null;
+    assistantDraftPending = true;
+    $("assistant-draft-fields").hidden = true;
+    $("assistant-draft-skill").replaceChildren();
+    $("assistant-draft-folders").replaceChildren();
+    $("assistant-draft-project").checked = false;
+    renderAssistantDraftSelection();
+    setText("assistant-draft-status", "Checking available skills and project context…");
+    syncEmbeddedChatLayout();
+    try {
+        const selection = await bridge.prepareAssistantDraft(String($("assistant-draft-project-select").value) || null);
+        if (revision !== assistantDraftRevision)
+            return;
+        assistantDraftSelection = selection;
+        const project = selection.project;
+        $("assistant-draft-skill").append(new Option(localizeUiText("Choose a skill"), ""), ...selection.skills.map(skill => new Option(selection.skills.some(other => other !== skill && other.name === skill.name)
+            ? `${skill.name} · ${skill.projectId ?? localizeUiText("All conversations")} · ${skill.id.slice(-8)}` : skill.name, skill.id)));
+        if (project?.folders.length) {
+            $("assistant-draft-project-detail").textContent = `${project.name} [${project.projectId}]`;
+            for (const folder of project.folders) {
+                const item = document.createElement("li");
+                item.textContent = `${folder.name} [${folder.rootId}] · ${localizeUiText(folder.access === "project" ? "Project" : "Read only")}`;
+                $("assistant-draft-folders").append(item);
+            }
+        }
+        else {
+            setText("assistant-draft-project-detail", project ? "No related folders for this project." : "Project context is unavailable for this conversation.");
+        }
+        $("assistant-draft-fields").hidden = false;
+        setText("assistant-draft-status", selection.skills.length || project?.folders.length ? "Review the resulting draft before sending." : "");
+    }
+    catch (error) {
+        if (revision === assistantDraftRevision)
+            setText("assistant-draft-status", assistantDraftError(error));
+    }
+    finally {
+        if (revision === assistantDraftRevision) {
+            assistantDraftPending = false;
+            renderAssistantDraftSelection();
+            syncEmbeddedChatLayout();
+        }
+    }
+}
+async function appendAssistantDraft() {
+    const bridge = window.equinoxShell;
+    if (!bridge || !assistantDraftSelection || $("assistant-draft-add").disabled)
+        return;
+    const revision = assistantDraftRevision;
+    const request = { id: assistantDraftSelection.id, skillId: $("assistant-draft-skill").value || null, includeProject: $("assistant-draft-project").checked };
+    assistantDraftPending = true;
+    renderAssistantDraftSelection();
+    setText("assistant-draft-status", "Checking selected context…");
+    try {
+        if (!await bridge.appendAssistantDraft(request))
+            throw new Error(assistantDraftUnconfirmed);
+        if (revision === assistantDraftRevision) {
+            closeAssistantDraftPanel();
+            showToast("Context added to draft. Review before sending.");
+        }
+    }
+    catch (error) {
+        if (revision === assistantDraftRevision) {
+            assistantDraftSelection = null;
+            assistantDraftPending = false;
+            $("assistant-draft-fields").hidden = true;
+            renderAssistantDraftSelection();
+            setText("assistant-draft-status", assistantDraftError(error));
+            syncEmbeddedChatLayout();
+        }
+    }
+}
 let brainReviewId = null;
 let brainReviewRevision = 0;
 let brainReviewBusy = false;
@@ -3337,12 +5626,14 @@ function invalidateBrainReview() {
     syncEmbeddedChatLayout();
 }
 function toggleBrainReview() {
+    closeWorkspaceReview();
     if (!$("brain-review-panel").hidden) {
         closeBrainReview();
         return;
     }
     if ($("brain-review-toggle").hidden)
         return;
+    closeAssistantDraftPanel();
     $("brain-review-panel").hidden = false;
     $("brain-review-toggle").setAttribute("aria-expanded", "true");
     $("brain-review-query").focus();
@@ -3613,6 +5904,7 @@ function renderAll() {
     renderIntegrations();
     renderBrowserPage();
     renderActivity();
+    renderProviderUsage();
     renderAgentControl();
     renderRuntimeRestartControl();
     renderPlugins();
@@ -3655,6 +5947,7 @@ function isTransientStartupIpcError(error) {
     return /\b(?:ENOENT|ECONNREFUSED|ECONNRESET)\b/u.test(error instanceof Error ? error.message : String(error));
 }
 async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
+    const providerUsageRevision = state.revision;
     if (state.restartRequired || state.refreshAllBusy)
         return;
     state.refreshAllBusy = true;
@@ -3711,10 +6004,16 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
                 checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
                 fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
                 autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
+                managedChatLimit: Number(state.turnBudget.managedChatLimit ?? 0),
+                workerLimit: Number(state.turnBudget.workerLimit) || 2,
             };
         }
-        state.config = clone(config.config);
-        state.revision = config.revision;
+        if (state.revision === providerUsageRevision || state.revision === config.revision) {
+            state.config = clone(config.config);
+            state.revision = config.revision;
+        }
+        if (state.activeSection === "activity")
+            void refreshProviderUsage();
         state.activity = Array.isArray(activity.events) ? activity.events : [];
         reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
         state.onboarding = onboarding || null;
@@ -3729,7 +6028,10 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
             // actual workspace before update, desktop and optional service checks.
             renderAll();
             document.body.classList.remove("control-loading");
-            void refreshPlugins();
+            if (state.activeSection === "plugins")
+                refreshPluginWorkspace();
+            else
+                void refreshPlugins();
             state.lastRefreshedAt = new Date();
             renderLastRefreshed();
             // Let the browser paint the usable workspace before background work.
@@ -3852,6 +6154,8 @@ async function refreshLiveState() {
                 checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
                 fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
                 autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
+                managedChatLimit: Number(state.turnBudget.managedChatLimit ?? 0),
+                workerLimit: Number(state.turnBudget.workerLimit) || 2,
             };
         }
         if (activity?.events)
@@ -3885,6 +6189,8 @@ async function refreshMediumState() {
     if (!autoRefreshAllowed() || state.autoRefreshMediumBusy)
         return;
     state.autoRefreshMediumBusy = true;
+    if (state.activeSection === "plugins")
+        void refreshConnectorStatus(true);
     try {
         // Full native fingerprinting costs >10 CPU-seconds on Windows.
         // Passive dashboard refreshes must never launch that scan.
@@ -3921,12 +6227,13 @@ async function refreshSlowState() {
     if (!autoRefreshAllowed() || state.autoRefreshSlowBusy)
         return;
     state.autoRefreshSlowBusy = true;
+    const revision = state.revision;
     try {
         const [config, update] = await Promise.all([
             state.dirty || state.dialogMode ? Promise.resolve(null) : requestJson("/api/v1/config", { backgroundRefresh: true }).catch(() => null),
             state.updateBusy || state.updateApplyBusy ? Promise.resolve(null) : requestJson("/api/v1/update", { backgroundRefresh: true }).catch(() => null),
         ]);
-        if (config?.config && !state.dirty && !state.dialogMode) {
+        if (config?.config && !state.dirty && !state.dialogMode && !providerUsageSaving && state.revision === revision) {
             state.config = clone(config.config);
             state.revision = config.revision;
             renderProjects();
@@ -3966,6 +6273,55 @@ function validateRootForm({ id, name, root }) {
         return "Folder path is too long.";
     return null;
 }
+function renderRelatedFolderOptions(selected) {
+    const list = $("related-folders-options");
+    list.replaceChildren();
+    const roots = { ...state.config?.fileRoots, ...state.config?.projects };
+    if (state.editingId)
+        delete roots[state.editingId];
+    for (const [id, folder] of Object.entries(roots)) {
+        const label = document.createElement("label");
+        label.className = "related-folder-option";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = id;
+        input.checked = selected.includes(id);
+        const text = document.createElement("span"), name = document.createElement("strong"), root = document.createElement("small");
+        name.textContent = folder.name + " (" + id + ")";
+        root.textContent = folder.root;
+        text.append(name, root);
+        label.append(input, text);
+        list.append(label);
+        input.addEventListener("change", updateRelatedFolderLimit);
+    }
+    for (const id of selected.filter(id => id !== state.editingId && !Object.hasOwn(roots, id))) {
+        const label = document.createElement("label");
+        label.className = "related-folder-option";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = id;
+        input.checked = true;
+        const name = document.createElement("span");
+        name.textContent = id + " (" + localizeUiText("Unavailable") + ")";
+        label.append(input, name);
+        list.append(label);
+        input.addEventListener("change", updateRelatedFolderLimit);
+    }
+    if (!list.childElementCount) {
+        const empty = document.createElement("p");
+        empty.className = "panel-note";
+        empty.textContent = localizeUiText("Add an authorized project or folder first.");
+        list.append(empty);
+    }
+    updateRelatedFolderLimit();
+}
+function updateRelatedFolderLimit() {
+    const choices = Array.from($("related-folders-options").querySelectorAll('input[type="checkbox"]'));
+    const count = choices.filter(choice => choice.checked).length;
+    for (const choice of choices)
+        choice.disabled = !choice.checked && count >= 12;
+    setText("related-folders-limit", count + "/12 " + localizeUiText("linked folders"));
+}
 function openRootDialog({ mode, kind, id = null }) {
     if (!state.config || state.restartRequired)
         return;
@@ -3984,6 +6340,10 @@ function openRootDialog({ mode, kind, id = null }) {
     $("root-path").value = definition?.root || "";
     $("root-worktrees").checked = definition?.worktrees !== false;
     $("worktrees-field").hidden = !isProject;
+    $("related-folders-field").hidden = !isProject;
+    $("related-folders-field").open = false;
+    if (isProject)
+        renderRelatedFolderOptions(definition?.relatedFolders ?? []);
     $("readonly-note").hidden = isProject;
     $("dialog-error").hidden = true;
     setText("dialog-title", `${isEdit ? "Edit" : "Add"} ${isProject ? "project" : "read-only folder"}`);
@@ -4044,11 +6404,13 @@ function applyRootForm(event) {
         return;
     }
     if (kind === "project") {
-        state.config.projects[id] = {
-            name,
-            root,
-            worktrees: $("root-worktrees").checked,
-        };
+        const related = Array.from($("related-folders-options").querySelectorAll('input[type="checkbox"]:checked')).map(input => input.value);
+        if (related.length > 12) {
+            setText("dialog-error", "Choose up to 12 existing authorized projects or folders.");
+            $("dialog-error").hidden = false;
+            return;
+        }
+        state.config.projects[id] = { name, root, worktrees: $("root-worktrees").checked, ...(related.length ? { relatedFolders: related } : {}) };
     }
     else {
         state.config.fileRoots[id] = {
@@ -4975,6 +7337,16 @@ async function saveTurnBudgetSettings() {
     const checkpointMinutes = Number(state.turnBudgetDraft.checkpointMinutes);
     const fallbackResetMinutes = Number(state.turnBudgetDraft.fallbackResetMinutes);
     const autoContinueMaxHops = Number(state.turnBudgetDraft.autoContinueMaxHops);
+    const managedChatLimit = Number(state.turnBudgetDraft.managedChatLimit ?? 0);
+    const workerLimit = Number(state.turnBudgetDraft.workerLimit ?? 2);
+    if (!Number.isInteger(workerLimit) || workerLimit < 1 || workerLimit > 8) {
+        showError(new Error("Worker limit must be an integer between 1 and 8."));
+        return false;
+    }
+    if (!Number.isInteger(managedChatLimit) || managedChatLimit < 0 || managedChatLimit > 10) {
+        showError(new Error("Managed chat limit must be an integer between 0 and 10."));
+        return false;
+    }
     if (!Number.isInteger(cutoffMinutes) || cutoffMinutes < 5 || cutoffMinutes > 60) {
         showError(new Error("Turn Budget cutoff must be an integer between 5 and 60 minutes."));
         return false;
@@ -5000,11 +7372,11 @@ async function saveTurnBudgetSettings() {
             enabled: state.turnBudgetDraft.enabled !== false,
             warningMinutes, checkpointMinutes, cutoffMinutes,
             fallbackResetMinutes,
-            autoContinueMaxHops,
+            autoContinueMaxHops, managedChatLimit, workerLimit,
         });
         state.turnBudget = response.turnBudget;
         state.status = { ...(state.status || {}), turnBudget: response.turnBudget };
-        state.turnBudgetDraft = { enabled: response.turnBudget.enabled !== false, cutoffMinutes: response.turnBudget.cutoffMinutes, warningMinutes: response.turnBudget.warningMinutes, checkpointMinutes: response.turnBudget.checkpointMinutes, fallbackResetMinutes: response.turnBudget.fallbackResetMinutes, autoContinueMaxHops: response.turnBudget.autoContinueMaxHops };
+        state.turnBudgetDraft = { enabled: response.turnBudget.enabled !== false, cutoffMinutes: response.turnBudget.cutoffMinutes, warningMinutes: response.turnBudget.warningMinutes, checkpointMinutes: response.turnBudget.checkpointMinutes, fallbackResetMinutes: response.turnBudget.fallbackResetMinutes, autoContinueMaxHops: response.turnBudget.autoContinueMaxHops, managedChatLimit: response.turnBudget.managedChatLimit ?? 0, workerLimit: response.turnBudget.workerLimit ?? 2 };
         state.turnBudgetDirty = false;
         showToast("Turn Budget updated immediately.");
         return true;
@@ -5329,9 +7701,48 @@ function bindEvents() {
         $("save-turn-budget-button").disabled = state.turnBudgetBusy;
         renderRuntimeRestartControl();
     });
+    $("managed-chat-limit").addEventListener("input", event => {
+        state.turnBudgetDraft = { ...(state.turnBudgetDraft || { enabled: true, warningMinutes: 18, checkpointMinutes: 20, cutoffMinutes: 22, fallbackResetMinutes: 2, autoContinueMaxHops: 20 }), managedChatLimit: Number(event.target.value) };
+        state.turnBudgetDirty = true;
+        $("save-turn-budget-button").disabled = state.turnBudgetBusy;
+        renderRuntimeRestartControl();
+    });
+    $("worker-limit").addEventListener("input", event => {
+        state.turnBudgetDraft = { ...(state.turnBudgetDraft || { enabled: true, warningMinutes: 18, checkpointMinutes: 20, cutoffMinutes: 22, fallbackResetMinutes: 2, autoContinueMaxHops: 20 }), workerLimit: Number(event.target.value) };
+        state.turnBudgetDirty = true;
+        $("save-turn-budget-button").disabled = state.turnBudgetBusy;
+        renderRuntimeRestartControl();
+    });
     $("save-turn-budget-button").addEventListener("click", saveTurnBudgetSettings);
     $("restart-runtime-button").addEventListener("click", restartRuntimeFromControlCenter);
     $("refresh-button").addEventListener("click", () => { void refreshAll(); });
+    $("provider-usage-refresh").addEventListener("click", () => { void refreshProviderUsage(); });
+    $("provider-usage-enabled").addEventListener("change", () => { void saveProviderUsage($("provider-usage-enabled").checked); });
+    $("connector-refresh-reload").addEventListener("click", () => void refreshConnectorStatus());
+    $("connector-refresh-save").addEventListener("click", () => void saveConnectorRefresh());
+    $("connector-refresh-disable").addEventListener("click", () => void saveConnectorRefresh(true));
+    for (const id of ["context", "url", "enabled"])
+        $("connector-refresh-" + id).addEventListener("input", renderConnectorRefresh);
+    $("mcp-manager-refresh").addEventListener("click", () => void refreshMcpManager());
+    $("mcp-manager-transport").addEventListener("change", renderMcpManager);
+    $("mcp-manager-preview").addEventListener("click", () => void previewMcpPlugin());
+    $("mcp-review-close").addEventListener("click", () => void dismissMcpReview());
+    $("mcp-dismiss-pending").addEventListener("click", () => void dismissMcpReview());
+    $("mcp-review-approve").addEventListener("click", () => void approveMcpPlugin());
+    for (const id of ["mcp-review-label", "mcp-review-project", "mcp-review-auto"])
+        $(id).addEventListener("input", updateMcpReviewApproval);
+    $("skills-refresh").addEventListener("click", () => { skillsPreview = null; $("skills-content").textContent = ""; void refreshSkillsLibrary(); });
+    $("skills-import").addEventListener("click", () => void importSkillFolder());
+    $("skills-close").addEventListener("click", () => { skillsPreview = null; $("skills-content").textContent = ""; renderSkillsLibrary(); });
+    $("skills-name").addEventListener("input", renderSkillsLibrary);
+    $("skills-file").addEventListener("change", () => void readSkillFile());
+    $("skills-copy").addEventListener("click", () => { if (skillsPreview && skillsPreviewMode === "read")
+        void window.equinoxShell?.copyText(skillsPreview.content).then(() => showToast("Skill entry copied.")).catch(showError); });
+    $("skills-approve").addEventListener("click", () => {
+        if (!skillsPreview || skillsPreviewMode === "read")
+            return;
+        void mutateSkill("import", { ...(skillsPreview.id ? { id: skillsPreview.id } : {}), source: skillsPreview.source, sha256: skillsPreview.sha256, name: String($("skills-name").value ?? "").trim(), projectId: String($("skills-project").value ?? "") || null }, skillsPreviewRevision);
+    });
     $("brain-connect").addEventListener("click", () => { void connectBrain(); });
     $("brain-install").addEventListener("click", () => { void connectBrain(true); });
     $("brain-disconnect").addEventListener("click", () => { void disconnectBrain(); });
@@ -5340,6 +7751,27 @@ function bindEvents() {
     $("brain-write").addEventListener("click", () => { void changeBrainWrite(); });
     $("brain-vault-form").addEventListener("submit", submitBrainVault);
     $("brain-review-toggle").addEventListener("click", toggleBrainReview);
+    $("assistant-draft-toggle").addEventListener("click", () => void toggleAssistantDraftPanel());
+    $("assistant-draft-close").addEventListener("click", () => { closeAssistantDraftPanel(); $("assistant-draft-toggle").focus(); });
+    $("assistant-draft-project-select").addEventListener("change", () => void loadAssistantDraftContext());
+    $("assistant-draft-skill").addEventListener("change", renderAssistantDraftSelection);
+    $("assistant-draft-project").addEventListener("change", renderAssistantDraftSelection);
+    $("assistant-draft-add").addEventListener("click", () => void appendAssistantDraft());
+    $("task-history-details").addEventListener("toggle", () => { void refreshTaskHistory(); });
+    $("task-history-refresh").addEventListener("click", () => { void refreshTaskHistory(); });
+    $("terminal-dock-toggle").addEventListener("click", toggleTerminalDock);
+    $("terminal-dock-close").addEventListener("click", () => { closeTerminalDock(); $("terminal-dock-toggle").focus(); });
+    $("terminal-dock-refresh").addEventListener("click", () => void refreshTerminalDock());
+    $("terminal-dock-stop").addEventListener("click", () => void stopTerminalDock());
+    $("terminal-dock-start-output").addEventListener("click", () => { if (terminalDockSelected)
+        selectTerminalDock(terminalDockSelected, true); });
+    $("workspace-review-toggle").addEventListener("click", toggleWorkspaceReview);
+    $("workspace-review-close").addEventListener("click", () => { closeWorkspaceReview(); $("workspace-review-toggle").focus(); });
+    $("workspace-review-refresh").addEventListener("click", () => void loadWorkspaceReview());
+    $("workspace-review-project").addEventListener("change", () => { resetWorkspaceReview(); setText("workspace-review-status", "Choose a project and refresh to inspect its changes."); });
+    $("workspace-review-base").addEventListener("input", () => { resetWorkspaceReview(); setText("workspace-review-status", "Refresh to compare with the selected baseline."); });
+    $("workspace-review-preview-close").addEventListener("click", () => { $("workspace-review-preview").hidden = true; $("workspace-review-diff").replaceChildren(); workspaceReviewSelected = ""; if (workspaceReviewData)
+        renderWorkspaceReview(workspaceReviewData); });
     $("assistant-task-toggle").addEventListener("click", toggleAssistantTaskPanel);
     $("assistant-task-close").addEventListener("click", () => { closeAssistantTaskPanel(); $("assistant-task-toggle").focus(); });
     $("assistant-task-open-record").addEventListener("click", () => {
@@ -5448,6 +7880,33 @@ function bindEvents() {
             renderTasks();
         });
     }
+    for (const prefix of ["task-steering", "assistant-steering"]) {
+        $(prefix + "-input").addEventListener("input", () => { const view = steeringViews.get(prefix); if (view)
+            renderSteering(prefix, view.task, view.editable); });
+        $(prefix + "-enqueue").addEventListener("click", () => void changeSteering(prefix, "enqueue"));
+    }
+    for (const action of ["sleep", "start"])
+        $("task-admission-" + action).addEventListener("click", () => void changeAdmission(action));
+    $("task-schedule-save").addEventListener("click", () => void changeTaskSchedule("configure"));
+    $("task-schedule-repeat").addEventListener("change", () => { $("task-schedule-interval-field").hidden = $("task-schedule-repeat").value !== "hours"; });
+    $("task-schedule-toggle").addEventListener("click", () => void changeTaskSchedule(currentTaskRecord()?.schedule?.paused ? "resume" : "pause"));
+    $("task-schedule-cancel").addEventListener("click", () => void changeTaskSchedule("cancel"));
+    $("task-schedule-run").addEventListener("click", () => void changeTaskSchedule("run_now"));
+    for (const action of ["configure", "pause", "resume", "stop"])
+        $("task-goal-" + action).addEventListener("click", () => void changeGoal(action));
+    $("task-goal-reviewer").addEventListener("change", () => { $("task-goal-reviewer-model-field").hidden = !$("task-goal-reviewer").checked; });
+    $("assistant-goal-review").addEventListener("click", () => $("assistant-task-open-record").click());
+    $("assistant-worker-review").addEventListener("click", () => $("assistant-task-open-record").click());
+    $("task-worker-parent").addEventListener("click", () => void selectTask(currentTaskRecord()?.worker?.parentTaskId));
+    $("task-worker-send").addEventListener("click", () => void sendWorkerMessage());
+    $("task-human-step-done").addEventListener("click", () => void resolveSelectedHumanStep("done"));
+    $("task-human-step-skip").addEventListener("click", () => void resolveSelectedHumanStep("skipped"));
+    $("task-human-step-copy").addEventListener("click", () => {
+        const command = currentTaskRecord()?.humanStep?.command;
+        if (typeof command === "string" && command && window.equinoxShell?.copyText)
+            void window.equinoxShell.copyText(command).then(() => showToast("Command copied.")).catch(showError);
+    });
+    $("assistant-human-step-review").addEventListener("click", () => $("assistant-task-open-record").click());
     $("task-return-button").addEventListener("click", () => void returnToSelectedTask());
     $("task-copy-resume").addEventListener("click", () => void copySelectedContinuation());
     $("task-cancel-continuation-button").addEventListener("click", () => void runTaskAction("continuation"));
@@ -5537,7 +7996,7 @@ bindEvents();
 switchSection(state.activeSection);
 renderLastRefreshed();
 setInterval(renderTurnBudgetLive, 1_000);
-setInterval(() => { void refreshLiveState(); void refreshAssistantTaskPanel(); }, AUTO_REFRESH_LIVE_MS);
+setInterval(() => { void refreshLiveState(); void refreshAssistantTaskPanel(); void refreshTerminalDock(); }, AUTO_REFRESH_LIVE_MS);
 setInterval(() => { void refreshMediumState(); }, AUTO_REFRESH_MEDIUM_MS);
 setInterval(() => { void refreshTelegramPairing(); }, 2_500);
 setInterval(() => { void refreshSlowState(); }, AUTO_REFRESH_SLOW_MS);

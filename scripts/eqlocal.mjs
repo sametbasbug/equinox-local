@@ -218,6 +218,6 @@ main().catch((error) => {
   const nextAction = candidateTabId
     ? `Inspect candidate tab ${candidateTabId} in Your Browser using eqlocal call browser.tabs --args '{"target":"user"}' and scoped browser.snapshot; this is NOT a verified task binding. Do not resend or retry chat start.`
     : 'Inspect Your Browser tabs and the task state without resending. Do not reuse an older receipt after a manual send.';
-  process.stderr.write(JSON.stringify({ok: false, error: {code: error.code || 'CLI_ERROR', message: error.message || String(error), ...(pendingRequestId ? {requestId: pendingRequestId} : {}), ...(candidateTabId ? {candidateTabId, candidateVerified: false} : {}), ...(ambiguous ? {delivery_state: 'unknown', retry_safe: false, next_action: nextAction} : {})}}) + '\n');
+  process.stderr.write(JSON.stringify({ok: false, error: {code: error.code || 'CLI_ERROR', message: error.message || String(error), ...(pendingRequestId ? {requestId: pendingRequestId} : {}), ...(candidateTabId ? {candidateTabId, candidateVerified: false} : {}), ...(ambiguous ? {delivery_state: 'unknown', retry_safe: false, next_action: nextAction} : error.code === 'CHAT_BRIDGE_CREATE_NOT_STARTED' && candidateTabId ? {delivery_state: 'not_started', retry_safe: false, next_action: nextAction} : {})}}) + '\n');
   process.exitCode = 1;
 });

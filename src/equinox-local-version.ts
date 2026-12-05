@@ -1,1 +1,1 @@
-export const EQUINOX_LOCAL_VERSION = "7.2.0" as const;
+export const EQUINOX_LOCAL_VERSION = "8.0.0" as const;

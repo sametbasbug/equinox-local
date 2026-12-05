@@ -4,6 +4,7 @@ import { EQUINOX_LOCAL_CONFIG_ERROR_CODES } from "./equinox-local-config.js";
 import { TASK_CAPSULE_ERROR_CODES } from "./task-capsule-store.js";
 import { REPAIR_RECIPE_IDS } from "./repair-engine.js";
 import { normalizeTurnBudgetSettings } from "./turn-budget-controller.js";
+import { cancelProviderUsageRead, readProviderUsage } from "./workspace-provider-usage.js";
 import {
   AUTHENTICATED_HTTP_LIMITS,
   validateAuthenticatedHttpProfileInput,
@@ -16,14 +17,19 @@ type Callback=(...args:any[])=>any;
 type ConfigManagerBoundary={
   snapshot:()=>{revision:string;loadedAt?:string;config:JsonRecord;[key:string]:any};
   replacePersisted:(config:JsonRecord,options?:JsonBoundary)=>Promise<JsonBoundary>;
+  setLocalProviderUsage:(enabled:boolean,expectedRevision:string)=>Promise<{previousRevision:string|null;revision:string}>;
 };
 type ControlApiOptions={
   configManager:ConfigManagerBoundary;
   getStatus?:Callback;getTurnBudget?:Callback|null;updateTurnBudget?:Callback|null;
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
-  getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
+  getConnectorRefresh?:Callback|null;configureConnectorRefresh?:Callback|null;disableConnectorRefresh?:Callback|null;
+  getWorkspaceMcpPlugins?:Callback|null;previewWorkspaceMcpPlugin?:Callback|null;approveWorkspaceMcpPlugin?:Callback|null;dismissWorkspaceMcpPlugin?:Callback|null;changeWorkspaceMcpPlugin?:Callback|null;
+  getWorkspaceSkills?:Callback|null;previewWorkspaceSkill?:Callback|null;readWorkspaceSkill?:Callback|null;importWorkspaceSkill?:Callback|null;enableWorkspaceSkill?:Callback|null;removeWorkspaceSkill?:Callback|null;
+  getAssistantProjectContext?:Callback|null;getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
+  getChatGptQuota?:Callback|null;getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
-  completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
+  resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;updateTaskSchedule?:Callback|null;updateTaskAdmission?:Callback|null;updateTaskWorker?:Callback|null;updateTaskGoal?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
   cancelTaskContinuation?:Callback|null;cancelTaskFreshResume?:Callback|null;abandonTaskFreshResume?:Callback|null;
   checkForUpdates?:Callback|null;applyUpdate?:Callback|null;configureTunnel?:Callback|null;
   pauseAgent?:Callback|null;resumeAgent?:Callback|null;restartRuntime?:Callback|null;
@@ -47,7 +53,7 @@ const REPAIR_RECIPE_ID_SET:ReadonlySet<string> = new Set(REPAIR_RECIPE_IDS);
 // IPC auto-refresh is read-only. It must not increment interactive request
 // counters, but it does not grant a broader action to the renderer.
 const CONTROL_CENTER_BACKGROUND_REFRESH_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins", "/api/v1/workspace/connector-refresh",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
   "/api/v1/files/import-settings", "/api/v1/integrations/telegram/pair",
@@ -178,7 +184,7 @@ function validateHttpProfileControlUpsert(body:JsonBoundary) {
 }
 
 function validateTurnBudgetRequest(body:JsonBoundary) {
-  const value = validateExactObject(body, ["enabled", "warningMinutes","checkpointMinutes","cutoffMinutes", "fallbackResetMinutes", "autoContinueMaxHops"], "Turn Budget settings");
+  const value = validateExactObject(body, ["enabled", "warningMinutes","checkpointMinutes","cutoffMinutes", "fallbackResetMinutes", "autoContinueMaxHops","managedChatLimit","workerLimit"], "Turn Budget settings");
   if(typeof value.enabled!=="boolean"||!Number.isInteger(value.cutoffMinutes))throw badRequest("Turn Budget enabled and integer cutoffMinutes are required.");
   try{return normalizeTurnBudgetSettings(value);}
   catch(error){throw badRequest(error instanceof Error?error.message:String(error));}
@@ -263,7 +269,7 @@ function validateUninstallRequest(body:JsonBoundary) {
 }
 
 function parseTaskRoute(pathname:string) {
-  const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon))?$/u.exec(pathname);
+  const match = /^\/api\/v1\/tasks\/(task-[a-z0-9-]{6,80})(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|schedule))?$/u.exec(pathname);
   if (!match) return null;
   return Object.freeze({ taskId: match[1], action: match[2] || null });
 }
@@ -299,6 +305,13 @@ export function createEquinoxLocalControlApi({
   getDoctorStatus = async () => ({}),
   getDoctorRepairs = null,
   applyDoctorRepair = null,
+  getConnectorRefresh = null,configureConnectorRefresh = null,disableConnectorRefresh = null,
+  getWorkspaceMcpPlugins = null,previewWorkspaceMcpPlugin = null,approveWorkspaceMcpPlugin = null,dismissWorkspaceMcpPlugin = null,changeWorkspaceMcpPlugin = null,
+  getWorkspaceSkills = null,previewWorkspaceSkill = null,readWorkspaceSkill = null,importWorkspaceSkill = null,enableWorkspaceSkill = null,removeWorkspaceSkill = null,
+  getAssistantProjectContext = null,
+  getWorkspaceReview = null,
+  getTerminalDock = null,readTerminalDock = null,stopTerminalDock = null,
+  getChatGptQuota = null,
   getActivity = async () => [],
   getAssistantTask = null,
   getUpdateStatus = async () => ({}),
@@ -306,6 +319,12 @@ export function createEquinoxLocalControlApi({
   getTasks = null,
   getTask = null,
   updateTask = null,
+  resolveTaskHumanStep = null,
+  updateTaskSteering = null,
+  updateTaskSchedule = null,
+  updateTaskAdmission = null,
+  updateTaskWorker = null,
+  updateTaskGoal = null,
   completeTask = null,
   cancelTask = null,
   deleteTask = null,
@@ -392,6 +411,114 @@ export function createEquinoxLocalControlApi({
     send: ControlDispatchSend,
   ): Promise<void> => {
     try {
+      if(method==="GET"&&pathname==="/api/v1/workspace/connector-refresh"){
+        if(!getConnectorRefresh)throw Object.assign(new Error("Connector refresh is unavailable."),{statusCode:503});
+        send(200,{ok:true,refresh:await getConnectorRefresh()});return;
+      }
+      if(method==="POST"&&pathname==="/api/v1/workspace/connector-refresh"){
+        authorizeMutation();
+        const body=validateExactObject(await readBody(),["action","context","url","expectedRevision","expectedHash","enabled","confirmed"],"Connector refresh");
+        if(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0)throw badRequest("Invalid connector refresh revision.");
+        let result;
+        if(body.action==="configure"&&configureConnectorRefresh){
+          if(!["user","agent"].includes(body.context)||typeof body.url!=="string"||body.url.length>256||typeof body.expectedHash!=="string"||!/^[a-f0-9]{64}$/u.test(body.expectedHash)||typeof body.enabled!=="boolean")throw badRequest("Invalid connector refresh configuration.");
+          result=await configureConnectorRefresh(body);
+        }else if(body.action==="disable"&&disableConnectorRefresh){
+          if(Object.keys(body).some(key=>!["action","expectedRevision"].includes(key)))throw badRequest("Invalid connector refresh disable.");
+          result=await disableConnectorRefresh(body.expectedRevision);
+        }else throw badRequest("Connector refresh action unavailable.");
+        state.mutationCount+=1;send(200,{ok:true,refresh:result});return;
+      }
+      if(method==="GET"&&pathname==="/api/v1/workspace/mcp-plugins"){
+        if(!getWorkspaceMcpPlugins)throw Object.assign(new Error("MCP Plugin Manager is unavailable."),{statusCode:503});
+        send(200,{ok:true,manager:await getWorkspaceMcpPlugins()});return;
+      }
+      if(method==="POST"&&pathname.startsWith("/api/v1/workspace/mcp-plugins/")){
+        authorizeMutation();
+        const action=pathname.slice("/api/v1/workspace/mcp-plugins/".length);
+        const callback=action==="preview"?previewWorkspaceMcpPlugin:action==="approve"?approveWorkspaceMcpPlugin:action==="change"?changeWorkspaceMcpPlugin:action==="dismiss"?dismissWorkspaceMcpPlugin:null;
+        if(!callback)throw badRequest("MCP plugin action is unavailable.");
+        const body=validateExactObject(await readBody(),action==="preview"?["id","endpoint","profileId","stdio","expectedRevision","rebindCredential"]:action==="dismiss"?["token"]:action==="approve"?["token","expectedRevision","label","projectId","approved","autoRefresh"]:["id","expectedRevision","action"],"MCP plugin action");
+        if(action!=="dismiss"&&(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0))throw badRequest("Invalid MCP settings revision.");
+        const validId=(id:unknown)=>typeof id==="string"&&/^mcp-[a-f0-9-]{36}$/u.test(id);
+        if(action==="dismiss"){
+          if(typeof body.token!=="string"||!/^[a-f0-9-]{36}$/u.test(body.token))throw badRequest("Invalid MCP review token.");
+        }else if(action==="preview"){
+          if(body.rebindCredential!==undefined&&(typeof body.rebindCredential!=="boolean"||body.id===undefined))throw badRequest("Invalid MCP credential review.");
+          if(body.id!==undefined){
+            if(!validId(body.id)||body.endpoint!==undefined||body.profileId!==undefined||body.stdio!==undefined)throw badRequest("Invalid MCP connection selection.");
+          }else if(body.stdio!==undefined){
+            const local=validateExactObject(body.stdio,["executable","args","cwd","env"],"Local MCP server");
+            if(body.endpoint!==undefined||body.profileId!==undefined||
+              typeof local.executable!=="string"||!path.isAbsolute(local.executable)||local.executable.length>4096||
+              typeof local.cwd!=="string"||!path.isAbsolute(local.cwd)||local.cwd.length>4096||
+              !Array.isArray(local.args)||local.args.length>64||local.args.some((arg:unknown)=>typeof arg!=="string"||arg.length>4096)||
+              Buffer.byteLength(JSON.stringify(local.args))>8192||
+              (local.env!==undefined&&(local.env===null||typeof local.env!=="object"||Array.isArray(local.env)||
+                Object.keys(local.env).length>64||Object.values(local.env).some(value=>typeof value!=="string")||
+                Buffer.byteLength(JSON.stringify(local.env))>16384)))throw badRequest("Invalid local MCP server configuration.");
+          }else if(typeof body.endpoint!=="string"||body.endpoint.length>1024||
+            (body.profileId!==null&&(typeof body.profileId!=="string"||!/^[a-z][a-z0-9._-]{0,63}$/u.test(body.profileId))))throw badRequest("Invalid MCP connection selection.");
+        }else if(action==="approve"){
+          if(typeof body.token!=="string"||!/^[a-f0-9-]{36}$/u.test(body.token)||typeof body.label!=="string"||!body.label.trim()||body.label.length>100||
+            (body.projectId!==null&&(typeof body.projectId!=="string"||!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId)))||!Array.isArray(body.approved)||body.approved.length<1||body.approved.length>32||
+            body.approved.some((v:unknown)=>typeof v!=="string"||!/^[a-f0-9]{64}$/u.test(v))||typeof body.autoRefresh!=="boolean")throw badRequest("Invalid MCP tool approval.");
+        }else if(!validId(body.id)||!["disable","enable","remove","auto_refresh_on","auto_refresh_off"].includes(body.action))throw badRequest("Invalid MCP plugin action.");
+        const result=await callback(body);if(action!=="preview")state.mutationCount+=1;
+        send(200,{ok:true,...(action==="preview"?{preview:result}:{manager:result})});return;
+      }
+      if(method==="GET"&&pathname==="/api/v1/workspace/skills"){
+        if(!getWorkspaceSkills)throw Object.assign(new Error("Skill library is unavailable."),{statusCode:503});
+        send(200,{ok:true,library:await getWorkspaceSkills()});return;
+      }
+      if(method==="POST"&&pathname.startsWith("/api/v1/workspace/skills/")){
+        authorizeMutation();
+        const action=pathname.slice("/api/v1/workspace/skills/".length);
+        const callbacks:Record<string,Callback|null>={preview:previewWorkspaceSkill,read:readWorkspaceSkill,import:importWorkspaceSkill,enable:enableWorkspaceSkill,remove:removeWorkspaceSkill};
+        if(!Object.hasOwn(callbacks,action)||!callbacks[action])throw badRequest("Skill action is unavailable.");
+        const body=validateExactObject(await readBody(),action==="preview"?["source","path"]:action==="read"?["id","path"]:action==="import"?["source","sha256","name","projectId","id","expectedRevision"]:action==="enable"?["id","enabled","expectedRevision"]:["id","expectedRevision"],"Skill library");
+        if(action==="preview"||action==="import"){
+          if(typeof body.source!=="string"||body.source.length>1024||!path.isAbsolute(body.source))throw badRequest("Choose an absolute skill folder.");
+        }
+        if(action!=="preview"&&(action!=="import"||body.id!==undefined)&&
+          (typeof body.id!=="string"||!/^skill-[a-f0-9-]{36}$/u.test(body.id)))throw badRequest("Invalid skill selection.");
+        if(["import","enable","remove"].includes(action)&&(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0))throw badRequest("Invalid skill revision.");
+        if(action==="import"&&(typeof body.name!=="string"||!body.name.trim()||body.name.length>100||typeof body.sha256!=="string"||!/^[a-f0-9]{64}$/u.test(body.sha256)||
+          (body.projectId!==null&&(typeof body.projectId!=="string"||!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId)))))throw badRequest("Invalid skill import.");
+        if(action==="enable"&&typeof body.enabled!=="boolean")throw badRequest("Invalid skill permission.");
+        if(body.path!==undefined&&(typeof body.path!=="string"||!body.path.length||body.path.length>512))throw badRequest("Invalid skill file.");
+        const result=await callbacks[action]!(action==="preview"?body.source:action==="read"?body.id:body,body.path);
+        if(["import","enable","remove"].includes(action))state.mutationCount+=1;
+        send(200,{ok:true,...(["preview","read"].includes(action)?{skill:result}:{library:result})});return;
+      }
+      if(method==="GET"&&pathname==="/api/v1/workspace/terminals"){
+        if(typeof getTerminalDock!=="function")throw Object.assign(new Error("Terminal Dock is unavailable."),{statusCode:503});
+        send(200,{ok:true,dock:await getTerminalDock()});return;
+      }
+      if(method==="POST"&&["/api/v1/workspace/terminal-output","/api/v1/workspace/terminal-stop"].includes(pathname)){
+        authorizeMutation();
+        const stop=pathname.endsWith("/terminal-stop");
+        const callback=stop?stopTerminalDock:readTerminalDock;
+        if(typeof callback!=="function")throw Object.assign(new Error("Terminal Dock is unavailable."),{statusCode:503});
+        const body=validateExactObject(await readBody(),stop?["kind","id","createdAt"]:["kind","id","createdAt","cursor","fromStart"],"Managed session");
+        if(!["process","terminal"].includes(body.kind)||typeof body.id!=="string"||!/^[a-zA-Z0-9_-]{1,80}$/u.test(body.id)||
+          typeof body.createdAt!=="string"||body.createdAt.length>40||!Number.isFinite(Date.parse(body.createdAt))||
+          (body.cursor!==undefined&&(!Number.isSafeInteger(body.cursor)||body.cursor<0))||
+          (body.fromStart!==undefined&&(typeof body.fromStart!=="boolean"||body.cursor!==undefined)))throw badRequest("Invalid managed session selection.");
+        const result=await callback(body);
+        if(stop)state.mutationCount+=1;
+        send(200,{ok:true,dock:result});return;
+      }
+      if(method==="POST"&&pathname==="/api/v1/workspace/review"){
+        authorizeMutation();
+        if(typeof getWorkspaceReview!=="function")throw Object.assign(new Error("Workspace review is unavailable."),{statusCode:503});
+        const body=validateExactObject(await readBody(),["projectId","base","file","snapshot"],"Workspace review");
+        if(typeof body.projectId!=="string"||!/^[a-zA-Z0-9._-]{1,64}$/u.test(body.projectId)||
+          (body.base!==undefined&&(typeof body.base!=="string"||!body.base||body.base.length>200||/[\u0000-\u0020\u007f]/u.test(body.base)||body.base.startsWith("-")))||
+          (body.file!==undefined&&(typeof body.file!=="string"||body.file.length<1||body.file.length>512||typeof body.snapshot!=="string"||!/^[a-f0-9]{64}$/u.test(body.snapshot)))||
+          (body.file===undefined&&body.snapshot!==undefined))throw badRequest("Invalid workspace review selection.");
+        send(200,{ok:true,review:await getWorkspaceReview(body)});return;
+      }
       if (method === "GET" && pathname === "/api/v1/health") {
         send(200, { ok: true, controlCenter: snapshot() });
         return;
@@ -455,6 +582,26 @@ export function createEquinoxLocalControlApi({
         return;
       }
 
+      if (pathname === "/api/v1/workspace/provider-usage") {
+        const enabled = () => configManager.snapshot().config.controlCenter.localProviderUsage === true;
+        if (method === "GET") {
+          const usage = await readProviderUsage(enabled());
+          send(200, { ok: true, usage: usage.enabled && !enabled() ? await readProviderUsage() : {...usage,chatgpt:usage.enabled?getChatGptQuota?.()??null:null} });
+          return;
+        }
+        if (method === "PUT") {
+          authorizeMutation();
+          const body = validateExactObject(await readBody(), ["enabled", "expectedRevision"], "Local provider usage");
+          if (typeof body.enabled !== "boolean" || typeof body.expectedRevision !== "string" ||
+              !/^[a-f0-9]{64}$/u.test(body.expectedRevision)) throw badRequest("Invalid local provider usage setting.");
+          const result = await configManager.setLocalProviderUsage(body.enabled, body.expectedRevision);
+          if (!body.enabled) cancelProviderUsageRead();
+          state.mutationCount += 1;
+          send(200, { ok: true, enabled: body.enabled, ...result });
+          return;
+        }
+      }
+
       if (method === "GET" && pathname === "/api/v1/update") {
         send(200, { ok: true, update: await getUpdateStatus() });
         return;
@@ -465,6 +612,12 @@ export function createEquinoxLocalControlApi({
         return;
       }
 
+      if(method==="POST"&&pathname==="/api/v1/workspace/assistant-project-context"){
+        authorizeMutation();
+        const body=validateExactObject(await readBody(),["projectId"],"Assistant project context");
+        if(!getAssistantProjectContext||typeof body.projectId!=="string"||!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId))throw badRequest("Invalid Assistant project selection.");
+        send(200,{ok:true,project:await getAssistantProjectContext(body.projectId)});return;
+      }
       if (method === "GET" && pathname === "/api/v1/assistant-task") {
         if(typeof getAssistantTask!=="function"){send(503,{ok:false,error:"Assistant task panel is unavailable."});return;}
         send(200,{ok:true,panel:await getAssistantTask()});
@@ -490,6 +643,89 @@ export function createEquinoxLocalControlApi({
         const task = await updateTask(taskRoute.taskId, validateTaskUpdateRequest(await readBody()));
         state.mutationCount += 1;
         send(200, { ok: true, task });
+        return;
+      }
+
+      if(method==="POST"&&taskRoute?.action==="goal"){
+        authorizeMutation();
+        if(typeof updateTaskGoal!=="function"){const error:ControlError=new Error("Goal controls are unavailable.");error.statusCode=503;throw error;}
+        const body=validateExactObject(await readBody(),["action","expectedRevision","expectedGoalRevision","configuration"],"Goal action");
+        if(!["configure","pause","resume","stop"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+          !Number.isSafeInteger(body.expectedGoalRevision)||body.expectedGoalRevision<0)throw badRequest("Invalid goal action.");
+        if(body.action==="configure"){
+          const c=validateExactObject(body.configuration,["objective","reviewer","reviewerModel"],"Goal configuration");
+          if(typeof c.objective!=="string"||!c.objective.trim()||c.objective.length>1600||c.reviewer!==undefined&&typeof c.reviewer!=="boolean"||c.reviewerModel!==undefined&&(c.reviewer!==true||typeof c.reviewerModel!=="string"||!c.reviewerModel.trim()||c.reviewerModel.length>80))throw badRequest("Invalid goal configuration.");
+        }else if(body.configuration!==undefined)throw badRequest("Goal configuration is only allowed when configuring.");
+        const result=await updateTaskGoal(taskRoute.taskId,body);
+        state.mutationCount+=1;send(200,{ok:true,...result});return;
+      }
+
+      if(method==="POST"&&taskRoute?.action==="worker"){
+        authorizeMutation();
+        if(typeof updateTaskWorker!=="function"){const error:ControlError=new Error("Worker controls are unavailable.");error.statusCode=503;throw error;}
+        const body=validateExactObject(await readBody(),["action","expectedRevision","expectedWorkerRevision","expectedAdmissionRevision","text"],"Worker message");
+        if(body.action!=="message"||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+          !Number.isSafeInteger(body.expectedWorkerRevision)||body.expectedWorkerRevision<1||
+          !Number.isSafeInteger(body.expectedAdmissionRevision)||body.expectedAdmissionRevision<1||
+          typeof body.text!=="string"||!body.text.trim()||body.text.length>2400||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(body.text))
+          throw badRequest("Invalid worker message.");
+        const result=await updateTaskWorker(taskRoute.taskId,body);
+        state.mutationCount+=1;send(200,{ok:true,...result});return;
+      }
+
+      if(method==="POST"&&taskRoute?.action==="admission"){
+        authorizeMutation();
+        if(typeof updateTaskAdmission!=="function"){const error:ControlError=new Error("Managed admission controls are unavailable.");error.statusCode=503;throw error;}
+        const body=validateExactObject(await readBody(),["action","expectedRevision","expectedAdmissionRevision"],"Managed admission");
+        if(!["sleep","start"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+           !Number.isSafeInteger(body.expectedAdmissionRevision)||body.expectedAdmissionRevision<0)throw badRequest("Invalid managed admission action.");
+        const result=await updateTaskAdmission(taskRoute.taskId,body);
+        state.mutationCount+=1;send(200,{ok:true,...result});return;
+      }
+
+      if(method==="POST"&&taskRoute?.action==="schedule"){
+        authorizeMutation();
+        if(!updateTaskSchedule)throw Object.assign(new Error("Scheduled tasks are unavailable."),{statusCode:503});
+        const body=validateExactObject(await readBody(),["action","expectedRevision","expectedScheduleRevision","configuration"],"Schedule action");
+        if(!["configure","cancel","pause","resume","run_now"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+          !Number.isSafeInteger(body.expectedScheduleRevision)||body.expectedScheduleRevision<0)throw badRequest("Invalid schedule action.");
+        if(body.action==="configure"){
+          const c=validateExactObject(body.configuration,["localStart","repeat","missed","text","timeZone","intervalHours"],"Schedule configuration");
+          if(typeof c.localStart!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u.test(c.localStart)||
+            (c.timeZone!==undefined&&(typeof c.timeZone!=="string"||!c.timeZone.length||c.timeZone.length>100))||
+            (c.repeat==="hours"?(!Number.isInteger(c.intervalHours)||c.intervalHours<1||c.intervalHours>24):c.intervalHours!==undefined)||
+            !["once","hours","daily","weekdays","weekly"].includes(c.repeat)||!["skip","run-once"].includes(c.missed)||typeof c.text!=="string"||!c.text.trim()||c.text.length>1200)
+            throw badRequest("Invalid schedule configuration.");
+        }else if(body.configuration!==undefined)throw badRequest("Configuration is only allowed when scheduling.");
+        const result=await updateTaskSchedule(taskRoute.taskId,body);
+        state.mutationCount+=1;send(200,{ok:true,...result});return;
+      }
+
+      if(method==="POST"&&taskRoute?.action==="steering"){
+        authorizeMutation();
+        if(typeof updateTaskSteering!=="function"){const error:ControlError=new Error("Steering controls are unavailable.");error.statusCode=503;throw error;}
+        const body=await readBody();
+        if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(key=>!["action","expectedRevision","expectedSteeringRevision","text","itemId"].includes(key))||
+            !["enqueue","cancel"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+            !Number.isSafeInteger(body.expectedSteeringRevision)||body.expectedSteeringRevision<0||
+            (body.action==="enqueue"?(typeof body.text!=="string"||!body.text.trim()||body.text.length>1200||body.itemId!==undefined):
+              (body.text!==undefined||typeof body.itemId!=="string"||!/^steer-[a-z0-9-]{6,80}$/u.test(body.itemId))))throw badRequest("Invalid steering action.");
+        const result=await updateTaskSteering(taskRoute.taskId,body);
+        state.mutationCount+=1;
+        send(200,{ok:true,...result});return;
+      }
+
+      if(method==="POST"&&taskRoute?.action==="human-step/resolve"){
+        authorizeMutation();
+        if(typeof resolveTaskHumanStep!=="function"){const error:ControlError=new Error("Human step controls are unavailable.");error.statusCode=503;throw error;}
+        const body=await readBody();
+        if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(key=>!["stepId","expectedRevision","outcome","note","resume"].includes(key))||
+            typeof body.stepId!=="string"||!/^step-[a-z0-9-]{6,80}$/u.test(body.stepId)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
+            !["done","skipped"].includes(body.outcome)||typeof body.resume!=="boolean"||
+            (body.note!==undefined&&(typeof body.note!=="string"||Buffer.byteLength(body.note,"utf8")>2048)))throw badRequest("Invalid human step resolution.");
+        const result=await resolveTaskHumanStep(taskRoute.taskId,body);
+        state.mutationCount+=1;
+        send(200,{ok:true,...result});
         return;
       }
 
@@ -1022,7 +1258,7 @@ export function createEquinoxLocalControlApi({
     } catch (error) {
       const statusCode = Number.isInteger((error as ControlError)?.statusCode)
         ? (error as ControlError).statusCode!
-        : (error as ControlError)?.code === EQUINOX_LOCAL_CONFIG_ERROR_CODES.revisionConflict || (error as ControlError)?.code === TASK_CAPSULE_ERROR_CODES.revisionConflict || (error as ControlError)?.code === TASK_CAPSULE_ERROR_CODES.terminalRequired
+        : (error as ControlError)?.code === EQUINOX_LOCAL_CONFIG_ERROR_CODES.revisionConflict || (error as ControlError)?.code === TASK_CAPSULE_ERROR_CODES.revisionConflict || (error as ControlError)?.code === TASK_CAPSULE_ERROR_CODES.terminalRequired || ["TASK_ADMISSION_QUEUED","TASK_ADMISSION_BLOCKED"].includes((error as ControlError)?.code??"")
           ? 409
           : (error as ControlError)?.code === TASK_CAPSULE_ERROR_CODES.notFound
             ? 404
@@ -1037,7 +1273,8 @@ export function createEquinoxLocalControlApi({
   // A second permission boundary inside the private IPC server, independent
   // of the renderer and Electron main allowlist. Keep lists synchronized.
 const UI_READ_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task",
+  "/api/v1/workspace/provider-usage",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins", "/api/v1/workspace/connector-refresh",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
@@ -1046,6 +1283,10 @@ const UI_READ_PATHS = new Set([
 ]);
 const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
   POST: new Set([
+    "/api/v1/workspace/connector-refresh",
+    "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change", "/api/v1/workspace/mcp-plugins/dismiss",
+    "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
+    "/api/v1/workspace/assistant-project-context", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
     "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
     "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",
     "/api/v1/update/apply", "/api/v1/uninstall", "/api/v1/folder-picker",
@@ -1057,6 +1298,7 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
     "/api/v1/plugins/brain/search-access", "/api/v1/plugins/brain/sync", "/api/v1/plugins/brain/write-access", "/api/v1/plugins/brain/preferences", "/api/v1/plugins/brain/diagnostics", "/api/v1/plugins/brain/update/plan", "/api/v1/plugins/brain/update/apply", "/api/v1/plugins/brain/lifecycle-access", "/api/v1/plugins/brain/context-review", "/api/v1/plugins/brain/browser-lifecycle-access", "/api/v1/plugins/brain/web/open", "/api/v1/plugins/brain/web/stop",
   ]),
   PUT: new Set([
+    "/api/v1/workspace/provider-usage",
     "/api/v1/config", "/api/v1/turn-budget", "/api/v1/browser/settings",
     "/api/v1/files/import-settings", "/api/v1/integrations/telegram/downloads",
     "/api/v1/integrations/telegram/remote-control", "/api/v1/integrations/telegram",
@@ -1067,7 +1309,7 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
 function allowedDesktopUiOperation(method: string, route: string): boolean {
   if (method === "GET" && (UI_READ_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))) return true;
   if (UI_WRITE_PATHS[method]?.has(route)) return true;
-  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon))?$/u.exec(route);
+  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|schedule))?$/u.exec(route);
   return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
 }
 
