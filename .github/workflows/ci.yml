@@ -74,9 +74,9 @@ jobs:
         run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.13.1
+          node-version: 26.14.0
 
       - name: Plan exact-SHA native artifacts
         id: plan
@@ -146,9 +146,9 @@ jobs:
           if ((git rev-parse HEAD) -ne '${{ needs.main-native-plan.outputs.target-sha }}') { throw 'Main native builder checked out the wrong target SHA' }
 
       - name: Set up native Node.js
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.13.1
+          node-version: 26.14.0
           architecture: ${{ matrix.arch }}
           cache: npm
 
@@ -393,9 +393,9 @@ jobs:
           test "${{ github.ref }}" = 'refs/heads/main'
 
       - name: Install exact Node runtime
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.13.1
+          node-version: 26.14.0
 
       - name: Download four native CI artifacts
         uses: actions/download-artifact@v8.0.2

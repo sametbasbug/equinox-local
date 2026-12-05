@@ -377,7 +377,7 @@ export async function prepareSourceAppHost({
 // Explicit one-shot Source refresh. The existing native lifecycle socket is
 // responsible for quitting the one desktop owner; packaging NEVER runs over
 // a live Electron application or mutates the source checkout.
-async function refreshInstalledSourceElectron(expectedSha: string, installedSha: string) {
+async function refreshInstalledSourceElectron(expectedSha: string, installedSha: string, reportPhase: (phase: string)=>Promise<void> = async () => {}) {
   if (process.platform !== "darwin" || !/^[a-f0-9]{40}$/u.test(expectedSha) || !/^[a-f0-9]{40}$/u.test(installedSha) || process.env.EQUINOX_LOCAL_DESKTOP_OWNER !== "1") {
     throw new Error("Factory refresh requires an authenticated macOS Source desktop owner and exact local SHA.");
   }
@@ -394,11 +394,13 @@ async function refreshInstalledSourceElectron(expectedSha: string, installedSha:
   }
   // Let /api/v1/update/apply finish its HTTP response before the owner quits.
   await sleep(1200);
+  await reportPhase("shutdown-request");
   const shutdown = await requestDesktopUpdateShutdown({homeDir:os.homedir()});
   const ownerPid = "ownerPid" in shutdown ? shutdown.ownerPid : undefined;
   if (typeof ownerPid !== "number" || !Number.isSafeInteger(ownerPid) || ownerPid < 1) throw new Error("Source desktop shutdown owner identity is missing.");
   let stopped = false;
   try {
+    await reportPhase("waiting-for-owner");
     for (let attempt = 0;attempt < 90;attempt++) {
       const processState = await execFile("/bin/ps",["-p",String(ownerPid),"-o","comm="],{timeout:3000}).then(r=>r.stdout.trim()).catch(()=>"");
       const portBusy = await execFile("/usr/sbin/lsof",["-nP","-iTCP:24891","-sTCP:LISTEN","-t"],{timeout:5000}).then(r=>Boolean(r.stdout.trim())).catch((error:NodeJS.ErrnoException)=>{
@@ -415,8 +417,11 @@ async function refreshInstalledSourceElectron(expectedSha: string, installedSha:
     if (await plist("EquinoxLocalSourceSha") !== installedSha) throw new Error("Original installed Source SHA changed before replacement.");
     // The Update button bypasses restart_runtime: synchronize Source Node,
     // tunnel and Peekaboo before rebuilding the exact admitted Source wrapper.
+    await reportPhase("runtime-sync");
     await synchronizeSourceDesktopRuntimes();
+    await reportPhase("package-and-install");
     await prepareSourceAppHost({electronSource:true});
+    await reportPhase("verify-installation");
     if (await plist("EquinoxLocalSourceSha") !== expectedSha || await plist("EquinoxLocalRuntimeRole") !== "source") {
       throw new Error("New Source desktop did not preserve its exact commit and role.");
     }
@@ -435,7 +440,21 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
   if (!refresh && (args.length > 1 || (args.length === 1 && args[0] !== "--electron-source"))) {
     throw new Error("Use prepare-source-app-host [--electron-source] or the exact Source refresh handoff.");
   }
-  const work = refresh ? refreshInstalledSourceElectron(args[1]!, args[2]!) : prepareSourceAppHost({electronSource: args[0] === "--electron-source" });
+  // The detached caller deliberately has no stdio. Retain only the latest
+  // Factory attempt in a private, bounded receipt, never full build output.
+  let phase = "preflight";
+  const report = async (status: string, error?: unknown) => {
+    if (!refresh) return;
+    const receipt = { targetSha: args[1], previousSha: args[2], phase, status, updatedAt: new Date().toISOString(), ...(error ? { error: String(error instanceof Error ? error.message : error).slice(0, 1500) } : {}) };
+    await atomicWrite(path.join(os.homedir(), "Library", "Logs", "Equinox Local", "factory-update.json"), JSON.stringify(receipt) + "\n", 0o600).catch(() => {});
+  };
+  const work = refresh ? (async () => {
+    await report("running");
+    try {
+      await refreshInstalledSourceElectron(args[1]!, args[2]!, async next => { phase = next; await report("running"); });
+      await report("completed");
+    } catch (error) { await report("failed", error); throw error; }
+  })() : prepareSourceAppHost({electronSource: args[0] === "--electron-source" });
   work.then((result) => {
     process.stdout.write(`${JSON.stringify(result)}\n`);
   }).catch((error) => {

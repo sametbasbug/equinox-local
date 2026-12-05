@@ -1,7 +1,7 @@
-export const EQUINOX_LOCAL_NODE_VERSION = "26.13.1";
+export const EQUINOX_LOCAL_NODE_VERSION = "26.14.0";
 export const EQUINOX_LOCAL_DUGITE_VERSION = "2.56.1";
 export const EQUINOX_LOCAL_DUGITE_BUILD = "238326e";
-export const EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION = "0.0.21";
+export const EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION = "0.0.22";
 export const EQUINOX_LOCAL_PEEKABOO_VERSION = "4.9.10";
 export const EQUINOX_LOCAL_WINAPP_VERSION = "0.8.0";
 export const EQUINOX_LOCAL_BUNDLED_WINAPP_SINCE_VERSION = "5.2.1";
@@ -52,26 +52,26 @@ export const DUGITE_DISTRIBUTIONS = Object.freeze({
 export const NODE_DISTRIBUTIONS = Object.freeze({
     "darwin-arm64": Object.freeze({
         filename: `node-v${EQUINOX_LOCAL_NODE_VERSION}-darwin-arm64.tar.gz`,
-        bytes: 58_340_590,
-        sha256: "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735",
+        bytes: 58_318_372,
+        sha256: "1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe",
         fileArchitecture: "arm64",
     }),
     "darwin-x64": Object.freeze({
         filename: `node-v${EQUINOX_LOCAL_NODE_VERSION}-darwin-x64.tar.gz`,
-        bytes: 59_799_324,
-        sha256: "82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f",
+        bytes: 59_814_130,
+        sha256: "beb83702da2b17cef03a9b714ece776ccdc4cc424c21d6403e4f5d12d9a74ce8",
         fileArchitecture: "x86_64",
     }),
     "win32-arm64": Object.freeze({
         filename: `node-v${EQUINOX_LOCAL_NODE_VERSION}-win-arm64.zip`,
-        bytes: 37_036_542,
-        sha256: "181ebe431b90787113a9e4fc80d38ce86d37888a353a0386de44d2872e48cb97",
+        bytes: 36_824_372,
+        sha256: "0ac064b041fe012ca8f95ee97f021f1d9538bb01b891d069a26a1874d1a17c20",
         fileArchitecture: "arm64",
     }),
     "win32-x64": Object.freeze({
         filename: `node-v${EQUINOX_LOCAL_NODE_VERSION}-win-x64.zip`,
-        bytes: 41_166_246,
-        sha256: "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7",
+        bytes: 41_097_160,
+        sha256: "3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c",
         fileArchitecture: "x86_64",
     }),
 });
@@ -79,25 +79,25 @@ export const TUNNEL_CLIENT_DISTRIBUTIONS = Object.freeze({
     "darwin-arm64": Object.freeze({
         assetTag: "darwin-arm64",
         filename: `tunnel-client-v${EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION}-darwin-arm64.zip`,
-        sha256: "353a535d2513f599f9fe7897606e89b3248611453b30203ebddfb6e62fd4f58b",
+        sha256: "85541db39120f94203903ee81dffc941d26b1d26b3106c4c0721f1e1d44f2d6a",
         fileArchitecture: "arm64",
     }),
     "darwin-x64": Object.freeze({
         assetTag: "darwin-amd64",
         filename: `tunnel-client-v${EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION}-darwin-amd64.zip`,
-        sha256: "4aff53fb903374b83284657c39cf940e7cb9cfebfb7b2eb8c2e85da94c583770",
+        sha256: "22a3988cf5f6dd51d122a677fadc95b628256ae176be508919685ca134930b02",
         fileArchitecture: "x86_64",
     }),
     "win32-arm64": Object.freeze({
         assetTag: "windows-arm64",
         filename: `tunnel-client-v${EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION}-windows-arm64.zip`,
-        sha256: "6cb625dbc7a9b0e5dc62e4844bd97f421dd88ec0bd135654c66abccd0aa01a5e",
+        sha256: "f49618f43b273cb58c8bb383ea739c1cf8b0095589091c08befeed51dd4d1ddf",
         fileArchitecture: "arm64",
     }),
     "win32-x64": Object.freeze({
         assetTag: "windows-amd64",
         filename: `tunnel-client-v${EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION}-windows-amd64.zip`,
-        sha256: "2faf80ae62b58485fcef534cd3f78cd8b82e71cb04d14c2a5c73dbb4eb6c575a",
+        sha256: "20dc25781971fdb99e6fe60fcdd154f1f1b49f4159438f5f63bb0e5e685727b1",
         fileArchitecture: "x86_64",
     }),
 });

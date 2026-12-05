@@ -20,9 +20,9 @@ runs:
   using: composite
   steps:
     - name: Set up x64 Node.js for ARM64 cross-package
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@v7.2.0
       with:
-        node-version: 26.13.1
+        node-version: 26.14.0
         architecture: x64
         cache: npm
 
@@ -31,15 +31,15 @@ runs:
       run: |
         if ((node -p "process.platform") -ne 'win32') { throw 'ARM64 lane is not running on Windows' }
         if ((node -p "process.arch") -ne 'x64') { throw 'ARM64 package producer is not running x64 Node' }
-        if ((node --version) -ne 'v26.13.1') { throw 'ARM64 lane Node version drifted' }
+        if ((node --version) -ne 'v26.14.0') { throw 'ARM64 lane Node version drifted' }
 
     - name: Set up .NET SDK
-      uses: actions/setup-dotnet@v6
+      uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: 10.0.x
 
     - name: Cache NuGet packages
-      uses: actions/cache@v6
+      uses: actions/cache@v6.1.0
       with:
         path: ~/.nuget/packages
         key: nuget-${{ runner.os }}-target-arm64-dotnet10-${{ hashFiles('native/windows/**/*.csproj') }}
@@ -48,7 +48,7 @@ runs:
 
     - name: Cache target-native node_modules
       id: node-modules-cache
-      uses: actions/cache@v6
+      uses: actions/cache@v6.1.0
       with:
         path: node_modules
         key: node-modules-v2-${{ runner.os }}-target-arm64-node26-${{ hashFiles('package-lock.json') }}
@@ -79,7 +79,7 @@ runs:
 
     - name: Cache ARM64 Native Messaging launcher
       id: launcher-cache
-      uses: actions/cache@v6
+      uses: actions/cache@v6.1.0
       with:
         path: ${{ runner.temp }}/browser-launcher/win-arm64
         key: browser-launcher-${{ runner.os }}-arm64-msvc-${{ hashFiles('native/windows/equinox-browser-native-host-launcher.cpp') }}
@@ -122,7 +122,7 @@ runs:
     # Exact-key-only cache: native source + target + toolchain.
     - name: Cache source-keyed ARM64 Guardian and Job Object binaries
       id: native-helpers-cache
-      uses: actions/cache@v6
+      uses: actions/cache@v6.1.0
       with:
         path: ${{ runner.temp }}/windows-native-helpers/win-arm64
         key: native-helpers-v2-${{ runner.os }}-win-arm64-dotnet10-msvc-${{ hashFiles('native/windows/EquinoxLocal.Guardian/**', 'native/windows/equinox-local-job-object-helper.cpp', 'native/windows/equinox-local-shell-control.h', 'scripts/release/package-managed-release-windows.mjs', 'native/windows/**/Directory.Build.*', 'global.json') }}
