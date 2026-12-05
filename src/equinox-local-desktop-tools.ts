@@ -270,6 +270,12 @@ export function registerDesktopGatewayTools({
       if(properties[field])result={...result,description:result.description+" Omit the output path for a managed temporary Workspace capture (one-hour retention); use an explicit path outside desktop-screenshots to keep it.",
         inputSchema:{...schema,properties:{...properties,[field]:{...properties[field],description:"Optional explicit durable output path outside desktop-screenshots. Omit for an automatic Workspace capture eligible for cleanup after one hour."}}}};
     }
+    if(isPeekaboo&&tool.name==="see"){
+      const schema=result.inputSchema;
+      const properties=(schema.properties??{}) as Record<string,unknown>;
+      result={...result,description:result.description+" Background window pixels may be stale even with fresh=true (which refreshes the AX tree only). For layout-sensitive validation, foreground=true explicitly focuses the exact PID/window before a new capture. No implicit focus or retry.",
+        inputSchema:{...schema,properties:{...properties,foreground:{type:"boolean",default:false,description:"Focus the exact app_target PID:<number> and window_id once before capturing. Requires a new snapshot; do not reuse an existing snapshot. Changes the foreground window only when true."}}}};
+    }
     if(isPeekaboo&&followupOperations.has(tool.name)){
       const schema=result.inputSchema;
       const properties=(schema.properties??{}) as Record<string,unknown>;
@@ -432,6 +438,15 @@ export function registerDesktopGatewayTools({
         } else {
           assertMutationAllowed(`desktop.${operation}`);
           const args={...(operationArguments??{})};
+          let foregroundCapture=false;
+          if(isPeekaboo&&operation==="see"&&Object.hasOwn(args,"foreground")){
+            if(typeof args.foreground!=="boolean")throw new Error("Desktop see foreground must be a boolean.");
+            foregroundCapture=args.foreground;
+            delete args.foreground;
+            if(foregroundCapture&&(typeof args.app_target!=="string"||!/^PID:[1-9]\d{0,9}$/u.test(args.app_target)||Number(args.app_target.slice(4))>2147483647||
+              !Number.isInteger(args.window_id)||Number(args.window_id)<1||Number(args.window_id)>4294967295||args.snapshot!==undefined))
+              throw new Error("Foreground capture requires exact app_target PID:<number>, window_id and a new snapshot.");
+          }
           let after:Followup|undefined;
           if(Object.hasOwn(args,"after")){
             if(!isPeekaboo||!followupOperations.has(operation))throw new Error("Desktop after is supported only for macOS click, type, press and scroll.");
@@ -448,8 +463,21 @@ export function registerDesktopGatewayTools({
           result = await withMutationLocks(["desktop"], async () => {
             // Validate wrapper before any mutation. The native operation owns
             // its exact target admission and dispatch guards.
-            const toolResult = await callDesktop(operation, args);
-            let normalized = normalizeChromeToolResult(toolResult);
+            let focusReceipt:DesktopMcpResult|undefined;
+            if(foregroundCapture){
+              await assertExplicitOutput(args.path);
+              focusReceipt=normalizeChromeToolResult(await callDesktop("window",{action:"focus",app:args.app_target,window_id:args.window_id}));
+              if(focusReceipt.isError===true||!/^\[ok\] Focused window /u.test(extractTextContent(focusReceipt)))
+                return {...focusReceipt,isError:true,structuredContent:{text:extractTextContent(focusReceipt)+"\n\nExact window focus was not confirmed; capture was not taken. Do not blindly retry the focus."},content:[...(focusReceipt.content??[]),{type:"text",text:"Exact window focus was not confirmed; capture was not taken. Do not blindly retry the focus."}]};
+            }
+            let normalized:DesktopMcpResult;
+            try{normalized=normalizeChromeToolResult(await callDesktop(operation, args));}
+            catch(error){
+              if(!focusReceipt)throw error;
+              const note="Window focus completed, but the subsequent capture was unavailable. Observe the window separately; focus was not repeated.";
+              return {...focusReceipt,isError:true,content:[{type:"text",text:note},...(focusReceipt.content??[])],structuredContent:{text:note+"\n\n"+extractTextContent(focusReceipt)}};
+            }
+            if(focusReceipt)normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Exact window focus completed before capture. The screenshot is a compositor observation; check visible state against the fresh tree when necessary."}]};
             if(after&&normalized.isError!==true){
               try{normalized=await observeAfterAction(normalized,after);}
               catch{

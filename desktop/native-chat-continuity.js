@@ -247,13 +247,19 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             userEpoch: state.userEpoch, assistantTurnKey: state.assistantTurnKey, generationActive: state.generationActive,
             composerReady: state.composerReady, composerEmpty: state.composerEmpty, generationStartedAtMs: generation?.at ?? null };
     }
-    async function submitInserted(expected) {
+    async function submitInserted(expected, verifyBeforeSubmit) {
         // React may not enable the provider send button in the same tick as
         // insertion. Wait for readiness without issuing repeated mutations.
         const workerExpected = { ...expected, worker: true };
         const readyUntil = Math.min(expected.expiresAt - 500, Date.now() + 4000);
         while (Date.now() < readyUntil && alive()) {
             if ((await probe("submitReady", workerExpected))?.performed) {
+                if (verifyBeforeSubmit && !await verifyBeforeSubmit().catch(() => false)) {
+                    const cleared = await probe("discardInsertedDraft", workerExpected);
+                    return cleared?.performed ? "model_not_confirmed" : "ambiguous";
+                }
+                // The exact route/turn/draft and enabled button are rechecked in the
+                // same DOM operation as the click, including after model verification.
                 const result = await probe("submit", workerExpected);
                 // A lost renderer response after the click is ambiguous. Never
                 // clear the draft or repeat the send after that point.
@@ -393,7 +399,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
     }
     void tick();
     return {
-        async sendWorkerText(text, expiresAt, start, savedUrl) {
+        async sendWorkerText(text, expiresAt, start, savedUrl, verifyBeforeSubmit) {
             const refused = { outcome: "not_started" };
             const ambiguous = { outcome: "ambiguous" };
             if (!worker || typeof text !== "string" || !text.trim() || text.length > 4000 || text.includes("\0"))
@@ -417,7 +423,9 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             const inserted = await probe("workerSubmit", expected);
             if (!inserted?.performed)
                 return { ...ambiguous, reason: "draft_insert_uncertain" };
-            const submitted = await submitInserted(expected);
+            const submitted = await submitInserted(expected, verifyBeforeSubmit);
+            if (submitted === "model_not_confirmed")
+                return { ...refused, reason: "model_not_confirmed:before-send" };
             if (submitted === "not_started")
                 return { ...refused, reason: "send_not_ready" };
             if (submitted !== "submitted")

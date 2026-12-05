@@ -101,6 +101,7 @@ export function createNativeWorkerViews(host) {
                 const loadDeadline = pickerDeadline - (command.modelChoice ? 5000 : 0);
                 if (!await Promise.race([entry.loaded, wait(Math.max(0, loadDeadline - Date.now())).then(() => false)]))
                     return { ...refused, reason: "view_load_timeout" };
+                let verifyBeforeSubmit;
                 if (command.modelChoice) {
                     if (pickerDeadline <= Date.now())
                         return { ...refused, reason: "model_not_confirmed:deadline" };
@@ -120,9 +121,16 @@ export function createNativeWorkerViews(host) {
                     const ok = await Promise.race([frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + selectionDeadline + ")").catch(() => "evaluation-failed"), wait(Math.max(0, pickerDeadline - Date.now())).then(() => "evaluation-timeout")]);
                     if (ok !== "confirmed" || frame.isDestroyed() || frame.url !== ORIGIN + "/")
                         return { ...refused, reason: typeof ok === "string" && ["context", "route", "deadline", "composer-not-ready", "composer-not-empty", "evaluation-failed", "evaluation-timeout", "picker", "picker-trigger", "picker-trigger-absent", "picker-trigger-layout", "picker-trigger-excluded", "picker-trigger-ambiguous", "picker-trigger-unproven", "picker-trigger-changed", "picker-context", "picker-unmounted", "picker-closed", "catalog", "choice", "selection", "effort", "close"].includes(ok) ? "model_not_confirmed:" + ok : "model_not_confirmed" };
+                    verifyBeforeSubmit = async () => {
+                        const until = Math.min(command.expiresAt - 4000, Date.now() + 1500);
+                        if (until <= Date.now() || frame.isDestroyed() || frame.url !== ORIGIN + "/")
+                            return false;
+                        const proof = await Promise.race([frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + until + ",true)").catch(() => null), wait(Math.max(0, until - Date.now())).then(() => null)]);
+                        return proof === "confirmed" && !frame.isDestroyed() && frame.url === ORIGIN + "/";
+                    };
                 }
                 attempted = true;
-                const result = await entry.continuity.sendWorkerText(command.text, command.expiresAt, true);
+                const result = await entry.continuity.sendWorkerText(command.text, command.expiresAt, true, undefined, verifyBeforeSubmit);
                 if (result.outcome === "not_started")
                     attempted = false;
                 // An ambiguous send is never repeated or silently discarded. The

@@ -3,7 +3,7 @@
 // Independent bounded projection; never copy raw React objects out of the page.
 // Explicit model/effort requests must be confirmed by provider controls;
 // there is no silent fallback to a different model.
-export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresAt) {
+export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresAt, verifyOnly = false) {
     const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
     const home = () => location.origin === "https://chatgpt.com" && location.pathname === "/" && !location.search && !location.hash;
     const safe = () => home() && Date.now() < expiresAt;
@@ -130,9 +130,9 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
             return "picker-trigger-excluded";
         return eligible.length > 1 ? "picker-trigger-ambiguous" : "picker-trigger-unproven";
     };
-    const ready = () => {
+    const ready = (requireEmpty = true) => {
         const input = composer();
-        return safe() && input && !input.textContent?.trim() && !input.closest("form")?.hasAttribute("data-logged-out") &&
+        return safe() && input && (!requireEmpty || !input.textContent?.trim()) && !input.closest("form")?.hasAttribute("data-logged-out") &&
             !input.closest("form")?.querySelector('span[class*="group/composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="image-preview"]') &&
             ![...document.querySelectorAll('[data-testid="stop-button"]')].some(visible) &&
             !document.querySelector('[data-turn-key],[data-message-author-role="user"]');
@@ -318,6 +318,20 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
                 return "effort";
         }
         return ready() ? "confirmed" : "context";
+    }
+    // After insertion, before any send click, read the exact committed
+    // provider selection again. This path never opens a menu, changes a
+    // preference, or edits the draft. The caller checks the exact draft.
+    if (verifyOnly) {
+        if (!ready(false))
+            return "context";
+        const buttons = trigger();
+        if (buttons.length !== 1)
+            return triggerFailure();
+        if (buttons[0].getAttribute("aria-expanded") === "true" || menu())
+            return "close";
+        const final = pickerState(buttons[0]);
+        return !final || final.label !== modelChoice ? "selection" : effortLevel !== null && final.effort !== effortLevel ? "effort" : "confirmed";
     }
     // Hidden Chromium tabs can suspend the picker exit animation. Limit the
     // override to this native picker and remove it when the operation ends.
