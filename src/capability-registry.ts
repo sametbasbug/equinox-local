@@ -120,7 +120,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     label: "Projects & assets",
     callTool: "files_call",
     openWorldHint: false,
-    usageHint: "For a PNG, JPEG or WebP that already exists on this computer, prefer image_view when the task is visual inspection. Do not use file_export or copy the image into ChatGPT/container merely to inspect it; file_export is for intentional file transfer. If you already have a local path, use it directly. For opaque Task Capsule attachment references, use the exact task-scoped attachment reader only when the task actually needs file contents.",
+    usageHint: "For a PNG, JPEG or WebP that already exists on this computer, prefer image_view when the task is visual inspection. Do not use file_export or copy the image into ChatGPT/container merely to inspect it; file_export is for intentional file transfer. If you already have a local path, use it directly; for an existing PNG screenshot, image_view region and zoom inspect pixels without recapture. For opaque Task Capsule attachment references, use the exact task-scoped attachment reader only when the task actually needs file contents.",
   }),
   browser: Object.freeze({
     label: "Equinox Browser",
@@ -526,7 +526,7 @@ export const HARNESS_INSTRUCTIONS =
   "For long tasks, save a task_checkpoint with objective, completed work and next steps. If more work remains at the end of a turn, set auto_continue=true on the checkpoint, then send a normal final response. " +
   "Update existing tasks with mode=delta and expected_revision, a maintained working context and only newly completed items. On continuation read task_read; use view=full when older detail is needed; use task_resume_fresh when the current conversation needs a fresh chat, and task_finish when done. " +
   "If Brain is connected, use brain_context or brain_search before relevant work and brain_create only for durable authorized facts. " +
-  "Use browser_call for isolated Agent Browser (snapshot, click, fill, open, wait, shutdown) and desktop_call for native UI. Prefer inspect_ui for semantic-only reads, exact-window see with roi for visual regions, and macOS click after for explicit verification or bounded follow-up without replay. Never silently switch to personal Chrome. " +
+  "Use browser_call for isolated Agent Browser (snapshot, click, fill, open, wait, shutdown) and desktop_call for native UI. Prefer inspect_ui for semantic-only reads, exact-window see with roi for visual regions, macOS capture for short visual transitions, and macOS click after for explicit verification or bounded follow-up without replay. Ambiguous macOS actions with exact pid/window_id return an automatic fresh tree. Never silently switch to personal Chrome. " +
   "Use capabilities only for unfamiliar operations or exact schemas; no catalog call is required before a known valid call. Respect runtime permissions, task bindings and Turn Budget.";
 
 const CORE_DIRECT_OPERATIONS = [
@@ -550,8 +550,8 @@ const CORE_CATALOG_OPERATIONS: Record<string, ReadonlySet<string>> = {
     "telegram_send_message", "telegram_send_file", "http_profiles", "authenticated_http_request"]),
 };
 
-function compactDirectResult(operation: string, result: GatewayResult | null | undefined, textResult: (text: string) => unknown): unknown {
-  if (!result || result.isError || !["terminal_exec", "process_wait", "process_logs"].includes(operation)) {
+function compactDirectResult(operation: string, result: GatewayResult | null | undefined, textResult: (text: string) => unknown, detail?:unknown): unknown {
+  if (detail==="full" || !result || result.isError || !["terminal_exec", "process_wait", "process_logs"].includes(operation)) {
     return normalizeGatewayInvocationResult(result, textResult);
   }
   // Only known JSON tool results are transformed. Preserve errors, all output
@@ -562,7 +562,9 @@ function compactDirectResult(operation: string, result: GatewayResult | null | u
   }
   try {
     const payload = JSON.parse(content[0].text);
-    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return normalizeGatewayInvocationResult(result, textResult);
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)||payload.ok===false||
+        (payload.process&&typeof payload.process.exitCode==="number"&&payload.process.exitCode!==0))
+      return normalizeGatewayInvocationResult(result, textResult);
     if (operation === "terminal_exec" && typeof payload.stdout === "string" && typeof payload.stderr === "string") {
       delete payload.combinedOutput;
     }
@@ -723,7 +725,7 @@ export function registerStableCapabilityGateways({
       ...(toolMeta ? { _meta: toolMeta } : {}),
     }, async (input) => runBudgeted(stableDomainDefinitions[domain]!.callTool, { operation, arguments: input as Record<string, unknown> }, async (prepared) => {
       const result = await registry.invoke(domain, operation, prepared.arguments);
-      return compactDirectResult(operation, result as GatewayResult | null | undefined, textResult);
+      return compactDirectResult(operation, result as GatewayResult | null | undefined, textResult,prepared.arguments?.detail);
     }), {
       projectAware: false,
       mutationScopes: [],

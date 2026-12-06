@@ -1058,6 +1058,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         getActiveProjectRoot,
         runtimeEnv: process.env,
         recordEvent: recordRuntimeEvent,
+        onPromoted: rememberNativePromotedProcess,
         textResult,
         errorResult,
     });
@@ -1144,6 +1145,40 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         recordEvent: recordRuntimeEvent,
     });
     const nativeChatChannel = createNativeChatChannel({ assertMutationAllowed: () => agentControl.assertMutationAllowed("native_chat_delivery") });
+    // Presentation-only ownership for promoted terminal receipts. Native tab
+    // correlation is required; neither visible-tab inference nor arbitrary
+    // process IDs from the provider can grant a status subscription.
+    const nativePromotedProcesses = new Map();
+    function rememberNativePromotedProcess(processId) {
+        const requestId = invocationMetricContext.getStore()?.providerRequestId;
+        if (!requestId || nativePromotedProcesses.has(processId))
+            return;
+        const owner = nativeChatChannel.requestOwner(requestId);
+        if (!owner)
+            return;
+        nativePromotedProcesses.set(processId, { instanceId: owner.instanceId, tabId: owner.tabId,
+            conversationId: owner.conversationId, expiresAt: Date.now() + 2 * 60 * 60_000 });
+        while (nativePromotedProcesses.size > 128)
+            nativePromotedProcesses.delete(nativePromotedProcesses.keys().next().value);
+    }
+    function nativePromotedStatus(view) {
+        if (!view)
+            return [];
+        const ids = new Set();
+        for (const [id, owner] of nativePromotedProcesses) {
+            if (owner.expiresAt <= Date.now()) {
+                nativePromotedProcesses.delete(id);
+                continue;
+            }
+            if (owner.instanceId === view.instanceId && owner.tabId === view.state.tabId && owner.conversationId === view.state.conversationId)
+                ids.add(id);
+        }
+        if (!ids.size)
+            return [];
+        return processManager.list().filter((row) => ids.has(row.processId) && row.running === false)
+            .map((row) => ({ processId: row.processId, state: row.spawnError || row.signal || row.exitCode !== 0 ? "failed" : "success",
+            exitCode: Number.isSafeInteger(row.exitCode) ? row.exitCode : null }));
+    }
     // The two explicitly enabled scopes share one bounded, in-memory observation
     // ledger and one optional indexing worker. No prompt content or provider IDs
     // enter the vault, diagnostics or logs. Never resolve a different browser.
@@ -3352,7 +3387,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 ? turnBudgetController.nativeRemainingMs({
                     ...view.state, browserContext: "native", nativeInstanceId: view.instanceId, nativeTabId: view.state.tabId,
                 }) : null;
-            return { ...exchange, budgetRemainingMs };
+            return { ...exchange, budgetRemainingMs, promotedProcessStatus: nativePromotedStatus(view) };
         },
         chat: { ...telegramChatBridgeController, startTaskChat: (input) => startManagedTaskChat(input), deliverText: (input) => deliverManagedTaskChat(input) },
         assertMutationAllowed: (name) => agentControl.assertMutationAllowed(name),

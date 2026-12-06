@@ -24,7 +24,7 @@ function processMatchesTerminalExec(process, spec) {
         process.command === spec.command &&
         sameStringArray(process.args, spec.args));
 }
-export function registerTerminalTools({ platform = process.platform, arch = process.arch, registerTextTool, z, terminalManager, processManager, agentAccess, safeResolve, fsImpl = fs, getActiveProjectId, getActiveProjectName, getActiveProjectRoot, runtimeEnv = process.env, powerShell7StatFile = lstatSync, buildGenericExecutionEnvironmentImpl = buildGenericExecutionEnvironment, now = () => Date.now(), recordEvent = null, textResult, errorResult, } = {}) {
+export function registerTerminalTools({ platform = process.platform, arch = process.arch, registerTextTool, z, terminalManager, processManager, agentAccess, safeResolve, fsImpl = fs, getActiveProjectId, getActiveProjectName, getActiveProjectRoot, runtimeEnv = process.env, powerShell7StatFile = lstatSync, buildGenericExecutionEnvironmentImpl = buildGenericExecutionEnvironment, now = () => Date.now(), recordEvent = null, onPromoted = () => { }, textResult, errorResult, } = {}) {
     const finiteShell = equinoxLocalFiniteShell({ platform, arch, env: runtimeEnv });
     const finiteShellNames = platform === "win32" ? ["powershell", "pwsh", "cmd"] : ["zsh"];
     const finiteDefaultShell = platform === "win32" ? "powershell" : "zsh";
@@ -36,6 +36,27 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
     if (interactiveShellNames.length === 0)
         throw new Error("No interactive shell is configured for this platform.");
     const terminalJsonResult = (value) => textResult(JSON.stringify(value));
+    // A compact successful receipt keeps the actual stdout/stderr, recovery ID
+    // and cursor, but omits the redundant interleaved copy and empty flags.
+    // Full diagnostics remain available explicitly and on failed executions.
+    const execJsonResult = (value, detail) => {
+        if (detail === "full" || value.ok !== true)
+            return terminalJsonResult(value);
+        const compact = { ...value };
+        delete compact.combinedOutput;
+        if (compact.combinedOutputTruncated !== true)
+            delete compact.combinedOutputTruncated;
+        if (compact.combinedOutputDroppedChars === 0)
+            delete compact.combinedOutputDroppedChars;
+        for (const key of ["stdoutTruncated", "stderrTruncated", "stdoutDroppedChars", "stderrDroppedChars", "signal", "spawnError", "stderr"])
+            if (compact[key] === false || compact[key] === 0 || compact[key] === null || compact[key] === "")
+                delete compact[key];
+        if (compact.process && typeof compact.process === "object") {
+            const row = compact.process;
+            compact.process = Object.fromEntries(["processId", "pid", "running", "exitCode", "cursor", "baseCursor", "droppedChars", "outputRetainedUntil"].filter(key => row[key] !== undefined).map(key => [key, row[key]]));
+        }
+        return terminalJsonResult(compact);
+    };
     // Fit the actual escaped JSON before the generic transport can clip it.
     // Snapshot truncation metadata then describes the real returned preview.
     const transportSnapshot = (processId, maxChars) => {
@@ -105,6 +126,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                 .describe("Bu çağrıda tamamlanma için beklenecek süre. Süre dolarsa komut öldürülmez; managed process olarak devam eder."),
             max_output_chars: z.number().int().min(1_000).max(200_000).default(40_000),
             retain_output: z.boolean().default(false).describe("Keep completed output in the bounded process buffer even if not truncated; truncated output is retained automatically."),
+            detail: z.enum(["compact", "full"]).default("compact").describe("Compact success receipts omit duplicate stream output and routine metadata; full keeps the original diagnostic receipt."),
         },
         annotations: {
             title: "Terminal komutu çalıştır",
@@ -113,7 +135,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             idempotentHint: false,
             openWorldHint: true,
         },
-    }, async ({ command, shell = finiteDefaultShell, cwd, wait_ms, max_output_chars, retain_output }) => {
+    }, async ({ command, shell = finiteDefaultShell, cwd, wait_ms, max_output_chars, retain_output, detail = "compact" }) => {
         try {
             if (!agentAccess.terminal) {
                 throw new Error("Terminal erişimi Control Center'da kapalı.");
@@ -138,7 +160,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             if (replayProcess) {
                 const replaySnapshot = transportSnapshot(replayProcess.processId, max_output_chars);
                 if (replaySnapshot.process.running) {
-                    return terminalJsonResult({
+                    return execJsonResult({
                         ok: true,
                         completed: false,
                         promoted: true,
@@ -160,7 +182,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                         stderrDroppedChars: replaySnapshot.stderrDroppedChars,
                         combinedOutputDroppedChars: replaySnapshot.combinedOutputDroppedChars,
                         next: "Sonlu iş için process_wait ile tamamlanmayı bekle; akış çıktısı için process_logs kullan, gerekirse process_stop ile durdur.",
-                    });
+                    }, detail);
                 }
                 promotedExecReplayLeases.delete(execFingerprint);
             }
@@ -199,7 +221,12 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             await recordTerminalExecEvent(projectId, running ? "running" : "completed", snapshot, durationMs);
             if (running) {
                 rememberPromotedExec(execFingerprint, snapshot.process.processId);
-                return terminalJsonResult({
+                // Presentation metadata only; cannot fail the admitted terminal run.
+                try {
+                    onPromoted(snapshot.process.processId);
+                }
+                catch { /* exact ownership may be unavailable */ }
+                return execJsonResult({
                     ok: true,
                     completed: false,
                     promoted: true,
@@ -220,7 +247,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                     stderrDroppedChars: snapshot.stderrDroppedChars,
                     combinedOutputDroppedChars: snapshot.combinedOutputDroppedChars,
                     next: "Sonlu iş için process_wait ile tamamlanmayı bekle; akış çıktısı için process_logs kullan, gerekirse process_stop ile durdur.",
-                });
+                }, detail);
             }
             const shouldRetain = retain_output || snapshot.stdoutTruncated || snapshot.stderrTruncated || snapshot.combinedOutputTruncated;
             const outputRef = shouldRetain ? processManager.retainCompletedOutput(snapshot.process.processId) : null;
@@ -229,7 +256,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                     processId: snapshot.process.processId,
                     remove: true,
                 });
-            return terminalJsonResult({
+            return execJsonResult({
                 ok: !snapshot.process.spawnError && snapshot.process.exitCode === 0,
                 completed: true,
                 promoted: false,
@@ -253,7 +280,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                 stdoutDroppedChars: snapshot.stdoutDroppedChars,
                 stderrDroppedChars: snapshot.stderrDroppedChars,
                 combinedOutputDroppedChars: snapshot.combinedOutputDroppedChars,
-            });
+            }, detail);
         }
         catch (error) {
             return errorResult(error);

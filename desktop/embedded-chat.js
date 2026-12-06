@@ -1066,8 +1066,15 @@ html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(
 ) {
   overflow-x: auto !important;
 }
-html:root[data-equinox-surface="thread"] [data-equinox-message-card] [class*="TableViewport-"] {
-  direction: rtl;
+/* The provider expands structured tables to the viewport using negative
+   wrapper margins and compensating inline-start padding. Our card already
+   removes those margins; retaining the compensation pushes the table right. */
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is([data-d-table-viewport],[class*="TableViewport-"]) {
+  padding-inline: 0 !important;
+  direction: ltr !important;
+}
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] [data-d-component="table"][data-d-column-sizing] {
+  justify-content: flex-start !important;
 }
 html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(table,[role="table"]) {
   box-sizing: border-box !important;

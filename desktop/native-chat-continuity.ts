@@ -303,6 +303,17 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
         ...(Array.isArray(requestEvidence)?{requestEvidence}:{}), ...(reply ? {reply} : {})});
       reply = undefined;
       if (!stopped) {
+        const statuses=result.promotedProcessStatus;
+        if(state&&state.canonicalUrl===routeIdentity(contents.getURL())?.canonicalUrl&&Array.isArray(statuses)&&statuses.length<=128&&statuses.length){
+          // The authenticated private exchange returns only exact native
+          // owner statuses. The provider main world sees no socket or IDs.
+          const safe=statuses.filter((row:unknown)=>row&&typeof row==="object"&&
+            /^proc-[a-zA-Z0-9_-]{6,80}$/u.test(String((row as {processId?:unknown}).processId))&&
+            ["success","failed"].includes(String((row as {state?:unknown}).state))&&
+            ((row as {exitCode?:unknown}).exitCode===null||Number.isSafeInteger((row as {exitCode?:unknown}).exitCode)));
+          if(safe.length)void contents.executeJavaScriptInIsolatedWorld(1002,[{code:
+            "if(location.origin==='https://chatgpt.com'&&location.pathname==="+JSON.stringify(new URL(state.canonicalUrl).pathname)+"){window.__equinoxRunTimeline?.updateProcessStatus("+JSON.stringify(safe)+")}"}]).catch(()=>{});
+        }
         const remaining = result.budgetRemainingMs;
         onBudget(usable() && state?.generationActive && state.canonicalUrl === routeIdentity(contents.getURL())?.canonicalUrl
           && typeof remaining === "number" && Number.isFinite(remaining) && remaining >= 0 && remaining <= 120 * 60_000
