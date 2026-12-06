@@ -173,6 +173,7 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
   let timer: ReturnType<typeof setTimeout> | null = null;
   let generation: {key: string; at: number} | null = null;
   let reply: Receipt | undefined;
+  let lastPromotedDelivery:{signature:string;at:number}|null=null;
   const alive = () => !stopped && !win.isDestroyed() && !contents.isDestroyed();
   const aliveVisible = () => alive() && isVisible() && win.isVisible() && !win.isMinimized();
   const inspectable = () => alive() && !contents.isLoadingMainFrame()
@@ -311,9 +312,17 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
             /^proc-[a-zA-Z0-9_-]{6,80}$/u.test(String((row as {processId?:unknown}).processId))&&
             ["success","failed"].includes(String((row as {state?:unknown}).state))&&
             ((row as {exitCode?:unknown}).exitCode===null||Number.isSafeInteger((row as {exitCode?:unknown}).exitCode)));
-          if(safe.length)void contents.executeJavaScriptInIsolatedWorld(1002,[{code:
-            "if(location.origin==='https://chatgpt.com'&&location.pathname==="+JSON.stringify(new URL(state.canonicalUrl).pathname)+"){window.__equinoxRunTimeline?.updateProcessStatus("+JSON.stringify(safe)+")}"}]).catch(()=>{});
-        }
+          const signature=JSON.stringify([state.canonicalUrl,safe]);
+          // New statuses are delivered immediately. Occasional re-projection
+          // covers a same-route reload or decoration refresh without injecting
+          // identical data on every existing continuity tick.
+          if(safe.length&&(!lastPromotedDelivery||lastPromotedDelivery.signature!==signature||Date.now()-lastPromotedDelivery.at>=5000)){
+            const applied=await contents.executeJavaScriptInIsolatedWorld(1002,[{code:
+              "Boolean(location.origin==='https://chatgpt.com'&&location.pathname==="+JSON.stringify(new URL(state.canonicalUrl).pathname)+
+              "&&window.__equinoxRunTimeline&&(window.__equinoxRunTimeline.updateProcessStatus("+JSON.stringify(safe)+"),true))"}]).catch(()=>false);
+            if(applied===true)lastPromotedDelivery={signature,at:Date.now()};
+          }
+        }else lastPromotedDelivery=null;
         const remaining = result.budgetRemainingMs;
         onBudget(usable() && state?.generationActive && state.canonicalUrl === routeIdentity(contents.getURL())?.canonicalUrl
           && typeof remaining === "number" && Number.isFinite(remaining) && remaining >= 0 && remaining <= 120 * 60_000

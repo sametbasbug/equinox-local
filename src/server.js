@@ -623,11 +623,65 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         arch,
         onEvent: recordRuntimeEvent,
     });
+    const nativePromotedProcesses = new Map();
+    const nativeProcessExitStatus = (row) => ({
+        processId: row.processId, state: row.spawnError || row.signal || row.exitCode !== 0 ? "failed" : "success",
+        exitCode: Number.isSafeInteger(row.exitCode) ? row.exitCode : null,
+    });
+    function observeNativePromotedExit(event) {
+        if (event.component !== "process" || !["process.exited", "process.crashed"].includes(event.type))
+            return;
+        const row = event.details, entry = row && nativePromotedProcesses.get(row.processId);
+        if (entry)
+            entry.status = nativeProcessExitStatus(row);
+    }
     const processManager = createProcessManager({
         platform,
         arch,
-        onEvent: recordRuntimeEvent,
+        onEvent: (event) => {
+            observeNativePromotedExit(event);
+            return recordRuntimeEvent(event);
+        },
     });
+    function rememberNativePromotedProcess(processId) {
+        const requestId = invocationMetricContext.getStore()?.providerRequestId;
+        if (!requestId || nativePromotedProcesses.has(processId))
+            return;
+        const owner = nativeChatChannel.requestOwner(requestId);
+        // The process may have exited between the initial promotion snapshot
+        // and this callback. Inspect once to cover that race.
+        const row = processManager.list().find((item) => item.processId === processId);
+        const at = Date.now();
+        nativePromotedProcesses.set(processId, { requestId: owner ? null : requestId, owner: owner ? { instanceId: owner.instanceId, tabId: owner.tabId,
+                conversationId: owner.conversationId, canonicalUrl: owner.canonicalUrl } : null, bindUntil: at + 10_000, expiresAt: at + 2 * 60 * 60_000,
+            status: row?.running === false ? nativeProcessExitStatus(row) : null });
+        while (nativePromotedProcesses.size > 128)
+            nativePromotedProcesses.delete(nativePromotedProcesses.keys().next().value);
+    }
+    function nativePromotedStatus(view) {
+        if (!view)
+            return [];
+        const statuses = [];
+        const at = Date.now();
+        for (const [id, entry] of nativePromotedProcesses) {
+            if (entry.expiresAt <= at || !entry.owner && entry.bindUntil <= at) {
+                nativePromotedProcesses.delete(id);
+                continue;
+            }
+            if (!entry.owner) {
+                const match = nativeChatChannel.requestOwner(entry.requestId);
+                if (match) {
+                    entry.owner = { instanceId: match.instanceId, tabId: match.tabId, conversationId: match.conversationId, canonicalUrl: match.canonicalUrl };
+                    entry.requestId = null;
+                }
+            }
+            const owner = entry.owner;
+            if (owner && owner.instanceId === view.instanceId && owner.tabId === view.state.tabId && owner.conversationId === view.state.conversationId &&
+                owner.canonicalUrl === view.state.canonicalUrl && entry.status)
+                statuses.push(entry.status);
+        }
+        return statuses;
+    }
     const inspectLocalPort = createLocalPortInspector({
         processManager,
         platform,
@@ -1145,40 +1199,6 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         recordEvent: recordRuntimeEvent,
     });
     const nativeChatChannel = createNativeChatChannel({ assertMutationAllowed: () => agentControl.assertMutationAllowed("native_chat_delivery") });
-    // Presentation-only ownership for promoted terminal receipts. Native tab
-    // correlation is required; neither visible-tab inference nor arbitrary
-    // process IDs from the provider can grant a status subscription.
-    const nativePromotedProcesses = new Map();
-    function rememberNativePromotedProcess(processId) {
-        const requestId = invocationMetricContext.getStore()?.providerRequestId;
-        if (!requestId || nativePromotedProcesses.has(processId))
-            return;
-        const owner = nativeChatChannel.requestOwner(requestId);
-        if (!owner)
-            return;
-        nativePromotedProcesses.set(processId, { instanceId: owner.instanceId, tabId: owner.tabId,
-            conversationId: owner.conversationId, expiresAt: Date.now() + 2 * 60 * 60_000 });
-        while (nativePromotedProcesses.size > 128)
-            nativePromotedProcesses.delete(nativePromotedProcesses.keys().next().value);
-    }
-    function nativePromotedStatus(view) {
-        if (!view)
-            return [];
-        const ids = new Set();
-        for (const [id, owner] of nativePromotedProcesses) {
-            if (owner.expiresAt <= Date.now()) {
-                nativePromotedProcesses.delete(id);
-                continue;
-            }
-            if (owner.instanceId === view.instanceId && owner.tabId === view.state.tabId && owner.conversationId === view.state.conversationId)
-                ids.add(id);
-        }
-        if (!ids.size)
-            return [];
-        return processManager.list().filter((row) => ids.has(row.processId) && row.running === false)
-            .map((row) => ({ processId: row.processId, state: row.spawnError || row.signal || row.exitCode !== 0 ? "failed" : "success",
-            exitCode: Number.isSafeInteger(row.exitCode) ? row.exitCode : null }));
-    }
     // The two explicitly enabled scopes share one bounded, in-memory observation
     // ledger and one optional indexing worker. No prompt content or provider IDs
     // enter the vault, diagnostics or logs. Never resolve a different browser.

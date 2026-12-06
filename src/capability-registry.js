@@ -403,7 +403,7 @@ const CORE_CATALOG_OPERATIONS = {
         "telegram_send_message", "telegram_send_file", "http_profiles", "authenticated_http_request"]),
 };
 function compactDirectResult(operation, result, textResult, detail) {
-    if (detail === "full" || !result || result.isError || !["terminal_exec", "process_wait", "process_logs"].includes(operation)) {
+    if (!result || result.isError || !["terminal_exec", "process_wait", "process_logs"].includes(operation)) {
         return normalizeGatewayInvocationResult(result, textResult);
     }
     // Only known JSON tool results are transformed. Preserve errors, all output
@@ -414,10 +414,10 @@ function compactDirectResult(operation, result, textResult, detail) {
     }
     try {
         const payload = JSON.parse(content[0].text);
-        if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.ok === false ||
-            (payload.process && typeof payload.process.exitCode === "number" && payload.process.exitCode !== 0))
+        if (!payload || typeof payload !== "object" || Array.isArray(payload))
             return normalizeGatewayInvocationResult(result, textResult);
-        if (operation === "terminal_exec" && typeof payload.stdout === "string" && typeof payload.stderr === "string") {
+        const failed = payload.ok === false || (payload.process && typeof payload.process.exitCode === "number" && payload.process.exitCode !== 0);
+        if (detail !== "full" && !failed && operation === "terminal_exec" && typeof payload.stdout === "string" && typeof payload.stderr === "string") {
             delete payload.combinedOutput;
         }
         if (payload.process && typeof payload.process === "object" && !Array.isArray(payload.process)) {

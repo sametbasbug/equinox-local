@@ -206,7 +206,7 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
                         waitMs: first && until === "change" ? wait_ms : 0 });
                     const row = delta.process;
                     const completed = row.running === false;
-                    return { ...delta, ok: true, completed, waitExpired: !completed && delta.nextCursor === cursor && wait_ms > 0,
+                    return { ...delta, ok: true, completed, waitExpired: !completed && wait_ms > 0 && (until === "exit" || delta.nextCursor === cursor),
                         process: compactProcess(row, detail) };
                 }));
             }

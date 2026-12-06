@@ -238,6 +238,8 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     if(status)status.textContent=statusLabel(data.state);
     if(heading)heading.textContent=data.command?"Shell":tr("Result","Sonuç");
     if(waiting)waiting.textContent=tr("Waiting for result…","Sonuç bekleniyor…");
+    const promotionNote=e.row.querySelector(".eq-run-promotion-note");
+    if(promotionNote)promotionNote.textContent=tr("Output preview at promotion; use process_logs for later output.","Arka plana geçişteki çıktı önizlemesi; sonraki çıktı için process_logs kullan.");
     if(footer)footer.textContent=[
       data.truncated?tr("Output truncated","Çıktı kısaltıldı"):"",
       data.exit!==null?tr("Exit ","Çıkış ")+data.exit:"",
@@ -290,12 +292,16 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   }
   function updateProcessStatus(input:unknown){
     if(disposed||!sameRoute()||!Array.isArray(input)||input.length>128)return;
+    let updated=false;
     for(const item of input){
       const id=processIdOf(item?.processId);
       if(!id||!["success","failed"].includes(item?.state)||
         !(item.exitCode===null||Number.isSafeInteger(item.exitCode)))continue;
-      completedProcesses.set(id,{state:item.state,exit:item.exitCode});
+      const previous=completedProcesses.get(id);
+      if(previous&&previous.state===item.state&&previous.exit===item.exitCode)continue;
+      completedProcesses.set(id,{state:item.state,exit:item.exitCode});updated=true;
     }
+    if(!updated)return;
     while(completedProcesses.size>128)completedProcesses.delete(completedProcesses.keys().next().value!);
     for(const e of [...entries.values(),...retained.values()]){
       if(e.status!=="background"||!e.signature)continue;
@@ -310,6 +316,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
         record(e);
       }catch{/* preserve the original background receipt */}
     }
+    reconcileGroups();
   }
   function renderRow(e:Presentation,data:RunData,signature:string,attach:boolean) {
     const command=data.command;
@@ -336,7 +343,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     if(data.stderr)pre("stderr\n"+data.stderr);
     pre(data.error);pre(data.result);
     if(data.processId){
-      const note=document.createElement("div");note.className="eq-run-detail-label";
+      const note=document.createElement("div");note.className="eq-run-detail-label eq-run-promotion-note";
       note.textContent=tr("Output preview at promotion; use process_logs for later output.","Arka plana geçişteki çıktı önizlemesi; sonraki çıktı için process_logs kullan.");
       detail.append(note);
     }
@@ -361,9 +368,12 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       try{
         const data=JSON.parse(raw.signature) as RunData;
         if(data.operation!=="terminal_exec"||data.state==="running"||!data.command)continue;
+        const previousState=data.state;
         applyCompletedProcess(data);
         renderRow(e,data,JSON.stringify(data),false);
         retained.set(key,e);
+        if(previousState!==data.state){delete e.fromDisk;record(e);}
+
       }catch{/* invalid cached presentation */}
     }
     while(retained.size>240){const first=retained.keys().next().value;if(first===undefined)break;const old=retained.get(first);if(old)detach(old);retained.delete(first);}

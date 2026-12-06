@@ -1,6 +1,6 @@
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('AppList','AppLaunch','AppOpen','AppQuit','AppRelaunch','AppFocus','WindowFocus','WindowClose','WindowMinimize','WindowRestore','WindowMaximize','WindowMove','WindowResize','WindowSetBounds')]
+  [ValidateSet('AppList','AppLaunch','AppOpen','AppQuit','AppRelaunch','AppFocus','WindowFocus','WindowClose','WindowMinimize','WindowRestore','WindowMaximize','WindowMove','WindowResize','WindowSetBounds','WindowCapture')]
   [string]$Mode,
   [string]$Name = '',
   [int]$TargetPid = 0,
@@ -9,7 +9,14 @@ param(
   [int]$X = 0,
   [int]$Y = 0,
   [int]$Width = 0,
-  [int]$Height = 0
+  [int]$Height = 0,
+  [string]$OutputDirectory = '',
+  [ValidateRange(1,10)][int]$DurationSeconds = 3,
+  [ValidateRange(1,15)][int]$SampleFps = 10,
+  [ValidateRange(320,1440)][int]$ResolutionCap = 960,
+  [ValidateRange(2,12)][int]$MaxFrames = 8,
+  [ValidateRange(0,100)][int]$ThresholdPercent = 1,
+  [switch]$CaptureForeground
 )
 
 $ErrorActionPreference = 'Stop'
@@ -142,7 +149,176 @@ function Quit-Apps([bool]$ForceKill) {
   return [pscustomobject]@{ ok = $true; action = 'quit'; force = $ForceKill; requested = $requested; matched = $targets.Count; stillRunning = $stillRunning }
 }
 
+# Compile the capture sampler only when requested. One native capture loop
+# avoids starting a new winapp/PowerShell process for every image.
+function Capture-Window {
+  if ([string]::IsNullOrWhiteSpace($Hwnd) -or [string]::IsNullOrWhiteSpace($OutputDirectory)) { throw 'Capture requires an exact HWND and output directory.' }
+  $handle = Resolve-WindowHandle
+  Add-Type -AssemblyName System.Drawing
+  Add-Type -ReferencedAssemblies @('System.dll','System.Core.dll','System.Drawing.dll') -TypeDefinition @"
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Threading;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public static class EquinoxWindowCapture {
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+  public sealed class Frame {
+    public string file { get; set; }
+    public int timestampMs { get; set; }
+    public double changePercent { get; set; }
+    public int width { get; set; }
+    public int height { get; set; }
+  }
+  public sealed class Result {
+    public string engine { get; set; }
+    public int pid { get; set; }
+    public string window { get; set; }
+    public int durationMs { get; set; }
+    public int requestedFps { get; set; }
+    public double sampledFps { get; set; }
+    public int framesSampled { get; set; }
+    public int framesDiffFiltered { get; set; }
+    public int framesOmittedAtCap { get; set; }
+    public string contactSheet { get; set; }
+    public List<Frame> frames { get; set; }
+    public List<string> warnings { get; set; }
+  }
+  static uint Owner(IntPtr h) {
+    uint pid;
+    if (!IsWindow(h) || GetWindowThreadProcessId(h, out pid)==0 || pid==0) throw new InvalidOperationException("Capture window no longer exists.");
+    return pid;
+  }
+  static void Check(IntPtr h, uint pid, long start, bool foreground) {
+    if (Owner(h)!=pid || !IsWindowVisible(h) || IsIconic(h)) throw new InvalidOperationException("Capture window identity or visibility changed.");
+    using (Process p=Process.GetProcessById((int)pid)) {
+      if (p.StartTime.ToUniversalTime().Ticks!=start) throw new InvalidOperationException("Capture process identity changed.");
+    }
+    if (foreground && GetForegroundWindow()!=h) throw new InvalidOperationException("Target is no longer the foreground window.");
+  }
+  static void Save(Bitmap b, string filename) {
+    using (FileStream f=new FileStream(filename,FileMode.CreateNew,FileAccess.Write,FileShare.None)) b.Save(f,ImageFormat.Png);
+  }
+  static double Difference(Bitmap a, Bitmap b) {
+    if (a==null) return 100;
+    int count=0;
+    for(int y=0;y<64;y++) for(int x=0;x<64;x++) {
+      Color c=a.GetPixel(x,y),d=b.GetPixel(x,y);
+      if (Math.Abs(c.R-d.R)+Math.Abs(c.G-d.G)+Math.Abs(c.B-d.B)>30) count++;
+    }
+    return 100.0*count/4096.0;
+  }
+  public static Result Run(IntPtr h,string directory,int seconds,int fps,int cap,int maxFrames,int threshold,bool foreground) {
+    SetProcessDPIAware();
+    uint pid=Owner(h); long start;
+    using(Process p=Process.GetProcessById((int)pid)) start=p.StartTime.ToUniversalTime().Ticks;
+    Check(h,pid,start,foreground);
+    directory=Path.GetFullPath(directory);
+    Directory.CreateDirectory(directory);
+    if ((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0 || Directory.GetFileSystemEntries(directory).Length!=0)
+      throw new InvalidOperationException("Capture output must be an empty non-reparse directory.");
+    Result result=new Result {
+      engine=foreground?"win32-foreground-region":"win32-print-window",pid=(int)pid,window="0x"+h.ToInt64().ToString("X"),
+      requestedFps=fps,frames=new List<Frame>(),warnings=new List<string>(),contactSheet="contact.png"
+    };
+    if(foreground) result.warnings.Add("Foreground screen-region capture can include visible overlays; capture stops if foreground ownership changes.");
+    else result.warnings.Add("PrintWindow is application-dependent; stale or blank pixels are possible. No-motion is not proof that the UI did not change.");
+    Stopwatch clock=Stopwatch.StartNew();
+    Bitmap previous=null;
+    try {
+      while (clock.ElapsedMilliseconds<seconds*1000 && result.framesSampled<seconds*fps) {
+        Check(h,pid,start,foreground);
+        RECT r;
+        if (!GetWindowRect(h,out r)) throw new InvalidOperationException("Window bounds are unavailable.");
+        int w=r.Right-r.Left, height=r.Bottom-r.Top;
+        if(w<1 || height<1 || w>8192 || height>8192 || (long)w*height>20000000) throw new InvalidOperationException("Window exceeds capture pixel budget.");
+        int timestamp=(int)clock.ElapsedMilliseconds;
+        using (Bitmap full=new Bitmap(w,height,PixelFormat.Format32bppRgb)) {
+          using (Graphics g=Graphics.FromImage(full)) {
+            if(foreground) g.CopyFromScreen(r.Left,r.Top,0,0,new Size(w,height),CopyPixelOperation.SourceCopy);
+            else {
+              IntPtr dc=g.GetHdc();
+              try { if(!PrintWindow(h,dc,2)) throw new InvalidOperationException("PrintWindow failed; no other screen was captured."); }
+              finally {g.ReleaseHdc(dc);}
+            }
+          }
+          Check(h,pid,start,foreground);
+          result.framesSampled++;
+          using (Bitmap thumb=new Bitmap(full,64,64)) {
+            double diff=Difference(previous,thumb);
+            if(previous==null || threshold==0 || diff>=threshold) {
+              if(result.frames.Count<maxFrames) {
+                double scale=Math.Min(1.0,(double)cap/Math.Max(w,height));
+                int sw=Math.Max(1,(int)Math.Round(w*scale)),sh=Math.Max(1,(int)Math.Round(height*scale));
+                string file=String.Format("keep-{0:0000}.png",result.frames.Count+1);
+                using(Bitmap sized=new Bitmap(full,sw,sh)) Save(sized,Path.Combine(directory,file));
+                result.frames.Add(new Frame{file=file,timestampMs=timestamp,changePercent=Math.Round(diff,2),width=sw,height=sh});
+                if(previous!=null) previous.Dispose();
+                previous=new Bitmap(thumb);
+              } else result.framesOmittedAtCap++;
+            } else result.framesDiffFiltered++;
+          }
+        }
+        int remaining=(int)Math.Min(seconds*1000-clock.ElapsedMilliseconds,(timestamp+1000.0/fps)-clock.ElapsedMilliseconds);
+        if(remaining>0)Thread.Sleep(remaining);
+      }
+    } finally {if(previous!=null)previous.Dispose();}
+    result.durationMs=(int)clock.ElapsedMilliseconds;
+    result.sampledFps=Math.Round(result.framesSampled*1000.0/Math.Max(1,result.durationMs),2);
+    if(result.frames.Count==0)throw new InvalidOperationException("No window frame captured.");
+    if(result.sampledFps<fps*0.8)result.warnings.Add("Actual sampling cadence fell below 80% of requested FPS.");
+    if(result.framesOmittedAtCap>0)result.warnings.Add("Frame cap reached; later changed samples were omitted.");
+    if(result.frames.Count==1)result.warnings.Add("Only one frame kept; visual changes may be below threshold or missed between samples.");
+    int cols=Math.Min(4,result.frames.Count),rows=(result.frames.Count+cols-1)/cols;
+    using(Bitmap sheet=new Bitmap(cols*240,rows*165,PixelFormat.Format24bppRgb)) {
+      using(Graphics g=Graphics.FromImage(sheet)) {
+        g.Clear(Color.White);
+        for(int i=0;i<result.frames.Count;i++) {
+          Frame frame=result.frames[i]; int x=(i%cols)*240,y=(i/cols)*165;
+          using(Image image=Image.FromFile(Path.Combine(directory,frame.file))) {
+            double scale=Math.Min(230.0/image.Width,140.0/image.Height);
+            g.DrawImage(image,x+5,y+5,(int)(image.Width*scale),(int)(image.Height*scale));
+          }
+          g.DrawString(frame.timestampMs+" ms",SystemFonts.DefaultFont,Brushes.Black,x+5,y+145);
+        }
+      }
+      Save(sheet,Path.Combine(directory,result.contactSheet));
+    }
+    return result;
+  }
+}
+"@
+  # Validate the destination before an optional foreground mutation.
+  if (Test-Path -LiteralPath $OutputDirectory) {
+    $directoryItem = Get-Item -LiteralPath $OutputDirectory
+    if (-not $directoryItem.PSIsContainer -or ($directoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or @(Get-ChildItem -LiteralPath $OutputDirectory -Force).Count -ne 0) {
+      throw 'Capture output must be an empty non-reparse directory.'
+    }
+  }
+  if ($CaptureForeground.IsPresent) { [void](Focus-Window $handle) }
+  $result = [EquinoxWindowCapture]::Run($handle,$OutputDirectory,$DurationSeconds,$SampleFps,$ResolutionCap,$MaxFrames,$ThresholdPercent,$CaptureForeground.IsPresent)
+  # Match the existing macOS capture artifact names, without a second video engine.
+  $json = $result | ConvertTo-Json -Compress -Depth 7
+  $file = [IO.File]::Open((Join-Path $OutputDirectory 'metadata.json'),[IO.FileMode]::CreateNew)
+  try { $bytes = [Text.Encoding]::UTF8.GetBytes($json); $file.Write($bytes,0,$bytes.Length) } finally { $file.Dispose() }
+  [Console]::Out.Write($json)
+}
+
 switch ($Mode) {
+  'WindowCapture' { Capture-Window }
   'AppList' {
     $items = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Sort-Object ProcessName, Id | ForEach-Object {
       [pscustomobject]@{ name = $_.ProcessName; pid = $_.Id; title = $_.MainWindowTitle; window = (Format-Hwnd $_.MainWindowHandle) }

@@ -239,11 +239,24 @@ export function registerImageViewTools({ registerRawTool, z, fullFileAccess, fil
                 throw new Error("PNG region exceeds the decode or output pixel budget; select a smaller region.");
             const source = PNG.sync.read(buffer, { checkCRC: true });
             const output = new PNG({ width: outWidth, height: outHeight });
-            for (let row = 0; row < outHeight; row++) {
-                const srcRow = (y + Math.floor(row / zoom)) * source.width;
-                for (let col = 0; col < outWidth; col++) {
-                    const src = (srcRow + x + Math.floor(col / zoom)) * 4;
-                    source.data.copy(output.data, (row * outWidth + col) * 4, src, src + 4);
+            for (let row = 0; row < height; row++) {
+                const srcStart = ((y + row) * source.width + x) * 4;
+                const dstStart = row * zoom * outWidth * 4;
+                if (zoom === 1)
+                    source.data.copy(output.data, dstStart, srcStart, srcStart + width * 4);
+                else {
+                    for (let col = 0; col < width; col++) {
+                        const src = srcStart + col * 4;
+                        for (let repeat = 0; repeat < zoom; repeat++) {
+                            const dst = dstStart + (col * zoom + repeat) * 4;
+                            output.data[dst] = source.data[src];
+                            output.data[dst + 1] = source.data[src + 1];
+                            output.data[dst + 2] = source.data[src + 2];
+                            output.data[dst + 3] = source.data[src + 3];
+                        }
+                    }
+                    for (let repeat = 1; repeat < zoom; repeat++)
+                        output.data.copy(output.data, dstStart + repeat * outWidth * 4, dstStart, dstStart + outWidth * 4);
                 }
             }
             const encoded = PNG.sync.write(output);
