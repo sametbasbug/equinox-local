@@ -1057,6 +1057,8 @@ html:root[data-equinox-surface] [data-equinox-picker-pair] {
   min-width: 0 !important;
 }
 html:root[data-equinox-surface] [data-equinox-picker-pair] > :is(button[data-equinox-model-picker],button[data-equinox-effort-picker]) {
+  appearance: none !important;
+  -webkit-appearance: none !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
@@ -1072,6 +1074,7 @@ html:root[data-equinox-surface] [data-equinox-picker-pair] > :is(button[data-equ
   border: 0 !important;
   border-radius: 7px !important;
   background: transparent !important;
+  box-shadow: none !important;
   color: var(--eq-muted) !important;
   font: inherit;
   font-size: 14px !important;
@@ -1088,13 +1091,16 @@ html:root[data-equinox-surface] [data-equinox-picker-pair] > :is(button[data-equ
 html:root[data-equinox-surface] [data-equinox-picker-pair] > :is(button[data-equinox-model-picker],button[data-equinox-effort-picker]):focus-visible { outline: 2px solid var(--eq-user-accent); outline-offset: 1px; }
 html:root[data-equinox-surface] [data-equinox-picker-pair] > :is(button[data-equinox-model-picker],button[data-equinox-effort-picker]):disabled { opacity: .5; cursor: default; }
 html:root[data-equinox-surface] button[data-equinox-model-picker]::after {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: translateY(-1px) rotate(45deg);
-  flex: 0 0 auto;
+  content: "" !important;
+  display: block !important;
+  box-sizing: border-box !important;
+  width: 6px !important;
+  height: 6px !important;
+  border: 0 !important;
+  border-right: 1.5px solid currentColor !important;
+  border-bottom: 1.5px solid currentColor !important;
+  transform: translateY(-1px) rotate(45deg) !important;
+  flex: 0 0 auto !important;
 }
 html:root[data-equinox-surface] form[data-chatgpt-composer] :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
   background: var(--eq-editor) !important;
