@@ -1640,13 +1640,13 @@ const continuityBridge = nativeChatChannel.adapt(equinoxBrowserBridge,()=>invoca
 
 // Reuse this invocation's existing turn probe. Never infer task ownership
 // from a tool argument, project, title, recency or stale cached observation.
-async function associateObservedTask(browserContext:string,target:RuntimeBoundary,snapshot:RuntimeBoundary){
+async function associateObservedTask(browserContext:string,target:RuntimeBoundary,snapshot:RuntimeBoundary,nativeInstanceId?:string){
   const metric=invocationMetricContext.getStore();
   if(!metric||target?.generationActive!==true||typeof target.userEpoch!=="string"||!target.userEpoch||
     typeof target.assistantTurnKey!=="string"||!target.assistantTurnKey||
     !Number.isSafeInteger(target.generationStartedAtMs)||target.generationStartedAtMs<=0||target.generationStartedAtMs>Date.now())return;
   try{
-    const native=browserContext==="native"?nativeChatChannel.current():null;
+    const native=browserContext==="native"?nativeChatChannel.current(nativeInstanceId):null;
     const before=snapshot?.contexts?.[browserContext];
     const instanceId=native?.instanceId??before?.extension?.instanceId??before?.host?.instanceId;
     const binding={browserContext,browserInstanceId:instanceId,tabId:target.tabId,conversationId:target.conversationId,canonicalUrl:target.canonicalUrl};
@@ -1654,8 +1654,8 @@ async function associateObservedTask(browserContext:string,target:RuntimeBoundar
     const matches=(await taskCapsuleStore.findBoundTasks(binding)).filter((task:RuntimeBoundary)=>task.status==="active");
     if(matches.length!==1)return;
     if(browserContext==="native"){
-      const current=nativeChatChannel.current();
-      if(!current?.viewVisible||current.instanceId!==instanceId||current.state.tabId!==binding.tabId||
+      const current=nativeChatChannel.current(nativeInstanceId);
+      if(!current||current.instanceId!==instanceId||current.state.tabId!==binding.tabId||
         current.state.conversationId!==binding.conversationId||current.state.canonicalUrl!==binding.canonicalUrl||
         current.state.generationActive!==true||current.state.userEpoch!==target.userEpoch||
         current.state.assistantTurnKey!==target.assistantTurnKey||current.state.generationStartedAtMs!==target.generationStartedAtMs)return;
@@ -1670,11 +1670,43 @@ async function associateObservedTask(browserContext:string,target:RuntimeBoundar
   }catch{/* unknown, stale or ambiguous observations remain unattributed */}
 }
 
-async function resolveTurnBudgetIdentity() {
+async function resolveTurnBudgetIdentity(requestId:string|null=null) {
+  // Authenticated MCP request IDs observed in each native ChatGPT stream map
+  // a tool invocation to its exact Assistant tab. Prefer this evidence before
+  // consulting the visible tab or any global single-turn fallback.
+  if(requestId){
+    const owner=nativeChatChannel.requestOwner(requestId);
+    if(owner){
+      const view=nativeChatChannel.current(owner.instanceId);
+      if(!view||view.worker!==(owner.worker===true)||view.reviewer!==(owner.reviewer===true)||
+        view.state.tabId!==owner.tabId||view.state.conversationId!==owner.conversationId||
+        view.state.canonicalUrl!==owner.canonicalUrl)return {status:"ambiguous"};
+      if(!owner.userEpoch||!owner.assistantTurnKey||!Number.isSafeInteger(owner.generationStartedAtMs)||
+        owner.generationStartedAtMs<=0||Date.now()-owner.generationStartedAtMs>2*60*60_000)return {status:"ambiguous"};
+      // The request may finish after another turn has started in the same tab.
+      // Use the turn identity captured with this request ID, never the latest
+      // DOM turn currently visible in that WebContents.
+      const target={...view.state,userEpoch:owner.userEpoch,assistantTurnKey:owner.assistantTurnKey,
+        generationStartedAtMs:owner.generationStartedAtMs,generationActive:true};
+      const snapshot=equinoxBrowserBridge.snapshot();
+      await associateObservedTask("native",target,snapshot,view.instanceId);
+      return {...target,browserContext:"native",nativeInstanceId:view.instanceId,nativeTabId:owner.tabId};
+    }
+    // A request ID whose previously observed native ownership became
+    // contradictory must not fall through to an unrelated active tab.
+    if(nativeChatChannel.requestRole(requestId))return {status:"ambiguous"};
+  }
+
+  // Do not probe a global browser context while any native tab is generating:
+  // without an exact request owner, that call cannot be attributed safely.
+  const activeNativeViews=nativeChatChannel.views().filter(view=>view.state.generationActive
+    && (view.state.userEpoch||view.state.assistantTurnKey));
+  if(activeNativeViews.length>0)return {status:"ambiguous"};
+
   const snapshot = equinoxBrowserBridge.snapshot();
-  const candidates = [];
+  const candidates:RuntimeBoundary[] = [];
   const explicitPins: Array<{ browserContext: string; resolved: RuntimeBoundary }> = [];
-  const idleContexts = [];
+  const idleContexts:string[] = [];
   let browserProbeUncertain = false;
   for (const browserContext of ["agent", "user"]) {
     if (!snapshot?.contexts?.[browserContext]?.ready) continue;
@@ -1689,71 +1721,46 @@ async function resolveTurnBudgetIdentity() {
       }
       const target = resolved?.target;
       if (resolved?.status === "ready" && target?.generationActive && (target.userEpoch || target.assistantTurnKey)) {
-        candidates.push({ browserContext, target });
+        const context=snapshot.contexts[browserContext];
+        candidates.push({...target,browserContext,browserInstanceId:context?.extension?.instanceId??context?.host?.instanceId??null});
       } else if (resolved?.status === "idle") {
         idleContexts.push(browserContext);
-      } else { browserProbeUncertain = true; }
+      } else {
+        browserProbeUncertain = true;
+      }
     } catch {
       browserProbeUncertain = true;
       // Turn Budget keeps its last safe state when Browser probing is temporarily unavailable.
     }
   }
-  // An explicit popup pin on either browser takes precedence over automatic
-  // discovery in both profiles. A pinned idle tab must never fall back to an
-  // unrelated generating test conversation in the other browser context.
+  // Explicit Auto Continue pins retain their established precedence. An idle
+  // pin only retires that context; it must not erase unrelated native tabs.
   if (explicitPins.length > 0) {
-    if (explicitPins.length !== 1) return { status: "idle", pinned: true, idleContexts: ["agent", "user"] }; // competing pins: fail closed
+    if (explicitPins.length !== 1) return { status: "ambiguous" };
     const { browserContext, resolved } = explicitPins[0]!;
     const target = resolved?.target;
     if (resolved?.status === "ready" && target?.generationActive
       && (target.userEpoch || target.assistantTurnKey)) {
       observeBrainBrowserTurn(browserContext,target);
-      const nativeObservation=nativeChatChannel.current();
-      if(!browserProbeUncertain&&candidates.length===0&&!nativeObservation?.state.generationActive&&
-        (!nativeChatChannel.status().viewVisible||nativeObservation))
+      if(!browserProbeUncertain&&candidates.length===0)
         await associateObservedTask(browserContext,target,snapshot);
-      return {
-        browserContext,
-        conversationId: target.conversationId ?? null,
-        userEpoch: target.userEpoch ?? null,
-        assistantTurnKey: target.assistantTurnKey,
-        generationStartedAtMs: target.generationStartedAtMs ?? null,
-        title: target.title ?? "ChatGPT",
-      };
+      const context=snapshot?.contexts?.[browserContext];
+      return {...target,browserContext,browserInstanceId:context?.extension?.instanceId??context?.host?.instanceId??null};
     }
-    // Even a draft on the pinned tab must not keep the previous active
-    // conversation's timer or fall back to another browser profile.
-    return { status: "idle", pinned: true, idleContexts: ["agent", "user"] };
+    return { status: "idle", pinned: true, idleContexts: [browserContext] };
   }
-  const nativeView = nativeChatChannel.current();
-  const native = nativeView?.state;
-  if (native?.generationActive && (native.userEpoch || native.assistantTurnKey)) candidates.push({browserContext: "native", target: native});
-  else if (native || nativeChatChannel.status().viewVisible) idleContexts.push("native");
-  const selected = candidates.length === 1 ? candidates[0] : null;
-  if (!selected) {
-    return idleContexts.length > 0
-      ? { status: "idle", idleContexts }
-      : null;
-  }
-  if(!browserProbeUncertain){
-    observeBrainBrowserTurn(selected.browserContext,selected.target);
-    if(!nativeChatChannel.status().viewVisible||nativeView)await associateObservedTask(selected.browserContext,selected.target,snapshot);
-  }
-  return {
-    browserContext: selected.browserContext,
-    conversationId: selected.target.conversationId ?? null,
-    userEpoch: selected.target.userEpoch ?? null,
-    assistantTurnKey: selected.target.assistantTurnKey,
-    generationStartedAtMs: selected.target.generationStartedAtMs ?? null,
-    title: selected.target.title ?? "ChatGPT",
-    ...(selected.browserContext === "native" && nativeView ? {
-      nativeInstanceId: nativeView.instanceId, nativeTabId: nativeView.state.tabId,
-      nativeMatchEligible: nativeView.viewVisible && !browserProbeUncertain,
-    } : {}),
-  };
-}
 
+  if(candidates.length===1&&!browserProbeUncertain){
+    const selected=candidates[0]!;
+    observeBrainBrowserTurn(selected.browserContext,selected);
+    await associateObservedTask(selected.browserContext,selected,snapshot);
+    return selected;
+  }
+  if(candidates.length>1||browserProbeUncertain)return {status:"ambiguous"};
+  return idleContexts.length>0?{status:"idle",idleContexts}:null;
+}
 const turnBudgetController:RuntimeBoundary = createTurnBudgetController({
+  getRequestId:()=>invocationMetricContext.getStore()?.providerRequestId??null,
   resolveTurnIdentity: resolveTurnBudgetIdentity,
 });
 await turnBudgetController.initialize();
@@ -3759,7 +3766,10 @@ const cliBridge = createEquinoxLocalCliBridge({
     if(envelope.worker!==true)observeBrainNativeTurn(view);
     // Private authenticated exchange only; the general status and remote
     // provider never receive the conversation/turn identity or budget value.
-    const budgetRemainingMs = envelope.worker!==true && view?.viewVisible && view.state.generationActive
+    // Each native WebContents reports its own observed turn, including hidden
+    // tabs. The private reply is consumed only by that exact tab's continuity
+    // loop; visibility controls display, not timer ownership.
+    const budgetRemainingMs = view
       ? turnBudgetController.nativeRemainingMs({
         ...view.state, browserContext: "native", nativeInstanceId: view.instanceId, nativeTabId: view.state.tabId,
       }) : null;

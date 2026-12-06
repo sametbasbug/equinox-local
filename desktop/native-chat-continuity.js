@@ -237,7 +237,8 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             generation = null;
             return null;
         }
-        const turnKey = state.userEpoch || state.assistantTurnKey;
+        const turnKey = state.userEpoch || state.assistantTurnKey
+            ? JSON.stringify([state.userEpoch, state.assistantTurnKey]) : null;
         const key = turnKey ? JSON.stringify([route.conversationId, turnKey]) : null;
         if (!state.generationActive || !key)
             generation = null;
@@ -366,8 +367,8 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             }
             // Only metadata from the exact currently observed provider route is
             // projected through the existing authenticated shell exchange.
-            const requestEvidence = state && state.conversationId === routeIdentity(contents.getURL())?.conversationId
-                ? await contents.executeJavaScript("window.__equinoxNativeRequestEvidence?.(" + JSON.stringify(state.conversationId) + ") ?? []").catch(() => [])
+            const requestEvidence = state?.generationActive && state.conversationId === routeIdentity(contents.getURL())?.conversationId
+                ? await contents.executeJavaScript("window.__equinoxNativeRequestEvidence?.(" + JSON.stringify(state.conversationId) + "," + JSON.stringify(state.generationStartedAtMs) + ") ?? []").catch(() => [])
                 : [];
             const result = await exchangeNativeChat({ instanceId, viewVisible: aliveVisible(), state, ...(worker ? { worker: true, reviewer } : {}),
                 ...(Array.isArray(requestEvidence) ? { requestEvidence } : {}), ...(reply ? { reply } : {}) });

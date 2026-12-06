@@ -1,9 +1,13 @@
 import { normalizeProviderRequestId } from "./mcp-http-ingress.js";
 
-type Owner = { instanceId:string; tabId:number; conversationId:string; canonicalUrl:string;worker?:boolean;reviewer?:boolean };
+type Owner = {
+  instanceId:string; tabId:number; conversationId:string; canonicalUrl:string;
+  userEpoch:string; assistantTurnKey:string; generationStartedAtMs:number;
+  worker?:boolean; reviewer?:boolean;
+};
 type Evidence = Owner & { observedAt:number };
 type Entry = { owner:Evidence|null; expiresAt:number; restricted:boolean;reviewer:boolean };
-const TTL = 15*60_000;
+const TTL = 2*60*60_000;
 const MAX = 512;
 
 export function providerRequestIdFromExtra(extra:unknown):string|null {
@@ -28,7 +32,10 @@ export function createNativeRequestCorrelation(now=Date.now){
     for(const row of input){
       if(!row||typeof row!=="object"||row.conversationId!==owner.conversationId||
         typeof row.requestId!=="string"||normalizeProviderRequestId(row.requestId)!==row.requestId||
-        !Number.isSafeInteger(row.observedAt)||row.observedAt>now()||now()-row.observedAt>=TTL)continue;
+        !Number.isSafeInteger(row.observedAt)||row.observedAt>now()||now()-row.observedAt>=TTL||
+        typeof owner.userEpoch!=="string"||!owner.userEpoch||typeof owner.assistantTurnKey!=="string"||!owner.assistantTurnKey||
+        !Number.isSafeInteger(owner.generationStartedAtMs)||owner.generationStartedAtMs<=0||
+        row.observedAt<owner.generationStartedAtMs-2_000)continue;
       const existing=entries.get(row.requestId);
       if(existing){
         // Ambiguous ownership cannot authorize a privileged action. Preserve
@@ -38,7 +45,10 @@ export function createNativeRequestCorrelation(now=Date.now){
         existing.reviewer||=owner.reviewer===true;
         if(existing.owner&&(existing.owner.conversationId!==owner.conversationId||
           existing.owner.instanceId!==owner.instanceId||existing.owner.tabId!==owner.tabId||
-          existing.owner.canonicalUrl!==owner.canonicalUrl||existing.owner.worker!==owner.worker||existing.owner.reviewer!==owner.reviewer)){
+          existing.owner.canonicalUrl!==owner.canonicalUrl||existing.owner.userEpoch!==owner.userEpoch||
+          existing.owner.assistantTurnKey!==owner.assistantTurnKey||
+          existing.owner.generationStartedAtMs!==owner.generationStartedAtMs||
+          existing.owner.worker!==owner.worker||existing.owner.reviewer!==owner.reviewer)){
           existing.owner=null;
           existing.expiresAt=Math.max(existing.expiresAt,row.observedAt+TTL);
         }
@@ -58,7 +68,7 @@ export function createNativeRequestCorrelation(now=Date.now){
     if(!requestId)return null;
     prune();
     const entry=entries.get(requestId);
-    return entry?.reviewer?"reviewer" as const:entry?.restricted?"worker" as const:entry?.owner?"assistant" as const:null;
+    return entry?(entry.reviewer?"reviewer" as const:entry.restricted?"worker" as const:entry.owner?"assistant" as const:"ambiguous" as const):null;
   }
   return {observe,lookup,role,size:()=>{prune();return entries.size;},clear:()=>entries.clear()};
 }

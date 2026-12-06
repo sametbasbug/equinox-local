@@ -133,7 +133,8 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
   };
   const current = (instanceId?:string) => {
     const view = currentView(instanceId);
-    return view?.state ? {instanceId: view.instanceId, state: view.state, viewVisible: view.viewVisible} : null;
+    return view?.state ? {instanceId: view.instanceId, state: view.state, viewVisible: view.viewVisible,
+      worker: view.worker, reviewer: view.reviewer} : null;
   };
   const views=()=>[...observed.keys()].flatMap(id=>{
     const view=current(id);
@@ -162,8 +163,11 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
     if(input.viewVisible||!primaryId&&!worker)primaryId=input.instanceId;
     if(observed.size>=64&&!observed.has(input.instanceId))throw new Error("Native view capacity reached.");
     observed.set(input.instanceId,{instanceId:input.instanceId,viewVisible:input.viewVisible,state,at:Date.now(),worker,reviewer});
-    if(state)requestCorrelation.observe({instanceId:input.instanceId,tabId:state.tabId,
-      conversationId:state.conversationId,canonicalUrl:state.canonicalUrl,worker,reviewer},input.requestEvidence);
+    if(state?.generationActive&&state.userEpoch&&state.assistantTurnKey&&state.generationStartedAtMs){
+      requestCorrelation.observe({instanceId:input.instanceId,tabId:state.tabId,
+        conversationId:state.conversationId,canonicalUrl:state.canonicalUrl,userEpoch:state.userEpoch,
+        assistantTurnKey:state.assistantTurnKey,generationStartedAtMs:state.generationStartedAtMs,worker,reviewer},input.requestEvidence);
+    }
     const pending=pendingByView.get(input.instanceId);
     if (input.reply !== undefined && input.reply !== null) {
       const reply = input.reply;
