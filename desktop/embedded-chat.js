@@ -1026,11 +1026,14 @@ const SHELL_MAIN = ':is([data-app-shell-main-surface],main:has(form[data-chatgpt
 const SHELL_LAYER = ':is(div,section):has([data-app-shell-main-surface],main form[data-chatgpt-composer],[role="main"] form[data-chatgpt-composer]):not(:has(#app-shell-sidebar))';
 const HOME_SCOPE = 'html:root[data-equinox-surface="home"] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover],[data-composer-expanded])):has(form[data-chatgpt-composer][data-composer-placement="home"])';
 const HOME_BELOW = `${HOME_SCOPE} :is([data-home-below-composer],[class*="BelowComposer-"])`;
-// Personalized suggestions have a separate row activation button, content
-// (which can contain a real link) and a dismiss button. Style that row,
-// not the independent interactive descendants.
-const HOME_COMPOSITE_ROW = 'div:has(> button):has(> div > button):has(> div > div):not(:has(> :nth-child(3)))';
-const HOME_SIMPLE_BELOW = `${HOME_BELOW}:not(:has(div > button + div,div > div + button))`;
+// ChatGPT mixes direct-action rows and composite rows in one suggestions
+// container. A single composite row must not disable styling for its siblings.
+// The dismiss action is the direct button with an accessible label; the main
+// activation button is either a sibling or inside the row's first content div.
+const HOME_DIRECT_ROW = 'div:has(> button[aria-label]):has(> button:not([aria-label])):not(:has(> div > button))';
+const HOME_COMPOSITE_ROW = 'div:has(> button[aria-label]):has(> div > button:not([aria-label])):has(> div > div)';
+const HOME_STYLED_ROW = `:is(${HOME_DIRECT_ROW},${HOME_COMPOSITE_ROW})`;
+const HOME_SIMPLE_BELOW = HOME_BELOW;
 const HOME_ACTION = ':is(button,a[href],[role="button"])';
 const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))`;
 const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION}))):not(:has(> :is(div,li,[role="listitem"]) > :nth-child(2)))`;
@@ -1125,11 +1128,16 @@ ${HOME_SIMPLE_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${H
 }
 ${HOME_SIMPLE_BELOW} ${HOME_DIRECT_GROUP} > ${HOME_ACTION}:hover,
 ${HOME_SIMPLE_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${HOME_ACTION}:hover,
-${HOME_BELOW} ${HOME_COMPOSITE_ROW}:hover {
+${HOME_BELOW} ${HOME_STYLED_ROW}:hover {
   background: var(--eq-sidebar) !important;
   color: var(--eq-text) !important;
 }
-${HOME_BELOW} ${HOME_COMPOSITE_ROW} {
+${HOME_BELOW} ${HOME_STYLED_ROW} {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  min-height: 52px !important;
+  padding: 4px 8px !important;
   border-radius: 7px !important;
   background: var(--eq-paper) !important;
   box-shadow: inset 0 0 0 1px var(--eq-border) !important;
@@ -1137,14 +1145,49 @@ ${HOME_BELOW} ${HOME_COMPOSITE_ROW} {
   color: var(--eq-muted) !important;
   font-size: 12px !important;
 }
-${HOME_BELOW} ${HOME_COMPOSITE_ROW}:hover {
-  background: var(--eq-sidebar) !important;
+${HOME_BELOW} ${HOME_COMPOSITE_ROW} > div:first-child {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
 }
-${HOME_BELOW} ${HOME_COMPOSITE_ROW} :is(a,span,[class~="text-base"],[class~="text-sm"]) {
-  font-size: 12px !important;
-}
-${HOME_BELOW} ${HOME_COMPOSITE_ROW} > div > button {
+${HOME_BELOW} ${HOME_DIRECT_ROW} > button:not([aria-label]),
+${HOME_BELOW} ${HOME_COMPOSITE_ROW} > div > button:not([aria-label]) {
+  appearance: none !important;
+  display: flex !important;
+  align-items: center !important;
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  min-height: 40px !important;
+  height: auto !important;
+  padding: 8px 10px !important;
+  border: 0 !important;
   border-radius: 7px !important;
+  background: transparent !important;
+  color: var(--eq-muted) !important;
+  box-shadow: none !important;
+  font-size: 12px !important;
+  text-align: start !important;
+  white-space: normal !important;
+}
+${HOME_BELOW} ${HOME_STYLED_ROW} > button[aria-label] {
+  appearance: none !important;
+  display: inline-flex !important;
+  flex: 0 0 28px !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 28px !important;
+  min-width: 28px !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 4px !important;
+  border: 0 !important;
+  border-radius: 7px !important;
+  background: transparent !important;
+  color: var(--eq-muted) !important;
+  box-shadow: none !important;
+}
+${HOME_BELOW} ${HOME_STYLED_ROW} :is(a,span,[class~="text-base"],[class~="text-sm"]) {
+  font-size: 12px !important;
 }
 @media (min-width: 769px) and (min-height: 460px) {
   ${HOME_SCOPE} > :is([class*="StreamedComposer-"],[class~="sm:home-composer-centered"]) {
@@ -1177,6 +1220,8 @@ function inspectAssistantLayout() {
         const clip = style.clipPath;
         return {
             tag: e.tagName,
+            ariaLabelled: e.hasAttribute("aria-label"),
+            childTags: [...e.children].slice(0, 4).map(child => child.tagName),
             markers: ["data-app-shell-frame", "data-app-shell-workspace-row", "data-app-shell-workspace", "data-app-shell-active-page", "data-app-shell-main-surface", "data-app-shell-page-surface", "data-home-below-composer", "data-composer-body"].filter(a => e.hasAttribute(a)),
             rect: [rect.x, rect.y, rect.width, rect.height].map(n => Math.round(n)),
             radius: [style.borderTopLeftRadius, style.borderBottomLeftRadius].map(n => parseFloat(n) || 0),
@@ -1200,7 +1245,8 @@ function inspectAssistantLayout() {
             parents.push({ tag: p.tagName, children: p.children.length, shape: shape(p) });
         return { self: shape(e), parents };
     }) : [];
-    const rows = below ? [...below.querySelectorAll('div:has(> button):has(> div > button):has(> div > div):not(:has(> :nth-child(3)))')].filter(visible).slice(0, 4).map(e => shape(e)) : [];
+    // Keep row diagnostics aligned with the same structural variants styled below.
+    const rows = below ? [...below.querySelectorAll(HOME_STYLED_ROW)].filter(visible).slice(0, 4).map(e => shape(e)) : [];
     return { surface, layers, composer: composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')) : null, below: below ? shape(below) : null, rows, actions };
 }
 // The isolated world owns only the gate's presentation. No credentials,
