@@ -971,6 +971,36 @@ const HOME_ACTION = ':is(button,a[href],[role="button"])';
 const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))${HOME_SIMPLE_GROUP_GUARD}`;
 const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION}))):not(:has(> :is(div,li,[role="listitem"]) > :nth-child(2)))${HOME_SIMPLE_GROUP_GUARD}`;
 const LAYOUT_STYLE = String.raw`
+/* Never let the provisional provider iframe height expand a recognized
+   loading slot. The real frame remains mounted for the authenticated reply. */
+[data-response-body]:has(> [data-equinox-run-loading]) {
+  position: relative !important;
+}
+[data-response-body] > [data-equinox-run-loading],
+[data-equinox-native-run] > [data-mcp-app-portal-target] {
+  position: absolute !important;
+  inset: 0 auto auto 0 !important;
+  inline-size: 1px !important;
+  block-size: 1px !important;
+  min-inline-size: 0 !important;
+  min-block-size: 0 !important;
+  max-inline-size: 1px !important;
+  max-block-size: 1px !important;
+  overflow: hidden !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+[data-response-body]:has(> [data-equinox-run-loading]) > [class~="group/activity-header"] {
+  display: none !important;
+}
+.eq-run-loading {
+  display: flex !important;
+  align-items: center !important;
+  min-block-size: 28px !important;
+  padding: 3px 5px !important;
+  box-sizing: border-box !important;
+}
+.eq-run-loading::before { content: "◇"; margin-inline-end: 8px; }
 /* User-origin geometry overrides provider-measured wide tables and their
    wrappers, including structured responses without the old Markdown class.
    Keep horizontal scrolling local to the table, not the entire transcript. */
@@ -1093,10 +1123,28 @@ html:root[data-equinox-surface] form[data-chatgpt-composer] :is([class*="Compose
   box-shadow: var(--eq-editor-shadow) !important;
   --composer-layout-surface-background: var(--eq-editor);
 }
-html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
+html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-body] {
+  position: relative !important;
+  isolation: isolate !important;
+  border-radius: 17px !important;
+}
+html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within :is([class*="ComposerSurface-"], [data-composer-body]) {
+  outline: none !important;
+}
+html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-body] > [data-equinox-composer-focus-ring] {
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: 20 !important;
+  box-sizing: border-box !important;
+  border: 2px solid transparent !important;
+  border-radius: inherit !important;
+  background: transparent !important;
+  pointer-events: none !important;
+  visibility: hidden !important;
+}
+html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within [data-composer-body] > [data-equinox-composer-focus-ring] {
+  visibility: visible !important;
   border-color: var(--eq-user-accent, #8b6cf0) !important;
-  outline: 2px solid var(--eq-user-accent, #8b6cf0) !important;
-  outline-offset: -1px !important;
 }
 ${SHELL_SCOPE} {
   --app-shell-window-radius: 0px !important;

@@ -10,6 +10,7 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
     }
     let active = false, pathname = "", language = "en", revision = 0;
     let modelButton = null, trigger = null, pickerPair = null;
+    let focusRing = null;
     let modelFrame = 0, scrollFrame = 0, modelTimer = 0, modelOpening = 0;
     let scroller = null, transcript = null;
     let following = null, lastSend = 0, manualUntil = 0, touchY = null;
@@ -75,9 +76,23 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
         };
         reveal();
     }
+    function syncFocusRing() {
+        const body = permitted() ? signedInForm()?.querySelector('[data-composer-body]') : null;
+        if (focusRing && focusRing.parentElement === body && focusRing.isConnected)
+            return;
+        focusRing?.remove();
+        focusRing = null;
+        if (!body)
+            return;
+        focusRing = document.createElement("span");
+        focusRing.setAttribute("data-equinox-composer-focus-ring", "");
+        focusRing.setAttribute("aria-hidden", "true");
+        body.append(focusRing);
+    }
     function syncModel() {
         modelFrame = 0;
         lastModelRead = performance.now();
+        syncFocusRing();
         if (!permitted()) {
             removeModel();
             return;
@@ -322,6 +337,8 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
             transcript = null;
             resize.disconnect();
             removeModel();
+            focusRing?.remove();
+            focusRing = null;
         }
         active = Boolean(next);
         if (next)
@@ -336,6 +353,8 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
                 window.clearTimeout(modelTimer);
             modelFrame = scrollFrame = modelTimer = 0;
             removeModel();
+            focusRing?.remove();
+            focusRing = null;
             resize.disconnect();
             scroller?.removeEventListener("scroll", onScroll);
             scroller = null;

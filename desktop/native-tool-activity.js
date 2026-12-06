@@ -95,6 +95,33 @@ export function decorateNativeToolActivity(update, generation) {
         // challenge is sent with wildcard targeting, never command/result data.
         target.postMessage({ type: "equinox-native-run/request-v1", nonce: e.nonce }, target === e.frame.contentWindow ? e.origin : "*");
     };
+    // Reserve one compact row as soon as an eligible frame mounts, before
+    // its provider-assigned initial height can enter the transcript layout.
+    // The placeholder contains no guessed command data. Unverified resources
+    // regain the original interactive presentation after a bounded grace.
+    const clearLoading = (e) => {
+        if (e.loadingTimer !== undefined)
+            window.clearTimeout(e.loadingTimer);
+        delete e.loadingTimer;
+        if (e.loading) {
+            e.loading.remove();
+            delete e.loading;
+            e.portal.removeAttribute("data-equinox-run-loading");
+        }
+    };
+    const showLoading = (e) => {
+        if (!valid(e) || e.row || e.loading)
+            return;
+        const row = document.createElement("div");
+        row.className = "eq-run-host eq-run-loading";
+        row.setAttribute("data-equinox-activity-ui", "");
+        row.setAttribute("role", "status");
+        row.textContent = tr("Loading tool…", "Araç yükleniyor…");
+        e.loading = row;
+        e.portal.setAttribute("data-equinox-run-loading", "");
+        e.portal.before(row);
+        e.loadingTimer = window.setTimeout(() => clearLoading(e), 4000);
+    };
     const detach = (e) => {
         e.host?.remove();
         e.collapsedSlot?.removeAttribute("data-equinox-run-collapsed");
@@ -104,6 +131,7 @@ export function decorateNativeToolActivity(update, generation) {
     const forget = (e, keep = true) => {
         for (const timer of e.timers)
             window.clearTimeout(timer);
+        clearLoading(e);
         detach(e);
         entries.delete(e.frame);
         const key = keyOf(e);
@@ -291,6 +319,7 @@ export function decorateNativeToolActivity(update, generation) {
             return;
         }
         renderRow(e, data, signature, true);
+        clearLoading(e);
         record(e);
         const key = keyOf(e);
         if (key && retained.has(key)) {
@@ -402,6 +431,8 @@ export function decorateNativeToolActivity(update, generation) {
         reconcileGroups();
     }
     function scan() {
+        if (scheduled)
+            cancelAnimationFrame(scheduled);
         scheduled = 0;
         if (disposed)
             return;
@@ -443,7 +474,9 @@ export function decorateNativeToolActivity(update, generation) {
             const e = { frame, body, portal, id, owner: ownerOf(body), src: frame.src, origin, nonce: crypto.randomUUID(), timers: [] };
             candidates = Math.min(10000, candidates + 1);
             entries.set(frame, e);
-            for (const delay of [0, 300, 1200, 4000, 9000, 16000])
+            showLoading(e);
+            request(e);
+            for (const delay of [300, 1200, 4000, 9000, 16000])
                 e.timers.push(window.setTimeout(() => request(e), delay));
         }
         if (changed || retained.size) {
@@ -454,7 +487,20 @@ export function decorateNativeToolActivity(update, generation) {
     function schedule() { if (!disposed && !scheduled)
         scheduled = requestAnimationFrame(scan); }
     const observer = new MutationObserver(records => {
-        if (records.some(r => !(r.target instanceof Element) || !r.target.closest("[data-equinox-activity-ui]")))
+        // A frame/portal insertion or its identifying attributes can change
+        // geometry immediately. Handle that mutation batch before paint;
+        // ordinary text/activity updates keep the coalesced frame path.
+        const relevant = records.filter(r => !(r.target instanceof Element) || !r.target.closest("[data-equinox-activity-ui]"));
+        const frameChanged = relevant.some(r => {
+            if (r.type === "attributes")
+                return ["src", "data-response-body", "data-mcp-app-portal-target", "data-mcp-app-origin-generated"].includes(r.attributeName ?? "") &&
+                    r.target instanceof Element && (r.target.matches("iframe") || Boolean(r.target.querySelector("iframe")));
+            return [...r.addedNodes, ...r.removedNodes].some(n => n instanceof Element && !n.hasAttribute("data-equinox-activity-ui") &&
+                (n.matches("iframe") || Boolean(n.querySelector("iframe"))));
+        });
+        if (frameChanged)
+            scan();
+        else if (relevant.length)
             schedule();
     });
     function onLoad(event) { if (event.target instanceof HTMLIFrameElement) {
@@ -462,7 +508,7 @@ export function decorateNativeToolActivity(update, generation) {
         if (e)
             request(e);
         else
-            schedule();
+            scan();
     } }
     function dispose() {
         if (disposed)
@@ -506,8 +552,11 @@ export function decorateNativeToolActivity(update, generation) {
                 pending.clear();
             if (language !== nextLanguage) {
                 language = nextLanguage;
-                for (const e of entries.values())
+                for (const e of entries.values()) {
                     localizeRow(e);
+                    if (e.loading)
+                        e.loading.textContent = tr("Loading tool…", "Araç yükleniyor…");
+                }
                 for (const e of retained.values())
                     localizeRow(e);
                 reconcileGroups();

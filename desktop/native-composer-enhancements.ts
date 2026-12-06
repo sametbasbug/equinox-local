@@ -16,6 +16,7 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
   }
   let active=false,pathname="",language:"en"|"tr"="en",revision=0;
   let modelButton:HTMLButtonElement|null=null,trigger:HTMLButtonElement|null=null,pickerPair:HTMLElement|null=null;
+  let focusRing:HTMLElement|null=null;
   let modelFrame=0,scrollFrame=0,modelTimer=0,modelOpening=0;
   let scroller:HTMLElement|null=null,transcript:Element|null=null;
   let following:boolean|null=null,lastSend=0,manualUntil=0,touchY:number|null=null;
@@ -68,8 +69,19 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
     };
     reveal();
   }
+  function syncFocusRing(){
+    const body=permitted()?signedInForm()?.querySelector('[data-composer-body]'):null;
+    if(focusRing&&focusRing.parentElement===body&&focusRing.isConnected)return;
+    focusRing?.remove();focusRing=null;
+    if(!body)return;
+    focusRing=document.createElement("span");
+    focusRing.setAttribute("data-equinox-composer-focus-ring","");
+    focusRing.setAttribute("aria-hidden","true");
+    body.append(focusRing);
+  }
   function syncModel(){
     modelFrame=0;lastModelRead=performance.now();
+    syncFocusRing();
     if(!permitted()){removeModel();return;}
     // Radix can mark the composer inert/aria-hidden while its own popup is
     // open. Keep the anchor and its label until that exact popup closes.
@@ -236,7 +248,7 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
         !/\/c\//u.test(pathname)&&/\/c\//u.test(next.pathname);
       following=sending?true:null;manualUntil=0;pathname=next.pathname;
       scroller?.removeEventListener("scroll",onScroll);scroller=null;transcript=null;resize.disconnect();
-      removeModel();
+      removeModel();focusRing?.remove();focusRing=null;
     }
     active=Boolean(next);
     if(next)language=next.language;
@@ -245,7 +257,7 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
       if(modelFrame)cancelAnimationFrame(modelFrame);
       if(scrollFrame)cancelAnimationFrame(scrollFrame);
       if(modelTimer)window.clearTimeout(modelTimer);
-      modelFrame=scrollFrame=modelTimer=0;removeModel();resize.disconnect();
+      modelFrame=scrollFrame=modelTimer=0;removeModel();focusRing?.remove();focusRing=null;resize.disconnect();
       scroller?.removeEventListener("scroll",onScroll);scroller=null;transcript=null;return;
     }
     observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,
