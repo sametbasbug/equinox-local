@@ -1003,10 +1003,13 @@ const HOME_BELOW = `${HOME_SCOPE} :is([data-home-below-composer],[class*="BelowC
 const HOME_DIRECT_ROW = 'div:has(> button[aria-label]):has(> button:not([aria-label])):not(:has(> div > button))';
 const HOME_COMPOSITE_ROW = 'div:has(> button[aria-label]):has(> div > button:not([aria-label])):has(> div > div)';
 const HOME_STYLED_ROW = `:is(${HOME_DIRECT_ROW},${HOME_COMPOSITE_ROW})`;
-const HOME_SIMPLE_BELOW = HOME_BELOW;
+// Simple prompt chips and dismissible rows are different layouts. Do not
+// apply chip rules to a row (or its inner activation/dismiss controls).
+const HOME_ROW_GROUP = `:is(div,ul,[role="list"]):has(> div > button[aria-label]):not(${HOME_STYLED_ROW})`;
+const HOME_SIMPLE_GROUP_GUARD = `:not(${HOME_STYLED_ROW},${HOME_STYLED_ROW} *,${HOME_ROW_GROUP})`;
 const HOME_ACTION = ':is(button,a[href],[role="button"])';
-const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))`;
-const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION}))):not(:has(> :is(div,li,[role="listitem"]) > :nth-child(2)))`;
+const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))${HOME_SIMPLE_GROUP_GUARD}`;
+const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION}))):not(:has(> :is(div,li,[role="listitem"]) > :nth-child(2)))${HOME_SIMPLE_GROUP_GUARD}`;
 const LAYOUT_STYLE = String.raw`
 html:root[data-equinox-surface] form[data-chatgpt-composer] :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
   background: var(--eq-editor) !important;
@@ -1057,8 +1060,8 @@ ${HOME_SCOPE} form[data-composer-placement="home"] {
 ${HOME_BELOW} {
   min-height: 0 !important;
 }
-${HOME_SIMPLE_BELOW}:is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}),
-${HOME_SIMPLE_BELOW} :is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}):not(${HOME_ACTION} *) {
+${HOME_BELOW}:is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}),
+${HOME_BELOW} :is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}):not(${HOME_ACTION} *) {
   display: flex !important;
   flex-direction: row !important;
   flex-wrap: wrap !important;
@@ -1069,14 +1072,14 @@ ${HOME_SIMPLE_BELOW} :is(${HOME_DIRECT_GROUP},${HOME_WRAPPED_GROUP}):not(${HOME_
   max-width: var(--eq-home-width) !important;
   margin-inline: auto !important;
 }
-${HOME_SIMPLE_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) {
+${HOME_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) {
   flex: 0 1 auto !important;
   width: fit-content !important;
   min-width: 0 !important;
   max-width: 100% !important;
 }
-${HOME_SIMPLE_BELOW} ${HOME_DIRECT_GROUP} > ${HOME_ACTION},
-${HOME_SIMPLE_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${HOME_ACTION} {
+${HOME_BELOW} ${HOME_DIRECT_GROUP} > ${HOME_ACTION},
+${HOME_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${HOME_ACTION} {
   appearance: none !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -1096,28 +1099,52 @@ ${HOME_SIMPLE_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${H
   font-size: 12px !important;
   white-space: normal !important;
 }
-${HOME_SIMPLE_BELOW} ${HOME_DIRECT_GROUP} > ${HOME_ACTION}:hover,
-${HOME_SIMPLE_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${HOME_ACTION}:hover,
+${HOME_BELOW} ${HOME_DIRECT_GROUP} > ${HOME_ACTION}:hover,
+${HOME_BELOW} ${HOME_WRAPPED_GROUP} > :is(div,li,[role="listitem"]) > ${HOME_ACTION}:hover,
 ${HOME_BELOW} ${HOME_STYLED_ROW}:hover {
   background: var(--eq-sidebar) !important;
   color: var(--eq-text) !important;
 }
-${HOME_BELOW} ${HOME_STYLED_ROW} {
+${HOME_BELOW} ${HOME_ROW_GROUP} {
   display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 6px !important;
+  width: min(100%, var(--eq-home-width)) !important;
+  min-width: 0 !important;
+  margin-inline: auto !important;
+}
+${HOME_BELOW} ${HOME_STYLED_ROW} {
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-wrap: nowrap !important;
   align-items: center !important;
+  align-self: stretch !important;
+  justify-content: space-between !important;
   gap: 8px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
   min-height: 52px !important;
+  height: auto !important;
   padding: 4px 8px !important;
   border-radius: 7px !important;
   background: var(--eq-paper) !important;
   box-shadow: inset 0 0 0 1px var(--eq-border) !important;
-  margin-block-end: 6px !important;
+  margin: 0 !important;
   color: var(--eq-muted) !important;
   font-size: 12px !important;
 }
 ${HOME_BELOW} ${HOME_COMPOSITE_ROW} > div:first-child {
-  flex: 1 1 auto !important;
+  flex: 1 1 0 !important;
+  width: auto !important;
   min-width: 0 !important;
+}
+${HOME_BELOW} ${HOME_COMPOSITE_ROW} > div:first-child > div {
+  box-sizing: border-box !important;
+  min-height: 44px !important;
+  height: auto !important;
+  padding: 8px 10px !important;
 }
 ${HOME_BELOW} ${HOME_DIRECT_ROW} > button:not([aria-label]),
 ${HOME_BELOW} ${HOME_COMPOSITE_ROW} > div > button:not([aria-label]) {
@@ -1127,7 +1154,7 @@ ${HOME_BELOW} ${HOME_COMPOSITE_ROW} > div > button:not([aria-label]) {
   flex: 1 1 auto !important;
   width: 100% !important;
   min-width: 0 !important;
-  min-height: 40px !important;
+  min-height: 44px !important;
   height: auto !important;
   padding: 8px 10px !important;
   border: 0 !important;
@@ -1141,6 +1168,8 @@ ${HOME_BELOW} ${HOME_COMPOSITE_ROW} > div > button:not([aria-label]) {
 }
 ${HOME_BELOW} ${HOME_STYLED_ROW} > button[aria-label] {
   appearance: none !important;
+  position: static !important;
+  inset: auto !important;
   display: inline-flex !important;
   flex: 0 0 28px !important;
   align-items: center !important;
@@ -1178,7 +1207,7 @@ ${HOME_BELOW} ${HOME_STYLED_ROW} :is(a,span,[class~="text-base"],[class~="text-s
 
 // Source-role diagnostics deliberately contain only geometry and known
 // structural markers: no message text, links, IDs, form values or account data.
-function inspectAssistantLayout() {
+function inspectAssistantLayout(rowSelector: string) {
   const surface = document.documentElement.getAttribute("data-equinox-surface");
   if (surface !== "home" && surface !== "thread") return null;
   const visible = (e: Element) => e.getClientRects().length > 0 && !e.closest('[hidden],[aria-hidden="true"]');
@@ -1215,7 +1244,7 @@ function inspectAssistantLayout() {
     return {self:shape(e),parents};
   }) : [];
   // Keep row diagnostics aligned with the same structural variants styled below.
-  const rows = below ? [...below.querySelectorAll(HOME_STYLED_ROW)].filter(visible).slice(0,4).map(e=>shape(e)) : [];
+  const rows = below ? [...below.querySelectorAll(rowSelector)].filter(visible).slice(0,4).map(e=>shape(e)) : [];
   return {surface,layers,composer:composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')!) : null,below:below?shape(below):null,rows,actions};
 }
 
@@ -1981,7 +2010,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     if (diagnoseActivity && update && identityReady) {
       scheduleDiagnostic(() => {
         if (decorationGeneration !== revision || !chatVisible) return;
-        void providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:"(" + inspectAssistantLayout.toString() + ")()"}]).then(value=>{
+        void providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:"(" + inspectAssistantLayout.toString() + ")(" + JSON.stringify(HOME_STYLED_ROW) + ")"}]).then(value=>{
           if (disposed || providerContents.isDestroyed() || !value || (value.surface !== "home" && value.surface !== "thread") || layoutDiagnostics.has(value.surface)) return;
           const serialized = JSON.stringify(value);
           if (serialized.length > 18000) return;
