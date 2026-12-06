@@ -171,14 +171,18 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                 for (const name of names) {
                     try {
                         const file = path.join(destination, name);
-                        const expected = await fs.lstat(file);
-                        if (!expected.isFile() || expected.isSymbolicLink() || expected.nlink !== 1 || path.relative(file, await fs.realpath(file)) !== "")
-                            continue;
                         const handle = await fs.open(file, fileConstants.O_RDONLY | (process.platform === "win32" ? 0 : fileConstants.O_NOFOLLOW) | (fileConstants.O_NONBLOCK ?? 0));
                         try {
                             const stat = await handle.stat();
-                            if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== expected.dev || stat.ino !== expected.ino || stat.size < 1 || stat.size > 1024 * 1024)
+                            if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 1024 * 1024)
                                 throw new Error("Capture preview exceeds cap.");
+                            // On Windows the open may follow a link. Validate the current
+                            // pathname against this already-open descriptor before reading.
+                            const expected = await fs.lstat(file);
+                            if (!expected.isFile() || expected.isSymbolicLink() || expected.nlink !== 1 ||
+                                stat.dev !== expected.dev || stat.ino !== expected.ino ||
+                                path.relative(file, await fs.realpath(file)) !== "")
+                                continue;
                             const data = Buffer.alloc(stat.size + 1);
                             let bytes = 0;
                             while (bytes < data.length) {
