@@ -1,5 +1,7 @@
 import { createNativeChatContinuity } from "./native-chat-continuity.js";
 import { decorateNativeToolActivity } from "./native-tool-activity.js";
+import { decorateNativeComposerEnhancements } from "./native-composer-enhancements.js";
+import { readNativeModelSelection } from "./native-worker-model.js";
 import { app, BrowserWindow, WebContentsView, dialog, nativeTheme, session, shell } from "electron";
 import { open } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
@@ -690,6 +692,48 @@ html:root[data-equinox-surface] form[data-chatgpt-composer]:not([data-composer-p
 html:root[data-equinox-surface] .thread-scroll-container {
   scroll-padding-top: max(12px, var(--app-shell-titlebar-height, 44px));
 }
+/* The native effort trigger remains intact. The separate model button opens
+   the provider's own model catalog and reflects its committed selection. */
+html:root[data-equinox-surface] button[data-equinox-model-picker] {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 145px;
+  margin-inline-end: 4px;
+  height: 28px;
+  padding: 0 8px;
+  flex: 0 0 auto;
+  border: 1px solid var(--eq-border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--eq-text);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+html:root[data-equinox-surface] button[data-equinox-model-picker] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+html:root[data-equinox-surface] button[data-equinox-model-picker]:hover { background: var(--eq-sidebar); }
+html:root[data-equinox-surface] button[data-equinox-model-picker]:focus-visible { outline: 2px solid var(--eq-user-accent); outline-offset: 1px; }
+html:root[data-equinox-surface] button[data-equinox-model-picker]:disabled { opacity: .5; cursor: default; }
+html:root[data-equinox-surface] button[data-equinox-model-picker]::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+  flex: 0 0 auto;
+}
+
 html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-markdown] p[data-empty-paragraph="true"][data-placeholder]::before {
   content: "Describe a task or ask a question..." !important;
   color: var(--eq-muted) !important;
@@ -2167,6 +2211,12 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         const code = "(" + decorateProviderIdentity.toString() + ")(" + JSON.stringify(update) + "," + revision + ");"
             + (update ? "window.__equinoxDecoration?.generation===" + revision + " && location.pathname===" + JSON.stringify(update.pathname) + " && document.documentElement.hasAttribute('data-equinox-workspace')" : "true");
         const decorated = providerContents.executeJavaScriptInIsolatedWorld(1002, [{ code }]).then(value => value === true, () => false);
+        // Only fixed renderer-local DOM enhancements run in the provider main
+        // world. No model contents or React objects are returned to Local.
+        const composerUpdate = update ? { pathname: update.pathname, language: update.language } : null;
+        const composerCode = "(" + decorateNativeComposerEnhancements.toString() + ")(" +
+            JSON.stringify(composerUpdate) + "," + revision + ",(" + readNativeModelSelection.toString() + "));";
+        void providerContents.executeJavaScript(composerCode).catch(() => { });
         let activityReady = Promise.resolve(true);
         // Settings, Control Center and minimize temporarily detach the same
         // provider view. Its route-local activity must survive that transition.

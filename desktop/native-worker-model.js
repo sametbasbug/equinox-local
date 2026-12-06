@@ -3,7 +3,69 @@
 // Independent bounded projection; never copy raw React objects out of the page.
 // Explicit model/effort requests must be confirmed by provider controls;
 // there is no silent fallback to a different model.
-export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresAt, verifyOnly = false) {
+// Read only the account-evaluated committed model selection, never raw React data.
+export function readNativeModelSelection(node) {
+    const owners = (node) => {
+        const key = Object.keys(node).find(k => k.startsWith('__reactFiber$'));
+        let current = key ? node[key] : undefined;
+        const path = [];
+        for (let depth = 0; current && depth < 1024; depth++, current = current.return) {
+            if (current.tag === 3) {
+                const root = current.stateNode?.current;
+                if (!root || (root !== current && root !== current.alternate))
+                    return [];
+                let parent = root, budget = 4096;
+                const resolved = [];
+                for (const wanted of path.reverse()) {
+                    let match;
+                    for (let child = parent.child; child; child = child.sibling) {
+                        if (--budget < 0)
+                            return [];
+                        if (child === wanted || child === wanted.alternate) {
+                            if (match)
+                                return [];
+                            match = child;
+                        }
+                    }
+                    if (!match)
+                        return [];
+                    parent = match;
+                    resolved.push(match);
+                }
+                // The current closed reasoning trigger nests its evaluated model
+                // catalog 44 ancestors up. Keep a finite bound, but do not truncate
+                // the real owner chain before reaching its committed selection.
+                return resolved.reverse().slice(0, 128);
+            }
+            path.push(current);
+        }
+        return [];
+    };
+    const normalize = (value) => value.replace(/\s+/gu, " ").trim();
+    const pickerState = (node) => {
+        if (!node)
+            return null;
+        for (const fiber of owners(node)) {
+            const p = fiber.memoizedProps;
+            // Unified Chat/Work picker (current shell).
+            const options = p?.modelListConfig?.options, selection = p?.selectedPowerSelection ?? p?.selectedLabelCandidate;
+            if (Array.isArray(options) && options.length <= 48 && Array.isArray(p?.powerSelections) && p.powerSelections.length <= 48 && selection) {
+                const active = options.filter((o) => o?.selected === true);
+                if (active.length !== 1 || typeof active[0].label !== "string" || typeof selection.model !== "string")
+                    continue;
+                return { label: normalize(active[0].label), model: selection.model, effort: selection.powerSettingIndex ?? null };
+            }
+            // Previous composer menu retains its state on dropdownContent.
+            const props = p?.composerIntelligencePickerState ? p : p?.dropdownContent?.props;
+            const state = props?.composerIntelligencePickerState;
+            if (state?.currentSelection && typeof state.selectedVersionEntry?.displayTextForIntelligence === "string" && typeof state.currentSelection.modelSlug === "string")
+                return { label: normalize(state.selectedVersionEntry.displayTextForIntelligence), model: state.currentSelection.modelSlug, effort: state.currentBucket ?? null };
+        }
+        return null;
+    };
+    return pickerState(node);
+}
+export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresAt, verifyOnly = false, pickerState = readNativeModelSelection) {
     const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
     const home = () => location.origin === "https://chatgpt.com" && location.pathname === "/" && !location.search && !location.hash;
     const safe = () => home() && Date.now() < expiresAt;
@@ -41,63 +103,6 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
         return panels.length === 1 ? panels[0] : undefined;
     };
     const eligible = (element) => active(element) && (visible(element) || Boolean(anchor?.getAttribute("aria-expanded") === "true" && menu()?.contains(element)));
-    const owners = (node) => {
-        const key = Object.keys(node).find(k => k.startsWith('__reactFiber$'));
-        let current = key ? node[key] : undefined;
-        const path = [];
-        for (let depth = 0; current && depth < 1024; depth++, current = current.return) {
-            if (current.tag === 3) {
-                const root = current.stateNode?.current;
-                if (!root || (root !== current && root !== current.alternate))
-                    return [];
-                let parent = root, budget = 4096;
-                const resolved = [];
-                for (const wanted of path.reverse()) {
-                    let match;
-                    for (let child = parent.child; child; child = child.sibling) {
-                        if (--budget < 0)
-                            return [];
-                        if (child === wanted || child === wanted.alternate) {
-                            if (match)
-                                return [];
-                            match = child;
-                        }
-                    }
-                    if (!match)
-                        return [];
-                    parent = match;
-                    resolved.push(match);
-                }
-                // The current closed reasoning trigger nests its evaluated model
-                // catalog 44 ancestors up. Keep a finite bound, but do not truncate
-                // the real owner chain before reaching its committed selection.
-                return resolved.reverse().slice(0, 128);
-            }
-            path.push(current);
-        }
-        return [];
-    };
-    const pickerState = (node) => {
-        if (!node)
-            return null;
-        for (const fiber of owners(node)) {
-            const p = fiber.memoizedProps;
-            // Unified Chat/Work picker (current shell).
-            const options = p?.modelListConfig?.options, selection = p?.selectedPowerSelection ?? p?.selectedLabelCandidate;
-            if (Array.isArray(options) && options.length <= 48 && Array.isArray(p?.powerSelections) && p.powerSelections.length <= 48 && selection) {
-                const active = options.filter((o) => o?.selected === true);
-                if (active.length !== 1 || typeof active[0].label !== "string" || typeof selection.model !== "string")
-                    continue;
-                return { label: normalize(active[0].label), model: selection.model, effort: selection.powerSettingIndex ?? null };
-            }
-            // Previous composer menu retains its state on dropdownContent.
-            const props = p?.composerIntelligencePickerState ? p : p?.dropdownContent?.props;
-            const state = props?.composerIntelligencePickerState;
-            if (state?.currentSelection && typeof state.selectedVersionEntry?.displayTextForIntelligence === "string" && typeof state.currentSelection.modelSlug === "string")
-                return { label: normalize(state.selectedVersionEntry.displayTextForIntelligence), model: state.currentSelection.modelSlug, effort: state.currentBucket ?? null };
-        }
-        return null;
-    };
     const composer = () => {
         const nodes = [...document.querySelectorAll('#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],form[data-chatgpt-composer] .ProseMirror[contenteditable="true"][role="textbox"]')].filter(visible);
         return nodes.length === 1 ? nodes[0] : null;

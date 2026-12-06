@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { exchangeNativeWorker } from "./control-client.js";
-import { selectNativeWorkerModel } from "./native-worker-model.js";
+import { readNativeModelSelection, selectNativeWorkerModel } from "./native-worker-model.js";
 const TASK = /^task-[a-z0-9-]{6,80}$/u;
 const INSTANCE = /^native-[a-f0-9-]{36}$/u;
 const ORIGIN = "https://chatgpt.com";
@@ -118,14 +118,14 @@ export function createNativeWorkerViews(host) {
                     const selectionDeadline = pickerDeadline - 1500;
                     if (selectionDeadline <= Date.now())
                         return { ...refused, reason: "model_not_confirmed:deadline" };
-                    const ok = await Promise.race([frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + selectionDeadline + ")").catch(() => "evaluation-failed"), wait(Math.max(0, pickerDeadline - Date.now())).then(() => "evaluation-timeout")]);
+                    const ok = await Promise.race([frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + selectionDeadline + ",false,(" + readNativeModelSelection.toString() + "))").catch(() => "evaluation-failed"), wait(Math.max(0, pickerDeadline - Date.now())).then(() => "evaluation-timeout")]);
                     if (ok !== "confirmed" || frame.isDestroyed() || frame.url !== ORIGIN + "/")
                         return { ...refused, reason: typeof ok === "string" && ["context", "route", "deadline", "composer-not-ready", "composer-not-empty", "evaluation-failed", "evaluation-timeout", "picker", "picker-trigger", "picker-trigger-absent", "picker-trigger-layout", "picker-trigger-excluded", "picker-trigger-ambiguous", "picker-trigger-unproven", "picker-trigger-changed", "picker-context", "picker-unmounted", "picker-closed", "catalog", "choice", "selection", "effort", "close"].includes(ok) ? "model_not_confirmed:" + ok : "model_not_confirmed" };
                     verifyBeforeSubmit = async () => {
                         const until = Math.min(command.expiresAt - 4000, Date.now() + 1500);
                         if (until <= Date.now() || frame.isDestroyed() || frame.url !== ORIGIN + "/")
                             return false;
-                        const proof = await Promise.race([frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + until + ",true)").catch(() => null), wait(Math.max(0, until - Date.now())).then(() => null)]);
+                        const proof = await Promise.race([frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + until + ",true,(" + readNativeModelSelection.toString() + "))").catch(() => null), wait(Math.max(0, until - Date.now())).then(() => null)]);
                         return proof === "confirmed" && !frame.isDestroyed() && frame.url === ORIGIN + "/";
                     };
                 }
