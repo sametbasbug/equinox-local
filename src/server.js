@@ -8,6 +8,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { recordMcpRegistrations, startMcpHttpIngress, MCP_HTTP_TOKEN_ENV } from "./mcp-http-ingress.js";
 import * as z from "zod/v4";
 import fs from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile as execFileCallback, spawn } from "node:child_process";
@@ -408,13 +409,32 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             if (updateAvailable) {
                 try {
                     const file = path.join(runtimeHomeDir, "Library", "Logs", "Equinox Local", "factory-update.json");
-                    const stat = await fs.lstat(file);
-                    if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 8192 && (stat.mode & 0o077) === 0) {
-                        const receipt = JSON.parse(await fs.readFile(file, "utf8"));
-                        if (receipt.status === "failed" && receipt.targetSha === targetSha && receipt.previousSha === installedSha &&
-                            (!current || Date.parse(receipt.updatedAt) >= factoryUpdateRequestedAt) &&
-                            ["preflight", "shutdown-request", "waiting-for-owner", "runtime-sync", "package-and-install", "verify-installation"].includes(receipt.phase))
-                            failurePhase = receipt.phase;
+                    // Validate and read the same opened file, not a path that can be
+                    // replaced between lstat and readFile. Nonblocking open also rejects
+                    // a substituted FIFO without hanging the status endpoint.
+                    const handle = await fs.open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+                    try {
+                        const stat = await handle.stat();
+                        if (stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid?.() && stat.size <= 8192 && (stat.mode & 0o077) === 0) {
+                            const bytes = Buffer.alloc(8193);
+                            let count = 0;
+                            while (count < bytes.length) {
+                                const { bytesRead } = await handle.read(bytes, count, bytes.length - count, null);
+                                if (!bytesRead)
+                                    break;
+                                count += bytesRead;
+                            }
+                            if (count === stat.size) {
+                                const receipt = JSON.parse(bytes.subarray(0, count).toString("utf8"));
+                                if (receipt.status === "failed" && receipt.targetSha === targetSha && receipt.previousSha === installedSha &&
+                                    (!current || Date.parse(receipt.updatedAt) >= factoryUpdateRequestedAt) &&
+                                    ["preflight", "shutdown-request", "waiting-for-owner", "runtime-sync", "package-and-install", "verify-installation"].includes(receipt.phase))
+                                    failurePhase = receipt.phase;
+                            }
+                        }
+                    }
+                    finally {
+                        await handle.close();
                     }
                 }
                 catch { /* Missing receipt does not obstruct the existing update flow. */ }
