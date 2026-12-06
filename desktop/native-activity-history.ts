@@ -29,7 +29,8 @@ function validated(pathname: string, input: unknown): ActivityHistoryItem | null
       !(d.exit===null||Number.isSafeInteger(d.exit))||
       !(d.duration===null||(typeof d.duration==="number"&&Number.isFinite(d.duration)&&d.duration>=0)))return null;
     return {owner,id,signature:JSON.stringify({operation:d.operation,state:d.state,command:d.command,
-      stdout:d.stdout,stderr:d.stderr,result:d.result,error:d.error,truncated:d.truncated,exit:d.exit,duration:d.duration})};
+      stdout:d.stdout,stderr:d.stderr,result:d.result,error:d.error,truncated:d.truncated,exit:d.exit,duration:d.duration,
+      ...(typeof d.processId==="string"&&/^proc-[a-zA-Z0-9_-]{6,80}$/u.test(d.processId)?{processId:d.processId}:{})})};
   }catch{return null;}
 }
 

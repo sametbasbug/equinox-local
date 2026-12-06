@@ -35,6 +35,14 @@ export function createLocalPortInspector({ processManager, platform = process.pl
 }
 export function registerProcessTools({ registerTextTool, z, processManager, inspectLocalPort, agentAccess, safeResolve, fsImpl = fs, getActiveProjectId, getActiveProjectName, getActiveProjectRoot, runtimeEnv = process.env, buildGenericExecutionEnvironmentImpl = buildGenericExecutionEnvironment, textResult, errorResult, } = {}) {
     const processJsonResult = (value) => textResult(JSON.stringify(value));
+    const compactProcess = (process, detail) => {
+        if (detail === "full" || !process || typeof process !== "object")
+            return process;
+        const row = process;
+        if (row.spawnError || typeof row.exitCode === "number" && row.exitCode !== 0)
+            return process;
+        return Object.fromEntries(["processId", "pid", "running", "exitCode", "cursor", "baseCursor", "droppedChars", "outputRetainedUntil"].filter(key => row[key] !== undefined).map(key => [key, row[key]]));
+    };
     const fitProcessRead = async (maxChars, read) => {
         let cap = maxChars;
         for (let first = true;; first = false) {
@@ -167,12 +175,15 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
         }
     }, { projectAware: false });
     registerTextTool("process_wait", {
-        description: "Yönetilen sonlu bir sürecin tamamlanmasını bounded süre bekler. Bekleme süresi dolarsa süreci öldürmez veya yeniden başlatmaz; aynı process kimliğiyle çalışan durumu ve bounded çıktı snapshot'ını döndürür.",
+        description: "Yönetilen sonlu bir sürecin tamamlanmasını bounded süre bekler. Bekleme süresi dolarsa süreci öldürmez veya yeniden başlatmaz; aynı process kimliğiyle çalışan durumu ve bounded çıktı snapshot'ını döndürür. Optional cursor returns only unread output; until:change waits for new output or exit. Use nextCursor for successive reads, detail:full for routine process metadata.",
         inputSchema: {
             process_id: z.string().min(1).max(80),
             wait_ms: z.number().int().min(0).max(120_000).default(30_000),
             max_chars: z.number().int().min(1).max(160_000).default(40_000),
             strip_ansi: z.boolean().default(true),
+            cursor: z.number().int().min(0).optional().describe("Only return output after this raw cursor."),
+            until: z.enum(["exit", "change"]).default("exit").describe("Wait for exit or for new output/exit; change requires cursor."),
+            detail: z.enum(["compact", "full"]).default("compact"),
         },
         annotations: {
             title: "Yönetilen sürecin tamamlanmasını bekle",
@@ -181,18 +192,28 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
             idempotentHint: true,
             openWorldHint: false,
         },
-    }, async ({ process_id, wait_ms, max_chars, strip_ansi }) => {
+    }, async ({ process_id, wait_ms, max_chars, strip_ansi, cursor, until = "exit", detail = "compact" }) => {
         try {
             if (!agentAccess.terminal)
                 throw new Error("Terminal ve süreç erişimi Control Center'da kapalı.");
-            await processManager.waitForExit({
-                processId: process_id,
-                waitMs: wait_ms,
-            });
+            if (until === "change" && cursor === undefined)
+                throw new Error("process_wait until:change requires a raw cursor.");
+            if (until === "exit")
+                await processManager.waitForExit({ processId: process_id, waitMs: wait_ms });
+            if (cursor !== undefined) {
+                return processJsonResult(await fitProcessRead(max_chars, async (cap, first) => {
+                    const delta = await processManager.readLogs({ processId: process_id, cursor, maxChars: cap, stripAnsiCodes: strip_ansi,
+                        waitMs: first && until === "change" ? wait_ms : 0 });
+                    const row = delta.process;
+                    const completed = row.running === false;
+                    return { ...delta, ok: true, completed, waitExpired: !completed && wait_ms > 0 && (until === "exit" || delta.nextCursor === cursor),
+                        process: compactProcess(row, detail) };
+                }));
+            }
             return processJsonResult(await fitProcessRead(max_chars, async (cap) => {
                 const snapshot = processManager.snapshotOutput({ processId: process_id, maxChars: cap, stripAnsiCodes: strip_ansi });
                 const completed = snapshot.process.running === false;
-                return { ok: true, completed, waitExpired: !completed && wait_ms > 0, process: snapshot.process,
+                return { ok: true, completed, waitExpired: !completed && wait_ms > 0, process: compactProcess(snapshot.process, detail),
                     nextCursor: snapshot.nextCursor, combinedOutput: snapshot.combinedOutput,
                     combinedOutputTruncated: snapshot.combinedOutputTruncated, combinedOutputDroppedChars: snapshot.combinedOutputDroppedChars };
             }));

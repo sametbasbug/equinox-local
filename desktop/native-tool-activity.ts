@@ -9,6 +9,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   const world = window as Window & {__equinoxRunTimeline?: {generation: number; dispose: () => void;
     refresh: (pathname: string, language: "en" | "tr", generation: number, recording: boolean) => boolean;
     restore: (input: unknown) => void;
+    updateProcessStatus:(input:unknown)=>void;
     take: () => string;
     discardPending: (clearRestored?:boolean) => void;
     inspect: () => {frames: number; candidates: number; requests: number; replies: number; accepted: number}}};
@@ -34,6 +35,8 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   // this bounded to the current document/route and exact provider turn and
   // response identifiers, never reconstruct from a general execution log.
   const retained = new Map<string, Presentation>();
+  const completedProcesses=new Map<string,{state:"success"|"failed";exit:number|null}>();
+  const processIdOf=(value:unknown)=>typeof value==="string"&&/^proc-[a-zA-Z0-9_-]{6,80}$/u.test(value)?value:"";
   const ownerOf = (body: Element): string | null => {
     const turn=body.closest("[data-turn-key]");
     const scope=body.closest("[data-content-search-turn-key]");
@@ -235,6 +238,8 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     if(status)status.textContent=statusLabel(data.state);
     if(heading)heading.textContent=data.command?"Shell":tr("Result","Sonuç");
     if(waiting)waiting.textContent=tr("Waiting for result…","Sonuç bekleniyor…");
+    const promotionNote=e.row.querySelector(".eq-run-promotion-note");
+    if(promotionNote)promotionNote.textContent=tr("Output preview at promotion; use process_logs for later output.","Arka plana geçişteki çıktı önizlemesi; sonraki çıktı için process_logs kullan.");
     if(footer)footer.textContent=[
       data.truncated?tr("Output truncated","Çıktı kısaltıldı"):"",
       data.exit!==null?tr("Exit ","Çıkış ")+data.exit:"",
@@ -259,8 +264,10 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     const data={operation:d.operation as string,state:d.state as string,command,stdout:str(d.stdout,24000),stderr:str(d.stderr,24000),
       result:str(d.result,24000),error:str(d.error,24000),truncated:d.truncated===true,
       exit:Number.isSafeInteger(d.exitCode)?Number(d.exitCode):null,
-      duration:typeof d.durationMs==="number"&&Number.isFinite(d.durationMs)&&d.durationMs>=0?Math.round(d.durationMs):null};
+      duration:typeof d.durationMs==="number"&&Number.isFinite(d.durationMs)&&d.durationMs>=0?Math.round(d.durationMs):null,
+      processId:processIdOf(d.processId)};
     accepted=Math.min(10000,accepted+1);
+    applyCompletedProcess(data);
     const signature=JSON.stringify(data);
     if(signature===e.signature&&e.host?.isConnected){record(e);return;}
     renderRow(e,data,signature,true);
@@ -276,7 +283,41 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     reconcileRetained();
     reconcileGroups();
   }
-  type RunData={operation:string;state:string;command:string;stdout:string;stderr:string;result:string;error:string;truncated:boolean;exit:number|null;duration:number|null};
+  type RunData={operation:string;state:string;command:string;stdout:string;stderr:string;result:string;error:string;truncated:boolean;exit:number|null;duration:number|null;processId?:string};
+  function applyCompletedProcess(data:RunData){
+    if(data.state!=="background"||!data.processId)return;
+    const status=completedProcesses.get(data.processId);
+    if(!status)return;
+    data.state=status.state;data.exit=status.exit;
+  }
+  function updateProcessStatus(input:unknown){
+    if(disposed||!sameRoute()||!Array.isArray(input)||input.length>128)return;
+    let updated=false;
+    for(const item of input){
+      const id=processIdOf(item?.processId);
+      if(!id||!["success","failed"].includes(item?.state)||
+        !(item.exitCode===null||Number.isSafeInteger(item.exitCode)))continue;
+      const previous=completedProcesses.get(id);
+      if(previous&&previous.state===item.state&&previous.exit===item.exitCode)continue;
+      completedProcesses.set(id,{state:item.state,exit:item.exitCode});updated=true;
+    }
+    if(!updated)return;
+    while(completedProcesses.size>128)completedProcesses.delete(completedProcesses.keys().next().value!);
+    for(const e of [...entries.values(),...retained.values()]){
+      if(e.status!=="background"||!e.signature)continue;
+      try{
+        const data=JSON.parse(e.signature) as RunData;
+        applyCompletedProcess(data);
+        if(data.state==="background")continue;
+        // The original command and output remain the verified invocation
+        // projection. Only the status/exit fields change from private IPC.
+        renderRow(e,data,JSON.stringify(data),entries.has((e as Entry).frame));
+        if(e.fromDisk)delete e.fromDisk;
+        record(e);
+      }catch{/* preserve the original background receipt */}
+    }
+    reconcileGroups();
+  }
   function renderRow(e:Presentation,data:RunData,signature:string,attach:boolean) {
     const command=data.command;
     const wasOpen=e.row?.open??false;
@@ -301,6 +342,11 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     pre(command?"$ "+command:"");pre(data.stdout);
     if(data.stderr)pre("stderr\n"+data.stderr);
     pre(data.error);pre(data.result);
+    if(data.processId){
+      const note=document.createElement("div");note.className="eq-run-detail-label eq-run-promotion-note";
+      note.textContent=tr("Output preview at promotion; use process_logs for later output.","Arka plana geçişteki çıktı önizlemesi; sonraki çıktı için process_logs kullan.");
+      detail.append(note);
+    }
     if(data.state==="running"){
       const waiting=document.createElement("pre");waiting.className="eq-run-waiting";
       waiting.textContent=tr("Waiting for result…","Sonuç bekleniyor…");detail.append(waiting);
@@ -322,8 +368,12 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       try{
         const data=JSON.parse(raw.signature) as RunData;
         if(data.operation!=="terminal_exec"||data.state==="running"||!data.command)continue;
-        renderRow(e,data,raw.signature,false);
+        const previousState=data.state;
+        applyCompletedProcess(data);
+        renderRow(e,data,JSON.stringify(data),false);
         retained.set(key,e);
+        if(previousState!==data.state){delete e.fromDisk;record(e);}
+
       }catch{/* invalid cached presentation */}
     }
     while(retained.size>240){const first=retained.keys().next().value;if(first===undefined)break;const old=retained.get(first);if(old)detach(old);retained.delete(first);}
@@ -382,7 +432,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     for(const e of entries.values())forget(e,false);
     for(const e of retained.values())detach(e);
     retained.clear();pending.clear();}
-  world.__equinoxRunTimeline={generation,dispose,restore,discardPending(clearRestored=false){
+  world.__equinoxRunTimeline={generation,dispose,restore,updateProcessStatus,discardPending(clearRestored=false){
     pending.clear();
     if(clearRestored){
       for(const [key,e] of retained)if(e.fromDisk){detach(e);retained.delete(key);}

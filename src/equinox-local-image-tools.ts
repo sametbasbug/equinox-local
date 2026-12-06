@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import { constants as fileConstants } from "node:fs";
 import path from "node:path";
+// @ts-expect-error: pngjs v7 has no bundled declarations; use the existing runtime dependency.
+import { PNG } from "pngjs";
 
 import {
   createProtectedAgentPathChecker,
@@ -22,7 +24,7 @@ type ImageToolDefinition = {
 };
 type RegisterRawTool = (
   name:string,definition:ImageToolDefinition,
-  handler:(input:{path:string})=>Promise<{content:({type:"text";text:string}|{type:"image";data:string;mimeType:string})[]}>,
+  handler:(input:{path:string;region?:{x:number;y:number;width:number;height:number}|undefined;zoom?:number|undefined})=>Promise<{content:({type:"text";text:string}|{type:"image";data:string;mimeType:string})[]}>,
   options:{capabilityDomain:"files";mcpExposed:false}
 )=>unknown;
 type RegistrationOptions = {
@@ -233,9 +235,16 @@ export function registerImageViewTools({
     "image_view",
     {
       description:
-        "Preferred first choice for visually inspecting a PNG, JPEG or WebP that already exists on this computer. Reads the local path directly as real MCP image content so the model can see it without file_export, ChatGPT attachment upload, or a container-copy workflow. Use file_export only when the user actually wants the file transferred into ChatGPT. This is a bounded read-only visual primitive, not a generic file reader. Selected Agent Access stays inside configured roots; Full mode still blocks protected credential/application-data paths and symlinks.",
+        "Preferred first choice for visually inspecting a PNG, JPEG or WebP that already exists on this computer. Reads the local path directly as real MCP image content so the model can see it without file_export, ChatGPT attachment upload, or a container-copy workflow. Use file_export only when the user actually wants the file transferred into ChatGPT. For an existing PNG screenshot, use optional region and zoom to inspect an exact pixel crop without recapturing or writing files. This is a bounded read-only visual primitive, not a generic file reader. Selected Agent Access stays inside configured roots; Full mode still blocks protected credential/application-data paths and symlinks.",
       inputSchema: {
         path: z.string().min(1).max(4096).describe("Absolute local path to a PNG, JPEG or WebP image"),
+        region: z.object({
+          x:z.number().int().min(0).max(MAX_IMAGE_VIEW_DIMENSION),
+          y:z.number().int().min(0).max(MAX_IMAGE_VIEW_DIMENSION),
+          width:z.number().int().min(1).max(MAX_IMAGE_VIEW_DIMENSION),
+          height:z.number().int().min(1).max(MAX_IMAGE_VIEW_DIMENSION),
+        }).strict().optional().describe("Crop an existing PNG in image pixels, without a new screenshot or file write."),
+        zoom:z.number().int().min(1).max(4).default(1).optional().describe("Nearest-neighbor magnification of a PNG region, 1–4x."),
       },
       annotations: {
         title: "Inspect local image directly",
@@ -245,7 +254,7 @@ export function registerImageViewTools({
         openWorldHint: false,
       },
     },
-    async ({ path: filePath }) => {
+    async ({ path: filePath, region, zoom=1 }) => {
       const resolved = await resolveImageViewPath({
         filePath,
         fullFileAccess,
@@ -270,6 +279,41 @@ export function registerImageViewTools({
         throw new Error("Image file changed while it was being read; retry with a stable file.");
       }
       const metadata = inspectImageBuffer(buffer);
+      if(region||zoom!==1){
+        if(!region)throw new Error("PNG zoom requires an explicit region.");
+        if(metadata.mimeType!=="image/png")throw new Error("Region inspection currently supports PNG screenshots.");
+        const {x,y,width,height}=region;
+        if(x+width>metadata.width||y+height>metadata.height)throw new Error("Region extends outside the image.");
+        const outWidth=width*zoom,outHeight=height*zoom;
+        // Bound decoded source and enlarged output separately, before allocating.
+        if(metadata.width*metadata.height>32_000_000||outWidth*outHeight>8_000_000||outWidth>8192||outHeight>8192)
+          throw new Error("PNG region exceeds the decode or output pixel budget; select a smaller region.");
+        const source=PNG.sync.read(buffer,{checkCRC:true});
+        const output=new PNG({width:outWidth,height:outHeight});
+        for(let row=0;row<height;row++){
+          const srcStart=((y+row)*source.width+x)*4;
+          const dstStart=row*zoom*outWidth*4;
+          if(zoom===1)source.data.copy(output.data,dstStart,srcStart,srcStart+width*4);
+          else{
+            for(let col=0;col<width;col++){
+              const src=srcStart+col*4;
+              for(let repeat=0;repeat<zoom;repeat++){
+                const dst=dstStart+(col*zoom+repeat)*4;
+                output.data[dst]=source.data[src];output.data[dst+1]=source.data[src+1];
+                output.data[dst+2]=source.data[src+2];output.data[dst+3]=source.data[src+3];
+              }
+            }
+            for(let repeat=1;repeat<zoom;repeat++)
+              output.data.copy(output.data,dstStart+repeat*outWidth*4,dstStart,dstStart+outWidth*4);
+          }
+        }
+        const encoded=PNG.sync.write(output);
+        if(encoded.length>MAX_IMAGE_VIEW_BYTES)throw new Error("Encoded region exceeds image output budget.");
+        return {content:[
+          {type:"text",text:`PNG region: x=${x}, y=${y}, ${width}x${height}; ${zoom}x; source ${metadata.width}x${metadata.height}; output ${outWidth}x${outHeight}. Original file unchanged.`},
+          {type:"image",data:encoded.toString("base64"),mimeType:"image/png"},
+        ]};
+      }
       const text = [
         `Local image: ${path.basename(resolved.absolutePath)}`,
         `MIME: ${metadata.mimeType}`,

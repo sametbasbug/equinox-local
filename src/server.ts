@@ -858,12 +858,63 @@ const terminalManager:RuntimeBoundary =
     arch,
     onEvent: recordRuntimeEvent,
   });
+// Promotion status is driven by the existing managed-process exit event,
+// not a process list scan on every Assistant continuity tick. A short
+// pending correlation window handles request evidence arriving after the
+// tool receipt; never infer ownership from the visible tab.
+type NativePromotedStatus={processId:string;state:"success"|"failed";exitCode:number|null};
+type NativePromotedOwner={instanceId:string;tabId:number;conversationId:string;canonicalUrl:string};
+const nativePromotedProcesses=new Map<string,{requestId:string|null;owner:NativePromotedOwner|null;bindUntil:number;expiresAt:number;status:NativePromotedStatus|null}>();
+const nativeProcessExitStatus=(row:RuntimeBoundary):NativePromotedStatus=>({
+  processId:row.processId,state:row.spawnError||row.signal||row.exitCode!==0?"failed":"success",
+  exitCode:Number.isSafeInteger(row.exitCode)?row.exitCode:null,
+});
+function observeNativePromotedExit(event:RuntimeBoundary){
+  if(event.component!=="process"||!["process.exited","process.crashed"].includes(event.type))return;
+  const row=event.details,entry=row&&nativePromotedProcesses.get(row.processId);
+  if(entry)entry.status=nativeProcessExitStatus(row);
+}
 const processManager:RuntimeBoundary =
   createProcessManager({
     platform,
     arch,
-    onEvent: recordRuntimeEvent,
+    onEvent:(event:RuntimeBoundary)=>{
+      observeNativePromotedExit(event);
+      return recordRuntimeEvent(event);
+    },
   });
+function rememberNativePromotedProcess(processId:string){
+  const requestId=invocationMetricContext.getStore()?.providerRequestId;
+  if(!requestId||nativePromotedProcesses.has(processId))return;
+  const owner=nativeChatChannel.requestOwner(requestId);
+  // The process may have exited between the initial promotion snapshot
+  // and this callback. Inspect once to cover that race.
+  const row=processManager.list().find((item:RuntimeBoundary)=>item.processId===processId);
+  const at=Date.now();
+  nativePromotedProcesses.set(processId,{requestId:owner?null:requestId,owner:owner?{instanceId:owner.instanceId,tabId:owner.tabId,
+    conversationId:owner.conversationId,canonicalUrl:owner.canonicalUrl}:null,bindUntil:at+10_000,expiresAt:at+2*60*60_000,
+    status:row?.running===false?nativeProcessExitStatus(row):null});
+  while(nativePromotedProcesses.size>128)nativePromotedProcesses.delete(nativePromotedProcesses.keys().next().value!);
+}
+function nativePromotedStatus(view:ReturnType<typeof nativeChatChannel.current>){
+  if(!view)return [];
+  const statuses:NativePromotedStatus[]=[];
+  const at=Date.now();
+  for(const [id,entry] of nativePromotedProcesses){
+    if(entry.expiresAt<=at||!entry.owner&&entry.bindUntil<=at){nativePromotedProcesses.delete(id);continue;}
+    if(!entry.owner){
+      const match=nativeChatChannel.requestOwner(entry.requestId);
+      if(match){
+        entry.owner={instanceId:match.instanceId,tabId:match.tabId,conversationId:match.conversationId,canonicalUrl:match.canonicalUrl};
+        entry.requestId=null;
+      }
+    }
+    const owner=entry.owner;
+    if(owner&&owner.instanceId===view.instanceId&&owner.tabId===view.state.tabId&&owner.conversationId===view.state.conversationId&&
+      owner.canonicalUrl===view.state.canonicalUrl&&entry.status)statuses.push(entry.status);
+  }
+  return statuses;
+}
 const inspectLocalPort:RuntimeBoundary = createLocalPortInspector({
   processManager,
   platform,
@@ -1476,6 +1527,7 @@ registerTerminalTools({
   getActiveProjectRoot,
   runtimeEnv: process.env,
   recordEvent: recordRuntimeEvent,
+  onPromoted:rememberNativePromotedProcess,
   textResult,
   errorResult,
 });
@@ -3774,7 +3826,7 @@ const cliBridge = createEquinoxLocalCliBridge({
       ? turnBudgetController.nativeRemainingMs({
         ...view.state, browserContext: "native", nativeInstanceId: view.instanceId, nativeTabId: view.state.tabId,
       }) : null;
-    return {...exchange, budgetRemainingMs};
+    return {...exchange, budgetRemainingMs,promotedProcessStatus:nativePromotedStatus(view)};
   },
   chat: {...telegramChatBridgeController,startTaskChat:(input:RuntimeBoundary)=>startManagedTaskChat(input),deliverText:(input:RuntimeBoundary)=>deliverManagedTaskChat(input)},
   assertMutationAllowed: (name: string) => agentControl.assertMutationAllowed(name),

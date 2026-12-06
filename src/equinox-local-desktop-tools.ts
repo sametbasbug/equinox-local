@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import { constants as fileConstants } from "node:fs";
+import { inspectImageBuffer } from "./equinox-local-image-tools.js";
 import path from "node:path";
 import os from "node:os";
 import {randomUUID} from "node:crypto";
@@ -193,7 +195,17 @@ export function registerDesktopGatewayTools({
   const unavailableWindowGuidance="If the window is hidden or closed to tray, reopen the exact application/window using its normal reopen action (for an installed macOS app, open -a with its verified bundle path), then refresh the window inventory. App focus alone may not reopen it. Do not restart the bridge or retry a mutation merely because AX evidence is missing.";
 
   const followupOperations=new Set(["click","type","press","scroll"]);
-  const outputField=(operation:string)=>isPeekaboo?(operation==="see"?"path":operation==="capture"?"output_dir":null):operation==="screenshot"?"output":null;
+  const windowsFollowupOperations=new Set(["click","invoke","set_value","paste","send_keys","scroll","scroll_into_view"]);
+  const exactWindowsHandle=(value:unknown):value is string=>typeof value==="string"&&/^(?:0x[0-9a-f]{1,16}|[1-9][0-9]{0,18})$/iu.test(value);
+  const windowsAfterSchema=z.object({
+    observation:z.enum(["tree","value"]).default("tree"),
+    selector:z.string().min(1).max(1000).optional(),
+  }).strict().superRefine((value,ctx)=>{
+    if(value.observation==="value"&&!value.selector)ctx.addIssue({code:"custom",message:"Value observation requires an exact UIA selector."});
+    if(value.observation==="tree"&&value.selector)ctx.addIssue({code:"custom",message:"Selector is only valid for value observation."});
+  });
+  type WindowsAfter=ReturnType<typeof windowsAfterSchema.parse>;
+  const outputField=(operation:string)=>operation==="capture"?"output_dir":isPeekaboo?(operation==="see"?"path":null):operation==="screenshot"?"output":null;
   const isWithin=(root:string,target:string)=>{
     const relative=path.relative(root,target);
     return relative===""||(!path.isAbsolute(relative)&&relative!==".."&&!relative.startsWith(".."+path.sep));
@@ -237,7 +249,31 @@ export function registerDesktopGatewayTools({
     const normalized=normalizeChromeToolResult(raw);
     if(normalized.isError===true)return raw;
     // Native image blocks, coordinates and receipts remain unchanged.
-    return {...normalized,content:[...(normalized.content??[]),{type:"text",text:`Managed desktop capture: ${destination}\nEligible for automatic cleanup one hour after its last modification. To keep a capture, choose an explicit path outside desktop-screenshots.`}]};
+    const content=[...(normalized.content??[]),{type:"text",text:`Managed desktop capture: ${destination}\nEligible for automatic cleanup one hour after its last modification. To keep a capture, choose an explicit path outside desktop-screenshots.`}];
+    // Peekaboo keeps changed frames and writes a compact contact sheet.
+    // Return that preview directly, rather than requiring another file call.
+    // Never read a path supplied by the native result; use the fixed owned path.
+    if(isPeekaboo&&operation==="capture"&&!content.some(part=>part.type==="image")){
+      const sheet=path.join(destination,"contact.png");
+      try{
+        const parent=await fs.lstat(destination);
+        if(!parent.isDirectory()||parent.isSymbolicLink()||await fs.realpath(destination)!==destination)throw new Error("Unsafe capture path.");
+        const handle=await fs.open(sheet,fileConstants.O_RDONLY|fileConstants.O_NOFOLLOW|(fileConstants.O_NONBLOCK??0));
+        try{
+          const stat=await handle.stat();
+          if(!stat.isFile()||stat.nlink!==1||stat.size<1||stat.size>1024*1024)throw new Error("Contact sheet exceeds preview cap.");
+          const data=Buffer.alloc(stat.size+1);
+          let bytes=0;
+          while(bytes<data.length){const result=await handle.read(data,bytes,data.length-bytes,bytes);if(!result.bytesRead)break;bytes+=result.bytesRead;}
+          const after=await handle.stat();
+          if(bytes!==stat.size||after.size!==stat.size||after.mtimeMs!==stat.mtimeMs||after.ctimeMs!==stat.ctimeMs)throw new Error("Contact sheet changed.");
+          const png=data.subarray(0,bytes),info=inspectImageBuffer(png);
+          if(info.mimeType==="image/png"&&info.width*info.height<=4_000_000)
+            content.push({type:"image",data:png.toString("base64"),mimeType:"image/png"});
+        }finally{await handle.close();}
+      }catch{/* Native frame paths and metadata remain usable if the sheet is unavailable. */}
+    }
+    return {...normalized,content};
   }
 
   const selectorSchema=z.object({identifier:z.string().min(1).max(500).optional(),label:z.string().min(1).max(500).optional(),role:z.string().min(1).max(80).optional()}).strict()
@@ -282,6 +318,12 @@ export function registerDesktopGatewayTools({
       const properties=(schema.properties??{}) as Record<string,unknown>;
       result={...result,description:result.description+" Background window pixels may be stale even with fresh=true (which refreshes the AX tree only). For layout-sensitive validation, foreground=true explicitly focuses the exact PID/window before a new capture. No implicit focus or retry.",
         inputSchema:{...schema,properties:{...properties,foreground:{type:"boolean",default:false,description:"Focus the exact app_target PID:<number> and window_id once before capturing. Requires a new snapshot; do not reuse an existing snapshot. Changes the foreground window only when true."}}}};
+    }
+    if(!isPeekaboo&&windowsFollowupOperations.has(tool.name)){
+      const schema=result.inputSchema,properties=(schema.properties??{}) as Record<string,unknown>;
+      const {$schema:_,...definition}=z.toJSONSchema(windowsAfterSchema);
+      return {...result,description:result.description+" Optional after observes the same exact HWND via a bounded UIA tree or exact selector value. Native dispatch errors on exact HWNDs automatically include a fresh tree when available; never replay the action.",
+        inputSchema:{...schema,properties:{...properties,after:definition}}};
     }
     if(isPeekaboo&&followupOperations.has(tool.name)){
       const schema=result.inputSchema;
@@ -398,11 +440,26 @@ export function registerDesktopGatewayTools({
     return combined;
   }
 
+  async function observeWindowsAction(primary:DesktopMcpResult,window:string,after:WindowsAfter,workflowId:unknown):Promise<DesktopMcpResult>{
+    const note="Original action was not replayed. Fresh UIA evidence is an observation, not proof that the action caused it.";
+    let evidence:string;
+    try{
+      const target={window,...(typeof workflowId==="string"?{workflow_id:workflowId}:{})};
+      const result=normalizeChromeToolResult(await callDesktop(after.observation==="value"?"get_value":"inspect_ui",{
+        ...target,...(after.observation==="value"?{selector:after.selector}:{depth:6,interactive:true}),
+      }));
+      const raw=extractTextContent(result);
+      evidence=result.isError===true?"Follow-up observation failed: "+raw.slice(0,2000):
+        "Fresh exact-HWND "+after.observation+" observation:\n"+raw.slice(0,16000)+(raw.length>16000?"\n[Observation truncated]":"");
+    }catch(error){evidence="Follow-up observation unavailable: "+(error instanceof Error?error.message:String(error)).slice(0,1000);}
+    return {...primary,content:[...(primary.content??[]),{type:"text",text:note+"\n"+evidence}]};
+  }
+
   registerRawTool(
     "desktop_call",
     {
       description:
-        "Platform desktop operation çağırır; bilinen operation için doğrudan çağır. macOS Peekaboo: window(action:list,app), see(app_target,window_id), click(on,snapshot,pid,after?), inspect_ui for text without images, see(roi) for an exact-window region, press, type. Optional after for click/type/press/scroll observes the specified exact PID/window without replay; prefer tree unless layout matters. Windows pinned Microsoft winapp: discover exact platform-specific operations when unfamiliar. Use capabilities(domain:desktop,operation:...) for exact schemas. Prefer browser_call for web content. Omit screenshot paths for temporary Workspace captures; explicit paths outside desktop-screenshots remain caller-owned.",
+        "Platform desktop operation çağırır; bilinen operation için doğrudan çağır. macOS Peekaboo: window(action:list,app), see(app_target,window_id), click(on,snapshot,pid,after?), inspect_ui for text without images, see(roi) for an exact-window region, capture(mode:window,pid,duration_seconds) for short visual transitions with changed frames and a contact sheet, press, type. Optional after for click/type/press/scroll verifies or observes the specified exact PID/window without replay; prefer tree unless layout matters. Ambiguous macOS actions with explicit pid and window_id automatically include a fresh bounded tree. This is observation, not proof of causality. Windows pinned Microsoft winapp: capture(window,duration_seconds,sample_fps) samples an exact HWND with changed frames; optional after observes an exact HWND after supported actions, and uncertain native dispatch errors include a bounded fresh tree without replay. Discover exact platform-specific operations when unfamiliar. Use capabilities(domain:desktop,operation:...) for exact schemas. Prefer browser_call for web content. Omit screenshot paths for temporary Workspace captures; explicit paths outside desktop-screenshots remain caller-owned.",
       inputSchema: {
         operation: z.string().min(1).max(160).describe("Çağrılacak desktop operation adı"),
         arguments: z.record(z.string(), z.unknown()).default({}).describe("Seçilen operation'ın güncel giriş şemasına uyan argümanlar"),
@@ -455,6 +512,13 @@ export function registerDesktopGatewayTools({
               throw new Error("Foreground capture requires exact app_target PID:<number>, window_id and a new snapshot.");
           }
           let after:Followup|undefined;
+          let windowsAfter:WindowsAfter|undefined;
+          if(!isPeekaboo&&Object.hasOwn(args,"after")){
+            if(!windowsFollowupOperations.has(operation)||!exactWindowsHandle(args.window)||args.app!==undefined||args.pid!==undefined)
+              throw new Error("Windows after requires a supported action and exact HWND, without app or pid aliases.");
+            windowsAfter=windowsAfterSchema.parse(args.after);
+            delete args.after;
+          }
           if(Object.hasOwn(args,"after")){
             if(!isPeekaboo||!followupOperations.has(operation))throw new Error("Desktop after is supported only for macOS click, type, press and scroll.");
             after=afterSchema.parse(args.after);
@@ -480,6 +544,13 @@ export function registerDesktopGatewayTools({
             let normalized:DesktopMcpResult;
             try{normalized=normalizeChromeToolResult(await callDesktop(operation, args));}
             catch(error){
+              if(!isPeekaboo&&windowsFollowupOperations.has(operation)&&exactWindowsHandle(args.window)&&args.app===undefined&&args.pid===undefined&&
+                error instanceof Error&&/^(?:Microsoft winapp failed:|Microsoft winapp returned invalid JSON|Clipboard text was set, but paste input failed:)/u.test(error.message)){
+                // Native dispatch may already have occurred. Do not resend.
+                normalized=await observeWindowsAction({isError:true,content:[{type:"text",text:"Native action outcome may be uncertain: "+error.message.slice(0,2000)}]},
+                  args.window,windowsAfter??{observation:"tree"},args.workflow_id);
+                return {...normalized,structuredContent:{text:extractTextContent(normalized)}};
+              }
               if(!focusReceipt)throw error;
               const message=(error instanceof Error?error.message:String(error)).slice(0,1000);
               const guidance=/axElementNotFound|accessible window for PID|AX tree incomplete|accessibility element for window ID/u.test(message)
@@ -487,11 +558,25 @@ export function registerDesktopGatewayTools({
               const note="Window focus completed, but the subsequent capture was unavailable. Observe the window separately; focus was not repeated.\nCapture error: "+message+guidance;
               return {...focusReceipt,isError:true,content:[{type:"text",text:note},...(focusReceipt.content??[])],structuredContent:{text:note+"\n\n"+extractTextContent(focusReceipt)}};
             }
+            if(!isPeekaboo&&windowsAfter&&exactWindowsHandle(args.window)){
+              normalized=await observeWindowsAction(normalized,args.window,windowsAfter,args.workflow_id);
+            }
             if(isPeekaboo&&operation==="window"&&args.action==="list"&&extractTextContent(normalized).includes("pixels_only (no_matching_accessibility_window")){
               normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Window inventory caveat: ON-SCREEN on a pixels_only/no_matching_accessibility_window row does not establish current visibility or AX eligibility. The native no_elements suggestion may not be available in the MCP see schema. "+unavailableWindowGuidance}]};
             }
             if(focusReceipt)normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Exact window focus completed before capture. The screenshot is a compositor observation; check visible state against the fresh tree when necessary."}]};
-            if(after&&normalized.isError!==true){
+            // A dispatched-but-unverified action is not necessarily a failure.
+            // When the caller already provided an exact window and PID, return
+            // a fresh bounded tree automatically, without replay or claiming
+            // the observation proves causality. Snapshot-only calls can supply
+            // an explicit after target to obtain the same behavior.
+            const ambiguous=/^\[ambiguous\]/u.test(extractTextContent(normalized));
+            if(!after&&isPeekaboo&&followupOperations.has(operation)&&ambiguous&&
+              typeof args.pid==="number"&&typeof args.window_id==="number"){
+              const exact=afterSchema.safeParse({pid:args.pid,window_id:args.window_id,observation:"tree"});
+              if(exact.success)after=exact.data;
+            }
+            if(after&&(normalized.isError!==true||ambiguous)){
               try{normalized=await observeAfterAction(normalized,after);}
               catch{
                 // Never replace an admitted action receipt with a follow-up

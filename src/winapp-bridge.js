@@ -44,7 +44,7 @@ const lifecycleTargetProperties = Object.freeze({
 const coordinate = integer("Virtual-screen coordinate; negative values are valid on multi-monitor desktops.", -100_000, 100_000);
 const dimension = integer("Window dimension in pixels.", 1, 100_000);
 export const WINAPP_ALLOWED_TOOLS = Object.freeze([
-    "list_windows", "inspect_ui", "search", "get_property", "get_value", "get_focused", "wait_for", "screenshot",
+    "list_windows", "inspect_ui", "search", "get_property", "get_value", "get_focused", "wait_for", "screenshot", "capture",
     "app", "window", "clipboard", "paste", "set_value", "invoke", "focus", "click", "drag", "hover", "send_keys", "scroll_into_view", "scroll", "yield",
 ]);
 const WINAPP_READ_ONLY_TOOLS = new Set([
@@ -59,6 +59,16 @@ export const WINAPP_TOOL_DEFINITIONS = Object.freeze({
     get_focused: Object.freeze({ name: "get_focused", description: "Report the focused UI Automation element for the selected Windows app/window.", readOnly: true, inputSchema: withTarget() }),
     wait_for: Object.freeze({ name: "wait_for", description: "Wait boundedly for a Windows UI element to appear/disappear or reach a property/value.", readOnly: true, inputSchema: withTarget({ selector, value: Object.freeze({ type: "string", maxLength: MAX_TEXT_INPUT }), property: string("Optional case-sensitive UI Automation property to compare.", 120), gone: bool("Wait for the selector to disappear."), contains: bool("Use substring matching for value."), timeout_ms: integer("Maximum wait in milliseconds.", 100, MAX_WAIT_MS), root: selector, type: string("Optional UIA control type filter.", 80), class_name: string("Optional exact UIA ClassName filter.", 200) }, ["selector"]) }),
     screenshot: Object.freeze({ name: "screenshot", description: "Capture a Windows app/window/control as PNG through winapp and return native MCP image content directly. An optional output path additionally saves the PNG at the requested location.", readOnly: true, inputSchema: withTarget({ selector, output: string("Optional saved output PNG path. The same capture also returns model-visible image content.", MAX_PATH_LENGTH), capture_screen: bool("Capture the live foreground screen region so visible overlays/popups are included."), focus: bool("Foreground the target before ordinary capture.") }) }),
+    capture: Object.freeze({ name: "capture", description: "Sample a short exact Windows HWND capture in one native loop, retaining changed PNG frames, timestamps and a contact sheet. Background PrintWindow can be stale; foreground explicitly activates the window and samples its visible screen region, stopping if foreground ownership changes. Not continuous video. Omit output_dir for temporary managed capture.", readOnly: false, inputSchema: objectSchema({
+            window: targetProperties.window, mode: enumeration("Exact-window capture only.", ["window"]),
+            duration_seconds: integer("Capture duration in seconds (default 3).", 1, 10),
+            sample_fps: integer("Requested samples per second (default 10; actual reported).", 1, 15),
+            resolution_cap: integer("Longest retained frame side (default 960px).", 320, 1440),
+            max_frames: integer("Maximum retained PNG frames (default 8).", 2, 12),
+            threshold_percent: integer("Minimum changed thumbnail pixel percent (default 1; 0 keeps all).", 0, 100),
+            capture_focus: enumeration("Background (default) or explicitly activate and capture the foreground region.", ["background", "foreground"]),
+            output_dir: string("Optional empty output directory for PNG frames and metadata.", MAX_PATH_LENGTH),
+        }, ["window"]) }),
     app: Object.freeze({ name: "app", description: "Manage practical Windows app lifecycle through an Equinox-owned Windows helper: list, launch, open, quit, relaunch, or focus. Launch/relaunch accept an executable name or path; open uses Windows shell association for a file, folder, URL, protocol target, or executable; quit/focus accept a process name/window-title fragment or exact PID.", readOnly: false, inputSchema: objectSchema({ action: enumeration("App lifecycle action.", ["list", "launch", "open", "quit", "relaunch", "focus"]), name: string("Executable name/path for launch/relaunch, shell-associated target for open, or process/window-title target for quit/focus.", MAX_PATH_LENGTH), pid: targetProperties.pid, force: bool("Force termination for quit/relaunch instead of requesting a graceful main-window close.") }, ["action"]) }),
     window: Object.freeze({ name: "window", description: "Manage Windows top-level windows through stable HWND/Win32 semantics: list, focus, close, minimize, restore, maximize, move, resize, or set bounds. Use list/list_windows to obtain an exact HWND when a process has multiple windows.", readOnly: false, inputSchema: objectSchema({ action: enumeration("Window lifecycle action.", ["list", "focus", "close", "minimize", "restore", "maximize", "move", "resize", "set-bounds"]), ...lifecycleTargetProperties, show_hidden: bool("For list only, include invisible zero-size windows."), x: coordinate, y: coordinate, width: dimension, height: dimension }, ["action"]) }),
     clipboard: Object.freeze({ name: "clipboard", description: "Get, set or clear bounded Unicode text on the interactive Windows clipboard through an Equinox-owned fixed helper.", readOnly: false, inputSchema: objectSchema({ action: enumeration("Clipboard action.", ["get", "set", "clear"]), text: Object.freeze({ type: "string", maxLength: MAX_TEXT_INPUT, description: "Text for set. Omit for get/clear." }) }, ["action"]) }),
@@ -272,6 +282,15 @@ function desktopPowerShellArgs(mode, args = {}) {
         ...(args.y !== undefined ? ["-Y", String(args.y)] : []),
         ...(args.width !== undefined ? ["-Width", String(args.width)] : []),
         ...(args.height !== undefined ? ["-Height", String(args.height)] : []),
+        ...(mode === "WindowCapture" ? [
+            "-OutputDirectory", String(args.output_dir),
+            "-DurationSeconds", String(args.duration_seconds ?? 3),
+            "-SampleFps", String(args.sample_fps ?? 10),
+            "-ResolutionCap", String(args.resolution_cap ?? 960),
+            "-MaxFrames", String(args.max_frames ?? 8),
+            "-ThresholdPercent", String(args.threshold_percent ?? 1),
+            ...(args.capture_focus === "foreground" ? ["-CaptureForeground"] : []),
+        ] : []),
     ];
 }
 async function managedScreenshotResult(filePath, parsed, fsImpl) {
@@ -362,7 +381,7 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
         if (!stat.isFile() || stat.isSymbolicLink())
             throw new Error("Equinox Local Windows desktop lifecycle helper is unavailable.");
         try {
-            const result = await execFileImpl(windowsPowerShellPath(baseEnvironment), desktopPowerShellArgs(mode, args), { env: buildSafeWinappEnvironment(baseEnvironment), timeout: 10_000, maxBuffer: MAX_RESULT_BYTES, windowsHide: true, encoding: "utf8" });
+            const result = await execFileImpl(windowsPowerShellPath(baseEnvironment), desktopPowerShellArgs(mode, args), { env: buildSafeWinappEnvironment(baseEnvironment), timeout: mode === "WindowCapture" ? 25_000 : 10_000, maxBuffer: MAX_RESULT_BYTES, windowsHide: true, encoding: "utf8" });
             const stdout = String(result.stdout ?? "").trim();
             const stderr = String(result.stderr ?? "").trim();
             if (stderr)
@@ -410,6 +429,23 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
             if (!definition)
                 throw new Error(`winapp tool is not allowed: ${toolName}`);
             const args = validateArguments(definition, input);
+            if (toolName === "capture") {
+                if (typeof args.window !== "string" || !/^(?:0x[0-9a-f]{1,16}|[1-9][0-9]{0,18})$/iu.test(args.window))
+                    throw new Error("Capture requires an exact HWND from list_windows.");
+                if (typeof args.output_dir !== "string" || !path.win32.isAbsolute(args.output_dir) ||
+                    !/^[a-z]:[\\/]/iu.test(args.output_dir) || args.output_dir.slice(2).includes(":"))
+                    throw new Error("Capture requires an absolute managed or explicit output directory.");
+                const parsed = await runDesktopHelper("WindowCapture", args);
+                // Keep native metadata if the optional bounded preview cannot be read.
+                const sheet = path.win32.join(args.output_dir, "contact.png");
+                try {
+                    const stat = await fsImpl.lstat(sheet);
+                    if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 1024 * 1024)
+                        return await managedScreenshotResult(sheet, parsed, fsImpl);
+                }
+                catch { /* frame paths and metadata remain available */ }
+                return { content: [{ type: "text", text: JSON.stringify(parsed) }] };
+            }
             if (toolName === "app") {
                 validateAppLifecycleArguments(args);
                 const mode = { list: "AppList", launch: "AppLaunch", open: "AppOpen", quit: "AppQuit", relaunch: "AppRelaunch", focus: "AppFocus" }[args.action];

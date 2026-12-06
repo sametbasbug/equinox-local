@@ -53,6 +53,7 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
      operation:bounded(op,160),command:bounded(args?.command,12000),
      state:result?.cancelled===true?"cancelled":!done?"running":failed?"failed":background?"background":exit===0?"success":"complete",
      exitCode:exit,durationMs:Number.isFinite(p?.durationMs)?p.durationMs:null,
+     processId:terminal&&background?bounded(p?.processId,80):"",
      stdout:terminal?bounded(p?.stdout,limit):"",stderr:terminal?bounded(p?.stderr,limit):"",
      result:done&&(!terminal||!p)?bounded(txt,limit):"",
      error:terminal?bounded(p?.spawnError,limit):"",
