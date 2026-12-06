@@ -26,10 +26,12 @@ export function createNativeRequestCorrelation(now = Date.now) {
         for (const row of input) {
             if (!row || typeof row !== "object" || row.conversationId !== owner.conversationId ||
                 typeof row.requestId !== "string" || normalizeProviderRequestId(row.requestId) !== row.requestId ||
-                !Number.isSafeInteger(row.observedAt) || row.observedAt > now() || now() - row.observedAt >= TTL ||
-                typeof owner.userEpoch !== "string" || !owner.userEpoch || typeof owner.assistantTurnKey !== "string" || !owner.assistantTurnKey ||
-                !Number.isSafeInteger(owner.generationStartedAtMs) || owner.generationStartedAtMs <= 0 ||
-                row.observedAt < owner.generationStartedAtMs - 2_000)
+                !Number.isSafeInteger(row.observedAt) || row.observedAt > now() || now() - row.observedAt >= TTL)
+                continue;
+            const hasTurnIdentity = typeof owner.userEpoch === "string" && Boolean(owner.userEpoch)
+                && typeof owner.assistantTurnKey === "string" && Boolean(owner.assistantTurnKey)
+                && Number.isSafeInteger(owner.generationStartedAtMs) && Number(owner.generationStartedAtMs) > 0;
+            if (hasTurnIdentity && row.observedAt < Number(owner.generationStartedAtMs) - 2_000)
                 continue;
             const existing = entries.get(row.requestId);
             if (existing) {
@@ -38,14 +40,25 @@ export function createNativeRequestCorrelation(now = Date.now) {
                 // if a duplicate observation makes its exact owner unavailable.
                 existing.restricted ||= owner.worker === true;
                 existing.reviewer ||= owner.reviewer === true;
-                if (existing.owner && (existing.owner.conversationId !== owner.conversationId ||
-                    existing.owner.instanceId !== owner.instanceId || existing.owner.tabId !== owner.tabId ||
-                    existing.owner.canonicalUrl !== owner.canonicalUrl || existing.owner.userEpoch !== owner.userEpoch ||
-                    existing.owner.assistantTurnKey !== owner.assistantTurnKey ||
-                    existing.owner.generationStartedAtMs !== owner.generationStartedAtMs ||
-                    existing.owner.worker !== owner.worker || existing.owner.reviewer !== owner.reviewer)) {
-                    existing.owner = null;
-                    existing.expiresAt = Math.max(existing.expiresAt, row.observedAt + TTL);
+                if (existing.owner) {
+                    const prior = existing.owner;
+                    const sameView = prior.conversationId === owner.conversationId && prior.instanceId === owner.instanceId
+                        && prior.tabId === owner.tabId && prior.canonicalUrl === owner.canonicalUrl
+                        && prior.worker === owner.worker && prior.reviewer === owner.reviewer;
+                    const priorHasTurn = typeof prior.userEpoch === "string" && Boolean(prior.userEpoch)
+                        && typeof prior.assistantTurnKey === "string" && Boolean(prior.assistantTurnKey)
+                        && Number.isSafeInteger(prior.generationStartedAtMs);
+                    const sameTurn = !priorHasTurn || !hasTurnIdentity || (prior.userEpoch === owner.userEpoch
+                        && prior.assistantTurnKey === owner.assistantTurnKey
+                        && prior.generationStartedAtMs === owner.generationStartedAtMs);
+                    if (!sameView || !sameTurn) {
+                        existing.owner = null;
+                        existing.expiresAt = Math.max(existing.expiresAt, row.observedAt + TTL);
+                    }
+                    else if (!priorHasTurn && hasTurnIdentity) {
+                        // Upgrade role-only evidence once the exact generation pair appears.
+                        existing.owner = { ...owner, observedAt: row.observedAt };
+                    }
                 }
                 continue;
             }

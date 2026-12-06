@@ -31,8 +31,9 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
             for (const [id, row] of evidence)
                 if (row && now - row.observedAt > expiry)
                     evidence.delete(id);
+            const lowerBound = Number.isSafeInteger(since) && since > 0 ? since - 2_000 : 0;
             return [...evidence.values()].filter((row) => Boolean(row && row.conversationId === conversationId
-                && Number.isSafeInteger(since) && row.observedAt >= since - 2_000)).slice(-64);
+                && row.observedAt >= lowerBound)).slice(-64);
         } });
     const record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : null;
     async function inspect(response) {

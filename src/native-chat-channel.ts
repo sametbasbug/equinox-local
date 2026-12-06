@@ -163,7 +163,7 @@ export function createNativeChatChannel({assertMutationAllowed = () => {}}: {ass
     if(input.viewVisible||!primaryId&&!worker)primaryId=input.instanceId;
     if(observed.size>=64&&!observed.has(input.instanceId))throw new Error("Native view capacity reached.");
     observed.set(input.instanceId,{instanceId:input.instanceId,viewVisible:input.viewVisible,state,at:Date.now(),worker,reviewer});
-    if(state?.generationActive&&state.userEpoch&&state.assistantTurnKey&&state.generationStartedAtMs){
+    if(state?.generationActive){
       requestCorrelation.observe({instanceId:input.instanceId,tabId:state.tabId,
         conversationId:state.conversationId,canonicalUrl:state.canonicalUrl,userEpoch:state.userEpoch,
         assistantTurnKey:state.assistantTurnKey,generationStartedAtMs:state.generationStartedAtMs,worker,reviewer},input.requestEvidence);

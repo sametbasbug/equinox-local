@@ -1681,8 +1681,9 @@ async function resolveTurnBudgetIdentity(requestId:string|null=null) {
       if(!view||view.worker!==(owner.worker===true)||view.reviewer!==(owner.reviewer===true)||
         view.state.tabId!==owner.tabId||view.state.conversationId!==owner.conversationId||
         view.state.canonicalUrl!==owner.canonicalUrl)return {status:"ambiguous"};
-      if(!owner.userEpoch||!owner.assistantTurnKey||!Number.isSafeInteger(owner.generationStartedAtMs)||
-        owner.generationStartedAtMs<=0||Date.now()-owner.generationStartedAtMs>2*60*60_000)return {status:"ambiguous"};
+      if(!owner.userEpoch||!owner.assistantTurnKey||typeof owner.generationStartedAtMs!=="number"||
+        !Number.isSafeInteger(owner.generationStartedAtMs)||owner.generationStartedAtMs<=0||
+        Date.now()-owner.generationStartedAtMs>2*60*60_000)return {status:"ambiguous"};
       // The request may finish after another turn has started in the same tab.
       // Use the turn identity captured with this request ID, never the latest
       // DOM turn currently visible in that WebContents.

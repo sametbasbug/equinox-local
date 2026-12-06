@@ -28,8 +28,9 @@ export function installNativeRequestEvidence(): void {
   Object.defineProperty(scope,"__equinoxNativeRequestEvidence",{value:(conversationId:string,since=0)=>{
     const now=Date.now();
     for(const [id,row] of evidence)if(row&&now-row.observedAt>expiry)evidence.delete(id);
+    const lowerBound=Number.isSafeInteger(since)&&since>0?since-2_000:0;
     return [...evidence.values()].filter((row):row is Evidence=>Boolean(row&&row.conversationId===conversationId
-      && Number.isSafeInteger(since)&&row.observedAt>=since-2_000)).slice(-64);
+      && row.observedAt>=lowerBound)).slice(-64);
   }});
   const record=(value:unknown):Record<string,unknown>|null=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
   async function inspect(response:Response){
