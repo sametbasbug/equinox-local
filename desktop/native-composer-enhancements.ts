@@ -71,13 +71,17 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
   }
   function syncFocusRing(){
     const body=permitted()?signedInForm()?.querySelector('[data-composer-body]'):null;
-    if(focusRing&&focusRing.parentElement===body&&focusRing.isConnected)return;
+    // Modern provider layouts paint and clip the surface on the parent,
+    // not the semantic body. Use that same surface for the foreground ring.
+    const surface=body?.parentElement?.matches('[data-composer-layout][data-composer-radius-variant]')
+      ? body.parentElement : body;
+    if(focusRing&&focusRing.parentElement===surface&&focusRing.isConnected)return;
     focusRing?.remove();focusRing=null;
-    if(!body)return;
+    if(!surface)return;
     focusRing=document.createElement("span");
     focusRing.setAttribute("data-equinox-composer-focus-ring","");
     focusRing.setAttribute("aria-hidden","true");
-    body.append(focusRing);
+    surface.append(focusRing);
   }
   function syncModel(){
     modelFrame=0;lastModelRead=performance.now();
