@@ -155,40 +155,52 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             return raw;
         // Native image blocks, coordinates and receipts remain unchanged.
         const content = [...(normalized.content ?? []), { type: "text", text: `Managed desktop capture: ${destination}\nEligible for automatic cleanup one hour after its last modification. To keep a capture, choose an explicit path outside desktop-screenshots.` }];
-        // Peekaboo keeps changed frames and writes a compact contact sheet.
-        // Return that preview directly, rather than requiring another file call.
-        // Never read a path supplied by the native result; use the fixed owned path.
+        // Peekaboo's contact sheet reserves a fixed grid even when only one
+        // frame was retained. Prefer that actual frame in the single-frame case,
+        // so the model sees useful pixels rather than a tiny thumbnail and blank
+        // cells. Multiple frames retain the chronological contact sheet.
+        // Only fixed names in the owned directory are read, never a result path.
         if (isPeekaboo && operation === "capture" && !content.some(part => part.type === "image")) {
-            const sheet = path.join(destination, "contact.png");
             try {
                 const parent = await fs.lstat(destination);
                 if (!parent.isDirectory() || parent.isSymbolicLink() || await fs.realpath(destination) !== destination)
                     throw new Error("Unsafe capture path.");
-                const handle = await fs.open(sheet, fileConstants.O_RDONLY | fileConstants.O_NOFOLLOW | (fileConstants.O_NONBLOCK ?? 0));
-                try {
-                    const stat = await handle.stat();
-                    if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 1024 * 1024)
-                        throw new Error("Contact sheet exceeds preview cap.");
-                    const data = Buffer.alloc(stat.size + 1);
-                    let bytes = 0;
-                    while (bytes < data.length) {
-                        const result = await handle.read(data, bytes, data.length - bytes, bytes);
-                        if (!result.bytesRead)
-                            break;
-                        bytes += result.bytesRead;
+                const files = (await fs.readdir(destination)).filter(name => /^keep-\d{4}\.png$/u.test(name));
+                const names = files.length === 1 && files[0] === "keep-0001.png" ? ["keep-0001.png", "contact.png"] : ["contact.png"];
+                for (const name of names) {
+                    try {
+                        const handle = await fs.open(path.join(destination, name), fileConstants.O_RDONLY | fileConstants.O_NOFOLLOW | (fileConstants.O_NONBLOCK ?? 0));
+                        try {
+                            const stat = await handle.stat();
+                            if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 1024 * 1024)
+                                throw new Error("Capture preview exceeds cap.");
+                            const data = Buffer.alloc(stat.size + 1);
+                            let bytes = 0;
+                            while (bytes < data.length) {
+                                const result = await handle.read(data, bytes, data.length - bytes, bytes);
+                                if (!result.bytesRead)
+                                    break;
+                                bytes += result.bytesRead;
+                            }
+                            const after = await handle.stat();
+                            if (bytes !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs)
+                                throw new Error("Capture preview changed.");
+                            const png = data.subarray(0, bytes), info = inspectImageBuffer(png);
+                            if (info.mimeType === "image/png" && info.width * info.height <= 4_000_000) {
+                                if (name === "keep-0001.png")
+                                    content.push({ type: "text", text: "Preview: the single retained frame, without empty contact-sheet cells." });
+                                content.push({ type: "image", data: png.toString("base64"), mimeType: "image/png" });
+                                break;
+                            }
+                        }
+                        finally {
+                            await handle.close();
+                        }
                     }
-                    const after = await handle.stat();
-                    if (bytes !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs)
-                        throw new Error("Contact sheet changed.");
-                    const png = data.subarray(0, bytes), info = inspectImageBuffer(png);
-                    if (info.mimeType === "image/png" && info.width * info.height <= 4_000_000)
-                        content.push({ type: "image", data: png.toString("base64"), mimeType: "image/png" });
-                }
-                finally {
-                    await handle.close();
+                    catch { /* Try the bounded contact sheet if the single frame is unavailable. */ }
                 }
             }
-            catch { /* Native frame paths and metadata remain usable if the sheet is unavailable. */ }
+            catch { /* Native frame paths and metadata remain usable. */ }
         }
         return { ...normalized, content };
     }
