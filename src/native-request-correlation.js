@@ -1,5 +1,5 @@
 import { normalizeProviderRequestId } from "./mcp-http-ingress.js";
-const TTL = 15 * 60_000;
+const TTL = 2 * 60 * 60_000;
 const MAX = 512;
 export function providerRequestIdFromExtra(extra) {
     const headers = extra?.requestInfo?.headers;
@@ -28,6 +28,11 @@ export function createNativeRequestCorrelation(now = Date.now) {
                 typeof row.requestId !== "string" || normalizeProviderRequestId(row.requestId) !== row.requestId ||
                 !Number.isSafeInteger(row.observedAt) || row.observedAt > now() || now() - row.observedAt >= TTL)
                 continue;
+            const hasTurnIdentity = typeof owner.userEpoch === "string" && Boolean(owner.userEpoch)
+                && typeof owner.assistantTurnKey === "string" && Boolean(owner.assistantTurnKey)
+                && Number.isSafeInteger(owner.generationStartedAtMs) && Number(owner.generationStartedAtMs) > 0;
+            if (hasTurnIdentity && row.observedAt < Number(owner.generationStartedAtMs) - 2_000)
+                continue;
             const existing = entries.get(row.requestId);
             if (existing) {
                 // Ambiguous ownership cannot authorize a privileged action. Preserve
@@ -35,11 +40,25 @@ export function createNativeRequestCorrelation(now = Date.now) {
                 // if a duplicate observation makes its exact owner unavailable.
                 existing.restricted ||= owner.worker === true;
                 existing.reviewer ||= owner.reviewer === true;
-                if (existing.owner && (existing.owner.conversationId !== owner.conversationId ||
-                    existing.owner.instanceId !== owner.instanceId || existing.owner.tabId !== owner.tabId ||
-                    existing.owner.canonicalUrl !== owner.canonicalUrl || existing.owner.worker !== owner.worker || existing.owner.reviewer !== owner.reviewer)) {
-                    existing.owner = null;
-                    existing.expiresAt = Math.max(existing.expiresAt, row.observedAt + TTL);
+                if (existing.owner) {
+                    const prior = existing.owner;
+                    const sameView = prior.conversationId === owner.conversationId && prior.instanceId === owner.instanceId
+                        && prior.tabId === owner.tabId && prior.canonicalUrl === owner.canonicalUrl
+                        && prior.worker === owner.worker && prior.reviewer === owner.reviewer;
+                    const priorHasTurn = typeof prior.userEpoch === "string" && Boolean(prior.userEpoch)
+                        && typeof prior.assistantTurnKey === "string" && Boolean(prior.assistantTurnKey)
+                        && Number.isSafeInteger(prior.generationStartedAtMs);
+                    const sameTurn = !priorHasTurn || !hasTurnIdentity || (prior.userEpoch === owner.userEpoch
+                        && prior.assistantTurnKey === owner.assistantTurnKey
+                        && prior.generationStartedAtMs === owner.generationStartedAtMs);
+                    if (!sameView || !sameTurn) {
+                        existing.owner = null;
+                        existing.expiresAt = Math.max(existing.expiresAt, row.observedAt + TTL);
+                    }
+                    else if (!priorHasTurn && hasTurnIdentity) {
+                        // Upgrade role-only evidence once the exact generation pair appears.
+                        existing.owner = { ...owner, observedAt: row.observedAt };
+                    }
                 }
                 continue;
             }
@@ -59,7 +78,7 @@ export function createNativeRequestCorrelation(now = Date.now) {
             return null;
         prune();
         const entry = entries.get(requestId);
-        return entry?.reviewer ? "reviewer" : entry?.restricted ? "worker" : entry?.owner ? "assistant" : null;
+        return entry ? (entry.reviewer ? "reviewer" : entry.restricted ? "worker" : entry.owner ? "assistant" : "ambiguous") : null;
     }
     return { observe, lookup, role, size: () => { prune(); return entries.size; }, clear: () => entries.clear() };
 }

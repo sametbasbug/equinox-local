@@ -15,14 +15,18 @@ type TurnBudgetSettings = Readonly<{
   workerLimit:number;
 }>;
 type TurnStage = "running" | "checkpoint" | "finalize" | "overdue";
-type BudgetSource = "browser" | "fallback";
+type BudgetSource = "browser" | "native" | "fallback";
 type ActiveBudget = {
   key: string;
   source: BudgetSource;
   browserContext: string | null;
   title: string | null;
+  nativeInstanceId: string | null;
+  nativeTabId: number | null;
   startedAtMs: number;
   lastInvocationAtMs: number;
+  lastObservedAtMs: number;
+  active: boolean;
   notices: Set<string>;
 };
 type TurnIdentityInput = {
@@ -38,16 +42,21 @@ type TurnIdentityInput = {
   nativeInstanceId?: unknown;
   nativeTabId?: unknown;
   nativeMatchEligible?: unknown;
+  browserInstanceId?: unknown;
+  tabId?: unknown;
+  generationActive?: unknown;
 };
 type ActiveIdentity = {
   key: string;
   browserContext: string;
   generationStartedAtMs: number | null;
   title: string;
-  nativeProof: string | null;
+  nativeInstanceId: string | null;
+  nativeTabId: number | null;
 };
 type IdentityProbe =
   | Readonly<{status: "unknown"}>
+  | Readonly<{status: "ambiguous"}>
   | Readonly<{status: "idle"; idleContexts: readonly string[]; pinned: boolean}>
   | Readonly<{status: "active"; identity: Readonly<ActiveIdentity>}>;
 type BudgetNoticeOptions = {
@@ -75,7 +84,8 @@ type TurnBudgetControllerOptions = {
   settingsPath?: string;
   fsImpl?: FileSystem;
   now?: () => number;
-  resolveTurnIdentity?: () => Promise<unknown>;
+  getRequestId?: () => string | null;
+  resolveTurnIdentity?: (requestId: string | null) => Promise<unknown>;
 };
 type BudgetSettingsPathOptions = {
   platform?: string;
@@ -170,7 +180,12 @@ function clampWaitMs(waitMs: unknown, remainingMs: number) {
 function noticeFor({ stage, cutoffMinutes, warningMinutes,checkpointMinutes,elapsedMs, remainingMs, source, firstNotice }: BudgetNoticeOptions): string | null {
   const elapsedMin = Math.max(0, elapsedMs / 60_000);
   const remainingMin = Math.max(0, remainingMs / 60_000);
-  if (firstNotice) return `[Equinox Local · Turn Budget] This assistant turn has a ${cutoffMinutes}-minute safety cutoff starting ${source === "browser" ? "when Equinox Browser first observed ChatGPT generation (independent of the first Local tool call)" : "from the first Equinox Local use (fallback mode)"}. At elapsed minute ${warningMinutes}, avoid new long work; at ${checkpointMinutes}, prepare checkpoint; by ${cutoffMinutes}, prioritize final. For unfinished work, save task_checkpoint with auto_continue=true and send a normal final response.`;
+  if (firstNotice) {
+    const origin = source === "native" ? "when this native Assistant tab first observed ChatGPT generation"
+      : source === "browser" ? "when Equinox Browser first observed ChatGPT generation (independent of the first Local tool call)"
+      : "from the first Equinox Local use (fallback mode)";
+    return `[Equinox Local · Turn Budget] This assistant turn has a ${cutoffMinutes}-minute safety cutoff starting ${origin}. At elapsed minute ${warningMinutes}, avoid new long work; at ${checkpointMinutes}, prepare checkpoint; by ${cutoffMinutes}, prioritize final. For unfinished work, save task_checkpoint with auto_continue=true and send a normal final response.`;
+  }
   if (stage === "checkpoint") return `[Equinox Local · Turn Budget] About ${remainingMin.toFixed(1)} minutes remain before the ${cutoffMinutes}-minute safety cutoff. Avoid starting new long work. Finish the current bounded step; keep any running process ID for the next checkpoint.`;
   if (stage === "finalize") return `[Equinox Local · Turn Budget] CHECKPOINT WINDOW: about ${remainingMin.toFixed(1)} minutes remain before the ${cutoffMinutes}-minute safety cutoff (${elapsedMin.toFixed(1)}m elapsed). Prepare and save the current safe checkpoint now. Preserve active process IDs; if work remains, arm auto_continue and send a normal final response. Avoid long tool waits.`;
   if (stage === "overdue") return `[Equinox Local · Turn Budget] SAFETY CUTOFF REACHED (${cutoffMinutes}m). Do not start or continue substantial work. Persist task_checkpoint with auto_continue=true if needed, then send the user a normal final response immediately.`;
@@ -191,22 +206,29 @@ function appendNotice(result: unknown, notice: string) {
   return next;
 }
 
-// The native display uses the full observed pair, instance and generation start.
+// A native turn is keyed by its exact tab and observed turn pair, not its mutable start timestamp.
 // Never expose this key via public status or derive it from a title.
 function exactNativeKey(value: TurnIdentityInput, timestamp: number): string | null {
   const { nativeInstanceId, nativeTabId, conversationId, userEpoch, assistantTurnKey, generationStartedAtMs } = value;
   const id = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 200;
   if (value.browserContext !== "native" || typeof nativeInstanceId !== "string" || !/^native-[a-f0-9-]{36}$/u.test(nativeInstanceId)
     || !Number.isSafeInteger(nativeTabId) || Number(nativeTabId) < 1 || !id(conversationId) || !id(userEpoch) || !id(assistantTurnKey)
-    || !Number.isSafeInteger(generationStartedAtMs) || Number(generationStartedAtMs) <= 0 || Number(generationStartedAtMs) > timestamp
-    || timestamp - Number(generationStartedAtMs) > 2 * 60 * 60_000) return null;
-  return "native:" + JSON.stringify([nativeInstanceId, nativeTabId, conversationId, userEpoch, assistantTurnKey, generationStartedAtMs]);
+    || generationStartedAtMs !== null && generationStartedAtMs !== undefined
+      && (!Number.isSafeInteger(generationStartedAtMs) || Number(generationStartedAtMs) <= 0
+        || Number(generationStartedAtMs) > timestamp || timestamp - Number(generationStartedAtMs) > 2 * 60 * 60_000)) return null;
+  // Generation start is mutable observation data, not identity. A stable key
+  // lets every poll and tool result join the same turn even if its first
+  // timestamp arrives a little later than the initial DOM observation.
+  return "native:" + JSON.stringify([nativeInstanceId, nativeTabId, conversationId, userEpoch, assistantTurnKey]);
 }
 
-export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSettingsPath(), fsImpl = fs, now = () => Date.now(), resolveTurnIdentity = async () => null }: TurnBudgetControllerOptions = {}) {
+export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSettingsPath(), fsImpl = fs, now = () => Date.now(),
+  getRequestId = () => null, resolveTurnIdentity = async () => null }: TurnBudgetControllerOptions = {}) {
   let settings = normalizeTurnBudgetSettings();
-  let active: ActiveBudget | null = null;
-  let nativeProof: {budgetKey: string; exactKey: string; observedAt: number} | null = null;
+  const budgets = new Map<string, ActiveBudget>();
+  const maxBudgets = 128;
+  const completedRetentionMs = 2 * 60 * 60_000;
+  const maxTurnAgeMs = 2 * 60 * 60_000;
 
   async function initialize() { settings = await readSettingsFile(settingsPath, fsImpl); return snapshot(); }
   async function updateSettings(next: unknown) {
@@ -217,164 +239,229 @@ export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSet
     await fsImpl.writeFile(settingsPath, `${JSON.stringify(normalized, null, 2)}\n`, { mode: 0o600 });
     await fsImpl.chmod(settingsPath, 0o600).catch(() => {});
     settings = normalized;
-    if (!settings.enabled) { active = null; nativeProof = null; }
+    if (!settings.enabled) budgets.clear();
     return snapshot();
   }
-  function expireStaleFallback(timestamp = now()) {
-    if (
-      active?.source === "fallback" &&
-      timestamp - active.lastInvocationAtMs >= settings.fallbackResetMinutes * 60_000
-    ) {
-      active = null;
-      return true;
+  function pruneBudgets(timestamp = now()) {
+    for (const [key, budget] of budgets) {
+      if (budget.nativeInstanceId && timestamp - budget.lastObservedAtMs >= 5_000) budget.active = false;
+      const fallbackExpired = budget.source === "fallback"
+        && timestamp - budget.lastInvocationAtMs >= settings.fallbackResetMinutes * 60_000;
+      const completedExpired = !budget.active && timestamp - budget.lastInvocationAtMs >= completedRetentionMs;
+      const tooOld = timestamp - budget.startedAtMs >= maxTurnAgeMs && timestamp - budget.lastInvocationAtMs >= completedRetentionMs;
+      if (fallbackExpired || completedExpired || tooOld) budgets.delete(key);
     }
-    return false;
+    while (budgets.size > maxBudgets) {
+      const oldestInactive = [...budgets].find(([, budget]) => !budget.active);
+      budgets.delete((oldestInactive ?? budgets.entries().next().value!)[0]);
+    }
   }
-
-  async function resolveIdentitySafe(): Promise<IdentityProbe> {
+  function markIdleContexts(contexts: readonly string[]) {
+    if (!contexts.length) return;
+    for (const budget of budgets.values()) {
+      if (budget.browserContext && contexts.includes(budget.browserContext)) budget.active = false;
+    }
+  }
+  function identityFromInput(value: TurnIdentityInput, timestamp: number): ActiveIdentity | null {
+    const userEpoch = typeof value.userEpoch === "string" && value.userEpoch ? value.userEpoch : null;
+    const assistantTurnKey = typeof value.assistantTurnKey === "string" && value.assistantTurnKey ? value.assistantTurnKey : null;
+    if (!userEpoch && !assistantTurnKey) return null;
+    const browserContext = typeof value.browserContext === "string" ? value.browserContext : "unknown";
+    const conversationId = typeof value.conversationId === "string" && value.conversationId ? value.conversationId : "unknown";
+    const turnKey = JSON.stringify([userEpoch, assistantTurnKey]);
+    const nativeIdentity = browserContext === "native" && typeof value.nativeInstanceId === "string"
+      && /^native-[a-f0-9-]{36}$/u.test(value.nativeInstanceId) && Number.isSafeInteger(value.nativeTabId) && Number(value.nativeTabId) > 0;
+    const nativeKey = exactNativeKey(value, timestamp);
+    const nativeInstanceId = nativeIdentity ? value.nativeInstanceId as string : null;
+    const nativeTabId = nativeIdentity ? Number(value.nativeTabId) : null;
+    const browserInstanceId = typeof value.browserInstanceId === "string" ? value.browserInstanceId : "unknown";
+    const tabId = Number.isSafeInteger(value.tabId) ? Number(value.tabId) : "unknown";
+    const key = nativeKey ?? (nativeIdentity
+      ? `native:${JSON.stringify([nativeInstanceId,nativeTabId,conversationId,turnKey])}`
+      : `${browserContext}:${browserInstanceId}:${tabId}:${conversationId}:${turnKey}`);
+    const startedAt = value.generationStartedAtMs;
+    if (nativeIdentity && typeof startedAt === "number"
+      && (!Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt > timestamp || timestamp - startedAt > maxTurnAgeMs)) return null;
+    const generationStartedAtMs = typeof startedAt === "number" && Number.isSafeInteger(startedAt)
+      && startedAt > 0 && startedAt <= timestamp && timestamp - startedAt <= maxTurnAgeMs ? startedAt : null;
+    return Object.freeze({
+      key, browserContext, generationStartedAtMs,
+      title: typeof value.title === "string" ? value.title.slice(0, 160) : "ChatGPT",
+      nativeInstanceId, nativeTabId,
+    });
+  }
+  function ensureBudget(identity: ActiveIdentity, timestamp: number): ActiveBudget {
+    // A verified generation supersedes an unattributed fallback; never resume
+    // that fallback later as though it belonged to this identified turn.
+    for (const [key, existing] of budgets) if (existing.source === "fallback") budgets.delete(key);
+    let budget = budgets.get(identity.key);
+    if (!budget) {
+      budget = {
+        key: identity.key, source: identity.browserContext === "native" ? "native" : "browser",
+        browserContext: identity.browserContext, title: identity.title,
+        nativeInstanceId: identity.nativeInstanceId, nativeTabId: identity.nativeTabId,
+        startedAtMs: identity.generationStartedAtMs ?? timestamp, lastInvocationAtMs: timestamp,
+        lastObservedAtMs: timestamp, active: true, notices: new Set(),
+      };
+      budgets.set(identity.key, budget);
+    } else {
+      if (identity.generationStartedAtMs !== null && identity.generationStartedAtMs < budget.startedAtMs) {
+        budget.startedAtMs = identity.generationStartedAtMs;
+      }
+      budget.title = identity.title;
+      budget.active = true;
+      budget.lastObservedAtMs = timestamp;
+      budgets.delete(identity.key);
+      budgets.set(identity.key, budget);
+    }
+    pruneBudgets(timestamp);
+    return budget;
+  }
+  function ensureFallback(timestamp: number): ActiveBudget {
+    // Keep the legacy single fallback for transports without tab evidence.
+    const key = "fallback:anonymous";
+    let budget = budgets.get(key);
+    if (!budget || timestamp - budget.lastInvocationAtMs >= settings.fallbackResetMinutes * 60_000) {
+      budget = {
+        key, source: "fallback", browserContext: null, title: null, nativeInstanceId: null, nativeTabId: null,
+        startedAtMs: timestamp, lastInvocationAtMs: timestamp, lastObservedAtMs: timestamp, active: true, notices: new Set(),
+      };
+      budgets.set(key, budget);
+    } else {
+      budget.active = true;
+      budget.lastInvocationAtMs = timestamp;
+      budgets.delete(key);
+      budgets.set(key, budget);
+    }
+    pruneBudgets(timestamp);
+    return budget;
+  }
+  async function resolveIdentitySafe(requestId: string | null): Promise<IdentityProbe> {
     try {
-      const result = await resolveTurnIdentity() as TurnIdentityInput | null;
+      const result = await resolveTurnIdentity(requestId) as TurnIdentityInput | null;
       if (!result || typeof result !== "object") return Object.freeze({ status: "unknown" });
+      if (result.status === "ambiguous") return Object.freeze({ status: "ambiguous" });
       if (result.status === "idle") {
         const idleContexts = Array.isArray(result.idleContexts)
           ? result.idleContexts.filter((value) => value === "agent" || value === "user" || value === "native")
           : [];
         return Object.freeze({ status: "idle", idleContexts: Object.freeze([...new Set(idleContexts)]), pinned: result.pinned === true });
       }
-      const userEpoch = typeof result.userEpoch === "string" && result.userEpoch ? result.userEpoch : null;
-      const assistantTurnKey = typeof result.assistantTurnKey === "string" && result.assistantTurnKey ? result.assistantTurnKey : null;
-      if (!userEpoch && !assistantTurnKey) return Object.freeze({ status: "unknown" });
-      const time = now();
-      const startedAt = result.generationStartedAtMs;
-      const generationStartedAtMs = typeof startedAt === "number" && Number.isSafeInteger(startedAt)
-        && startedAt > 0 && startedAt <= time && time - startedAt <= 2 * 60 * 60_000
-        ? startedAt : null;
-      const context = (result.browserContext || "unknown") as string;
-      const conversationId = (result.conversationId || "unknown") as string;
-      const turnKey = userEpoch ? `user:${userEpoch}` : `assistant:${assistantTurnKey}`;
-      const nativeKey = exactNativeKey(result, time);
-      return Object.freeze({
-        status: "active",
-        identity: Object.freeze({
-          key: `${context}:${conversationId}:${turnKey}`,
-          nativeProof: result.nativeMatchEligible === true ? nativeKey : null,
-          browserContext: context,
-          generationStartedAtMs,
-          title: typeof result.title === "string" ? result.title.slice(0, 160) : "ChatGPT",
-        }),
-      });
+      const identity = identityFromInput(result, now());
+      if (!identity) return Object.freeze({ status: "unknown" });
+      return Object.freeze({ status: "active", identity });
     } catch {
       return Object.freeze({ status: "unknown" });
     }
   }
-  async function resolveWithProof(): Promise<IdentityProbe> {
-    const probe = await resolveIdentitySafe();
-    nativeProof = probe.status === "active" && probe.identity.nativeProof
-      ? {budgetKey: probe.identity.key, exactKey: probe.identity.nativeProof, observedAt: now()} : null;
-    return probe;
-  }
-  function nativeRemainingMs(observation: TurnIdentityInput): number | null {
-    const timestamp = now();
-    if (!settings.enabled || active?.source !== "browser" || active.browserContext !== "native"
-      || !nativeProof || timestamp - nativeProof.observedAt > 5_000
-      || nativeProof.budgetKey !== active.key || exactNativeKey(observation, timestamp) !== nativeProof.exactKey) return null;
-    return Math.max(0, settings.cutoffMinutes * 60_000 - Math.max(0, timestamp - active.startedAtMs));
-  }
-  function generationStart(identity: ActiveIdentity | null, timestamp: number) {
-    return identity?.generationStartedAtMs ?? timestamp;
-  }
-
   async function prepareInvocation(toolName: string, input: unknown) {
     const timestamp = now();
-    if (!settings.enabled) { active = null; return Object.freeze({ input, firstNotice: false, waitClamped: false }); }
-    expireStaleFallback(timestamp);
-    const probe = await resolveWithProof();
-    // A newly pinned idle conversation must revoke the stale browser timer
-    // immediately, including on tool invocations between background polls.
-    if (probe.status === "idle" && probe.pinned) {
-      active = null;
-      // A pinned-but-idle conversation is not an agent turn. In particular,
-      // do not create a fallback budget just because a Local tool was called.
+    if (!settings.enabled) return Object.freeze({ input, firstNotice: false, waitClamped: false });
+    pruneBudgets(timestamp);
+    let requestId: string | null = null;
+    try { requestId = getRequestId(); } catch { /* Missing request context stays unattributed. */ }
+    const probe = await resolveIdentitySafe(requestId);
+    if (probe.status === "ambiguous") {
+      // Never attach an uncorrelated tool call to whichever tab happens to be visible.
       return Object.freeze({ input, firstNotice: false, waitClamped: false });
     }
-    if (active?.source === "browser" && probe.status === "idle"
-      && probe.idleContexts.includes(active.browserContext as string)) active = null;
-    const identity = probe.status === "active" ? probe.identity : null;
-    if (identity) {
-      if (!active || active.key !== identity.key) active = { key: identity.key, source: "browser", browserContext: identity.browserContext, title: identity.title, startedAtMs: generationStart(identity, timestamp), lastInvocationAtMs: timestamp, notices: new Set() };
-      else if (identity.generationStartedAtMs && identity.generationStartedAtMs < active.startedAtMs) active.startedAtMs = identity.generationStartedAtMs;
-    } else if (!active) {
-      active = { key: `fallback:${timestamp}`, source: "fallback", browserContext: null, title: null, startedAtMs: timestamp, lastInvocationAtMs: timestamp, notices: new Set() };
+    if (probe.status === "idle" && probe.pinned) {
+      markIdleContexts(probe.idleContexts);
+      return Object.freeze({ input, firstNotice: false, waitClamped: false });
     }
-    const admittedAt=now();
-    active.lastInvocationAtMs = admittedAt;
-    const elapsedMs = Math.max(0, admittedAt - active.startedAtMs);
+    if (probe.status === "idle") markIdleContexts(probe.idleContexts);
+    const budget = probe.status === "active"
+      ? ensureBudget(probe.identity, timestamp)
+      : ensureFallback(timestamp);
+    const admittedAt = now();
+    budget.lastInvocationAtMs = admittedAt;
+    const elapsedMs = Math.max(0, admittedAt - budget.startedAtMs);
     const remainingMs = Math.max(0, settings.cutoffMinutes * 60_000 - elapsedMs);
     let adjustedInput = input;
     let waitClamped = false;
     if (toolName === "runtime_call" && input && typeof input === "object" && (input as BudgetInvocation).arguments && typeof (input as BudgetInvocation).arguments === "object") {
-      const args=(input as BudgetInvocation).arguments!;
-      const operation=(input as BudgetInvocation).operation;
-      const defaultWait=operation==="terminal_exec"||operation==="process_wait"?30_000:
-        operation==="process_logs"||operation==="terminal_read"?0:undefined;
+      const args = (input as BudgetInvocation).arguments!;
+      const operation = (input as BudgetInvocation).operation;
+      const defaultWait = operation === "terminal_exec" || operation === "process_wait" ? 30_000
+        : operation === "process_logs" || operation === "terminal_read" ? 0 : undefined;
       const originalWait = args.wait_ms ?? defaultWait;
-      const adjustedWait = defaultWait===undefined?originalWait:clampWaitMs(originalWait, remainingMs);
+      const adjustedWait = defaultWait === undefined ? originalWait : clampWaitMs(originalWait, remainingMs);
       if (Number.isInteger(originalWait) && Number.isInteger(adjustedWait) && (adjustedWait as number) < (originalWait as number)) {
         adjustedInput = { ...input, arguments: { ...(input as BudgetInvocation).arguments, wait_ms: adjustedWait } };
         waitClamped = true;
       }
     }
-    return Object.freeze({ input: adjustedInput, firstNotice: !active.notices.has("start"), waitClamped, budgetKey:active.key });
+    return Object.freeze({ input: adjustedInput, firstNotice: !budget.notices.has("start"), waitClamped, budgetKey: budget.key });
   }
   function decorateResult(result: unknown, context: BudgetContext = {}) {
-    if (!settings.enabled || !active || context.budgetKey!==active.key) return result;
+    if (!settings.enabled || !context.budgetKey) return result;
+    const budget = budgets.get(context.budgetKey);
+    if (!budget) return result;
     const timestamp = now();
-    active.lastInvocationAtMs = timestamp;
-    const elapsedMs = Math.max(0, timestamp - active.startedAtMs);
+    budget.lastInvocationAtMs = timestamp;
+    const elapsedMs = Math.max(0, timestamp - budget.startedAtMs);
     const cutoffMs = settings.cutoffMinutes * 60_000;
     const remainingMs = Math.max(0, cutoffMs - elapsedMs);
     const stage = stageForElapsed(elapsedMs, settings);
     const notices = [];
-    if (context.firstNotice && !active.notices.has("start")) { active.notices.add("start"); notices.push(noticeFor({ stage, cutoffMinutes: settings.cutoffMinutes,warningMinutes:settings.warningMinutes,checkpointMinutes:settings.checkpointMinutes,elapsedMs, remainingMs, source: active.source, firstNotice: true })); }
-    if (stage !== "running" && !active.notices.has(stage)) { active.notices.add(stage); notices.push(noticeFor({ stage, cutoffMinutes: settings.cutoffMinutes,warningMinutes:settings.warningMinutes,checkpointMinutes:settings.checkpointMinutes,elapsedMs, remainingMs, source: active.source, firstNotice: false })); }
+    if (context.firstNotice && !budget.notices.has("start")) {
+      budget.notices.add("start");
+      notices.push(noticeFor({ stage, cutoffMinutes: settings.cutoffMinutes, warningMinutes: settings.warningMinutes,
+        checkpointMinutes: settings.checkpointMinutes, elapsedMs, remainingMs, source: budget.source, firstNotice: true }));
+    }
+    if (stage !== "running" && !budget.notices.has(stage)) {
+      budget.notices.add(stage);
+      notices.push(noticeFor({ stage, cutoffMinutes: settings.cutoffMinutes, warningMinutes: settings.warningMinutes,
+        checkpointMinutes: settings.checkpointMinutes, elapsedMs, remainingMs, source: budget.source, firstNotice: false }));
+    }
     if (context.waitClamped) notices.push("[Equinox Local · Turn Budget] A requested blocking wait was shortened so control returns before the safety cutoff.");
     return appendNotice(result, notices.filter(Boolean).join("\n"));
   }
   async function refreshSnapshot() {
     if (!settings.enabled) return snapshot();
     const timestamp = now();
-    expireStaleFallback(timestamp);
-    const probe = await resolveWithProof();
-    if (probe.status === "idle" && probe.pinned) {
-      active = null;
-      return snapshot();
-    }
-    if (probe.status === "active") {
-      const identity = probe.identity;
-      // Browser mode starts with an observed ChatGPT generation, independently
-      // of agent tool calls. Fallback alone starts from first Local use.
-      if (!active || active.source !== "browser" || active.key !== identity.key) {
-        active = { key: identity.key, source: "browser", browserContext: identity.browserContext,
-          title: identity.title, startedAtMs: generationStart(identity, timestamp), lastInvocationAtMs: timestamp, notices: new Set() };
-      } else if (identity.generationStartedAtMs && identity.generationStartedAtMs < active.startedAtMs) {
-        active.startedAtMs = identity.generationStartedAtMs;
-      }
-    } else if (active?.source === "browser" && probe.status === "idle" &&
-        probe.idleContexts.includes(active.browserContext as string)) {
-      active = null;
-    }
+    pruneBudgets(timestamp);
+    const probe = await resolveIdentitySafe(null);
+    if (probe.status === "active") ensureBudget(probe.identity, timestamp);
+    else if (probe.status === "idle") markIdleContexts(probe.idleContexts);
     return snapshot();
   }
 
   function snapshot() {
     const timestamp = now();
-    if (settings.enabled) expireStaleFallback(timestamp);
-    const base = { enabled: settings.enabled, cutoffMinutes: settings.cutoffMinutes, warningMinutes:settings.warningMinutes,checkpointMinutes:settings.checkpointMinutes,fallbackResetMinutes: settings.fallbackResetMinutes, autoContinueMaxHops: settings.autoContinueMaxHops, managedChatLimit:settings.managedChatLimit,workerLimit:settings.workerLimit };
-    if (!settings.enabled) return Object.freeze({ ...base, active: null });
-    if (!active) return Object.freeze({ ...base, active: null });
-    const elapsedMs = Math.max(0, timestamp - active.startedAtMs);
-    const cutoffMs = settings.cutoffMinutes * 60_000;
-    return Object.freeze({ ...base, active: Object.freeze({ source: active.source, browserContext: active.browserContext, title: active.title, startedAt: new Date(active.startedAtMs).toISOString(), elapsedMs, remainingMs: Math.max(0, cutoffMs - elapsedMs), stage: stageForElapsed(elapsedMs, settings) }) });
+    pruneBudgets(timestamp);
+    const base = {
+      enabled: settings.enabled, cutoffMinutes: settings.cutoffMinutes, warningMinutes: settings.warningMinutes,
+      checkpointMinutes: settings.checkpointMinutes, fallbackResetMinutes: settings.fallbackResetMinutes,
+      autoContinueMaxHops: settings.autoContinueMaxHops, managedChatLimit: settings.managedChatLimit, workerLimit: settings.workerLimit,
+    };
+    const activeTurns = settings.enabled ? [...budgets.values()].filter(budget => budget.active).map(budget => {
+      const elapsedMs = Math.max(0, timestamp - budget.startedAtMs);
+      return Object.freeze({
+        source: budget.source, browserContext: budget.browserContext, title: budget.title,
+        startedAt: new Date(budget.startedAtMs).toISOString(), elapsedMs,
+        remainingMs: Math.max(0, settings.cutoffMinutes * 60_000 - elapsedMs), stage: stageForElapsed(elapsedMs, settings),
+      });
+    }) : [];
+    return Object.freeze({ ...base, active: activeTurns.length === 1 ? activeTurns[0] : null, activeTurns: Object.freeze(activeTurns) });
+  }
+  function nativeRemainingMs(observation: TurnIdentityInput): number | null {
+    if (!settings.enabled) return null;
+    const timestamp = now();
+    const identity = identityFromInput({ ...observation, browserContext: "native" }, timestamp);
+    if (!identity?.nativeInstanceId || !identity.nativeTabId) {
+      if (typeof observation.nativeInstanceId === "string" && Number.isSafeInteger(observation.nativeTabId)) {
+        for (const budget of budgets.values()) {
+          if (budget.nativeInstanceId === observation.nativeInstanceId && budget.nativeTabId === observation.nativeTabId) budget.active = false;
+        }
+      }
+      return null;
+    }
+    const budget = ensureBudget(identity, timestamp);
+    budget.active = observation.generationActive === true;
+    budget.lastObservedAtMs = timestamp;
+    if (!budget.active) return null;
+    return Math.max(0, settings.cutoffMinutes * 60_000 - Math.max(0, timestamp - budget.startedAtMs));
   }
   return Object.freeze({ initialize, updateSettings, prepareInvocation, decorateResult, refreshSnapshot, snapshot, nativeRemainingMs });
 }

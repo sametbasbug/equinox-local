@@ -14,7 +14,7 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
     const originalFetch = window.fetch;
     const readers = new Set();
     const evidence = new Map();
-    const expiry = 15 * 60_000;
+    const expiry = 2 * 60 * 60_000;
     const remember = (row) => {
         const prior = evidence.get(row.requestId);
         if (prior === null)
@@ -26,12 +26,14 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
         while (evidence.size > 256)
             evidence.delete(evidence.keys().next().value);
     };
-    Object.defineProperty(scope, "__equinoxNativeRequestEvidence", { value: (conversationId) => {
+    Object.defineProperty(scope, "__equinoxNativeRequestEvidence", { value: (conversationId, since = 0) => {
             const now = Date.now();
             for (const [id, row] of evidence)
                 if (row && now - row.observedAt > expiry)
                     evidence.delete(id);
-            return [...evidence.values()].filter((row) => Boolean(row && row.conversationId === conversationId)).slice(-64);
+            const lowerBound = Number.isSafeInteger(since) && since > 0 ? since - 2_000 : 0;
+            return [...evidence.values()].filter((row) => Boolean(row && row.conversationId === conversationId
+                && row.observedAt >= lowerBound)).slice(-64);
         } });
     const record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : null;
     async function inspect(response) {

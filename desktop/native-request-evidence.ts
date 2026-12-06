@@ -8,7 +8,7 @@
 export function installNativeRequestEvidence(): void {
   if(location.origin!=="https://chatgpt.com"||window.top!==window)return;
   type Evidence={requestId:string;conversationId:string;observedAt:number};
-  const scope=window as Window&{__equinoxNativeRequestEvidence?:(conversationId:string)=>Evidence[]};
+  const scope=window as Window&{__equinoxNativeRequestEvidence?:(conversationId:string,since?:number)=>Evidence[]};
   if(scope.__equinoxNativeRequestEvidence)return;
   const conversationPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
   const requestPattern=/^(?:wfr_[A-Za-z0-9_-]{1,96}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/iu;
@@ -17,7 +17,7 @@ export function installNativeRequestEvidence(): void {
   const originalFetch=window.fetch;
   const readers=new Set<ReadableStreamDefaultReader<Uint8Array>>();
   const evidence=new Map<string,Evidence|null>();
-  const expiry=15*60_000;
+  const expiry=2*60*60_000;
   const remember=(row:Evidence)=>{
     const prior=evidence.get(row.requestId);
     if(prior===null)return;
@@ -25,10 +25,12 @@ export function installNativeRequestEvidence(): void {
     else if(!prior)evidence.set(row.requestId,row);
     while(evidence.size>256)evidence.delete(evidence.keys().next().value!);
   };
-  Object.defineProperty(scope,"__equinoxNativeRequestEvidence",{value:(conversationId:string)=>{
+  Object.defineProperty(scope,"__equinoxNativeRequestEvidence",{value:(conversationId:string,since=0)=>{
     const now=Date.now();
     for(const [id,row] of evidence)if(row&&now-row.observedAt>expiry)evidence.delete(id);
-    return [...evidence.values()].filter((row):row is Evidence=>Boolean(row&&row.conversationId===conversationId)).slice(-64);
+    const lowerBound=Number.isSafeInteger(since)&&since>0?since-2_000:0;
+    return [...evidence.values()].filter((row):row is Evidence=>Boolean(row&&row.conversationId===conversationId
+      && row.observedAt>=lowerBound)).slice(-64);
   }});
   const record=(value:unknown):Record<string,unknown>|null=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
   async function inspect(response:Response){
