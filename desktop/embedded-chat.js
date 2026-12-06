@@ -894,62 +894,18 @@ html:root[data-equinox-surface="thread"] [data-equinox-role="assistant"]::after 
   inset-inline-start: var(--eq-author-offset);
   color: var(--eq-text);
 }
-/* A response-body also serves as an empty streaming/tool placeholder.
-   Frame only real message content, not the provider's activity headers,
-   empty blocks, or original inline MCP App portal. Older transcript
-   variants use the outer Markdown region instead, never both. */
-html:root[data-equinox-surface="thread"] [data-equinox-role="assistant"] :is(
-  [data-response-body]:not([data-response-body] *, [data-spacing="activity"] *),
-  [data-response-body]:has(> [data-chatgpt-selection-message-id]):not([data-response-body] *),
-  [data-markdown-text-style="assistant-message"]:not([data-response-body] *, [data-markdown-text-style="assistant-message"] *),
-  .markdown:not([data-response-body] *, [data-markdown-text-style="assistant-message"] *, .markdown *)
-):not(:empty, [class~="group/activity-header"] *, [data-response-body] > [data-mcp-app-portal-target] *, :has(> [data-mcp-app-portal-target], > [class~="group/activity-header"])) {
-  box-sizing: border-box;
-  max-width: 100%;
-  min-width: 0;
-  padding: 12px 15px !important;
-  border: 1px solid var(--eq-border) !important;
-  border-radius: 6px 15px 15px 15px !important;
-  background: var(--eq-paper) !important;
-  box-shadow: none !important;
-}
-html:root[data-equinox-surface="thread"] [data-equinox-role="assistant"] :is([data-markdown-text-style="assistant-message"],.markdown) {
-  max-width: 100%;
+/* The decorator marks only genuine assistant prose blocks. A response
+   slot can also contain native activity, so do not frame the whole turn. */
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] {
   line-height: 1.67;
   font-size: 15px;
   overflow-wrap: anywhere;
 }
-html:root[data-equinox-surface="thread"] [data-equinox-role="assistant"] [data-markdown-text-style="assistant-message"] :is(h1,h2,h3) {
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(h1,h2,h3) {
   letter-spacing: -.024em;
   color: var(--eq-text);
 }
-/* Provider's measured table width (880px) can exceed the padded card
-   (788px). Keep the semantic table and constrain its columns to its reader. */
-html:root[data-equinox-surface="thread"] [data-equinox-role="assistant"] [class*="TableFrame-"] {
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  margin-inline: 0 !important;
-}
-html:root[data-equinox-surface="thread"] [data-equinox-role="assistant"] [class*="TableViewport-"] {
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  overflow-x: auto !important;
-  /* Native TableFrame aligns a narrow table from the right edge; reverse
-     only the scroll container, never the table's own text or columns. */
-  direction: rtl;
-}
-html:root[data-equinox-surface="thread"] [data-equinox-role="assistant"] [data-markdown-text-style="assistant-message"] table {
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  direction: ltr;
-}
-html:root[data-equinox-surface="thread"] [data-equinox-role="assistant"] [data-markdown-text-style="assistant-message"] :is(th,td) {
-  overflow-wrap: anywhere;
-}
-html:root[data-equinox-surface="thread"] [data-equinox-role="assistant"] [data-markdown-text-style="assistant-message"] [data-code-block="true"] {
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] [data-code-block="true"] {
   max-width: 100% !important;
   overflow: hidden;
 }
@@ -1045,6 +1001,62 @@ const HOME_ACTION = ':is(button,a[href],[role="button"])';
 const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))${HOME_SIMPLE_GROUP_GUARD}`;
 const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION}))):not(:has(> :is(div,li,[role="listitem"]) > :nth-child(2)))${HOME_SIMPLE_GROUP_GUARD}`;
 const LAYOUT_STYLE = String.raw `
+/* User-origin geometry overrides provider-measured wide tables and their
+   wrappers, including structured responses without the old Markdown class.
+   Keep horizontal scrolling local to the table, not the entire transcript. */
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] {
+  box-sizing: border-box !important;
+  min-inline-size: 0 !important;
+  max-inline-size: 100% !important;
+  padding: 12px 15px !important;
+  border: 1px solid var(--eq-border) !important;
+  border-radius: 6px 15px 15px 15px !important;
+  background: var(--eq-paper) !important;
+  box-shadow: none !important;
+}
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(
+  [data-markdown-text-style="assistant-message"], .markdown,
+  [class*="TableFrame-"], [class*="TableViewport-"], :is(div,section,figure):has(:is(table,[role="table"]))
+) {
+  box-sizing: border-box !important;
+  min-inline-size: 0 !important;
+  max-inline-size: 100% !important;
+}
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(
+  [class*="TableFrame-"], [class*="TableViewport-"], :is(div,section,figure):has(> :is(table,[role="table"]))
+) {
+  inline-size: 100% !important;
+  margin-inline: 0 !important;
+  translate: none !important;
+}
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(
+  [class*="TableViewport-"], :is(div,section,figure):has(> :is(table,[role="table"]))
+) {
+  overflow-x: auto !important;
+}
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] [class*="TableViewport-"] {
+  direction: rtl;
+}
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(table,[role="table"]) {
+  box-sizing: border-box !important;
+  inline-size: 100% !important;
+  min-inline-size: 0 !important;
+  max-inline-size: 100% !important;
+  margin-inline: 0 !important;
+  direction: ltr;
+}
+html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(th,td,[role="cell"],[role="columnheader"],[role="rowheader"]) {
+  min-inline-size: 0 !important;
+  overflow-wrap: anywhere !important;
+  white-space: normal !important;
+}
+html:root[data-equinox-surface="thread"] [data-equinox-message-card]:has(> :is(table,[role="table"])) {
+  overflow-x: auto !important;
+}
+html:root[data-equinox-surface="thread"] [data-equinox-role="assistant"][data-equinox-message-card] {
+  padding-block-start: 44px !important;
+  padding-inline-start: calc(var(--eq-author-offset) + 15px) !important;
+}
 html:root[data-equinox-surface] [data-equinox-picker-pair] {
   display: inline-flex !important;
   flex-direction: row !important;
@@ -1339,7 +1351,14 @@ function inspectAssistantLayout(rowSelector) {
     }) : [];
     // Keep row diagnostics aligned with the same structural variants styled below.
     const rows = below ? [...below.querySelectorAll(rowSelector)].filter(visible).slice(0, 4).map(e => shape(e)) : [];
-    return { surface, layers, composer: composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')) : null, below: below ? shape(below) : null, rows, actions };
+    const tables = surface === "thread" ? [...document.querySelectorAll('[data-equinox-message-card] :is(table,[role="table"])')]
+        .filter(visible).slice(-6).map(table => {
+        const card = table.closest("[data-equinox-message-card]");
+        const rect = table.getBoundingClientRect(), frame = card.getBoundingClientRect();
+        return { width: Math.round(rect.width), cardWidth: Math.round(frame.width),
+            leftInset: Math.round(rect.left - frame.left), rightInset: Math.round(frame.right - rect.right) };
+    }) : [];
+    return { surface, layers, composer: composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')) : null, below: below ? shape(below) : null, rows, actions, ...(surface === "thread" ? { tables } : {}) };
 }
 // The isolated world owns only the gate's presentation. No credentials,
 // account data, provider requests or app IPC are read or intercepted.
@@ -1486,10 +1505,13 @@ function decorateProviderIdentity(update, generation) {
     const userMessage = userTurn + "," + userBubble;
     const userEvidence = userUnit + "," + userMessage;
     const assistantMessage = '[data-chatgpt-search-unit-key$=":assistant"],[data-message-author-role="assistant"],:is(article,section)[data-turn="assistant"][data-testid]';
-    const responseBody = '[data-response-body],[data-markdown-text-style="assistant-message"]';
+    const responseBody = '[data-response-body],[data-markdown-text-style="assistant-message"],[data-response-body] [data-chatgpt-selection-message-id]';
+    const legacyProse = '.markdown';
+    const proseEvidence = '[data-markdown-text-style="assistant-message"],.markdown,[data-response-body] [data-chatgpt-selection-message-id]';
+    const activityOnly = '[class~="group/activity-header"],[data-mcp-app-portal-target],.eq-run-host';
     const explicitMessage = [userUnit, userMessage, assistantMessage, responseBody].join(",");
     const speakerHeading = 'h4,[role="heading"][aria-level="4"]';
-    const messageSelector = explicitMessage + "," + speakerHeading;
+    const messageSelector = explicitMessage + "," + speakerHeading + "," + legacyProse;
     const turnWrapper = 'article,section,[data-testid^="conversation-turn-"],[data-virtualized-turn-content],[data-content-search-unit-key]';
     const inactiveRegion = 'dialog,[role="dialog"],[role="menu"],[hidden],[aria-hidden="true"],nav,aside';
     const greetingSelector = '[class*="Greeting-"]';
@@ -1504,6 +1526,7 @@ function decorateProviderIdentity(update, generation) {
     const profileSelector = '#app-shell-sidebar';
     const marker = '[data-equinox-role],[data-equinox-greeting],[data-equinox-home]';
     const marks = new Set();
+    const cards = new Set();
     const changed = new Set();
     const visited = new Set();
     let main = null;
@@ -1521,13 +1544,57 @@ function decorateProviderIdentity(update, generation) {
             element.removeAttribute("data-equinox-" + attribute);
         marks.delete(element);
     }
+    function genuineProse(element) {
+        return !element.closest(activityOnly + "," + inactiveRegion + "," + userEvidence) &&
+            (Boolean(element.textContent?.trim()) || Boolean(element.querySelector("img,video,canvas,table,pre,[role=img]")));
+    }
     function hasAssistantProse(element) {
-        // Activity summaries, tool placeholders and sr-only speaker headings
-        // are not messages. Use the provider's actual selected-message body.
-        const prose = '[data-response-body] > [data-chatgpt-selection-message-id], [data-markdown-text-style="assistant-message"], .markdown';
-        const nodes = [...(element.matches(prose) ? [element] : []), ...element.querySelectorAll(prose)];
-        return nodes.some(node => Boolean(node.textContent?.trim()) &&
-            !node.closest('[class~="group/activity-header"], [data-response-body] > [data-mcp-app-portal-target]'));
+        const nodes = [...(element.matches(proseEvidence) ? [element] : []), ...element.querySelectorAll(proseEvidence)];
+        return nodes.some(genuineProse);
+    }
+    function clearCard(element) {
+        element.removeAttribute("data-equinox-message-card");
+        cards.delete(element);
+    }
+    function syncMessageCard(evidence) {
+        if (!main?.contains(evidence) || evidence.closest(activityOnly + "," + inactiveRegion + "," + userEvidence))
+            return;
+        const slot = evidence.closest("[data-response-body]");
+        const owner = evidence.closest(assistantMessage + ',[data-equinox-role="assistant"]');
+        // Some late commentary is mounted directly beside the activity group,
+        // without the preceding assistant unit. The provider's assistant
+        // Markdown marker is sufficient; generic Markdown needs a real turn
+        // inside the conversation and must still pass the user/activity guard.
+        const attributedProse = evidence.matches('[data-markdown-text-style="assistant-message"]') ||
+            (evidence.matches(legacyProse) && Boolean(evidence.closest("[data-content-search-turn-key]") &&
+                evidence.closest("[data-chatgpt-conversation-selection-target]")));
+        if (!slot && !owner && !attributedProse)
+            return;
+        const scope = slot ?? evidence;
+        const prose = [...(scope.matches(proseEvidence) ? [scope] : []), ...scope.querySelectorAll(proseEvidence)]
+            .filter(node => genuineProse(node) && !node.querySelector(activityOnly));
+        // In mixed activity slots frame only their real prose children. In a
+        // plain response preserve the provider's whole answer (including tables,
+        // attachments and structured blocks) in one card.
+        const mixed = Boolean(slot?.querySelector(activityOnly));
+        const candidates = slot && !mixed && prose.length && genuineProse(slot)
+            ? [slot]
+            : prose.filter(node => !prose.some(parent => parent !== node && parent.contains(node)));
+        const previous = [
+            ...(scope.hasAttribute("data-equinox-message-card") ? [scope] : []),
+            ...scope.querySelectorAll("[data-equinox-message-card]"),
+        ];
+        for (const old of previous)
+            if (!candidates.includes(old))
+                clearCard(old);
+        for (const candidate of candidates) {
+            if (candidate.parentElement?.closest("[data-equinox-message-card]"))
+                continue;
+            for (const child of candidate.querySelectorAll("[data-equinox-message-card]"))
+                clearCard(child);
+            candidate.setAttribute("data-equinox-message-card", "");
+            cards.add(candidate);
+        }
     }
     function mark(element, role) {
         if (!main?.contains(element) || element === main || element.closest(inactiveRegion))
@@ -1564,6 +1631,8 @@ function decorateProviderIdentity(update, generation) {
     function syncMessage(evidence) {
         if (!main?.contains(evidence))
             return;
+        if (evidence.matches(responseBody + "," + legacyProse))
+            syncMessageCard(evidence);
         if (evidence.matches(speakerHeading)) {
             const speaker = speakerRole(evidence);
             const wrapper = speaker ? evidence.closest(turnWrapper) : null;
@@ -1592,7 +1661,8 @@ function decorateProviderIdentity(update, generation) {
             }
             return;
         }
-        const isResponseBody = evidence.matches(responseBody);
+        const isResponseBody = evidence.matches(responseBody) ||
+            (evidence.matches(legacyProse) && Boolean(evidence.closest(assistantMessage + ",[data-response-body]")));
         if (!isResponseBody && !evidence.matches(assistantMessage))
             return;
         if (isResponseBody && !evidence.textContent?.trim() &&
@@ -1619,6 +1689,9 @@ function decorateProviderIdentity(update, generation) {
         if (!main?.contains(branch) || visited.has(branch))
             return;
         visited.add(branch);
+        if (branch.hasAttribute("data-equinox-message-card") &&
+            (!genuineProse(branch) || !hasAssistantProse(branch) || branch.querySelector(activityOnly)))
+            clearCard(branch);
         if (branch.matches(messageSelector))
             syncMessage(branch);
         for (const element of branch.querySelectorAll(messageSelector))
@@ -1729,6 +1802,9 @@ function decorateProviderIdentity(update, generation) {
             syncProfile();
         syncSurface();
         if (threadRecognized) {
+            for (const card of cards)
+                if (!card.isConnected)
+                    clearCard(card);
             // The provider recycles whole turn wrappers on completion. A marked
             // assistant wrapper can subsequently contain a user unit or no longer
             // own any response; remove the stale speaker before re-evaluating.
@@ -1759,8 +1835,8 @@ function decorateProviderIdentity(update, generation) {
             clearMark(element);
         };
         for (const record of records) {
-            const target = record.target;
-            if (!(target instanceof Element)) {
+            const target = record.target instanceof Element ? record.target : record.target.parentElement;
+            if (!target) {
                 shellChanged = true;
                 continue;
             }
@@ -1774,6 +1850,12 @@ function decorateProviderIdentity(update, generation) {
             }
             if (!main?.contains(target))
                 continue;
+            if (record.type === "characterData") {
+                const response = target.closest(responseBody + "," + legacyProse);
+                if (response && (!response.closest("[data-equinox-message-card]") || !genuineProse(response)))
+                    changed.add(response);
+                continue;
+            }
             if (record.type === "attributes") {
                 const oldMark = target.closest(marker);
                 if (oldMark && oldMark.hasAttribute("data-equinox-role")) {
@@ -1783,6 +1865,12 @@ function decorateProviderIdentity(update, generation) {
                     changed.add(parent?.matches(messageSelector) ? parent : oldMark);
                 }
                 changed.add(target);
+                const card = target.closest("[data-equinox-message-card]");
+                if (card)
+                    changed.add(card);
+                const slot = target.closest("[data-response-body]");
+                if (slot)
+                    changed.add(slot);
                 if (homeRoute && ["data-chatgpt-composer", "data-composer-placement", "data-homepage-takeover", "data-logged-out"].includes(record.attributeName ?? "")) {
                     homeChanged = true;
                 }
@@ -1811,6 +1899,13 @@ function decorateProviderIdentity(update, generation) {
                 if (homeRoute && (node.matches(homeChangeSelector) || node.querySelector(homeChangeSelector)))
                     homeChanged = true;
             }
+            const response = target.closest("[data-response-body]");
+            if (response && (!response.closest("[data-equinox-message-card]") ||
+                record.removedNodes.length || response.querySelector(activityOnly)))
+                changed.add(response);
+            const card = target.closest("[data-equinox-message-card]");
+            if (card && record.removedNodes.length)
+                changed.add(card);
             const wrapper = target.closest('[data-chatgpt-search-unit-key$=":user"],[data-content-search-unit-key],[data-message-author-role],[data-response-body]');
             if (wrapper && !wrapper.hasAttribute("data-equinox-role"))
                 changed.add(wrapper);
@@ -1841,6 +1936,8 @@ function decorateProviderIdentity(update, generation) {
         if (main !== nextMain) {
             for (const element of marks)
                 clearMark(element);
+            for (const card of cards)
+                clearCard(card);
             changed.clear();
             if (nextMain)
                 changed.add(nextMain);
@@ -1857,8 +1954,8 @@ function decorateProviderIdentity(update, generation) {
             // The first turn can mount beside the shell's main, not inside it.
             // Once the actual transcript is found, narrow the observer
             // back to its subtree and the host's direct wrapper replacements.
-            observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: [
-                    "data-chatgpt-search-unit-key", "data-user-message-bubble", "data-response-body", "data-markdown-text-style",
+            observer.observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [
+                    "data-chatgpt-search-unit-key", "data-user-message-bubble", "data-response-body", "data-markdown-text-style", "data-chatgpt-selection-message-id", "data-mcp-app-portal-target",
                     "data-message-author-role", "data-turn", "data-testid", "data-chatgpt-composer",
                     "data-composer-placement", "data-homepage-takeover", "data-logged-out",
                 ] });
@@ -1866,8 +1963,8 @@ function decorateProviderIdentity(update, generation) {
         }
         if (profile)
             observer.observe(profile, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "srcset"] });
-        observer.observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: [
-                "data-chatgpt-search-unit-key", "data-user-message-bubble", "data-response-body", "data-markdown-text-style",
+        observer.observe(main, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [
+                "data-chatgpt-search-unit-key", "data-user-message-bubble", "data-response-body", "data-markdown-text-style", "data-chatgpt-selection-message-id", "data-mcp-app-portal-target",
                 "data-message-author-role", "data-turn", "data-testid",
                 "data-chatgpt-composer", "data-composer-placement", "data-homepage-takeover", "data-logged-out",
             ] });
@@ -1889,6 +1986,8 @@ function decorateProviderIdentity(update, generation) {
             window.clearTimeout(timer);
         for (const element of marks)
             clearMark(element);
+        for (const card of cards)
+            clearCard(card);
         for (const name of ["surface", "home-style", "agent-photo", "human-photo"])
             root.removeAttribute("data-equinox-" + name);
         clearWorkspace();
