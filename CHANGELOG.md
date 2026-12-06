@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Make Assistant tab loading and Retry resilient to detached-view and presentation readiness races while preserving independent unsent drafts. Collapse the empty task panel activity summary, label common Assistant toolbar actions, and distinguish the installed Brain vault version from the verified engine update.
+
 - Refresh Electron 46.0.0-alpha.16, node-pty 1.2.0-beta.19, tar 8.1.3, Node 26.14.0, tunnel-client 0.0.22, Avenox Beyin 3.21.0, Astro 7.4.14, Wrangler 4.171.0, compatible npm lockfiles and GitHub Actions. Keep existing vault updates consent-bound and installer archive integrity pins synchronized.
 
 - Wait for the native composer send control after inserting a reserved prompt, clean only a provably unsent own draft, and report bounded worker delivery failure reasons. Reject correlated advisory-worker MCP invocations before replay or gateway dispatch; preserve their restriction if ownership becomes ambiguous. Validate provider origin exactly.

@@ -302,6 +302,7 @@ const TR_UI = Object.freeze({
     "Stop this owned session? Running work may be interrupted.": "Bu yönetilen oturum durdurulsun mu? Devam eden iş kesilebilir.",
     "Session stopped.": "Oturum durduruldu.",
     "Stop was not confirmed. Check the session before retrying.": "Durdurma doğrulanamadı. Yeniden denemeden önce oturumu kontrol edin.",
+    "Review": "İncele",
     "Review changes": "Değişiklikleri incele",
     "Git project · Read only": "Git projesi · Salt okunur",
     "Project-wide changes, not attributed to this conversation. Custom Git filters are disabled.": "Proje genelindeki değişiklikler; bu sohbete atfedilmez. Özel Git filtreleri devre dışı.",

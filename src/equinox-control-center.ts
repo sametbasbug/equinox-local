@@ -4152,6 +4152,9 @@ function renderPlugins() {
   $("brain-install").disabled = !loaded || busy || !!state.pluginsError;
   setText("brain-install", state.brainInstalling ? "Installing…" : "Install");
   $("brain-offered-version").textContent = state.plugins?.offeredVersion ? `v${state.plugins.offeredVersion}` : "—";
+  $("brain-catalog-installed-row").hidden = !brain;
+  $("brain-catalog-installed-version").textContent = brain?.available && brain.version ? `v${brain.version}` : "—";
+  $("brain-catalog-update-note").hidden = !(brain?.available && state.plugins?.updateAvailable);
   $("brain-settings").hidden = !brain;
   $("brain-disconnect").disabled = !brain || busy;
   $("brain-open-vault").disabled = !brain?.available || busy;
@@ -4558,6 +4561,7 @@ function closeAssistantTaskPanel(){
   if($("assistant-task-panel").hidden)return;
   ++assistantTaskEpoch;
   $("assistant-task-panel").hidden=true;$("assistant-task-toggle").setAttribute("aria-expanded","false");
+  ($("assistant-task-local-summary") as unknown as HTMLDetailsElement).open=false;
   clearAssistantTaskRecord("Checking task binding…");
   syncEmbeddedChatLayout();
 }
