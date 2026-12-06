@@ -986,21 +986,23 @@ html:root[data-equinox-surface="thread"] [data-equinox-message-card] {
 }
 html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(
   [data-markdown-text-style="assistant-message"], .markdown,
-  [class*="TableFrame-"], [class*="TableViewport-"], :is(div,section,figure):has(:is(table,[role="table"]))
+  [data-d-table-viewport], [data-d-component][data-d-column-sizing], [class*="TableFrame-"], [class*="TableViewport-"], :is(div,section,figure):has(:is(table,[role="table"]))
 ) {
   box-sizing: border-box !important;
   min-inline-size: 0 !important;
   max-inline-size: 100% !important;
 }
 html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(
-  [class*="TableFrame-"], [class*="TableViewport-"], :is(div,section,figure):has(> :is(table,[role="table"]))
+  [data-d-table-viewport], [data-d-component][data-d-column-sizing], [class*="TableFrame-"], [class*="TableViewport-"], :is(div,section,figure):has(> :is(table,[role="table"]))
 ) {
   inline-size: 100% !important;
   margin-inline: 0 !important;
   translate: none !important;
+  transform: none !important;
+  inset-inline: auto !important;
 }
 html:root[data-equinox-surface="thread"] [data-equinox-message-card] :is(
-  [class*="TableViewport-"], :is(div,section,figure):has(> :is(table,[role="table"]))
+  [data-d-table-viewport], [class*="TableViewport-"], :is(div,section,figure):has(> :is(table,[role="table"]))
 ) {
   overflow-x: auto !important;
 }
@@ -1457,7 +1459,9 @@ function decorateProviderIdentity(update: {
   const responseBody = '[data-response-body],[data-markdown-text-style="assistant-message"],[data-response-body] [data-chatgpt-selection-message-id]';
   const legacyProse = '.markdown';
   const proseEvidence = '[data-markdown-text-style="assistant-message"],.markdown,[data-response-body] [data-chatgpt-selection-message-id]';
-  const activityOnly = '[class~="group/activity-header"],[data-mcp-app-portal-target],.eq-run-host';
+  // The provider also puts data-mcp-app-portal-target on the entire
+  // transcript. Only a portal inside an individual response is tool content.
+  const activityOnly = '[class~="group/activity-header"],[data-response-body] [data-mcp-app-portal-target],.eq-run-host';
   const explicitMessage = [userUnit, userMessage, assistantMessage, responseBody].join(",");
   const speakerHeading = 'h4,[role="heading"][aria-level="4"]';
   const messageSelector = explicitMessage + "," + speakerHeading + "," + legacyProse;
