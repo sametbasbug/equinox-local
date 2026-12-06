@@ -1334,8 +1334,12 @@ function decorateProviderIdentity(update: {
   const root = document.documentElement;
   const homeRoute = update?.pathname === "/";
   const threadRoute = !!update && /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9-]{8,160}\/?$/u.test(update.pathname);
-  let threadRecognized = threadRoute || (homeRoute && world.__equinoxDecoration?.pathname === update?.pathname &&
-    root.getAttribute("data-equinox-surface") === "thread");
+  // A provider send can rebuild the composer before its new conversation
+  // route is committed. Carry forward only an already verified surface in
+  // this same document and route, never one from an unrelated page.
+  const previousSurface = update && world.__equinoxDecoration?.pathname === update.pathname &&
+    root.hasAttribute("data-equinox-workspace") ? root.getAttribute("data-equinox-surface") : null;
+  let threadRecognized = threadRoute || (homeRoute && previousSurface === "thread");
   world.__equinoxDecoration?.dispose();
   const decoration = { generation, pathname: update?.pathname, dispose: () => {} };
   world.__equinoxDecoration = decoration;
@@ -1350,6 +1354,10 @@ function decorateProviderIdentity(update: {
   };
   decoration.dispose = clearWorkspace;
   if (!homeRoute && !threadRoute) return;
+  if (threadRoute || (homeRoute && previousSurface === "thread"))
+    root.setAttribute("data-equinox-surface", "thread");
+  else if (homeRoute && previousSurface === "home")
+    root.setAttribute("data-equinox-surface", "home");
 
   const options = update;
   const { identity, language, composition, pathname } = options;
@@ -1519,6 +1527,7 @@ function decorateProviderIdentity(update: {
     // from the visible signed-in surface instead of the transcript's root.
     const forms = [...document.querySelectorAll(formSelector)].filter(element =>
       visible(element) && !element.closest("[data-homepage-takeover]") &&
+      !element.hasAttribute("data-logged-out") &&
       (element.matches('[data-composer-placement="home"]') || element.closest(homeLayoutSelector)),
     );
     const home = Boolean(profile && forms.length === 1);
@@ -1532,9 +1541,10 @@ function decorateProviderIdentity(update: {
       ? [...greetingScope.querySelectorAll(headingSelector)].filter(isPlainGreeting) : [];
     const candidate = primaryHeadings.length === 1 ? primaryHeadings[0]
       : alternateHeadings.length === 1 ? alternateHeadings[0] : null;
+    const signedOut = Boolean(document.querySelector('form[data-logged-out]:is([data-chatgpt-composer],[data-mobile-composer])'));
     // A visible home form and heading are stronger evidence than old turns
     // that the provider leaves mounted during the transition back to home.
-    if (!candidate && main?.querySelector(explicitMessage)) {
+    if (!signedOut && !candidate && main?.querySelector(explicitMessage)) {
       if (!threadRecognized) {
         threadRecognized = true;
         changed.add(main);
@@ -1542,15 +1552,23 @@ function decorateProviderIdentity(update: {
       root.setAttribute("data-equinox-surface", "thread");
       return;
     }
-    if (threadRecognized && !home) return;
-    threadRecognized = false;
-    if (home) root.setAttribute("data-equinox-surface", "home");
-    else root.removeAttribute("data-equinox-surface");
+    if (signedOut) {
+      threadRecognized = false;
+      root.removeAttribute("data-equinox-surface");
+    } else if (!home) {
+      // Absence of the composer during a React transition is not evidence
+      // that a previously recognized Assistant surface has gone away.
+      // Removing this marker drops both the palette and composer geometry.
+      return;
+    } else {
+      threadRecognized = false;
+      root.setAttribute("data-equinox-surface", "home");
+    }
 
     if (greeting) clearMark(greeting);
     if (greetingRegion) clearMark(greetingRegion);
     greeting = greetingRegion = null;
-    if (!candidate) return;
+    if (!candidate || signedOut) return;
     const region = candidate.closest('[class*="GreetingRegion-"]');
     greeting = candidate;
     greetingRegion = region;
@@ -1598,6 +1616,14 @@ function decorateProviderIdentity(update: {
   }
 
   const observer = new MutationObserver(records => {
+    let invalidatedVisibleMark = false;
+    const invalidate = (element: Element) => {
+      if (element.isConnected) {
+        invalidatedVisibleMark = true;
+        changed.add(element);
+      }
+      clearMark(element);
+    };
     for (const record of records) {
       const target = record.target;
       if (!(target instanceof Element)) { shellChanged = true; continue; }
@@ -1613,13 +1639,13 @@ function decorateProviderIdentity(update: {
       if (record.type === "attributes") {
         const oldMark = target.closest(marker);
         if (oldMark && oldMark.hasAttribute("data-equinox-role")) {
-          clearMark(oldMark);
+          invalidate(oldMark);
           const parent = oldMark.parentElement;
           // Re-evaluate the reused wrapper, without walking up to the whole thread.
           changed.add(parent?.matches(messageSelector) ? parent : oldMark);
         }
         changed.add(target);
-        if (homeRoute && ["data-chatgpt-composer", "data-composer-placement", "data-homepage-takeover"].includes(record.attributeName ?? "")) {
+        if (homeRoute && ["data-chatgpt-composer", "data-composer-placement", "data-homepage-takeover", "data-logged-out"].includes(record.attributeName ?? "")) {
           homeChanged = true;
         }
         continue;
@@ -1631,11 +1657,11 @@ function decorateProviderIdentity(update: {
       }
       for (const node of record.removedNodes) {
         if (!(node instanceof Element)) continue;
-        if (node.matches(marker)) clearMark(node);
-        for (const element of node.querySelectorAll(marker)) clearMark(element);
+        if (node.matches(marker)) invalidate(node);
+        for (const element of node.querySelectorAll(marker)) invalidate(element);
         const wrapper = target.closest('[data-equinox-role]');
         if (wrapper && (node.matches(messageSelector) || node.querySelector(messageSelector))) {
-          clearMark(wrapper);
+          invalidate(wrapper);
           changed.add(wrapper);
         }
         if (homeRoute && (node.matches(homeChangeSelector) || node.querySelector(homeChangeSelector))) homeChanged = true;
@@ -1643,7 +1669,13 @@ function decorateProviderIdentity(update: {
       const wrapper = target.closest('[data-chatgpt-search-unit-key$=":user"],[data-content-search-unit-key],[data-message-author-role],[data-response-body]');
       if (wrapper && !wrapper.hasAttribute("data-equinox-role")) changed.add(wrapper);
     }
-    if (!frame && (shellChanged || profileChanged || homeChanged || changed.size)) frame = requestAnimationFrame(flush);
+    // Reconcile destructive changes within this mutation batch, before
+    // the browser can paint a frame without the existing decoration.
+    // Ordinary streaming additions still use the coalesced frame path.
+    if (shellChanged || homeChanged || invalidatedVisibleMark || location.pathname !== pathname) {
+      if (frame) cancelAnimationFrame(frame);
+      flush();
+    } else if (!frame && (profileChanged || changed.size)) frame = requestAnimationFrame(flush);
   });
 
   function bindRoots() {
@@ -1677,7 +1709,8 @@ function decorateProviderIdentity(update: {
       // back to its subtree and the host's direct wrapper replacements.
       observer.observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: [
         "data-chatgpt-search-unit-key", "data-user-message-bubble", "data-response-body", "data-markdown-text-style",
-        "data-message-author-role", "data-turn", "data-testid",
+        "data-message-author-role", "data-turn", "data-testid", "data-chatgpt-composer",
+        "data-composer-placement", "data-homepage-takeover", "data-logged-out",
       ]});
       return;
     }
@@ -1685,7 +1718,7 @@ function decorateProviderIdentity(update: {
     observer.observe(main, {childList: true, subtree: true, attributes: true, attributeFilter: [
       "data-chatgpt-search-unit-key", "data-user-message-bubble", "data-response-body", "data-markdown-text-style",
       "data-message-author-role", "data-turn", "data-testid",
-      "data-chatgpt-composer", "data-composer-placement", "data-homepage-takeover",
+      "data-chatgpt-composer", "data-composer-placement", "data-homepage-takeover", "data-logged-out",
     ]});
     // Observe wrapper replacement along each ancestry path, not its descendants.
     for (const start of [main, profile]) for (let parent = start?.parentNode; parent; parent = parent.parentNode) {
