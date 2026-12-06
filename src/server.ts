@@ -1273,6 +1273,7 @@ registerImageViewTools({
   resolveFileRootContext,
   homeDir: runtimeHomeDir,
   fsImpl: fs,
+  resolveDesktopScreenshotRoot:async()=>workflowRuntimePaths.desktopScreenshotRoot,
 });
 
 registerFileTransferTools({

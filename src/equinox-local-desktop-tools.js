@@ -154,25 +154,30 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         if (normalized.isError === true)
             return raw;
         // Native image blocks, coordinates and receipts remain unchanged.
-        const content = [...(normalized.content ?? []), { type: "text", text: `Managed desktop capture: ${destination}\nEligible for automatic cleanup one hour after its last modification. To keep a capture, choose an explicit path outside desktop-screenshots.` }];
+        let content = [...(normalized.content ?? []), { type: "text", text: `Managed desktop capture: ${destination}\nEligible for automatic cleanup one hour after its last modification. To keep a capture, choose an explicit path outside desktop-screenshots.` }];
         // Peekaboo's contact sheet reserves a fixed grid even when only one
         // frame was retained. Prefer that actual frame in the single-frame case,
         // so the model sees useful pixels rather than a tiny thumbnail and blank
         // cells. Multiple frames retain the chronological contact sheet.
         // Only fixed names in the owned directory are read, never a result path.
-        if (isPeekaboo && operation === "capture" && !content.some(part => part.type === "image")) {
+        if (operation === "capture") {
             try {
                 const parent = await fs.lstat(destination);
-                if (!parent.isDirectory() || parent.isSymbolicLink() || await fs.realpath(destination) !== destination)
+                if (!parent.isDirectory() || parent.isSymbolicLink() || path.relative(destination, await fs.realpath(destination)) !== "")
                     throw new Error("Unsafe capture path.");
                 const files = (await fs.readdir(destination)).filter(name => /^keep-\d{4}\.png$/u.test(name));
-                const names = files.length === 1 && files[0] === "keep-0001.png" ? ["keep-0001.png", "contact.png"] : ["contact.png"];
+                const hasImage = content.some(part => part.type === "image");
+                const names = files.length === 1 && files[0] === "keep-0001.png" ? ["keep-0001.png", ...(!hasImage ? ["contact.png"] : [])] : hasImage ? [] : ["contact.png"];
                 for (const name of names) {
                     try {
-                        const handle = await fs.open(path.join(destination, name), fileConstants.O_RDONLY | fileConstants.O_NOFOLLOW | (fileConstants.O_NONBLOCK ?? 0));
+                        const file = path.join(destination, name);
+                        const expected = await fs.lstat(file);
+                        if (!expected.isFile() || expected.isSymbolicLink() || expected.nlink !== 1 || path.relative(file, await fs.realpath(file)) !== "")
+                            continue;
+                        const handle = await fs.open(file, fileConstants.O_RDONLY | (process.platform === "win32" ? 0 : fileConstants.O_NOFOLLOW) | (fileConstants.O_NONBLOCK ?? 0));
                         try {
                             const stat = await handle.stat();
-                            if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 1024 * 1024)
+                            if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== expected.dev || stat.ino !== expected.ino || stat.size < 1 || stat.size > 1024 * 1024)
                                 throw new Error("Capture preview exceeds cap.");
                             const data = Buffer.alloc(stat.size + 1);
                             let bytes = 0;
@@ -187,8 +192,10 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                                 throw new Error("Capture preview changed.");
                             const png = data.subarray(0, bytes), info = inspectImageBuffer(png);
                             if (info.mimeType === "image/png" && info.width * info.height <= 4_000_000) {
-                                if (name === "keep-0001.png")
+                                if (name === "keep-0001.png") {
+                                    content = content.filter(part => part.type !== "image");
                                     content.push({ type: "text", text: "Preview: the single retained frame, without empty contact-sheet cells." });
+                                }
                                 content.push({ type: "image", data: png.toString("base64"), mimeType: "image/png" });
                                 break;
                             }

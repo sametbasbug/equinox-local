@@ -5,6 +5,7 @@ import path from "node:path";
 import { PNG } from "pngjs";
 import { createProtectedAgentPathChecker, isSensitiveAgentName, } from "./equinox-local-agent-path-policy.js";
 import { isPathInside } from "./worktree-utils.js";
+import { assertDesktopScreenshotRoot, isOwnedDesktopCapture, DESKTOP_CAPTURE_DIRECTORY_PATTERN, DESKTOP_CAPTURE_MARKER } from "./equinox-local-workspace-runtime.js";
 export const MAX_IMAGE_VIEW_BYTES = 12 * 1024 * 1024;
 export const MAX_IMAGE_VIEW_DIMENSION = 20_000;
 export const MAX_IMAGE_VIEW_PIXELS = 100_000_000;
@@ -141,18 +142,46 @@ export function inspectImageBuffer(buffer) {
     }
     return Object.freeze(metadata);
 }
-export async function resolveImageViewPath({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir, fsImpl = fs, }) {
+// The desktop gateway writes its own temporary screenshots inside the
+// Workspace, which public installations put under protected app data.
+// Admit only known image artifacts in a canonical owned capture directory.
+// Do not expose the remainder of Workspace, application data or credentials.
+async function isManagedDesktopImage(candidate, root, fsImpl) {
+    if (!root)
+        return false;
+    const parts = path.relative(root, candidate).split(path.sep);
+    if (!DESKTOP_CAPTURE_DIRECTORY_PATTERN.test(parts[0] ?? ""))
+        return false;
+    if (!((parts.length === 2 && parts[1] === "screenshot.png") ||
+        (parts.length === 3 && parts[1] === "frames" && /^(?:keep-\d{4}|contact)\.png$/u.test(parts[2] ?? ""))))
+        return false;
+    await assertDesktopScreenshotRoot(root);
+    const capture = path.join(root, parts[0]);
+    const directories = parts.length === 3 ? [capture, path.join(capture, "frames")] : [capture];
+    for (const directory of directories) {
+        const stat = await fsImpl.lstat(directory);
+        if (!stat.isDirectory() || stat.isSymbolicLink() || path.relative(directory, await fsImpl.realpath(directory)) !== "")
+            return false;
+    }
+    const marker = await fsImpl.lstat(path.join(capture, DESKTOP_CAPTURE_MARKER));
+    if (!marker.isFile() || marker.isSymbolicLink() || marker.nlink !== 1 ||
+        path.relative(path.join(capture, DESKTOP_CAPTURE_MARKER), await fsImpl.realpath(path.join(capture, DESKTOP_CAPTURE_MARKER))) !== "")
+        return false;
+    return isOwnedDesktopCapture(capture);
+}
+export async function resolveImageViewPath({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir, fsImpl = fs, desktopScreenshotRoot, }) {
     if (typeof filePath !== "string" || !path.isAbsolute(filePath)) {
         throw new Error("image_view requires an absolute local image path.");
     }
     const candidate = path.normalize(filePath);
     assertSafePathParts(candidate);
     const isProtectedPath = createProtectedAgentPathChecker(homeDir);
-    if (isProtectedPath(candidate)) {
+    const managed = await isManagedDesktopImage(candidate, desktopScreenshotRoot, fsImpl);
+    if (isProtectedPath(candidate) && !managed) {
         throw new Error("Image path is inside a protected credential or application-data area.");
     }
     const stats = await fsImpl.lstat(candidate);
-    if (!stats.isFile() || stats.isSymbolicLink()) {
+    if (!stats.isFile() || stats.isSymbolicLink() || (managed && stats.nlink !== 1)) {
         throw new Error("image_view requires a normal, non-symlink file.");
     }
     if (stats.size < 1 || stats.size > MAX_IMAGE_VIEW_BYTES) {
@@ -160,10 +189,12 @@ export async function resolveImageViewPath({ filePath, fullFileAccess, fileRootI
     }
     const realCandidate = await fsImpl.realpath(candidate);
     assertSafePathParts(realCandidate);
-    if (isProtectedPath(realCandidate)) {
+    if (managed && path.relative(candidate, realCandidate) !== "")
+        throw new Error("Managed image path changed or traverses a link.");
+    if (isProtectedPath(realCandidate) && !managed) {
         throw new Error("Image resolves into a protected credential or application-data area.");
     }
-    if (!fullFileAccess) {
+    if (!fullFileAccess && !managed) {
         const roots = [];
         for (const rootId of fileRootIds ?? []) {
             try {
@@ -177,11 +208,11 @@ export async function resolveImageViewPath({ filePath, fullFileAccess, fileRootI
             throw new Error("Image path is outside the configured Selected Agent Access roots.");
         }
     }
-    return Object.freeze({ absolutePath: realCandidate, bytes: stats.size });
+    return Object.freeze({ absolutePath: realCandidate, bytes: stats.size, dev: stats.dev, ino: stats.ino, managed });
 }
-export function registerImageViewTools({ registerRawTool, z, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir, fsImpl = fs, }) {
+export function registerImageViewTools({ registerRawTool, z, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir, fsImpl = fs, resolveDesktopScreenshotRoot, }) {
     registerRawTool("image_view", {
-        description: "Preferred first choice for visually inspecting a PNG, JPEG or WebP that already exists on this computer. Reads the local path directly as real MCP image content so the model can see it without file_export, ChatGPT attachment upload, or a container-copy workflow. Use file_export only when the user actually wants the file transferred into ChatGPT. For an existing PNG screenshot, use optional region and zoom to inspect an exact pixel crop without recapturing or writing files. This is a bounded read-only visual primitive, not a generic file reader. Selected Agent Access stays inside configured roots; Full mode still blocks protected credential/application-data paths and symlinks.",
+        description: "Preferred first choice for visually inspecting a PNG, JPEG or WebP that already exists on this computer. Reads the local path directly as real MCP image content so the model can see it without file_export, ChatGPT attachment upload, or a container-copy workflow. Use file_export only when the user actually wants the file transferred into ChatGPT. For an existing PNG screenshot, use optional region and zoom to inspect an exact pixel crop without recapturing or writing files. This is a bounded read-only visual primitive, not a generic file reader. Selected Agent Access stays inside configured roots; verified managed desktop PNG artifacts are also available. Full mode still blocks other protected credential/application-data paths and symlinks.",
         inputSchema: {
             path: z.string().min(1).max(4096).describe("Absolute local path to a PNG, JPEG or WebP image"),
             region: z.object({
@@ -207,16 +238,29 @@ export function registerImageViewTools({ registerRawTool, z, fullFileAccess, fil
             resolveFileRootContext,
             homeDir,
             fsImpl,
+            desktopScreenshotRoot: await resolveDesktopScreenshotRoot?.(),
         });
         // Keep validation and bytes tied to one no-follow descriptor, not a reopened path.
-        const handle = await fsImpl.open(resolved.absolutePath, fileConstants.O_RDONLY | fileConstants.O_NOFOLLOW);
+        const handle = await fsImpl.open(resolved.absolutePath, fileConstants.O_RDONLY | (process.platform === "win32" ? 0 : fileConstants.O_NOFOLLOW) | (fileConstants.O_NONBLOCK ?? 0));
         let buffer;
         try {
             const opened = await handle.stat();
-            if (!opened.isFile() || opened.size !== resolved.bytes || opened.size > MAX_IMAGE_VIEW_BYTES) {
+            if (!opened.isFile() || opened.size !== resolved.bytes || opened.size > MAX_IMAGE_VIEW_BYTES ||
+                opened.dev !== resolved.dev || opened.ino !== resolved.ino || (resolved.managed && opened.nlink !== 1)) {
                 throw new Error("Image file changed while it was being read; retry with a stable file.");
             }
-            buffer = await handle.readFile();
+            const bytes = Buffer.alloc(opened.size + 1);
+            let offset = 0;
+            while (offset < bytes.length) {
+                const result = await handle.read(bytes, offset, bytes.length - offset, offset);
+                if (!result.bytesRead)
+                    break;
+                offset += result.bytesRead;
+            }
+            const after = await handle.stat();
+            if (offset !== opened.size || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs)
+                throw new Error("Image file changed while it was being read; retry with a stable file.");
+            buffer = bytes.subarray(0, offset);
         }
         finally {
             await handle.close();
@@ -225,6 +269,8 @@ export function registerImageViewTools({ registerRawTool, z, fullFileAccess, fil
             throw new Error("Image file changed while it was being read; retry with a stable file.");
         }
         const metadata = inspectImageBuffer(buffer);
+        if (resolved.managed && metadata.mimeType !== "image/png")
+            throw new Error("Managed desktop images must be PNG.");
         if (region || zoom !== 1) {
             if (!region)
                 throw new Error("PNG zoom requires an explicit region.");

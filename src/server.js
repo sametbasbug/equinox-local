@@ -951,6 +951,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         resolveFileRootContext,
         homeDir: runtimeHomeDir,
         fsImpl: fs,
+        resolveDesktopScreenshotRoot: async () => workflowRuntimePaths.desktopScreenshotRoot,
     });
     registerFileTransferTools({
         registerRawTool,
