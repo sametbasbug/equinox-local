@@ -1131,7 +1131,27 @@ html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-body]
 html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within :is([class*="ComposerSurface-"], [data-composer-body]) {
   outline: none !important;
 }
-html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-body] > [data-equinox-composer-focus-ring] {
+/* The current provider surface owns the adaptive rounded geometry.
+   Painting a second surface inside it clips the inner ring at multiline
+   corners. Keep one outer surface and leave its body transparent. */
+html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-layout][data-composer-radius-variant]:has(> [data-composer-body]) {
+  position: relative !important;
+  isolation: isolate !important;
+  background: var(--eq-editor) !important;
+  border: 0 !important;
+  border-radius: 17px !important;
+  box-shadow: 0 0 0 1px var(--eq-border), var(--eq-editor-shadow) !important;
+  --composer-layout-surface-background: var(--eq-editor) !important;
+  --composer-layout-surface-fill: var(--eq-editor) !important;
+}
+html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-layout][data-composer-radius-variant] > [data-composer-body] {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: inherit !important;
+  box-shadow: none !important;
+  isolation: auto !important;
+}
+html:root[data-equinox-surface] form[data-chatgpt-composer] :is([data-composer-body],[data-composer-layout][data-composer-radius-variant]) > [data-equinox-composer-focus-ring] {
   position: absolute !important;
   inset: 0 !important;
   z-index: 20 !important;
@@ -1142,7 +1162,7 @@ html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-body]
   pointer-events: none !important;
   visibility: hidden !important;
 }
-html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within [data-composer-body] > [data-equinox-composer-focus-ring] {
+html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within :is([data-composer-body],[data-composer-layout][data-composer-radius-variant]) > [data-equinox-composer-focus-ring] {
   visibility: visible !important;
   border-color: var(--eq-user-accent, #8b6cf0) !important;
 }
