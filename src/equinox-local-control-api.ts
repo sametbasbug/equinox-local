@@ -4,7 +4,6 @@ import { EQUINOX_LOCAL_CONFIG_ERROR_CODES } from "./equinox-local-config.js";
 import { TASK_CAPSULE_ERROR_CODES } from "./task-capsule-store.js";
 import { REPAIR_RECIPE_IDS } from "./repair-engine.js";
 import { normalizeTurnBudgetSettings } from "./turn-budget-controller.js";
-import { cancelProviderUsageRead, readProviderUsage } from "./workspace-provider-usage.js";
 import {
   AUTHENTICATED_HTTP_LIMITS,
   validateAuthenticatedHttpProfileInput,
@@ -17,17 +16,15 @@ type Callback=(...args:any[])=>any;
 type ConfigManagerBoundary={
   snapshot:()=>{revision:string;loadedAt?:string;config:JsonRecord;[key:string]:any};
   replacePersisted:(config:JsonRecord,options?:JsonBoundary)=>Promise<JsonBoundary>;
-  setLocalProviderUsage:(enabled:boolean,expectedRevision:string)=>Promise<{previousRevision:string|null;revision:string}>;
 };
 type ControlApiOptions={
   configManager:ConfigManagerBoundary;
   getStatus?:Callback;getTurnBudget?:Callback|null;updateTurnBudget?:Callback|null;
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
   getConnectorRefresh?:Callback|null;configureConnectorRefresh?:Callback|null;disableConnectorRefresh?:Callback|null;
-  getWorkspaceMcpPlugins?:Callback|null;previewWorkspaceMcpPlugin?:Callback|null;approveWorkspaceMcpPlugin?:Callback|null;dismissWorkspaceMcpPlugin?:Callback|null;changeWorkspaceMcpPlugin?:Callback|null;
   getWorkspaceSkills?:Callback|null;previewWorkspaceSkill?:Callback|null;readWorkspaceSkill?:Callback|null;importWorkspaceSkill?:Callback|null;enableWorkspaceSkill?:Callback|null;removeWorkspaceSkill?:Callback|null;
   getAssistantProjectContext?:Callback|null;getWorkspaceReview?:Callback|null;getTerminalDock?:Callback|null;readTerminalDock?:Callback|null;stopTerminalDock?:Callback|null;
-  getChatGptQuota?:Callback|null;getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
+  getActivity?:Callback;getAssistantTask?:Callback|null;getUpdateStatus?:Callback;getOnboardingStatus?:Callback;
   getTasks?:Callback|null;getTask?:Callback|null;updateTask?:Callback|null;
   resolveTaskHumanStep?:Callback|null;updateTaskSteering?:Callback|null;updateTaskSchedule?:Callback|null;updateTaskAdmission?:Callback|null;updateTaskWorker?:Callback|null;updateTaskGoal?:Callback|null;completeTask?:Callback|null;cancelTask?:Callback|null;deleteTask?:Callback|null;
   cancelTaskContinuation?:Callback|null;cancelTaskFreshResume?:Callback|null;abandonTaskFreshResume?:Callback|null;
@@ -53,7 +50,7 @@ const REPAIR_RECIPE_ID_SET:ReadonlySet<string> = new Set(REPAIR_RECIPE_IDS);
 // IPC auto-refresh is read-only. It must not increment interactive request
 // counters, but it does not grant a broader action to the renderer.
 const CONTROL_CENTER_BACKGROUND_REFRESH_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins", "/api/v1/workspace/connector-refresh",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/connector-refresh",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
   "/api/v1/files/import-settings", "/api/v1/integrations/telegram/pair",
@@ -306,12 +303,10 @@ export function createEquinoxLocalControlApi({
   getDoctorRepairs = null,
   applyDoctorRepair = null,
   getConnectorRefresh = null,configureConnectorRefresh = null,disableConnectorRefresh = null,
-  getWorkspaceMcpPlugins = null,previewWorkspaceMcpPlugin = null,approveWorkspaceMcpPlugin = null,dismissWorkspaceMcpPlugin = null,changeWorkspaceMcpPlugin = null,
   getWorkspaceSkills = null,previewWorkspaceSkill = null,readWorkspaceSkill = null,importWorkspaceSkill = null,enableWorkspaceSkill = null,removeWorkspaceSkill = null,
   getAssistantProjectContext = null,
   getWorkspaceReview = null,
   getTerminalDock = null,readTerminalDock = null,stopTerminalDock = null,
-  getChatGptQuota = null,
   getActivity = async () => [],
   getAssistantTask = null,
   getUpdateStatus = async () => ({}),
@@ -429,44 +424,6 @@ export function createEquinoxLocalControlApi({
         }else throw badRequest("Connector refresh action unavailable.");
         state.mutationCount+=1;send(200,{ok:true,refresh:result});return;
       }
-      if(method==="GET"&&pathname==="/api/v1/workspace/mcp-plugins"){
-        if(!getWorkspaceMcpPlugins)throw Object.assign(new Error("MCP Plugin Manager is unavailable."),{statusCode:503});
-        send(200,{ok:true,manager:await getWorkspaceMcpPlugins()});return;
-      }
-      if(method==="POST"&&pathname.startsWith("/api/v1/workspace/mcp-plugins/")){
-        authorizeMutation();
-        const action=pathname.slice("/api/v1/workspace/mcp-plugins/".length);
-        const callback=action==="preview"?previewWorkspaceMcpPlugin:action==="approve"?approveWorkspaceMcpPlugin:action==="change"?changeWorkspaceMcpPlugin:action==="dismiss"?dismissWorkspaceMcpPlugin:null;
-        if(!callback)throw badRequest("MCP plugin action is unavailable.");
-        const body=validateExactObject(await readBody(),action==="preview"?["id","endpoint","profileId","stdio","expectedRevision","rebindCredential"]:action==="dismiss"?["token"]:action==="approve"?["token","expectedRevision","label","projectId","approved","autoRefresh"]:["id","expectedRevision","action"],"MCP plugin action");
-        if(action!=="dismiss"&&(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0))throw badRequest("Invalid MCP settings revision.");
-        const validId=(id:unknown)=>typeof id==="string"&&/^mcp-[a-f0-9-]{36}$/u.test(id);
-        if(action==="dismiss"){
-          if(typeof body.token!=="string"||!/^[a-f0-9-]{36}$/u.test(body.token))throw badRequest("Invalid MCP review token.");
-        }else if(action==="preview"){
-          if(body.rebindCredential!==undefined&&(typeof body.rebindCredential!=="boolean"||body.id===undefined))throw badRequest("Invalid MCP credential review.");
-          if(body.id!==undefined){
-            if(!validId(body.id)||body.endpoint!==undefined||body.profileId!==undefined||body.stdio!==undefined)throw badRequest("Invalid MCP connection selection.");
-          }else if(body.stdio!==undefined){
-            const local=validateExactObject(body.stdio,["executable","args","cwd","env"],"Local MCP server");
-            if(body.endpoint!==undefined||body.profileId!==undefined||
-              typeof local.executable!=="string"||!path.isAbsolute(local.executable)||local.executable.length>4096||
-              typeof local.cwd!=="string"||!path.isAbsolute(local.cwd)||local.cwd.length>4096||
-              !Array.isArray(local.args)||local.args.length>64||local.args.some((arg:unknown)=>typeof arg!=="string"||arg.length>4096)||
-              Buffer.byteLength(JSON.stringify(local.args))>8192||
-              (local.env!==undefined&&(local.env===null||typeof local.env!=="object"||Array.isArray(local.env)||
-                Object.keys(local.env).length>64||Object.values(local.env).some(value=>typeof value!=="string")||
-                Buffer.byteLength(JSON.stringify(local.env))>16384)))throw badRequest("Invalid local MCP server configuration.");
-          }else if(typeof body.endpoint!=="string"||body.endpoint.length>1024||
-            (body.profileId!==null&&(typeof body.profileId!=="string"||!/^[a-z][a-z0-9._-]{0,63}$/u.test(body.profileId))))throw badRequest("Invalid MCP connection selection.");
-        }else if(action==="approve"){
-          if(typeof body.token!=="string"||!/^[a-f0-9-]{36}$/u.test(body.token)||typeof body.label!=="string"||!body.label.trim()||body.label.length>100||
-            (body.projectId!==null&&(typeof body.projectId!=="string"||!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId)))||!Array.isArray(body.approved)||body.approved.length<1||body.approved.length>32||
-            body.approved.some((v:unknown)=>typeof v!=="string"||!/^[a-f0-9]{64}$/u.test(v))||typeof body.autoRefresh!=="boolean")throw badRequest("Invalid MCP tool approval.");
-        }else if(!validId(body.id)||!["disable","enable","remove","auto_refresh_on","auto_refresh_off"].includes(body.action))throw badRequest("Invalid MCP plugin action.");
-        const result=await callback(body);if(action!=="preview")state.mutationCount+=1;
-        send(200,{ok:true,...(action==="preview"?{preview:result}:{manager:result})});return;
-      }
       if(method==="GET"&&pathname==="/api/v1/workspace/skills"){
         if(!getWorkspaceSkills)throw Object.assign(new Error("Skill library is unavailable."),{statusCode:503});
         send(200,{ok:true,library:await getWorkspaceSkills()});return;
@@ -580,26 +537,6 @@ export function createEquinoxLocalControlApi({
       if (method === "GET" && pathname === "/api/v1/activity") {
         send(200, { ok: true, events: await getActivity() });
         return;
-      }
-
-      if (pathname === "/api/v1/workspace/provider-usage") {
-        const enabled = () => configManager.snapshot().config.controlCenter.localProviderUsage === true;
-        if (method === "GET") {
-          const usage = await readProviderUsage(enabled());
-          send(200, { ok: true, usage: usage.enabled && !enabled() ? await readProviderUsage() : {...usage,chatgpt:usage.enabled?getChatGptQuota?.()??null:null} });
-          return;
-        }
-        if (method === "PUT") {
-          authorizeMutation();
-          const body = validateExactObject(await readBody(), ["enabled", "expectedRevision"], "Local provider usage");
-          if (typeof body.enabled !== "boolean" || typeof body.expectedRevision !== "string" ||
-              !/^[a-f0-9]{64}$/u.test(body.expectedRevision)) throw badRequest("Invalid local provider usage setting.");
-          const result = await configManager.setLocalProviderUsage(body.enabled, body.expectedRevision);
-          if (!body.enabled) cancelProviderUsageRead();
-          state.mutationCount += 1;
-          send(200, { ok: true, enabled: body.enabled, ...result });
-          return;
-        }
       }
 
       if (method === "GET" && pathname === "/api/v1/update") {
@@ -1273,8 +1210,7 @@ export function createEquinoxLocalControlApi({
   // A second permission boundary inside the private IPC server, independent
   // of the renderer and Electron main allowlist. Keep lists synchronized.
 const UI_READ_PATHS = new Set([
-  "/api/v1/workspace/provider-usage",
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/mcp-plugins", "/api/v1/workspace/connector-refresh",
+  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/connector-refresh",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
   "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
@@ -1284,7 +1220,7 @@ const UI_READ_PATHS = new Set([
 const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
   POST: new Set([
     "/api/v1/workspace/connector-refresh",
-    "/api/v1/workspace/mcp-plugins/preview", "/api/v1/workspace/mcp-plugins/approve", "/api/v1/workspace/mcp-plugins/change", "/api/v1/workspace/mcp-plugins/dismiss",
+
     "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
     "/api/v1/workspace/assistant-project-context", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
     "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
@@ -1298,7 +1234,6 @@ const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
     "/api/v1/plugins/brain/search-access", "/api/v1/plugins/brain/sync", "/api/v1/plugins/brain/write-access", "/api/v1/plugins/brain/preferences", "/api/v1/plugins/brain/diagnostics", "/api/v1/plugins/brain/update/plan", "/api/v1/plugins/brain/update/apply", "/api/v1/plugins/brain/lifecycle-access", "/api/v1/plugins/brain/context-review", "/api/v1/plugins/brain/browser-lifecycle-access", "/api/v1/plugins/brain/web/open", "/api/v1/plugins/brain/web/stop",
   ]),
   PUT: new Set([
-    "/api/v1/workspace/provider-usage",
     "/api/v1/config", "/api/v1/turn-budget", "/api/v1/browser/settings",
     "/api/v1/files/import-settings", "/api/v1/integrations/telegram/downloads",
     "/api/v1/integrations/telegram/remote-control", "/api/v1/integrations/telegram",

@@ -1883,7 +1883,12 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   let loadTimeout: ReturnType<typeof setTimeout> | undefined;
   let decorationGeneration = 0;
   let decoratedPath: string | null = null;
-  let providerStyleReady: Promise<boolean> = Promise.resolve(false);
+  let documentGeneration = 0;
+  let documentReady = false;
+  let providerStyleReady: Promise<boolean> | null = null;
+  let styleInstalled = false;
+  let loadFailure: "navigation" | "navigation-timeout" | "style" | "presentation" | "renderer" | null = null;
+  let openAttempt = 0;
   let revealGeneration = 0;
   let preparingReveal = false;
   let revealTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -1950,44 +1955,66 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   };
   providerContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
     if (isMainFrame) {onBudget(null);onConversationChanged();}
-    if (isMainFrame && isChatGPTOrigin(url)) {
+    if (isMainFrame && chatVisible && isChatGPTOrigin(url)) {
       void syncSignInGate();
-      if (chatVisible && new URL(url).pathname !== decoratedPath) applyIdentity(true, url);
+      if (new URL(url).pathname !== decoratedPath) applyIdentity(true, url);
     }
   });
-  providerContents.on("dom-ready", () => {
-    if (!providerContents.isDestroyed() && isChatGPTOrigin(providerContents.getURL())) {
-      const style = Promise.all([
-        providerContents.insertCSS(STYLE),
-        providerContents.insertCSS(LAYOUT_STYLE, {cssOrigin:"user"}),
-      ]).then(async () => { await syncSignInGate(); return true; }).catch(() => false);
-      providerStyleReady = style;
-      // DOM readiness and the current document's CSS are sufficient.
-      // Waiting for every subresource or comparing an exact SPA URL can
-      // strand an already interactive document in the loading screen.
-      void style.then(ready => {
-        if (!providerContents.isDestroyed() && loadState === "loading" && providerStyleReady === style && isChatGPTOrigin(providerContents.getURL()))
-          setLoadState(ready ? "ready" : "failed");
-      });
-    }
-  });
-  providerContents.on("did-finish-load", () => {
-    if (providerContents.isDestroyed() || loadState !== "loading") return;
-    const loaded = providerContents.getURL();
-    if (admitted(loaded) && !isChatGPTOrigin(loaded)) setLoadState("ready");
-  });
+  // A selected view must have its actual viewport before running isolated
+  // scripts. Inactive tabs keep their WebContents but remain detached on Mac.
+  // Do not require the renderer to finish decoration while detached before
+  // allowing it to attach; that creates a readiness/presentation cycle.
+  function prepareDocument() {
+    if (disposed || providerContents.isDestroyed() || !documentReady ||
+        !isChatGPTOrigin(providerContents.getURL()) || providerStyleReady || styleInstalled) return;
+    const revision = documentGeneration;
+    const style = Promise.all([
+      providerContents.insertCSS(STYLE),
+      providerContents.insertCSS(LAYOUT_STYLE, {cssOrigin:"user"}),
+    ]).then(() => true, () => false);
+    providerStyleReady = style;
+    void style.then(ready => {
+      if (disposed || providerContents.isDestroyed() || revision !== documentGeneration ||
+          providerStyleReady !== style || !isChatGPTOrigin(providerContents.getURL())) return;
+      providerStyleReady = null;
+      styleInstalled = ready;
+      if (ready && (loadState === "loading" || loadFailure === "style")) {
+        loadFailure = null;
+        setLoadState("ready");
+      } else if (!ready && loadState === "loading") {
+        failLoad("style");
+      }
+    });
+  }
+  function documentLoaded() {
+    if (disposed || providerContents.isDestroyed()) return;
+    const url = providerContents.getURL();
+    if (!admitted(url)) return;
+    if (loadState !== "loading" && loadFailure !== "style" && loadFailure !== "navigation-timeout") return;
+    if (!documentReady) clearLoadTimeout();
+    documentReady = true;
+    if (isChatGPTOrigin(url)) {
+      if (styleInstalled) { loadFailure = null; setLoadState("ready"); }
+      else {
+        if (loadState !== "loading") { loadFailure = null; setLoadState("loading"); }
+        syncVisibility();
+      }
+    } else { loadFailure = null; setLoadState("ready"); }
+  }
+  providerContents.on("dom-ready", documentLoaded);
+  providerContents.on("did-finish-load", documentLoaded);
   providerContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame) {onBudget(null);onConversationChanged();}
-    if (isMainFrame && !isSameDocument) {
-      beginLoading();
-    }
+    if (isMainFrame && !isSameDocument) beginLoading();
   });
   providerContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
-    if (isMainFrame && errorCode !== -3) setLoadState(errorCode === -106 ? "offline" : "failed");
+    if (isMainFrame && errorCode !== -3 && loadState === "loading")
+      failLoad("navigation",errorCode === -106 ? "offline" : "failed",errorCode);
   });
-  providerContents.on("render-process-gone", () => setLoadState("failed"));
-  const canReveal = () => !disposed && !win.isDestroyed() && !providerContents.isDestroyed() &&
-    Boolean(bounds && loadState === "ready" && win.isVisible() && !win.isMinimized());
+  providerContents.on("render-process-gone", () => failLoad("renderer"));
+  const canPresent = () => !disposed && !win.isDestroyed() && !providerContents.isDestroyed() &&
+    Boolean(bounds && win.isVisible() && !win.isMinimized());
+  const canReveal = () => canPresent() && loadState === "ready";
   const reportedLoadState = (): EmbeddedChatLoadState =>
     bounds && loadState === "ready" && !chatVisible ? "loading" : loadState;
 
@@ -2002,11 +2029,23 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       onBudget(null);
       const wasFocused = providerContents.isFocused();
       view.setVisible(false);
-      if (detachHiddenViews && attached) {
-        win.contentView.removeChildView(view);
-        attached = false;
+      if (canPresent() && loadState === "loading") {
+        if (bounds) view.setBounds(bounds);
+        if (!attached) { win.contentView.addChildView(view); attached = true; }
+        if (documentReady && !styleInstalled) {
+          if (!loadTimeout) armLoadTimeout();
+          prepareDocument();
+        }
+      } else {
+        // A detached, already loaded tab is not a stalled network request.
+        // Defer stylesheet work until it is selected again.
+        if (documentReady && loadState === "loading") clearLoadTimeout();
+        if (detachHiddenViews && attached) {
+          win.contentView.removeChildView(view);
+          attached = false;
+        }
       }
-      if (hadPresentation) void applyIdentity(false);
+      if (hadPresentation && documentReady && styleInstalled) void applyIdentity(false);
       if (wasFocused) win.webContents.focus();
       return;
     }
@@ -2022,55 +2061,79 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     }
     preparingReveal = true;
     const revision = ++revealGeneration;
-    const url = providerContents.getURL();
-    const presentation = { identity, accent, language, composition };
     onLoadState("loading");
-    // A stalled renderer must offer the existing Retry state rather than
-    // remain an invisible child indefinitely. This is a failure bound, not
-    // a fixed presentation delay.
+    // Keep the same bounded reveal across transient route changes. Retry
+    // decoration, never navigation, if the provider document is already live.
     revealTimeout = setTimeout(() => {
-      if (revision === revealGeneration && preparingReveal && canReveal()) setLoadState("failed");
-    }, 8_000);
+      if (revision === revealGeneration && preparingReveal && canReveal()) failLoad("presentation");
+    }, 15_000);
+    revealTimeout.unref();
     void (async () => {
-      await syncSignInGate();
-      if (revision !== revealGeneration || !canReveal()) return;
-      const ready = await applyIdentity(true, url);
-      if (revision !== revealGeneration || !canReveal()) return;
-      clearTimeout(revealTimeout);
-      // Route/identity changes during preparation invalidate this reveal.
-      // A later hide must never be undone by an older asynchronous result.
-      if (url !== providerContents.getURL() || presentation.identity !== identity ||
-          presentation.accent !== accent || presentation.language !== language || presentation.composition !== composition) {
-        preparingReveal = false;
-        syncVisibility();
-        return;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (revision !== revealGeneration || !canReveal()) return;
+        const url = providerContents.getURL();
+        const presentation = { identity, accent, language, composition };
+        await syncSignInGate();
+        if (revision !== revealGeneration || !canReveal()) return;
+        const ready = await applyIdentity(true, url);
+        if (revision !== revealGeneration || !canReveal()) return;
+        if (ready && url === providerContents.getURL() && presentation.identity === identity &&
+            presentation.accent === accent && presentation.language === language && presentation.composition === composition) {
+          clearTimeout(revealTimeout);
+          preparingReveal = false;
+          chatVisible = true;
+          view.setVisible(true);
+          onLoadState("ready");
+          return;
+        }
+        if (attempt < 2) await new Promise<void>(resolve => setTimeout(resolve, 150));
       }
-      if (!ready) {
-        setLoadState("failed");
-        return;
-      }
-      preparingReveal = false;
-      chatVisible = true;
-      view.setVisible(true);
-      onLoadState("ready");
+      if (revision === revealGeneration && canReveal()) failLoad("presentation");
     })().catch(() => {
-      if (revision !== revealGeneration || !canReveal()) return;
-      setLoadState("failed");
+      if (revision === revealGeneration && canReveal()) failLoad("presentation");
     });
   }
-  function beginLoading() {
+  function failLoad(stage: NonNullable<typeof loadFailure>, value: "offline" | "failed" = "failed", code?: number) {
+    if (disposed || providerContents.isDestroyed()) return;
+    loadFailure = stage;
+    // Source-only bounded diagnostics: no URLs, titles, cookies or chat data.
+    if (diagnoseActivity) {
+      const receipt = JSON.stringify({at:new Date().toISOString(),stage,state:value,
+        documentReady,styleInstalled,attached,code:typeof code==="number"?code:undefined});
+      void (async () => {
+        const file = path.join(app.getPath("logs"), "assistant-load-error.json");
+        const handle = await open(file, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o600);
+        try { await handle.writeFile(receipt, "utf8"); } finally { await handle.close(); }
+      })().catch(()=>{});
+    }
+    setLoadState(value);
+  }
+  function clearLoadTimeout() {
     clearTimeout(loadTimeout);
-    providerStyleReady = Promise.resolve(false);
-    setLoadState("loading");
-    // A stalled navigation or stylesheet install must expose Retry.
+    loadTimeout = undefined;
+  }
+  function armLoadTimeout() {
+    clearLoadTimeout();
     loadTimeout = setTimeout(() => {
-      if (!disposed && !providerContents.isDestroyed() && loadState === "loading") setLoadState("failed");
+      loadTimeout = undefined;
+      if (!disposed && !providerContents.isDestroyed() && loadState === "loading")
+        failLoad(documentReady ? "style" : "navigation-timeout");
     }, 30_000);
     loadTimeout.unref();
   }
+  function beginLoading() {
+    ++documentGeneration;
+    documentReady = false;
+    providerStyleReady = null;
+    styleInstalled = false;
+    loadFailure = null;
+    clearLoadTimeout();
+    setLoadState("loading");
+    armLoadTimeout();
+  }
   function setLoadState(value: EmbeddedChatLoadState) {
     if (disposed || providerContents.isDestroyed()) return;
-    if (value !== "loading") clearTimeout(loadTimeout);
+    if (value !== "loading") clearLoadTimeout();
     if (loadState === value) return;
     loadState = value;
     syncVisibility();
@@ -2141,11 +2204,12 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   const initialUrl=options.initialUrl??CHATGPT+"/";
   const openProvider = () => {
     if (disposed || providerContents.isDestroyed()) return;
+    const attempt = ++openAttempt;
     beginLoading();
     void providerContents.loadURL(workerPinnedUrl??initialUrl).catch((error: NodeJS.ErrnoException) => {
-      // did-fail-load owns Chromium's confirmed network errors. An aborted
-      // navigation can belong to a newer provider page, e.g. sign-in.
-      if (error.code !== "ERR_ABORTED" && loadState === "loading") setLoadState("failed");
+      // An older loadURL rejection must not poison a newer retry.
+      if (attempt === openAttempt && error.code !== "ERR_ABORTED" && loadState === "loading" && !documentReady)
+        failLoad("navigation");
     });
   };
   openProvider();
@@ -2156,8 +2220,19 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       return reportedLoadState();
     },
     retry(): void {
-      if (disposed || !bounds || (loadState !== "failed" && loadState !== "offline")) return;
-      openProvider();
+      if (disposed || providerContents.isDestroyed() || !bounds || (loadState !== "failed" && loadState !== "offline")) return;
+      if (documentReady && loadFailure === "presentation" && styleInstalled) {
+        loadFailure = null;
+        setLoadState("ready");
+      } else if (documentReady && loadFailure === "style" && isChatGPTOrigin(providerContents.getURL())) {
+        // Invalidate a timed-out stylesheet attempt without replacing the
+        // document or its draft. Late results cannot change the new state.
+        providerStyleReady = null;
+        loadFailure = null;
+        setLoadState("loading");
+      } else {
+        openProvider();
+      }
     },
     workerContinuity:continuity,
     pinWorkerConversation(url:string){if(options.worker&&workerRouteAllowed(url))workerPinnedUrl=url;},

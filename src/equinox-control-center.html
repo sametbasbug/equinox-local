@@ -51,14 +51,17 @@
         <button id="brain-review-toggle" class="rail-button brain-review-toggle" type="button" aria-label="Brain context" title="Brain context" aria-expanded="false" aria-controls="brain-review-panel" hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 18V5a3 3 0 0 0-5.8-1.1A4 4 0 0 0 4 10a4.5 4.5 0 0 0 1 7.7A3.5 3.5 0 0 0 12 18Zm0 0V5a3 3 0 0 1 5.8-1.1A4 4 0 0 1 20 10a4.5 4.5 0 0 1-1 7.7A3.5 3.5 0 0 1 12 18ZM7 9a3 3 0 0 0 3 3m4 0a3 3 0 0 0 3-3M8 16a3 3 0 0 0 2-2m4 0a3 3 0 0 0 2 2"/></svg>
         </button>
-        <button id="assistant-task-toggle" class="rail-button assistant-task-toggle" type="button" aria-label="Task panel" title="Task panel" aria-expanded="false" aria-controls="assistant-task-panel" hidden>
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16M17 8h1m-1 4h1m-1 4h1"/></svg>
+        <button id="assistant-task-toggle" class="rail-button assistant-labeled-action assistant-task-toggle" type="button" aria-label="Task panel" title="Task panel" aria-expanded="false" aria-controls="assistant-task-panel" hidden>
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m6.5 9 1.5 1.5 2.5-3M12.5 9h4.5m-10.5 5 1.5 1.5 2.5-3M12.5 14h4.5"/></svg>
+          <span class="assistant-action-label" aria-hidden="true">Tasks</span>
         </button>
-        <button id="workspace-review-toggle" class="rail-button" type="button" aria-label="Review changes" title="Review changes" aria-expanded="false" aria-controls="workspace-review-panel" hidden>
+        <button id="workspace-review-toggle" class="rail-button assistant-labeled-action" type="button" aria-label="Review changes" title="Review changes" aria-expanded="false" aria-controls="workspace-review-panel" hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M12 9v6M9 18h6"/></svg>
+          <span class="assistant-action-label" aria-hidden="true">Review</span>
         </button>
-        <button id="terminal-dock-toggle" class="rail-button" type="button" aria-label="Terminal Dock" title="Terminal Dock" aria-expanded="false" aria-controls="terminal-dock" hidden>
+        <button id="terminal-dock-toggle" class="rail-button assistant-labeled-action" type="button" aria-label="Terminal Dock" title="Terminal Dock" aria-expanded="false" aria-controls="terminal-dock" hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>
+          <span class="assistant-action-label" aria-hidden="true">Terminal</span>
         </button>
         <span id="native-turn-budget" class="native-turn-budget" hidden></span>
         <button id="settings-open-button" type="button" class="rail-button" aria-label="Settings" title="Settings" aria-haspopup="dialog" aria-controls="settings-dialog">
@@ -932,7 +935,9 @@
               </div>
               <button id="assistant-task-open-record" class="button secondary compact" type="button">View saved task</button>
             </section>
-            <section class="assistant-task-local">
+            <details id="assistant-task-local-summary" class="assistant-task-local">
+              <summary>Activity summary</summary>
+              <div class="assistant-task-local-body">
               <div class="assistant-task-section-heading"><h5>Local activity</h5><span class="panel-note">All conversations</span></div>
               <dl class="assistant-task-metrics">
                 <div><dt>Active processes</dt><dd id="assistant-task-processes">—</dd></div>
@@ -950,7 +955,8 @@
                 <div><dt>Delivery failures</dt><dd id="assistant-task-delivery-failed">—</dd></div>
               </dl>
               <p class="panel-note">Local measurements, not model token usage.</p>
-            </section>
+              </div>
+            </details>
           </aside>
         </div>
 
@@ -1218,7 +1224,12 @@
               <span id="brain-catalog-status" class="badge neutral">Not connected</span>
             </div>
             <p class="plugin-description">Shared memory and continuity across your AI agents.</p>
-            <div class="plugin-meta"><span>MIT License</span><span id="brain-offered-version">—</span><span>Local-first</span><span>Markdown + SQLite</span></div>
+            <div class="brain-catalog-versions">
+              <div id="brain-catalog-installed-row" hidden><span>Installed vault version</span><strong id="brain-catalog-installed-version">—</strong></div>
+              <div><span>Verified engine package</span><strong id="brain-offered-version">—</strong></div>
+              <p id="brain-catalog-update-note" class="panel-note" hidden>Reviewed update available</p>
+            </div>
+            <div class="plugin-meta"><span>MIT License</span><span>Local-first</span><span>Markdown + SQLite</span></div>
             <div class="plugin-card-footer">
               <div class="plugin-availability" id="brain-install-note">Requires Python 3.11 or newer.</div>
               <button id="brain-connect" class="button secondary" type="button" disabled>Connect existing</button>
@@ -1243,45 +1254,6 @@
             <label class="toggle-field compact-toggle"><div><span>Automatic connector refresh</span><small>Only when the enrolled browser is connected and observed chat activity is idle. One refresh request per changed publication; provider reviews stay manual.</small></div><input id="connector-refresh-enabled" type="checkbox"></label>
             <div class="managed-admission-actions"><button id="connector-refresh-save" class="button primary compact" type="button" disabled>Save connector</button><button id="connector-refresh-disable" class="button secondary compact" type="button" hidden>Disable automatic refresh</button></div>
           </details>
-        </section>
-        <section class="plugin-card skills-library mcp-manager" aria-labelledby="mcp-manager-heading">
-          <div class="plugin-card-header">
-            <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10v5a5 5 0 0 1-10 0zM9 3v4m6-4v4m-3 10v4M5 7h14"/></svg></div>
-            <div class="plugin-identity"><h3 id="mcp-manager-heading">MCP Plugin Manager</h3><p>Local stdio and remote Streamable HTTP.</p></div>
-            <button id="mcp-manager-refresh" class="button secondary compact" type="button">Refresh</button>
-          </div>
-          <p id="mcp-manager-status" class="panel-note" role="status"></p>
-          <div id="mcp-pending-review" class="worker-detail" hidden>
-            <p class="panel-note">An MCP catalog review is pending. Other installed connections remain available.</p>
-            <button id="mcp-dismiss-pending" class="button secondary compact" type="button">Dismiss pending review</button>
-          </div>
-          <div id="mcp-manager-list" class="skills-list"></div>
-          <details id="mcp-manager-connect" class="goal-config">
-            <summary><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>Connect MCP server</span></summary>
-            <p class="panel-note">Supports Streamable HTTP and explicitly configured local stdio servers. No package installation or OAuth login. Brain remains separate.</p>
-            <label class="field"><span>Transport</span><select id="mcp-manager-transport"><option value="http">Streamable HTTP</option><option value="stdio">Local stdio</option></select></label>
-            <div id="mcp-manager-http-fields" class="goal-config">
-              <label class="field"><span>Exact MCP endpoint</span><input id="mcp-manager-endpoint" type="url" maxlength="1024" autocomplete="off" placeholder="https://example.com/mcp"></label>
-              <label class="field"><span>Credential profile</span><select id="mcp-manager-profile"></select><small>Use an existing matching HTTPS profile from Integrations, or no authentication. Never paste credentials into the endpoint.</small></label>
-            </div>
-            <div id="mcp-manager-stdio-fields" class="goal-config" hidden>
-              <p class="panel-note">Inspecting starts the selected local program. Only use software you trust. Arguments are passed directly, without shell expansion. Do not put credentials in arguments.</p>
-              <label class="field"><span>Executable (absolute path)</span><input id="mcp-manager-executable" type="text" maxlength="4096" autocomplete="off"></label>
-              <label class="field"><span>Working directory (absolute path)</span><input id="mcp-manager-cwd" type="text" maxlength="4096" autocomplete="off"></label>
-              <label class="field"><span>Arguments (JSON array of strings)</span><textarea id="mcp-manager-args" rows="3" maxlength="8192" autocomplete="off">[]</textarea></label>
-              <label class="field"><span>Environment variables (JSON object, optional)</span><input id="mcp-manager-env" type="password" maxlength="16384" autocomplete="off" spellcheck="false" placeholder="{}"><small>Values are kept in private MCP settings and passed only to this server. Results use best-effort redaction.</small></label>
-            </div>
-            <button id="mcp-manager-preview" class="button primary compact" type="button">Inspect tool catalog</button>
-          </details>
-          <section id="mcp-manager-review" class="skills-preview" hidden aria-labelledby="mcp-review-heading">
-            <div class="skills-header"><h4 id="mcp-review-heading">Review MCP connection</h4><button id="mcp-review-close" class="button secondary compact" type="button">Dismiss review</button></div>
-            <p id="mcp-credential-changed" class="panel-note" hidden>Credential binding changed. Verify the intended account and select tool permissions again.</p><dl class="skills-provenance"><dt>Server</dt><dd id="mcp-review-server"></dd><dt>Connection</dt><dd id="mcp-review-endpoint"></dd><dt>Credential profile</dt><dd id="mcp-review-profile"></dd><dt>Catalog SHA-256</dt><dd id="mcp-review-hash"></dd></dl>
-            <div class="skills-fields"><label class="field"><span>Plugin name</span><input id="mcp-review-label" maxlength="100" autocomplete="off"></label><label class="field"><span>Project scope</span><select id="mcp-review-project"></select></label></div>
-            <p class="panel-note">Select individual tools. Calls may change local or remote state, even if a provider claims read-only access. Arguments are sent to the configured server.</p>
-            <div id="mcp-review-tools" class="mcp-review-tools"></div>
-            <label class="toggle-field compact-toggle"><div><span>Automatic catalog refresh</span><small>Refresh on an observed catalog change only if existing approved tools remain identical. New or changed grants require review. No periodic connection loop.</small></div><input id="mcp-review-auto" type="checkbox"></label>
-            <button id="mcp-review-approve" class="button primary" type="button" disabled>Approve selected tools</button>
-          </section>
         </section>
         <section class="plugin-card skills-library" aria-labelledby="skills-heading">
           <div class="plugin-card-header">
@@ -1364,38 +1336,6 @@
           <div class="panel-header"><h3 id="live-activity-heading">Live activity</h3><span id="live-activity-count" class="mini-badge">—</span></div>
           <p class="panel-note">Running tool calls and managed sessions. Command arguments and output are not shown here.</p>
           <div id="live-activity-timeline" class="activity-timeline" aria-live="polite"></div>
-        </section>
-        <section class="activity-panel provider-usage-panel" aria-labelledby="provider-usage-heading">
-          <div class="panel-header">
-            <h3 id="provider-usage-heading">Provider usage</h3>
-            <button id="provider-usage-refresh" class="button secondary" type="button" disabled>Refresh</button>
-          </div>
-          <label class="toggle-field">
-            <div>
-              <span>Read provider usage</span>
-              <small>Read local Codex and Claude counts, and limits observed in the native ChatGPT Assistant. Only usage and limit fields are displayed.</small>
-            </div>
-            <input id="provider-usage-enabled" type="checkbox" role="switch" disabled>
-          </label>
-          <p id="provider-usage-status" class="panel-note" role="status"></p>
-          <div class="provider-usage-grid">
-            <article class="provider-usage-card" aria-labelledby="codex-usage-heading">
-              <h4 id="codex-usage-heading">Codex</h4>
-              <p class="panel-note">Source · Local Codex session logs</p>
-              <div id="codex-usage"></div>
-            </article>
-            <article class="provider-usage-card" aria-labelledby="claude-usage-heading">
-              <h4 id="claude-usage-heading">Claude</h4>
-              <p class="panel-note">Source · Local Claude Code project logs</p>
-              <div id="claude-usage"></div>
-              <p class="panel-note">Provider quota · Unavailable</p>
-            </article>
-            <article class="provider-usage-card" aria-labelledby="chatgpt-usage-heading">
-              <h4 id="chatgpt-usage-heading">ChatGPT</h4>
-              <p class="panel-note">Source · Native Assistant provider responses</p>
-              <div id="chatgpt-usage"></div>
-            </article>
-          </div>
         </section>
         <dl class="activity-summary" aria-label="Activity summary">
           <div>

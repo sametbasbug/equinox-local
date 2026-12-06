@@ -13,67 +13,7 @@ export function installNativeRequestEvidence() {
         return;
     const conversationPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
     const requestPattern = /^(?:wfr_[A-Za-z0-9_-]{1,96}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/iu;
-    let quota = null, quotaOrder = 0, nextOrder = 0;
-    let quotaReaders = 0;
-    Object.defineProperty(scope, "__equinoxNativeQuota", { value: () => quota && Date.now() - quota.observedAt < 15 * 60_000 ? quota : null });
-    async function inspectQuota(response, order, observedAt) {
-        let url;
-        try {
-            url = new URL(response.url);
-        }
-        catch {
-            return;
-        }
-        if (url.origin !== location.origin || !/^\/backend-api\/(?:conversation\/(?:init|prepare)|models)$/u.test(url.pathname) || !response.ok || !response.headers.get("content-type")?.includes("application/json") || !response.body || quotaReaders >= 2)
-            return;
-        let reader;
-        try {
-            reader = response.clone().body.getReader();
-        }
-        catch {
-            return;
-        }
-        quotaReaders++;
-        const timeout = setTimeout(() => void reader.cancel().catch(() => { }), 10_000);
-        try {
-            const decoder = new TextDecoder();
-            let text = "", bytes = 0;
-            while (true) {
-                const chunk = await reader.read();
-                if (chunk.done)
-                    break;
-                bytes += chunk.value.byteLength;
-                if (bytes > 512 * 1024)
-                    return;
-                text += decoder.decode(chunk.value, { stream: true });
-            }
-            const data = JSON.parse(text + decoder.decode()), meta = data?.conversation_detail_metadata ?? data;
-            if (!meta || (!Array.isArray(meta.model_limits) && !Array.isArray(meta.limits_progress)) || order < quotaOrder)
-                return;
-            const rows = [];
-            const label = (value) => typeof value === "string" && /^[a-zA-Z0-9_. /-]{1,100}$/u.test(value) ? value : null;
-            const remaining = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
-            const timestamp = (value) => { const date = typeof value === "string" ? Date.parse(value) : NaN; return Number.isFinite(date) && date > 0 ? date : null; };
-            for (const row of (Array.isArray(meta.model_limits) ? meta.model_limits : []).slice(0, 40)) {
-                const name = label(row?.model_slug), count = remaining(row?.remaining), reset = timestamp(row?.resets_after);
-                if (name && (count !== null || reset !== null))
-                    rows.push({ label: name, scope: "model", remaining: count, resetAt: reset });
-            }
-            for (const row of (Array.isArray(meta.limits_progress) ? meta.limits_progress : []).slice(0, 40)) {
-                const model = label(row?.model_slug), name = model ?? label(row?.feature_name), count = remaining(row?.remaining);
-                if (name && count !== null)
-                    rows.push({ label: name, scope: model ? "model" : "feature", remaining: count, resetAt: timestamp(row?.reset_after) });
-            }
-            quotaOrder = order;
-            quota = rows.length ? { observedAt, rows } : null;
-        }
-        catch { /* Unrecognized metadata is unavailable. */ }
-        finally {
-            clearTimeout(timeout);
-            quotaReaders--;
-            void reader.cancel().catch(() => { });
-        }
-    }
+    // Same passive response observation as Steroids (MIT, 6488f3d, usage.js).
     const originalFetch = window.fetch;
     const readers = new Set();
     const evidence = new Map();
@@ -207,8 +147,7 @@ export function installNativeRequestEvidence() {
     }
     window.fetch = function (...args) {
         const result = originalFetch.apply(this, args);
-        const order = ++nextOrder;
-        void result.then(response => { const observedAt = Date.now(); void inspectQuota(response, order, observedAt).catch(() => { }); return inspect(response); }).catch(() => { });
+        void result.then(response => { return inspect(response); }).catch(() => { });
         return result;
     };
 }

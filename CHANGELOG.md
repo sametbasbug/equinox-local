@@ -1,31 +1,35 @@
 ## [Unreleased]
 
-- Refresh Electron 46.0.0-alpha.16, node-pty 1.2.0-beta.19, tar 8.1.3, Node 26.14.0, tunnel-client 0.0.22, Avenox Beyin 3.21.0, Astro 7.4.14, Wrangler 4.171.0, compatible npm lockfiles and GitHub Actions. Keep existing vault updates consent-bound and installer archive integrity pins synchronized.
+## [8.0.0] - 2026-12-06
+
+- Make Assistant tab loading and Retry resilient to detached-view and presentation readiness races without reloading a live document on presentation failure. Collapse the empty task panel activity summary, label common Assistant toolbar actions, and distinguish the installed Brain vault version from the verified engine update.
+
+- Refresh Electron 46.0.0-alpha.16, node-pty 1.2.0-beta.19, tar 8.1.3, Node 26.14.0, tunnel-client 0.0.22, Avenox Beyin 3.21.0, Astro 7.4.14, Wrangler 4.171.0, Peekaboo 4.9.11, compatible npm lockfiles and GitHub Actions. Keep existing vault updates consent-bound and installer archive integrity pins synchronized.
 
 - Wait for the native composer send control after inserting a reserved prompt, clean only a provably unsent own draft, and report bounded worker delivery failure reasons. Reject correlated advisory-worker MCP invocations before replay or gateway dispatch; preserve their restriction if ownership becomes ambiguous. Validate provider origin exactly.
 
-- Use one Assistant conversation tab strip for ordinary chats and native workers, keeping independent background conversations and exact tab-scoped continuation delivery. Remove separate worker windows.
+- Use one Assistant conversation tab strip for ordinary chats and native workers, keeping background conversations and exact tab-scoped continuation delivery. Remove separate worker windows.
 
 - Include compiled native desktop modules automatically during packaging, preventing missing-module startup failures when new Assistant modules are added.
 
-- Add app-owned native worker conversations with exact per-view identity, task lifecycle cleanup, explicit model/effort controls, and root-family-scoped agent control and final-result reads. Live provider correlation and Reviewer Agent remain open.
+- Add app-owned native worker conversations with exact per-view identity, task lifecycle cleanup, explicit model/effort controls, and root-family-scoped agent control and final-result reads. Bounded live native worker and reviewer acceptance completed.
 
 - Upgrade the desktop bundle archive parser to tar 8.1, keeping authenticated extraction, bounded raw metadata, link and mode validation.
 
 - Fix HTTP tunnel calls being rejected after idle MCP sessions accumulate: use request-scoped stateless SDK transports, retaining provider request identity and bounded concurrent execution. Close aborted requests promptly and await shared runtime cleanup when IPC and signal shutdown overlap.
 
-- Prepare native worker request correlation using the official tunnel’s Streamable HTTP transport and passive Assistant request metadata. Preserve one runtime owner, independent MCP sessions and workflow-scoped replay. Live provider acceptance and worker/reviewer control remain open.
+- Prepare native worker request correlation using the official tunnel’s Streamable HTTP transport and passive Assistant request metadata. Preserve one runtime owner, independent MCP sessions and workflow-scoped replay. Bounded live provider worker/reviewer control was verified.
 
 - Preserve armed Auto Continue checkpoints during the short reconnect window after a runtime restart. Verify the saved browser and original turn before sending, and show reconnection events in recovery history.
 - Reorganize Plugins into a compact, responsive catalogue with consistent headers, icons, actions, empty states and connection forms. Load all visible integration lists when reopening directly into Plugins, and keep collapsed card actions aligned.
 
-- Support explicitly configured environment variables for local MCP stdio servers using the existing private connection settings and best-effort result redaction. Correct the Git review comparison hint for branch and revision references.
+- Correct the Git review comparison hint for branch and revision references.
 
 - Add task recovery history, explicit live plans, human steps, and durable steering through the existing exact-conversation continuation owner. Never replay uncertain delivery.
 - Limit automatic sends by working chats, let people start and message saved advisory workers, and record when a bounded goal is reached.
 - Add read-only project Git review and an owned-session Terminal Dock.
 - Add reviewed, scoped SKILL.md entry documents, related read-only folder associations, and opt-in one-time or recurring scheduled task instructions.
-- Add a scoped MCP Plugin Manager for reviewed Streamable HTTP endpoints and opt-in ChatGPT development connector metadata refresh with manual provider approval. No automatic package execution or additional account permissions.
+- Add opt-in ChatGPT development connector metadata refresh with manual provider approval. No automatic package execution or additional account permissions.
 - Keep the Tasks list visible while scrolling long task detail, and refresh connector status only on the visible Plugins page without discarding enrollment drafts.
 
 - Restore managed Main uninstall access in setup and Safety, align onboarding credential fields, and restore the Assistant composer, compact home suggestions and square sidebar seam using the current ChatGPT layout and scoped user-origin geometry overrides.
@@ -39,6 +43,10 @@
 - Move Brain index refresh and update checks into the settings card header for easier discovery.
 
 - Integrate reviewed Avenox Beyin 3.19.0 with compatible 3.17–3.19 vaults, consent-bound official update plans, improved privacy/secret filtering, and list/balanced memory retrieval.
+
+- Remove the provider Usage Dashboard and general MCP Plugin Manager before release, retaining local task/activity analytics, existing HTTP integration, built-in MCP server, connector refresh, Brain and Skills.
+- Prepare Equinox Browser 1.3.2 for separate Chrome Web Store review: preserve exact paragraph boundaries in multiline continuation and fresh-resume composer checks.
+- Known limitation: provider-backed new tabs can inherit an unsent draft from shared ChatGPT persistence; verify the composer before sending. The original intermittent tab-load trigger has not been independently established.
 
 ## [7.2.0] - 2026-11-30
 

@@ -200,7 +200,8 @@ export function validateEquinoxLocalConfig(rawConfig) {
         }
     }
     const enabled = controlRaw.enabled === undefined ? true : Boolean(controlRaw.enabled);
-    const localProviderUsage = normalizeOptionalBoolean(controlRaw.localProviderUsage, "controlCenter.localProviderUsage", false);
+    // Accept the retired usage flag for older settings, but never activate or persist it.
+    normalizeOptionalBoolean(controlRaw.localProviderUsage, "controlCenter.localProviderUsage", false);
     // Previous HTTP-based installations may still have this key on disk.
     // Admit only its previous validated range, but never expose or persist it
     // in a new Electron-only config. The current runtime opens no TCP port.
@@ -216,7 +217,7 @@ export function validateEquinoxLocalConfig(rawConfig) {
         projects: Object.freeze(projects),
         fileRoots: Object.freeze(fileRoots),
         agentAccess,
-        controlCenter: Object.freeze({ enabled, ...(localProviderUsage ? { localProviderUsage: true } : {}) }),
+        controlCenter: Object.freeze({ enabled }),
     });
 }
 export function serializeEquinoxLocalConfig(config) {
@@ -338,21 +339,10 @@ export function createEquinoxLocalConfigManager({ platform = process.platform, a
         return task;
     }
     const replacePersisted = (nextConfig, options = {}) => queueWrite(() => persistReplacement(nextConfig, options));
-    const setLocalProviderUsage = (enabled, expectedRevision) => queueWrite(async () => {
-        const config = requireConfig();
-        const result = await persistReplacement({
-            ...config,
-            controlCenter: { ...config.controlCenter, localProviderUsage: enabled },
-        }, { expectedRevision });
-        state.config = result.config;
-        state.revision = result.persistedRevision;
-        return { previousRevision: result.previousRevision, revision: result.persistedRevision };
-    });
     return Object.freeze({
         initialize,
         snapshot,
         replacePersisted,
-        setLocalProviderUsage,
         get configPath() { return state.configPath; },
         get config() { return requireConfig(); },
         get revision() { requireConfig(); return state.revision; },
