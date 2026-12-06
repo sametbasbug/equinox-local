@@ -15,7 +15,7 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
     world.__equinoxComposerEnhancements.configure(update,generation);return;
   }
   let active=false,pathname="",language:"en"|"tr"="en",revision=0;
-  let modelButton:HTMLButtonElement|null=null,trigger:HTMLButtonElement|null=null;
+  let modelButton:HTMLButtonElement|null=null,trigger:HTMLButtonElement|null=null,pickerPair:HTMLElement|null=null;
   let modelFrame=0,scrollFrame=0,modelTimer=0,modelOpening=0;
   let scroller:HTMLElement|null=null,transcript:Element|null=null;
   let following:boolean|null=null,lastSend=0,manualUntil=0,touchY:number|null=null;
@@ -34,6 +34,7 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
     modelOpening++;
     modelButton?.remove();modelButton=null;
     trigger?.removeAttribute("data-equinox-effort-picker");trigger=null;
+    pickerPair?.removeAttribute("data-equinox-picker-pair");pickerPair=null;
   };
   const ownedPopup=(button:HTMLButtonElement)=>{
     if(button.getAttribute("aria-expanded")!=="true")return null;
@@ -90,8 +91,9 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
     const target=buttons[0]!,selection=readSelection(target);
     const label=selection?.label;
     if(!label||label.length>80||!target.parentElement){removeModel();return;}
-    if(trigger!==target||!modelButton?.isConnected){
-      removeModel();trigger=target;
+    if(trigger!==target||!modelButton?.isConnected||pickerPair!==target.parentElement){
+      removeModel();trigger=target;pickerPair=target.parentElement;
+      pickerPair.setAttribute("data-equinox-picker-pair","");
       modelButton=document.createElement("button");
       modelButton.type="button";modelButton.setAttribute("data-equinox-model-picker","");
       modelButton.setAttribute("aria-haspopup","menu");

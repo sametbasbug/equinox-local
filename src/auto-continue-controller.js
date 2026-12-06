@@ -4,6 +4,7 @@ const DEFAULT_POLL_MS = 600;
 const DEFAULT_QUIET_MS = 1_200;
 const IDENTITY_RECOVERY_MS = 5_000;
 const RESTART_RECONNECT_MS = 30_000;
+const NATIVE_RESTART_RECONNECT_MS = 120_000;
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
@@ -699,7 +700,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         for (const task of reconciled.resumable) {
             if (task.continuation?.continuationId) {
                 const id = task.continuation.continuationId;
-                restartReconnectUntil.set(id, Math.min(now() + RESTART_RECONNECT_MS, Date.parse(task.continuation.expiresAt)));
+                restartReconnectUntil.set(id, Math.min(now() + (task.continuation.target?.browserContext === "native" ? NATIVE_RESTART_RECONNECT_MS : RESTART_RECONNECT_MS), Date.parse(task.continuation.expiresAt)));
                 schedule(task.taskId, id);
             }
         }

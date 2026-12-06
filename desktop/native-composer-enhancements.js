@@ -9,7 +9,7 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
         return;
     }
     let active = false, pathname = "", language = "en", revision = 0;
-    let modelButton = null, trigger = null;
+    let modelButton = null, trigger = null, pickerPair = null;
     let modelFrame = 0, scrollFrame = 0, modelTimer = 0, modelOpening = 0;
     let scroller = null, transcript = null;
     let following = null, lastSend = 0, manualUntil = 0, touchY = null;
@@ -30,6 +30,8 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
         modelButton = null;
         trigger?.removeAttribute("data-equinox-effort-picker");
         trigger = null;
+        pickerPair?.removeAttribute("data-equinox-picker-pair");
+        pickerPair = null;
     };
     const ownedPopup = (button) => {
         if (button.getAttribute("aria-expanded") !== "true")
@@ -110,9 +112,11 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
             removeModel();
             return;
         }
-        if (trigger !== target || !modelButton?.isConnected) {
+        if (trigger !== target || !modelButton?.isConnected || pickerPair !== target.parentElement) {
             removeModel();
             trigger = target;
+            pickerPair = target.parentElement;
+            pickerPair.setAttribute("data-equinox-picker-pair", "");
             modelButton = document.createElement("button");
             modelButton.type = "button";
             modelButton.setAttribute("data-equinox-model-picker", "");
