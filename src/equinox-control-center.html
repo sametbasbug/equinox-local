@@ -1255,45 +1255,6 @@
             <div class="managed-admission-actions"><button id="connector-refresh-save" class="button primary compact" type="button" disabled>Save connector</button><button id="connector-refresh-disable" class="button secondary compact" type="button" hidden>Disable automatic refresh</button></div>
           </details>
         </section>
-        <section class="plugin-card skills-library mcp-manager" aria-labelledby="mcp-manager-heading">
-          <div class="plugin-card-header">
-            <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10v5a5 5 0 0 1-10 0zM9 3v4m6-4v4m-3 10v4M5 7h14"/></svg></div>
-            <div class="plugin-identity"><h3 id="mcp-manager-heading">MCP Plugin Manager</h3><p>Local stdio and remote Streamable HTTP.</p></div>
-            <button id="mcp-manager-refresh" class="button secondary compact" type="button">Refresh</button>
-          </div>
-          <p id="mcp-manager-status" class="panel-note" role="status"></p>
-          <div id="mcp-pending-review" class="worker-detail" hidden>
-            <p class="panel-note">An MCP catalog review is pending. Other installed connections remain available.</p>
-            <button id="mcp-dismiss-pending" class="button secondary compact" type="button">Dismiss pending review</button>
-          </div>
-          <div id="mcp-manager-list" class="skills-list"></div>
-          <details id="mcp-manager-connect" class="goal-config">
-            <summary><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>Connect MCP server</span></summary>
-            <p class="panel-note">Supports Streamable HTTP and explicitly configured local stdio servers. No package installation or OAuth login. Brain remains separate.</p>
-            <label class="field"><span>Transport</span><select id="mcp-manager-transport"><option value="http">Streamable HTTP</option><option value="stdio">Local stdio</option></select></label>
-            <div id="mcp-manager-http-fields" class="goal-config">
-              <label class="field"><span>Exact MCP endpoint</span><input id="mcp-manager-endpoint" type="url" maxlength="1024" autocomplete="off" placeholder="https://example.com/mcp"></label>
-              <label class="field"><span>Credential profile</span><select id="mcp-manager-profile"></select><small>Use an existing matching HTTPS profile from Integrations, or no authentication. Never paste credentials into the endpoint.</small></label>
-            </div>
-            <div id="mcp-manager-stdio-fields" class="goal-config" hidden>
-              <p class="panel-note">Inspecting starts the selected local program. Only use software you trust. Arguments are passed directly, without shell expansion. Do not put credentials in arguments.</p>
-              <label class="field"><span>Executable (absolute path)</span><input id="mcp-manager-executable" type="text" maxlength="4096" autocomplete="off"></label>
-              <label class="field"><span>Working directory (absolute path)</span><input id="mcp-manager-cwd" type="text" maxlength="4096" autocomplete="off"></label>
-              <label class="field"><span>Arguments (JSON array of strings)</span><textarea id="mcp-manager-args" rows="3" maxlength="8192" autocomplete="off">[]</textarea></label>
-              <label class="field"><span>Environment variables (JSON object, optional)</span><input id="mcp-manager-env" type="password" maxlength="16384" autocomplete="off" spellcheck="false" placeholder="{}"><small>Values are kept in private MCP settings and passed only to this server. Results use best-effort redaction.</small></label>
-            </div>
-            <button id="mcp-manager-preview" class="button primary compact" type="button">Inspect tool catalog</button>
-          </details>
-          <section id="mcp-manager-review" class="skills-preview" hidden aria-labelledby="mcp-review-heading">
-            <div class="skills-header"><h4 id="mcp-review-heading">Review MCP connection</h4><button id="mcp-review-close" class="button secondary compact" type="button">Dismiss review</button></div>
-            <p id="mcp-credential-changed" class="panel-note" hidden>Credential binding changed. Verify the intended account and select tool permissions again.</p><dl class="skills-provenance"><dt>Server</dt><dd id="mcp-review-server"></dd><dt>Connection</dt><dd id="mcp-review-endpoint"></dd><dt>Credential profile</dt><dd id="mcp-review-profile"></dd><dt>Catalog SHA-256</dt><dd id="mcp-review-hash"></dd></dl>
-            <div class="skills-fields"><label class="field"><span>Plugin name</span><input id="mcp-review-label" maxlength="100" autocomplete="off"></label><label class="field"><span>Project scope</span><select id="mcp-review-project"></select></label></div>
-            <p class="panel-note">Select individual tools. Calls may change local or remote state, even if a provider claims read-only access. Arguments are sent to the configured server.</p>
-            <div id="mcp-review-tools" class="mcp-review-tools"></div>
-            <label class="toggle-field compact-toggle"><div><span>Automatic catalog refresh</span><small>Refresh on an observed catalog change only if existing approved tools remain identical. New or changed grants require review. No periodic connection loop.</small></div><input id="mcp-review-auto" type="checkbox"></label>
-            <button id="mcp-review-approve" class="button primary" type="button" disabled>Approve selected tools</button>
-          </section>
-        </section>
         <section class="plugin-card skills-library" aria-labelledby="skills-heading">
           <div class="plugin-card-header">
             <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7m-7 4h5"/></svg></div>
@@ -1375,38 +1336,6 @@
           <div class="panel-header"><h3 id="live-activity-heading">Live activity</h3><span id="live-activity-count" class="mini-badge">—</span></div>
           <p class="panel-note">Running tool calls and managed sessions. Command arguments and output are not shown here.</p>
           <div id="live-activity-timeline" class="activity-timeline" aria-live="polite"></div>
-        </section>
-        <section class="activity-panel provider-usage-panel" aria-labelledby="provider-usage-heading">
-          <div class="panel-header">
-            <h3 id="provider-usage-heading">Provider usage</h3>
-            <button id="provider-usage-refresh" class="button secondary" type="button" disabled>Refresh</button>
-          </div>
-          <label class="toggle-field">
-            <div>
-              <span>Read provider usage</span>
-              <small>Read local Codex and Claude counts, and limits observed in the native ChatGPT Assistant. Only usage and limit fields are displayed.</small>
-            </div>
-            <input id="provider-usage-enabled" type="checkbox" role="switch" disabled>
-          </label>
-          <p id="provider-usage-status" class="panel-note" role="status"></p>
-          <div class="provider-usage-grid">
-            <article class="provider-usage-card" aria-labelledby="codex-usage-heading">
-              <h4 id="codex-usage-heading">Codex</h4>
-              <p class="panel-note">Source · Local Codex session logs</p>
-              <div id="codex-usage"></div>
-            </article>
-            <article class="provider-usage-card" aria-labelledby="claude-usage-heading">
-              <h4 id="claude-usage-heading">Claude</h4>
-              <p class="panel-note">Source · Local Claude Code project logs</p>
-              <div id="claude-usage"></div>
-              <p class="panel-note">Provider quota · Unavailable</p>
-            </article>
-            <article class="provider-usage-card" aria-labelledby="chatgpt-usage-heading">
-              <h4 id="chatgpt-usage-heading">ChatGPT</h4>
-              <p class="panel-note">Source · Native Assistant provider responses</p>
-              <div id="chatgpt-usage"></div>
-            </article>
-          </div>
         </section>
         <dl class="activity-summary" aria-label="Activity summary">
           <div>

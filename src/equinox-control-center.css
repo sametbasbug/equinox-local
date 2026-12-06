@@ -549,21 +549,6 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .activity-panel { margin-top: 22px; }
 .live-activity-panel { margin: 0 0 22px; }
 .live-activity-panel .activity-empty { padding: 17px 0; text-align: left; }
-.provider-usage-panel { margin-bottom: 22px; }
-#provider-usage-status { margin: 8px 0; }
-.provider-usage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 345px), 1fr)); gap: 10px; align-items: start; }
-.provider-usage-card { min-width: 0; padding: 14px var(--panel-padding); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
-.provider-usage-card h4 { margin: 0 0 5px; font-size: 14px; }
-.provider-usage-card h5 { margin: 14px 0 5px; font-size: 12px; }
-.provider-usage-card .panel-note { margin: 5px 0; }
-.provider-usage-table { overflow-x: auto; }
-.provider-usage-table table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
-.provider-usage-table th, .provider-usage-table td { padding: 5px 4px; border-bottom: 1px solid var(--line); text-align: end; }
-.provider-usage-table th:first-child { text-align: start; }
-.provider-usage-table td, .provider-usage-table tbody th { font-weight: 400; white-space: nowrap; }
-.provider-usage-table thead th { color: var(--text-2); vertical-align: bottom; }
-.provider-usage-limits { display: grid; gap: 8px; margin: 0; padding-inline-start: 17px; font-size: 12px; }
-.provider-usage-limits span { display: block; }
 .activity-marker.is-live { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent); }
 .activity-timeline { display: grid; margin-top: 11px; border-top: 1px solid var(--line); }
 .activity-item { display: grid; grid-template-columns: 9px minmax(0, 1fr); gap: 13px; padding: 12px 0; border-bottom: 1px solid var(--line); }
@@ -1147,22 +1132,7 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 
 #task-schedule-save{margin-top:10px;}
 
-.mcp-manager .goal-config>.field{margin:12px 0;}
-.mcp-manager .goal-config .field small{font-size:11px;line-height:1.4;color:var(--muted);}
-.mcp-review-tools{display:grid;gap:8px;max-height:420px;overflow:auto;min-width:0;}
-.mcp-review-tool{display:grid;gap:8px;border:1px solid var(--line);padding:10px 12px;border-radius:8px;min-width:0;}
-.mcp-review-tool label{display:flex;flex-direction:row;align-items:center;gap:9px;min-width:0;margin:0;cursor:pointer;}
-.mcp-review-tool input[type="checkbox"]{appearance:auto;flex:none;box-sizing:border-box;width:16px;height:16px;min-width:16px;max-width:16px;min-height:16px;max-height:16px;margin:0;padding:0;accent-color:var(--accent);}
-.mcp-manager #mcp-credential-changed{padding:9px 11px;border-left:2px solid var(--accent);background:var(--surface-2);border-radius:0 6px 6px 0;}
-.mcp-manager #mcp-pending-review{padding:10px 12px;border:1px solid var(--line);border-radius:8px;}
-.mcp-manager #mcp-review-approve{align-self:start;margin-top:4px;}
 
-.mcp-review-tool strong{font-size:12px;overflow-wrap:anywhere;min-width:0;}
-.mcp-review-tool p{margin:0;color:var(--muted);font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.4;}
-.mcp-review-tool details summary{font-size:11px;cursor:pointer;}
-.mcp-review-tool pre{font:11px/1.45 ui-monospace,monospace;max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);padding:8px;border-radius:6px;margin:8px 0 0;}
-.mcp-manager .skills-row{align-items:start;}
-.mcp-manager .skills-row-actions{max-width:310px;}
 
 .connector-refresh-card .goal-config>.field{margin:12px 0;min-width:0;}
 .connector-refresh-card .goal-config .human-step-resume{margin:12px 0;}
@@ -1207,14 +1177,7 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
 #section-plugins .goal-config > .field { margin-block: 12px; }
 #section-plugins .goal-config .goal-config { border: 0; padding: 0; }
 #section-plugins .goal-config .field small { font-size: 11px; line-height: 1.45; }
-#section-plugins #mcp-manager-connect { text-align: end; }
-#section-plugins #mcp-manager-connect[open] { text-align: start; }
-#section-plugins #mcp-manager-connect > summary { display: inline-flex; min-height: 35px; padding: 8px 11px; box-sizing: border-box; border-radius: 8px; background: var(--accent); color: #fff; }
-#section-plugins #mcp-manager-connect[open] > summary svg { transform: rotate(45deg); }
-#section-plugins #mcp-manager-connect > summary:focus-visible { outline-offset: 3px; }
-#section-plugins #mcp-manager-connect > summary svg, #section-plugins #skills-import svg { width: 15px; height: 15px; flex: none; }
-#section-plugins #mcp-manager-connect > summary::after { display: none; }
-#section-plugins #mcp-manager-connect > summary:hover { background: var(--accent-hover); }
+#section-plugins #skills-import svg { width: 15px; height: 15px; flex: none; }
 #section-plugins .plugin-skill-actions { display: grid; justify-items: end; gap: 9px; border-top: 1px solid var(--line); padding-top: 12px; }
 #section-plugins #skills-import { gap: 6px; }
 #section-plugins .connector-refresh-technical { font-size: 11px; }
@@ -1222,9 +1185,8 @@ body.plugins-workspace-active .main-panel > * { max-width: 1100px; }
   .plugin-catalog-grid:not(:has(#connector-refresh-config[open])) > :is(.brain-catalog-card,.connector-refresh-card) { align-self: stretch; align-content: start; }
   .plugin-catalog-grid:not(:has(#connector-refresh-config[open])) > .brain-catalog-card { grid-template-rows: auto auto auto auto 1fr; }
   .plugin-catalog-grid:not(:has(#connector-refresh-config[open])) .brain-catalog-card .plugin-card-footer { align-self: end; }
-  .plugin-catalog-grid:not(:has(#mcp-manager-connect[open],#mcp-manager-review:not([hidden]),#skills-preview:not([hidden]))) > :is(.mcp-manager,section[aria-labelledby="skills-heading"]) { align-self: stretch; display: flex; flex-direction: column; }
-  .plugin-catalog-grid:not(:has(#mcp-manager-connect[open],#mcp-manager-review:not([hidden]),#skills-preview:not([hidden]))) > .mcp-manager > #mcp-manager-connect,
-  .plugin-catalog-grid:not(:has(#mcp-manager-connect[open],#mcp-manager-review:not([hidden]),#skills-preview:not([hidden]))) .plugin-skill-actions { margin-top: auto; }
+  .plugin-catalog-grid:not(:has(#skills-preview:not([hidden]))) > section[aria-labelledby="skills-heading"] { align-self: stretch; display: flex; flex-direction: column; }
+  .plugin-catalog-grid:not(:has(#skills-preview:not([hidden]))) .plugin-skill-actions { margin-top: auto; }
 }
 @media (max-width: 900px) {
   .plugin-catalog-grid { grid-template-columns: minmax(0,1fr); }

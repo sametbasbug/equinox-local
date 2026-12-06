@@ -1,4 +1,4 @@
-import { randomBytes, createHmac } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -667,29 +667,6 @@ function requestTimeout(inputTimeout, profileTimeout) {
 }
 // Private transport binding for reviewed MCP endpoints. No agent-facing
 // credential retrieval, arbitrary URL, redirect or new credential store.
-export async function bindReviewedMcpProfile({ profileId, endpoint, salt, expectedFingerprint, ...options }) {
-    const id = normalizeProfileId(profileId), store = await readStore(options);
-    const profile = store.profiles.find(item => item.id === id);
-    if (!profile?.credential || !profile.allowedMethods.includes("POST") || !/^[a-f0-9]{64}$/u.test(salt))
-        throw new Error("MCP credential profile is unavailable.");
-    const url = new URL(endpoint);
-    if (url.origin !== profile.origin || url.search || url.hash || url.username || url.password)
-        throw new Error("MCP endpoint differs from its credential profile.");
-    const pathname = normalizeAuthenticatedHttpPath(url.pathname, "MCP endpoint path");
-    if (profile.basePath !== "/" && pathname !== profile.basePath && !pathname.startsWith(profile.basePath + "/"))
-        throw new Error("MCP endpoint is outside its credential profile.");
-    const relative = profile.basePath === "/" ? pathname : pathname.slice(profile.basePath.length) || "/";
-    if (!profile.allowedPathPrefixes.some(prefix => pathAllowed(relative, prefix)))
-        throw new Error("MCP endpoint path is not allowed by its credential profile.");
-    const fingerprint = createHmac("sha256", Buffer.from(salt, "hex")).update(JSON.stringify(profile)).digest("hex");
-    if (expectedFingerprint && fingerprint !== expectedFingerprint)
-        throw new Error("MCP credential profile changed. Review the connection again.");
-    if (profile.auth.type === "secret_header" && ["accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"].includes(profile.auth.headerName.toLowerCase()))
-        throw new Error("MCP credential header conflicts with the transport.");
-    const credential = profile.credential;
-    const headers = profile.auth.type === "bearer" ? { authorization: "Bearer " + credential } : { [profile.auth.headerName]: credential };
-    return { fingerprint, headers, canDelete: profile.allowedMethods.includes("DELETE"), redact: (text) => text.split(credential).join("[REDACTED]") };
-}
 export async function authenticatedHttpRequest({ profileId, method, requestPath, path: requestPathAlias, query = {}, headers = {}, body, responseBindings, response_bindings: responseBindingsAlias, timeoutMs, timeout_ms: timeoutMsAlias, storePath = defaultAuthenticatedHttpStorePath(), fsImpl = fs, fetchImpl = globalThis.fetch, responseStore = DEFAULT_RESPONSE_REFERENCE_STORE, captureResponseReference = true, } = {}) {
     if (typeof fetchImpl !== "function")
         throw new Error("Authenticated HTTP client is unavailable.");

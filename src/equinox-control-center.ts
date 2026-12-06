@@ -6,7 +6,6 @@ import {
   translateRuntimeEventMessage,
   translateUiText,
 } from "./equinox-control-center-localization.js";
-import type { ProviderUsage } from "./workspace-provider-usage.js";
 
 // The Control Center receives heterogeneous, runtime-validated JSON from the
 // fixed-origin API; this external boundary is not a compile-time permission grant.
@@ -696,7 +695,6 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
       if (section === "tasks") renderTasks();
       else if (section === "activity") {
         renderActivity();
-        void refreshProviderUsage();
       }
       else if (section === "browser") renderBrowserPage();
       else if (section === "integrations") renderIntegrations();
@@ -2442,185 +2440,6 @@ function renderActivity() {
   renderActivityRows($("activity-timeline"),recent,"No sanitized runtime events were recorded in the last six hours.");
 }
 
-const PROVIDER_USAGE_PATH = "/api/v1/workspace/provider-usage";
-let providerUsage: ProviderUsage | null = null;
-let providerUsageRead = 0;
-let providerUsageReading = false;
-let providerUsageSaving = false;
-let providerUsageError = "";
-
-function providerUsageNote(text: string): HTMLParagraphElement {
-  const note = document.createElement("p");
-  note.className = "panel-note";
-  note.textContent = text;
-  return note;
-}
-
-function providerUsageTable(heading: HTMLHeadingElement, columns: string[], days: { date: string; counts: number[] }[]) {
-  const locale = localeForLanguage(state.language);
-  const number = new Intl.NumberFormat(locale);
-  const date = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone: "UTC" });
-  const scroll = document.createElement("div");
-  scroll.className = "provider-usage-table";
-  scroll.tabIndex = 0;
-  scroll.setAttribute("role", "region");
-  scroll.setAttribute("aria-labelledby", heading.id);
-  const table = document.createElement("table");
-  table.setAttribute("aria-labelledby", heading.id);
-  const header = table.createTHead().insertRow();
-  for (const label of ["Date", ...columns]) {
-    const cell = document.createElement("th");
-    cell.scope = "col";
-    cell.textContent = localizeUiText(label);
-    header.append(cell);
-  }
-  const body = table.createTBody();
-  for (const day of [...days].reverse()) {
-    const row = body.insertRow();
-    const label = document.createElement("th");
-    label.scope = "row";
-    label.textContent = date.format(new Date(day.date));
-    row.append(label);
-    for (const count of day.counts) row.insertCell().textContent = number.format(count);
-  }
-  scroll.append(table);
-  return scroll;
-}
-
-function renderProviderUsage() {
-  const enabled = state.config?.controlCenter?.localProviderUsage === true;
-  $("provider-usage-enabled").checked = enabled;
-  $("provider-usage-enabled").disabled = !state.config || providerUsageSaving;
-  $("provider-usage-refresh").disabled = !enabled || providerUsageReading || providerUsageSaving;
-  const usage = enabled && !providerUsageSaving ? providerUsage : null;
-  const label = localizeUiText;
-  const status = providerUsageSaving ? label("Saving…")
-    : providerUsageError ? label(providerUsageError)
-    : providerUsageReading ? label("Reading local usage…")
-    : usage?.enabled ? `${label("Read at")} · ${formatDate(usage.readAt)}`
-    : enabled ? "" : label("Local usage collection is off.");
-  if ($("provider-usage-status").textContent !== status) $("provider-usage-status").textContent = status;
-
-  for (const provider of ["codex", "claude"] as const) {
-    const root = $(provider + "-usage");
-    root.replaceChildren();
-    if (!usage?.enabled) continue;
-    const snapshot = usage[provider];
-    if (snapshot?.partial) root.append(makeMiniBadge("Partial local scan"));
-    const heading = document.createElement("h5");
-    heading.id = provider + "-usage-period";
-    heading.textContent = label("Local token counts · Last 7 days");
-    root.append(heading);
-    if (provider === "codex" && usage.codex?.days.length) {
-      const days = usage.codex.days.map(day => ({ date: day.date, counts: [day.input, day.cachedInput, day.output] }));
-      root.append(providerUsageTable(heading, ["Input", "Cached input (included)", "Output"], days));
-    } else if (provider === "claude" && usage.claude?.days.length) {
-      const days = usage.claude.days.map(day => ({
-        date: day.date,
-        counts: day.models.reduce<[number, number, number, number]>(([input, written, cached, output], model) =>
-          [input + model.input, written + model.cacheWrite, cached + model.cacheRead, output + model.output], [0, 0, 0, 0]),
-      }));
-      root.append(providerUsageTable(heading, ["Input", "Cache write", "Cache read", "Output"], days));
-    } else {
-      root.append(providerUsageNote(label("Unavailable")));
-    }
-  }
-
-  const chatgptRoot=$("chatgpt-usage");
-  chatgptRoot.replaceChildren();
-  if(usage?.enabled){
-    const quota=usage.chatgpt;
-    if(quota){
-      chatgptRoot.append(providerUsageNote(`${label("Observed")} · ${formatDate(quota.observedAt)}`));
-      const rows=document.createElement("ul");rows.className="provider-usage-limits";
-      const number=new Intl.NumberFormat(localeForLanguage(state.language));
-      for(const row of quota.rows){
-        const item=document.createElement("li");item.append(row.label);
-        const count=document.createElement("span");count.textContent=`${label("Remaining")} · ${row.remaining===null?label("Unavailable"):number.format(row.remaining)}`;
-        const reset=document.createElement("span");reset.textContent=`${label(row.resetAt&&row.resetAt<=Date.now()?"Past reset":"Reset time")} · ${row.resetAt?formatDate(row.resetAt):label("Unavailable")}`;
-        item.append(count,reset);rows.append(item);
-      }
-      chatgptRoot.append(rows);
-    }else chatgptRoot.append(providerUsageNote(label("Usage and limits · Unavailable")));
-  }
-  if (!usage?.enabled) return;
-  const root = $("codex-usage");
-  const heading = document.createElement("h5");
-  heading.textContent = label("Provider-reported reset windows");
-  root.append(heading);
-  const list = document.createElement("ul");
-  list.className = "provider-usage-limits";
-  const locale = localeForLanguage(state.language);
-  const number = new Intl.NumberFormat(locale);
-  const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 2 });
-  for (const limit of usage.codex?.limits ?? []) {
-    const pool = label(limit.pool === "codex" ? "Codex pool" : limit.pool === "other" ? "Other provider pool" : "Unspecified pool");
-    for (const window of limit.windows) {
-      const item = document.createElement("li");
-      const kind = label(window.kind === "primary" ? "Primary window" : "Secondary window");
-      item.append(`${pool} · ${kind} · ${number.format(window.windowMinutes)} ${label("min")}`);
-      const used = document.createElement("span");
-      used.textContent = `${label("Used at observation")} · ${percent.format(window.usedPercent / 100)}`;
-      const observed = document.createElement("span");
-      observed.textContent = `${label("Observed")} · ${formatDate(limit.observedAt)}`;
-      const reset = document.createElement("span");
-      const resetLabel = window.resetsAt && window.resetsAt <= Date.now() ? "Past reset" : "Reset time";
-      reset.textContent = `${label(resetLabel)} · ${window.resetsAt ? formatDate(window.resetsAt) : label("Unavailable")}`;
-      item.append(used, observed, reset);
-      list.append(item);
-    }
-  }
-  root.append(list.childElementCount ? list : providerUsageNote(label("Unavailable")));
-}
-
-async function refreshProviderUsage() {
-  if (!state.config || providerUsageReading || providerUsageSaving) return;
-  if (state.config.controlCenter?.localProviderUsage !== true) {
-    providerUsage = null;
-    renderProviderUsage();
-    return;
-  }
-  const read = ++providerUsageRead;
-  providerUsageReading = true;
-  providerUsageError = "";
-  renderProviderUsage();
-  try {
-    const result = await requestJson(PROVIDER_USAGE_PATH);
-    if (read === providerUsageRead) providerUsage = result.usage;
-  } catch {
-    if (read === providerUsageRead) providerUsageError = "Local usage could not be read.";
-  } finally {
-    if (read === providerUsageRead) {
-      providerUsageReading = false;
-      renderProviderUsage();
-    }
-  }
-}
-
-async function saveProviderUsage(enabled: boolean) {
-  if (!state.config || providerUsageSaving) return;
-  ++providerUsageRead;
-  providerUsageReading = false;
-  providerUsageSaving = true;
-  providerUsage = null;
-  providerUsageError = "";
-  renderProviderUsage();
-  try {
-    const result = await mutationJson(PROVIDER_USAGE_PATH, "PUT", { enabled, expectedRevision: state.revision });
-    if (state.revision === result.previousRevision || state.revision === result.revision) {
-      if (result.enabled) state.config.controlCenter.localProviderUsage = true;
-      else delete state.config.controlCenter.localProviderUsage;
-      state.revision = result.revision;
-    }
-  } catch {
-    providerUsageError = "The local usage setting could not be saved. Refresh Control Center to check the current setting.";
-  } finally {
-    providerUsageSaving = false;
-    renderProviderUsage();
-  }
-  if (!providerUsageError && enabled) void refreshProviderUsage();
-}
-
 function formatTurnBudgetDuration(ms: UiRemoteData) {
   if (!Number.isFinite(ms)) return "—";
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -3878,154 +3697,6 @@ async function saveConnectorRefresh(disable=false){
   catch(error){connectorRefreshError=error instanceof Error?error.message:"Connector refresh is unavailable.";}
   finally{connectorRefreshBusy=false;renderConnectorRefresh();}
 }
-let mcpManager:UiRemoteData=null;
-let mcpManagerBusy=false;
-let mcpManagerStatus="";
-let mcpReview:UiRemoteData=null;
-let mcpReviewRevision=0;
-function updateMcpReviewApproval(){
-  const count=$("mcp-review-tools").querySelectorAll("input:checked").length;
-  $("mcp-review-approve").disabled=mcpManagerBusy||mcpManager?.busy===true||!mcpReview||!count||!String($("mcp-review-label").value??"").trim();
-}
-function renderMcpManager(){
-  const blocked=mcpManagerBusy||mcpManager?.busy===true;
-  const pending=Boolean(mcpManager?.pendingReview||mcpReview);
-  $("mcp-pending-review").hidden=!pending||Boolean(mcpReview);
-  $("mcp-dismiss-pending").disabled=blocked;
-  $("mcp-manager-refresh").disabled=mcpManagerBusy;
-  $("mcp-manager-preview").disabled=blocked||pending||!mcpManager;
-  const local=$("mcp-manager-transport").value==="stdio";
-  $("mcp-manager-http-fields").hidden=local;
-  $("mcp-manager-stdio-fields").hidden=!local;
-  for(const id of ["transport","endpoint","profile","executable","cwd","args","env"])$("mcp-manager-"+id).disabled=blocked||pending;
-  setText("mcp-manager-status",mcpManagerBusy?"Reading MCP connection…":mcpManagerStatus||(!mcpManager?"Reading MCP connection…":mcpManager.busy?"MCP manager is busy. Refresh after the current call.":""));
-  const list=$("mcp-manager-list");list.replaceChildren();
-  for(const p of mcpManager?.plugins??[]){
-    const row=document.createElement("div");row.className="skills-row";
-    const info=document.createElement("div");info.className="skills-row-info";
-    const name=document.createElement("strong");name.textContent=p.label;
-    const status=document.createElement("small"),labels:Record<string,string>={ready:p.enabled?"Enabled":"Disabled",review:"Needs review",unavailable:"Unavailable",uncertain:"Uncertain call"};
-    status.textContent=[localizeUiText(labels[p.status]??"Unknown"),p.projectId??localizeUiText("All projects"),p.catalog.approvedCount+"/"+p.catalog.toolCount+" "+localizeUiText("approved tools"),localizeUiText(p.autoRefresh?"Auto refresh on":"Auto refresh off")].join(" · ");
-    const server=document.createElement("small");server.textContent=p.catalog.server.name+" "+p.catalog.server.version+" · "+(p.transport==="stdio"?localizeUiText("Local stdio")+" · "+p.executableName:p.endpoint+" · "+(p.profileId??localizeUiText("No authentication")));
-    info.append(name,status,server);
-    const observed=document.createElement("small");observed.textContent=localizeUiText("Observed")+": "+formatDate(p.observedAt);info.append(observed);
-    if(p.last){const last=document.createElement("small");last.textContent=localizeUiText("Last call")+": "+p.last.tool+" #"+p.last.sequence+" · "+localizeUiText(({reserved:"Reserved",returned:"Returned",returned_error:"Returned error",ambiguous:"Unconfirmed"} as Record<string,string>)[p.last.status]??"Unknown");info.append(last);}
-    const actions=document.createElement("div");actions.className="skills-row-actions";
-    const add=(label:string,fn:()=>void,disabled=false)=>{const button=document.createElement("button");button.type="button";button.className="button secondary compact";button.textContent=localizeUiText(label);button.disabled=blocked||disabled;button.addEventListener("click",fn);actions.append(button);};
-    {
-      add("Review catalog",()=>void previewMcpPlugin(p),pending);
-      if(p.profileId)add("Review credential binding",()=>void previewMcpPlugin(p,true),pending);
-      if(p.status==="ready"||p.status==="uncertain")add(p.enabled?"Disable":"Enable",()=>void changeMcpPlugin(p,p.enabled?"disable":"enable"));
-      add(p.autoRefresh?"Turn auto refresh off":"Turn auto refresh on",()=>void changeMcpPlugin(p,p.autoRefresh?"auto_refresh_off":"auto_refresh_on"));
-      add("Remove",()=>void changeMcpPlugin(p,"remove"));
-    }
-    row.append(info,actions);list.append(row);
-  }
-  if(mcpManager&&!mcpManager.plugins?.length){const empty=document.createElement("p");empty.className="panel-note";empty.textContent=localizeUiText("No MCP servers connected.");list.append(empty);}
-  $("mcp-manager-review").hidden=!mcpReview;
-  for(const id of ["mcp-review-label","mcp-review-project","mcp-review-auto","mcp-review-close"])$(id).disabled=blocked;
-  for(const input of $("mcp-review-tools").querySelectorAll<HTMLInputElement>("input"))input.disabled=blocked||input.dataset.supported!=="true";
-  updateMcpReviewApproval();
-}
-function populateMcpProfiles(){
-  const select=$("mcp-manager-profile"),prior=String(select.value??"");select.replaceChildren();
-  const none=document.createElement("option");none.value="";none.textContent=localizeUiText("No authentication");select.append(none);
-  const profiles=(state.httpProfiles?.profiles??[]).filter((p:UiRemoteData)=>p.ready&&p.allowedMethods?.includes("POST"));
-  for(const p of profiles){const option=document.createElement("option");option.value=p.id;option.textContent=p.label+" ("+p.id+") · "+p.origin;select.append(option);}
-  select.value=profiles.some((p:UiRemoteData)=>p.id===prior)?prior:"";
-}
-async function refreshMcpManager(){
-  if(mcpManagerBusy||state.setupMode)return;
-  mcpManagerBusy=true;mcpManagerStatus="";renderMcpManager();
-  try{
-    const [data,profiles]=await Promise.all([requestJson("/api/v1/workspace/mcp-plugins"),requestJson("/api/v1/integrations/http-profiles").catch(()=>null)]);
-    mcpManager=data.manager;
-    if(mcpReview&&mcpManager?.pendingReview?.token!==mcpReview.token){mcpReview=null;$("mcp-review-tools").replaceChildren();}
-    if(profiles)state.httpProfiles=profiles.httpProfiles??null;
-    populateMcpProfiles();
-  }catch{mcpManager=null;mcpReview=null;mcpManagerStatus="MCP Plugin Manager is unavailable.";}
-  finally{mcpManagerBusy=false;renderMcpManager();}
-}
-function showMcpReview(data:UiRemoteData,prior:UiRemoteData,revision:number){
-  mcpReview=data;mcpReviewRevision=revision;
-  $("mcp-credential-changed").hidden=!data.credentialChanged;
-  $("mcp-review-server").textContent=data.catalog.server.name+" "+data.catalog.server.version;
-  $("mcp-review-endpoint").textContent=data.transport==="stdio"?localizeUiText("Local stdio")+" · "+data.executableName:data.endpoint;
-  setText("mcp-review-profile",data.profileId??"No authentication");$("mcp-review-hash").textContent=data.catalog.hash;
-  $("mcp-review-label").value=prior?.label??data.catalog.server.name.slice(0,100);
-  const project=$("mcp-review-project");project.replaceChildren();const all=document.createElement("option");all.value="";all.textContent=localizeUiText("All projects");project.append(all);
-  for(const [id,p] of Object.entries((state.config?.projects??{}) as Record<string,UiRemoteData>)){
-    const item=document.createElement("option");item.value=id;item.textContent=p.name+" ("+id+")";project.append(item);
-  }
-  if(prior?.projectId&&!Array.from((project as unknown as HTMLSelectElement).options).some(o=>o.value===prior.projectId)){const option=document.createElement("option");option.value=prior.projectId;option.textContent=prior.projectId+" ("+localizeUiText("Unavailable")+")";project.append(option);}
-  project.value=prior?prior.projectId??"":state.config?.defaultProject??"";
-  ($("mcp-review-auto") as unknown as HTMLInputElement).checked=prior?.autoRefresh===true;
-  const list=$("mcp-review-tools");list.replaceChildren();
-  for(const tool of data.catalog.tools){
-    const row=document.createElement("div");row.className="mcp-review-tool";
-    const label=document.createElement("label"),input=document.createElement("input"),name=document.createElement("strong");input.type="checkbox";input.value=tool.hash;input.dataset.supported=String(tool.supported);input.disabled=!tool.supported;input.checked=tool.supported&&data.approved.includes(tool.hash);name.textContent=tool.name;label.append(input,name);row.append(label);
-    const desc=document.createElement("p");desc.textContent=tool.description||localizeUiText("No description supplied.");row.append(desc);
-    const hint=document.createElement("p");hint.textContent=localizeUiText(!tool.supported?"Unsupported schema; cannot grant this tool.":tool.annotations?.readOnlyHint===true?"Provider declares read-only; not independently verified.":"May modify local or remote state.");row.append(hint);
-    const details=document.createElement("details"),summary=document.createElement("summary"),pre=document.createElement("pre");summary.textContent=localizeUiText("Tool schemas and annotations");pre.textContent=JSON.stringify({inputSchema:tool.inputSchema,outputSchema:tool.outputSchema,annotations:tool.annotations},null,2);details.append(summary,pre);row.append(details);list.append(row);
-    input.addEventListener("change",updateMcpReviewApproval);
-  }
-  renderMcpManager();
-}
-async function previewMcpPlugin(prior:UiRemoteData=null,rebindCredential=false){
-  if(mcpManagerBusy||!mcpManager||mcpManager.pendingReview||mcpReview)return;
-  const endpoint=String($("mcp-manager-endpoint").value??"").trim(),profileId=String($("mcp-manager-profile").value??"")||null;
-  let connection:UiRemoteData={endpoint,profileId};
-  if(!prior&&$("mcp-manager-transport").value==="stdio"){
-    const executable=String($("mcp-manager-executable").value??"").trim();
-    const cwd=String($("mcp-manager-cwd").value??"").trim();
-    let args:unknown,env:unknown;
-    try{args=JSON.parse(String($("mcp-manager-args").value??"[]"));env=JSON.parse(String($("mcp-manager-env").value??"").trim()||"{}");}catch{}
-    if(!executable||!cwd||!Array.isArray(args)||args.some(arg=>typeof arg!=="string")){
-      setText("mcp-manager-status","Enter the executable, working directory and a JSON array of strings.");return;
-    }
-    if(!env||typeof env!=="object"||Array.isArray(env)||Object.values(env).some(value=>typeof value!=="string")){
-      setText("mcp-manager-status","Enter environment variables as a JSON object of strings.");return;
-    }
-    connection={stdio:{executable,args,cwd,env}};
-  }else if(!prior&&!endpoint){setText("mcp-manager-status","Enter an exact MCP endpoint.");return;}
-  if(rebindCredential&&!window.confirm(localizeUiText("Inspect the current credential profile for this same endpoint? The account may have changed. Review the new binding and permissions before enabling.")))return;
-  const revision=mcpManager.revision;mcpManagerBusy=true;mcpReview=null;mcpManagerStatus="";renderMcpManager();
-  try{
-    const result=await mutationJson("/api/v1/workspace/mcp-plugins/preview","POST",{expectedRevision:revision,...(prior?{id:prior.id,...(rebindCredential?{rebindCredential:true}:{})}:connection)});
-    $("mcp-manager-env").value="";
-    mcpManager.pendingReview={token:result.preview.token,pluginId:prior?.id??null};
-    showMcpReview(result.preview,prior,revision);
-  }catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
-  finally{mcpManagerBusy=false;renderMcpManager();}
-}
-async function approveMcpPlugin(){
-  if(mcpManagerBusy||!mcpReview||($("mcp-review-approve") as unknown as HTMLButtonElement).disabled)return;
-  const approved=Array.from($("mcp-review-tools").querySelectorAll<HTMLInputElement>("input:checked")).map(i=>i.value);
-  const payload={token:mcpReview.token,expectedRevision:mcpReviewRevision,label:String($("mcp-review-label").value??"").trim(),projectId:String($("mcp-review-project").value??"")||null,approved,autoRefresh:($("mcp-review-auto") as unknown as HTMLInputElement).checked};
-  mcpManagerBusy=true;renderMcpManager();
-  try{mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/approve","POST",payload)).manager;mcpReview=null;$("mcp-review-tools").replaceChildren();mcpManagerStatus="Reviewed MCP tools enabled."; $("mcp-manager-executable").value=""; $("mcp-manager-cwd").value=""; $("mcp-manager-args").value="[]"; $("mcp-manager-env").value="";}
-  catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
-  finally{mcpManagerBusy=false;renderMcpManager();}
-}
-async function dismissMcpReview(){
-  const token=mcpReview?.token??mcpManager?.pendingReview?.token;
-  if(!token||mcpManagerBusy)return;
-  mcpManagerBusy=true;renderMcpManager();
-  try{
-    mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/dismiss","POST",{token})).manager;
-    mcpReview=null;$("mcp-review-tools").replaceChildren();mcpManagerStatus="MCP review dismissed.";
-  }catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
-  finally{mcpManagerBusy=false;renderMcpManager();}
-}
-async function changeMcpPlugin(plugin:UiRemoteData,action:string){
-  if(mcpManagerBusy||!mcpManager)return;
-  const message=action==="remove"?"Remove this MCP connection and its local tool grants? The server and credentials are unchanged.":null;
-  if(message&&!window.confirm(localizeUiText(message)))return;
-  mcpManagerBusy=true;mcpReview=null;renderMcpManager();
-  try{mcpManager=(await mutationJson("/api/v1/workspace/mcp-plugins/change","POST",{id:plugin.id,expectedRevision:mcpManager.revision,action})).manager;mcpManagerStatus="MCP plugin updated.";}
-  catch(error){mcpManagerStatus=error instanceof Error?error.message:"MCP Plugin Manager is unavailable.";}
-  finally{mcpManagerBusy=false;renderMcpManager();}
-}
 let skillsLibrary:UiRemoteData=null;
 let skillsBusy=false;
 let skillsPreview:UiRemoteData=null;
@@ -4138,7 +3809,6 @@ async function mutateSkill(action:string,body:UiRemoteData,expectedRevision=skil
 }
 function renderPlugins() {
   renderConnectorRefresh();
-  renderMcpManager();
   renderSkillsLibrary();
   renderBrainInstruction();
   const brain = state.plugins?.brain;
@@ -4222,7 +3892,6 @@ function renderPlugins() {
 function refreshPluginWorkspace() {
   void refreshPlugins();
   void refreshSkillsLibrary();
-  void refreshMcpManager();
   void refreshConnectorStatus();
 }
 async function refreshPlugins() {
@@ -4931,7 +4600,6 @@ function renderAll() {
   renderIntegrations();
   renderBrowserPage();
   renderActivity();
-  renderProviderUsage();
   renderAgentControl();
   renderRuntimeRestartControl();
   renderPlugins();
@@ -4977,7 +4645,7 @@ function isTransientStartupIpcError(error: unknown): boolean {
 }
 
 async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
-  const providerUsageRevision = state.revision;
+  const configReadRevision = state.revision;
   if (state.restartRequired || state.refreshAllBusy) return;
   state.refreshAllBusy = true;
   const taskReadGeneration = state.taskReadGeneration;
@@ -5036,11 +4704,10 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
         workerLimit:Number(state.turnBudget.workerLimit)||2,
       };
     }
-    if (state.revision === providerUsageRevision || state.revision === config.revision) {
+    if (state.revision === configReadRevision || state.revision === config.revision) {
       state.config = clone(config.config);
       state.revision = config.revision;
     }
-    if (state.activeSection === "activity") void refreshProviderUsage();
     state.activity = Array.isArray(activity.events) ? activity.events : [];
     reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
     state.onboarding = onboarding || null;
@@ -5229,7 +4896,7 @@ async function refreshSlowState() {
       state.dirty || state.dialogMode ? Promise.resolve(null) : requestJson("/api/v1/config", { backgroundRefresh: true }).catch(() => null),
       state.updateBusy || state.updateApplyBusy ? Promise.resolve(null) : requestJson("/api/v1/update", { backgroundRefresh: true }).catch(() => null),
     ]);
-    if (config?.config && !state.dirty && !state.dialogMode && !providerUsageSaving && state.revision === revision) {
+    if (config?.config && !state.dirty && !state.dialogMode && state.revision === revision) {
       state.config = clone(config.config);
       state.revision = config.revision;
       renderProjects();
@@ -6508,19 +6175,10 @@ function bindEvents() {
   $("save-turn-budget-button").addEventListener("click", saveTurnBudgetSettings);
   $("restart-runtime-button").addEventListener("click", restartRuntimeFromControlCenter);
   $("refresh-button").addEventListener("click", () => { void refreshAll(); });
-  $("provider-usage-refresh").addEventListener("click", () => { void refreshProviderUsage(); });
-  $("provider-usage-enabled").addEventListener("change", () => { void saveProviderUsage($("provider-usage-enabled").checked); });
   $("connector-refresh-reload").addEventListener("click",()=>void refreshConnectorStatus());
   $("connector-refresh-save").addEventListener("click",()=>void saveConnectorRefresh());
   $("connector-refresh-disable").addEventListener("click",()=>void saveConnectorRefresh(true));
   for(const id of ["context","url","enabled"])$("connector-refresh-"+id).addEventListener("input",renderConnectorRefresh);
-  $("mcp-manager-refresh").addEventListener("click",()=>void refreshMcpManager());
-  $("mcp-manager-transport").addEventListener("change",renderMcpManager);
-  $("mcp-manager-preview").addEventListener("click",()=>void previewMcpPlugin());
-  $("mcp-review-close").addEventListener("click",()=>void dismissMcpReview());
-  $("mcp-dismiss-pending").addEventListener("click",()=>void dismissMcpReview());
-  $("mcp-review-approve").addEventListener("click",()=>void approveMcpPlugin());
-  for(const id of ["mcp-review-label","mcp-review-project","mcp-review-auto"])$(id).addEventListener("input",updateMcpReviewApproval);
   $("skills-refresh").addEventListener("click",()=>{skillsPreview=null;$("skills-content").textContent="";void refreshSkillsLibrary();});
   $("skills-import").addEventListener("click",()=>void importSkillFolder());
   $("skills-close").addEventListener("click",()=>{skillsPreview=null;$("skills-content").textContent="";renderSkillsLibrary();});
