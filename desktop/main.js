@@ -1,6 +1,6 @@
 import { clipboard, app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification as DesktopNotification, screen, session, shell, Tray } from "electron";
 import fs from "node:fs";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import os from "node:os";
 import { execFile as execFileCallback } from "node:child_process";
 import path from "node:path";
@@ -14,6 +14,7 @@ import { openLifecycleControl } from "./lifecycle-control.js";
 import { prepareWindowsUninstallHandoff, UninstallCleanupError } from "./uninstall-handoff.js";
 import { createCompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
+import { openAssistantSession, restorableAssistantUrl } from "./assistant-session.js";
 import { createEmbeddedChat } from "./embedded-chat.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
@@ -58,6 +59,8 @@ let window = null;
 let embeddedChat = null;
 const assistantTabs = new Map();
 let selectedAssistantTab = null;
+let assistantSession = null;
+let restoringAssistantSession = false;
 let assistantBounds = null;
 let nativeWorkers = null;
 let tray = null;
@@ -698,6 +701,33 @@ function importLegacyShellPreferences() {
         }
     }
 }
+function persistAssistantTabs() {
+    if (restoringAssistantSession || quitting || !assistantSession)
+        return;
+    const tabs = [...assistantTabs.values()].flatMap(tab => tab.saved ? [tab.saved] : []);
+    const activeId = tabs.some(tab => tab.id === selectedAssistantTab) ? selectedAssistantTab : tabs[0]?.id ?? null;
+    if (!assistantSession.write({ version: 1, activeId, tabs }))
+        console.warn("[Equinox Local shell] Assistant session persistence unavailable.");
+}
+function restoreAssistantTabs() {
+    const saved = assistantSession?.read();
+    if (!saved?.tabs.length)
+        return;
+    restoringAssistantSession = true;
+    try {
+        for (const tab of saved.tabs)
+            createAssistantTab(tab.id, false, {
+                browserInstanceId: tab.instanceId, tabId: tab.tabId, canonicalUrl: tab.url,
+            });
+        const selected = saved.activeId && assistantTabs.has(saved.activeId) ? saved.activeId : [...assistantTabs.keys()][0];
+        if (selected)
+            selectAssistantTab(selected);
+    }
+    finally {
+        restoringAssistantSession = false;
+    }
+    persistAssistantTabs();
+}
 function sendAssistantTabs() {
     const contents = window?.webContents;
     if (contents && !contents.isDestroyed() && isControlDocument(contents.getURL()))
@@ -718,13 +748,16 @@ function selectAssistantTab(id) {
         brainReview = null;
         ++brainReviewEpoch;
         const contents = window.webContents;
-        contents.send("equinox-shell:assistant-conversation-changed");
-        contents.send("equinox-shell:native-turn-budget", null);
+        if (!contents.isDestroyed() && isControlDocument(contents.getURL())) {
+            contents.send("equinox-shell:assistant-conversation-changed");
+            contents.send("equinox-shell:native-turn-budget", null);
+        }
     }
     const state = tab.view.setBounds(assistantBounds);
     if (assistantBounds)
         window.webContents.send("equinox-shell:embedded-chat-status", state);
     sendAssistantTabs();
+    persistAssistantTabs();
     return true;
 }
 function createAssistantTab(id, worker = false, binding, title, reviewer = false) {
@@ -732,6 +765,13 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
         return null;
     const host = window.webContents;
     const composition = shellPreferences?.read().assistantHome ?? "portrait";
+    // Ordinary tabs own durable IDs, independent of Chromium's process-local
+    // WebContents counter. Worker identity remains owned by its Task Capsule.
+    const saved = worker ? undefined : {
+        id, instanceId: binding?.browserInstanceId ?? "native-" + randomUUID(),
+        tabId: binding?.tabId ?? randomInt(1, 2 ** 48 - 1),
+        url: restorableAssistantUrl(binding?.canonicalUrl) ?? "https://chatgpt.com/",
+    };
     const view = createEmbeddedChat(window, language === "tr" ? "tr" : "en", chatIdentity(), chatAccent, composition, value => {
         const tab = assistantTabs.get(id);
         if (tab)
@@ -747,7 +787,23 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
             if (!host.isDestroyed() && isControlDocument(host.getURL()))
                 host.send("equinox-shell:assistant-conversation-changed");
         }
-    }, { worker, reviewer, ...(binding ? { initialUrl: binding.canonicalUrl, ...(binding.browserInstanceId && binding.tabId ? { savedIdentity: { instanceId: binding.browserInstanceId, tabId: binding.tabId } } : {}) } : {}), onTabState: state => {
+    }, { worker, reviewer, ...(saved ? { initialUrl: saved.url, savedIdentity: { instanceId: saved.instanceId, tabId: saved.tabId } } :
+            binding ? { initialUrl: binding.canonicalUrl, ...(binding.browserInstanceId && binding.tabId ? { savedIdentity: { instanceId: binding.browserInstanceId, tabId: binding.tabId } } : {}) } : {}),
+        onTabLocation: url => {
+            const tab = assistantTabs.get(id);
+            if (!tab?.saved)
+                return;
+            const next = restorableAssistantUrl(url);
+            if (next && tab.saved.url !== next) {
+                tab.saved.url = next;
+                persistAssistantTabs();
+            }
+            else if (!next && url.startsWith("https://chatgpt.com/") && !url.startsWith("https://chatgpt.com/auth/") && tab.saved.url !== "https://chatgpt.com/") {
+                // Never restore a private temporary chat or unsupported route.
+                tab.saved.url = "https://chatgpt.com/";
+                persistAssistantTabs();
+            }
+        }, onTabState: state => {
             const tab = assistantTabs.get(id);
             if (!tab)
                 return;
@@ -758,8 +814,9 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
                 sendAssistantTabs();
             }
         } });
-    assistantTabs.set(id, { id, view, title: title ?? (worker ? "Worker" : "New chat"), working: false, worker, loadState: "loading" });
+    assistantTabs.set(id, { id, view, title: title ?? (worker ? "Worker" : "New chat"), working: false, worker, loadState: "loading", ...(saved ? { saved } : {}) });
     sendAssistantTabs();
+    persistAssistantTabs();
     return view;
 }
 function removeAssistantTab(id) {
@@ -784,6 +841,7 @@ function removeAssistantTab(id) {
         }
     }
     sendAssistantTabs();
+    persistAssistantTabs();
 }
 function disposeAssistantTabs() {
     assistantBounds = null;
@@ -1692,6 +1750,8 @@ else {
     void app.whenReady().then(async () => {
         language = app.getLocale().toLowerCase().startsWith("tr") ? "tr" : "en";
         shellPreferences = openShellPreferences(path.join(app.getPath("userData"), "private-shell"));
+        if (shellPreferences.available())
+            assistantSession = openAssistantSession(path.join(app.getPath("userData"), "private-shell"));
         language = shellPreferences.read().language ?? language;
         activityHistory = createNativeActivityHistory(path.join(app.getPath("userData"), "private-shell"), shellPreferences.read().commandHistory !== false);
         void activityHistory.ready().then(() => embeddedChat?.refreshHistory());
@@ -1719,6 +1779,7 @@ else {
             }
         }
         createWindow();
+        restoreAssistantTabs();
         process.stdout.write(`[Equinox Local shell] Electron ${process.versions.electron}; Node ${process.versions.node}; source=${development}\n`);
         try {
             await initializeOwner();

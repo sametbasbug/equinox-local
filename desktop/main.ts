@@ -1,7 +1,7 @@
 import { clipboard, app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification as DesktopNotification, screen, session, shell, Tray } from "electron";
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from "electron";
 import fs from "node:fs";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import os from "node:os";
 import { execFile as execFileCallback } from "node:child_process";
 import path from "node:path";
@@ -19,6 +19,7 @@ import { prepareWindowsUninstallHandoff, UninstallCleanupError } from "./uninsta
 import { createCompanionController } from "./companion.js";
 import type { CompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
+import { openAssistantSession, restorableAssistantUrl, type SavedAssistantTab } from "./assistant-session.js";
 import { createEmbeddedChat, type EmbeddedChatLoadState } from "./embedded-chat.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
@@ -55,10 +56,12 @@ let backgroundLaunch = process.argv.includes("--startup");
 let revealOnFirstLoad = !backgroundLaunch;
 let window: BrowserWindow | null = null;
 type AssistantView=ReturnType<typeof createEmbeddedChat>;
-type AssistantTab={id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState};
+type AssistantTab={id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;saved?:SavedAssistantTab};
 let embeddedChat: AssistantView | null = null;
 const assistantTabs=new Map<string,AssistantTab>();
 let selectedAssistantTab:string|null=null;
+let assistantSession:ReturnType<typeof openAssistantSession>|null=null;
+let restoringAssistantSession=false;
 let assistantBounds:Electron.Rectangle|null=null;
 let nativeWorkers:ReturnType<typeof createNativeWorkerViews>|null=null;
 let tray: Tray | null = null;
@@ -564,6 +567,26 @@ function importLegacyShellPreferences(): void {
   } finally { if(fd!==undefined) { try { fs.closeSync(fd); } catch { /* Optional handoff cannot stop core startup. */ } } }
 }
 
+function persistAssistantTabs(){
+  if(restoringAssistantSession||quitting||!assistantSession)return;
+  const tabs=[...assistantTabs.values()].flatMap(tab=>tab.saved?[tab.saved]:[]);
+  const activeId=tabs.some(tab=>tab.id===selectedAssistantTab)?selectedAssistantTab:tabs[0]?.id??null;
+  if(!assistantSession.write({version:1,activeId,tabs}))
+    console.warn("[Equinox Local shell] Assistant session persistence unavailable.");
+}
+function restoreAssistantTabs(){
+  const saved=assistantSession?.read();
+  if(!saved?.tabs.length)return;
+  restoringAssistantSession=true;
+  try{
+    for(const tab of saved.tabs)createAssistantTab(tab.id,false,{
+      browserInstanceId:tab.instanceId,tabId:tab.tabId,canonicalUrl:tab.url,
+    });
+    const selected=saved.activeId&&assistantTabs.has(saved.activeId)?saved.activeId:[...assistantTabs.keys()][0];
+    if(selected)selectAssistantTab(selected);
+  }finally{restoringAssistantSession=false;}
+  persistAssistantTabs();
+}
 function sendAssistantTabs(){
   const contents=window?.webContents;
   if(contents&&!contents.isDestroyed()&&isControlDocument(contents.getURL()))
@@ -580,18 +603,28 @@ function selectAssistantTab(id:string){
     selectedAssistantTab=id;embeddedChat=tab.view;
     cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;
     const contents=window.webContents;
-    contents.send("equinox-shell:assistant-conversation-changed");
-    contents.send("equinox-shell:native-turn-budget",null);
+    if(!contents.isDestroyed()&&isControlDocument(contents.getURL())){
+      contents.send("equinox-shell:assistant-conversation-changed");
+      contents.send("equinox-shell:native-turn-budget",null);
+    }
   }
   const state=tab.view.setBounds(assistantBounds);
   if(assistantBounds)window.webContents.send("equinox-shell:embedded-chat-status",state);
   sendAssistantTabs();
+  persistAssistantTabs();
   return true;
 }
 function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:string;tabId?:number;canonicalUrl:string},title?:string,reviewer=false){
   if(!window||window.isDestroyed()||assistantTabs.has(id)||assistantTabs.size>=24)return null;
   const host=window.webContents;
   const composition=shellPreferences?.read().assistantHome??"portrait";
+  // Ordinary tabs own durable IDs, independent of Chromium's process-local
+  // WebContents counter. Worker identity remains owned by its Task Capsule.
+  const saved:SavedAssistantTab|undefined=worker?undefined:{
+    id,instanceId:binding?.browserInstanceId??"native-"+randomUUID(),
+    tabId:binding?.tabId??randomInt(1,2**48-1),
+    url:restorableAssistantUrl(binding?.canonicalUrl)??"https://chatgpt.com/",
+  };
   const view=createEmbeddedChat(window,language==="tr"?"tr":"en",chatIdentity(),chatAccent,composition,value=>{
     const tab=assistantTabs.get(id);if(tab)tab.loadState=value;
     if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:embedded-chat-status",value);
@@ -599,15 +632,27 @@ function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:
     if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:native-turn-budget",remaining);
   },runtimeRole==="source",activityHistory,()=>{
     if(selectedAssistantTab===id){cancelAssistantDraftContext();if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed");}
-  },{worker,reviewer,...(binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),onTabState:state=>{
+  },{worker,reviewer,...(saved?{initialUrl:saved.url,savedIdentity:{instanceId:saved.instanceId,tabId:saved.tabId}}:
+    binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),
+    onTabLocation:url=>{
+      const tab=assistantTabs.get(id);
+      if(!tab?.saved)return;
+      const next=restorableAssistantUrl(url);
+      if(next&&tab.saved.url!==next){tab.saved.url=next;persistAssistantTabs();}
+      else if(!next&&url.startsWith("https://chatgpt.com/")&&!url.startsWith("https://chatgpt.com/auth/")&&tab.saved.url!=="https://chatgpt.com/"){
+        // Never restore a private temporary chat or unsupported route.
+        tab.saved.url="https://chatgpt.com/";persistAssistantTabs();
+      }
+    },onTabState:state=>{
     const tab=assistantTabs.get(id);if(!tab)return;
     const title=state.title==="New chat"&&tab.worker?tab.title:state.title;
     if(tab.title!==title||tab.working!==state.working){
       tab.title=title;tab.working=state.working;sendAssistantTabs();
     }
   }});
-  assistantTabs.set(id,{id,view,title:title??(worker?"Worker":"New chat"),working:false,worker,loadState:"loading"});
+  assistantTabs.set(id,{id,view,title:title??(worker?"Worker":"New chat"),working:false,worker,loadState:"loading",...(saved?{saved}:{})});
   sendAssistantTabs();
+  persistAssistantTabs();
   return view;
 }
 function removeAssistantTab(id:string){
@@ -622,6 +667,7 @@ function removeAssistantTab(id:string){
     else if(!quitting){const fresh=randomUUID();if(createAssistantTab(fresh))selectAssistantTab(fresh);}
   }
   sendAssistantTabs();
+  persistAssistantTabs();
 }
 function disposeAssistantTabs(){
   assistantBounds=null;selectedAssistantTab=null;embeddedChat=null;
@@ -1348,6 +1394,7 @@ if (installerProfile) {
   void app.whenReady().then(async () => {
     language = app.getLocale().toLowerCase().startsWith("tr") ? "tr" : "en";
     shellPreferences = openShellPreferences(path.join(app.getPath("userData"), "private-shell"));
+    if(shellPreferences.available())assistantSession=openAssistantSession(path.join(app.getPath("userData"),"private-shell"));
     language = shellPreferences.read().language ?? language;
     activityHistory=createNativeActivityHistory(path.join(app.getPath("userData"),"private-shell"),shellPreferences.read().commandHistory!==false);
     void activityHistory.ready().then(()=>embeddedChat?.refreshHistory());
@@ -1372,6 +1419,7 @@ if (installerProfile) {
       }
     }
     createWindow();
+    restoreAssistantTabs();
     process.stdout.write(`[Equinox Local shell] Electron ${process.versions.electron}; Node ${process.versions.node}; source=${development}\n`);
     try {
       await initializeOwner();

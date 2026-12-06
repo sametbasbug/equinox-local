@@ -694,46 +694,6 @@ html:root[data-equinox-surface] .thread-scroll-container {
 }
 /* The native effort trigger remains intact. The separate model button opens
    the provider's own model catalog and reflects its committed selection. */
-html:root[data-equinox-surface] button[data-equinox-model-picker] {
-  display: inline-flex !important;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-width: 0;
-  max-width: 145px;
-  margin-inline-end: 4px;
-  height: 28px;
-  padding: 0 8px;
-  flex: 0 0 auto;
-  border: 1px solid var(--eq-border);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--eq-text);
-  font-size: 12px;
-  font-weight: 550;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-html:root[data-equinox-surface] button[data-equinox-model-picker] > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-html:root[data-equinox-surface] button[data-equinox-model-picker]:hover { background: var(--eq-sidebar); }
-html:root[data-equinox-surface] button[data-equinox-model-picker]:focus-visible { outline: 2px solid var(--eq-user-accent); outline-offset: 1px; }
-html:root[data-equinox-surface] button[data-equinox-model-picker]:disabled { opacity: .5; cursor: default; }
-html:root[data-equinox-surface] button[data-equinox-model-picker]::after {
-  content: "";
-  width: 5px;
-  height: 5px;
-  border-right: 1px solid currentColor;
-  border-bottom: 1px solid currentColor;
-  transform: translateY(-1px) rotate(45deg);
-  flex: 0 0 auto;
-}
-
 html:root[data-equinox-surface] form[data-chatgpt-composer] [data-composer-markdown] p[data-empty-paragraph="true"][data-placeholder]::before {
   content: "Describe a task or ask a question..." !important;
   color: var(--eq-muted) !important;
@@ -1085,6 +1045,57 @@ const HOME_ACTION = ':is(button,a[href],[role="button"])';
 const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))${HOME_SIMPLE_GROUP_GUARD}`;
 const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION}))):not(:has(> :is(div,li,[role="listitem"]) > :nth-child(2)))${HOME_SIMPLE_GROUP_GUARD}`;
 const LAYOUT_STYLE = String.raw `
+html:root[data-equinox-surface] [data-equinox-picker-pair] {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 2px !important;
+  width: auto !important;
+  height: auto !important;
+  min-width: 0 !important;
+}
+html:root[data-equinox-surface] [data-equinox-picker-pair] > :is(button[data-equinox-model-picker],button[data-equinox-effort-picker]) {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  min-width: 0 !important;
+  width: auto !important;
+  max-width: 145px;
+  height: 32px !important;
+  min-height: 32px !important;
+  margin: 0 !important;
+  padding: 0 8px !important;
+  flex: 0 0 auto !important;
+  border: 0 !important;
+  border-radius: 7px !important;
+  background: transparent !important;
+  color: var(--eq-muted) !important;
+  font: inherit;
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  white-space: nowrap;
+  cursor: pointer;
+}
+html:root[data-equinox-surface] button[data-equinox-model-picker] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+html:root[data-equinox-surface] [data-equinox-picker-pair] > :is(button[data-equinox-model-picker],button[data-equinox-effort-picker]):hover { background: var(--eq-sidebar) !important; }
+html:root[data-equinox-surface] [data-equinox-picker-pair] > :is(button[data-equinox-model-picker],button[data-equinox-effort-picker]):focus-visible { outline: 2px solid var(--eq-user-accent); outline-offset: 1px; }
+html:root[data-equinox-surface] [data-equinox-picker-pair] > :is(button[data-equinox-model-picker],button[data-equinox-effort-picker]):disabled { opacity: .5; cursor: default; }
+html:root[data-equinox-surface] button[data-equinox-model-picker]::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+  flex: 0 0 auto;
+}
 html:root[data-equinox-surface] form[data-chatgpt-composer] :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
   background: var(--eq-editor) !important;
   border: 1px solid var(--eq-border) !important;
@@ -1093,7 +1104,9 @@ html:root[data-equinox-surface] form[data-chatgpt-composer] :is([class*="Compose
   --composer-layout-surface-background: var(--eq-editor);
 }
 html:root[data-equinox-surface] form[data-chatgpt-composer]:focus-within :is([class*="ComposerSurface-"], [data-composer-body]:not(:has([class*="ComposerSurface-"])):not([class*="ComposerSurface-"] *)) {
-  border-color: color-mix(in srgb, var(--eq-accent) 58%, var(--eq-border)) !important;
+  border-color: var(--eq-user-accent, #8b6cf0) !important;
+  outline: 2px solid var(--eq-user-accent, #8b6cf0) !important;
+  outline-offset: -1px !important;
 }
 ${SHELL_SCOPE} {
   --app-shell-window-radius: 0px !important;
@@ -2275,10 +2288,14 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         }
         return identityReady && decorationGeneration === revision;
     };
+    providerContents.on("did-navigate", (_event, url) => { if (isChatGPTOrigin(url))
+        options.onTabLocation?.(url); });
     providerContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
         if (isMainFrame) {
             onBudget(null);
             onConversationChanged();
+            if (isChatGPTOrigin(url))
+                options.onTabLocation?.(url);
         }
         if (isMainFrame && chatVisible && isChatGPTOrigin(url)) {
             void syncSignInGate();
