@@ -77,6 +77,8 @@ type GatewayResult = {
   [key: string]: unknown;
 };
 type GatewayInput = {
+  reads?:unknown;
+  max_chars_per_result?:unknown;
   domain?: string;
   query?: string;
   view?: "core" | "all";
@@ -111,6 +113,7 @@ type StableGatewayOptions = {
   registry: Registry;
   textResult: (text: string) => unknown;
   externalDomains?: Record<string, ExternalProvider>;
+  readFileExcerpt?:(args:{project:string;path:string;start_line:number;line_count:number})=>Promise<string>;
   turnBudgetController?: BudgetController | null;
 };
 
@@ -527,7 +530,7 @@ export const HARNESS_INSTRUCTIONS =
   "Update existing tasks with mode=delta and expected_revision, a maintained working context and only newly completed items. On continuation read task_read; use view=full when older detail is needed; use task_resume_fresh when the current conversation needs a fresh chat, and task_finish when done. " +
   "If Brain is connected, use brain_context or brain_search before relevant work and brain_create only for durable authorized facts. " +
   "Use browser_call for isolated Agent Browser (snapshot, click, fill, open, wait, shutdown) and desktop_call for native UI. Prefer inspect_ui for semantic-only reads, exact-window see with roi for visual regions, macOS capture for short visual transitions, and macOS click after for explicit verification or bounded follow-up without replay. Ambiguous macOS actions with exact pid/window_id return an automatic fresh tree. Never silently switch to personal Chrome. " +
-  "Use capabilities only for unfamiliar operations or exact schemas; no catalog call is required before a known valid call. Respect runtime permissions, task bindings and Turn Budget.";
+  "Use runtime_call read_batch for independent approved read-only file and runtime queries in one invocation; connection_diagnosis distinguishes local runtime/tunnel/bridge evidence from reported external HTTP failures. A 429 or timeout does not establish device power. Use capabilities only for unfamiliar operations or exact schemas; no catalog call is required before a known valid call. Respect runtime permissions, task bindings and Turn Budget.";
 
 const CORE_DIRECT_OPERATIONS = [
   ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"],
@@ -543,7 +546,7 @@ const CORE_CATALOG_OPERATIONS: Record<string, ReadonlySet<string>> = {
   runtime: new Set(["terminal_exec", "process_wait", "process_logs", "process_stop", "process_start", "process_list",
     "terminal_start", "terminal_write", "terminal_read", "terminal_stop",
     "task_checkpoint", "task_read", "task_plan_update", "task_goal_report", "task_human_step_request", "task_worker_request", "task_workers", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
-    "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "restart_runtime", "update_runtime"]),
+    "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "connection_diagnosis", "read_batch", "restart_runtime", "update_runtime"]),
   browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill",
     "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
   integrations: new Set(["skills_list","skill_read","brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
@@ -583,12 +586,77 @@ export function registerStableCapabilityGateways({
   registry,
   textResult,
   externalDomains = {},
+  readFileExcerpt,
   turnBudgetController = null,
 }: StableGatewayOptions = {} as StableGatewayOptions): void {
   if (typeof registerTextTool !== "function" || !registry || typeof textResult !== "function") {
     throw new Error("Stable capability gateway registration bağımlılıkları eksik.");
   }
   const rawGatewayRegister = typeof registerRawTool === "function" ? registerRawTool : registerTextTool;
+  const parallelReadOperations:Readonly<Record<string,ReadonlySet<string>>>=Object.freeze({
+    files:new Set(["list_projects","project_context"]),
+    runtime:new Set(["process_list","terminal_list","runtime_health","harness_metrics","task_recovery_history","task_read","task_list"]),
+  });
+  const batchItem=z.object({
+    domain:z.enum(["files","runtime"]),
+    operation:z.string().min(1).max(100),
+    arguments:z.record(z.string(),z.unknown()).default({}),
+  }).strict();
+  const excerptSchema=z.object({
+    project:z.string().min(1).max(160),
+    path:z.string().min(1).max(1024),
+    start_line:z.number().int().min(1).max(1000000).default(1),
+    line_count:z.number().int().min(1).max(200).default(80),
+  }).strict();
+  const batchShape={
+    reads:z.array(batchItem).min(2).max(6),
+    max_chars_per_result:z.number().int().min(500).max(12000).default(5000),
+  };
+  // Register in the existing runtime catalog; callers can use runtime_call
+  // without a connector schema refresh. The normal registry still resolves
+  // each project's access, validates its schema, and invokes its guard.
+  registerTextTool("read_batch",{
+    description:"Run 2–6 independent approved text-only reads in parallel. Files: list_projects, project_context, plus batch-only file_excerpt (project, relative path, start_line, line_count; bounded ordinary UTF-8 file). Runtime: process_list, terminal_list, runtime_health, harness_metrics, task_recovery_history, task_read, task_list. Every registry item must also be currently registered read-only. No shell, writes, browser or nested batch. Ordered, independently bounded results.",
+    inputSchema:batchShape,
+    annotations:{title:"Parallel read-only operations",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async(input)=>{
+    const {reads,max_chars_per_result:cap}=z.object(batchShape).parse(input);
+    // Preflight all names and read-only annotations before dispatch.
+    for(const item of reads){
+      if(item.domain==="files"&&item.operation==="file_excerpt"&&readFileExcerpt){excerptSchema.parse(item.arguments);continue;}
+      if(!parallelReadOperations[item.domain]?.has(item.operation)||registry.describe(item.domain,item.operation).readOnly!==true)
+        throw new Error("Batch operation is not an approved read: "+item.domain+"."+item.operation);
+    }
+    const results=await Promise.all(reads.map(async(item,index)=>{
+      const {domain,operation}=item;
+      try{
+        if(domain==="files"&&operation==="file_excerpt"&&readFileExcerpt){
+          const value=await readFileExcerpt(excerptSchema.parse(item.arguments));
+          return {index,domain,operation,ok:true,output:value.slice(0,cap),...(value.length>cap?{truncated:true}:{})};
+        }
+        const result=await registry.invoke(domain,operation,item.arguments) as GatewayResult;
+        const blocks=Array.isArray(result?.content)?result.content:[];
+        const raw=blocks.filter(block=>block.type==="text"&&typeof block.text==="string").map(block=>block.text).join("\n");
+        const value=raw||(typeof (result?.structuredContent as {text?:unknown})?.text==="string"?(result.structuredContent as {text:string}).text:
+          result?.structuredContent!==undefined?JSON.stringify(result.structuredContent):"");
+        return {index,domain,operation,ok:result?.isError!==true,output:value.slice(0,cap),...(value.length>cap?{truncated:true}:{})};
+      }catch(error){
+        return {index,domain,operation,ok:false,output:(error instanceof Error?error.message:String(error)).slice(0,cap)};
+      }
+    }));
+    const payload={results,note:"Independent reads only; order matches the request. No consistent cross-operation snapshot is implied."};
+    let encoded=JSON.stringify(payload);
+    // Bound the final serialized response too; escaped source text can be
+    // larger than its character count. Never return clipped invalid JSON.
+    while(encoded.length>90_000){
+      const longest=results.reduce((a,b)=>a.output.length>=b.output.length?a:b);
+      longest.output=longest.output.slice(0,Math.floor(longest.output.length/2));
+      Object.assign(longest,{truncated:true});
+      encoded=JSON.stringify(payload);
+    }
+    return textResult(encoded);
+  },{projectAware:false,mutationScopes:[],mcpExposed:false,capability:true,pauseGuard:false});
+
 
   const runBudgeted = async (toolName: string, input: GatewayInput, invoke: (prepared: GatewayInput) => Promise<unknown>): Promise<unknown> => {
     const prepared = turnBudgetController?.prepareInvocation

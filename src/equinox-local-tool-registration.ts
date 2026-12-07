@@ -32,7 +32,8 @@ type ReplayGuard = {
     invoke: () => unknown | Promise<unknown>;
   }) => unknown | Promise<unknown>;
 };
-type InvocationMetric = {tool:string;operation:string;durationMs:number;payloadBytes:number|null;outcome:"returned"|"reported_failure"|"uncertain"|"partial"|"in_progress";observedTaskId?:string};
+type RecoveryReceipt={projectId?:string;processId?:string;exitCode?:number|null;completed?:boolean};
+type InvocationMetric = {tool:string;operation:string;durationMs:number;payloadBytes:number|null;outcome:"returned"|"reported_failure"|"uncertain"|"partial"|"in_progress";observedTaskId?:string;recoveryReceipt?:RecoveryReceipt};
 type RegistrarDependencies = {
   server: {registerTool: (name: string, config: ToolConfig, handler: InvocationHandler) => unknown};
   capabilityRegistry: {register: (capability: {
@@ -84,6 +85,7 @@ type McpBoundaryOptions = {
   onInvocation?: RegistrarDependencies["onInvocation"];
   onInvocationStart?: RegistrarDependencies["onInvocationStart"];
   resolveMetricOperation?: RegistrarDependencies["resolveMetricOperation"];
+  hasOutputSchema?:boolean;
 };
 type RegisterBoundaryOptions = {
   name: string;
@@ -208,6 +210,29 @@ function normalizeInvocationOutcome(result:unknown,operation:string,input:unknow
   return {result,outcome};
 }
 
+// Persist only bounded process/project identifiers from a known terminal
+// receipt. Never copy commands, arguments, file contents or stderr into
+// durable recovery history (they may contain credentials).
+function recoveryReceipt(result:unknown,operation:string):RecoveryReceipt|undefined{
+  if(!["runtime.terminal_exec","runtime.process_wait","runtime.process_logs"].includes(operation)||!result||typeof result!=="object")return;
+  const blocks=(result as {content?:unknown}).content;
+  if(!Array.isArray(blocks))return;
+  const raw=blocks.find(block=>block?.type==="text"&&typeof block.text==="string")?.text;
+  if(typeof raw!=="string"||raw.length>120_000)return;
+  try{
+    const data=JSON.parse(raw.split("\n\n[Equinox Local · Turn Budget]")[0]!);
+    if(!data||typeof data!=="object"||Array.isArray(data))return;
+    const receipt:RecoveryReceipt={};
+    if(typeof data.projectId==="string"&&/^[a-zA-Z0-9_-]{1,80}$/u.test(data.projectId))receipt.projectId=data.projectId;
+    const id=data.processId??data.process?.processId??data.outputRef?.processId;
+    if(typeof id==="string"&&/^proc-[a-zA-Z0-9_-]{6,80}$/u.test(id))receipt.processId=id;
+    const exit=data.exitCode??data.process?.exitCode;
+    if(Number.isSafeInteger(exit)||exit===null)receipt.exitCode=exit;
+    if(typeof data.completed==="boolean")receipt.completed=data.completed;
+    return Object.keys(receipt).length?receipt:undefined;
+  }catch{return;}
+}
+
 function wrapAtMcpBoundary({
   name,
   readOnly,
@@ -219,6 +244,7 @@ function wrapAtMcpBoundary({
   onInvocation,
   onInvocationStart,
   resolveMetricOperation,
+  hasOutputSchema=false,
 }: McpBoundaryOptions): InvocationHandler {
   if (!exposeToMcp) return handler;
   return async (...args: unknown[]) => {
@@ -235,6 +261,7 @@ function wrapAtMcpBoundary({
       const started=performance.now();
       let outcome:InvocationMetric["outcome"]="uncertain";
       let payloadBytes:number|null=null;
+      let recovered:RecoveryReceipt|undefined;
       let operation=name;
       try{operation=resolveMetricOperation?.(name,args[0])??name;}catch{}
       let finishLive:void|(()=>void)=undefined;
@@ -242,8 +269,19 @@ function wrapAtMcpBoundary({
       try{
         const raw=await handler(...args);
         const normalized=normalizeInvocationOutcome(raw,operation,args[0]);
-        const result=normalized.result;
+        let result=normalized.result;
+        if(!hasOutputSchema&&result&&typeof result==="object"){
+          const value=result as Record<string,unknown>,structured=value.structuredContent;
+          const blocks=Array.isArray(value.content)?value.content:[];
+          if(structured&&typeof structured==="object"&&Object.keys(structured).length===1&&
+            typeof (structured as {text?:unknown}).text==="string"&&blocks.length&&
+            blocks.every(block=>block?.type==="text"&&typeof block.text==="string")&&
+            blocks.map(block=>block.text).join("\n")===(structured as {text:string}).text){
+            const {structuredContent:_,...rest}=value;result=rest;
+          }
+        }
         outcome=normalized.outcome;
+        if(invocationMetricContext.getStore()?.observedTaskId)recovered=recoveryReceipt(result,operation);
         try{const encoded=JSON.stringify(result);if(typeof encoded==="string")payloadBytes=Buffer.byteLength(encoded,"utf8");}catch{}
         return result;
       }catch(error){
@@ -253,7 +291,8 @@ function wrapAtMcpBoundary({
         try{
           await onInvocation?.({tool:name,operation,
             durationMs:Math.max(0,Math.round(performance.now()-started)),payloadBytes,outcome,
-            ...(invocationMetricContext.getStore()?.observedTaskId?{observedTaskId:invocationMetricContext.getStore()!.observedTaskId!}:{})});
+            ...(invocationMetricContext.getStore()?.observedTaskId?{observedTaskId:invocationMetricContext.getStore()!.observedTaskId!}:{}),
+            ...(recovered?{recoveryReceipt:recovered}:{})});
         }catch{/* observability cannot break an owned invocation */}
         finally{try{if(typeof finishLive==="function")finishLive();}catch{}}
       }
@@ -354,7 +393,7 @@ export function createEquinoxLocalToolRegistrar({
     const registeredConfig: ToolConfig = {
       ...config,
       inputSchema,
-      outputSchema: config.outputSchema ?? { text: z.string() },
+      ...(config.outputSchema?{outputSchema:config.outputSchema}:{}),
     };
 
     const guardedHandler = createGuardedInvocation({
@@ -370,7 +409,7 @@ export function createEquinoxLocalToolRegistrar({
       beforeHandler: async (args, targetHandler) => {
         const executeHandler = async (forwardedArgs: unknown[]) => {
           const result = await targetHandler(...forwardedArgs);
-          if (!result || (result as {isError?: unknown}).isError || (result as {structuredContent?: unknown}).structuredContent) {
+          if (!registeredConfig.outputSchema || !result || (result as {isError?: unknown}).isError || (result as {structuredContent?: unknown}).structuredContent) {
             return result;
           }
           return {
@@ -428,6 +467,7 @@ export function createEquinoxLocalToolRegistrar({
       onInvocation,
       onInvocationStart,
       resolveMetricOperation,
+      hasOutputSchema:Boolean(registeredConfig.outputSchema),
     });
 
     return registerBoundary({
@@ -472,6 +512,7 @@ export function createEquinoxLocalToolRegistrar({
       onInvocation,
       onInvocationStart,
       resolveMetricOperation,
+      hasOutputSchema:Boolean(config.outputSchema),
     });
 
     return registerBoundary({

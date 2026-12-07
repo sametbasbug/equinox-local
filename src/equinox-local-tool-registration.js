@@ -115,7 +115,40 @@ function normalizeInvocationOutcome(result, operation, input) {
     }
     return { result, outcome };
 }
-function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplayGuard, authorizeMcpInvocation, errorResult, onInvocation, onInvocationStart, resolveMetricOperation, }) {
+// Persist only bounded process/project identifiers from a known terminal
+// receipt. Never copy commands, arguments, file contents or stderr into
+// durable recovery history (they may contain credentials).
+function recoveryReceipt(result, operation) {
+    if (!["runtime.terminal_exec", "runtime.process_wait", "runtime.process_logs"].includes(operation) || !result || typeof result !== "object")
+        return;
+    const blocks = result.content;
+    if (!Array.isArray(blocks))
+        return;
+    const raw = blocks.find(block => block?.type === "text" && typeof block.text === "string")?.text;
+    if (typeof raw !== "string" || raw.length > 120_000)
+        return;
+    try {
+        const data = JSON.parse(raw.split("\n\n[Equinox Local · Turn Budget]")[0]);
+        if (!data || typeof data !== "object" || Array.isArray(data))
+            return;
+        const receipt = {};
+        if (typeof data.projectId === "string" && /^[a-zA-Z0-9_-]{1,80}$/u.test(data.projectId))
+            receipt.projectId = data.projectId;
+        const id = data.processId ?? data.process?.processId ?? data.outputRef?.processId;
+        if (typeof id === "string" && /^proc-[a-zA-Z0-9_-]{6,80}$/u.test(id))
+            receipt.processId = id;
+        const exit = data.exitCode ?? data.process?.exitCode;
+        if (Number.isSafeInteger(exit) || exit === null)
+            receipt.exitCode = exit;
+        if (typeof data.completed === "boolean")
+            receipt.completed = data.completed;
+        return Object.keys(receipt).length ? receipt : undefined;
+    }
+    catch {
+        return;
+    }
+}
+function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplayGuard, authorizeMcpInvocation, errorResult, onInvocation, onInvocationStart, resolveMetricOperation, hasOutputSchema = false, }) {
     if (!exposeToMcp)
         return handler;
     return async (...args) => {
@@ -136,6 +169,7 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
                 const started = performance.now();
                 let outcome = "uncertain";
                 let payloadBytes = null;
+                let recovered;
                 let operation = name;
                 try {
                     operation = resolveMetricOperation?.(name, args[0]) ?? name;
@@ -149,8 +183,21 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
                 try {
                     const raw = await handler(...args);
                     const normalized = normalizeInvocationOutcome(raw, operation, args[0]);
-                    const result = normalized.result;
+                    let result = normalized.result;
+                    if (!hasOutputSchema && result && typeof result === "object") {
+                        const value = result, structured = value.structuredContent;
+                        const blocks = Array.isArray(value.content) ? value.content : [];
+                        if (structured && typeof structured === "object" && Object.keys(structured).length === 1 &&
+                            typeof structured.text === "string" && blocks.length &&
+                            blocks.every(block => block?.type === "text" && typeof block.text === "string") &&
+                            blocks.map(block => block.text).join("\n") === structured.text) {
+                            const { structuredContent: _, ...rest } = value;
+                            result = rest;
+                        }
+                    }
                     outcome = normalized.outcome;
+                    if (invocationMetricContext.getStore()?.observedTaskId)
+                        recovered = recoveryReceipt(result, operation);
                     try {
                         const encoded = JSON.stringify(result);
                         if (typeof encoded === "string")
@@ -167,7 +214,8 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
                     try {
                         await onInvocation?.({ tool: name, operation,
                             durationMs: Math.max(0, Math.round(performance.now() - started)), payloadBytes, outcome,
-                            ...(invocationMetricContext.getStore()?.observedTaskId ? { observedTaskId: invocationMetricContext.getStore().observedTaskId } : {}) });
+                            ...(invocationMetricContext.getStore()?.observedTaskId ? { observedTaskId: invocationMetricContext.getStore().observedTaskId } : {}),
+                            ...(recovered ? { recoveryReceipt: recovered } : {}) });
                     }
                     catch { /* observability cannot break an owned invocation */ }
                     finally {
@@ -241,7 +289,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
         const registeredConfig = {
             ...config,
             inputSchema,
-            outputSchema: config.outputSchema ?? { text: z.string() },
+            ...(config.outputSchema ? { outputSchema: config.outputSchema } : {}),
         };
         const guardedHandler = createGuardedInvocation({
             name,
@@ -256,7 +304,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             beforeHandler: async (args, targetHandler) => {
                 const executeHandler = async (forwardedArgs) => {
                     const result = await targetHandler(...forwardedArgs);
-                    if (!result || result.isError || result.structuredContent) {
+                    if (!registeredConfig.outputSchema || !result || result.isError || result.structuredContent) {
                         return result;
                     }
                     return {
@@ -301,6 +349,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             onInvocation,
             onInvocationStart,
             resolveMetricOperation,
+            hasOutputSchema: Boolean(registeredConfig.outputSchema),
         });
         return registerBoundary({
             name,
@@ -344,6 +393,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             onInvocation,
             onInvocationStart,
             resolveMetricOperation,
+            hasOutputSchema: Boolean(config.outputSchema),
         });
         return registerBoundary({
             name,
