@@ -13,6 +13,7 @@ type ToolInput = {
   cursor?: number;
   until?: "exit" | "change";
   detail?: "compact" | "full";
+  output_mode?:"head_tail"|"head"|"tail";
   max_chars: number;
   strip_ansi: boolean;
   query?: string;
@@ -55,7 +56,7 @@ type ProcessManager = {
   searchLogs: (input: {processId:string;cursor?:number|undefined;maxChars:number;stripAnsiCodes:boolean;waitMs:number;query:string;maxMatches:number}) => Promise<unknown>;
   list: () => ManagedProcess[];
   waitForExit: (input: {processId: string; waitMs: number}) => Promise<unknown>;
-  snapshotOutput: (input: {processId: string; maxChars: number; stripAnsiCodes: boolean}) => {
+  snapshotOutput: (input: {processId: string; maxChars: number; stripAnsiCodes: boolean;preview?:"head_tail"|"head"|"tail"}) => {
     process: ManagedProcess;
     nextCursor: number;
     combinedOutput: string;
@@ -185,13 +186,13 @@ export function registerProcessTools({
     let cap=maxChars;
     for(let first=true;;first=false){
       const result=await read(cap,first);
-      if(JSON.stringify(result).length<=100_000)return result;
+      if(JSON.stringify(result).length<=950_000)return result;
       if(result&&typeof result==="object"&&!Array.isArray(result)){
         const value=result as Record<string,unknown>;
         if(value.process&&typeof value.process==="object"&&!Array.isArray(value.process)){
           const {command:_command,args:_args,...process}=value.process as Record<string,unknown>;
           const compact={...value,process,processCommandOmitted:true};
-          if(JSON.stringify(compact).length<=100_000)return compact;
+          if(JSON.stringify(compact).length<=950_000)return compact;
         }
       }
       if(cap<=1)throw new Error("Process result metadata exceeds transport budget.");
@@ -310,10 +311,10 @@ export function registerProcessTools({
       inputSchema: {
         process_id: z.string().min(1).max(80),
         cursor: z.number().int().min(0).optional(),
-        max_chars: z.number().int().min(1).max(160_000).default(40_000),
+        max_chars: z.number().int().min(1).max(500_000).default(8000),
         strip_ansi: z.boolean().default(true),
         wait_ms: z.number().int().min(0).max(10_000).default(0),
-        query: z.string().min(1).max(256).regex(/^[^\r\n\u0000]+$/u).optional().describe("Case-sensitive literal line search within the retained buffer."),
+        query: z.string().min(1).max(256).regex(/^[^\r\n\u0000]+$/u).optional().describe("Case-sensitive literal line search within retained memory and temporary disk output."),
         max_matches: z.number().int().min(1).max(100).default(20).describe("Maximum matching lines when query is supplied."),
       },
       annotations: {
@@ -346,11 +347,12 @@ export function registerProcessTools({
       inputSchema: {
         process_id: z.string().min(1).max(80),
         wait_ms: z.number().int().min(0).max(120_000).default(30_000),
-        max_chars: z.number().int().min(1).max(160_000).default(40_000),
+        max_chars: z.number().int().min(1).max(500_000).default(8000),
         strip_ansi: z.boolean().default(true),
         cursor:z.number().int().min(0).optional().describe("Only return output after this raw cursor."),
         until:z.enum(["exit","change"]).default("exit").describe("Wait for exit or for new output/exit; change requires cursor."),
         detail:z.enum(["compact","full"]).default("compact"),
+        output_mode:z.enum(["head_tail","head","tail"]).default("head_tail").describe("Snapshot preview mode when no cursor is supplied."),
       },
       annotations: {
         title: "Yönetilen sürecin tamamlanmasını bekle",
@@ -360,7 +362,7 @@ export function registerProcessTools({
         openWorldHint: false,
       },
     },
-    async ({ process_id, wait_ms, max_chars, strip_ansi,cursor,until="exit",detail="compact" }) => {
+    async ({ process_id, wait_ms, max_chars, strip_ansi,cursor,until="exit",detail="compact",output_mode="head_tail" }) => {
       try {
         if (!agentAccess.terminal) throw new Error("Terminal ve süreç erişimi Control Center'da kapalı.");
         if(until==="change"&&cursor===undefined)throw new Error("process_wait until:change requires a raw cursor.");
@@ -376,7 +378,7 @@ export function registerProcessTools({
           }));
         }
         return processJsonResult(await fitProcessRead(max_chars,async(cap)=>{
-          const snapshot=processManager.snapshotOutput({processId:process_id,maxChars:cap,stripAnsiCodes:strip_ansi});
+          const snapshot=processManager.snapshotOutput({processId:process_id,maxChars:cap,stripAnsiCodes:strip_ansi,preview:output_mode});
           const completed=snapshot.process.running===false;
           return {ok:true,completed,waitExpired:!completed&&wait_ms>0,process:compactProcess(snapshot.process,detail),
             nextCursor:snapshot.nextCursor,combinedOutput:snapshot.combinedOutput,

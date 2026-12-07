@@ -1,7 +1,9 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import type { Socket } from "node:net";
 import type { EventEmitter } from "node:events";
-type Tail={value:string;droppedChars:number};
+type Tail={value:string;droppedChars:number;head?:string};
+type PreviewMode="head_tail"|"head"|"tail";
+type OutputArchive={fd:number;directory:string;chars:number};
 type Waiter={resolve:()=>void;timer:ReturnType<typeof setTimeout>};
 type OwnerSet={assign?:(pid:number)=>Promise<unknown>;status?:()=>Promise<unknown>;terminate?:(n:number)=>Promise<unknown>;close?:()=>Promise<unknown>};
 type Owner={
@@ -20,6 +22,7 @@ type Session={
  lastActivityAt:number;exitedAt:number|null;exitCode:number|null;signal:string|null;
  spawnError:string|null;buffer:string;baseCursor:number;totalCursor:number;droppedChars:number;
  stdoutState:Tail;stderrState:Tail;bufferDropNotified:boolean;stopRequested:boolean;
+ head:string;lastStream?:string;archive?:OutputArchive;archiveUnavailable?:boolean;stdoutHash:Hash;stderrHash:Hash;
  waiters:Set<Waiter>;exitPromise:Promise<void>|null;resolveExit:(()=>void)|null;
  leaderExited:boolean;leaderClosed:boolean;leaderExitCode:number|null;leaderSignal:string|null;
  groupMonitorTimer:ReturnType<typeof setTimeout>|null;groupProbeErrorNotified:boolean;
@@ -34,18 +37,22 @@ type ProcessManagerOptions={
  groupExistsImpl?:(pid:number)=>boolean;
  ownershipAdapter?:Owner|null;
  now?:()=>number;randomId?:()=>string;
- maxActiveProcesses?:number;maxRetainedProcesses?:number;maxBufferChars?:number;groupPollMs?:number;
+ maxActiveProcesses?:number;maxRetainedProcesses?:number;maxBufferChars?:number;groupPollMs?:number;maxArchiveChars?:number;maxTotalArchiveChars?:number;
  onEvent?:((event:Record<string,unknown>)=>unknown)|null;
 };
 type LogOptions={processId:string;cursor?:number|null;maxChars?:number;stripAnsiCodes?:boolean;waitMs?:number};
-type SnapshotOptions={processId:string;maxChars?:number;stripAnsiCodes?:boolean};
+type SnapshotOptions={processId:string;maxChars?:number;stripAnsiCodes?:boolean;preview?:PreviewMode};
 type StopOptions={processId:string;force?:boolean;timeoutMs?:number;remove?:boolean};
 type WaitOptions={processId:string;waitMs?:number};
 type CodedError={code?:string};
 type NetProbeOptions={host?:string;port:number;timeoutMs?:number;createConnectionImpl?:typeof createConnection};
 type LsofRow={pid:number|null;command:string;endpoint:string};
 
-import { randomUUID } from "node:crypto";
+import { randomUUID,createHash,type Hash } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { spawn as nodeSpawn } from "node:child_process";
 import { createConnection } from "node:net";
 
@@ -57,7 +64,12 @@ const DEFAULT_MAX_BUFFER_CHARS = 4_000_000;
 const DEFAULT_READ_MAX_CHARS = 40_000;
 const DEFAULT_GROUP_POLL_MS = 100;
 const COMPLETED_RESULT_TTL_MS = 15 * 60 * 1000;
-const MAX_COMPLETED_RESULTS = 8;
+const MAX_COMPLETED_RESULTS = 32;
+const MAX_PREVIEW_HEAD_CHARS=500_000;
+// Archive only the portion evicted from the existing memory ring.
+// UTF-16LE makes positions identical to the existing JavaScript cursor.
+const DEFAULT_MAX_ARCHIVE_CHARS=32*1024*1024;
+const DEFAULT_MAX_TOTAL_ARCHIVE_CHARS=128*1024*1024;
 
 function stripAnsi(value:string):string {
   return value
@@ -95,7 +107,9 @@ function publicProcess(session:Session) {
     exitCode: session.exitCode,
     signal: session.signal,
     spawnError: session.spawnError,
-    baseCursor: session.baseCursor,
+    baseCursor: session.archive?.chars?0:session.baseCursor,
+    memoryBaseCursor:session.baseCursor,
+    archivedChars:session.archive?.chars??0,
     cursor: session.totalCursor,
     bufferedChars: session.buffer.length,
     droppedChars: session.droppedChars,
@@ -126,6 +140,8 @@ function normalizeChunk(stream:string,chunk:unknown):string {
 function appendBoundedTail(state:Tail,text:string,maxChars:number):void {
   if (!text) return;
   const combined = state.value + text;
+  if(combined.length>maxChars&&state.droppedChars===0)
+    state.head=combined.slice(0,MAX_PREVIEW_HEAD_CHARS);
   if (combined.length <= maxChars) {
     state.value = combined;
     return;
@@ -135,14 +151,31 @@ function appendBoundedTail(state:Tail,text:string,maxChars:number):void {
   state.droppedChars += overflow;
 }
 
-function boundedSnapshot(value:string,droppedChars:number,maxChars:number,stripAnsiCodes:boolean) {
-  const overflow = Math.max(0, value.length - maxChars);
-  const chunk = overflow > 0 ? value.slice(overflow) : value;
-  const totalDropped = droppedChars + overflow;
+export function previewOutput(value:string,maxChars:number,mode:PreviewMode="head_tail",head="",priorChars=0){
+  const total=priorChars+value.length;
+  if(priorChars>0&&head.length>=priorChars){
+    value=head.slice(0,priorChars)+value;priorChars=0;
+  }
+  if(priorChars===0&&total<=maxChars)return {value,omittedChars:0};
+  if(mode==="tail")return {value:value.slice(-maxChars),omittedChars:total-Math.min(maxChars,value.length)};
+  const beginning=priorChars?head:value;
+  if(mode==="head"){
+    const first=beginning.slice(0,maxChars);
+    return {value:first,omittedChars:total-first.length};
+  }
+  const first=beginning.slice(0,Math.ceil(maxChars/2));
+  const tailCount=Math.min(Math.floor(maxChars/2),value.length,total-first.length);
+  const tail=tailCount>0?value.slice(-tailCount):"";
+  return {value:first+"\n[... "+(total-first.length-tail.length)+" characters omitted; read retained output by cursor ...]\n"+tail,
+    omittedChars:total-first.length-tail.length};
+}
+
+function boundedSnapshot(value:string,droppedChars:number,maxChars:number,stripAnsiCodes:boolean,mode:PreviewMode,head="") {
+  const preview=previewOutput(value,maxChars,mode,head,droppedChars);
   return {
-    value: stripAnsiCodes ? stripAnsi(chunk) : chunk,
-    truncated: totalDropped > 0,
-    droppedChars: totalDropped,
+    value:stripAnsiCodes?stripAnsi(preview.value):preview.value,
+    truncated:preview.omittedChars>0,
+    droppedChars:preview.omittedChars,
   };
 }
 
@@ -190,10 +223,39 @@ export function createProcessManager({
   maxRetainedProcesses = DEFAULT_MAX_RETAINED_PROCESSES,
   maxBufferChars = DEFAULT_MAX_BUFFER_CHARS,
   groupPollMs = DEFAULT_GROUP_POLL_MS,
+  maxArchiveChars=DEFAULT_MAX_ARCHIVE_CHARS,
+  maxTotalArchiveChars=DEFAULT_MAX_TOTAL_ARCHIVE_CHARS,
   onEvent = null,
 }:ProcessManagerOptions={}) {
   const sessions = new Map<string,Session>();
   let pendingStarts=0;
+  let archiveChars=0;
+  let staleArchiveSweepDone=false;
+  const sweepStaleWindowsArchives=()=>{
+    if(platform!=="win32"||staleArchiveSweepDone)return;
+    staleArchiveSweepDone=true;
+    try{
+      for(const entry of fs.readdirSync(os.tmpdir(),{withFileTypes:true})){
+        if(!entry.isDirectory()||entry.isSymbolicLink()||!/^equinox-process-output-[a-zA-Z0-9_-]{6,30}$/u.test(entry.name))continue;
+        const directory=path.join(os.tmpdir(),entry.name);
+        try{
+          const stat=fs.lstatSync(directory);
+          if(!stat.isDirectory()||stat.isSymbolicLink()||now()-stat.mtimeMs<24*60*60_000)continue;
+          const marker=path.join(directory,"owner");
+          const markerStat=fs.lstatSync(marker);
+          if(!markerStat.isFile()||markerStat.isSymbolicLink()||markerStat.nlink!==1||markerStat.size>40)continue;
+          const owner=fs.readFileSync(marker,"utf8");
+          const match=owner.match(/^equinox-output:([1-9]\d{0,9})$/u);
+          if(!match)continue;
+          try{process.kill(Number(match[1]),0);continue;}catch(error){if((error as CodedError).code!=="ESRCH")continue;}
+          const file=path.join(directory,"output"),info=fs.lstatSync(file);
+          if(!info.isFile()||info.isSymbolicLink()||info.nlink!==1)continue;
+          if(fs.readdirSync(directory).sort().join(",")!=="output,owner")continue;
+          fs.unlinkSync(file);fs.unlinkSync(marker);fs.rmdirSync(directory);
+        }catch{/* stale files may already have been removed */}
+      }
+    }catch{/* output capture remains available */}
+  };
   const pendingStartPromises=new Set<Promise<PublicProcess>>();
   const processOwnership:Owner = (ownershipAdapter ?? createBackgroundProcessOwnershipAdapter({
     platform,
@@ -213,8 +275,74 @@ export function createProcessManager({
     void Promise.resolve(onEvent(event)).catch(() => {});
   };
 
+  const disposeArchive=(session:Session)=>{
+    const archive=session.archive;
+    if(!archive)return;
+    delete session.archive;
+    archiveChars-=archive.chars;
+    try{fs.closeSync(archive.fd);}catch{}
+    if(archive.directory){try{fs.unlinkSync(path.join(archive.directory,"output"));}catch{}
+      try{fs.unlinkSync(path.join(archive.directory,"owner"));}catch{}
+      try{fs.rmdirSync(archive.directory);}catch{}}
+  };
+  const spillOutput=(session:Session,text:string)=>{
+    if(!text||session.archiveUnavailable)return;
+    let archive=session.archive;
+    // Once a prefix is missing we cannot pretend that later bytes are
+    // contiguous. Retain the existing prefix and current memory tail.
+    if((archive?.chars??0)!==session.baseCursor){session.archiveUnavailable=true;return;}
+    const count=Math.min(text.length,maxArchiveChars-(archive?.chars??0),maxTotalArchiveChars-archiveChars);
+    if(count<=0){session.archiveUnavailable=true;return;}
+    try{
+      if(!archive){
+        sweepStaleWindowsArchives();
+        const directory=fs.mkdtempSync(path.join(os.tmpdir(),"equinox-process-output-"));
+        try{
+          fs.chmodSync(directory,0o700);
+          if(platform==="win32")fs.writeFileSync(path.join(directory,"owner"),"equinox-output:"+process.pid,{flag:"wx",mode:0o600});
+          archive={directory,fd:fs.openSync(path.join(directory,"output"),"wx+",0o600),chars:0};
+          session.archive=archive;
+          // POSIX unlink keeps the open descriptor readable and guarantees
+          // kernel cleanup on crash. Windows keeps the private temp file
+          // until normal disposal (or OS temporary-file cleanup).
+          if(platform!=="win32"){fs.unlinkSync(path.join(directory,"output"));fs.rmdirSync(directory);archive.directory="";}
+        }catch(error){if(archive)disposeArchive(session);else fs.rmSync(directory,{recursive:true,force:true});throw error;}
+      }
+      const bytes=Buffer.from(text.slice(0,count),"utf16le");
+      let written=0;
+      while(written<bytes.length){
+        const size=fs.writeSync(archive.fd,bytes,written,bytes.length-written,archive.chars*2+written);
+        if(size<=0)throw new Error("Archive write made no progress.");
+        written+=size;
+      }
+      archive.chars+=count;archiveChars+=count;
+      if(count<text.length)session.archiveUnavailable=true;
+    }catch{session.archiveUnavailable=true;}
+  };
+  const readRaw=(session:Session,cursor:number,maxChars:number)=>{
+    const prefix=session.archive?.chars??0;
+    let effective=Math.min(cursor,session.totalCursor);
+    if(effective>=prefix&&effective<session.baseCursor)effective=session.baseCursor;
+    let chunk="";
+    if(effective<prefix&&session.archive){
+      const bytes=Buffer.alloc(Math.min(maxChars,prefix-effective)*2);
+      let n=0;
+      while(n<bytes.length){
+        const got=fs.readSync(session.archive.fd,bytes,n,bytes.length-n,effective*2+n);
+        if(!got)throw new Error("Retained output archive could not be read.");
+        n+=got;
+      }
+      chunk=bytes.toString("utf16le");
+    }
+    const end=effective+chunk.length;
+    if(end>=session.baseCursor&&chunk.length<maxChars)
+      chunk+=session.buffer.slice(end-session.baseCursor,end-session.baseCursor+maxChars-chunk.length);
+    return {effective,chunk,next:effective+chunk.length};
+  };
+
   const removeSession = (session:Session):void => {
     if (session.resultExpiryTimer) clearTimeout(session.resultExpiryTimer);
+    disposeArchive(session);
     sessions.delete(session.id);
   };
 
@@ -244,27 +372,28 @@ export function createProcessManager({
 
   const appendOutput = (session:Session,stream:string,chunk:unknown):void => {
     const rawText = outputText(chunk);
-    const text = normalizeChunk(stream, rawText);
-
-    if (!text) {
-      return;
-    }
+    if(!rawText)return;
+    const text=session.lastStream===stream?rawText:normalizeChunk(stream,rawText);
+    session.lastStream=stream;
 
     appendBoundedTail(
       stream === "stderr" ? session.stderrState : session.stdoutState,
       rawText,
       maxBufferChars,
     );
+    (stream==="stderr"?session.stderrHash:session.stdoutHash).update(rawText,"utf16le");
     session.buffer += text;
     session.totalCursor += text.length;
     session.lastActivityAt = now();
 
     if (session.buffer.length > maxBufferChars) {
       const overflow = session.buffer.length - maxBufferChars;
+      if(session.baseCursor===0)session.head=session.buffer.slice(0,MAX_PREVIEW_HEAD_CHARS);
+      spillOutput(session,session.buffer.slice(0,overflow));
       session.buffer = session.buffer.slice(overflow);
       session.baseCursor += overflow;
-      session.droppedChars += overflow;
-      if (!session.bufferDropNotified) {
+      session.droppedChars = session.baseCursor-(session.archive?.chars??0);
+      if (session.droppedChars>0&&!session.bufferDropNotified) {
         session.bufferDropNotified = true;
         emitEvent({
           component: "process",
@@ -554,6 +683,8 @@ export function createProcessManager({
       signal: null,
       spawnError: null,
       buffer: "",
+      head:"",
+      stdoutHash:createHash("sha256"),stderrHash:createHash("sha256"),
       baseCursor: 0,
       totalCursor: 0,
       droppedChars: 0,
@@ -596,13 +727,11 @@ export function createProcessManager({
       },
     });
 
-    child.stdout?.on("data", (chunk) => {
-      appendOutput(session, "stdout", chunk);
-    });
-
-    child.stderr?.on("data", (chunk) => {
-      appendOutput(session, "stderr", chunk);
-    });
+    const stdoutDecoder=new StringDecoder("utf8"),stderrDecoder=new StringDecoder("utf8");
+    child.stdout?.on("data",chunk=>appendOutput(session,"stdout",Buffer.isBuffer(chunk)?stdoutDecoder.write(chunk):String(chunk)));
+    child.stderr?.on("data",chunk=>appendOutput(session,"stderr",Buffer.isBuffer(chunk)?stderrDecoder.write(chunk):String(chunk)));
+    child.stdout?.once("end",()=>appendOutput(session,"stdout",stdoutDecoder.end()));
+    child.stderr?.once("end",()=>appendOutput(session,"stderr",stderrDecoder.end()));
 
     child.once("error", (error) => {
       session.spawnError = error instanceof Error
@@ -710,30 +839,13 @@ export function createProcessManager({
     waitMs = 0,
   }:LogOptions) => {
     const session = getSession(processId);
-    const requestedCursor =
-      cursor === undefined || cursor === null
-        ? session.baseCursor
-        : cursor;
-
-    await waitForData(session, requestedCursor, waitMs);
-
-    const effectiveCursor = Math.max(
-      requestedCursor,
-      session.baseCursor,
-    );
-    const offset = effectiveCursor - session.baseCursor;
-    const available = session.buffer.slice(offset);
-    const chunk = available.slice(0, maxChars);
-    const nextCursor = effectiveCursor + chunk.length;
-
+    const requestedCursor=cursor??(session.archive?.chars?0:session.baseCursor);
+    await waitForData(session,requestedCursor,waitMs);
+    const {effective,chunk,next}=readRaw(session,requestedCursor,maxChars);
     return {
-      process: publicProcess(session),
-      requestedCursor,
-      effectiveCursor,
-      cursorWasDropped: requestedCursor < session.baseCursor,
-      nextCursor,
-      hasMore: nextCursor < session.totalCursor,
-      output: stripAnsiCodes ? stripAnsi(chunk) : chunk,
+      process:publicProcess(session),requestedCursor,effectiveCursor:effective,
+      cursorWasDropped:effective>requestedCursor,nextCursor:next,
+      hasMore:next<session.totalCursor,output:stripAnsiCodes?stripAnsi(chunk):chunk,
     };
   };
 
@@ -751,39 +863,58 @@ export function createProcessManager({
       if(sessions.get(session.id)===session) removeSession(session);
     },COMPLETED_RESULT_TTL_MS);
     session.resultExpiryTimer.unref?.();
-    return {processId:session.id,baseCursor:session.baseCursor,nextCursor:session.totalCursor,
-      bufferedChars:session.buffer.length,droppedChars:session.droppedChars,
-      retainedUntil:toIso(session.resultExpiresAt),retention:"memory-only; expires, evicts at capacity, or clears on runtime restart"};
+    return {processId:session.id,baseCursor:session.archive?.chars?0:session.baseCursor,nextCursor:session.totalCursor,
+      bufferedChars:session.buffer.length,archivedChars:session.archive?.chars??0,droppedChars:session.droppedChars,
+      retainedUntil:toIso(session.resultExpiresAt),retention:"temporary memory/disk; expires, evicts at capacity, or clears on runtime restart"};
   };
 
   const searchLogs = async ({processId,cursor,maxChars=8000,stripAnsiCodes=true,waitMs=0,query,maxMatches=20}:LogOptions & {query:string;maxMatches?:number}) => {
     const session=getSession(processId);
-    const requestedCursor=cursor??session.baseCursor;
+    const requestedCursor=cursor??(session.archive?.chars?0:session.baseCursor);
     await waitForData(session,requestedCursor,waitMs);
-    const effectiveCursor=Math.min(session.totalCursor,Math.max(requestedCursor,session.baseCursor));
-    let offset=effectiveCursor-session.baseCursor;
-    let remaining=maxChars;
+    let position=requestedCursor,remaining=maxChars,skipped=false,effectiveCursor=Math.min(requestedCursor,session.totalCursor);
     const matches:Array<{cursor:number;endCursor:number;text:string;textTruncated:boolean}>=[];
-    while(offset<session.buffer.length && matches.length<maxMatches && remaining>0){
-      const newline=session.buffer.indexOf("\n",offset);
-      const end=newline<0?session.buffer.length:newline+1;
-      const raw=session.buffer.slice(offset,end);
-      const line=stripAnsiCodes?stripAnsi(raw):raw;
-      const match=line.indexOf(query);
-      if(match>=0){
-        const cap=Math.min(1000,remaining);
-        const start=Math.max(0,Math.min(match-Math.floor(cap/4),line.length-cap));
-        const preview=line.slice(start,start+cap);
-        matches.push({cursor:session.baseCursor+offset,endCursor:session.baseCursor+end,
-          text:preview,textTruncated:start>0||start+preview.length<line.length});
-        remaining-=preview.length;
+    // Search pages instead of loading the entire disk archive. A bounded
+    // overlap preserves literal matches at page boundaries, including
+    // very long lines; returned cursor ranges refer to raw output.
+    let carry="",carryStart=position;
+    while(position<session.totalCursor&&matches.length<maxMatches&&remaining>0){
+      const part=readRaw(session,position,64*1024);
+      if(part.effective>position){if(position===requestedCursor)effectiveCursor=part.effective;skipped=true;carry="";carryStart=part.effective;}
+      if(!part.chunk.length)break;
+      const raw=carry+part.chunk;
+      const start=carry.length?carryStart:part.effective;
+      const final=part.next>=session.totalCursor||
+        (part.next===(session.archive?.chars??0)&&part.next<session.baseCursor);
+      let offset=0;
+      while(offset<raw.length&&matches.length<maxMatches&&remaining>0){
+        const newline=raw.indexOf("\n",offset);
+        let end=newline<0?raw.length:newline+1;
+        if(newline<0&&!final){
+          if(raw.length-offset<=4096){break;}
+          end=raw.length-Math.max(query.length+1024,2048);
+        }
+        const extendedEnd=newline<0&&!final?raw.length:end;
+        const source=raw.slice(offset,extendedEnd);
+        const line=stripAnsiCodes?stripAnsi(source):source;
+        const consumed=stripAnsiCodes?stripAnsi(raw.slice(offset,end)).length:end-offset;
+        const match=line.indexOf(query);
+        if(match>=0&&match<consumed){
+          const cap=Math.min(1000,remaining);
+          const from=Math.max(0,Math.min(match-Math.floor(cap/4),line.length-cap));
+          const preview=line.slice(from,from+cap);
+          matches.push({cursor:start+offset,endCursor:start+end,text:preview,textTruncated:from>0||from+preview.length<line.length||newline<0&&!final});
+          remaining-=preview.length;
+        }
+        offset=end;
       }
-      offset=end;
+      if(matches.length>=maxMatches||remaining<=0){
+        position=start+offset;break;
+      }
+      carry=raw.slice(offset);carryStart=start+offset;position=part.next;
     }
-    const nextCursor=session.baseCursor+offset;
     return {process:publicProcess(session),requestedCursor,effectiveCursor,
-      cursorWasDropped:requestedCursor<session.baseCursor,nextCursor,
-      hasMore:nextCursor<session.totalCursor,query,matches};
+      cursorWasDropped:skipped,nextCursor:position,hasMore:position<session.totalCursor,query,matches};
   };
 
   const waitForExit = async ({processId,waitMs=0}:WaitOptions):Promise<PublicProcess> => {
@@ -792,18 +923,44 @@ export function createProcessManager({
       throw new Error("Süreç bekleme süresi geçersiz.");
     }
     if (session.running && waitMs > 0) {
-      await Promise.race([
-        session.exitPromise,
-        new Promise((resolve) => setTimeout(resolve, waitMs)),
-      ]);
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try{await Promise.race([session.exitPromise,new Promise(resolve=>{timer=setTimeout(resolve,waitMs);})]);}
+      finally{if(timer)clearTimeout(timer);}
     }
     return publicProcess(session);
+  };
+
+  // An explicit retained baseline is optional. A contiguous changed span
+  // is cheap to compute, and includes any unchanged text between multiple
+  // edits. Never invent a diff from a stream whose beginning is unavailable.
+  const compareOutput=({processId,baselineProcessId,maxChars=8000}:{processId:string;baselineProcessId:string;maxChars?:number})=>{
+    const current=getSession(processId);
+    const baseline=sessions.get(baselineProcessId);
+    if(!baseline||baseline.running||current.running||baseline.resultExpiresAt!==undefined&&baseline.resultExpiresAt<=now())
+      return {available:false,reason:"Retained completed baseline unavailable."};
+    if([current.stdoutState,current.stderrState,baseline.stdoutState,baseline.stderrState].some(state=>state.droppedChars>0))
+      return {available:false,reason:"A complete individual stream is unavailable for comparison; chronological retained output remains readable by cursor."};
+    const span=(before:string,after:string)=>{
+      let start=0,end=0;
+      const shared=Math.min(before.length,after.length);
+      while(start<shared&&before.charCodeAt(start)===after.charCodeAt(start))start++;
+      while(end<shared-start&&before.charCodeAt(before.length-1-end)===after.charCodeAt(after.length-1-end))end++;
+      const removed=before.slice(start,before.length-end),added=after.slice(start,after.length-end);
+      const oldPreview=previewOutput(removed,maxChars),newPreview=previewOutput(added,maxChars);
+      return {unchanged:removed.length===0&&added.length===0,startCursor:start,unchangedSuffixChars:end,
+        removedChars:removed.length,addedChars:added.length,removed:oldPreview.value,added:newPreview.value,
+        removedOmittedChars:oldPreview.omittedChars,addedOmittedChars:newPreview.omittedChars};
+    };
+    return {available:true,baselineProcessId,baselineExitCode:baseline.exitCode,exitCode:current.exitCode,
+      stdout:span(baseline.stdoutState.value,current.stdoutState.value),
+      stderr:span(baseline.stderrState.value,current.stderrState.value)};
   };
 
   const snapshotOutput = ({
     processId,
     maxChars = DEFAULT_READ_MAX_CHARS,
     stripAnsiCodes = true,
+    preview="head_tail",
   }:SnapshotOptions) => {
     const session = getSession(processId);
     if (!Number.isInteger(maxChars) || maxChars < 1) {
@@ -814,24 +971,26 @@ export function createProcessManager({
       session.stdoutState.value,
       session.stdoutState.droppedChars,
       maxChars,
-      stripAnsiCodes,
+      stripAnsiCodes,preview,session.stdoutState.head,
     );
     const stderr = boundedSnapshot(
       session.stderrState.value,
       session.stderrState.droppedChars,
       maxChars,
-      stripAnsiCodes,
+      stripAnsiCodes,preview,session.stderrState.head,
     );
     const combined = boundedSnapshot(
       session.buffer,
-      session.droppedChars,
+      session.baseCursor,
       maxChars,
-      stripAnsiCodes,
+      stripAnsiCodes,preview,session.head,
     );
 
     return {
       process: publicProcess(session),
       nextCursor: session.totalCursor,
+      outputHash:createHash("sha256").update(JSON.stringify([session.stdoutHash.copy().digest("hex"),
+        session.stderrHash.copy().digest("hex"),session.exitCode,session.signal,Boolean(session.spawnError)])).digest("hex"),
       stdout: stdout.value,
       stderr: stderr.value,
       combinedOutput: combined.value,
@@ -960,6 +1119,7 @@ export function createProcessManager({
         }),
       ),
     ]);
+    for(const session of sessions.values())disposeArchive(session);
   };
 
   return Object.freeze({
@@ -971,6 +1131,7 @@ export function createProcessManager({
     retainCompletedOutput,
     waitForExit,
     snapshotOutput,
+    compareOutput,
     stop,
     findByPort,
     shutdown,

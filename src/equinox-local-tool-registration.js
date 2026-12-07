@@ -101,9 +101,9 @@ export function normalizeInvocationOutcome(result, operation, input) {
     const outcome = info.state === "not_dispatched" ? "reported_failure" : info.state === "action_completed" ? "returned" : info.state;
     // Keep legacy JSON fields, MCP media, error flag and text contract. Only
     // annotate known result states, without wrapping arbitrary page contents.
-    if (first && payload && body.length < 110_000) {
+    if (first && payload && body.length < 980_000) {
         const updated = JSON.stringify({ ...payload, harnessOutcome: info }) + suffix;
-        if (updated.length <= 120_000) {
+        if (updated.length <= 990_000) {
             const content = blocks.map((block, i) => i === index ? { ...block, text: updated } : block);
             const structured = value.structuredContent;
             return { result: { ...value, content, ...(structured?.text === original ? { structuredContent: { ...structured, text: updated } } : {}) }, outcome };
@@ -125,7 +125,7 @@ export function recoveryReceipt(result, operation) {
     if (!Array.isArray(blocks))
         return;
     const raw = blocks.find(block => block?.type === "text" && typeof block.text === "string")?.text;
-    if (typeof raw !== "string" || raw.length > 120_000)
+    if (typeof raw !== "string" || raw.length > 990_000)
         return;
     try {
         const data = JSON.parse(raw.split("\n\n[Equinox Local · Turn Budget]")[0]);

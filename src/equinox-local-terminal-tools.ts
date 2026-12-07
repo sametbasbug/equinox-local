@@ -17,6 +17,7 @@ type ManagedProcess = {
 type ProcessSnapshot = {
   process: ManagedProcess;
   nextCursor?: number;
+  outputHash?:string;
   stdout?: string; stderr?: string; combinedOutput?: string;
   stdoutTruncated?: boolean;stderrTruncated?: boolean;combinedOutputTruncated?: boolean;
   stdoutDroppedChars?: number;stderrDroppedChars?: number;combinedOutputDroppedChars?: number;
@@ -28,9 +29,10 @@ type ProcessOwner = {
     purpose: string;env: Record<string, string>;label: string;expectedPorts: number[];
   }) => Promise<ManagedProcess>;
   waitForExit: (options: {processId: string;waitMs: number}) => Promise<unknown>;
-  snapshotOutput: (options: {processId: string;maxChars: number;stripAnsiCodes: boolean}) => ProcessSnapshot;
+  snapshotOutput: (options: {processId: string;maxChars: number;stripAnsiCodes: boolean;preview?:"head_tail"|"head"|"tail"}) => ProcessSnapshot;
   stop: (options: {processId: string;remove: boolean}) => Promise<unknown>;
   retainCompletedOutput: (processId:string) => unknown;
+  compareOutput?:(options:{processId:string;baselineProcessId:string;maxChars:number})=>{available:boolean;reason?:string;[key:string]:unknown};
 };
 type TerminalManager = {
   start: (options: {
@@ -50,6 +52,9 @@ type TerminalToolArguments = {
   wait_ms: number;
   max_output_chars: number;
   retain_output: boolean;
+  output_mode?:"head_tail"|"head"|"tail";
+  if_output_hash?:string;
+  compare_to_process_id?:string;
   detail?: "compact" | "full";
   session_id: string;
   cursor?: number | undefined;
@@ -139,9 +144,9 @@ export function registerTerminalTools({
   const terminalJsonResult = (value: unknown): unknown => textResult(JSON.stringify(value));
   // A compact successful receipt keeps the actual stdout/stderr, recovery ID
   // and cursor, but omits the redundant interleaved copy and empty flags.
-  // Full diagnostics remain available explicitly and on failed executions.
+  // Full stream diagnostics remain available explicitly; compact failures retain stderr, exit and error evidence without duplicate combined text.
   const execJsonResult=(value:Record<string,unknown>,detail:"compact"|"full")=>{
-    if(detail==="full"||value.ok!==true)return terminalJsonResult(value);
+    if(detail==="full")return terminalJsonResult(value);
     const compact={...value};
     delete compact.combinedOutput;
     if(compact.combinedOutputTruncated!==true)delete compact.combinedOutputTruncated;
@@ -156,14 +161,15 @@ export function registerTerminalTools({
   };
   // Fit the actual escaped JSON before the generic transport can clip it.
   // Snapshot truncation metadata then describes the real returned preview.
-  const transportSnapshot = (processId:string,maxChars:number):ProcessSnapshot=>{
+  const transportSnapshot = (processId:string,maxChars:number,preview:"head_tail"|"head"|"tail",detail:"compact"|"full"):ProcessSnapshot=>{
     let cap=maxChars;
-    let result=processManager.snapshotOutput({processId,maxChars:cap,stripAnsiCodes:true});
-    while(JSON.stringify(result).length>95_000&&cap>1){
-      cap=Math.max(1,Math.floor(cap/2));
-      result=processManager.snapshotOutput({processId,maxChars:cap,stripAnsiCodes:true});
+    for(;;){
+      const result=processManager.snapshotOutput({processId,maxChars:cap,stripAnsiCodes:true,preview});
+      const sized={...result};
+      if(detail!=="full")delete sized.combinedOutput;
+      if(JSON.stringify(sized).length<=950_000||cap<=1)return result;
+      cap=Math.max(1,Math.floor(cap*0.8));
     }
-    return result;
   };
   const recordTerminalExecEvent = async (projectId: string, state: "running" | "completed", snapshot: ProcessSnapshot, durationMs: number): Promise<void> => {
     if (typeof recordEvent !== "function") return;
@@ -201,9 +207,12 @@ export function registerTerminalTools({
         cwd: z.string().default(".").describe("Proje köküne göre göreli başlangıç klasörü"),
         wait_ms: z.number().int().min(0).max(120_000).default(30_000)
           .describe("Bu çağrıda tamamlanma için beklenecek süre. Süre dolarsa komut öldürülmez; managed process olarak devam eder."),
-        max_output_chars: z.number().int().min(1_000).max(200_000).default(40_000),
-        retain_output: z.boolean().default(false).describe("Keep completed output in the bounded process buffer even if not truncated; truncated output is retained automatically."),
-        detail:z.enum(["compact","full"]).default("compact").describe("Compact success receipts omit duplicate stream output and routine metadata; full keeps the original diagnostic receipt."),
+        max_output_chars: z.number().int().min(1_000).max(500_000).default(8000).describe("Requested preview characters per stream; the escaped receipt has a separate 950k character transport ceiling."),
+        retain_output: z.boolean().default(false).describe("Retain completed output by process ID even if the preview fits. Truncated output is retained automatically."),
+        output_mode:z.enum(["head_tail","head","tail"]).default("head_tail").describe("Preview both ends by default, or request only the beginning or end. Use process_logs to recover omitted output."),
+        compare_to_process_id:z.string().min(1).max(80).optional().describe("Execute normally and return changed contiguous spans against a completed retained baseline. If the baseline or complete streams are unavailable, return the normal preview instead."),
+        if_output_hash:z.string().regex(/^[a-f0-9]{64}$/u).optional().describe("Execute normally; if the completed successful output and exit status match a previous outputHash, return only an unchanged receipt. Never skip command execution."),
+        detail:z.enum(["compact","full"]).default("compact").describe("Compact receipts omit duplicate stream output and routine metadata; full includes interleaved and separate previews."),
       },
       annotations: {
         title: "Terminal komutu çalıştır",
@@ -213,7 +222,7 @@ export function registerTerminalTools({
         openWorldHint: true,
       },
     },
-    async ({ command, shell = finiteDefaultShell, cwd, wait_ms, max_output_chars, retain_output,detail="compact" }) => {
+    async ({ command, shell = finiteDefaultShell, cwd, wait_ms, max_output_chars, retain_output,output_mode="head_tail",if_output_hash,compare_to_process_id,detail="compact" }) => {
       try {
         if (!agentAccess.terminal) {
           throw new Error("Terminal erişimi Control Center'da kapalı.");
@@ -260,7 +269,7 @@ export function registerTerminalTools({
           processId: processInfo.processId,
           waitMs: wait_ms,
         });
-        const snapshot = transportSnapshot(processInfo.processId,max_output_chars);
+        const snapshot = transportSnapshot(processInfo.processId,max_output_chars,output_mode,detail);
         const running = snapshot.process.running;
         const durationMs = Math.max(0, now() - startedAt);
         await recordTerminalExecEvent(
@@ -297,7 +306,17 @@ export function registerTerminalTools({
           },detail);
         }
 
-        const shouldRetain = retain_output || snapshot.stdoutTruncated || snapshot.stderrTruncated || snapshot.combinedOutputTruncated;
+        const unchanged=Boolean(if_output_hash&&snapshot.outputHash===if_output_hash&&!snapshot.process.spawnError&&snapshot.process.exitCode===0);
+        let comparison:ReturnType<NonNullable<ProcessOwner["compareOutput"]>>|undefined;
+        if(compare_to_process_id&&!unchanged&&snapshot.process.exitCode===0&&processManager.compareOutput){
+          let cap=max_output_chars;
+          for(;;){
+            comparison=processManager.compareOutput({processId:snapshot.process.processId,baselineProcessId:compare_to_process_id,maxChars:cap});
+            if(JSON.stringify(comparison).length<=900_000||cap<=1)break;
+            cap=Math.max(1,Math.floor(cap*0.8));
+          }
+        }
+        const shouldRetain = retain_output || Boolean(comparison?.available) || snapshot.stdoutTruncated || snapshot.stderrTruncated || snapshot.combinedOutputTruncated;
         const outputRef = shouldRetain ? processManager.retainCompletedOutput(snapshot.process.processId) : null;
         if (!shouldRetain) await processManager.stop({
           processId: snapshot.process.processId,
@@ -314,10 +333,14 @@ export function registerTerminalTools({
           projectName,
           initialCwd: resolvedCwd,
           durationMs,
+          outputHash:snapshot.outputHash,
+          ...(unchanged?{unchanged:true}:{}),
+          ...(comparison?{comparison}:{}),
           ...(outputRef ? {outputRef,outputHint:"Use process_logs with outputRef.processId, cursor and optional literal query. Retention is bounded; already dropped output cannot be recovered."} : {}),
           exitCode: snapshot.process.exitCode,
           signal: snapshot.process.signal,
           spawnError: snapshot.process.spawnError,
+          ...(!unchanged&&!comparison?.available?{
           stdout: snapshot.stdout,
           stderr: snapshot.stderr,
           combinedOutput: snapshot.combinedOutput,
@@ -327,6 +350,7 @@ export function registerTerminalTools({
           stdoutDroppedChars: snapshot.stdoutDroppedChars,
           stderrDroppedChars: snapshot.stderrDroppedChars,
           combinedOutputDroppedChars: snapshot.combinedOutputDroppedChars,
+          }:{}),
         },detail);
       } catch (error) {
         return errorResult(error);
