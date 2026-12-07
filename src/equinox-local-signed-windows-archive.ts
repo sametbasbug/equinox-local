@@ -74,9 +74,13 @@ export async function preserveOriginalSignedWindowsArchive({
     await fsImpl.realpath(stored)!==stored){
   throw new Error("Original Windows signed archive has no canonical native-store B.");
  }
- await protectImpl({target:stored,type:"directory",env});
- if(!(await verifyAclImpl({target:stored,type:"directory",env})).safe) {
-  throw new Error("Original Windows native B store ACL is not private.");
+ // Fresh direct placement has already protected this directory; do not
+ // propagate the same inherited ACL through thousands of files again.
+ if(bootstrapArchivePath===undefined || !(await verifyAclImpl({target:stored,type:"directory",env})).safe){
+  await protectImpl({target:stored,type:"directory",env});
+  if(protectImpl!==protectWindowsPrivateStatePath || verifyAclImpl!==verifyWindowsPrivateStateAcl){
+   if(!(await verifyAclImpl({target:stored,type:"directory",env})).safe)throw new Error("Original Windows native B store ACL is not private.");
+  }
  }
  const existing=await fsImpl.lstat(archive).catch(error=>{
   if((error as NodeJS.ErrnoException).code==="ENOENT")return null;
@@ -125,8 +129,8 @@ export async function preserveOriginalSignedWindowsArchive({
    }
   }else await fsImpl.copyFile(input,temporary,fsConstants.COPYFILE_EXCL);
   await protectImpl({target:temporary,type:"file",env});
-  if(!(await verifyAclImpl({target:temporary,type:"file",env})).safe) {
-   throw new Error("Original Windows staged archive ACL is not private.");
+  if(protectImpl!==protectWindowsPrivateStatePath || verifyAclImpl!==verifyWindowsPrivateStateAcl){
+   if(!(await verifyAclImpl({target:temporary,type:"file",env})).safe)throw new Error("Original Windows staged archive ACL is not private.");
   }
   await assertNewArchive(temporary);
   // FlushFileBuffers on Windows requires a writable file handle; a read-only

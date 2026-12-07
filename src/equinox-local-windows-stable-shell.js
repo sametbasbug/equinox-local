@@ -206,11 +206,11 @@ export async function assertWindowsStableShellOwnedByRelease({ releaseDir, progr
 export async function synchronizeFreshWindowsShell({ releaseDir, programRoot, fsImpl = fs } = {}) {
     if (typeof releaseDir !== "string" || typeof programRoot !== "string")
         throw new Error("Windows stable shell paths are required.");
-    const { sourceSnapshot } = await verifiedReleaseShell(releaseDir, { fsImpl });
     try {
         const existing = await fsImpl.lstat(programRoot);
         if (!existing.isDirectory() || existing.isSymbolicLink())
             throw new Error("Existing Windows stable shell root is unsafe.");
+        const { sourceSnapshot } = await verifiedReleaseShell(releaseDir, { fsImpl });
         const existingSnapshot = await snapshotWindowsStableShellTree(programRoot, { fsImpl, ignoreLegacyCache: true });
         if (!sameWindowsStableShellTree(sourceSnapshot, existingSnapshot))
             throw new Error("Existing Windows stable shell does not match the verified release.");

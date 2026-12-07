@@ -76,9 +76,9 @@ case "$ARCH" in
 esac
 
 # Same original pinned signed Main archive verifier used by PowerShell.
-MAIN_VERIFY_URL="https://local.sametbasbug.dev/downloads/updates/install-main-verify-v2.mjs"
-MAIN_VERIFY_SHA256="3c6ff7223d1263aba55b0957bc1d0e214cd4e6b384ef84eec45d585926daa622"
-MAIN_VERIFY_BYTES=10530
+MAIN_VERIFY_URL="https://local.sametbasbug.dev/downloads/updates/install-main-verify-v3.mjs"
+MAIN_VERIFY_SHA256="17afc0ca0d001aadf05c9b34c54b9f0d5b5e88d18bd9d79fd3f9934e2bd75777"
+MAIN_VERIFY_BYTES=11204
 MAIN_NODE_VERSION="26.14.0"
 case "$TARGET" in
   darwin-arm64)
@@ -311,7 +311,7 @@ REINSTALL_NEW_INSTALL_STARTED=true
 # silently returned success without executing its entrypoint. Require the
 # exact signed SHA/version/target completion receipt before retiring A.
 fresh_completion="$(/usr/bin/env -i HOME="$HOME_DIR" USER="$CURRENT_USER" LOGNAME="$CURRENT_USER" \
-  TMPDIR="/private/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+  TMPDIR="/private/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" EQUINOX_LOCAL_INSTALLER_TIMINGS=1 \
   "$MAIN_NODE" "$MAIN_INSTALLER" --install-main-fresh \
   --mac-installer-context "$REINSTALL_CONTEXT" \
   --signed-pointer-file "$MAIN_POINTER" --archive "$MAIN_ARCHIVE")" ||

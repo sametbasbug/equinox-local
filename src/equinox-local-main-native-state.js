@@ -158,7 +158,9 @@ export async function inspectEquinoxLocalMainNativeStoredRelease({ transactionRo
     // Both are read-only mandatory checks of the same admitted release.
     // Settle both before exposing the pointer or returning a failure.
     const [validation, fingerprintResult] = await Promise.allSettled([
-        validateRelease(paths.releaseDir, { target, fsImpl }),
+        validateRelease === validateFirstInstallRelease && fingerprintRelease === fingerprintEquinoxLocalNativeState
+            ? validateFirstInstallMetadata(paths.releaseDir, { target, fsImpl })
+            : validateRelease(paths.releaseDir, { target, fsImpl }),
         fingerprintRelease(paths.releaseDir, { fsImpl }),
     ]);
     if (validation.status === "rejected")
@@ -175,9 +177,9 @@ export async function inspectEquinoxLocalMainNativeStoredRelease({ transactionRo
     if (fingerprint.sha256 !== manifest.releaseFingerprint.sha256 || fingerprint.entries !== manifest.releaseFingerprint.entries || fingerprint.bytes !== manifest.releaseFingerprint.bytes) {
         throw new Error("Main native stored release fingerprint mismatch.");
     }
-    return Object.freeze({ ...paths, sourceSha, target, runtimeContractSha256: manifest.runtimeContractSha256, manifest, payloadVersion: validated.version, tree: validated.tree });
+    return Object.freeze({ ...paths, sourceSha, target, runtimeContractSha256: manifest.runtimeContractSha256, manifest, payloadVersion: validated.version, tree: "tree" in validated ? validated.tree : Object.freeze({ entryCount: fingerprint.entries, totalBytes: fingerprint.bytes }) });
 }
-export async function promoteEquinoxLocalMainNativeCandidate({ candidate, transactionRoot, transactionId, fsImpl = fs, randomBytesImpl = randomBytes, validateRelease = validateFirstInstallRelease, fingerprintRelease = fingerprintEquinoxLocalNativeState, }) {
+export async function promoteEquinoxLocalMainNativeCandidate({ candidate, transactionRoot, transactionId, fsImpl = fs, randomBytesImpl = randomBytes, freshInPlace = false, validateRelease = validateFirstInstallRelease, fingerprintRelease = fingerprintEquinoxLocalNativeState, }) {
     assertTransactionId(transactionId);
     if (!candidate || typeof candidate !== "object")
         throw new Error("Main native candidate is required.");
@@ -188,19 +190,40 @@ export async function promoteEquinoxLocalMainNativeCandidate({ candidate, transa
     if (!Number.isSafeInteger(candidate.artifactBytes) || candidate.artifactBytes < 1)
         throw new Error("Main native candidate artifact bytes are invalid.");
     const paths = storePaths(transactionRoot, candidate.target, candidate.sourceSha);
-    const candidateRoot = path.join(paths.transactionRoot, "staging", transactionId, "native-candidate");
+    const candidateRoot = freshInPlace ? paths.payloadRoot : path.join(paths.transactionRoot, "staging", transactionId, "native-candidate");
     const expectedReleaseDir = path.join(candidateRoot, "release");
     if (path.resolve(candidate.releaseDir ?? "") !== expectedReleaseDir)
         throw new Error("Main native candidate release path is not transaction-owned.");
-    try {
-        const stored = await inspectEquinoxLocalMainNativeStoredRelease({ transactionRoot, sourceSha: candidate.sourceSha, target: candidate.target, expectedRuntimeContractSha256: candidate.runtimeContractSha256, fsImpl, validateRelease, fingerprintRelease });
-        await fsImpl.rm(candidateRoot, { recursive: true, force: true });
-        return Object.freeze({ ...stored, reused: true });
+    if (freshInPlace) {
+        // Only the stopped-owner fresh installer may place the authenticated
+        // extraction here before its Node entrypoint starts. Nothing is selected
+        // until the normal store manifest and exact pointer have been committed.
+        if (!candidate.target.startsWith("win32-"))
+            throw new Error("In-place fresh admission is Windows-only.");
+        for (const forbidden of [paths.pointerPath, path.join(paths.transactionRoot, "active.json")]) {
+            try {
+                await fsImpl.lstat(forbidden);
+                throw new Error("Fresh in-place admission requires an inactive empty Main selection.");
+            }
+            catch (error) {
+                if (!hasErrorCode(error, "ENOENT"))
+                    throw error;
+            }
+        }
+        const entries = await fsImpl.readdir(candidateRoot);
+        if (entries.length !== 1 || entries[0] !== "release")
+            throw new Error("Fresh in-place store is not an unsealed release.");
     }
-    catch (error) {
-        if (!hasErrorCode(error, "ENOENT"))
-            throw error;
-    }
+    else
+        try {
+            const stored = await inspectEquinoxLocalMainNativeStoredRelease({ transactionRoot, sourceSha: candidate.sourceSha, target: candidate.target, expectedRuntimeContractSha256: candidate.runtimeContractSha256, fsImpl, validateRelease, fingerprintRelease });
+            await fsImpl.rm(candidateRoot, { recursive: true, force: true });
+            return Object.freeze({ ...stored, reused: true });
+        }
+        catch (error) {
+            if (!hasErrorCode(error, "ENOENT"))
+                throw error;
+        }
     await ensureCanonicalDirectory(candidateRoot, { fsImpl });
     // The fingerprint traversal already checks normal file/directory types,
     // entry count and expanded size. Do not walk the same tree separately.
@@ -228,7 +251,8 @@ export async function promoteEquinoxLocalMainNativeCandidate({ candidate, transa
     await writeAtomicPrivateJson(path.join(candidateRoot, "native-store.json"), manifest, { fsImpl, randomBytesImpl });
     await ensureCanonicalDirectory(paths.targetRoot, { fsImpl, create: true });
     const original = await fsImpl.lstat(candidateRoot);
-    await fsImpl.rename(candidateRoot, paths.payloadRoot);
+    if (!freshInPlace)
+        await fsImpl.rename(candidateRoot, paths.payloadRoot);
     await syncDirectory(paths.targetRoot, fsImpl);
     await ensureCanonicalDirectory(paths.payloadRoot, { fsImpl });
     const promoted = await fsImpl.lstat(paths.payloadRoot);

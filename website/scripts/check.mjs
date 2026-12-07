@@ -191,7 +191,7 @@ await assertCopied('reviewer');
 // The published Main installer, Control Center handoff and verifier MUST be
 // precisely the same tracked originals. A stale site copy would reinstall
 // Stable or yield a verifier-404 even when the canonical source is correct.
-for (const filename of ['install-equinox-local.sh','install-equinox-local.ps1','install-main-verify.mjs','install-main-verify-v2.mjs']) {
+for (const filename of ['install-equinox-local.sh','install-equinox-local.ps1','install-main-verify.mjs','install-main-verify-v2.mjs','install-main-verify-v3.mjs']) {
   const source = await fs.readFile(path.join('..','scripts',filename));
   const published = await fs.readFile(path.join(root,'downloads','updates',filename));
   if (!source.equals(published)) throw new Error(`public Main installer/verifier differs from canonical scripts/${filename}`);
@@ -201,11 +201,13 @@ if (verifySource.length !== 9728 || crypto.createHash('sha256').update(verifySou
     '7a34d70e65c5b641c63baba1b5bd00f6b64ab9237d47f01fabce67702c4f99a5') {
   throw new Error('legacy native Main verifier changed; previously shipped installers still pin these bytes');
 }
-const progressVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v2.mjs'));
+const previousVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v2.mjs'));
+if(previousVerifier.length!==10530 || crypto.createHash('sha256').update(previousVerifier).digest('hex')!=='3c6ff7223d1263aba55b0957bc1d0e214cd4e6b384ef84eec45d585926daa622')throw new Error('Previously pinned progress verifier changed');
+const progressVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v3.mjs'));
 const progressDigest = crypto.createHash('sha256').update(progressVerifier).digest('hex');
 const bashInstaller = await fs.readFile(path.join(root,'downloads','updates','install-equinox-local.sh'),'utf8');
 const psInstaller = await fs.readFile(path.join(root,'downloads','updates','install-equinox-local.ps1'),'utf8');
-if (!bashInstaller.includes('install-main-verify-v2.mjs') || !psInstaller.includes('install-main-verify-v2.mjs') ||
+if (!bashInstaller.includes('install-main-verify-v3.mjs') || !psInstaller.includes('install-main-verify-v3.mjs') ||
     !bashInstaller.includes(`MAIN_VERIFY_SHA256="${progressDigest}"`) || !psInstaller.includes(`$MainVerifySha256 = '${progressDigest}'`) ||
     !bashInstaller.includes(`MAIN_VERIFY_BYTES=${progressVerifier.length}\n`) || !psInstaller.includes(`$MainVerifyBytes = ${progressVerifier.length}\n`)) {
   throw new Error('public progress verifier does not match both installer pins');

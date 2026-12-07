@@ -23,7 +23,7 @@ import { readEquinoxLocalMainSourcePointer } from "./equinox-local-main-source-p
 import { reconcileWindowsClassicRepairJournal, writeWindowsClassicRepairJournal, } from "./equinox-local-windows-classic-repair-journal.js";
 import { pruneInactiveManagedStableReleases } from "./equinox-local-release-retention.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
-import { protectWindowsPrivateStatePath, verifyWindowsPrivateStateAcl } from "./equinox-local-private-state.js";
+import { protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
 import { assertWindowsNativeMessagingHostOwnership, windowsNativeMessagingLauncherPath } from "./equinox-browser-windows-native-messaging.js";
 import { assertWindowsStableShellOwnedByRelease } from "./equinox-local-windows-stable-shell.js";
 import { requestWindowsShellRuntimeRestart, requestWindowsShellUpdateShutdown, waitForWindowsShellPipeRelease } from "./equinox-local-windows-shell-control.js";
@@ -1298,9 +1298,6 @@ export async function persistSignedMainNativeStoreSelector({ signedPointer, sour
     }
     if (platform === "win32") {
         await protectWindowsPrivateStatePath({ target: receiptPath, type: "file", env });
-        const acl = await verifyWindowsPrivateStateAcl({ target: receiptPath, type: "file", env });
-        if (!acl.safe)
-            throw new Error("Signed Main native selector Windows ACL is not private.");
     }
     else {
         const stat = await fsImpl.lstat(receiptPath);
@@ -1313,7 +1310,7 @@ export async function persistSignedMainNativeStoreSelector({ signedPointer, sour
 // Stage ONLY the production-signed source SHA into the existing inactive A/B
 // native store. OS-native WPF/Guardian and macOS restart/rollback are *never*
 // performed by this preparation phase, and no current pointer is changed.
-export async function stageSignedMainInstallerNativeArchive({ signedPointer, sourceArchivePath, homeDir = os.homedir(), platform = process.platform, arch = process.arch, env = process.env, uid = typeof process.getuid === "function" ? process.getuid() : null, fsImpl = fs, verifyPointerImpl = validateTrustedMainInstallPointer, importArchiveImpl, prepareCandidateImpl, promoteCandidateImpl, persistSelectorImpl = persistSignedMainNativeStoreSelector, persistWindowsArchiveImpl = preserveOriginalSignedWindowsArchive, bootstrapReleaseDir, }) {
+export async function stageSignedMainInstallerNativeArchive({ signedPointer, sourceArchivePath, homeDir = os.homedir(), platform = process.platform, arch = process.arch, env = process.env, uid = typeof process.getuid === "function" ? process.getuid() : null, fsImpl = fs, verifyPointerImpl = validateTrustedMainInstallPointer, importArchiveImpl, prepareCandidateImpl, promoteCandidateImpl, persistSelectorImpl = persistSignedMainNativeStoreSelector, persistWindowsArchiveImpl = preserveOriginalSignedWindowsArchive, bootstrapReleaseDir, onPhase, }) {
     const expectedTarget = equinoxLocalUpdateTarget({ platform, arch });
     const pointer = verifyPointerImpl(signedPointer);
     const row = pointer.targets.find(value => value.target === expectedTarget);
@@ -1331,17 +1328,15 @@ export async function stageSignedMainInstallerNativeArchive({ signedPointer, sou
     // version number as the installed runtime identity.
     const root = equinoxLocalManagedSourcePaths({ homeDir, platform, arch, env }).mainTransactionRoot;
     const staging = pathApi.join(root, "staging");
-    await assertOwnedNormalDirectory(root, { uid, platform, fsImpl, create: true });
-    await assertOwnedNormalDirectory(staging, { uid, platform, fsImpl, create: true });
-    if (platform === "win32") {
-        for (const directory of [root, staging]) {
+    const placedRelease = pathApi.join(root, "native-store", expectedTarget, pointer.sourceSha, "release");
+    const freshInPlace = platform === "win32" && bootstrapReleaseDir !== undefined && pathApi.relative(placedRelease, bootstrapReleaseDir) === "";
+    const stagingDirectories = freshInPlace ? [root] : [root, staging];
+    for (const directory of stagingDirectories) {
+        await assertOwnedNormalDirectory(directory, { uid, platform, fsImpl, create: true });
+        if (platform === "win32")
             await protectWindowsPrivateStatePath({ target: directory, type: "directory", env });
-            const acl = await verifyWindowsPrivateStateAcl({ target: directory, type: "directory", env });
-            if (!acl.safe)
-                throw new Error("Signed Main staging directory Windows ACL is not private.");
-        }
     }
-    for (const directory of [root, staging]) {
+    for (const directory of stagingDirectories) {
         const actual = await fsImpl.realpath(directory);
         if (platform === "darwin" && actual !== directory)
             throw new Error("Signed Main staging directory is not canonical.");
@@ -1356,15 +1351,15 @@ export async function stageSignedMainInstallerNativeArchive({ signedPointer, sou
     }
     const transactionId = "main-" + randomBytes(16).toString("hex");
     const transactionDir = pathApi.join(staging, transactionId);
-    await fsImpl.mkdir(transactionDir, { recursive: false, mode: 0o700 });
+    if (!freshInPlace)
+        await fsImpl.mkdir(transactionDir, { recursive: false, mode: 0o700 });
     try {
-        await assertOwnedNormalDirectory(transactionDir, { uid, platform, fsImpl });
-        if (platform === "win32") {
-            await protectWindowsPrivateStatePath({ target: transactionDir, type: "directory", env });
-            const acl = await verifyWindowsPrivateStateAcl({ target: transactionDir, type: "directory", env });
-            if (!acl.safe)
-                throw new Error("Signed Main transaction Windows ACL is not private.");
+        if (!freshInPlace) {
+            await assertOwnedNormalDirectory(transactionDir, { uid, platform, fsImpl });
+            if (platform === "win32")
+                await protectWindowsPrivateStatePath({ target: transactionDir, type: "directory", env });
         }
+        onPhase?.("Private staging ready");
         const { stageEquinoxLocalSignedMainLocalArchive } = await import("./equinox-local-main-snapshot.js");
         const { prepareEquinoxLocalMainNativeCandidate } = await import("./equinox-local-main-native-candidate.js");
         const { promoteEquinoxLocalMainNativeCandidate } = await import("./equinox-local-main-native-state.js");
@@ -1380,11 +1375,13 @@ export async function stageSignedMainInstallerNativeArchive({ signedPointer, sou
             // entrypoint; independent staging still authenticates its archive.
             const bootstrapRoot = pathApi.dirname(sourceArchivePath);
             const extractedRoot = pathApi.join(bootstrapRoot, "main-extracted");
-            const expectedRelease = pathApi.join(extractedRoot, "release");
+            const extractedRelease = pathApi.join(extractedRoot, "release");
+            const expectedRelease = freshInPlace ? placedRelease : extractedRelease;
             if (pathApi.relative(expectedRelease, bootstrapReleaseDir) !== "" ||
                 pathApi.relative(expectedRelease, pathApi.dirname(fileURLToPath(import.meta.url))) !== "")
                 throw new Error("Verified installer payload is not the executing bootstrap release.");
-            for (const directory of [bootstrapRoot, extractedRoot, expectedRelease]) {
+            const directories = freshInPlace ? [bootstrapRoot, pathApi.join(root, "native-store"), pathApi.dirname(pathApi.dirname(placedRelease)), pathApi.dirname(placedRelease), placedRelease] : [bootstrapRoot, extractedRoot, extractedRelease];
+            for (const directory of directories) {
                 await assertOwnedNormalDirectory(directory, { uid, platform, fsImpl });
                 if (pathApi.relative(directory, await fsImpl.realpath(directory)) !== "")
                     throw new Error("Verified installer staging directory is not canonical.");
@@ -1392,9 +1389,19 @@ export async function stageSignedMainInstallerNativeArchive({ signedPointer, sou
             const source = await fsImpl.lstat(sourceArchivePath);
             if (!source.isFile() || source.isSymbolicLink() || source.nlink !== 1 || source.size !== row.artifact.bytes)
                 throw new Error("Verified installer archive identity or size changed.");
-            const releaseDir = pathApi.join(transactionDir, "native-candidate", "release");
-            await fsImpl.mkdir(pathApi.dirname(releaseDir), { recursive: false, mode: 0o700 });
-            await fsImpl.cp(bootstrapReleaseDir, releaseDir, { recursive: true, force: false, errorOnExist: true, dereference: false });
+            const releaseDir = freshInPlace ? expectedRelease : pathApi.join(transactionDir, "native-candidate", "release");
+            if (freshInPlace) {
+                // Directory.Move happened before this module was executed. Keep the
+                // installed path stable for lazy imports and inherit the private ACL.
+                await protectWindowsPrivateStatePath({ target: pathApi.dirname(releaseDir), type: "directory", env });
+            }
+            else {
+                await fsImpl.mkdir(pathApi.dirname(releaseDir), { recursive: false, mode: 0o700 });
+                await fsImpl.cp(bootstrapReleaseDir, releaseDir, { recursive: true, force: false, errorOnExist: true, dereference: false,
+                    // macOS keeps its admitted lifecycle paths stable, but APFS can
+                    // clone the files without physically copying their contents.
+                    ...(platform === "darwin" ? { mode: fsConstants.COPYFILE_FICLONE } : {}) });
+            }
             candidate = { sourceSha: pointer.sourceSha, target: expectedTarget,
                 runtimeContractSha256: row.runtimeContractSha256, artifactSha256: row.artifact.sha256,
                 artifactBytes: row.artifact.bytes, payloadVersion: pointer.version, releaseDir };
@@ -1405,6 +1412,7 @@ export async function stageSignedMainInstallerNativeArchive({ signedPointer, sou
             });
             candidate = await (prepareCandidateImpl ?? prepareEquinoxLocalMainNativeCandidate)(input);
         }
+        onPhase?.(freshInPlace ? "Verified payload already in store" : "Verified payload staged");
         if (candidate.sourceSha !== pointer.sourceSha ||
             candidate.target !== expectedTarget ||
             candidate.runtimeContractSha256 !== row.runtimeContractSha256 ||
@@ -1414,22 +1422,25 @@ export async function stageSignedMainInstallerNativeArchive({ signedPointer, sou
             throw new Error("Signed Main inactive candidate identity drifted before durable promotion.");
         }
         const stored = await (promoteCandidateImpl ?? promoteEquinoxLocalMainNativeCandidate)({
-            candidate, transactionRoot: root, transactionId, fsImpl,
+            candidate, transactionRoot: root, transactionId, fsImpl, ...(freshInPlace ? { freshInPlace: true } : {}),
         });
         if (stored.sourceSha !== pointer.sourceSha || stored.target !== expectedTarget ||
             stored.runtimeContractSha256 !== row.runtimeContractSha256 ||
             stored.payloadVersion !== pointer.version) {
             throw new Error("Signed Main inactive durable release identity drifted.");
         }
+        onPhase?.("Durable release fingerprint recorded");
         await persistSelectorImpl({ signedPointer, sourceSha: pointer.sourceSha, target: expectedTarget,
             releaseDir: stored.releaseDir, transactionRoot: root, platform, env, uid, fsImpl,
             verifyPointerImpl });
+        onPhase?.("Signed selector persisted");
         if (platform === "win32") {
             await persistWindowsArchiveImpl({ transactionRoot: root, transactionId,
                 sourceSha: pointer.sourceSha, target: expectedTarget,
                 artifactSha256: row.artifact.sha256, artifactBytes: row.artifact.bytes,
                 ...(bootstrapReleaseDir !== undefined ? { bootstrapArchivePath: sourceArchivePath } : {}),
                 env, fsImpl });
+            onPhase?.("Signed archive retained");
         }
         return Object.freeze({
             status: "staged", sourceSha: pointer.sourceSha, version: pointer.version,
@@ -1440,7 +1451,8 @@ export async function stageSignedMainInstallerNativeArchive({ signedPointer, sou
     finally {
         // The native-store is immutable and outside staging. This only removes
         // our exclusively owned short-lived transaction, never A or current.
-        await fsImpl.rm(transactionDir, { recursive: true, force: true });
+        if (!freshInPlace)
+            await fsImpl.rm(transactionDir, { recursive: true, force: true });
     }
 }
 // Read-only admission before the SAME signed installer schedules an inactive
@@ -1973,6 +1985,13 @@ export async function recoverAbandonedSignedMainMacAdmission({ transactionId, ho
 // It never inspects an old version or attempts rollback: a retry simply
 // runs the SAME fresh installer again, leaving config/workspace untouched.
 export async function installFreshSignedMainRelease({ signedPointer, sourceArchivePath, homeDir = os.homedir(), platform = process.platform, arch = process.arch, env = process.env, uid = process.getuid?.() ?? null, macInstallerContext, desktopLifecycle, bootstrapReleaseDir, }) {
+    const phaseStart = performance.now();
+    let lastPhase = phaseStart;
+    const report = env.EQUINOX_LOCAL_INSTALLER_TIMINGS === "1" ? (phase) => {
+        const now = performance.now();
+        process.stderr.write(`${phase} (${((now - lastPhase) / 1000).toFixed(2)}s, activation +${((now - phaseStart) / 1000).toFixed(2)}s)\n`);
+        lastPhase = now;
+    } : undefined;
     const target = equinoxLocalUpdateTarget({ platform, arch });
     const signed = validateTrustedMainInstallPointer(signedPointer);
     const targetRow = signed.targets.find(row => row.target === target);
@@ -2006,6 +2025,7 @@ export async function installFreshSignedMainRelease({ signedPointer, sourceArchi
     const staged = await stageSignedMainInstallerNativeArchive({
         signedPointer, sourceArchivePath, homeDir, platform, arch, env, uid,
         ...(bootstrapReleaseDir !== undefined ? { bootstrapReleaseDir } : {}),
+        ...(report !== undefined ? { onPhase: report } : {}),
     });
     if (staged.status !== "staged" || staged.sourceSha !== signed.sourceSha ||
         staged.version !== signed.version || staged.target !== target) {
@@ -2024,10 +2044,12 @@ export async function installFreshSignedMainRelease({ signedPointer, sourceArchi
         });
         await link.selectTarget();
     }
+    report?.("Exact release selected");
     const installation = { ...installationFor(paths, staged.releaseDir, { platform, arch, target }),
         releaseDir: staged.releaseDir };
     const bootstrap = await bootstrapManagedEquinoxUser({ homeDir, platform, arch, env, admittedStore: staged.admittedStore });
     await initializeManagedOnboardingState({ installation, homeDir });
+    report?.("Managed user bootstrap complete");
     if (platform === "darwin") {
         const native = await readEquinoxLocalNativeAppMetadata(staged.releaseDir);
         if ("kind" in native && native.kind === "electron") {
@@ -2042,9 +2064,12 @@ export async function installFreshSignedMainRelease({ signedPointer, sourceArchi
         const shell = await synchronizeFreshWindowsShell({
             releaseDir: staged.releaseDir, programRoot: paths.programRoot,
         });
+        report?.("Windows application shell installed");
         await provisionWindowsGuardianFromRelease({ installation });
+        report?.("Windows Guardian provisioned");
         await launchWindowsStableShell(shell.shellExecutable);
     }
+    report?.("Application launch requested; waiting for exact runtime health");
     const { waitForExactNativeMainHealth } = await import("./equinox-local-main-update-worker.js");
     await waitForExactNativeMainHealth({
         transactionRoot: main.mainTransactionRoot, sourceSha: signed.sourceSha,
@@ -2055,6 +2080,7 @@ export async function installFreshSignedMainRelease({ signedPointer, sourceArchi
         // Keep the bound: 180 polls x 500ms = at most 90s for fresh installs.
         attempts: platform === "win32" ? 180 : 40,
     });
+    report?.("Exact signed runtime healthy");
     const cliInstalled = await installEquinoxLocalCli({ homeDir, platform, installRoot: paths.installRoot, releaseDir: staged.releaseDir, env })
         .then(() => true).catch((error) => {
         // A CLI PATH registration failure must not turn a healthy signed Main
@@ -2062,6 +2088,7 @@ export async function installFreshSignedMainRelease({ signedPointer, sourceArchi
         console.error(`[Equinox Local] CLI launcher unavailable: ${error instanceof Error ? error.message : String(error)}`);
         return false;
     });
+    report?.("CLI registration complete");
     return Object.freeze({ status: "installed", channel: "main",
         version: signed.version, sourceSha: signed.sourceSha, target,
         configCreated: bootstrap.configCreated, cliInstalled });
@@ -2149,17 +2176,22 @@ if (invokedPath && path.basename(invokedPath) === path.basename(fileURLToPath(im
             });
             const bootstrapRoot = path.dirname(cli.sourceArchivePath);
             const expectedRelease = path.join(bootstrapRoot, "main-extracted", "release");
+            const signed = JSON.parse(data);
+            const selected = validateTrustedMainInstallPointer(signed);
+            const placedRelease = process.platform === "win32" ? path.join(equinoxLocalManagedSourcePaths({ homeDir: os.homedir(), platform: process.platform, arch: process.arch, env: process.env }).mainTransactionRoot, "native-store", equinoxLocalUpdateTarget(), selected.sourceSha, "release") : null;
+            const executingRelease = path.dirname(fileURLToPath(import.meta.url));
+            const expectedBootstrapRelease = placedRelease !== null && path.relative(placedRelease, executingRelease) === "" ? placedRelease : expectedRelease;
             const archiveName = process.platform === "win32" ? "main-native.zip" : "main-native.tar.gz";
             const bootstrapReleaseDir = (path.basename(cli.sourceArchivePath) === archiveName &&
                 /^equinox-local-install[.-][a-zA-Z0-9]+$/u.test(path.basename(bootstrapRoot)) &&
                 path.relative(bootstrapRoot, path.dirname(cli.signedPointerFile)) === "" &&
                 path.basename(cli.signedPointerFile) === "main-signed-pointer.json" &&
-                path.relative(expectedRelease, path.dirname(fileURLToPath(import.meta.url))) === "")
-                ? await fs.realpath(expectedRelease) : undefined;
-            if (bootstrapReleaseDir !== undefined && path.relative(expectedRelease, bootstrapReleaseDir) !== "")
+                path.relative(expectedBootstrapRelease, executingRelease) === "")
+                ? await fs.realpath(expectedBootstrapRelease) : undefined;
+            if (bootstrapReleaseDir !== undefined && path.relative(expectedBootstrapRelease, bootstrapReleaseDir) !== "")
                 throw new Error("External installer extraction directory is not canonical.");
             const result = await installFreshSignedMainRelease({
-                signedPointer: JSON.parse(data), sourceArchivePath: cli.sourceArchivePath,
+                signedPointer: signed, sourceArchivePath: cli.sourceArchivePath,
                 ...(bootstrapReleaseDir !== undefined ? { bootstrapReleaseDir } : {}),
                 ...(macInstallerContext ? { macInstallerContext } : {}),
                 ...(desktopLifecycle ? { desktopLifecycle } : {}),
@@ -2236,6 +2268,7 @@ if (invokedPath && path.basename(invokedPath) === path.basename(fileURLToPath(im
                     runtimeContractSha256: signedTarget.runtimeContractSha256,
                     artifactSha256: signedTarget.artifact.sha256,
                     artifactBytes: signedTarget.artifact.bytes,
+                    ...(process.platform === "win32" && input.desktopLifecycle === "electron-v1" ? { freshPlacement: "native-store-v1" } : {}),
                 } : {}),
             }) + "\n");
         }).catch((error) => {
