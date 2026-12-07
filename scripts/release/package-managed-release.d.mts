@@ -5,4 +5,4 @@ export declare function installPinnedPeekabooRuntime(releaseDir: string): Promis
 export declare function installPinnedTunnelRuntime(target: string, releaseDir: string): Promise<void>;
 
 /** Existing macOS JS packager: only the Main artifact builder's consumed interface. */
-export declare function packageManagedEquinoxRelease(options: { rootDir: string; target: string }): Promise<{ target: string; artifactPath: string }>;
+export declare function packageManagedEquinoxRelease(options: { rootDir: string; target: string; deferArtifactHash?: boolean }): Promise<{ target: string; artifactPath: string }>;

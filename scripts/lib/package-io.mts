@@ -15,7 +15,7 @@ export async function hashFile(filePath: string | Buffer | URL, { suppressCloseE
   const handle = await fs.open(filePath, "r");
   let result;
   try {
-    result = await hashStream(handle.createReadStream());
+    result = await hashStream(handle.createReadStream({autoClose:false,highWaterMark:1024*1024}));
   } finally {
     const closing = handle.close();
     if (suppressCloseErrors) await closing.catch(() => {});

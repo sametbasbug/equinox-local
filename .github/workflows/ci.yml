@@ -132,7 +132,8 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.main-native-plan.outputs.target-sha }}
-          fetch-depth: 0
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Verify exact target SHA
         shell: bash
@@ -156,6 +157,13 @@ jobs:
         run: |
           node -e "const expected='${{ matrix.target }}'; const actual=process.platform+'-'+process.arch; if(actual!==expected) throw new Error('Native host drift: '+actual+' != '+expected)"
 
+      - name: Restore verified macOS runtime archive cache
+        if: ${{ matrix.platform == 'darwin' }}
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/equinox-pinned-mac-archives
+          key: el-mac-pinned-archives-v1-${{ matrix.target }}-${{ hashFiles('src/equinox-local-runtime-versions.js') }}
+
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
@@ -166,6 +174,8 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Build exact-SHA Main native artifact
+        env:
+          EQUINOX_MAC_PINNED_ARCHIVE_CACHE_DIR: ${{ runner.temp }}/equinox-pinned-mac-archives
         run: node scripts/release/build-main-native-artifact.mjs --source-sha "${{ needs.main-native-plan.outputs.target-sha }}" --target "${{ matrix.target }}"
 
       - name: Upload exact-SHA Main native candidate
@@ -216,19 +226,16 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   main-snapshot-publish:
-    needs: [main-native-plan, main-native-build, main-native-result]
+    needs: [main-native-plan, main-native-result]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.main-native-plan.outputs.main-update-impact == 'true' && needs.main-native-result.result == 'success' }}
-    name: Publish Main Snapshot
+    name: Approve exact-SHA Main publication
     runs-on: ubuntu-latest
-    # Temporary Native Chat macOS QA hold. Approval is required before any
-    # public R2 object or Main snapshot tag can be published.
+    # Keep the human approval and the main-production signing environment
+    # separate. Approval does not download artifacts or mutate public state.
     environment: native-chat-qa-gate
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    concurrency:
-      group: equinox-local-main-snapshot-publish
-      cancel-in-progress: false
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.latest.outputs.publish }}
     steps:
       - name: Confirm this run still owns latest Main
         id: latest
@@ -245,137 +252,20 @@ jobs:
             echo "Skipping stale Main snapshot $TARGET_SHA; canonical main is $latest." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Download exact-SHA snapshot candidates
-        if: ${{ steps.latest.outputs.publish == 'true' }}
-        uses: actions/download-artifact@v8.0.2
-        with:
-          pattern: main-native-${{ needs.main-native-plan.outputs.target-sha }}-*
-          path: ${{ runner.temp }}/main-snapshot
-          merge-multiple: true
-
-      - name: Validate complete exact-SHA snapshot set
-        if: ${{ steps.latest.outputs.publish == 'true' }}
-        shell: bash
-        env:
-          TARGET_SHA: ${{ needs.main-native-plan.outputs.target-sha }}
-          SNAPSHOT_DIR: ${{ runner.temp }}/main-snapshot
-        run: |
-          set -euo pipefail
-          for target in darwin-arm64 darwin-x64 win32-arm64 win32-x64; do
-            manifest="$SNAPSHOT_DIR/equinox-local-main-$TARGET_SHA-$target.json"
-            if [[ "$target" == darwin-* ]]; then extension='.tar.gz'; else extension='.zip'; fi
-            artifact="$SNAPSHOT_DIR/equinox-local-main-$TARGET_SHA-$target$extension"
-            test -f "$manifest"
-            test -f "$artifact"
-          done
-          count="$(find "$SNAPSHOT_DIR" -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          test "$count" = 8
-
-      - name: Publish exact-SHA snapshot objects to public R2
-        if: ${{ steps.latest.outputs.publish == 'true' }}
-        shell: bash
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.EQUINOX_MAIN_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.EQUINOX_MAIN_R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_EC2_METADATA_DISABLED: 'true'
-          AWS_RETRY_MODE: standard
-          AWS_MAX_ATTEMPTS: '8'
-          TARGET_SHA: ${{ needs.main-native-plan.outputs.target-sha }}
-          SNAPSHOT_DIR: ${{ runner.temp }}/main-snapshot
-          R2_ENDPOINT: https://c1ff8ccffcbffe46094cd3a2729a1c1f.r2.cloudflarestorage.com
-        run: |
-          set -euo pipefail
-          test -n "${AWS_ACCESS_KEY_ID:-}"
-          test -n "${AWS_SECRET_ACCESS_KEY:-}"
-          aws --version
-          # Transfer only the eight already-validated immutable objects. Each
-          # upload retains its exact s3api PUT contract and retry policy; four
-          # independent network transfers overlap instead of serializing a
-          # minute of R2 uploads on the Main critical path. Any failed PUT
-          # causes xargs to fail, preventing public verification/tag promotion.
-          find "$SNAPSHOT_DIR" -maxdepth 1 -type f -print0 | \
-            xargs -0 -P 8 -I '{}' bash -euo pipefail -c '
-              object="$1"
-              name="$(basename "$object")"
-              key="snapshots/$TARGET_SHA/$name"
-              # Immutable means immutable even on a workflow rerun. If the
-              # original push already wrote this SHA, read back exact bytes;
-              # never silently overwrite a live installer dependency.
-              if aws s3api put-object \
-                --bucket equinox-local-main \
-                --key "$key" \
-                --if-none-match "*" \
-                --body "$object" \
-                --endpoint-url "$R2_ENDPOINT" \
-                --cache-control "public,max-age=31536000,immutable" \
-                >/dev/null; then
-                exit 0
-              fi
-              existing="$(mktemp "$RUNNER_TEMP/equinox-existing.XXXXXXXX")"
-              trap "rm -f \"$existing\"" EXIT
-              aws s3api get-object \
-                --bucket equinox-local-main --key "$key" "$existing" \
-                --endpoint-url "$R2_ENDPOINT" >/dev/null
-              cmp -s "$object" "$existing" || {
-                echo "R2 immutable object $key differs from original native artifact" >&2
-                exit 1
-              }
-            ' _ '{}'
-
-      - name: Verify public snapshot before moving tag
-        if: ${{ steps.latest.outputs.publish == 'true' }}
-        shell: bash
-        env:
-          TARGET_SHA: ${{ needs.main-native-plan.outputs.target-sha }}
-          PUBLIC_BASE: https://main.local.sametbasbug.dev
-        run: |
-          set -euo pipefail
-          latest="$(git ls-remote https://github.com/${{ github.repository }}.git refs/heads/main | awk '{print $1}')"
-          test "$latest" = "$TARGET_SHA"
-          for target in darwin-arm64 darwin-x64 win32-arm64 win32-x64; do
-            manifest="equinox-local-main-$TARGET_SHA-$target.json"
-            if [[ "$target" == darwin-* ]]; then extension='.tar.gz'; else extension='.zip'; fi
-            artifact="equinox-local-main-$TARGET_SHA-$target$extension"
-            manifest_url="$PUBLIC_BASE/snapshots/$TARGET_SHA/$manifest"
-            artifact_url="$PUBLIC_BASE/snapshots/$TARGET_SHA/$artifact"
-            curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$RUNNER_TEMP/$manifest" "$manifest_url"
-            jq -e --arg sha "$TARGET_SHA" --arg target "$target" '.sourceSha == $sha and .target == $target' "$RUNNER_TEMP/$manifest" >/dev/null
-            curl --fail --silent --show-error --location --retry 5 --retry-all-errors --range 0-0 --output /dev/null "$artifact_url"
-          done
-
-      - name: Move tag-only Main Snapshot pointer
-        if: ${{ steps.latest.outputs.publish == 'true' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ needs.main-native-plan.outputs.target-sha }}
-        run: |
-          set -euo pipefail
-          repo="${{ github.repository }}"
-          latest="$(git ls-remote https://github.com/$repo.git refs/heads/main | awk '{print $1}')"
-          test "$latest" = "$TARGET_SHA"
-          if gh api "/repos/$repo/git/ref/tags/main-snapshot" >/dev/null 2>&1; then
-            gh api --method PATCH "/repos/$repo/git/refs/tags/main-snapshot" -f sha="$TARGET_SHA" -F force=true >/dev/null
-          else
-            gh api --method POST "/repos/$repo/git/refs" -f ref='refs/tags/main-snapshot' -f sha="$TARGET_SHA" >/dev/null
-          fi
-          echo "Published public exact-SHA Main snapshot objects for $TARGET_SHA and moved tag-only main-snapshot. No GitHub Release was created." >> "$GITHUB_STEP_SUMMARY"
-
-
   main-signed-release-publish:
     name: Publish production-signed Main (four targets)
-    # The pre-existing main-snapshot-publish checks the whole native matrix and
-    # uploads all eight exact-SHA archives/manifests BEFORE this protected job.
+    # The preceding native-chat-qa-gate is still the maintainer approval.
+    # This single protected publisher owns artifact download, signing, R2
+    # verification, latest CAS and the tag. Retention shares its lock.
     needs: [main-native-plan, main-snapshot-publish]
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.main-native-plan.outputs.main-update-impact == 'true' && needs.main-snapshot-publish.result == 'success' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.main-native-plan.outputs.main-update-impact == 'true' && needs.main-snapshot-publish.result == 'success' && needs.main-snapshot-publish.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     environment: main-production
     permissions:
-      contents: read
+      contents: write
     concurrency:
-      group: equinox-local-main-signed-release
+      group: equinox-local-main-snapshot-publish
       cancel-in-progress: false
     steps:
       - name: Checkout exact protected Main SHA
@@ -457,6 +347,23 @@ jobs:
           test -n "${AWS_SECRET_ACCESS_KEY:-}"
           node scripts/release/publish-main-signed-release.mjs \
             "$RUNNER_TEMP/main-signed-artifacts" "$RUNNER_TEMP/main-signed-sidecars"
+
+      - name: Move tag-only Main Snapshot pointer after signed publication
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo="${{ github.repository }}"
+          latest="$(git ls-remote https://github.com/$repo.git refs/heads/main | awk '{print $1}')"
+          test "$latest" = "$TARGET_SHA"
+          if gh api "/repos/$repo/git/ref/tags/main-snapshot" >/dev/null 2>&1; then
+            gh api --method PATCH "/repos/$repo/git/refs/tags/main-snapshot" -f sha="$TARGET_SHA" -F force=true >/dev/null
+          else
+            gh api --method POST "/repos/$repo/git/refs" -f ref='refs/tags/main-snapshot' -f sha="$TARGET_SHA" >/dev/null
+          fi
+          echo "Published production-signed Main $TARGET_SHA and moved tag-only main-snapshot." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Destroy protected key material even after a failure
         if: ${{ always() }}

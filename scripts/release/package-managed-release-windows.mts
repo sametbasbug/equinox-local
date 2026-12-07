@@ -58,6 +58,7 @@ type ReleaseOptions = {
   rootDir?: string; outputDir?: string; target?: string;
   browserLauncherPath?: string | null;
   nativeHelperCacheDir?: string | null; nativeHelperCacheHit?: boolean;
+  deferArtifactHash?: boolean;
   fetchImpl?: typeof fetch;
 };
 type NativeInstallOptions = {canExecuteTarget?: boolean};
@@ -587,6 +588,7 @@ export async function packageManagedEquinoxWindowsRelease({
   nativeHelperCacheDir = process.env.GITHUB_ACTIONS === "true" ? process.env.EQUINOX_WINDOWS_NATIVE_HELPER_CACHE_DIR || null : null,
   nativeHelperCacheHit = process.env.GITHUB_ACTIONS === "true" && process.env.EQUINOX_WINDOWS_NATIVE_HELPER_CACHE_HIT === "true",
   fetchImpl = globalThis.fetch,
+  deferArtifactHash = false,
   ...obsoleteOptions
 }: ReleaseOptions = {}) {
   if ("shellPublishDir" in obsoleteOptions || process.env.EQUINOX_WINDOWS_SHELL_PUBLISH_DIR !== undefined) {
@@ -665,8 +667,8 @@ export async function packageManagedEquinoxWindowsRelease({
     await createManagedZip(rootDir, releaseDir, artifactPath);
     timed("write-zip", zipStarted);
     const hashStarted = Date.now();
-    const digest = await sha256File(artifactPath);
-    timed("hash-zip", hashStarted);
+    const digest = deferArtifactHash ? {} : await sha256File(artifactPath);
+    if(!deferArtifactHash)timed("hash-zip", hashStarted);
     // Cache only after the whole source-bound package has passed validation.
     if (nativeHelperCacheDir && !nativeHelperCacheHit) {
       await fs.mkdir(nativeHelperCacheDir, { recursive: true });

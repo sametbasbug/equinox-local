@@ -32,7 +32,9 @@ async function buildMacDesktopPayload({ rootDir, releaseDir, target, sourceSha }
             throw new Error("Desktop packager returned the wrong installation role.");
         // No legacy executable/assets alongside the sealed Electron representation.
         await fs.mkdir(payloadRoot, { mode: 0o700 });
+        const sealStarted = performance.now();
         const identity = await sealDesktopBundle(path.join(built.output, "Equinox Local.app"), path.join(payloadRoot, EQUINOX_LOCAL_DESKTOP_APP_ARCHIVE));
+        process.stderr.write(`macOS desktop phase: seal/verify bundle; durationSeconds=${((performance.now() - sealStarted) / 1000).toFixed(2)}\n`);
         const metadata = validateEquinoxLocalDesktopAppMetadata({
             schemaVersion: 2, kind: "electron", shellVersion: EQUINOX_LOCAL_DESKTOP_SHELL_VERSION,
             sourceSha, target, archive: EQUINOX_LOCAL_DESKTOP_APP_ARCHIVE, ...identity,

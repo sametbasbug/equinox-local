@@ -21,8 +21,7 @@ const MAX_ARCHIVE = 1024 * 1024 * 1024;
 // There is no native B authorization or second update engine to publish.
 export async function prepareMainNativeSigningManifests({sourceSha,directory}={}) {
   if(!SHA.test(sourceSha)||!path.isAbsolute(directory))throw Error('Exact public Main SHA and absolute native artifacts directory required.');
-  const manifests=[];
-  for(const target of TARGETS){
+  const manifests=await Promise.all(TARGETS.map(async target=>{
     const name=`equinox-local-main-${sourceSha}-${target}`;
     const archiveName=name+(target.startsWith('darwin-')?'.tar.gz':'.zip');
     const manifestPath=path.join(directory,name+'.json');
@@ -36,12 +35,12 @@ export async function prepareMainNativeSigningManifests({sourceSha,directory}={}
       const first=await fd.stat();
       if(!first.isFile()||first.nlink!==1||first.size<1||first.size>MAX_ARCHIVE||first.size!==manifest.artifact.bytes)throw Error('Native Main archive identity/size mismatch.');
       const hash=createHash('sha256');
-      for await(const chunk of fd.createReadStream({autoClose:false}))hash.update(chunk);
+      for await(const chunk of fd.createReadStream({autoClose:false,highWaterMark:1024*1024}))hash.update(chunk);
       const last=await fd.stat();
       if(last.dev!==first.dev||last.ino!==first.ino||last.size!==first.size||last.mtimeMs!==first.mtimeMs||hash.digest('hex')!==manifest.artifact.sha256)throw Error('Native Main archive differs from exact CI manifest.');
     }finally{await fd.close().catch(()=>{});}
-    manifests.push(manifest);
-  }
+    return manifest;
+  }));
   return Object.freeze({sourceSha,manifests:Object.freeze(manifests)});
 }
 

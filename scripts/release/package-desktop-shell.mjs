@@ -128,14 +128,25 @@ async function packageDesktopShell({ rootDir, outputDir, target }, identity, rol
         let nativeResource;
         if (platform === "darwin" && process.platform === "darwin") {
             icon = path.join(stage, "EquinoxLocal.icns");
-            await createIcns(path.join(rootDir, "app", "EquinoxLocal.png"), icon, stage);
-            const helper = await buildEquinoxLocalProcessSessionHelper({ rootDir, outputDir: stage, target: `darwin-${arch}` });
-            await buildEquinoxLocalWindowCaptureHelper({ rootDir, outputDir: stage, target: `darwin-${arch}` });
-            nativeResource = path.dirname(helper);
+            const start = performance.now();
+            const prepared = await Promise.allSettled([
+                createIcns(path.join(rootDir, "app", "EquinoxLocal.png"), icon, stage),
+                buildEquinoxLocalProcessSessionHelper({ rootDir, outputDir: stage, target: `darwin-${arch}` }),
+                buildEquinoxLocalWindowCaptureHelper({ rootDir, outputDir: stage, target: `darwin-${arch}` }),
+            ]);
+            for (const result of prepared)
+                if (result.status === "rejected")
+                    throw result.reason;
+            const helper = prepared[1];
+            if (helper.status !== "fulfilled")
+                throw helper.reason;
+            nativeResource = path.dirname(helper.value);
+            process.stderr.write(`macOS desktop phase: native helpers; durationSeconds=${((performance.now() - start) / 1000).toFixed(2)}\n`);
         }
         else if (platform === "win32") {
             icon = path.join(rootDir, "app", "EquinoxLocal.ico");
         }
+        const packageStarted = performance.now();
         const outputs = await packager({
             dir: application, name: "Equinox Local", executableName: platform === "darwin" ? "applet" : "EquinoxLocal",
             platform, arch, electronVersion: version, appVersion: EQUINOX_LOCAL_VERSION,
@@ -146,15 +157,19 @@ async function packageDesktopShell({ rootDir, outputDir, target }, identity, rol
                 ...(identity ? { ...nativePermissionIdentityInfoPlist(), EquinoxLocalNativeShellVersion: identity.shellVersion, EquinoxLocalSourceSha: identity.sourceSha, ...(role === "source" ? { EquinoxLocalRuntimeRole: "source", EquinoxLocalDesktopSchema: 1 } : {}) } : {}),
             },
         });
+        if (platform === "darwin")
+            process.stderr.write(`macOS desktop phase: Electron package; durationSeconds=${((performance.now() - packageStarted) / 1000).toFixed(2)}\n`);
         if (outputs.length !== 1 || outputs[0] !== expectedOutput)
             throw new Error("Desktop packager returned an unexpected target.");
         if (platform === "darwin" && process.platform === "darwin") {
+            const signingStarted = performance.now();
             const bundle = path.join(expectedOutput, "Equinox Local.app");
             // Sign nested code first with its own identities; apply the existing stable requirement to the outer app only.
             await execFile("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", bundle], { timeout: 120_000 });
             if (identity)
                 await execFile("/usr/bin/codesign", ["--force", "--sign", "-", "-r", `=${nativePermissionDesignatedRequirementSource()}`, bundle], { timeout: 120_000 });
             await execFile("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], { timeout: 120_000 });
+            process.stderr.write(`macOS desktop phase: sign/verify; durationSeconds=${((performance.now() - signingStarted) / 1000).toFixed(2)}\n`);
         }
         const executable = platform === "darwin"
             ? path.join(expectedOutput, "Equinox Local.app", "Contents", "MacOS", "applet")

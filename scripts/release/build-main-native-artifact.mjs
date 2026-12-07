@@ -38,8 +38,8 @@ export async function buildEquinoxLocalMainNativeArtifact({ rootDir, sourceSha, 
         throw new Error(`Main native artifact builder host platform is unsupported: ${hostPlatform}.`);
     const root = path.resolve(rootDir);
     const candidate = hostPlatform === "win32"
-        ? await packageWindowsImpl({ rootDir: root, target })
-        : await packageDarwinImpl({ rootDir: root, target });
+        ? await packageWindowsImpl({ rootDir: root, target, deferArtifactHash: true })
+        : await packageDarwinImpl({ rootDir: root, target, deferArtifactHash: true });
     if (candidate?.target !== target || typeof candidate?.artifactPath !== "string" || !candidate.artifactPath) {
         throw new Error("Main native candidate builder returned invalid target metadata.");
     }
