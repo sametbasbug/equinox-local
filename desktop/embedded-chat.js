@@ -1110,6 +1110,10 @@ html:root[data-equinox-surface] [data-equinox-picker-pair] {
 html:root[data-equinox-surface] [data-equinox-picker-pair] > :is(button[data-equinox-model-picker],button[data-equinox-effort-picker]) {
   appearance: none !important;
   -webkit-appearance: none !important;
+  position: static !important;
+  inset: auto !important;
+  transform: none !important;
+  translate: none !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
@@ -1390,7 +1394,7 @@ ${HOME_BELOW} ${HOME_STYLED_ROW} :is(a,span,[class~="text-base"],[class~="text-s
 // structural markers: no message text, links, IDs, form values or account data.
 function inspectAssistantLayout(rowSelector) {
     const surface = document.documentElement.getAttribute("data-equinox-surface");
-    if (surface !== "home" && surface !== "thread")
+    if (surface !== "home" && surface !== "thread" && surface !== "project")
         return null;
     const visible = (e) => e.getClientRects().length > 0 && !e.closest('[hidden],[aria-hidden="true"]');
     const composer = [...document.querySelectorAll('form[data-chatgpt-composer]')].find(visible);
@@ -1435,7 +1439,8 @@ function inspectAssistantLayout(rowSelector) {
         return { width: Math.round(rect.width), cardWidth: Math.round(frame.width),
             leftInset: Math.round(rect.left - frame.left), rightInset: Math.round(frame.right - rect.right) };
     }) : [];
-    return { surface, layers, composer: composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')) : null, below: below ? shape(below) : null, rows, actions, ...(surface === "thread" ? { tables } : {}) };
+    const pickers = composer ? [...composer.querySelectorAll('[data-equinox-model-picker],[data-equinox-effort-picker]')].filter(visible).map(shapePicker => shape(shapePicker)) : [];
+    return { surface, layers, composer: composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')) : null, pickers, below: below ? shape(below) : null, rows, actions, ...(surface === "thread" ? { tables } : {}) };
 }
 // The isolated world owns only the gate's presentation. No credentials,
 // account data, provider requests or app IPC are read or intercepted.
@@ -1543,12 +1548,13 @@ function decorateProviderIdentity(update, generation) {
     const root = document.documentElement;
     const homeRoute = update?.pathname === "/";
     const threadRoute = !!update && /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9-]{8,160}\/?$/u.test(update.pathname);
-    // A provider send can rebuild the composer before its new conversation
-    // route is committed. Carry forward only an already verified surface in
-    // this same document and route, never one from an unrelated page.
-    const previousSurface = update && world.__equinoxDecoration?.pathname === update.pathname &&
-        root.hasAttribute("data-equinox-workspace") ? root.getAttribute("data-equinox-surface") : null;
-    let threadRecognized = threadRoute || (homeRoute && previousSurface === "thread");
+    const projectRoute = !!update && /^\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?(?:\/project)?\/?$/u.test(update.pathname);
+    // Retain the shared palette across recognized Chat surfaces in the same
+    // document. Conversation-specific decoration must still be re-admitted.
+    const previousSurface = update && root.hasAttribute("data-equinox-workspace")
+        ? root.getAttribute("data-equinox-surface") : null;
+    const sameRoute = world.__equinoxDecoration?.pathname === update?.pathname;
+    let threadRecognized = threadRoute || (homeRoute && sameRoute && previousSurface === "thread");
     world.__equinoxDecoration?.dispose();
     const decoration = { generation, pathname: update?.pathname, dispose: () => { } };
     world.__equinoxDecoration = decoration;
@@ -1563,12 +1569,17 @@ function decorateProviderIdentity(update, generation) {
         root.style.removeProperty("--eq-user-accent");
     };
     decoration.dispose = clearWorkspace;
-    if (!homeRoute && !threadRoute)
+    if (!homeRoute && !threadRoute && !projectRoute)
         return;
-    if (threadRoute || (homeRoute && previousSurface === "thread"))
+    if (threadRecognized)
         root.setAttribute("data-equinox-surface", "thread");
-    else if (homeRoute && previousSurface === "home")
-        root.setAttribute("data-equinox-surface", "home");
+    else if (projectRoute)
+        root.setAttribute("data-equinox-surface", "project");
+    else if (homeRoute && (previousSurface || !document.querySelector('[aria-label="Composer mode"]'))) {
+        // A pending home still needs the common composer and palette rules.
+        // Do not apply home greeting geometry until the new DOM proves it.
+        root.setAttribute("data-equinox-surface", sameRoute && previousSurface === "home" ? "home" : "pending");
+    }
     const options = update;
     const { identity, language, composition, pathname } = options;
     const agent = identity.name.trim();
@@ -1787,6 +1798,16 @@ function decorateProviderIdentity(update, generation) {
         root.setAttribute("data-equinox-human-photo", String(valid));
     }
     function syncSurface() {
+        if (projectRoute) {
+            // Projects have their own heading and history list, but the same
+            // signed-in composer. Never decorate their heading as a greeting.
+            const guest = document.querySelector('form[data-logged-out]:is([data-chatgpt-composer],[data-mobile-composer])');
+            if (guest)
+                root.removeAttribute("data-equinox-surface");
+            else
+                root.setAttribute("data-equinox-surface", "project");
+            return;
+        }
         if (threadRoute) {
             // The admitted conversation route owns the base theme. Speaker styling
             // still requires message evidence, which may mount in a separate region.
@@ -1837,6 +1858,10 @@ function decorateProviderIdentity(update, generation) {
             // Absence of the composer during a React transition is not evidence
             // that a previously recognized Assistant surface has gone away.
             // Removing this marker drops both the palette and composer geometry.
+            if (!root.hasAttribute("data-equinox-surface") && profile &&
+                document.querySelector('form[data-chatgpt-composer]:not([data-logged-out])')) {
+                root.setAttribute("data-equinox-surface", "pending");
+            }
             return;
         }
         else {
@@ -2413,7 +2438,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         const composerUpdate = update ? { pathname: update.pathname, language: update.language } : null;
         const composerCode = "(" + decorateNativeComposerEnhancements.toString() + ")(" +
             JSON.stringify(composerUpdate) + "," + revision + ",(" + readNativeModelSelection.toString() + "));";
-        void providerContents.executeJavaScript(composerCode).catch(() => { });
+        const composerReady = providerContents.mainFrame.executeJavaScript(composerCode).then(() => true, () => false);
         let activityReady = Promise.resolve(true);
         // Settings, Control Center and minimize temporarily detach the same
         // provider view. Its route-local activity must survive that transition.
@@ -2442,13 +2467,13 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
                 }).catch(() => { });
             }, 20_000);
         }
-        const [identityReady] = await Promise.all([decorated, activityReady]);
+        const [identityReady] = await Promise.all([decorated, activityReady, composerReady]);
         if (diagnoseActivity && update && identityReady) {
             scheduleDiagnostic(() => {
                 if (decorationGeneration !== revision || !chatVisible)
                     return;
                 void providerContents.executeJavaScriptInIsolatedWorld(1002, [{ code: "(" + inspectAssistantLayout.toString() + ")(" + JSON.stringify(HOME_STYLED_ROW) + ")" }]).then(value => {
-                    if (disposed || providerContents.isDestroyed() || !value || (value.surface !== "home" && value.surface !== "thread") || layoutDiagnostics.has(value.surface))
+                    if (disposed || providerContents.isDestroyed() || !value || (value.surface !== "home" && value.surface !== "thread" && value.surface !== "project") || layoutDiagnostics.has(value.surface))
                         return;
                     const serialized = JSON.stringify(value);
                     if (serialized.length > 18000)

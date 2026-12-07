@@ -96,11 +96,16 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
     function syncModel() {
         modelFrame = 0;
         lastModelRead = performance.now();
-        syncFocusRing();
         if (!permitted()) {
-            removeModel();
+            // The provider can commit its URL before the host sees the navigation.
+            // Preserve a still-connected pair until the new route is configured.
+            if (!active || document.documentElement.hasAttribute("data-equinox-sign-in-required")) {
+                removeModel();
+                syncFocusRing();
+            }
             return;
         }
+        syncFocusRing();
         // Radix can mark the composer inert/aria-hidden while its own popup is
         // open. Keep the anchor and its label until that exact popup closes.
         if (trigger?.isConnected && modelButton?.isConnected && trigger.getAttribute("aria-expanded") === "true") {
@@ -160,6 +165,14 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
         else
             modelButton.removeAttribute("aria-controls");
         modelButton.disabled = target.disabled || target.getAttribute("aria-disabled") === "true";
+    }
+    function refreshModel() {
+        if (modelFrame)
+            cancelAnimationFrame(modelFrame);
+        if (modelTimer)
+            window.clearTimeout(modelTimer);
+        modelFrame = modelTimer = 0;
+        syncModel();
     }
     function scheduleModel() {
         if (!active || modelFrame || modelTimer)
@@ -317,6 +330,12 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
         if (!active)
             return;
         scheduleScroll();
+        // Replace an already-mounted pair with the new composer in the same
+        // mutation batch; keep ordinary model-state reads throttled.
+        if (permitted() && trigger && (!trigger.isConnected || !modelButton?.isConnected || pickerPair !== trigger.parentElement)) {
+            refreshModel();
+            return;
+        }
         if (!trigger?.isConnected || !modelButton?.isConnected || records.some(record => {
             const target = record.target instanceof Element ? record.target : record.target.parentElement;
             return Boolean(target && !target.closest("[data-equinox-model-picker]") &&
@@ -340,9 +359,10 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
             scroller = null;
             transcript = null;
             resize.disconnect();
-            removeModel();
-            focusRing?.remove();
-            focusRing = null;
+            // Keep connected controls while the SPA swaps its composer. syncModel
+            // reuses the exact surviving trigger or replaces it before paint.
+            if (!trigger?.isConnected || !modelButton?.isConnected)
+                removeModel();
         }
         active = Boolean(next);
         if (next)
@@ -367,7 +387,7 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
         }
         observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true,
             attributeFilter: ["aria-expanded", "aria-checked", "aria-disabled", "data-selected-reasoning-effort", "data-model-picker-view", "data-state", "data-logged-out", "src", "hidden"] });
-        scheduleModel();
+        refreshModel();
         scheduleScroll();
     }
     document.addEventListener("wheel", onWheel, { capture: true, passive: true });
