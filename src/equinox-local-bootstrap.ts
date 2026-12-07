@@ -19,7 +19,7 @@ import {
   windowsNativeMessagingLauncherPath,
 } from "./equinox-browser-windows-native-messaging.js";
 import { readEquinoxLocalCurrentVersionPointer } from "./equinox-local-current-release.js";
-import { readEquinoxLocalMainNativePointer } from "./equinox-local-main-native-state.js";
+import { readEquinoxLocalMainNativePointer, type AdmittedMainNativeStore } from "./equinox-local-main-native-state.js";
 import { validateTrustedMainInstallPointer } from "./equinox-local-main-install-pointer.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import {
@@ -44,12 +44,13 @@ type BootstrapOptions = {
   env?: Env;
   ensureAppHostImpl?: ((args: {homeDir: string}) => Promise<NativeAppHost>) | null;
   registerWindowsNativeMessagingHostImpl?: typeof registerWindowsNativeMessagingHost;
+  admittedStore?: AdmittedMainNativeStore;
   fsImpl?: FsImpl;
 };
 type ExistingError = {code?: string};
 type ConfigSeedOptions = {homeDir: string;installRoot: string};
 type InitialConfigOptions = ConfigSeedOptions & {configPath: string};
-type BootstrapReleaseOptions = {platform?: Platform;target?: string;fsImpl?: FsImpl};
+type BootstrapReleaseOptions = {platform?: Platform;target?: string;fsImpl?: FsImpl;admittedStore?:AdmittedMainNativeStore};
 
 
 export const EQUINOX_BROWSER_PRODUCTION_EXTENSION_ID = "npdneefcobilfkjlihghjgjnknenhfoj";
@@ -312,6 +313,7 @@ async function resolveBootstrapRelease(paths: ManagedPaths, {
   platform = process.platform,
   target,
   fsImpl = fs,
+  admittedStore,
 }: BootstrapReleaseOptions = {}): Promise<BootstrapRelease> {
   if (platform === "darwin") return resolveSupervisorRelease(paths);
   if (platform !== "win32") throw new Error(`Equinox Local managed bootstrap is not implemented for ${platform}.`);
@@ -328,7 +330,7 @@ async function resolveBootstrapRelease(paths: ManagedPaths, {
     if(!nativeEntry.isFile() || nativeEntry.isSymbolicLink())
       throw new Error("Signed Main native current pointer is unsafe.");
     const native=await readEquinoxLocalMainNativePointer(nativePath,{
-      transactionRoot:nativeRoot,fsImpl,
+      transactionRoot:nativeRoot,fsImpl,...(admittedStore!==undefined?{admittedStore}:{}),
     });
     if(native.target!==target)throw new Error("Signed Main native target differs from Windows host.");
     const {data}=await readBoundedNormalFile(path.win32.join(
@@ -387,6 +389,7 @@ export async function bootstrapManagedEquinoxUser({
   env = process.env,
   ensureAppHostImpl = null,
   registerWindowsNativeMessagingHostImpl = registerWindowsNativeMessagingHost,
+  admittedStore,
   fsImpl = fs,
 }: BootstrapOptions = {}) {
   if (platform !== "darwin" && !(platform === "win32" && ["arm64", "x64"].includes(arch))) {
@@ -394,7 +397,7 @@ export async function bootstrapManagedEquinoxUser({
   }
   const target = equinoxLocalUpdateTarget({ platform, arch });
   const paths = managedSupervisorPaths(homeDir, { platform, arch, env });
-  const release = await resolveBootstrapRelease(paths, { platform, target, fsImpl });
+  const release = await resolveBootstrapRelease(paths, { platform, target, fsImpl, ...(admittedStore!==undefined?{admittedStore}:{}) });
   const pathApi = platform === "win32" ? path.win32 : path.posix;
   const workspaceRoot = pathApi.join(paths.installRoot, "workspace");
   const secretsRoot = pathApi.join(paths.installRoot, "secrets");

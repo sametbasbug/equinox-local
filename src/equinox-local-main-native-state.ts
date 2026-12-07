@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { validateFirstInstallRelease } from "./equinox-local-first-install.js";
+import { validateFirstInstallMetadata, validateFirstInstallRelease } from "./equinox-local-first-install.js";
 import { fingerprintEquinoxLocalNativeState } from "./equinox-local-native-state-fingerprint.js";
 import { EQUINOX_LOCAL_SUPPORTED_RELEASE_TARGETS } from "./equinox-local-platform.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
@@ -31,7 +31,11 @@ type StoreOptions = NativeOptions & {
 type PromoteOptions = NativeOptions & {
   candidate: NativeCandidate; transactionRoot: string; transactionId: string; randomBytesImpl?: typeof randomBytes;
 };
-type PointerOptions = NativeOptions & {transactionRoot: string; randomBytesImpl?: typeof randomBytes};
+export type AdmittedMainNativeStore = Awaited<ReturnType<typeof inspectEquinoxLocalMainNativeStoredRelease>>;
+// Valid only within this installer process and its exact durable promotion.
+// Never persist this receipt or use it for independent startup/recovery.
+const promotedStores = new WeakMap<object,{dev:number;ino:number}>();
+type PointerOptions = NativeOptions & {transactionRoot: string; randomBytesImpl?: typeof randomBytes; admittedStore?: AdmittedMainNativeStore};
 type ManifestExpected = {sourceSha?: string; target?: string; runtimeContractSha256?: string | null};
 
 function hasErrorCode(error: unknown, code: string): boolean {
@@ -212,12 +216,17 @@ export async function promoteEquinoxLocalMainNativeCandidate({
   }
 
   await ensureCanonicalDirectory(candidateRoot, { fsImpl });
-  const validated = await validateRelease(expectedReleaseDir, { target: candidate.target, fsImpl });
+  // The fingerprint traversal already checks normal file/directory types,
+  // entry count and expanded size. Do not walk the same tree separately.
+  const releaseFingerprint = await fingerprintRelease(expectedReleaseDir, { fsImpl });
+  const validated = validateRelease===validateFirstInstallRelease && fingerprintRelease===fingerprintEquinoxLocalNativeState
+    ? Object.freeze({...await validateFirstInstallMetadata(expectedReleaseDir,{target:candidate.target,fsImpl}),
+      tree:Object.freeze({entryCount:releaseFingerprint.entries,totalBytes:releaseFingerprint.bytes})})
+    : await validateRelease(expectedReleaseDir, { target: candidate.target, fsImpl });
   if (validated?.releaseDir !== expectedReleaseDir || validated?.target !== candidate.target || validated?.version !== candidate.payloadVersion) throw new Error("Main native candidate identity drifted before durable promotion.");
   if (validated.metadata?.sourceSha !== candidate.sourceSha || validated.metadata?.version !== candidate.payloadVersion) {
     throw new Error("Main native candidate source SHA does not match the durable signed identity.");
   }
-  const releaseFingerprint = await fingerprintRelease(expectedReleaseDir, { fsImpl });
   const manifest = validateStoreManifest({
     schemaVersion: EQUINOX_LOCAL_MAIN_NATIVE_STATE_SCHEMA_VERSION,
     channel: "main",
@@ -231,9 +240,22 @@ export async function promoteEquinoxLocalMainNativeCandidate({
   });
   await writeAtomicPrivateJson(path.join(candidateRoot, "native-store.json"), manifest, { fsImpl, randomBytesImpl });
   await ensureCanonicalDirectory(paths.targetRoot, { fsImpl, create: true });
+  const original = await fsImpl.lstat(candidateRoot);
   await fsImpl.rename(candidateRoot, paths.payloadRoot);
   await syncDirectory(paths.targetRoot, fsImpl);
-  return Object.freeze({ ...(await inspectEquinoxLocalMainNativeStoredRelease({ transactionRoot, sourceSha: candidate.sourceSha, target: candidate.target, expectedRuntimeContractSha256: candidate.runtimeContractSha256, fsImpl, validateRelease, fingerprintRelease })), reused: false });
+  await ensureCanonicalDirectory(paths.payloadRoot, {fsImpl});
+  const promoted = await fsImpl.lstat(paths.payloadRoot);
+  if(original.dev!==promoted.dev || original.ino!==promoted.ino || !promoted.isDirectory() || promoted.isSymbolicLink())
+    throw new Error("Main native promotion did not preserve the admitted directory identity.");
+  // Atomic rename preserves the admitted tree. Re-read only the small durable
+  // manifest, not every file in the directory that was just fingerprinted.
+  const {data} = await readBoundedNormalFile(paths.manifestPath, {fsImpl,minBytes:1,maxBytes:MAX_STATE_BYTES,encoding:"utf8",label:"Promoted Main native store manifest"});
+  const persisted = validateStoreManifest(JSON.parse(data), {sourceSha:candidate.sourceSha,target:candidate.target,runtimeContractSha256:candidate.runtimeContractSha256});
+  if(JSON.stringify(persisted)!==JSON.stringify(manifest))throw new Error("Main native promotion manifest changed.");
+  const receipt=Object.freeze({...paths,sourceSha:candidate.sourceSha,target:candidate.target,
+    runtimeContractSha256:manifest.runtimeContractSha256,manifest,payloadVersion:validated.version,tree:validated.tree,reused:false});
+  promotedStores.set(receipt,{dev:promoted.dev,ino:promoted.ino});
+  return receipt;
 }
 
 function validatePointer(value: unknown): NativePointer {
@@ -243,26 +265,48 @@ function validatePointer(value: unknown): NativePointer {
   return Object.freeze({ ...value }) as NativePointer;
 }
 
-export async function readEquinoxLocalMainNativePointer(pointerPath: unknown, { transactionRoot, fsImpl = fs, validateRelease = validateFirstInstallRelease, fingerprintRelease = fingerprintEquinoxLocalNativeState }: PointerOptions) {
+async function readNativePointerRecord(pointerPath: unknown, transactionRoot: string, fsImpl: NativeFs) {
   const resolvedPointer = assertAbsolute(pointerPath, "Main native pointer path");
   const root = assertAbsolute(transactionRoot, "Main native transaction root");
   if (resolvedPointer !== path.join(root, "current-native.json")) throw new Error("Main native pointer path is outside canonical transaction state.");
   const file = await readBoundedNormalFile(resolvedPointer, { fsImpl, minBytes: 1, maxBytes: MAX_STATE_BYTES, encoding: "utf8", label: "Main native pointer" });
   let raw;
   try { raw = JSON.parse(file.data); } catch { throw new Error("Main native pointer contains invalid JSON."); }
-  const pointer = validatePointer(raw);
-  const stored = await inspectEquinoxLocalMainNativeStoredRelease({ transactionRoot: root, sourceSha: pointer.sourceSha, target: pointer.target, expectedRuntimeContractSha256: pointer.runtimeContractSha256, fsImpl, validateRelease, fingerprintRelease });
-  return Object.freeze({ ...pointer, releaseDir: stored.releaseDir, payloadVersion: stored.payloadVersion });
+  return validatePointer(raw);
+}
+async function resolvePointerStore(pointer:NativePointer,root:string,options:PointerOptions){
+  const {admittedStore,fsImpl=fs,validateRelease=validateFirstInstallRelease,fingerprintRelease=fingerprintEquinoxLocalNativeState}=options;
+  if(admittedStore!==undefined && promotedStores.has(admittedStore) &&
+      admittedStore.transactionRoot===root && admittedStore.sourceSha===pointer.sourceSha &&
+      admittedStore.target===pointer.target && admittedStore.runtimeContractSha256===pointer.runtimeContractSha256){
+    const identity=promotedStores.get(admittedStore)!;
+    const current=await fsImpl.lstat(admittedStore.payloadRoot);
+    if(!current.isDirectory()||current.isSymbolicLink()||current.dev!==identity.dev||current.ino!==identity.ino)
+      throw new Error("The freshly admitted Main native store was replaced.");
+    return admittedStore;
+  }
+  return inspectEquinoxLocalMainNativeStoredRelease({transactionRoot:root,sourceSha:pointer.sourceSha,target:pointer.target,
+    expectedRuntimeContractSha256:pointer.runtimeContractSha256,fsImpl,validateRelease,fingerprintRelease});
+}
+export async function readEquinoxLocalMainNativePointer(pointerPath: unknown, options: PointerOptions) {
+  const {transactionRoot,fsImpl=fs}=options;
+  const pointer=await readNativePointerRecord(pointerPath,transactionRoot,fsImpl);
+  const stored=await resolvePointerStore(pointer,transactionRoot,options);
+  return Object.freeze({...pointer,releaseDir:stored.releaseDir,payloadVersion:stored.payloadVersion});
 }
 
-export async function writeEquinoxLocalMainNativePointer(pointerPath: unknown, value: unknown, { transactionRoot, fsImpl = fs, randomBytesImpl = randomBytes, validateRelease = validateFirstInstallRelease, fingerprintRelease = fingerprintEquinoxLocalNativeState }: PointerOptions) {
+export async function writeEquinoxLocalMainNativePointer(pointerPath: unknown, value: unknown, options: PointerOptions) {
+  const {transactionRoot,fsImpl=fs,randomBytesImpl=randomBytes}=options;
   const root = assertAbsolute(transactionRoot, "Main native transaction root");
   const resolvedPointer = assertAbsolute(pointerPath, "Main native pointer path");
   if (resolvedPointer !== path.join(root, "current-native.json")) throw new Error("Main native pointer path is outside canonical transaction state.");
-  const pointer = validatePointer(value);
-  await inspectEquinoxLocalMainNativeStoredRelease({ transactionRoot: root, sourceSha: pointer.sourceSha, target: pointer.target, expectedRuntimeContractSha256: pointer.runtimeContractSha256, fsImpl, validateRelease, fingerprintRelease });
-  await writeAtomicPrivateJson(resolvedPointer, pointer, { fsImpl, randomBytesImpl });
-  return await readEquinoxLocalMainNativePointer(resolvedPointer, { transactionRoot: root, fsImpl, validateRelease, fingerprintRelease });
+  const pointer=validatePointer(value);
+  const stored=await resolvePointerStore(pointer,root,options);
+  await writeAtomicPrivateJson(resolvedPointer,pointer,{fsImpl,randomBytesImpl});
+  const persisted=await readNativePointerRecord(resolvedPointer,root,fsImpl);
+  if(persisted.sourceSha!==pointer.sourceSha || persisted.target!==pointer.target || persisted.runtimeContractSha256!==pointer.runtimeContractSha256)
+    throw new Error("Main native pointer readback differs from the admitted release.");
+  return Object.freeze({...persisted,releaseDir:stored.releaseDir,payloadVersion:stored.payloadVersion});
 }
 
 export function equinoxLocalMainNativeStatePaths({ transactionRoot, sourceSha, target }: {transactionRoot: unknown; sourceSha: unknown; target: unknown}) {

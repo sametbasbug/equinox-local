@@ -15,6 +15,7 @@ const MAX_BYTES=1024*1024*1024;
 type Options={
  transactionRoot:string;transactionId:string;sourceSha:string;target:string;
  artifactSha256:string;artifactBytes:number;
+ bootstrapArchivePath?:string;
  env?:NodeJS.ProcessEnv;fsImpl?:typeof fs;pathApi?:typeof path.win32;
  protectImpl?:typeof protectWindowsPrivateStatePath;
  verifyAclImpl?:typeof verifyWindowsPrivateStateAcl;
@@ -53,7 +54,7 @@ async function assertExactArchive(
 // This is a create-only, idempotent, SHA-scoped archival operation. It never
 // switches A/B, touches a running service or trusts an unsigned archive.
 export async function preserveOriginalSignedWindowsArchive({
- transactionRoot,transactionId,sourceSha,target,artifactSha256,artifactBytes,
+ transactionRoot,transactionId,sourceSha,target,artifactSha256,artifactBytes,bootstrapArchivePath,
  env=process.env,fsImpl=fs,pathApi=path.win32,
  protectImpl=protectWindowsPrivateStatePath,verifyAclImpl=verifyWindowsPrivateStateAcl,
 }:Options){
@@ -66,7 +67,7 @@ export async function preserveOriginalSignedWindowsArchive({
  }
  const stored=pathApi.join(transactionRoot,"native-store",target,sourceSha);
  const archive=pathApi.join(stored,"signed-artifact.zip");
- const input=pathApi.join(transactionRoot,"staging",transactionId,"native",
+ const input=bootstrapArchivePath??pathApi.join(transactionRoot,"staging",transactionId,"native",
   "equinox-local-main-"+sourceSha+"-"+target+".zip");
  const stat=await fsImpl.lstat(stored);
  if(!stat.isDirectory()||stat.isSymbolicLink()||
@@ -103,16 +104,31 @@ export async function preserveOriginalSignedWindowsArchive({
   await assertExactArchive(archive,artifactBytes,artifactSha256,fsImpl);
   return Object.freeze({status:"already_archived",archive});
  }
- // This is the SAME previously full-SHA inspected short-lived staging ZIP.
- await assertExactArchive(input,artifactBytes,artifactSha256,fsImpl);
+ // The external bootstrap already authenticated this exact ZIP while
+ // downloading. Independent staging/recovery retains its full digest check.
+ const assertNewArchive=async(file:string)=>{
+  if(bootstrapArchivePath===undefined)return assertExactArchive(file,artifactBytes,artifactSha256,fsImpl);
+  const stat=await fsImpl.lstat(file);
+  if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size!==artifactBytes)
+    throw new Error("Verified bootstrap archive copy is not a normal file of the signed size.");
+ };
+ await assertNewArchive(input);
  const temporary=pathApi.join(stored,".signed-archive-"+randomBytes(12).toString("hex")+".tmp");
  try{
-  await fsImpl.copyFile(input,temporary,fsConstants.COPYFILE_EXCL);
+  if(bootstrapArchivePath!==undefined){
+   // The bootstrap no longer needs the original ZIP after activation. Keep
+   // its actual verified inode on the same volume; copy only across volumes.
+   try{await fsImpl.rename(input,temporary);}
+   catch(error){
+    if((error as NodeJS.ErrnoException).code!=="EXDEV")throw error;
+    await fsImpl.copyFile(input,temporary,fsConstants.COPYFILE_EXCL);
+   }
+  }else await fsImpl.copyFile(input,temporary,fsConstants.COPYFILE_EXCL);
   await protectImpl({target:temporary,type:"file",env});
   if(!(await verifyAclImpl({target:temporary,type:"file",env})).safe) {
    throw new Error("Original Windows staged archive ACL is not private.");
   }
-  await assertExactArchive(temporary,artifactBytes,artifactSha256,fsImpl);
+  await assertNewArchive(temporary);
   // FlushFileBuffers on Windows requires a writable file handle; a read-only
  // descriptor makes Node fsync() return EPERM even for a valid owned ZIP.
  const handle=await fsImpl.open(temporary,"r+");
@@ -120,7 +136,7 @@ export async function preserveOriginalSignedWindowsArchive({
   // Never overwrite an existing signed SHA archive (including races).
   await fsImpl.link(temporary,archive);
   await fsImpl.unlink(temporary);
-  await assertExactArchive(archive,artifactBytes,artifactSha256,fsImpl);
+  await assertNewArchive(archive);
   return Object.freeze({status:"archived",archive});
  }finally{await fsImpl.rm(temporary,{force:true}).catch(()=>{});}
 }

@@ -259,7 +259,7 @@ async function ensureInitialConfig({ homeDir, installRoot, configPath }) {
     await manager.initialize();
     return Object.freeze({ created: true, revision: manager.revision });
 }
-async function resolveBootstrapRelease(paths, { platform = process.platform, target, fsImpl = fs, } = {}) {
+async function resolveBootstrapRelease(paths, { platform = process.platform, target, fsImpl = fs, admittedStore, } = {}) {
     if (platform === "darwin")
         return resolveSupervisorRelease(paths);
     if (platform !== "win32")
@@ -278,7 +278,7 @@ async function resolveBootstrapRelease(paths, { platform = process.platform, tar
         if (!nativeEntry.isFile() || nativeEntry.isSymbolicLink())
             throw new Error("Signed Main native current pointer is unsafe.");
         const native = await readEquinoxLocalMainNativePointer(nativePath, {
-            transactionRoot: nativeRoot, fsImpl,
+            transactionRoot: nativeRoot, fsImpl, ...(admittedStore !== undefined ? { admittedStore } : {}),
         });
         if (native.target !== target)
             throw new Error("Signed Main native target differs from Windows host.");
@@ -330,13 +330,13 @@ async function resolveBootstrapRelease(paths, { platform = process.platform, tar
     }
     return Object.freeze({ version: pointer.version, releaseDir, metadata: Object.freeze({ ...metadata }) });
 }
-export async function bootstrapManagedEquinoxUser({ homeDir = os.homedir(), platform = process.platform, arch = process.arch, env = process.env, ensureAppHostImpl = null, registerWindowsNativeMessagingHostImpl = registerWindowsNativeMessagingHost, fsImpl = fs, } = {}) {
+export async function bootstrapManagedEquinoxUser({ homeDir = os.homedir(), platform = process.platform, arch = process.arch, env = process.env, ensureAppHostImpl = null, registerWindowsNativeMessagingHostImpl = registerWindowsNativeMessagingHost, admittedStore, fsImpl = fs, } = {}) {
     if (platform !== "darwin" && !(platform === "win32" && ["arm64", "x64"].includes(arch))) {
         throw new Error(`Equinox Local managed bootstrap is not implemented for ${platform}-${arch}.`);
     }
     const target = equinoxLocalUpdateTarget({ platform, arch });
     const paths = managedSupervisorPaths(homeDir, { platform, arch, env });
-    const release = await resolveBootstrapRelease(paths, { platform, target, fsImpl });
+    const release = await resolveBootstrapRelease(paths, { platform, target, fsImpl, ...(admittedStore !== undefined ? { admittedStore } : {}) });
     const pathApi = platform === "win32" ? path.win32 : path.posix;
     const workspaceRoot = pathApi.join(paths.installRoot, "workspace");
     const secretsRoot = pathApi.join(paths.installRoot, "secrets");
