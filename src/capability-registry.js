@@ -1,6 +1,7 @@
 import * as z from "zod/v4";
 import { createHash, randomUUID } from "node:crypto";
 import { previewOutput } from "./process-manager.js";
+import { rankCapabilities, suggestCapabilityNames, capabilityExample } from "./capability-discovery.js";
 import { INLINE_RUN_URI } from "./equinox-inline-run.js";
 import { normalizeInvocationOutcome, recoveryReceipt } from "./equinox-local-tool-registration.js";
 export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
@@ -278,7 +279,13 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
             return direct;
         const aliased = [...records.values()].find((record) => record.domain === domain && publicOperationName(record) === name);
         if (!aliased) {
-            throw new Error(`${domain} capability kataloğunda operation bulunamadı: ${name}`);
+            const alternatives = suggestCapabilityNames(domain, catalog(domain).operations, name);
+            const exactElsewhere = [...records.values()].filter(r => r.domain !== domain && publicOperationName(r) === name)
+                .map(r => stableDomainDefinitions[r.domain].callTool + "({operation:" + JSON.stringify(name) + ",arguments:{...}})");
+            throw new Error(`Unknown operation ${domain}.${name}. No action was taken.` +
+                (exactElsewhere.length ? ` Exact name available through ${exactElsewhere.join(" or ")}.` : "") +
+                (alternatives.length ? ` Did you mean: ${alternatives.join(", ")}?` : "") +
+                ` Search capabilities({query:${JSON.stringify(name)}}) across domains, or request an exact current schema.`);
         }
         return aliased;
     }
@@ -326,7 +333,29 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
     }
     async function invoke(domain, name, rawArguments = {}) {
         const record = getRecord(domain, name);
-        const parsedArguments = await record.inputObjectSchema.parseAsync(rawArguments ?? {});
+        let parsedArguments;
+        try {
+            parsedArguments = await record.inputObjectSchema.parseAsync(rawArguments ?? {});
+        }
+        catch (error) {
+            if (!(error instanceof z.ZodError))
+                throw error;
+            const fields = Object.keys(record.inputObjectSchema.shape);
+            const issues = error.issues.slice(0, 8).map(issue => {
+                const field = issue.path.map(String).join(".") || "(arguments)";
+                if (issue.code === "unrecognized_keys") {
+                    const suggestions = issue.keys.map(key => {
+                        const best = suggestCapabilityNames(domain, fields.map(name => ({ name })), key)[0];
+                        return best ? key + " → " + best : key;
+                    });
+                    return "Unknown field(s): " + suggestions.join(", ");
+                }
+                return field + ": " + issue.message;
+            });
+            throw new Error("Invalid arguments for " + domain + "." + publicOperationName(record) + ". No action was taken. " +
+                issues.join("; ") + "\nCurrent fields: " + fields.join(", ") +
+                ". Current schema: capabilities(" + JSON.stringify({ domain, operation: publicOperationName(record) }) + "). Use the dynamic gateway if a directly typed connector schema is stale.");
+        }
         return record.invoke(parsedArguments);
     }
     function summary() {
@@ -384,7 +413,7 @@ export const HARNESS_INSTRUCTIONS = "Equinox Local is the local execution harnes
     "Update existing tasks with mode=delta and expected_revision, a maintained working context and only newly completed items. On continuation read task_read; use view=full when older detail is needed; use task_resume_fresh when the current conversation needs a fresh chat, and task_finish when done. " +
     "If Brain is connected, use brain_context or brain_search before relevant work and brain_create only for durable authorized facts. " +
     "Use browser_call for isolated Agent Browser (snapshot, click, fill, open, wait, shutdown) and desktop_call for native UI. Prefer inspect_ui for semantic-only reads, exact-window see with roi for visual regions, macOS capture for short visual transitions, and macOS click after for explicit verification or bounded follow-up without replay. Ambiguous macOS actions with exact pid/window_id return an automatic fresh tree. Never silently switch to personal Chrome. " +
-    "Use runtime_call parallel_batch for independent operations (including terminal commands and mutations) across local capability domains. Keep dependent operations sequential; existing permissions and resource-specific locks apply. Use separate calls for runtime restart/update; connection_diagnosis distinguishes local runtime/tunnel/bridge evidence from reported external HTTP failures. A 429 or timeout does not establish device power. Use capabilities only for unfamiliar operations or exact schemas; no catalog call is required before a known valid call. Respect runtime permissions, task bindings and Turn Budget.";
+    "Use runtime_call parallel_batch for independent operations (including terminal commands and mutations) across local capability domains. Keep dependent operations sequential; existing permissions and resource-specific locks apply. Use separate calls for runtime restart/update; connection_diagnosis distinguishes local runtime/tunnel/bridge evidence from reported external HTTP failures. A 429 or timeout does not establish device power. Use capabilities with query for cross-domain ranked intent search (English/Turkish), or operation for exact live schemas and example routes. No catalog call is required before a known valid call. Dynamic *_call gateways use current schemas even when a client's typed schema is stale. Respect runtime permissions, task bindings and Turn Budget.";
 const CORE_DIRECT_OPERATIONS = [
     ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"],
     ["runtime", "task_checkpoint"], ["runtime", "task_read"], ["runtime", "task_plan_update"], ["runtime", "task_finish"],
@@ -669,99 +698,114 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             ? turnBudgetController.decorateResult(result, prepared)
             : result;
     };
-    const compactCatalog = (catalog, query, view = "core") => {
-        const normalizedQuery = typeof query === "string" ? query.trim().toLocaleLowerCase("en-US") : "";
-        const operations = (catalog.operations ?? [])
-            .filter((operation) => {
-            if (!normalizedQuery) {
-                const core = CORE_CATALOG_OPERATIONS[catalog.domain];
-                return view === "all" || !core || core.has(operation.name);
-            }
-            return [operation.name, operation.title, operation.description]
-                .filter((value) => typeof value === "string")
-                .some((value) => value.toLocaleLowerCase("en-US").includes(normalizedQuery));
-        })
-            .slice(0, 80)
-            .map((operation) => ({
-            name: operation.name,
-            title: operation.title,
-            description: typeof operation.description === "string" && operation.description.length > 240
-                ? `${operation.description.slice(0, 237)}...`
-                : operation.description,
-            readOnly: operation.readOnly,
-            destructive: operation.destructive,
-        }));
-        return {
-            domain: catalog.domain,
-            label: catalog.label,
-            usageHint: catalog.usageHint ?? null,
-            count: operations.length,
-            totalCount: catalog.count ?? operations.length,
-            view: normalizedQuery ? "search" : view,
-            ...(view === "core" && !normalizedQuery && operations.length < catalog.count
-                ? { more: "Use view=all or query/operation to discover additional operations." } : {}),
-            operations,
-        };
-    };
-    registerTextTool("capabilities", {
-        description: "Equinox Local'in agent-facing capability yüzeyini keşfeder. Parametresiz çağrı domain özetlerini; domain çağrısı kompakt operation listesini; query filtreli aramayı; operation ise güncel tam JSON giriş şemasını döndürür. Yeni dinamik operation'lar top-level connector şeması değişmeden görünür. Core tools are directly typed; use this catalog for unfamiliar operations only. Domain lists default to core; view=all lists advanced operations too; query and exact operation search the complete catalog.",
-        inputSchema: {
-            domain: z.enum(CAPABILITY_DOMAIN_NAMES).optional().describe("İsteğe bağlı capability domain"),
-            query: z.string().min(1).max(160).optional().describe("Domain kataloğunda ad, başlık veya açıklama araması"),
-            view: z.enum(["core", "all"]).default("core").describe("Core everyday operations or all operations including diagnostics"),
-            operation: z.string().min(1).max(160).optional().describe("Tam descriptor ve JSON şeması istenen operation adı"),
-        },
-        annotations: {
-            title: "Equinox Local capabilities",
-            readOnlyHint: true,
-            destructiveHint: false,
-            idempotentHint: true,
-            openWorldHint: false,
-        },
-    }, async (input) => runBudgeted("capabilities", input, async ({ domain, query, operation, view }) => {
-        if ((query || operation) && !domain) {
-            throw new Error("capabilities query/operation kullanırken domain zorunludur.");
-        }
-        if (query && operation) {
-            throw new Error("capabilities query ve operation aynı anda kullanılamaz.");
-        }
-        if (!domain) {
-            const staticSummary = registry.summary();
-            const externalSummaries = [];
-            for (const [externalDomain, definition] of Object.entries(EXTERNAL_CAPABILITY_DOMAINS)) {
-                const provider = externalDomains[externalDomain];
-                const summary = provider?.summary ? await provider.summary() : { count: 0 };
-                externalSummaries.push({
-                    domain: externalDomain,
-                    label: externalCapabilityDomainDefinition(externalDomain).label,
-                    count: summary.count ?? 0,
-                    callTool: definition.callTool,
-                    usageHint: externalCapabilityDomainDefinition(externalDomain).usageHint ?? null,
-                });
-            }
-            const domains = [...staticSummary.domains, ...externalSummaries];
-            return textResult(JSON.stringify({
-                operationCount: domains.reduce((total, item) => total + item.count, 0),
-                domains,
-            }, null, 2));
-        }
-        if (Object.hasOwn(EXTERNAL_CAPABILITY_DOMAINS, domain)) {
-            const provider = externalDomains[domain];
-            if (!provider)
-                throw new Error(`Capability provider unavailable: ${domain}`);
-            if (operation)
-                return textResult(JSON.stringify(await provider.describe(operation), null, 2));
-            return textResult(JSON.stringify(compactCatalog(await provider.catalog(), query, view), null, 2));
-        }
-        if (operation)
-            return textResult(JSON.stringify(registry.describe(domain, operation), null, 2));
-        return textResult(JSON.stringify(compactCatalog(registry.catalog(domain), query, view), null, 2));
-    }), {
-        projectAware: false,
-        mutationScopes: [],
-        mcpExposed: true,
-        capability: false,
+    const gatewayName = (domain, name) => domain === "desktop" ? "desktop_call" :
+        domain === "files" && name === "file_excerpt" ? "runtime_call" : stableDomainDefinitions[domain]?.callTool;
+    const brief = (operation) => ({
+        name: operation.name, title: operation.title,
+        description: operation.description.length > 240 ? operation.description.slice(0, 237) + "..." : operation.description,
+        readOnly: operation.readOnly, destructive: operation.destructive,
     });
+    async function domainCatalog(domain) {
+        if (domain === "desktop") {
+            const provider = externalDomains.desktop;
+            if (!provider)
+                throw new Error("Desktop capability provider unavailable.");
+            return provider.catalog();
+        }
+        const catalog = registry.catalog(domain);
+        // file_excerpt is a batch-only operation, not a standalone file tool.
+        // Its real invocation route must also be discoverable.
+        if (domain === "files" && readFileExcerpt) {
+            const operation = { name: "file_excerpt", title: "Read file lines", description: "Read a bounded UTF-8 line range in an accessible project file through runtime parallel_batch.", readOnly: true, destructive: false, idempotent: true, openWorld: false };
+            return { ...catalog, count: catalog.count + 1, operations: [...catalog.operations, operation] };
+        }
+        return catalog;
+    }
+    async function describeLive(domain, name) {
+        if (domain === "files" && name === "file_excerpt" && readFileExcerpt) {
+            return { domain, name, title: "Read file lines", description: "Bounded ordinary UTF-8 file excerpt. Use as a parallel_batch item, including a single item.", readOnly: true,
+                callTool: "runtime_call", route: "batch-only", schemaSource: "live", platform: process.platform, inputSchema: z.toJSONSchema(excerptSchema),
+                example: { operation: "parallel_batch", arguments: { calls: [{ domain: "files", operation: name, arguments: { project: "<project>", path: "<relative path>", start_line: 1, line_count: 80 } }] } } };
+        }
+        const descriptor = (domain === "desktop" ? await externalDomains.desktop.describe(name) : registry.describe(domain, name));
+        const canonical = typeof descriptor.name === "string" ? descriptor.name : name;
+        const args = capabilityExample(domain, canonical, process.platform);
+        return { ...descriptor, domain, callTool: gatewayName(domain, canonical), schemaSource: "live", platform: process.platform,
+            ...(args ? { example: { operation: canonical, arguments: args }, exampleNote: "Illustrative arguments; replace placeholder paths, IDs and targets with observed values." } : {}) };
+    }
+    async function discovery(domain, query, operation, view = "core") {
+        // Exact scoped lookups need no catalog inventory on the happy path.
+        if (domain && operation) {
+            try {
+                return await describeLive(domain, operation);
+            }
+            catch { /* Rank alternatives from the live catalog instead. */ }
+        }
+        const domains = domain ? [domain] : [...CAPABILITY_DOMAIN_NAMES];
+        // Optional desktop failure must not break discovery of local commands.
+        const settled = await Promise.allSettled(domains.map(domainCatalog));
+        const catalogs = settled.flatMap(r => r.status === "fulfilled" ? [r.value] : []);
+        const unavailable = settled.flatMap((r, i) => r.status === "rejected" ? [domains[i]] : []);
+        const candidates = catalogs.flatMap(c => c.operations.map(operation => ({ domain: c.domain, operation })));
+        if (operation) {
+            const requested = operation.trim().toLowerCase();
+            const exact = candidates.filter(c => c.operation.name.toLowerCase() === requested || c.domain + "." + c.operation.name === requested);
+            if (exact.length === 1)
+                return describeLive(exact[0].domain, exact[0].operation.name);
+            if (exact.length > 1)
+                return { ambiguous: true, operation, operations: await Promise.all(exact.map(c => describeLive(c.domain, c.operation.name))), note: "Choose the route matching your intended target; no operation was executed." };
+            query = operation;
+        }
+        if (query) {
+            const ranked = rankCapabilities(candidates, query);
+            const top = view === "all" ? ranked : ranked.slice(0, 5);
+            const operations = await Promise.all(top.map(async (c, i) => {
+                const summary = { ...brief(c.operation), domain: c.domain, callTool: gatewayName(c.domain, c.operation.name),
+                    ...(c.domain === "files" && c.operation.name === "file_excerpt" ? { route: "batch-only" } : {}) };
+                if (i >= 3)
+                    return summary;
+                try {
+                    return { ...summary, ...await describeLive(c.domain, c.operation.name), description: summary.description };
+                }
+                catch {
+                    return { ...summary, schemaUnavailable: true };
+                }
+            }));
+            return { query, platform: process.platform, schemaSource: "live", count: operations.length, totalMatches: ranked.length, operations,
+                ...(unavailable.length ? { unavailableDomains: unavailable } : {}),
+                ...(operation ? { exactMatch: false, requestedOperation: operation } : {}),
+                note: operations.length ? "Use the listed callTool with operation and arguments, or the example route for batch-only items. First three matches include current schemas when available; no lookup is required before a known call." : "No matching operation. Try a shorter phrase, exact name or another synonym." };
+        }
+        if (domain) {
+            const catalog = catalogs[0];
+            if (!catalog)
+                throw new Error("Capability catalog unavailable: " + domain);
+            const core = CORE_CATALOG_OPERATIONS[domain];
+            const operations = catalog.operations.filter(o => view === "all" || !core || core.has(o.name)).map(o => ({ ...brief(o),
+                ...(domain === "files" && o.name === "file_excerpt" ? { callTool: "runtime_call", route: "batch-only" } : {}) }));
+            return { domain, label: catalog.label, usageHint: catalog.usageHint ?? null, count: operations.length, totalCount: catalog.count, view, operations,
+                ...(operations.length < catalog.count ? { more: "Use view=all, query or operation for additional operations." } : {}) };
+        }
+        const summary = catalogs.map(c => ({ domain: c.domain, label: c.label, count: c.count, callTool: gatewayName(c.domain), usageHint: c.usageHint ?? null,
+            ...(view === "all" ? { operations: c.operations.map(o => ({ ...brief(o), callTool: gatewayName(c.domain, o.name), ...(c.domain === "files" && o.name === "file_excerpt" ? { route: "batch-only" } : {}) })) } : {}) }));
+        return { operationCount: summary.reduce((sum, c) => sum + c.count, 0), domains: summary, platform: process.platform,
+            ...(unavailable.length ? { unavailableDomains: unavailable } : {}),
+            discoveryHint: "Search any domain by query, or look up an exact operation by name. Current schemas and example routes are returned. Known operations need no lookup; use dynamic gateways when typed connector schemas are stale." };
+    }
+    registerTextTool("capabilities", {
+        description: "Find current Equinox Local operations. Search all domains by intent (English/Turkish), or narrow by domain. Exact operation lookup returns its live schema, route and example; no domain required if unique. Known operations can be called directly without discovery. Use dynamic gateways for current parameters when typed client schemas are stale.",
+        inputSchema: {
+            domain: z.enum(CAPABILITY_DOMAIN_NAMES).optional().describe("Optional domain filter"),
+            query: z.string().min(1).max(160).optional().describe("Search by intent, synonym or operation name across all domains"),
+            view: z.enum(["core", "all"]).default("core").describe("Compact default or expanded catalog/search results"),
+            operation: z.string().min(1).max(160).optional().describe("Exact current operation schema; domain optional"),
+        },
+        annotations: { title: "Equinox Local capabilities", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async (input) => runBudgeted("capabilities", input, async ({ domain, query, operation, view }) => {
+        if (query && operation)
+            throw new Error("Use either query or operation, not both.");
+        return textResult(JSON.stringify(await discovery(domain, query, operation, view)));
+    }), { projectAware: false, mutationScopes: [], mcpExposed: true, capability: false, pauseGuard: false });
     for (const [domain, operation] of CORE_DIRECT_OPERATIONS) {
         const config = registry.directDefinition(domain, operation);
         // Keep the original validation and range, but use a smaller default for
@@ -821,10 +865,9 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
         const registerGateway = domain === "files" ? rawGatewayRegister : registerTextTool;
         registerGateway(definition.callTool, {
             description: `${definition.label} domain'indeki tek bir operation'ı çağırır. ` +
-                `Bilinen operation'ı doğrudan çağır; bilinmeyenler için capabilities({domain: "${domain}", operation: "..."}) veya domain kataloğunu kullan. ` +
-                "Operation adları serbest string'dir; yeni operation'lar connector refresh gerektirmez." +
-                (domain === "runtime" ? " Native worker family: task_worker_request proposes, task_workers lists revisions, task_worker_control starts/messages/sleeps, task_worker_result reads the reply. Use these operation names through runtime_call and capabilities for exact schemas. Control/result require the calling native root conversation. Long tasks: task_checkpoint saves progress; set auto_continue=true when work remains at turn end, then final. Read task_read on resume, task_resume_fresh for a fresh chat, task_finish when done. Use terminal_exec for commands; process_wait/process_logs for an existing process; system_doctor for health, update_runtime/restart_runtime for runtime lifecycle." : "") +
-                (domain === "integrations" ? " Use skills_list/skill_read for explicitly selected reviewed skill entries; use brain_context/brain_search for relevant shared memory, brain_read/brain_edit for exact records, brain_create for durable authorized notes, telegram_send_message for human updates." : "") +
+                `Call known operations directly. For unfamiliar operations use capabilities({query:"..."}) or capabilities({domain:"${domain}",operation:"..."}). This gateway accepts the live schema without a connector refresh. ` +
+                (domain === "runtime" ? " Common operations: terminal_exec, process_wait, process_logs, parallel_batch, batch_result, task_checkpoint, task_read, task_finish, system_doctor, update_runtime. Native worker control/result require the calling root conversation; discover their live schemas only when needed. For unfinished long tasks, checkpoint with auto_continue=true and send a normal final." : "") +
+                (domain === "integrations" ? " Use skills_list/skill_read for reviewed skills, brain_context/brain_search for shared memory, brain_read/brain_edit for exact records, brain_create for durable authorized notes, telegram_send_message for human updates." : "") +
                 (stableDomainDefinitions[domain].usageHint ? ` ${stableDomainDefinitions[domain].usageHint}` : ""),
             inputSchema: callInputSchema,
             annotations: {

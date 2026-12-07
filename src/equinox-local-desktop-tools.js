@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { constants as fileConstants } from "node:fs";
+import { suggestCapabilityNames } from "./capability-discovery.js";
 import { inspectImageBuffer } from "./equinox-local-image-tools.js";
 import path from "node:path";
 import os from "node:os";
@@ -424,8 +425,12 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             }
             const tools = await bridge.listTools(false);
             const tool = tools.find((candidate) => candidate.name === operation);
-            if (!tool)
-                throw new Error(`desktop capability kataloğunda operation bulunamadı: ${operation}`);
+            if (!tool) {
+                const alternatives = suggestCapabilityNames("desktop", tools, operation);
+                throw new Error("Unknown desktop operation " + operation + ". No action was taken." +
+                    (alternatives.length ? " Did you mean: " + alternatives.join(", ") + "?" : "") +
+                    " Use capabilities({query:" + JSON.stringify(operation) + "}) for the current platform schema.");
+            }
             return { domain: "desktop", ...describeTool(tool) };
         },
     });
@@ -536,7 +541,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         return { ...primary, content: [...(primary.content ?? []), { type: "text", text: note + "\n" + evidence }] };
     }
     registerRawTool("desktop_call", {
-        description: "Platform desktop operation çağırır; bilinen operation için doğrudan çağır. macOS Peekaboo: window(action:list,app), see(app_target,window_id), click(on,snapshot,pid,after?), inspect_ui for text without images, see(roi) for an exact-window region, capture(mode:window,pid,duration_seconds) for short visual transitions with changed frames and a contact sheet, press, type. Optional after for click/type/press/scroll verifies or observes the specified exact PID/window without replay; prefer tree unless layout matters. Ambiguous macOS actions with explicit pid and window_id automatically include a fresh bounded tree. This is observation, not proof of causality. Windows pinned Microsoft winapp: capture(window,duration_seconds,sample_fps) samples an exact HWND with changed frames; optional after observes an exact HWND after supported actions, and uncertain native dispatch errors include a bounded fresh tree without replay. Discover exact platform-specific operations when unfamiliar. Use capabilities(domain:desktop,operation:...) for exact schemas. Prefer browser_call for web content. Omit screenshot paths for temporary Workspace captures; explicit paths outside desktop-screenshots remain caller-owned.",
+        description: "Call known native UI operations directly: app, window, inspect_ui, capture, click, scroll. macOS uses see/press/type; Windows uses screenshot/send_keys/set_value. Find current platform operations and schemas with capabilities({query:...}). Use exact observed window/snapshot identities; optional after verifies supported actions without replay. Prefer browser_call for web content. Omit screenshot paths for temporary managed Workspace captures; explicit paths remain caller-owned.",
         inputSchema: {
             operation: z.string().min(1).max(160).describe("Çağrılacak desktop operation adı"),
             arguments: z.record(z.string(), z.unknown()).default({}).describe("Seçilen operation'ın güncel giriş şemasına uyan argümanlar"),
@@ -725,7 +730,31 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             }
         }
         catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
+            let message = error instanceof Error ? error.message : String(error);
+            // Only enhance explicit pre-dispatch native validation failures.
+            // Do not suggest repeating an action after an uncertain dispatch.
+            if (/^(?:winapp tool is not allowed:|Peekaboo aracı Equinox Local allowlist'inde değil:|Peekaboo MCP aracı bulunamadı:)/u.test(message)) {
+                try {
+                    const choices = suggestCapabilityNames("desktop", await listDesktopOperations(), operation);
+                    message += "\nNo action was taken." + (choices.length ? " Available alternatives: " + choices.join(", ") + "." : "") +
+                        " Search capabilities({query:" + JSON.stringify(operation) + "}) for the current platform.";
+                }
+                catch { /* retain the native rejection */ }
+                error = new Error(message, { cause: error });
+            }
+            else if (/^(?:winapp argument is not supported:|winapp argument is required:|winapp [a-z_]+ is invalid\.)/u.test(message)) {
+                try {
+                    const descriptor = await discovery.describe(operation);
+                    const schema = descriptor.inputSchema;
+                    const fields = Object.keys((schema.properties ?? {}));
+                    const invalid = message.match(/^winapp argument is not supported: (.+)$/u)?.[1];
+                    const alternatives = invalid ? suggestCapabilityNames("desktop", fields.map(name => ({ name })), invalid) : [];
+                    message += "\nNo action was taken." + (alternatives.length ? " Did you mean " + alternatives.join(", ") + "?" : "") +
+                        " Current fields: " + fields.join(", ") + ". Current schema: capabilities(" + JSON.stringify({ domain: "desktop", operation }) + ").";
+                }
+                catch { /* retain the original native validation failure */ }
+                error = new Error(message, { cause: error });
+            }
             const isWindowObservation = operation === "see" || operation === "inspect_ui" || (operation === "window" && operationArguments?.action === "focus");
             result = errorResult(isPeekaboo && isWindowObservation && /axElementNotFound|accessible window for PID|AX tree incomplete|accessibility element for window ID/u.test(message)
                 ? new Error(message + "\n\n" + unavailableWindowGuidance, { cause: error }) : error);
