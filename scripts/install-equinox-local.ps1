@@ -13,9 +13,9 @@ $MaxArtifactBytes = 1073741824
 # Match the independently audited whole-shell bound; pinned Electron executables
 # exceed the historical WPF-only 200 MB executable cap.
 $MaxShellExecutableBytes = 450 * 1024 * 1024
-$MainVerifyUrl = 'https://local.sametbasbug.dev/downloads/updates/install-main-verify-v2.mjs'
-$MainVerifySha256 = '3c6ff7223d1263aba55b0957bc1d0e214cd4e6b384ef84eec45d585926daa622'
-$MainVerifyBytes = 10530
+$MainVerifyUrl = 'https://local.sametbasbug.dev/downloads/updates/install-main-verify-v3.mjs'
+$MainVerifySha256 = '17afc0ca0d001aadf05c9b34c54b9f0d5b5e88d18bd9d79fd3f9934e2bd75777'
+$MainVerifyBytes = 11204
 $MainNodeVersion = '26.14.0'
 $script:InstallClock = [Diagnostics.Stopwatch]::StartNew()
 
@@ -218,6 +218,7 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
       [long]$matched.artifactBytes -ne [long]$parsed.artifactBytes) {
     Fail 'Main native candidate admission changed the signed identity'
   }
+  $script:CanPlaceMainReleaseInStore = ($null -ne $matched.PSObject.Properties['freshPlacement'] -and $matched.freshPlacement -ceq 'native-store-v1')
   Write-Info "Verified version $($parsed.version) ($Target)"
   Write-Output $receipt[0]
 }
@@ -508,9 +509,32 @@ function Invoke-EquinoxLocalInstall {
     $savedRoot = $null
     try {
       $savedRoot = Preserve-ExistingEquinoxExecutables $installRoot
-      $freshResult = @(Invoke-PinnedMainNode $mainNode @($mainInstaller,
-        '--install-main-fresh', '--signed-pointer-file', $mainSelector,
-        '--archive', $mainArchive, '--desktop-lifecycle', 'electron-v1'))
+      Write-Info 'Previous executable roots preserved'
+      # An older published payload may not understand direct placement. Only
+      # use it when its authenticated inspector advertised support. Never
+      # move a running Node module: place the directory before invoking it.
+      if ($script:CanPlaceMainReleaseInStore -and [string]::Equals([IO.Path]::GetPathRoot($tempRoot), [IO.Path]::GetPathRoot($installRoot), [StringComparison]::OrdinalIgnoreCase)) {
+        $mainRoot = Join-Path $installRoot 'state\main-update'
+        $storeRoot = Join-Path $mainRoot 'native-store'
+        $targetRoot = Join-Path $storeRoot $Target
+        $payloadRoot = Join-Path $targetRoot ([string]$main.sourceSha)
+        foreach ($dir in @((Join-Path $installRoot 'state'),$mainRoot,$storeRoot,$targetRoot)) { Assert-NormalDirectory $dir $true | Out-Null }
+        if (Test-Path -LiteralPath $payloadRoot) { Fail 'fresh Main store already exists' }
+        [IO.Directory]::CreateDirectory($payloadRoot) | Out-Null
+        Assert-NormalDirectory $payloadRoot $false | Out-Null
+        $placedRelease = Join-Path $payloadRoot 'release'
+        [IO.Directory]::Move([IO.Path]::GetDirectoryName($mainInstaller),$placedRelease)
+        $mainInstaller = Join-Path $placedRelease 'equinox-local-first-install.js'
+        Assert-NormalFile $mainInstaller 1 2097152 | Out-Null
+        Write-Info 'Verified payload placed without a second copy'
+      }
+      $previousTimings = [Environment]::GetEnvironmentVariable('EQUINOX_LOCAL_INSTALLER_TIMINGS','Process')
+      try {
+        [Environment]::SetEnvironmentVariable('EQUINOX_LOCAL_INSTALLER_TIMINGS','1','Process')
+        $freshResult = @(Invoke-PinnedMainNode $mainNode @($mainInstaller,
+          '--install-main-fresh', '--signed-pointer-file', $mainSelector,
+          '--archive', $mainArchive, '--desktop-lifecycle', 'electron-v1') -ShowDownloadProgress)
+      } finally { [Environment]::SetEnvironmentVariable('EQUINOX_LOCAL_INSTALLER_TIMINGS',$previousTimings,'Process') }
       Write-Step 5 'Confirming healthy installation'
       if ($freshResult.Count -ne 1) { Fail 'signed Main has no verified completion receipt' }
       try { $installed = $freshResult[0] | ConvertFrom-Json -ErrorAction Stop }
@@ -538,6 +562,7 @@ function Invoke-EquinoxLocalInstall {
       try { Remove-Item -LiteralPath $savedRoot -Recurse -Force -ErrorAction Stop }
       catch { Write-Warning "Old executable cleanup was deferred at $savedRoot" }
     }
+    Write-Info 'Previous executable cleanup complete or deferred'
     Write-Host ''
     Write-InstallerAccent "[OK] Equinox Local $($main.version) is installed and ready." Green
     Write-Host ''
