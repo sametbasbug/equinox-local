@@ -76,9 +76,9 @@ case "$ARCH" in
 esac
 
 # Same original pinned signed Main archive verifier used by PowerShell.
-MAIN_VERIFY_URL="https://local.sametbasbug.dev/downloads/updates/install-main-verify.mjs"
-MAIN_VERIFY_SHA256="7a34d70e65c5b641c63baba1b5bd00f6b64ab9237d47f01fabce67702c4f99a5"
-MAIN_VERIFY_BYTES=9728
+MAIN_VERIFY_URL="https://local.sametbasbug.dev/downloads/updates/install-main-verify-v2.mjs"
+MAIN_VERIFY_SHA256="3c6ff7223d1263aba55b0957bc1d0e214cd4e6b384ef84eec45d585926daa622"
+MAIN_VERIFY_BYTES=10530
 MAIN_NODE_VERSION="26.14.0"
 case "$TARGET" in
   darwin-arm64)

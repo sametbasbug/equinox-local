@@ -13,9 +13,9 @@ $MaxArtifactBytes = 1073741824
 # Match the independently audited whole-shell bound; pinned Electron executables
 # exceed the historical WPF-only 200 MB executable cap.
 $MaxShellExecutableBytes = 450 * 1024 * 1024
-$MainVerifyUrl = 'https://local.sametbasbug.dev/downloads/updates/install-main-verify.mjs'
-$MainVerifySha256 = '7a34d70e65c5b641c63baba1b5bd00f6b64ab9237d47f01fabce67702c4f99a5'
-$MainVerifyBytes = 9728
+$MainVerifyUrl = 'https://local.sametbasbug.dev/downloads/updates/install-main-verify-v2.mjs'
+$MainVerifySha256 = '3c6ff7223d1263aba55b0957bc1d0e214cd4e6b384ef84eec45d585926daa622'
+$MainVerifyBytes = 10530
 $MainNodeVersion = '26.14.0'
 $script:InstallClock = [Diagnostics.Stopwatch]::StartNew()
 
@@ -92,7 +92,7 @@ function Save-BoundedHttpsFile([string]$Url, [string]$Destination, [long]$MaxByt
     } finally { $output.Dispose(); $input.Dispose() }
   } finally { $response.Dispose() }
 }
-function Invoke-PinnedMainNode([string]$Executable, [string[]]$Parameters) {
+function Invoke-PinnedMainNode([string]$Executable, [string[]]$Parameters, [switch]$ShowDownloadProgress) {
   $blocked = @('NODE_OPTIONS','NODE_PATH','NODE_EXTRA_CA_CERTS','NODE_TLS_REJECT_UNAUTHORIZED','NODE_USE_ENV_PROXY','NODE_DEBUG')
   $original = @{}
   foreach ($name in $blocked) {
@@ -100,7 +100,19 @@ function Invoke-PinnedMainNode([string]$Executable, [string[]]$Parameters) {
     [Environment]::SetEnvironmentVariable($name,$null,'Process')
   }
   try {
-    $result = @(& $Executable @Parameters)
+    if ($ShowDownloadProgress) {
+      # Windows PowerShell 5.1 wraps redirected native stderr as ErrorRecord.
+      # Route it to the host/transcript, not the JSON success receipt, while
+      # preserving the native exit code as the authoritative failure signal.
+      $previousPreference = $ErrorActionPreference
+      try {
+        $ErrorActionPreference = 'Continue'
+        $result = @(& $Executable @Parameters 2>&1 | ForEach-Object {
+          if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Info ([string]$_) }
+          else { $_ }
+        })
+      } finally { $ErrorActionPreference = $previousPreference }
+    } else { $result = @(& $Executable @Parameters) }
     if ($LASTEXITCODE -ne 0) { Fail ('verified Main Node operation failed at ' + [string]$Parameters[0] + ' (exit ' + [string]$LASTEXITCODE + ')') }
     return $result
   } finally {
@@ -174,7 +186,7 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
   Assert-NormalFile $nativeTar 1 5000000 | Out-Null
   # HTTPS/download/Node/content verification precede all execution.
   Write-Step 3 'Downloading and verifying Equinox Local'
-  $receipt = @(Invoke-PinnedMainNode $node @($source, '--target', $Target, '--output', $verifiedArchive, '--pointer-output', (Join-Path $PrivateTemp 'main-signed-pointer.json')))
+  $receipt = @(Invoke-PinnedMainNode $node @($source, '--target', $Target, '--output', $verifiedArchive, '--pointer-output', (Join-Path $PrivateTemp 'main-signed-pointer.json')) -ShowDownloadProgress)
   Assert-NormalFile $verifiedArchive 1 $MaxArtifactBytes | Out-Null
   if ($receipt.Count -ne 1) { Fail 'signed Main verifier produced an unexpected receipt' }
   try { $parsed = $receipt[0] | ConvertFrom-Json -ErrorAction Stop }
