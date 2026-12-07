@@ -13,9 +13,9 @@ $MaxArtifactBytes = 1073741824
 # Match the independently audited whole-shell bound; pinned Electron executables
 # exceed the historical WPF-only 200 MB executable cap.
 $MaxShellExecutableBytes = 450 * 1024 * 1024
-$MainVerifyUrl = 'https://local.sametbasbug.dev/downloads/updates/install-main-verify-v3.mjs'
-$MainVerifySha256 = '17afc0ca0d001aadf05c9b34c54b9f0d5b5e88d18bd9d79fd3f9934e2bd75777'
-$MainVerifyBytes = 11204
+$MainVerifyUrl = 'https://local.sametbasbug.dev/downloads/updates/install-main-verify-v4.mjs'
+$MainVerifySha256 = '5508e2614bcb4b627e32173289375c8ef1f0e0b8ac1ae57bfaf3459e8ed28041'
+$MainVerifyBytes = 11753
 $MainNodeVersion = '26.14.0'
 $script:InstallClock = [Diagnostics.Stopwatch]::StartNew()
 
@@ -108,10 +108,19 @@ function Invoke-PinnedMainNode([string]$Executable, [string[]]$Parameters, [swit
       try {
         $ErrorActionPreference = 'Continue'
         $result = @(& $Executable @Parameters 2>&1 | ForEach-Object {
-          if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Info ([string]$_) }
-          else { $_ }
+          if ($_ -is [System.Management.Automation.ErrorRecord]) {
+            $message = [string]$_
+            if ($message -match '^Download: (\d{1,3})% \((\d+\.\d / \d+\.\d MB)\) \| (\d+\.\d MB/s)$' -and [int]$Matches[1] -le 100) {
+              $percent = [int]$Matches[1]
+              Write-Progress -Id 1 -Activity 'Downloading Equinox Local' -Status ($Matches[2] + ' | ' + $Matches[3]) -PercentComplete $percent
+              if ($percent -eq 100) { Write-Progress -Id 1 -Activity 'Downloading Equinox Local' -Completed; Write-Info $message }
+            } else { Write-Info $message }
+          } else { $_ }
         })
-      } finally { $ErrorActionPreference = $previousPreference }
+      } finally {
+        Write-Progress -Id 1 -Activity 'Downloading Equinox Local' -Completed
+        $ErrorActionPreference = $previousPreference
+      }
     } else { $result = @(& $Executable @Parameters) }
     if ($LASTEXITCODE -ne 0) { Fail ('verified Main Node operation failed at ' + [string]$Parameters[0] + ' (exit ' + [string]$LASTEXITCODE + ')') }
     return $result
