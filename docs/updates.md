@@ -28,7 +28,7 @@ To remove a managed installation, use **Uninstall** during initial setup or the 
 
 1. CI builds complete native candidates for `darwin-arm64`, `darwin-x64`, `win32-arm64` and `win32-x64` from one canonical Git source commit.
 2. The publisher stages immutable, exact-SHA platform archives and produces the **production Ed25519-signed** Main selector. The mutable `latest/main.json` pointer is promoted only after admission and publication of the complete four-target set.
-3. The public shell/PowerShell installer downloads the latest signed selector, verifies the pinned signing identity, the selected platform artifact's exact bytes and SHA-256, and its native/source runtime identity **before activation**.
+3. The public shell/PowerShell installer downloads the latest signed selector, verifies the pinned signing identity and streams one SHA-256/byte-count check of the selected archive. It unpacks the authenticated archive with the native extractor into private staging and checks native/source runtime identity before activation. The fresh installer reuses that payload and the original ZIP on Windows; it does not authenticate or decompress the same archive again. A single durable-store fingerprint records the admitted installed tree for subsequent independent startup/recovery checks, and the same-process promotion receipt avoids redundant full scans during pointer publication and health confirmation.
 4. The installer stops/replaces only owned program processes/files and requires the new native installation to return a matching, healthy completion receipt.
 5. Control Center's Update action runs this same external signed OS installer. The existing running installation does not bypass the first-install verification boundary.
 

@@ -139,11 +139,13 @@ prepare_verified_main() {
   ' "$TARGET")" || fail "signed Main receipt has an invalid source identity"
   local signed_sha signed_version
   read -r signed_sha signed_version <<< "$signed_fields"
+  info "Signed archive download and SHA-256 verified"
   local extracted="$TEMP_ROOT/main-extracted"
   /bin/mkdir -m 700 "$extracted" ||
     fail "could not create Main native inspection directory"
   /usr/bin/tar -xzf "$archive" -C "$extracted" --no-same-owner ||
     fail "could not unpack verified Main candidate"
+  info "Signed archive unpacked"
   local candidate="$extracted/release"
   local inspector="$candidate/equinox-local-first-install.js"
   [ -d "$candidate" ] && [ ! -L "$candidate" ] &&

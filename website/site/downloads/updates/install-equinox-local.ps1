@@ -181,14 +181,16 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
   catch { Fail 'signed Main verification receipt is invalid' }
   if ($parsed.target -cne $Target -or $parsed.sourceSha -notmatch '^[a-f0-9]{40}$' -or
       $parsed.version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
-      $parsed.artifactSha256 -cne (Get-Sha256 $verifiedArchive) -or
+      $parsed.artifactSha256 -notmatch '^[a-f0-9]{64}$' -or
       [long]$parsed.artifactBytes -ne (Get-Item -LiteralPath $verifiedArchive).Length) {
     Fail 'signed Main archive receipt mismatch'
   }
+  Write-Info 'Signed archive download and SHA-256 verified'
   $mainExtracted = Join-Path $PrivateTemp 'main-extracted'
   [IO.Directory]::CreateDirectory($mainExtracted) | Out-Null
   $nativeOutput = @(& $nativeTar '-xf' $verifiedArchive '-C' $mainExtracted 2>&1)
   if ($LASTEXITCODE -ne 0) { Fail 'verified Main ZIP candidate could not be unpacked' }
+  Write-Info 'Signed archive unpacked'
   $candidate = Join-Path $mainExtracted 'release'
   Assert-NormalDirectory $candidate $false | Out-Null
   $inspector = Join-Path $candidate 'equinox-local-first-install.js'
