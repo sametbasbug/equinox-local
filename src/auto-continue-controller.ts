@@ -526,7 +526,8 @@ export function createAutoContinueController({
         }
       }
       try{
-        state = await callContext(target.browserContext, "continuation.inspect", { tabId: target.tabId }) as InspectedTurn;
+        state = await callContext(target.browserContext, "continuation.inspect", { tabId: target.tabId,
+          ...(target.browserContext==="native"?{browserInstanceId:target.browserInstanceId}:{}) }) as InspectedTurn;
       }catch(error){
         const current=browserBridge.snapshot(target)?.contexts?.[target.browserContext];
         const sameConnection=current?.ready&&(current.extension?.instanceId||current.host?.instanceId)===target.browserInstanceId;
@@ -535,7 +536,7 @@ export function createAutoContinueController({
             Date.parse(continuation.expiresAt)<=now()+1500)throw error;
         inspectRetries.add(continuationId);
         quietSince.delete(continuationId);
-        emit({component:"auto-continue",type:"continuation.inspect_retry",severity:"info",status:"recovering",message:"Retrying one timed-out read on the exact bound browser.",details:{taskId}});
+        emit({component:"auto-continue",type:"continuation.inspect_retry",severity:"info",status:"waiting",message:"Retrying one timed-out read on the exact bound browser.",details:{taskId}});
         state=await callContext(target.browserContext,"continuation.inspect",{tabId:target.tabId},1500) as InspectedTurn;
         const after=browserBridge.snapshot(target)?.contexts?.[target.browserContext];
         if(!after?.ready||(after.extension?.instanceId||after.host?.instanceId)!==target.browserInstanceId)throw new Error("Bound browser identity changed.");
@@ -549,13 +550,19 @@ export function createAutoContinueController({
       await cancelForReason(taskId, continuationId, "browser_target_unavailable");
       return;
     }
-    restartReconnectUntil.delete(continuationId);
-    if(reconnectWaiting.delete(continuationId)){
-      emit({component:"auto-continue",type:"continuation.browser_reconnected",severity:"info",status:"recovering",message:"Saved browser reconnected after runtime restart; verifying the original turn.",details:{taskId}});
-    }
     if (state?.conversationId !== target.conversationId || state?.canonicalUrl !== target.canonicalUrl || state?.tabId !== target.tabId) {
+      // The restored native WebContents can briefly expose another route
+      // while the provider hydrates. Keep the original target immutable;
+      // only a read on the exact saved instance/tab may resume delivery.
+      // Outside the restart grace, an observed navigation cancels as before.
+      if(target.browserContext==="native"&&state?.tabId===target.tabId&&waitForRestartBrowser())return;
+      emit({component:"auto-continue",type:"continuation.route_changed",severity:"info",status:"cancelled",message:"The exact saved conversation route did not match.",details:{taskId,tabMatches:state?.tabId===target.tabId,conversationMatches:state?.conversationId===target.conversationId,routeMatches:state?.canonicalUrl===target.canonicalUrl}});
       await cancelForReason(taskId, continuationId, "conversation_changed");
       return;
+    }
+    restartReconnectUntil.delete(continuationId);
+    if(reconnectWaiting.delete(continuationId)){
+      emit({component:"auto-continue",type:"continuation.browser_reconnected",severity:"info",status:"recovered",message:"Saved browser reconnected and the original conversation route was observed.",details:{taskId}});
     }
     // A known changed identity must cancel immediately. Missing DOM keys
     // are not evidence of a new user message; briefly wait for the exact
