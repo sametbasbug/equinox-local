@@ -965,41 +965,7 @@ const toolRegistrar:RuntimeBoundary = createEquinoxLocalToolRegistrar({
     // Canonical known operation only; no schema serialization or caller data.
     return capabilityRegistry.metricOperation(operation,domains[name])??name;
   },
-  authorizeMcpInvocation:async(requestId:string|null,name:string,input:RuntimeBoundary,readOnly:boolean)=>{
-    if(!requestId)return;
-    let role=nativeChatChannel.requestRole(requestId);
-    // The official tunnel request can precede the matching passive stream
-    // observation by one poll. Only wait while a worker exists.
-    if(!role&&nativeChatChannel.hasLiveWorker()){
-      for(let i=0;i<12&&!role;i++){
-        await new Promise(resolve=>setTimeout(resolve,200));
-        role=nativeChatChannel.requestRole(requestId);
-      }
-    }
-    if(role!=="reviewer")return;
-    // Reference parity: reviewer is an advisory role, not a shell sandbox.
-    // Gate the resolved gateway operation rather than the gateway itself.
-    const domains:Record<string,string>={runtime_call:"runtime",files_call:"files",browser_call:"browser",integrations_call:"integrations"};
-    let operation=name,args=input;
-    if(Object.hasOwn(domains,name)){
-      const domain=domains[name]!;
-      const resolved=capabilityRegistry.metricOperation(input?.operation,domain);
-      operation=resolved??name;args=input?.arguments;
-      try{readOnly=capabilityRegistry.describe(domain,input?.operation)?.readOnly===true;}catch{readOnly=false;}
-    }
-    const localName=operation.replace(/^runtime\./u,"");
-    if(["task_worker_request","task_worker_control","task_rebind_chat","continuation_arm"].includes(localName))throw new Error("Reviewer cannot manage workers or continuations.");
-    if(localName==="task_finish"){
-      const owner=nativeChatChannel.requestOwner(requestId);
-      if(owner){
-        const matches=await taskCapsuleStore.findBoundTasks({browserContext:"native",browserInstanceId:owner.instanceId,tabId:owner.tabId,conversationId:owner.conversationId,canonicalUrl:owner.canonicalUrl});
-        if(matches.some((task:RuntimeBoundary)=>task.worker?.reviewer&&task.taskId===args?.task_id))return;
-      }
-      throw new Error("Reviewer can finish only its own review.");
-    }
-    if(readOnly||["terminal_exec","terminal_start","terminal_write","terminal_read","terminal_list","terminal_resize","terminal_stop","process_wait","process_logs","process_stop"].includes(localName))return;
-    throw new Error("Reviewer reviews and runs tests; report requested changes to the parent instead of authoring them.");
-  },
+  authorizeMcpInvocation:authorizeAgentInvocation,
   onInvocationStart: beginLiveInvocation,
   onInvocation: (metric:RuntimeBoundary) => runtimeObservability.record({
     component:"harness",type:"harness.invocation",severity:"info",status:metric.outcome,
@@ -1051,6 +1017,43 @@ const mutationPathLocks = createMutationPathLockManager({
   waitMs: MUTATION_LOCK_WAIT_MS,
 });
 
+async function authorizeAgentInvocation(requestId:string|null,name:string,input:RuntimeBoundary,readOnly:boolean){
+    if(!requestId)return;
+    let role=nativeChatChannel.requestRole(requestId);
+    // The official tunnel request can precede the matching passive stream
+    // observation by one poll. Only wait while a worker exists.
+    if(!role&&nativeChatChannel.hasLiveWorker()){
+      for(let i=0;i<12&&!role;i++){
+        await new Promise(resolve=>setTimeout(resolve,200));
+        role=nativeChatChannel.requestRole(requestId);
+      }
+    }
+    if(role!=="reviewer")return;
+    // Reference parity: reviewer is an advisory role, not a shell sandbox.
+    // Gate the resolved gateway operation rather than the gateway itself.
+    const domains:Record<string,string>={runtime_call:"runtime",files_call:"files",browser_call:"browser",integrations_call:"integrations"};
+    let operation=name,args=input;
+    if(Object.hasOwn(domains,name)){
+      const domain=domains[name]!;
+      const resolved=capabilityRegistry.metricOperation(input?.operation,domain);
+      operation=resolved??name;args=input?.arguments;
+      try{readOnly=capabilityRegistry.describe(domain,input?.operation)?.readOnly===true;}catch{readOnly=false;}
+    }
+    const localName=operation.replace(/^runtime\./u,"");
+    if(["task_worker_request","task_worker_control","task_rebind_chat","continuation_arm"].includes(localName))throw new Error("Reviewer cannot manage workers or continuations.");
+    if(localName==="task_finish"){
+      const owner=nativeChatChannel.requestOwner(requestId);
+      if(owner){
+        const matches=await taskCapsuleStore.findBoundTasks({browserContext:"native",browserInstanceId:owner.instanceId,tabId:owner.tabId,conversationId:owner.conversationId,canonicalUrl:owner.canonicalUrl});
+        if(matches.some((task:RuntimeBoundary)=>task.worker?.reviewer&&task.taskId===args?.task_id))return;
+      }
+      throw new Error("Reviewer can finish only its own review.");
+    }
+    if(localName==="parallel_batch"||localName==="read_batch")return;
+    if(readOnly||["terminal_exec","terminal_start","terminal_write","terminal_read","terminal_list","terminal_resize","terminal_stop","process_wait","process_logs","process_stop"].includes(localName))return;
+    throw new Error("Reviewer reviews and runs tests; report requested changes to the parent instead of authoring them.");
+  }
+
 function getToolMutationScopes(
   name:RuntimeBoundary,
   config:RuntimeBoundary,
@@ -1080,6 +1083,7 @@ function getToolMutationScopes(
 function getMutationLockPlan(
   scopes:RuntimeBoundary,
   context:RuntimeBoundary,
+  input?:RuntimeBoundary,
 ) {
   const keys = [];
   let projectRoot = null;
@@ -1103,6 +1107,17 @@ function getMutationLockPlan(
       continue;
     }
 
+    if(scope==="process-session"||scope==="terminal-session"){
+      const id=scope==="process-session"?input?.process_id:input?.session_id;
+      if(typeof id!=="string"||!id||id.length>80)throw new Error("Managed session identity required.");
+      keys.push(scope+":"+id);
+      continue;
+    }
+
+    if(scope==="authenticated-http-profiles"||scope==="telegram-send"){
+      keys.push(scope);
+      continue;
+    }
     if (scope === "global") {
       keys.push("global");
       continue;
@@ -1523,6 +1538,7 @@ registerTerminalTools({
   terminalManager,
   processManager,
   agentAccess: AGENT_ACCESS,
+  assertStartAllowed:()=>agentControl.assertMutationAllowed("terminal_start"),
   safeResolve,
   getActiveProjectId,
   getActiveProjectName,
@@ -1541,6 +1557,7 @@ registerProcessTools({
   processManager,
   inspectLocalPort,
   agentAccess: AGENT_ACCESS,
+  assertStartAllowed:()=>agentControl.assertMutationAllowed("terminal_start"),
   safeResolve,
   getActiveProjectId,
   getActiveProjectName,
@@ -3854,7 +3871,27 @@ registerStableCapabilityGateways({
   registerRawTool,
   registry: capabilityRegistry,
   textResult,
-  externalDomains: { desktop: desktopCapabilityProvider as RuntimeBoundary },
+  externalDomains: { desktop: {
+    ...desktopCapabilityProvider,
+    invoke:async(operation:string,args:Record<string,unknown>)=>{
+      const guard=runtimeRestartGuardError("desktop_call");
+      if(guard)throw guard;
+      if(!cliDesktopInvocation)throw new Error("Desktop capability is not registered.");
+      return cliDesktopInvocation({operation,arguments:args});
+    },
+  } as RuntimeBoundary },
+  authorizeBatchItem:async(domain,operation,args,readOnly)=>{
+    const gateway:Record<string,string>={runtime:"runtime_call",files:"files_call",browser:"browser_call",integrations:"integrations_call",desktop:"desktop_call"};
+    // Use exactly the same role authorization as an individual gateway.
+    await authorizeAgentInvocation(invocationMetricContext.getStore()?.providerRequestId??null,
+      domain==="files"&&operation==="file_excerpt"?"file_excerpt":gateway[domain]!,{operation,arguments:args},domain==="desktop"?false:readOnly);
+  },
+  recordBatchReceipt:async entry=>{
+    const observedTaskId=invocationMetricContext.getStore()?.observedTaskId;
+    if(!observedTaskId)return;
+    await recordRuntimeEvent({component:"harness",type:"harness.invocation",severity:"info",status:entry.outcome,
+      message:"Managed batch item receipt.",details:{tool:"parallel_batch",...entry,observedTaskId,payloadBytes:null}});
+  },
   readFileExcerpt:async({project,path:relative,start_line,line_count})=>{
     const context=await resolveProjectContext(project);
     return projectContextStorage.run(context,async()=>{

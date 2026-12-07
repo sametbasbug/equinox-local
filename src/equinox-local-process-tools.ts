@@ -88,6 +88,7 @@ type ProcessToolsOptions = {
   processManager: ProcessManager;
   inspectLocalPort: (input: {port: number; host: string; timeoutMs: number}) => Promise<LocalPortInspection>;
   agentAccess: {terminal: boolean};
+  assertStartAllowed?:()=>void;
   safeResolve: (cwd: string) => Promise<string>;
   fsImpl?: Pick<typeof fs, "stat">;
   getActiveProjectId: () => string | null;
@@ -162,6 +163,7 @@ export function registerProcessTools({
   processManager,
   inspectLocalPort,
   agentAccess,
+  assertStartAllowed=()=>{},
   safeResolve,
   fsImpl = fs,
   getActiveProjectId,
@@ -235,6 +237,7 @@ export function registerProcessTools({
         }
 
         const projectId = getActiveProjectId();
+        assertStartAllowed();
         const processInfo = await processManager.start({
           projectId,
           projectName: getActiveProjectName(),
@@ -271,6 +274,7 @@ export function registerProcessTools({
         return errorResult(error);
       }
     },
+    {mutationScopes:[]},
   );
 
   registerTextTool(
@@ -417,7 +421,7 @@ export function registerProcessTools({
         return errorResult(error);
       }
     },
-    { projectAware: false, mutationScopes: ["global"] },
+    { projectAware: false, mutationScopes: ["process-session"] },
   );
 
   registerTextTool(

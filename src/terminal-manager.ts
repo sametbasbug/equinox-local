@@ -209,6 +209,7 @@ export function createTerminalManager({
   const terminalOwnership:Owner = (ownershipAdapter ?? createTerminalProcessOwnershipAdapter({platform,arch})) as Owner;
   let ptyModulePromise:Promise<{spawn:PtySpawn}>|undefined;
   let pendingStarts = 0;
+  const pendingStartPromises=new Set<Promise<unknown>>();
 
   const nativeSessionHelper = terminalOwnership.kind === "posix-session-or-tty" && typeof nativeProcessSessionHelperPath === "string" && nativeProcessSessionHelperPath.length > 0
     ? nativeProcessSessionHelperPath
@@ -911,12 +912,16 @@ export function createTerminalManager({
 
   const start = async (options:StartOptions) => {
     const releaseStart = reserveStart();
+    const startup=startReserved(options);
+    pendingStartPromises.add(startup);
     try {
-      return await startReserved(options);
+      return await startup;
     } finally {
+      pendingStartPromises.delete(startup);
       releaseStart();
     }
   };
+  const waitForPendingStarts=async()=>{await Promise.allSettled([...pendingStartPromises]);};
 
   const list = () =>
     [...sessions.values()]
@@ -1035,6 +1040,7 @@ export function createTerminalManager({
   };
 
   const shutdown = async ():Promise<void> => {
+    await waitForPendingStarts();
     const running = [...sessions.values()].filter(
       (session) => session.running,
     );
@@ -1053,6 +1059,7 @@ export function createTerminalManager({
 
   return Object.freeze({
     start,
+    waitForPendingStarts,
     list,
     read,
     write,

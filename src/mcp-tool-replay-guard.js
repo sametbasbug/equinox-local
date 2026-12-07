@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
 import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 const DEFAULT_SETTLED_TTL_MS = 10 * 60 * 1000;
-const DEFAULT_ABORT_REPLAY_WINDOW_MS = 5 * 60 * 1000;
-const DEFAULT_IN_FLIGHT_REPLAY_WINDOW_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_RECORDS = 256;
 function canonicalize(value) {
     if (value === null || typeof value !== "object")
@@ -35,15 +33,11 @@ function requestKey(toolName, extra) {
     const sessionId = typeof extra?.sessionId === "string" ? extra.sessionId : "";
     return `${toolName}\0${sessionId}\0${providerRequestIdFromExtra(extra) ?? ""}\0${requestId}`;
 }
-export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs = DEFAULT_SETTLED_TTL_MS, abortReplayWindowMs = DEFAULT_ABORT_REPLAY_WINDOW_MS, inFlightReplayWindowMs = DEFAULT_IN_FLIGHT_REPLAY_WINDOW_MS, maxRecords = DEFAULT_MAX_RECORDS, onReplay = null, } = {}) {
+export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs = DEFAULT_SETTLED_TTL_MS, maxRecords = DEFAULT_MAX_RECORDS, onReplay = null, } = {}) {
     const records = new Set();
     const byRequest = new Map();
-    const latestByFingerprint = new Map();
     const removeRecord = (record) => {
         records.delete(record);
-        if (latestByFingerprint.get(record.fingerprint) === record) {
-            latestByFingerprint.delete(record.fingerprint);
-        }
         for (const key of record.requestKeys) {
             if (byRequest.get(key) === record)
                 byRequest.delete(key);
@@ -105,22 +99,8 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
             noteReplay(exact, toolName, "request_id");
             return exact.promise;
         }
-        const previous = latestByFingerprint.get(inputFingerprint);
-        const previousAge = previous ? Math.max(0, now() - previous.createdAt) : Infinity;
-        const previousStillInFlight = previous?.settledAt === null;
-        if (previous && previousStillInFlight && previousAge <= inFlightReplayWindowMs) {
-            previous.requestKeys.add(key);
-            byRequest.set(key, previous);
-            noteReplay(previous, toolName, "inflight_semantic");
-            return previous.promise;
-        }
-        const previousAborted = previous?.signal?.aborted === true;
-        if (previous && previousAborted && previousAge <= abortReplayWindowMs) {
-            previous.requestKeys.add(key);
-            byRequest.set(key, previous);
-            noteReplay(previous, toolName, "aborted_semantic");
-            return previous.promise;
-        }
+        // Distinct request IDs are distinct invocations even when their
+        // arguments match. Only exact owned delivery replay is suppressed.
         const record = {
             fingerprint: inputFingerprint,
             requestKeys: new Set([key]),
@@ -131,7 +111,6 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
         };
         records.add(record);
         byRequest.set(key, record);
-        latestByFingerprint.set(inputFingerprint, record);
         record.promise = Promise.resolve().then(invoke);
         record.promise.then(() => { record.settledAt = now(); cleanup(); }, () => { record.settledAt = now(); cleanup(); });
         return record.promise;
@@ -141,7 +120,6 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
         snapshot: () => ({
             records: records.size,
             requestKeys: byRequest.size,
-            fingerprints: latestByFingerprint.size,
         }),
     });
 }

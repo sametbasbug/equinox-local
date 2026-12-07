@@ -1,5 +1,6 @@
 import * as z from "zod/v4";
 import { INLINE_RUN_URI } from "./equinox-inline-run.js";
+import { normalizeInvocationOutcome,recoveryReceipt } from "./equinox-local-tool-registration.js";
 
 type StableDomainName = "files" | "browser" | "integrations" | "runtime";
 type CapabilityDomainDefinition = {
@@ -78,6 +79,8 @@ type GatewayResult = {
 };
 type GatewayInput = {
   reads?:unknown;
+  calls?:unknown;
+  concurrency?:unknown;
   max_chars_per_result?:unknown;
   domain?: string;
   query?: string;
@@ -102,6 +105,7 @@ type ExternalProvider = {
   summary?: () => Promise<{count?: number}>;
   catalog: () => Promise<PublicCatalog>;
   describe: (operation: string) => Promise<unknown>;
+  invoke?: (operation:string,args:Record<string,unknown>)=>Promise<unknown>;
 };
 type BudgetController = {
   prepareInvocation?: (toolName: string, input: GatewayInput) => Promise<{input: GatewayInput;firstNotice?: boolean;waitClamped?: boolean}>;
@@ -114,6 +118,8 @@ type StableGatewayOptions = {
   textResult: (text: string) => unknown;
   externalDomains?: Record<string, ExternalProvider>;
   readFileExcerpt?:(args:{project:string;path:string;start_line:number;line_count:number})=>Promise<string>;
+  authorizeBatchItem?:(domain:string,operation:string,args:Record<string,unknown>,readOnly:boolean)=>Promise<void>;
+  recordBatchReceipt?:(entry:{operation:string;outcome:string;durationMs:number;recoveryReceipt:NonNullable<ReturnType<typeof recoveryReceipt>>})=>unknown|Promise<unknown>;
   turnBudgetController?: BudgetController | null;
 };
 
@@ -509,7 +515,6 @@ function normalizeGatewayInvocationResult(result: GatewayResult | null | undefin
     return {
       ...result,
       content,
-      structuredContent: { text },
     };
   }
 
@@ -530,7 +535,7 @@ export const HARNESS_INSTRUCTIONS =
   "Update existing tasks with mode=delta and expected_revision, a maintained working context and only newly completed items. On continuation read task_read; use view=full when older detail is needed; use task_resume_fresh when the current conversation needs a fresh chat, and task_finish when done. " +
   "If Brain is connected, use brain_context or brain_search before relevant work and brain_create only for durable authorized facts. " +
   "Use browser_call for isolated Agent Browser (snapshot, click, fill, open, wait, shutdown) and desktop_call for native UI. Prefer inspect_ui for semantic-only reads, exact-window see with roi for visual regions, macOS capture for short visual transitions, and macOS click after for explicit verification or bounded follow-up without replay. Ambiguous macOS actions with exact pid/window_id return an automatic fresh tree. Never silently switch to personal Chrome. " +
-  "Use runtime_call read_batch for independent approved read-only file and runtime queries in one invocation; connection_diagnosis distinguishes local runtime/tunnel/bridge evidence from reported external HTTP failures. A 429 or timeout does not establish device power. Use capabilities only for unfamiliar operations or exact schemas; no catalog call is required before a known valid call. Respect runtime permissions, task bindings and Turn Budget.";
+  "Use runtime_call parallel_batch for independent operations (including terminal commands and mutations) across local capability domains. Keep dependent operations sequential; existing permissions and resource-specific locks apply. Use separate calls for runtime restart/update; connection_diagnosis distinguishes local runtime/tunnel/bridge evidence from reported external HTTP failures. A 429 or timeout does not establish device power. Use capabilities only for unfamiliar operations or exact schemas; no catalog call is required before a known valid call. Respect runtime permissions, task bindings and Turn Budget.";
 
 const CORE_DIRECT_OPERATIONS = [
   ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"],
@@ -546,7 +551,7 @@ const CORE_CATALOG_OPERATIONS: Record<string, ReadonlySet<string>> = {
   runtime: new Set(["terminal_exec", "process_wait", "process_logs", "process_stop", "process_start", "process_list",
     "terminal_start", "terminal_write", "terminal_read", "terminal_stop",
     "task_checkpoint", "task_read", "task_plan_update", "task_goal_report", "task_human_step_request", "task_worker_request", "task_workers", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
-    "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "connection_diagnosis", "read_batch", "restart_runtime", "update_runtime"]),
+    "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "connection_diagnosis", "parallel_batch", "read_batch", "restart_runtime", "update_runtime"]),
   browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill",
     "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
   integrations: new Set(["skills_list","skill_read","brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
@@ -587,74 +592,136 @@ export function registerStableCapabilityGateways({
   textResult,
   externalDomains = {},
   readFileExcerpt,
+  authorizeBatchItem,
+  recordBatchReceipt,
   turnBudgetController = null,
 }: StableGatewayOptions = {} as StableGatewayOptions): void {
   if (typeof registerTextTool !== "function" || !registry || typeof textResult !== "function") {
     throw new Error("Stable capability gateway registration bağımlılıkları eksik.");
   }
   const rawGatewayRegister = typeof registerRawTool === "function" ? registerRawTool : registerTextTool;
-  const parallelReadOperations:Readonly<Record<string,ReadonlySet<string>>>=Object.freeze({
-    files:new Set(["list_projects","project_context"]),
-    runtime:new Set(["process_list","terminal_list","runtime_health","harness_metrics","task_recovery_history","task_read","task_list"]),
-  });
   const batchItem=z.object({
-    domain:z.enum(["files","runtime"]),
-    operation:z.string().min(1).max(100),
+    domain:z.enum(["files","runtime","browser","desktop","integrations"]),
+    operation:z.string().min(1).max(160),
     arguments:z.record(z.string(),z.unknown()).default({}),
   }).strict();
   const excerptSchema=z.object({
-    project:z.string().min(1).max(160),
-    path:z.string().min(1).max(1024),
+    project:z.string().min(1).max(1024),
+    path:z.string().min(1).max(4096),
     start_line:z.number().int().min(1).max(1000000).default(1),
-    line_count:z.number().int().min(1).max(200).default(80),
+    line_count:z.number().int().min(1).max(1000).default(80),
   }).strict();
-  const batchShape={
-    reads:z.array(batchItem).min(2).max(6),
-    max_chars_per_result:z.number().int().min(500).max(12000).default(5000),
+  const batchOptions={
+    concurrency:z.number().int().min(1).max(12).default(6),
+    max_chars_per_result:z.number().int().min(500).max(100_000).default(8000),
   };
-  // Register in the existing runtime catalog; callers can use runtime_call
-  // without a connector schema refresh. The normal registry still resolves
-  // each project's access, validates its schema, and invokes its guard.
-  registerTextTool("read_batch",{
-    description:"Run 2–6 independent approved text-only reads in parallel. Files: list_projects, project_context, plus batch-only file_excerpt (project, relative path, start_line, line_count; bounded ordinary UTF-8 file). Runtime: process_list, terminal_list, runtime_health, harness_metrics, task_recovery_history, task_read, task_list. Every registry item must also be currently registered read-only. No shell, writes, browser or nested batch. Ordered, independently bounded results.",
-    inputSchema:batchShape,
-    annotations:{title:"Parallel read-only operations",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
-  },async(input)=>{
-    const {reads,max_chars_per_result:cap}=z.object(batchShape).parse(input);
-    // Preflight all names and read-only annotations before dispatch.
-    for(const item of reads){
-      if(item.domain==="files"&&item.operation==="file_excerpt"&&readFileExcerpt){excerptSchema.parse(item.arguments);continue;}
-      if(!parallelReadOperations[item.domain]?.has(item.operation)||registry.describe(item.domain,item.operation).readOnly!==true)
-        throw new Error("Batch operation is not an approved read: "+item.domain+"."+item.operation);
-    }
-    const results=await Promise.all(reads.map(async(item,index)=>{
-      const {domain,operation}=item;
-      try{
-        if(domain==="files"&&operation==="file_excerpt"&&readFileExcerpt){
-          const value=await readFileExcerpt(excerptSchema.parse(item.arguments));
-          return {index,domain,operation,ok:true,output:value.slice(0,cap),...(value.length>cap?{truncated:true}:{})};
-        }
-        const result=await registry.invoke(domain,operation,item.arguments) as GatewayResult;
-        const blocks=Array.isArray(result?.content)?result.content:[];
-        const raw=blocks.filter(block=>block.type==="text"&&typeof block.text==="string").map(block=>block.text).join("\n");
-        const value=raw||(typeof (result?.structuredContent as {text?:unknown})?.text==="string"?(result.structuredContent as {text:string}).text:
-          result?.structuredContent!==undefined?JSON.stringify(result.structuredContent):"");
-        return {index,domain,operation,ok:result?.isError!==true,output:value.slice(0,cap),...(value.length>cap?{truncated:true}:{})};
-      }catch(error){
-        return {index,domain,operation,ok:false,output:(error instanceof Error?error.message:String(error)).slice(0,cap)};
+  const batchCalls=z.array(batchItem).min(1).max(32);
+  type BatchItem=z.infer<typeof batchItem>;
+  type BatchRow={index:number;domain:string;operation:string;ok:boolean;outcome?:string;output:string;truncated?:boolean;mediaCount?:number;
+    processId?:string;nextCursor?:number;completed?:boolean;exitCode?:number|null};
+  async function executeBatch(calls:BatchItem[],concurrency:number,cap:number){
+    // Dispatch through the existing per-operation boundary. An invalid or
+    // unauthorized item must not prevent unrelated valid items from running.
+    // No duplicate catalog lookup or batch-specific operation allowlist.
+    const rows:BatchRow[]=new Array(calls.length);
+    const mediaByIndex=new Map<number,NonNullable<GatewayResult["content"]>>();
+    let next=0;
+    async function worker(){
+      for(;;){
+        const index=next++;
+        const item=calls[index];
+        if(!item)return;
+        const {domain,operation}=item;
+        const base={index,domain,operation};
+        const started=performance.now();
+        try{
+          if(domain==="runtime"&&["parallel_batch","read_batch","restart_runtime","update_runtime"].includes(operation))
+            throw new Error("Run runtime lifecycle operations separately; nested batches are not supported.");
+          const excerpt=domain==="files"&&operation==="file_excerpt"&&Boolean(readFileExcerpt);
+          await authorizeBatchItem?.(domain,operation,item.arguments,excerpt);
+          if(domain==="files"&&operation==="file_excerpt"&&readFileExcerpt){
+            const value=await readFileExcerpt(excerptSchema.parse(item.arguments));
+            rows[index]={...base,ok:true,output:value.slice(0,cap),...(value.length>cap?{truncated:true}:{})};
+            continue;
+          }
+          const gateway=domain==="desktop"?"desktop_call":stableDomainDefinitions[domain]!.callTool;
+          const prepared=domain==="desktop"?{input:{operation,arguments:item.arguments}}:
+            await (turnBudgetController?.prepareInvocation?.(gateway,{operation,arguments:item.arguments})??Promise.resolve({input:{operation,arguments:item.arguments}}));
+          const args={...(prepared.input.arguments??item.arguments)};
+          if(domain==="runtime"&&operation==="terminal_exec"){
+            // Batch previews can be shortened by the shared transport
+            // budget. Keep the existing bounded recovery reference.
+            if(args.max_output_chars===undefined)args.max_output_chars=Math.max(1000,cap);
+            if(args.retain_output===undefined)args.retain_output=true;
+          }
+          const native=(domain==="desktop"?
+            await externalDomains.desktop?.invoke?.(operation,args):
+            await registry.invoke(domain,operation,args)) as GatewayResult;
+          const compacted=domain==="runtime"&&["terminal_exec","process_wait","process_logs"].includes(operation)?
+            compactDirectResult(operation,native,textResult,args.detail):native;
+          const canonical=domain==="desktop"?"desktop_call":registry.metricOperation(operation,domain)??domain+"."+operation;
+          const normalized=normalizeInvocationOutcome(compacted,canonical,{operation,arguments:args});
+          const result=normalized.result as GatewayResult;
+          const receipt=recoveryReceipt(result,canonical);
+          if(receipt&&recordBatchReceipt){
+            try{await recordBatchReceipt({operation:canonical,outcome:normalized.outcome,durationMs:Math.round(performance.now()-started),recoveryReceipt:receipt});}
+            catch{/* existing recovery storage is best effort */}
+          }
+          const blocks=Array.isArray(result?.content)?result.content:[];
+          const raw=blocks.filter(block=>block.type==="text"&&typeof block.text==="string").map(block=>block.text).join("\n");
+          const value=raw||(result?.structuredContent!==undefined?JSON.stringify(result.structuredContent):"");
+          let payload:Record<string,unknown>|null=null;
+          try{const parsed=JSON.parse(value.split("\n\n[Equinox Local · Turn Budget]")[0]!);
+            if(parsed&&typeof parsed==="object"&&!Array.isArray(parsed))payload=parsed;}catch{}
+          const process=payload?.process as {processId?:unknown;exitCode?:unknown}|undefined;
+          const outputRef=payload?.outputRef as {processId?:unknown;nextCursor?:unknown}|undefined;
+          const id=payload?.processId??process?.processId??outputRef?.processId;
+          const cursor=payload?.nextCursor??outputRef?.nextCursor;
+          const exitCode=payload?.exitCode??process?.exitCode;
+          const media=blocks.filter(block=>block.type!=="text");
+          if(media.length)mediaByIndex.set(index,media);
+          rows[index]={...base,ok:Boolean(result)&&result.isError!==true&&payload?.ok!==false&&payload?.primaryActionSucceeded!==false&&normalized.outcome!=="uncertain"&&normalized.outcome!=="reported_failure",
+            outcome:normalized.outcome,output:value.slice(0,cap),...(value.length>cap?{truncated:true}:{}),
+            ...(typeof id==="string"&&/^proc-[a-zA-Z0-9_-]{6,80}$/u.test(id)?{processId:id}:{}),
+            ...(typeof cursor==="number"&&Number.isSafeInteger(cursor)?{nextCursor:cursor}:{}),
+            ...(typeof payload?.completed==="boolean"?{completed:payload.completed}:{}),
+            ...(typeof exitCode==="number"&&Number.isSafeInteger(exitCode)?{exitCode}:{}),
+            ...(media.length?{mediaCount:media.length}:{})};
+        }catch(error){rows[index]={...base,ok:false,outcome:"reported_failure",output:(error instanceof Error?error.message:String(error)).slice(0,cap)};}
       }
-    }));
-    const payload={results,note:"Independent reads only; order matches the request. No consistent cross-operation snapshot is implied."};
+    }
+    await Promise.all(Array.from({length:Math.min(concurrency,calls.length)},()=>worker()));
+    const payload={results:rows,note:"Results follow input order. Independent operations may overlap; sequence dependent or conflicting work. Existing per-operation permissions, resource locks and process limits apply."};
     let encoded=JSON.stringify(payload);
-    // Bound the final serialized response too; escaped source text can be
-    // larger than its character count. Never return clipped invalid JSON.
+    // Keep the actual MCP transport receipt valid; preserve process IDs and
+    // cursors even if a large text preview is shortened.
     while(encoded.length>90_000){
-      const longest=results.reduce((a,b)=>a.output.length>=b.output.length?a:b);
+      const longest=rows.reduce((a,b)=>a.output.length>=b.output.length?a:b);
       longest.output=longest.output.slice(0,Math.floor(longest.output.length/2));
-      Object.assign(longest,{truncated:true});
+      longest.truncated=true;
       encoded=JSON.stringify(payload);
     }
-    return textResult(encoded);
+    const content:NonNullable<GatewayResult["content"]>=[{type:"text",text:encoded}];
+    for(const [index,media] of [...mediaByIndex].sort(([a],[b])=>a-b)){
+      content.push({type:"text",text:"Media for batch item "+index+" ("+calls[index]!.domain+"."+calls[index]!.operation+")."},...media);
+    }
+    return {content};
+  }
+  const batchAnnotations={title:"Parallel operations",readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true};
+  registerTextTool("parallel_batch",{
+    description:"Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. Batch-only file_excerpt supports a bounded UTF-8 line range in a project. Default concurrency 6, up to 12.",
+    inputSchema:{calls:batchCalls,...batchOptions},annotations:batchAnnotations,
+  },async(input)=>{
+    const {calls,concurrency,max_chars_per_result}=z.object({calls:batchCalls,...batchOptions}).parse(input);
+    return executeBatch(calls,concurrency,max_chars_per_result);
+  },{projectAware:false,mutationScopes:[],mcpExposed:false,capability:true,pauseGuard:false});
+  // Keep old clients working without maintaining a second execution path.
+  registerTextTool("read_batch",{
+    description:"Compatibility alias of parallel_batch using reads instead of calls. Same permissions, concurrency and operation support; prefer parallel_batch.",
+    inputSchema:{reads:batchCalls,...batchOptions},annotations:batchAnnotations,
+  },async(input)=>{
+    const {reads,concurrency,max_chars_per_result}=z.object({reads:batchCalls,...batchOptions}).parse(input);
+    return executeBatch(reads,concurrency,max_chars_per_result);
   },{projectAware:false,mutationScopes:[],mcpExposed:false,capability:true,pauseGuard:false});
 
 

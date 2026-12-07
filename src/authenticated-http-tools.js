@@ -83,7 +83,7 @@ export function registerAuthenticatedHttpTools({ registerTextTool, z, textResult
         }
     }, {
         projectAware: false,
-        mutationScopes: ["global"],
+        mutationScopes: ["authenticated-http-profiles"],
         capabilityDomain: "integrations",
     });
     registerTextTool("http_profile_delete", {
@@ -111,7 +111,7 @@ export function registerAuthenticatedHttpTools({ registerTextTool, z, textResult
         }
     }, {
         projectAware: false,
-        mutationScopes: ["global"],
+        mutationScopes: ["authenticated-http-profiles"],
         capabilityDomain: "integrations",
     });
     registerTextTool("authenticated_http_request", {
@@ -160,7 +160,7 @@ export function registerAuthenticatedHttpTools({ registerTextTool, z, textResult
         }
     }, {
         projectAware: false,
-        mutationScopes: ["global"],
+        mutationScopes: [],
         capabilityDomain: "integrations",
     });
 }

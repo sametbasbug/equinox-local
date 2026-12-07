@@ -102,7 +102,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
     const baseRegisterRawTool = registerRawTool;
     const wrapBrowserRegistration = (register, name, definition, handler, options) => {
         if (nonTargetedTools.has(name))
-            return register(name, definition, handler, options);
+            return register(name, definition, handler, { ...options, mutationScopes: [] });
         const inputSchema = {
             target: browserTargetSchema(),
             ...(definition.inputSchema ?? {}),
@@ -110,8 +110,14 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
         return register(name, { ...definition, inputSchema }, async (args = {}, ...rest) => {
             const target = args?.target === "user" ? "user" : "agent";
             const { target: _target, ...forwarded } = args ?? {};
-            return await browserContextStorage.run(target, async () => handler(forwarded, ...rest));
-        }, options);
+            return await browserContextStorage.run(target, async () => {
+                // These operations have no internal lock; retain context-level
+                // synchronization without serializing unrelated machine work.
+                if (["equinox_browser_eval", "equinox_browser_observe_start", "equinox_browser_observe_stop", "equinox_browser_disconnect"].includes(name))
+                    return baseWithMutationLocks([browserLockKey()], async () => handler(forwarded, ...rest));
+                return handler(forwarded, ...rest);
+            });
+        }, { ...options, mutationScopes: [] });
     };
     registerTextTool = (name, definition, handler, options) => wrapBrowserRegistration(baseRegisterTextTool, name, definition, handler, options);
     registerRawTool = (name, definition, handler, options) => wrapBrowserRegistration(baseRegisterRawTool, name, definition, handler, options);
