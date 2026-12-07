@@ -1,4 +1,6 @@
 import * as z from "zod/v4";
+import { createHash,randomUUID } from "node:crypto";
+import { previewOutput } from "./process-manager.js";
 import { INLINE_RUN_URI } from "./equinox-inline-run.js";
 import { normalizeInvocationOutcome,recoveryReceipt } from "./equinox-local-tool-registration.js";
 
@@ -82,6 +84,7 @@ type GatewayInput = {
   calls?:unknown;
   concurrency?:unknown;
   max_chars_per_result?:unknown;
+  max_total_chars?:unknown;
   domain?: string;
   query?: string;
   view?: "core" | "all";
@@ -119,6 +122,7 @@ type StableGatewayOptions = {
   externalDomains?: Record<string, ExternalProvider>;
   readFileExcerpt?:(args:{project:string;path:string;start_line:number;line_count:number})=>Promise<string>;
   authorizeBatchItem?:(domain:string,operation:string,args:Record<string,unknown>,readOnly:boolean)=>Promise<void>;
+  batchReceiptScope?:()=>string;
   recordBatchReceipt?:(entry:{operation:string;outcome:string;durationMs:number;recoveryReceipt:NonNullable<ReturnType<typeof recoveryReceipt>>})=>unknown|Promise<unknown>;
   turnBudgetController?: BudgetController | null;
 };
@@ -530,7 +534,7 @@ function normalizeGatewayInvocationResult(result: GatewayResult | null | undefin
 // A small, typed MCP surface for common workflows. The existing gateways and
 // CLI continue to invoke the same validated records; no second backend.
 export const HARNESS_INSTRUCTIONS =
-  "Equinox Local is the local execution harness. Use terminal_exec for commands on the user's computer; use list_projects when a project is unknown, and project_context for an optional single-call briefing on unfamiliar project work. " +
+  "Equinox Local is the local execution harness. Use terminal_exec for commands on the user's computer. Output previews default to head/tail; increase max_output_chars as needed or use process_logs with the existing outputRef/processId and cursor or literal query instead of re-running. Use if_output_hash for optional unchanged successful receipts or compare_to_process_id against an explicitly retained baseline; use list_projects when a project is unknown, and project_context for an optional single-call briefing on unfamiliar project work. " +
   "For long tasks, save a task_checkpoint with objective, completed work and next steps. If more work remains at the end of a turn, set auto_continue=true on the checkpoint, then send a normal final response. " +
   "Update existing tasks with mode=delta and expected_revision, a maintained working context and only newly completed items. On continuation read task_read; use view=full when older detail is needed; use task_resume_fresh when the current conversation needs a fresh chat, and task_finish when done. " +
   "If Brain is connected, use brain_context or brain_search before relevant work and brain_create only for durable authorized facts. " +
@@ -551,7 +555,7 @@ const CORE_CATALOG_OPERATIONS: Record<string, ReadonlySet<string>> = {
   runtime: new Set(["terminal_exec", "process_wait", "process_logs", "process_stop", "process_start", "process_list",
     "terminal_start", "terminal_write", "terminal_read", "terminal_stop",
     "task_checkpoint", "task_read", "task_plan_update", "task_goal_report", "task_human_step_request", "task_worker_request", "task_workers", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
-    "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "connection_diagnosis", "parallel_batch", "read_batch", "restart_runtime", "update_runtime"]),
+    "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "connection_diagnosis", "parallel_batch", "read_batch", "batch_result", "restart_runtime", "update_runtime"]),
   browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill",
     "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
   integrations: new Set(["skills_list","skill_read","brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
@@ -594,6 +598,7 @@ export function registerStableCapabilityGateways({
   readFileExcerpt,
   authorizeBatchItem,
   recordBatchReceipt,
+  batchReceiptScope=()=>"local",
   turnBudgetController = null,
 }: StableGatewayOptions = {} as StableGatewayOptions): void {
   if (typeof registerTextTool !== "function" || !registry || typeof textResult !== "function") {
@@ -604,6 +609,7 @@ export function registerStableCapabilityGateways({
     domain:z.enum(["files","runtime","browser","desktop","integrations"]),
     operation:z.string().min(1).max(160),
     arguments:z.record(z.string(),z.unknown()).default({}),
+    if_result_hash:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   }).strict();
   const excerptSchema=z.object({
     project:z.string().min(1).max(1024),
@@ -613,17 +619,72 @@ export function registerStableCapabilityGateways({
   }).strict();
   const batchOptions={
     concurrency:z.number().int().min(1).max(12).default(6),
-    max_chars_per_result:z.number().int().min(500).max(100_000).default(8000),
+    max_chars_per_result:z.number().int().min(500).max(500_000).default(8000),
+    max_total_chars:z.number().int().min(2000).max(950_000).default(90_000),
   };
   const batchCalls=z.array(batchItem).min(1).max(32);
+  // These are the exact already-authorized textual receipts, not another
+  // process log store. Keep only omitted batch items, in a bounded short
+  // lived cache. Terminal bytes remain in the existing process archive.
+  const batchReceiptTtl=15*60_000;
+  const batchReceiptBudget=16*1024*1024;
+  type BatchReceipt={value:string;scope:string;expiresAt:number;timer:ReturnType<typeof setTimeout>};
+  const batchReceipts=new Map<string,BatchReceipt>();
+  let receiptChars=0;
+  function dropBatchReceipt(id:string){
+    const entry=batchReceipts.get(id);if(!entry)return;
+    clearTimeout(entry.timer);receiptChars-=entry.value.length;batchReceipts.delete(id);
+  }
+  function keepBatchReceipt(value:string,scope:string){
+    if(value.length>batchReceiptBudget)return undefined;
+    while(receiptChars+value.length>batchReceiptBudget&&batchReceipts.size)
+      dropBatchReceipt(batchReceipts.keys().next().value!);
+    const id="batch-"+randomUUID();
+    const expiresAt=Date.now()+batchReceiptTtl;
+    const timer=setTimeout(()=>dropBatchReceipt(id),batchReceiptTtl);timer.unref?.();
+    batchReceipts.set(id,{value,scope,expiresAt,timer});receiptChars+=value.length;
+    return {id,totalChars:value.length,retainedUntil:new Date(expiresAt).toISOString()};
+  }
+  const batchResultShape={
+    result_id:z.string().regex(/^batch-[a-f0-9-]{36}$/u),
+    cursor:z.number().int().min(0).default(0),
+    max_chars:z.number().int().min(1).max(500_000).default(8000),
+  };
+  registerTextTool("batch_result",{
+    description:"Read the already returned, temporarily retained textual receipt of a truncated parallel_batch item by resultRef.id and cursor. Does not execute the operation again. Terminal raw output is available separately through process_logs. References expire after 15 minutes or capacity eviction.",
+    inputSchema:batchResultShape,
+    annotations:{title:"Read retained batch receipt",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async(input)=>{
+    const {result_id,cursor,max_chars}=z.object(batchResultShape).parse(input);
+    const entry=batchReceipts.get(result_id);
+    if(!entry||entry.expiresAt<=Date.now()||entry.scope!==batchReceiptScope())
+      throw new Error("Batch result is unavailable, expired, or belongs to another conversation.");
+    let cap=max_chars;
+    const start=Math.min(cursor,entry.value.length);
+    for(;;){
+      const output=entry.value.slice(start,start+cap),nextCursor=start+output.length;
+      const result=JSON.stringify({resultId:result_id,output,nextCursor,hasMore:nextCursor<entry.value.length,totalChars:entry.value.length});
+      if(result.length<=950_000||cap<=1)return textResult(result);
+      cap=Math.max(1,Math.floor(cap*0.8));
+    }
+  },{projectAware:false,mutationScopes:[],mcpExposed:false,capability:true,pauseGuard:false});
   type BatchItem=z.infer<typeof batchItem>;
-  type BatchRow={index:number;domain:string;operation:string;ok:boolean;outcome?:string;output:string;truncated?:boolean;mediaCount?:number;
-    processId?:string;nextCursor?:number;completed?:boolean;exitCode?:number|null};
-  async function executeBatch(calls:BatchItem[],concurrency:number,cap:number){
+  type BatchRow={index:number;domain:string;operation:string;ok:boolean;outcome?:string;output:string;truncated?:boolean;omittedChars?:number;resultHash?:string;unchanged?:boolean;mediaCount?:number;
+    processId?:string;nextCursor?:number;completed?:boolean;exitCode?:number|null;resultRef?:{id:string;totalChars:number;retainedUntil:string}};
+  async function executeBatch(calls:BatchItem[],concurrency:number,cap:number,totalCap:number){
     // Dispatch through the existing per-operation boundary. An invalid or
     // unauthorized item must not prevent unrelated valid items from running.
     // No duplicate catalog lookup or batch-specific operation allowlist.
     const rows:BatchRow[]=new Array(calls.length);
+    const originals=new Map<number,string>();
+    const scope=batchReceiptScope();
+    const projectResult=(index:number,value:string,hash?:string)=>{
+      const resultHash=hash??createHash("sha256").update(value,"utf16le").digest("hex");
+      if(calls[index]?.if_result_hash===resultHash)return {output:"",resultHash,unchanged:true};
+      originals.set(index,value);
+      const preview=previewOutput(value,cap);
+      return {output:preview.value,resultHash,...(preview.omittedChars?{truncated:true,omittedChars:preview.omittedChars}:{})};
+    };
     const mediaByIndex=new Map<number,NonNullable<GatewayResult["content"]>>();
     let next=0;
     async function worker(){
@@ -641,7 +702,7 @@ export function registerStableCapabilityGateways({
           await authorizeBatchItem?.(domain,operation,item.arguments,excerpt);
           if(domain==="files"&&operation==="file_excerpt"&&readFileExcerpt){
             const value=await readFileExcerpt(excerptSchema.parse(item.arguments));
-            rows[index]={...base,ok:true,output:value.slice(0,cap),...(value.length>cap?{truncated:true}:{})};
+            rows[index]={...base,ok:true,...projectResult(index,value)};
             continue;
           }
           const gateway=domain==="desktop"?"desktop_call":stableDomainDefinitions[domain]!.callTool;
@@ -680,25 +741,44 @@ export function registerStableCapabilityGateways({
           const exitCode=payload?.exitCode??process?.exitCode;
           const media=blocks.filter(block=>block.type!=="text");
           if(media.length)mediaByIndex.set(index,media);
-          rows[index]={...base,ok:Boolean(result)&&result.isError!==true&&payload?.ok!==false&&payload?.primaryActionSucceeded!==false&&normalized.outcome!=="uncertain"&&normalized.outcome!=="reported_failure",
-            outcome:normalized.outcome,output:value.slice(0,cap),...(value.length>cap?{truncated:true}:{}),
+          const ok=Boolean(result)&&result.isError!==true&&payload?.ok!==false&&payload?.primaryActionSucceeded!==false&&normalized.outcome!=="uncertain"&&normalized.outcome!=="reported_failure";
+          const hash=domain==="runtime"&&operation==="terminal_exec"&&payload?.completed===true&&typeof payload.outputHash==="string"?payload.outputHash:undefined;
+          const projected=ok&&!media.length&&normalized.outcome!=="in_progress"?projectResult(index,value,hash):(()=>{
+            originals.set(index,value);const p=previewOutput(value,cap);return {output:p.value,...(p.omittedChars?{truncated:true,omittedChars:p.omittedChars}:{})};
+          })();
+          rows[index]={...base,ok,
+            outcome:normalized.outcome,...projected,
             ...(typeof id==="string"&&/^proc-[a-zA-Z0-9_-]{6,80}$/u.test(id)?{processId:id}:{}),
             ...(typeof cursor==="number"&&Number.isSafeInteger(cursor)?{nextCursor:cursor}:{}),
             ...(typeof payload?.completed==="boolean"?{completed:payload.completed}:{}),
             ...(typeof exitCode==="number"&&Number.isSafeInteger(exitCode)?{exitCode}:{}),
             ...(media.length?{mediaCount:media.length}:{})};
-        }catch(error){rows[index]={...base,ok:false,outcome:"reported_failure",output:(error instanceof Error?error.message:String(error)).slice(0,cap)};}
+        }catch(error){const value=error instanceof Error?error.message:String(error);originals.set(index,value);const p=previewOutput(value,cap);
+          rows[index]={...base,ok:false,outcome:"reported_failure",output:p.value,...(p.omittedChars?{truncated:true,omittedChars:p.omittedChars}:{})};}
       }
     }
     await Promise.all(Array.from({length:Math.min(concurrency,calls.length)},()=>worker()));
-    const payload={results:rows,note:"Results follow input order. Independent operations may overlap; sequence dependent or conflicting work. Existing per-operation permissions, resource locks and process limits apply."};
+    const payload={results:rows,requestedTotalChars:totalCap,note:"Results follow input order. Independent operations may overlap; sequence dependent or conflicting work. Existing per-operation permissions, resource locks and process limits apply."};
+    const attachRef=(row:BatchRow)=>{
+      if(row.truncated&&!row.resultRef&&originals.has(row.index)){
+        const ref=keepBatchReceipt(originals.get(row.index)!,scope);
+        if(ref)row.resultRef=ref;
+      }
+    };
+    for(const row of rows)attachRef(row);
     let encoded=JSON.stringify(payload);
     // Keep the actual MCP transport receipt valid; preserve process IDs and
     // cursors even if a large text preview is shortened.
-    while(encoded.length>90_000){
+    while(encoded.length>totalCap){
       const longest=rows.reduce((a,b)=>a.output.length>=b.output.length?a:b);
-      longest.output=longest.output.slice(0,Math.floor(longest.output.length/2));
+      if(!longest.output.length)break; // mandatory identity/outcome metadata is never silently removed
+      const source=originals.get(longest.index)??longest.output;
+      const next=Math.max(0,Math.floor(longest.output.length*0.65)-100);
+      const p=next?previewOutput(source,next):{value:"",omittedChars:source.length};
+      longest.output=p.value;
       longest.truncated=true;
+      longest.omittedChars=p.omittedChars;
+      attachRef(longest);
       encoded=JSON.stringify(payload);
     }
     const content:NonNullable<GatewayResult["content"]>=[{type:"text",text:encoded}];
@@ -709,19 +789,19 @@ export function registerStableCapabilityGateways({
   }
   const batchAnnotations={title:"Parallel operations",readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true};
   registerTextTool("parallel_batch",{
-    description:"Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. Batch-only file_excerpt supports a bounded UTF-8 line range in a project. Default concurrency 6, up to 12.",
+    description:"Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. Batch-only file_excerpt supports a bounded UTF-8 line range in a project. Default concurrency 6, up to 12. Choose per-item and total output budgets; head/tail previews preserve omitted counts and terminal process IDs. Use batch_result for omitted receipt text and process_logs for raw terminal output. Optional per-item if_result_hash compares a newly executed successful result, never skips execution.",
     inputSchema:{calls:batchCalls,...batchOptions},annotations:batchAnnotations,
   },async(input)=>{
-    const {calls,concurrency,max_chars_per_result}=z.object({calls:batchCalls,...batchOptions}).parse(input);
-    return executeBatch(calls,concurrency,max_chars_per_result);
+    const {calls,concurrency,max_chars_per_result,max_total_chars}=z.object({calls:batchCalls,...batchOptions}).parse(input);
+    return executeBatch(calls,concurrency,max_chars_per_result,max_total_chars);
   },{projectAware:false,mutationScopes:[],mcpExposed:false,capability:true,pauseGuard:false});
   // Keep old clients working without maintaining a second execution path.
   registerTextTool("read_batch",{
     description:"Compatibility alias of parallel_batch using reads instead of calls. Same permissions, concurrency and operation support; prefer parallel_batch.",
     inputSchema:{reads:batchCalls,...batchOptions},annotations:batchAnnotations,
   },async(input)=>{
-    const {reads,concurrency,max_chars_per_result}=z.object({reads:batchCalls,...batchOptions}).parse(input);
-    return executeBatch(reads,concurrency,max_chars_per_result);
+    const {reads,concurrency,max_chars_per_result,max_total_chars}=z.object({reads:batchCalls,...batchOptions}).parse(input);
+    return executeBatch(reads,concurrency,max_chars_per_result,max_total_chars);
   },{projectAware:false,mutationScopes:[],mcpExposed:false,capability:true,pauseGuard:false});
 
 

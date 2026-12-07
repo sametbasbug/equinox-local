@@ -132,7 +132,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         : `İşlem yapılacak izinli proje kimliği; belirtilmezse ${DEFAULT_PROJECT} kullanılır. Güncel liste için list_projects aracını kullan.`);
     const projectContextStorage = new AsyncLocalStorage();
     const MAX_FILE_BYTES = 512 * 1024;
-    const MAX_OUTPUT_CHARS = 120_000;
+    const MAX_OUTPUT_CHARS = 1_000_000;
     const IGNORED_DIRECTORIES = new Set([
         ".git",
     ]);
@@ -639,6 +639,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     const processManager = createProcessManager({
         platform,
         arch,
+        archiveRoot: path.join(runtimePlatformPaths.stateRoot, "process-output"),
         onEvent: (event) => {
             observeNativePromotedExit(event);
             return recordRuntimeEvent(event);
@@ -3477,6 +3478,13 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             const gateway = { runtime: "runtime_call", files: "files_call", browser: "browser_call", integrations: "integrations_call", desktop: "desktop_call" };
             // Use exactly the same role authorization as an individual gateway.
             await authorizeAgentInvocation(invocationMetricContext.getStore()?.providerRequestId ?? null, domain === "files" && operation === "file_excerpt" ? "file_excerpt" : gateway[domain], { operation, arguments: args }, domain === "desktop" ? false : readOnly);
+        },
+        batchReceiptScope: () => {
+            const requestId = invocationMetricContext.getStore()?.providerRequestId;
+            const owner = requestId ? nativeChatChannel.requestOwner(requestId) : null;
+            // Native root and reviewer tabs do not share cached receipts. Other
+            // clients use the already authenticated local connector boundary.
+            return owner ? JSON.stringify([owner.instanceId, owner.tabId, owner.conversationId, owner.canonicalUrl]) : "authenticated-local";
         },
         recordBatchReceipt: async (entry) => {
             const observedTaskId = invocationMetricContext.getStore()?.observedTaskId;

@@ -47,14 +47,14 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
         let cap = maxChars;
         for (let first = true;; first = false) {
             const result = await read(cap, first);
-            if (JSON.stringify(result).length <= 100_000)
+            if (JSON.stringify(result).length <= 950_000)
                 return result;
             if (result && typeof result === "object" && !Array.isArray(result)) {
                 const value = result;
                 if (value.process && typeof value.process === "object" && !Array.isArray(value.process)) {
                     const { command: _command, args: _args, ...process } = value.process;
                     const compact = { ...value, process, processCommandOmitted: true };
-                    if (JSON.stringify(compact).length <= 100_000)
+                    if (JSON.stringify(compact).length <= 950_000)
                         return compact;
                 }
             }
@@ -149,10 +149,10 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
         inputSchema: {
             process_id: z.string().min(1).max(80),
             cursor: z.number().int().min(0).optional(),
-            max_chars: z.number().int().min(1).max(160_000).default(40_000),
+            max_chars: z.number().int().min(1).max(500_000).default(8000),
             strip_ansi: z.boolean().default(true),
             wait_ms: z.number().int().min(0).max(10_000).default(0),
-            query: z.string().min(1).max(256).regex(/^[^\r\n\u0000]+$/u).optional().describe("Case-sensitive literal line search within the retained buffer."),
+            query: z.string().min(1).max(256).regex(/^[^\r\n\u0000]+$/u).optional().describe("Case-sensitive literal line search within retained memory and temporary disk output."),
             max_matches: z.number().int().min(1).max(100).default(20).describe("Maximum matching lines when query is supplied."),
         },
         annotations: {
@@ -180,11 +180,12 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
         inputSchema: {
             process_id: z.string().min(1).max(80),
             wait_ms: z.number().int().min(0).max(120_000).default(30_000),
-            max_chars: z.number().int().min(1).max(160_000).default(40_000),
+            max_chars: z.number().int().min(1).max(500_000).default(8000),
             strip_ansi: z.boolean().default(true),
             cursor: z.number().int().min(0).optional().describe("Only return output after this raw cursor."),
             until: z.enum(["exit", "change"]).default("exit").describe("Wait for exit or for new output/exit; change requires cursor."),
             detail: z.enum(["compact", "full"]).default("compact"),
+            output_mode: z.enum(["head_tail", "head", "tail"]).default("head_tail").describe("Snapshot preview mode when no cursor is supplied."),
         },
         annotations: {
             title: "Yönetilen sürecin tamamlanmasını bekle",
@@ -193,7 +194,7 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
             idempotentHint: true,
             openWorldHint: false,
         },
-    }, async ({ process_id, wait_ms, max_chars, strip_ansi, cursor, until = "exit", detail = "compact" }) => {
+    }, async ({ process_id, wait_ms, max_chars, strip_ansi, cursor, until = "exit", detail = "compact", output_mode = "head_tail" }) => {
         try {
             if (!agentAccess.terminal)
                 throw new Error("Terminal ve süreç erişimi Control Center'da kapalı.");
@@ -212,7 +213,7 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
                 }));
             }
             return processJsonResult(await fitProcessRead(max_chars, async (cap) => {
-                const snapshot = processManager.snapshotOutput({ processId: process_id, maxChars: cap, stripAnsiCodes: strip_ansi });
+                const snapshot = processManager.snapshotOutput({ processId: process_id, maxChars: cap, stripAnsiCodes: strip_ansi, preview: output_mode });
                 const completed = snapshot.process.running === false;
                 return { ok: true, completed, waitExpired: !completed && wait_ms > 0, process: compactProcess(snapshot.process, detail),
                     nextCursor: snapshot.nextCursor, combinedOutput: snapshot.combinedOutput,
