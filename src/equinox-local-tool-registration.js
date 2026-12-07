@@ -29,7 +29,7 @@ function createGuardedInvocation({ name, config, handler, options, exposeToMcp, 
 // independently observed exact native ownership join can establish one.
 // Keep the ingress ID in invocation-local memory, not event payloads.
 export const invocationMetricContext = new AsyncLocalStorage();
-function normalizeInvocationOutcome(result, operation, input) {
+export function normalizeInvocationOutcome(result, operation, input) {
     if (!result || typeof result !== "object")
         return { result, outcome: "uncertain" };
     const value = result;
@@ -118,8 +118,8 @@ function normalizeInvocationOutcome(result, operation, input) {
 // Persist only bounded process/project identifiers from a known terminal
 // receipt. Never copy commands, arguments, file contents or stderr into
 // durable recovery history (they may contain credentials).
-function recoveryReceipt(result, operation) {
-    if (!["runtime.terminal_exec", "runtime.process_wait", "runtime.process_logs"].includes(operation) || !result || typeof result !== "object")
+export function recoveryReceipt(result, operation) {
+    if (!["runtime.terminal_exec", "runtime.process_start", "runtime.process_wait", "runtime.process_logs"].includes(operation) || !result || typeof result !== "object")
         return;
     const blocks = result.content;
     if (!Array.isArray(blocks))
@@ -132,8 +132,9 @@ function recoveryReceipt(result, operation) {
         if (!data || typeof data !== "object" || Array.isArray(data))
             return;
         const receipt = {};
-        if (typeof data.projectId === "string" && /^[a-zA-Z0-9_-]{1,80}$/u.test(data.projectId))
-            receipt.projectId = data.projectId;
+        const projectId = data.projectId ?? data.process?.projectId;
+        if (typeof projectId === "string" && /^[a-zA-Z0-9_-]{1,80}$/u.test(projectId))
+            receipt.projectId = projectId;
         const id = data.processId ?? data.process?.processId ?? data.outputRef?.processId;
         if (typeof id === "string" && /^proc-[a-zA-Z0-9_-]{6,80}$/u.test(id))
             receipt.processId = id;
@@ -303,6 +304,10 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             noteManagedAgentCommand,
             beforeHandler: async (args, targetHandler) => {
                 const executeHandler = async (forwardedArgs) => {
+                    // A queued action may have been admitted before the user pressed
+                    // Emergency Stop. Recheck the actual user state at dispatch.
+                    if (options.pauseGuard !== false && config.annotations?.readOnlyHint !== true)
+                        agentControl.assertMutationAllowed(name);
                     const result = await targetHandler(...forwardedArgs);
                     if (!registeredConfig.outputSchema || !result || result.isError || result.structuredContent) {
                         return result;
@@ -316,7 +321,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
                 };
                 if (!projectAware) {
                     try {
-                        const lockPlan = getMutationLockPlan(mutationScopes, undefined);
+                        const lockPlan = getMutationLockPlan(mutationScopes, undefined, args[0]);
                         return await withMutationLockPlan(lockPlan, () => executeHandler(args));
                     }
                     catch (error) {
@@ -330,7 +335,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
                 const { project = defaultProject, ...handlerInput } = input;
                 try {
                     const context = await resolveContext(project);
-                    const lockPlan = getMutationLockPlan(mutationScopes, context);
+                    const lockPlan = getMutationLockPlan(mutationScopes, context, handlerInput);
                     return projectContextStorage.run(context, () => withMutationLockPlan(lockPlan, () => executeHandler([handlerInput, ...rest])));
                 }
                 catch (error) {

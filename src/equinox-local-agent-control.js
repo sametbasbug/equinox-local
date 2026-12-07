@@ -63,20 +63,23 @@ export function createAgentControlController({ terminalManager, processManager, 
                     processCount: processes.length,
                 },
             });
-            const results = await Promise.allSettled([
-                ...terminals.map((item) => terminalManager.stop({
-                    sessionId: item.sessionId,
-                    force: false,
-                    timeoutMs: 1_200,
-                    remove: false,
+            const stopWork = (terminalItems, processItems) => Promise.allSettled([
+                ...terminalItems.map((item) => terminalManager.stop({
+                    sessionId: item.sessionId, force: false, timeoutMs: 1_200, remove: false,
                 })),
-                ...processes.map((item) => processManager.stop({
-                    processId: item.processId,
-                    force: false,
-                    timeoutMs: 1_500,
-                    remove: false,
+                ...processItems.map((item) => processManager.stop({
+                    processId: item.processId, force: false, timeoutMs: 1_500, remove: false,
                 })),
             ]);
+            // Stop already visible jobs immediately while admitted native starts
+            // settle. A new agent start cannot pass the paused dispatch gate.
+            const first = stopWork(terminals, processes);
+            await Promise.all([terminalManager.waitForPendingStarts?.(), processManager.waitForPendingStarts?.()]);
+            const knownTerminals = new Set(terminals.map(item => item.sessionId));
+            const knownProcesses = new Set(processes.map(item => item.processId));
+            const lateTerminals = terminalManager.list().filter(item => item.running && !knownTerminals.has(item.sessionId));
+            const lateProcesses = processManager.list().filter(item => item.running && !knownProcesses.has(item.processId));
+            const results = [...await first, ...await stopWork(lateTerminals, lateProcesses)];
             for (const result of results) {
                 if (result.status === "rejected") {
                     failures.push(result.reason instanceof Error ? result.reason.message : String(result.reason));
@@ -85,8 +88,8 @@ export function createAgentControlController({ terminalManager, processManager, 
             lastStop = Object.freeze({
                 at: pausedAt,
                 reason,
-                requestedTerminals: terminals.length,
-                requestedProcesses: processes.length,
+                requestedTerminals: terminals.length + lateTerminals.length,
+                requestedProcesses: processes.length + lateProcesses.length,
                 failureCount: failures.length,
             });
             await onEvent({

@@ -117,6 +117,8 @@ function defaultProcessGroupExists(pid) {
 }
 export function createProcessManager({ platform = process.platform, arch = process.arch, spawnImpl = nodeSpawn, killImpl = process.kill.bind(process), groupExistsImpl = defaultProcessGroupExists, ownershipAdapter = null, now = () => Date.now(), randomId = () => randomUUID().slice(0, 8), maxActiveProcesses = DEFAULT_MAX_ACTIVE_PROCESSES, maxRetainedProcesses = DEFAULT_MAX_RETAINED_PROCESSES, maxBufferChars = DEFAULT_MAX_BUFFER_CHARS, groupPollMs = DEFAULT_GROUP_POLL_MS, onEvent = null, } = {}) {
     const sessions = new Map();
+    let pendingStarts = 0;
+    const pendingStartPromises = new Set();
     const processOwnership = (ownershipAdapter ?? createBackgroundProcessOwnershipAdapter({
         platform,
         arch,
@@ -341,12 +343,11 @@ export function createProcessManager({ platform = process.platform, arch = proce
     };
     const assertProcessCapacity = () => {
         const activeCount = [...sessions.values()].filter(session => session.running).length;
-        if (activeCount >= maxActiveProcesses) {
+        if (activeCount + pendingStarts >= maxActiveProcesses) {
             throw new Error(`Aynı anda en fazla ${maxActiveProcesses} yönetilen süreç açık olabilir.`);
         }
     };
-    const start = async ({ projectId, projectName, cwd, command, args = [], purpose = "background", env = process.env, label, expectedPorts = [], }) => {
-        assertProcessCapacity();
+    const startReserved = async ({ projectId, projectName, cwd, command, args = [], purpose = "background", env = process.env, label, expectedPorts = [], }) => {
         if (typeof command !== "string" || !command.trim()) {
             throw new Error("Başlatılacak komut gerekli.");
         }
@@ -552,6 +553,20 @@ export function createProcessManager({ platform = process.platform, arch = proce
         });
         return publicProcess(session);
     };
+    const start = async (options) => {
+        assertProcessCapacity();
+        pendingStarts++;
+        const startup = startReserved(options);
+        pendingStartPromises.add(startup);
+        try {
+            return await startup;
+        }
+        finally {
+            pendingStartPromises.delete(startup);
+            pendingStarts--;
+        }
+    };
+    const waitForPendingStarts = async () => { await Promise.allSettled([...pendingStartPromises]); };
     const list = () => [...sessions.values()]
         .sort((a, b) => b.createdAt - a.createdAt)
         .map(publicProcess);
@@ -741,6 +756,7 @@ export function createProcessManager({ platform = process.platform, arch = proce
         .sort((a, b) => b.createdAt - a.createdAt)
         .map(publicProcess);
     const shutdown = async () => {
+        await waitForPendingStarts();
         const running = [...sessions.values()].filter((session) => session.running);
         await Promise.allSettled([
             ...running.map((session) => stop({
@@ -753,6 +769,7 @@ export function createProcessManager({ platform = process.platform, arch = proce
     };
     return Object.freeze({
         start,
+        waitForPendingStarts,
         list,
         readLogs,
         searchLogs,

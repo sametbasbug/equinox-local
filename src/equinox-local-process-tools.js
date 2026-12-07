@@ -33,7 +33,7 @@ export function createLocalPortInspector({ processManager, platform = process.pl
         };
     };
 }
-export function registerProcessTools({ registerTextTool, z, processManager, inspectLocalPort, agentAccess, safeResolve, fsImpl = fs, getActiveProjectId, getActiveProjectName, getActiveProjectRoot, runtimeEnv = process.env, buildGenericExecutionEnvironmentImpl = buildGenericExecutionEnvironment, textResult, errorResult, } = {}) {
+export function registerProcessTools({ registerTextTool, z, processManager, inspectLocalPort, agentAccess, assertStartAllowed = () => { }, safeResolve, fsImpl = fs, getActiveProjectId, getActiveProjectName, getActiveProjectRoot, runtimeEnv = process.env, buildGenericExecutionEnvironmentImpl = buildGenericExecutionEnvironment, textResult, errorResult, } = {}) {
     const processJsonResult = (value) => textResult(JSON.stringify(value));
     const compactProcess = (process, detail) => {
         if (detail === "full" || !process || typeof process !== "object")
@@ -92,6 +92,7 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
                 throw new Error("Süreç başlangıç yolu bir klasör değil.");
             }
             const projectId = getActiveProjectId();
+            assertStartAllowed();
             const processInfo = await processManager.start({
                 projectId,
                 projectName: getActiveProjectName(),
@@ -126,7 +127,7 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
         catch (error) {
             return errorResult(error);
         }
-    });
+    }, { mutationScopes: [] });
     registerTextTool("process_list", {
         description: "Equinox Local tarafından başlatılmış çalışan ve yakın zamanda kapanmış arka plan süreçlerini listeler.",
         inputSchema: {
@@ -250,7 +251,7 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
         catch (error) {
             return errorResult(error);
         }
-    }, { projectAware: false, mutationScopes: ["global"] });
+    }, { projectAware: false, mutationScopes: ["process-session"] });
     registerTextTool("port_status", {
         description: "Yerel loopback üzerindeki tek bir TCP portunun dinlenip dinlenmediğini ölçer; işletim sistemi dinleyici kanıtını ve Equinox Local tarafından o porta bağlanmış yönetilen süreçleri gösterir.",
         inputSchema: {

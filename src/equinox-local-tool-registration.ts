@@ -49,7 +49,7 @@ type RegistrarDependencies = {
   noteManagedAgentCommand: () => unknown | Promise<unknown>;
   mcpToolReplayGuard: ReplayGuard;
   getToolMutationScopes: (name: string, config: ToolConfig, options: RegistrationOptions, projectAware: boolean) => unknown;
-  getMutationLockPlan: (scopes: unknown, context: unknown) => unknown;
+  getMutationLockPlan: (scopes: unknown, context: unknown,input?:unknown) => unknown;
   withMutationLockPlan: (plan: unknown, invoke: () => unknown | Promise<unknown>) => unknown | Promise<unknown>;
   projectContextStorage: {run: (context: unknown, invoke: () => unknown | Promise<unknown>) => unknown | Promise<unknown>};
   defaultProject: string;
@@ -141,7 +141,7 @@ function createGuardedInvocation({
 export const invocationMetricContext = new AsyncLocalStorage<{observedTaskId?:string;providerRequestId?:string|null}>();
 type Outcome = InvocationMetric["outcome"];
 type OutcomeInfo = {state:Outcome|"not_dispatched"|"action_completed";next?:string;recovery?:{operation:"snapshot";arguments:{target:"agent"|"user";tab_id:number;mode:"interactive";max_nodes:number;sensitive_text:"redact"}}};
-function normalizeInvocationOutcome(result:unknown,operation:string,input:unknown):{result:unknown;outcome:Outcome} {
+export function normalizeInvocationOutcome(result:unknown,operation:string,input:unknown):{result:unknown;outcome:Outcome} {
   if(!result||typeof result!=="object")return {result,outcome:"uncertain"};
   const value=result as Record<string,unknown>;
   const blocks=Array.isArray(value.content)?value.content:[];
@@ -213,8 +213,8 @@ function normalizeInvocationOutcome(result:unknown,operation:string,input:unknow
 // Persist only bounded process/project identifiers from a known terminal
 // receipt. Never copy commands, arguments, file contents or stderr into
 // durable recovery history (they may contain credentials).
-function recoveryReceipt(result:unknown,operation:string):RecoveryReceipt|undefined{
-  if(!["runtime.terminal_exec","runtime.process_wait","runtime.process_logs"].includes(operation)||!result||typeof result!=="object")return;
+export function recoveryReceipt(result:unknown,operation:string):RecoveryReceipt|undefined{
+  if(!["runtime.terminal_exec","runtime.process_start","runtime.process_wait","runtime.process_logs"].includes(operation)||!result||typeof result!=="object")return;
   const blocks=(result as {content?:unknown}).content;
   if(!Array.isArray(blocks))return;
   const raw=blocks.find(block=>block?.type==="text"&&typeof block.text==="string")?.text;
@@ -223,7 +223,8 @@ function recoveryReceipt(result:unknown,operation:string):RecoveryReceipt|undefi
     const data=JSON.parse(raw.split("\n\n[Equinox Local · Turn Budget]")[0]!);
     if(!data||typeof data!=="object"||Array.isArray(data))return;
     const receipt:RecoveryReceipt={};
-    if(typeof data.projectId==="string"&&/^[a-zA-Z0-9_-]{1,80}$/u.test(data.projectId))receipt.projectId=data.projectId;
+    const projectId=data.projectId??data.process?.projectId;
+    if(typeof projectId==="string"&&/^[a-zA-Z0-9_-]{1,80}$/u.test(projectId))receipt.projectId=projectId;
     const id=data.processId??data.process?.processId??data.outputRef?.processId;
     if(typeof id==="string"&&/^proc-[a-zA-Z0-9_-]{6,80}$/u.test(id))receipt.processId=id;
     const exit=data.exitCode??data.process?.exitCode;
@@ -408,6 +409,10 @@ export function createEquinoxLocalToolRegistrar({
       noteManagedAgentCommand,
       beforeHandler: async (args, targetHandler) => {
         const executeHandler = async (forwardedArgs: unknown[]) => {
+          // A queued action may have been admitted before the user pressed
+          // Emergency Stop. Recheck the actual user state at dispatch.
+          if(options.pauseGuard!==false&&config.annotations?.readOnlyHint!==true)
+            agentControl.assertMutationAllowed(name);
           const result = await targetHandler(...forwardedArgs);
           if (!registeredConfig.outputSchema || !result || (result as {isError?: unknown}).isError || (result as {structuredContent?: unknown}).structuredContent) {
             return result;
@@ -422,7 +427,7 @@ export function createEquinoxLocalToolRegistrar({
 
         if (!projectAware) {
           try {
-            const lockPlan = getMutationLockPlan(mutationScopes, undefined);
+            const lockPlan = getMutationLockPlan(mutationScopes, undefined,args[0]);
             return await withMutationLockPlan(
               lockPlan,
               () => executeHandler(args),
@@ -443,7 +448,7 @@ export function createEquinoxLocalToolRegistrar({
 
         try {
           const context = await resolveContext(project);
-          const lockPlan = getMutationLockPlan(mutationScopes, context);
+          const lockPlan = getMutationLockPlan(mutationScopes, context,handlerInput);
           return projectContextStorage.run(
             context,
             () => withMutationLockPlan(

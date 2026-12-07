@@ -193,6 +193,8 @@ export function createProcessManager({
   onEvent = null,
 }:ProcessManagerOptions={}) {
   const sessions = new Map<string,Session>();
+  let pendingStarts=0;
+  const pendingStartPromises=new Set<Promise<PublicProcess>>();
   const processOwnership:Owner = (ownershipAdapter ?? createBackgroundProcessOwnershipAdapter({
     platform,
     arch,
@@ -451,14 +453,14 @@ export function createProcessManager({
 
   const assertProcessCapacity = () => {
     const activeCount = [...sessions.values()].filter(session => session.running).length;
-    if (activeCount >= maxActiveProcesses) {
+    if (activeCount+pendingStarts >= maxActiveProcesses) {
       throw new Error(
         `Aynı anda en fazla ${maxActiveProcesses} yönetilen süreç açık olabilir.`,
       );
     }
   };
 
-  const start = async ({
+  const startReserved = async ({
     projectId,
     projectName,
     cwd,
@@ -469,8 +471,6 @@ export function createProcessManager({
     label,
     expectedPorts = [],
   }:StartOptions):Promise<PublicProcess> => {
-    assertProcessCapacity();
-
     if (typeof command !== "string" || !command.trim()) {
       throw new Error("Başlatılacak komut gerekli.");
     }
@@ -686,6 +686,16 @@ export function createProcessManager({
 
     return publicProcess(session);
   };
+
+  const start=async(options:StartOptions):Promise<PublicProcess>=>{
+    assertProcessCapacity();
+    pendingStarts++;
+    const startup=startReserved(options);
+    pendingStartPromises.add(startup);
+    try{return await startup;}
+    finally{pendingStartPromises.delete(startup);pendingStarts--;}
+  };
+  const waitForPendingStarts=async()=>{await Promise.allSettled([...pendingStartPromises]);};
 
   const list = ():PublicProcess[] =>
     [...sessions.values()]
@@ -935,6 +945,7 @@ export function createProcessManager({
       .map(publicProcess);
 
   const shutdown = async ():Promise<void> => {
+    await waitForPendingStarts();
     const running = [...sessions.values()].filter(
       (session) => session.running,
     );
@@ -953,6 +964,7 @@ export function createProcessManager({
 
   return Object.freeze({
     start,
+    waitForPendingStarts,
     list,
     readLogs,
     searchLogs,

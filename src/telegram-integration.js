@@ -1413,7 +1413,7 @@ export function registerTelegramSendTool({ registerTextTool, registerRawTool = n
         }
     }, {
         projectAware: false,
-        mutationScopes: ["global"],
+        mutationScopes: ["telegram-send"],
     });
     registerTextTool("telegram_send_file", {
         description: "Control Center'da eşleştirilmiş tek özel Telegram kullanıcısına bir local dosya veya fotoğraf gönderir. path mevcut Equinox Local file-export erişim politikasından geçer; symlink, protected credential/application-data path ve Selected Agent Access dışı dosyalar reddedilir. Hedef kullanıcı ajan tarafından değiştirilemez. auto modu PNG/JPEG/WebP ve 10 MiB altını fotoğraf, diğer desteklenen dosyaları document olarak gönderir; Bot API sınırı document için 50 MiB'dır.",
@@ -1439,7 +1439,7 @@ export function registerTelegramSendTool({ registerTextTool, registerRawTool = n
         catch (error) {
             return errorResult(error);
         }
-    }, { projectAware: false, mutationScopes: ["global"] });
+    }, { projectAware: false, mutationScopes: ["telegram-send"] });
     if (typeof registerRawTool === "function" && taskStore) {
         registerRawTool("telegram_attachment_open", {
             description: "Opens one Telegram photo/document that is attached to the current pending humanInput of an exact Task Capsule. The operation requires both task_id and opaque attachment_id from task_read; it cannot list Telegram messages or open arbitrary inbox files. Images return real MCP image content when within the visual safety budget.",

@@ -50,7 +50,7 @@ type ToolDefinition = {
 };
 type ToolOptions = {
   projectAware: false;
-  mutationScopes: [] | ["global"];
+  mutationScopes: string[];
   capabilityDomain: "integrations";
 };
 type RegisterTextTool = {
@@ -194,7 +194,7 @@ export function registerAuthenticatedHttpTools({
     },
     {
       projectAware: false,
-      mutationScopes: ["global"],
+      mutationScopes: ["authenticated-http-profiles"],
       capabilityDomain: "integrations",
     },
   );
@@ -228,7 +228,7 @@ export function registerAuthenticatedHttpTools({
     },
     {
       projectAware: false,
-      mutationScopes: ["global"],
+      mutationScopes: ["authenticated-http-profiles"],
       capabilityDomain: "integrations",
     },
   );
@@ -289,7 +289,7 @@ export function registerAuthenticatedHttpTools({
     },
     {
       projectAware: false,
-      mutationScopes: ["global"],
+      mutationScopes: [],
       capabilityDomain: "integrations",
     },
   );

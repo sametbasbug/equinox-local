@@ -1,30 +1,9 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { TERMINAL_KEYS } from "./terminal-manager.js";
 import { buildGenericExecutionEnvironment } from "./equinox-local-generic-execution.js";
 import { equinoxLocalFiniteShell, equinoxLocalInteractiveShells } from "./equinox-local-platform.js";
 import { lstatSync } from "node:fs";
-const TERMINAL_EXEC_REPLAY_WINDOW_MS = 5 * 60 * 1000;
-const TERMINAL_EXEC_REPLAY_MAX_LEASES = 64;
-function terminalExecFingerprint({ projectId, cwd, command, args }) {
-    return createHash("sha256")
-        .update(JSON.stringify([projectId, cwd, command, args]))
-        .digest("hex");
-}
-function sameStringArray(left, right) {
-    return Array.isArray(left) && Array.isArray(right) &&
-        left.length === right.length && left.every((value, index) => value === right[index]);
-}
-function processMatchesTerminalExec(process, spec) {
-    return Boolean(process &&
-        process.running === true &&
-        process.purpose === "terminal_exec" &&
-        process.projectId === spec.projectId &&
-        process.cwd === spec.cwd &&
-        process.command === spec.command &&
-        sameStringArray(process.args, spec.args));
-}
-export function registerTerminalTools({ platform = process.platform, arch = process.arch, registerTextTool, z, terminalManager, processManager, agentAccess, safeResolve, fsImpl = fs, getActiveProjectId, getActiveProjectName, getActiveProjectRoot, runtimeEnv = process.env, powerShell7StatFile = lstatSync, buildGenericExecutionEnvironmentImpl = buildGenericExecutionEnvironment, now = () => Date.now(), recordEvent = null, onPromoted = () => { }, textResult, errorResult, } = {}) {
+export function registerTerminalTools({ platform = process.platform, arch = process.arch, registerTextTool, z, terminalManager, processManager, agentAccess, assertStartAllowed = () => { }, safeResolve, fsImpl = fs, getActiveProjectId, getActiveProjectName, getActiveProjectRoot, runtimeEnv = process.env, powerShell7StatFile = lstatSync, buildGenericExecutionEnvironmentImpl = buildGenericExecutionEnvironment, now = () => Date.now(), recordEvent = null, onPromoted = () => { }, textResult, errorResult, } = {}) {
     const finiteShell = equinoxLocalFiniteShell({ platform, arch, env: runtimeEnv });
     const finiteShellNames = platform === "win32" ? ["powershell", "pwsh", "cmd"] : ["zsh"];
     const finiteDefaultShell = platform === "win32" ? "powershell" : "zsh";
@@ -68,29 +47,6 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         }
         return result;
     };
-    const promotedExecReplayLeases = new Map();
-    const rememberPromotedExec = (fingerprint, processId) => {
-        promotedExecReplayLeases.delete(fingerprint);
-        promotedExecReplayLeases.set(fingerprint, { processId, promotedAt: now() });
-        while (promotedExecReplayLeases.size > TERMINAL_EXEC_REPLAY_MAX_LEASES) {
-            promotedExecReplayLeases.delete(promotedExecReplayLeases.keys().next().value);
-        }
-    };
-    const findPromotedExecReplay = (fingerprint, spec) => {
-        const lease = promotedExecReplayLeases.get(fingerprint);
-        if (!lease)
-            return null;
-        if (Math.max(0, now() - lease.promotedAt) > TERMINAL_EXEC_REPLAY_WINDOW_MS) {
-            promotedExecReplayLeases.delete(fingerprint);
-            return null;
-        }
-        const process = processManager.list().find((candidate) => candidate.processId === lease.processId);
-        if (!processMatchesTerminalExec(process, spec)) {
-            promotedExecReplayLeases.delete(fingerprint);
-            return null;
-        }
-        return process;
-    };
     const recordTerminalExecEvent = async (projectId, state, snapshot, durationMs) => {
         if (typeof recordEvent !== "function")
             return;
@@ -117,7 +73,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         })).catch(() => { });
     };
     registerTextTool("terminal_exec", {
-        description: `Seçilen proje içinde sonlu komutu managed process olarak çalıştırır. Varsayılan: ${finiteShell.command}. Kabuklar: ${finiteShellNames.join(", ")}. ${windowsShellGuide} Etkileşimli TTY için terminal_start kullan. Truncated or explicitly retained completed output is available through process_logs using outputRef.processId; use a literal query to find relevant lines without rerunning the command.`,
+        description: `Seçilen proje içinde sonlu komutu managed process olarak çalıştırır. Varsayılan: ${finiteShell.command}. Kabuklar: ${finiteShellNames.join(", ")}. ${windowsShellGuide} Etkileşimli TTY için terminal_start kullan. Independent commands may run concurrently; sequence commands that touch the same mutable files or Git state. Use process_wait/process_logs rather than repeating an uncertain delivery. Truncated or explicitly retained completed output is available through process_logs using outputRef.processId; use a literal query to find relevant lines without rerunning the command.`,
         inputSchema: {
             command: z.string().min(1).max(20_000),
             shell: z.enum(finiteShellNames).default(finiteDefaultShell).describe(platform === "win32" ? "Windows: powershell (5.1, default), optional pwsh (PowerShell 7), or cmd (native CMD syntax; finite only)." : "macOS: zsh (default)."),
@@ -149,43 +105,6 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             const projectName = getActiveProjectName();
             const selectedFiniteShell = equinoxLocalFiniteShell({ platform, arch, env: runtimeEnv, shell, statFile: powerShell7StatFile });
             const processArgs = selectedFiniteShell.argsFor(command);
-            const execSpec = {
-                projectId,
-                cwd: resolvedCwd,
-                command: selectedFiniteShell.command,
-                args: processArgs,
-            };
-            const execFingerprint = terminalExecFingerprint(execSpec);
-            const replayProcess = findPromotedExecReplay(execFingerprint, execSpec);
-            if (replayProcess) {
-                const replaySnapshot = transportSnapshot(replayProcess.processId, max_output_chars);
-                if (replaySnapshot.process.running) {
-                    return execJsonResult({
-                        ok: true,
-                        completed: false,
-                        promoted: true,
-                        replayRecovered: true,
-                        message: "Önceki terminal_exec teslimi yeniden geldi; yeni süreç başlatılmadan aynı managed process kullanılmaya devam ediyor.",
-                        projectId,
-                        projectName,
-                        initialCwd: resolvedCwd,
-                        processId: replaySnapshot.process.processId,
-                        process: replaySnapshot.process,
-                        nextCursor: replaySnapshot.nextCursor,
-                        stdout: replaySnapshot.stdout,
-                        stderr: replaySnapshot.stderr,
-                        combinedOutput: replaySnapshot.combinedOutput,
-                        stdoutTruncated: replaySnapshot.stdoutTruncated,
-                        stderrTruncated: replaySnapshot.stderrTruncated,
-                        combinedOutputTruncated: replaySnapshot.combinedOutputTruncated,
-                        stdoutDroppedChars: replaySnapshot.stdoutDroppedChars,
-                        stderrDroppedChars: replaySnapshot.stderrDroppedChars,
-                        combinedOutputDroppedChars: replaySnapshot.combinedOutputDroppedChars,
-                        next: "Sonlu iş için process_wait ile tamamlanmayı bekle; akış çıktısı için process_logs kullan, gerekirse process_stop ile durdur.",
-                    }, detail);
-                }
-                promotedExecReplayLeases.delete(execFingerprint);
-            }
             const executionEnv = {
                 ...buildGenericExecutionEnvironmentImpl({
                     runtimeEnv,
@@ -200,6 +119,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                 NO_COLOR: "1",
             };
             const startedAt = now();
+            assertStartAllowed();
             const processInfo = await processManager.start({
                 projectId,
                 projectName,
@@ -220,7 +140,6 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             const durationMs = Math.max(0, now() - startedAt);
             await recordTerminalExecEvent(projectId, running ? "running" : "completed", snapshot, durationMs);
             if (running) {
-                rememberPromotedExec(execFingerprint, snapshot.process.processId);
                 // Presentation metadata only; cannot fail the admitted terminal run.
                 try {
                     onPromoted(snapshot.process.processId);
@@ -285,7 +204,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         catch (error) {
             return errorResult(error);
         }
-    }, { mutationScopes: ["global"] });
+    }, { mutationScopes: [] });
     registerTextTool("terminal_start", {
         description: `Seçilen proje içinde kalıcı bir gerçek PTY terminal oturumu başlatır. Etkileşimli/ön-plan TTY işleri içindir; uzun yaşayan arka plan servisleri process_start kullanır. Bu platformda kullanılabilir kabuklar: ${interactiveShellNames.join(", ")}. Sonraki çağrılar terminal_write, terminal_read, terminal_resize ve terminal_stop ile yapılır.`,
         inputSchema: {
@@ -318,6 +237,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                 throw new Error(`Desteklenmeyen terminal kabuğu: ${shell}`);
             if (!shellConfig.command)
                 throw new Error("PowerShell 7 (pwsh) is not installed; install it separately or choose powershell (5.1).");
+            assertStartAllowed();
             const session = await terminalManager.start({
                 projectId,
                 projectName: getActiveProjectName(),
@@ -345,7 +265,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         catch (error) {
             return errorResult(error);
         }
-    });
+    }, { mutationScopes: [] });
     registerTextTool("terminal_list", {
         description: "Equinox Local içindeki çalışan ve yakın zamanda kapanmış PTY terminal oturumlarını listeler.",
         inputSchema: {},
@@ -414,7 +334,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         catch (error) {
             return errorResult(error);
         }
-    }, { projectAware: false, mutationScopes: ["global"] });
+    }, { projectAware: false, mutationScopes: ["terminal-session"] });
     registerTextTool("terminal_resize", {
         description: "Çalışan PTY terminalinin sütun ve satır ölçüsünü değiştirir.",
         inputSchema: {
@@ -439,7 +359,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         catch (error) {
             return errorResult(error);
         }
-    }, { projectAware: false, mutationScopes: ["global"] });
+    }, { projectAware: false, mutationScopes: ["terminal-session"] });
     registerTextTool("terminal_stop", {
         description: "Bir PTY terminal oturumunu ve izlenen controlling-TTY joblarını durdurur. Normalde SIGHUP, gerekirse SIGKILL kullanır ve macOS'ta owned-job drain doğrulanır; kapanan kayıt isteğe bağlı silinebilir.",
         inputSchema: {
@@ -464,5 +384,5 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         catch (error) {
             return errorResult(error);
         }
-    }, { projectAware: false, mutationScopes: ["global"] });
+    }, { projectAware: false, mutationScopes: ["terminal-session"] });
 }

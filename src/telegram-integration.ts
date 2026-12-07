@@ -1461,7 +1461,7 @@ export function registerTelegramSendTool({
     },
     {
       projectAware: false,
-      mutationScopes: ["global"],
+      mutationScopes: ["telegram-send"],
     },
   );
 
@@ -1492,7 +1492,7 @@ export function registerTelegramSendTool({
         return errorResult(error);
       }
     },
-    { projectAware: false, mutationScopes: ["global"] },
+    { projectAware: false, mutationScopes: ["telegram-send"] },
   );
 
   if (typeof registerRawTool === "function" && taskStore) {
