@@ -242,9 +242,18 @@ export function createProcessManager({
           const stat=fs.lstatSync(directory);
           if(!stat.isDirectory()||stat.isSymbolicLink()||now()-stat.mtimeMs<24*60*60_000)continue;
           const marker=path.join(directory,"owner");
-          const markerStat=fs.lstatSync(marker);
-          if(!markerStat.isFile()||markerStat.isSymbolicLink()||markerStat.nlink!==1||markerStat.size>40)continue;
-          const owner=fs.readFileSync(marker,"utf8");
+          const fd=fs.openSync(marker,fs.constants.O_RDONLY|(fs.constants.O_NONBLOCK??0));
+          let owner:string;
+          try{
+            const opened=fs.fstatSync(fd),markerStat=fs.lstatSync(marker);
+            if(!opened.isFile()||!markerStat.isFile()||markerStat.isSymbolicLink()||
+              opened.nlink!==1||opened.size>40||opened.dev!==markerStat.dev||opened.ino!==markerStat.ino||
+              path.relative(marker,fs.realpathSync(marker))!=="")continue;
+            const bytes=Buffer.alloc(41);
+            const size=fs.readSync(fd,bytes,0,bytes.length,0);
+            if(size!==opened.size||fs.fstatSync(fd).size!==opened.size)continue;
+            owner=bytes.subarray(0,size).toString("utf8");
+          }finally{fs.closeSync(fd);}
           const match=owner.match(/^equinox-output:([1-9]\d{0,9})$/u);
           if(!match)continue;
           try{process.kill(Number(match[1]),0);continue;}catch(error){if((error as CodedError).code!=="ESRCH")continue;}
