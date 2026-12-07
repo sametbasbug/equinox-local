@@ -3807,14 +3807,22 @@ registerTextTool("connection_diagnosis",{
     evidence:{peerRuntime:"unknown",peerTunnel:"unknown",peerPower:"unknown"},note:"This runtime cannot observe an unreachable peer; classification is based only on the supplied external evidence."}));
   const onboarding=await getManagedOnboardingStatus({installation:equinoxLocalInstallation,homeDir:runtimeHomeDir,supervisorMode:process.env.EQUINOX_LOCAL_SUPERVISOR_MODE||null});
   const browser=equinoxBrowserBridge.snapshot();
-  const stateFor=(context:"agent"|"user")=>{
+  const stateFor=async(context:"agent"|"user")=>{
     const row=browser.contexts?.[context];
-    return {ready:row?.ready===true,consentAccepted:row?.consentAccepted===true,controlEnabled:row?.controlEnabled===true};
+    let settings:RuntimeBoundary=null;
+    if(row?.ready===true){
+      try{settings=await equinoxBrowserBridge.call("settings.status",{},{timeoutMs:2500,context});}
+      catch{/* Missing settings evidence is unknown, not a negative result. */}
+    }
+    return {ready:row?.ready===true,
+      consentAccepted:typeof settings?.consentAccepted==="boolean"?settings.consentAccepted:null,
+      controlEnabled:typeof settings?.enabled==="boolean"?settings.enabled:null};
   };
+  const [user,agent]=await Promise.all([stateFor("user"),stateFor("agent")]);
   const mode=process.env.EQUINOX_LOCAL_SUPERVISOR_MODE==="tunnel"?"tunnel":"local_or_source";
   const tunnelState=onboarding.needsAttention?"configuration_attention":onboarding.connectedThroughTunnel?"runtime_using_configured_tunnel":mode==="tunnel"?"tunnel_supervisor_mode":onboarding.transportConfigured?"configured_not_active":"not_observed";
   return textResult(JSON.stringify({target,reported:{phase,httpStatus:http_status??null,symptom},classification,action,
-    evidence:{runtime:"responding",installation:equinoxLocalInstallation.kind,supervisorMode:mode,tunnel:tunnelState,browser:{user:stateFor("user"),agent:stateFor("agent")}},
+    evidence:{runtime:"responding",installation:equinoxLocalInstallation.kind,supervisorMode:mode,tunnel:tunnelState,browser:{user,agent}},
     note:"Local configuration and bridge evidence are live; external connector reachability and remote power cannot be independently inferred. No repair was performed."}));
 },{projectAware:false,capabilityDomain:"runtime"});
 
