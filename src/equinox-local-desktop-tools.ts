@@ -564,8 +564,12 @@ export function registerDesktopGatewayTools({
     let evidence:string;
     try{
       const target={window,...(typeof workflowId==="string"?{workflow_id:workflowId}:{})};
-      const result=normalizeChromeToolResult(await callDesktop(after.observation==="value"?"get_value":"inspect_ui",{
-        ...target,...(after.observation==="value"?{selector:after.selector}:{depth:6,interactive:true}),
+      // winapp get-value returns generic text, which can fall back to
+      // the accessible Name when Value is empty. A postcondition must
+      // compare the actual UIA Value property, not that fallback.
+      const compareValue=after.observation==="value"&&after.expected_value!==undefined;
+      const result=normalizeChromeToolResult(await callDesktop(after.observation==="value"?(compareValue?"get_property":"get_value"):"inspect_ui",{
+        ...target,...(after.observation==="value"?{selector:after.selector,...(compareValue?{property:"Value"}:{})}:{depth:6,interactive:true}),
       }));
       const raw=extractTextContent(result);
       evidence=result.isError===true?"Follow-up observation failed: "+raw.slice(0,2000):
@@ -574,10 +578,14 @@ export function registerDesktopGatewayTools({
         let value:unknown;
         try{
           const parsed=JSON.parse(raw);
-          // Only accept the native exact scalar value, never search a
-          // diagnostic string or other properties for the expected text.
-          value=typeof parsed==="string"?parsed:
-            parsed&&typeof parsed==="object"&&!Array.isArray(parsed)&&typeof parsed.value==="string"?parsed.value:undefined;
+          // The pinned native get-property JSON names the exact UIA
+          // property in properties.Value. Missing/unsupported is unknown.
+          // Never match accessible names, diagnostics or generic text.
+          if(parsed&&typeof parsed==="object"&&!Array.isArray(parsed)&&
+            typeof parsed.elementId==="string"&&parsed.elementId.length>0&&
+            parsed.properties&&typeof parsed.properties==="object"&&!Array.isArray(parsed.properties)&&
+            Object.hasOwn(parsed.properties,"Value")&&typeof parsed.properties.Value==="string")
+            value=parsed.properties.Value;
         }catch{/* unrecognized native response */}
         evidence+="\nRequested value postcondition: "+(result.isError===true||typeof value!=="string"?"unknown":value===after.expected_value?"satisfied":"not satisfied")+".";
       }
