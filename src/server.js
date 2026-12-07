@@ -3454,8 +3454,19 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 const requested = path.resolve(getActiveProjectRoot(), relative);
                 if (path.relative(requested, resolved) !== "")
                     throw new Error("Batch file excerpt requires a canonical ordinary file.");
-                assertNotProtectedAgentPath(resolved);
-                const { data } = await readBoundedNormalFile(resolved, { maxBytes: 256 * 1024, encoding: "utf8", label: "Batch file excerpt" });
+                if (platform === "win32" && relative.includes(":"))
+                    throw new Error("Batch file excerpt does not support alternate data streams.");
+                // Public installations use appDataRoot/workspace as the explicitly
+                // configured agent file root. Do not relax the global app-data guard:
+                // only this exact canonical root is exempt, and safeResolve has
+                // already enforced containment and sensitive-name exclusions.
+                const defaultWorkspace = path.join(runtimePlatformPaths.appDataRoot, "workspace");
+                const managedWorkspace = context.configured && context.id === WORKSPACE_PROJECT_ID &&
+                    path.relative(defaultWorkspace, context.rootRealPath) === "" &&
+                    path.relative(workflowRuntimePaths.workspace.rootRealPath, context.rootRealPath) === "";
+                if (!managedWorkspace)
+                    assertNotProtectedAgentPath(resolved);
+                const { data } = await readBoundedNormalFile(resolved, { maxBytes: 256 * 1024, encoding: "utf8", label: "Batch file excerpt", requireSingleLink: true });
                 if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(data))
                     throw new Error("Batch file excerpt requires text.");
                 const lines = data.split(/\r?\n/u), start = start_line - 1;
