@@ -551,6 +551,7 @@ export async function packageManagedEquinoxRelease({ rootDir = path.resolve(path
     const releaseDir = path.join(transaction, "release");
     const artifactPath = path.join(outputDir, `equinox-local-${EQUINOX_LOCAL_VERSION}-${target}.tar.gz`);
     await fs.mkdir(releaseDir, { recursive: true, mode: 0o700 });
+    await fs.mkdir(path.join(releaseDir, "runtime"), { mode: 0o700 });
     try {
         const component = async (label, fn) => {
             const start = performance.now();
