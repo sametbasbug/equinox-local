@@ -249,9 +249,20 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
   const observer=new MutationObserver(records=>{
     if(!active)return;
     scheduleScroll();
-    // Replace an already-mounted pair with the new composer in the same
-    // mutation batch; keep ordinary model-state reads throttled.
-    if(permitted()&&trigger&&(!trigger.isConnected||!modelButton?.isConnected||pickerPair!==trigger.parentElement)){
+    // The renderer observes a same-document route change before the main
+    // process can deliver its corresponding configuration. Reconcile locally
+    // using the actual route, never a guessed model selection.
+    if(location.pathname!==pathname){
+      configure({pathname:location.pathname,language},revision);return;
+    }
+    // A replacement composer may mount in several React commits. Refresh
+    // immediately on the new form/editor/trigger, even if a previous batch
+    // already removed our pair. Ordinary model-state reads remain throttled.
+    const mountSelector='form[data-chatgpt-composer],#prompt-textarea,[data-composer-markdown][contenteditable="true"],'+triggerSelector;
+    if(permitted()&&((trigger&&(!trigger.isConnected||!modelButton?.isConnected||pickerPair!==trigger.parentElement))||
+      ((!trigger||!modelButton?.isConnected)&&records.some(record=>record.type==="childList"&&
+        [...record.addedNodes].some(node=>node instanceof Element&&
+          (node.matches(mountSelector)||node.querySelector(mountSelector))))))){
       refreshModel();return;
     }
     if(!trigger?.isConnected||!modelButton?.isConnected||records.some(record=>{
