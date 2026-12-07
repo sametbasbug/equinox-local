@@ -114,8 +114,13 @@ export function rankCapabilities<T extends Candidate>(candidates:T[],query:strin
     else if(tokens.length>1&&hit>=Math.ceil(tokens.length*.7))score=Math.max(score,60+hit*20);
     else if(tokens.length===1&&hit)score=Math.max(score,110);
     if(compact.length>=4&&compact.length<=80){
+      const threshold=Math.min(3,Math.floor(compact.length/4));
       const d=Math.min(...[name,full].map(n=>distance(compact,n.replace(/ /g,""))));
-      if(d<=Math.min(3,Math.floor(compact.length/4)))score=Math.max(score,400-d*30);
+      if(d<=threshold)score=Math.max(score,400-d*30);
+      // A platform synonym can be misspelled even when its real operation
+      // name is entirely different (e.g. screenshoot -> macOS see).
+      const aliasDistance=Math.min(...aliases.map(a=>distance(compact,a.replace(/ /g,""))));
+      if(aliasDistance<=threshold)score=Math.max(score,380-aliasDistance*30);
     }
     return {candidate,score};
   }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.candidate.domain.localeCompare(b.candidate.domain)||a.candidate.operation.name.localeCompare(b.candidate.operation.name)).map(x=>x.candidate);
