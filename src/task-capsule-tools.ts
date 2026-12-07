@@ -84,6 +84,7 @@ type RegistrationOptions = {
   requestHumanStep: (input:HumanStepInput)=>Promise<unknown>;
   controlWorker: (input:ToolInputs["task_worker_control"])=>Promise<unknown>;
   readWorkerResult:(input:ToolInputs["task_worker_result"])=>Promise<unknown>;
+  recoverySummary?:(task:unknown)=>Promise<unknown>;
   registerRawTool?: RegisterRawTool | undefined;
   z?: typeof zod | undefined;
   store?: Store | undefined;
@@ -91,7 +92,7 @@ type RegistrationOptions = {
   freshChatResumeController?: FreshChatResumeController | undefined;
 };
 
-export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep, controlWorker, readWorkerResult }:RegistrationOptions = {} as RegistrationOptions):void {
+export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep, controlWorker, readWorkerResult,recoverySummary }:RegistrationOptions = {} as RegistrationOptions):void {
   if (typeof registerRawTool !== "function" || !z || !store || !autoContinueController || !freshChatResumeController) throw new Error("Task Capsule tool registration dependencies are missing.");
   const referenceSchema = z.object({
     type: z.enum(["project", "branch", "commit", "file", "url", "note"]),
@@ -191,10 +192,22 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
   }, { capabilityDomain: "runtime" });
 
   registerRawTool("task_read", {
-    description: "Read a durable Task Capsule. Context view includes the maintained working summary, current next steps, human input, references and recent completed work; use full for all stored details.",
+    description: "Read a durable Task Capsule. Context view includes the maintained working summary, current next steps, human input, references, recent completed work and bounded recovery evidence for active tasks. Use full for all stored details.",
     inputSchema: { task_id: taskIdSchema, view:viewSchema, section:z.enum(["completed","next","references"]).optional().describe("Page one exact stored section, including older history."),offset:z.number().int().min(0).max(128).default(0),limit:z.number().int().min(1).max(16).default(16) },
     annotations: { title: "Read task checkpoint", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async ({ task_id,view,section,offset,limit }) => {const value=await store.read(task_id);return jsonResult(section?sectionView(value,section,offset,limit):projectView(value,view));}, { capabilityDomain: "runtime" });
+  }, async ({ task_id,view,section,offset,limit }) => {
+    const value=await store.read(task_id);
+    if(section)return jsonResult(sectionView(value,section,offset,limit));
+    const projected=projectView(value,view);
+    if(view==="context"&&value&&typeof value==="object"&&(value as {status?:unknown}).status==="active"&&recoverySummary){
+      try{
+        const recovery=await recoverySummary(value);
+        if(recovery&&projected&&typeof projected==="object"&&JSON.stringify(projected).length<90_000)
+          return jsonResult({...projected,recovery});
+      }catch{/* saved checkpoint remains readable if observations are unavailable */}
+    }
+    return jsonResult(projected);
+  }, { capabilityDomain: "runtime" });
 
   registerRawTool("task_plan_update",{
     description:"Set the explicit live plan for an existing active Task Capsule. Use stable unique step IDs, at most one in-progress step and concise details. Send the complete ordered plan, with expected_revision and expected_plan_revision from task_read (0 if absent). Empty steps clears the plan without resetting its revision. This only changes display progress; it does not execute, advance or arm work, consume human input or replace the checkpoint.",

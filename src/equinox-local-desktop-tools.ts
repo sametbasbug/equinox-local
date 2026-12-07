@@ -4,6 +4,9 @@ import { inspectImageBuffer } from "./equinox-local-image-tools.js";
 import path from "node:path";
 import os from "node:os";
 import {randomUUID} from "node:crypto";
+import {execFile as execFileCallback} from "node:child_process";
+import {promisify} from "node:util";
+const execFile=promisify(execFileCallback);
 import {assertDesktopScreenshotRoot, DESKTOP_CAPTURE_MARKER, DESKTOP_CAPTURE_MARKER_CONTENT} from "./equinox-local-workspace-runtime.js";
 import type * as zod from "zod/v4";
 
@@ -195,14 +198,35 @@ export function registerDesktopGatewayTools({
   const unavailableWindowGuidance="If the window is hidden or closed to tray, reopen the exact application/window using its normal reopen action (for an installed macOS app, open -a with its verified bundle path), then refresh the window inventory. App focus alone may not reopen it. Do not restart the bridge or retry a mutation merely because AX evidence is missing.";
 
   const followupOperations=new Set(["click","type","press","scroll"]);
+  type SnapshotTarget={pid:number;window_id:number;expiresAt:number};
+  const snapshotTargets=new Map<string,SnapshotTarget>();
+  const snapshotPattern=/^ps1_[0-9a-f]{32}$/u;
+  function snapshotTarget(value:unknown):SnapshotTarget|undefined{
+    if(typeof value!=="string"||!snapshotPattern.test(value))return;
+    const target=snapshotTargets.get(value);
+    if(target&&target.expiresAt>Date.now())return target;
+    snapshotTargets.delete(value);
+  }
+  function rememberSnapshot(result:DesktopMcpResult,args:Record<string,unknown>){
+    if(result.isError===true||typeof args.app_target!=="string"||!/^PID:[1-9]\d{0,9}$/u.test(args.app_target)||
+        !Number.isSafeInteger(args.window_id)||Number(args.window_id)<1||Number(args.window_id)>4294967295)return;
+    const pid=Number(args.app_target.slice(4));
+    if(pid>2147483647)return;
+    const match=extractTextContent(result).slice(0,240).match(/^(?:UI Text Inspection|📸 UI State Captured)\nSnapshot ID: (ps1_[0-9a-f]{32})\s*$/mu);
+    if(!match)return;
+    snapshotTargets.set(match[1]!,{pid,window_id:Number(args.window_id),expiresAt:Date.now()+120_000});
+    while(snapshotTargets.size>64)snapshotTargets.delete(snapshotTargets.keys().next().value!);
+  }
+
   const windowsFollowupOperations=new Set(["click","invoke","set_value","paste","send_keys","scroll","scroll_into_view"]);
   const exactWindowsHandle=(value:unknown):value is string=>typeof value==="string"&&/^(?:0x[0-9a-f]{1,16}|[1-9][0-9]{0,18})$/iu.test(value);
   const windowsAfterSchema=z.object({
     observation:z.enum(["tree","value"]).default("tree"),
     selector:z.string().min(1).max(1000).optional(),
+    expected_value:z.string().max(1000).optional(),
   }).strict().superRefine((value,ctx)=>{
     if(value.observation==="value"&&!value.selector)ctx.addIssue({code:"custom",message:"Value observation requires an exact UIA selector."});
-    if(value.observation==="tree"&&value.selector)ctx.addIssue({code:"custom",message:"Selector is only valid for value observation."});
+    if(value.observation==="tree"&&(value.selector||value.expected_value!==undefined))ctx.addIssue({code:"custom",message:"Selector and expected_value are only valid for value observation."});
   });
   type WindowsAfter=ReturnType<typeof windowsAfterSchema.parse>;
   const outputField=(operation:string)=>operation==="capture"?"output_dir":isPeekaboo?(operation==="see"?"path":null):operation==="screenshot"?"output":null;
@@ -231,9 +255,70 @@ export function registerDesktopGatewayTools({
       throw new Error("desktop-screenshots is reserved for automatic temporary captures. Omit the output path, or choose a durable location outside this directory.");
     }
   }
+  const fixedCaptureSchema=z.object({
+    sampling:z.literal("fixed"),
+    source:z.literal("live").default("live"),
+    mode:z.literal("window").default("window"),
+    pid:z.number().int().min(1).max(2147483647),
+    window_id:z.number().int().min(1).max(4294967295),
+    duration_seconds:z.number().int().min(1).max(10).default(3),
+    sample_fps:z.number().int().min(1).max(15).default(12),
+    resolution_cap:z.number().int().min(320).max(1440).default(800),
+    max_frames:z.number().int().min(2).max(12).default(8),
+    threshold_percent:z.number().min(0).max(100).default(0.2),
+    capture_focus:z.literal("background").default("background"),
+  }).strict();
+  type FixedCapture=ReturnType<typeof fixedCaptureSchema.parse>;
+  async function captureExactWindow(input:FixedCapture,destination:string){
+    // The helper is bundled and signed with the same installed desktop
+    // package. No caller-supplied executable, TCC request or screen fallback.
+    if(process.platform!=="darwin"||process.env.EQUINOX_LOCAL_DESKTOP_OWNER!=="1")
+      throw new Error("Fixed window capture requires the installed macOS Equinox Local application.");
+    const native=path.join(os.homedir(),"Applications","Equinox Local.app","Contents","Resources","native");
+    if(process.env.EQUINOX_LOCAL_NATIVE_PROCESS_HELPER!==path.join(native,"equinox-local-process-session"))
+      throw new Error("The installed native capture owner was not established.");
+    const helper=path.join(native,"equinox-local-window-capture");
+    const stat=await fs.lstat(helper);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.uid!==process.getuid?.()||
+      (stat.mode&0o022)!==0||await fs.realpath(helper)!==helper)
+      throw new Error("Installed capture helper identity is invalid.");
+    let stdout:string;
+    try{
+      const env=Object.fromEntries(["HOME","USER","LOGNAME","TMPDIR","LANG","LC_ALL"].flatMap(key=>process.env[key]===undefined?[]:[[key,process.env[key]!]]));
+      const receipt=await execFile(helper,[input.pid,input.window_id,input.duration_seconds,input.sample_fps,input.resolution_cap,input.max_frames,input.threshold_percent].map(String).concat(destination),
+        {timeout:(input.duration_seconds+12)*1000,maxBuffer:64*1024,env:{...env,PATH:"/usr/bin:/bin"}});
+      stdout=receipt.stdout;
+    }catch(error){
+      const stderr=typeof (error as {stderr?:unknown}).stderr==="string"?(error as {stderr:string}).stderr:"";
+      const message=stderr.startsWith("Window capture unavailable: ")?stderr.trim().slice(0,600):"Fixed window capture failed or timed out.";
+      throw new Error(message+" No screen fallback or permission request was attempted.");
+    }
+    const receipt=JSON.parse(stdout);
+    if(receipt?.engine!=="screen-capture-kit-window-stream"||receipt.pid!==input.pid||receipt.windowId!==input.window_id||
+      !Array.isArray(receipt.frames)||receipt.frames.length<1||receipt.frames.length>input.max_frames)
+      throw new Error("Fixed window capture returned an invalid receipt.");
+    return textResult(JSON.stringify(receipt));
+  }
   async function callDesktop(operation:string,args:Record<string,unknown>){
     const field=outputField(operation);
     if(!field)return bridge.callTool(operation,args);
+    let fixed:FixedCapture|undefined;
+    if(isPeekaboo&&operation==="capture"){
+      if(args.sampling==="fixed")fixed=fixedCaptureSchema.parse(args);
+      else{
+        if(args.sampling!==undefined&&args.sampling!=="adaptive")throw new Error("Unknown capture sampling mode.");
+        delete args.sampling;
+        if(args.window_id!==undefined)throw new Error("Exact window_id is available with sampling:fixed; adaptive uses the native app/PID/window selection.");
+        // Improve defaults only for explicitly short live recordings.
+        // Preserve caller-selected cadence, resolution and other options.
+        if((args.source===undefined||args.source==="live")&&typeof args.duration_seconds==="number"&&args.duration_seconds<=10){
+          if(args.idle_fps===undefined)args.idle_fps=Math.min(5,typeof args.active_fps==="number"?args.active_fps:5);
+          if(args.active_fps===undefined)args.active_fps=15;
+          if(args.resolution_cap===undefined)args.resolution_cap=960;
+          if(args.threshold_percent===undefined)args.threshold_percent=0.2;
+        }
+      }
+    }
     // Explicit destinations remain entirely caller-owned. Only the generated
     // capture directory carries the runtime ownership marker.
     await assertExplicitOutput(args[field]);
@@ -245,7 +330,12 @@ export function registerDesktopGatewayTools({
     await fs.writeFile(path.join(directory,DESKTOP_CAPTURE_MARKER),DESKTOP_CAPTURE_MARKER_CONTENT,{flag:"wx",mode:0o600});
     const destination=path.join(directory,operation==="capture"?"frames":"screenshot.png");
     if(operation==="capture")await fs.mkdir(destination,{mode:0o700});
-    const raw=await bridge.callTool(operation,{...args,[field]:destination});
+    let raw:unknown;
+    try{raw=fixed?await captureExactWindow(fixed,destination):await bridge.callTool(operation,{...args,[field]:destination});}
+    catch(error){
+      if(fixed)await fs.rm(directory,{recursive:true,force:true}).catch(()=>{});
+      throw error;
+    }
     const normalized=normalizeChromeToolResult(raw);
     if(normalized.isError===true)return raw;
     // Native image blocks, coordinates and receipts remain unchanged.
@@ -333,7 +423,16 @@ export function registerDesktopGatewayTools({
         inputSchema:{...schema,properties:{...properties,[field]:{...properties[field],description:"Optional explicit durable output path outside desktop-screenshots. Omit for an automatic Workspace capture eligible for cleanup after one hour."}}}};
     }
     if(isPeekaboo&&tool.name==="window")result={...result,description:result.description+" A pixels_only/no_matching_accessibility_window row is not proof of visible or actionable UI, even if the native inventory says ON-SCREEN. For a hidden app, explicitly reopen it before refreshing the inventory. Use the app bundle ID or PID if its display name is unavailable."};
-    if(isPeekaboo&&(tool.name==="see"||tool.name==="inspect_ui"))result={...result,description:result.description+" Hidden/closed-to-tray windows may have no AX identity. Reopen the exact app if necessary; app focus alone may not reveal it."};
+    if(isPeekaboo&&(tool.name==="see"||tool.name==="inspect_ui")){
+      const schema=result.inputSchema,properties=(schema.properties??{}) as Record<string,unknown>;
+      result={...result,description:result.description+" Hidden/closed-to-tray windows may have no AX identity. Optional target_title resolves a unique exact titled AX window within app_target before inspection, without foreground guessing.",
+        inputSchema:{...schema,properties:{...properties,target_title:{type:"string",minLength:1,maxLength:300,description:"Unique exact window title within app_target. Omit window_id and snapshot. No implicit focus."}}}};
+    }
+    if(isPeekaboo&&tool.name==="capture"){
+      const schema=result.inputSchema,properties=(schema.properties??{}) as Record<string,unknown>;
+      result={...result,description:result.description+" For a high-cadence short exact-window stream use sampling:fixed, pid, window_id, sample_fps (1–15), duration_seconds (1–10), max_frames (2–12). It retains changed PNGs with actual delivery cadence; only the existing screen permission is used, no screen fallback. Adaptive short capture defaults to 5 idle/15 active FPS.",
+        inputSchema:{...schema,properties:{...properties,sampling:{type:"string",enum:["adaptive","fixed"],default:"adaptive"},window_id:{type:"integer",minimum:1,maximum:4294967295,description:"Exact window ID, required for sampling:fixed."}}}};
+    }
     if(isPeekaboo&&tool.name==="see"){
       const schema=result.inputSchema;
       const properties=(schema.properties??{}) as Record<string,unknown>;
@@ -350,17 +449,15 @@ export function registerDesktopGatewayTools({
       const schema=result.inputSchema;
       const properties=(schema.properties??{}) as Record<string,unknown>;
       const after=z.toJSONSchema(afterSchema);
+      if(Array.isArray(after.required))after.required=after.required.filter(key=>key!=="pid"&&key!=="window_id");
       // This is Local's optional wrapper field, not a new native tool.
       const {$schema:_,...definition}=after;
-      return {...result,description:result.description+" Optional after: verify postconditions or observe the exact PID/window in the same call. Click requires matching pid and snapshot/reference; type/press require matching pid and exact window or snapshot; scroll requires snapshot/reference. Never repeats the action.",
+      return {...result,description:result.description+" Optional after verifies postconditions or observes the exact PID/window. For an unexpired snapshot obtained by inspect_ui/see with explicit PID and window_id, missing pid/window_id in after can be resolved from that snapshot, and supported actions may omit duplicate pid. Explicit conflicts are rejected. Native snapshot admission remains authoritative; no foreground fallback or replay.",
         inputSchema:{...schema,properties:{...properties,after:definition}}};
     }
     return result;
   };
-  const desktopTextResult = (text: string) => ({
-    ...textResult(text),
-    structuredContent: { text },
-  });
+  const desktopTextResult = (text: string) => textResult(text);
 
   async function listDesktopOperations() {
     const bridgeOperations = Object.values(DESKTOP_BRIDGE_OPERATIONS);
@@ -436,6 +533,7 @@ export function registerDesktopGatewayTools({
           ...target,...(after.observation==="region"?{roi:after.roi}:{}),
         }));
         if(observation.isError===true)notes.push("Follow-up observation did not succeed.");
+        else rememberSnapshot(observation,target);
       }catch(error){
         notes.push("Follow-up observation unavailable: "+(error instanceof Error?error.message:String(error)).slice(0,1000));
       }
@@ -472,6 +570,17 @@ export function registerDesktopGatewayTools({
       const raw=extractTextContent(result);
       evidence=result.isError===true?"Follow-up observation failed: "+raw.slice(0,2000):
         "Fresh exact-HWND "+after.observation+" observation:\n"+raw.slice(0,16000)+(raw.length>16000?"\n[Observation truncated]":"");
+      if(after.expected_value!==undefined){
+        let value:unknown;
+        try{
+          const parsed=JSON.parse(raw);
+          // Only accept the native exact scalar value, never search a
+          // diagnostic string or other properties for the expected text.
+          value=typeof parsed==="string"?parsed:
+            parsed&&typeof parsed==="object"&&!Array.isArray(parsed)&&typeof parsed.value==="string"?parsed.value:undefined;
+        }catch{/* unrecognized native response */}
+        evidence+="\nRequested value postcondition: "+(result.isError===true||typeof value!=="string"?"unknown":value===after.expected_value?"satisfied":"not satisfied")+".";
+      }
     }catch(error){evidence="Follow-up observation unavailable: "+(error instanceof Error?error.message:String(error)).slice(0,1000);}
     return {...primary,content:[...(primary.content??[]),{type:"text",text:note+"\n"+evidence}]};
   }
@@ -511,12 +620,14 @@ export function registerDesktopGatewayTools({
           if (Object.keys(operationArguments ?? {}).length > 0) throw new Error("desktop refresh arguments kabul etmez.");
           assertMutationAllowed("desktop.refresh");
           const tools = await bridge.listTools(true);
+          snapshotTargets.clear();
           result = desktopTextResult(`${resolvedDesktopLabel} tool catalog refreshed: ${tools.length} bounded tools.`);
         } else if (operation === "restart") {
           if (Object.keys(operationArguments ?? {}).length > 0) throw new Error("desktop restart arguments kabul etmez.");
           assertMutationAllowed("desktop.restart");
           result = await withMutationLocks(["desktop"], async () => {
             await bridge.restart();
+            snapshotTargets.clear();
             const tools = await bridge.listTools(true);
             return desktopTextResult(`${resolvedDesktopLabel} engine refreshed: ${tools.length} bounded tools available.`);
           });
@@ -532,6 +643,13 @@ export function registerDesktopGatewayTools({
               !Number.isInteger(args.window_id)||Number(args.window_id)<1||Number(args.window_id)>4294967295||args.snapshot!==undefined))
               throw new Error("Foreground capture requires exact app_target PID:<number>, window_id and a new snapshot.");
           }
+          const knownSnapshot=isPeekaboo&&followupOperations.has(operation)?snapshotTarget(args.snapshot):undefined;
+          if(knownSnapshot){
+            if(args.pid!==undefined&&args.pid!==knownSnapshot.pid||
+                args.window_id!==undefined&&args.window_id!==knownSnapshot.window_id)
+              throw new Error("Explicit target conflicts with the observed snapshot.");
+            if(operation!=="scroll"&&args.pid===undefined)args.pid=knownSnapshot.pid;
+          }
           let after:Followup|undefined;
           let windowsAfter:WindowsAfter|undefined;
           if(!isPeekaboo&&Object.hasOwn(args,"after")){
@@ -542,7 +660,14 @@ export function registerDesktopGatewayTools({
           }
           if(Object.hasOwn(args,"after")){
             if(!isPeekaboo||!followupOperations.has(operation))throw new Error("Desktop after is supported only for macOS click, type, press and scroll.");
-            after=afterSchema.parse(args.after);
+            const supplied=args.after;
+            if(!supplied||typeof supplied!=="object"||Array.isArray(supplied))throw new Error("Desktop after requires an object.");
+            after=afterSchema.parse({
+              ...(knownSnapshot?{pid:knownSnapshot.pid,window_id:knownSnapshot.window_id}:{}),
+              ...supplied,
+            });
+            if(knownSnapshot&&(after.pid!==knownSnapshot.pid||after.window_id!==knownSnapshot.window_id))
+              throw new Error("Follow-up target conflicts with the observed snapshot.");
             delete args.after;
             const hasReference=[args.snapshot,args.coordinate_reference].some(value=>typeof value==="string"&&value.trim());
             const matchingPid=args.pid===after.pid;
@@ -555,6 +680,23 @@ export function registerDesktopGatewayTools({
           result = await withMutationLocks(["desktop"], async () => {
             // Validate wrapper before any mutation. The native operation owns
             // its exact target admission and dispatch guards.
+            if(isPeekaboo&&(operation==="see"||operation==="inspect_ui")&&Object.hasOwn(args,"target_title")){
+              const title=args.target_title;
+              if(typeof title!=="string"||!title.trim()||title.length>300||/[\r\n"]/u.test(title)||
+                typeof args.app_target!=="string"||!args.app_target.trim()||args.window_id!==undefined||args.snapshot!==undefined)
+                throw new Error("target_title requires app_target and a single exact title, without window_id or snapshot.");
+              const inventory=normalizeChromeToolResult(await bridge.callTool("window",{action:"list",app:args.app_target}));
+              const raw=extractTextContent(inventory),header=raw.split("\n")[0]??"";
+              const pid=Number(header.match(/ - PID: ([1-9]\d{0,9})$/u)?.[1]);
+              const matches=raw.split("\n").flatMap(line=>{
+                const row=line.match(/^\d+\. "([^"\r\n]*)" \[ID: ([1-9]\d{0,9}), ON-SCREEN, Bounds: [^\r\n]+, Observation: combined_eligible\]$/u);
+                return row?.[1]===title?[Number(row[2])]:[];
+              });
+              if(inventory.isError===true||!/^\[ok\] Found [1-9]\d* windows? for /u.test(header)||!Number.isSafeInteger(pid)||pid>2147483647||
+                  matches.length!==1||matches[0]!>4294967295)
+                throw new Error("Exact titled AX window was not uniquely resolved. Use a fresh window inventory and explicit PID/window ID; no action was taken.");
+              args.app_target="PID:"+pid;args.window_id=matches[0];delete args.target_title;
+            }
             let focusReceipt:DesktopMcpResult|undefined;
             if(foregroundCapture){
               await assertExplicitOutput(args.path);
@@ -570,7 +712,7 @@ export function registerDesktopGatewayTools({
                 // Native dispatch may already have occurred. Do not resend.
                 normalized=await observeWindowsAction({isError:true,content:[{type:"text",text:"Native action outcome may be uncertain: "+error.message.slice(0,2000)}]},
                   args.window,windowsAfter??{observation:"tree"},args.workflow_id);
-                return {...normalized,structuredContent:{text:extractTextContent(normalized)}};
+                return normalized;
               }
               if(!focusReceipt)throw error;
               const message=(error instanceof Error?error.message:String(error)).slice(0,1000);
@@ -593,8 +735,8 @@ export function registerDesktopGatewayTools({
             // an explicit after target to obtain the same behavior.
             const ambiguous=/^\[ambiguous\]/u.test(extractTextContent(normalized));
             if(!after&&isPeekaboo&&followupOperations.has(operation)&&ambiguous&&
-              typeof args.pid==="number"&&typeof args.window_id==="number"){
-              const exact=afterSchema.safeParse({pid:args.pid,window_id:args.window_id,observation:"tree"});
+              (knownSnapshot||typeof args.pid==="number"&&typeof args.window_id==="number")){
+              const exact=afterSchema.safeParse({pid:knownSnapshot?.pid??args.pid,window_id:knownSnapshot?.window_id??args.window_id,observation:"tree"});
               if(exact.success)after=exact.data;
             }
             if(after&&(normalized.isError!==true||ambiguous)){
@@ -605,14 +747,15 @@ export function registerDesktopGatewayTools({
                 normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Follow-up could not be packaged. The original action was not replayed; observe the exact window separately."}]};
               }
             }
+            if(isPeekaboo&&(operation==="see"||operation==="inspect_ui")){
+              rememberSnapshot(normalized,args);
+              if(normalized.isError!==true&&typeof args.app_target==="string"&&/^PID:[1-9]\d*$/u.test(args.app_target)&&Number.isSafeInteger(args.window_id))
+                normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Exact observed target: "+args.app_target+", window_id="+args.window_id+". Reuse its snapshot for bounded actions and follow-up."}]};
+            }
             // Preserve native image blocks as the canonical MCP response.
             // A parallel text-only structuredContent caused the actual
             // connected app to surface only the screenshot's filePath.
-            if (normalized.content?.some((part) => part.type === "image")) return normalized;
-            return {
-              ...normalized,
-              structuredContent: { text: extractTextContent(normalized) },
-            };
+            return normalized;
           });
         }
       } catch (error) {

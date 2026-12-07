@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { EQUINOX_LOCAL_VERSION } from "../../src/equinox-local-version.js";
 import { createIcns, nativePermissionIdentityInfoPlist, nativePermissionDesignatedRequirementSource } from "../../src/equinox-local-native-app-host.js";
-import { buildEquinoxLocalProcessSessionHelper } from "../../src/equinox-local-native-app.js";
+import { buildEquinoxLocalProcessSessionHelper, buildEquinoxLocalWindowCaptureHelper } from "../../src/equinox-local-native-app.js";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const execFile = promisify(execFileCallback);
 const TARGETS = new Set(["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"]);
@@ -130,6 +130,7 @@ async function packageDesktopShell({ rootDir, outputDir, target }, identity, rol
             icon = path.join(stage, "EquinoxLocal.icns");
             await createIcns(path.join(rootDir, "app", "EquinoxLocal.png"), icon, stage);
             const helper = await buildEquinoxLocalProcessSessionHelper({ rootDir, outputDir: stage, target: `darwin-${arch}` });
+            await buildEquinoxLocalWindowCaptureHelper({ rootDir, outputDir: stage, target: `darwin-${arch}` });
             nativeResource = path.dirname(helper);
         }
         else if (platform === "win32") {

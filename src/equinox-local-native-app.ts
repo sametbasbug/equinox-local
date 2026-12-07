@@ -84,6 +84,28 @@ export async function buildEquinoxLocalProcessSessionHelper({
   return executable;
 }
 
+export async function buildEquinoxLocalWindowCaptureHelper({
+  rootDir,outputDir,target,
+}:{rootDir:string;outputDir:string;target:NativeTarget}):Promise<string>{
+  if(process.platform!=="darwin")throw new Error("The window capture helper requires the native macOS SDK.");
+  const source=path.join(path.resolve(rootDir),"native","macos","equinox-local-window-capture.swift");
+  await assertNormalFile(source,"Equinox Local exact-window capture helper source");
+  const nativeRoot=path.join(path.resolve(outputDir),"native");
+  await fs.mkdir(nativeRoot,{recursive:true,mode:0o700});
+  const executable=path.join(nativeRoot,"equinox-local-window-capture");
+  await execFile("/usr/bin/xcrun",["swiftc","-swift-version","5","-parse-as-library","-O",
+    "-target",targetTriple(target),source,"-o",executable],{timeout:120_000,maxBuffer:1024*1024});
+  await normalizeMachOUuid(executable);
+  await fs.chmod(executable,0o755);
+  // UUID normalization changes the Mach-O bytes; sign the helper before
+  // packaging it as a resource, then the outer stable app signs normally.
+  await execFile("/usr/bin/codesign",["--force","--sign","-",executable],{timeout:10000,maxBuffer:64*1024});
+  await execFile("/usr/bin/codesign",["--verify","--strict",executable],{timeout:5000,maxBuffer:64*1024});
+  const {stdout}=await execFile(FILE_PATH,[executable],{timeout:5000,maxBuffer:16*1024});
+  if(!stdout.includes(fileArchitecture(target)))throw new Error("Window capture helper architecture does not match its target.");
+  return executable;
+}
+
 function targetTriple(target: unknown): string {
   if (target === "darwin-arm64") return "arm64-apple-macos13.0";
   if (target === "darwin-x64") return "x86_64-apple-macos13.0";

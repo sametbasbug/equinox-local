@@ -86,6 +86,7 @@ import { createNativeChatChannel } from "./native-chat-channel.js";
 import { createAutoContinueController } from "./auto-continue-controller.js";
 import { createFreshChatResumeController } from "./fresh-chat-resume-controller.js";
 import { registerTaskCapsuleTools } from "./task-capsule-tools.js";
+import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { taskRecoveryHistory } from "./task-recovery-history.js";
 import { startRuntimeLifecycle } from "./equinox-local-runtime-lifecycle.js";
 import { createTurnBudgetController } from "./turn-budget-controller.js";
@@ -1811,6 +1812,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         store: taskCapsuleStore,
         autoContinueController,
         freshChatResumeController,
+        recoverySummary: async (task) => getTaskWorkRecovery(task),
         readWorkerResult: async (input) => {
             const task = await taskCapsuleStore.readInternal(input.task_id);
             if (!task.worker || task.status !== "active" || task.worker.revision !== input.expected_worker_revision ||
@@ -2220,6 +2222,56 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         const value = await getHarnessAnalytics(60, taskId);
         assistantTaskAnalyticsCache = { taskId, at: Date.now(), value };
         return value;
+    }
+    // A compact recovery projection from exact task-associated events retained
+    // by the existing observability store. No second journal, raw command text,
+    // arbitrary process lookup or auto-replay. The saved checkpoint is authority.
+    async function getTaskWorkRecovery(task) {
+        const now = Date.now(), since = Math.max(Date.parse(task.createdAt) || 0, now - 7 * 24 * 60 * 60_000);
+        const checkpoints = await runtimeObservability.query({ taskId: task.taskId, types: ["task.checkpointed", "task.created"], sinceMs: since, untilMs: now, limit: 12 });
+        const checkpoint = checkpoints.find((event) => event.component === "task-capsule" && event.details?.checkpointRevision === task.checkpointRevision);
+        // updatedAt also changes on continuation delivery; never use that as
+        // the checkpoint timestamp. When the event has expired, label fallback.
+        const from = checkpoint?.timestampMs ?? since;
+        const events = await runtimeObservability.query({ observedTaskId: task.taskId, types: ["harness.invocation"], component: "harness", sinceMs: from, untilMs: now, limit: 25 });
+        const calls = events.filter((event) => event.details?.operation !== "runtime.task_read").slice(0, 16);
+        const processIds = new Set(), projects = new Set();
+        const recent = calls.map((event) => {
+            const d = event.details, r = d.recoveryReceipt;
+            const processId = typeof r?.processId === "string" && /^proc-[a-zA-Z0-9_-]{6,80}$/u.test(r.processId) ? r.processId : undefined;
+            const projectId = typeof r?.projectId === "string" && /^[a-zA-Z0-9_-]{1,80}$/u.test(r.projectId) ? r.projectId : undefined;
+            if (processId)
+                processIds.add(processId);
+            if (projectId)
+                projects.add(projectId);
+            return { at: event.timestamp, operation: String(d.operation).slice(0, 100), outcome: d.outcome,
+                ...(processId ? { processId } : {}), ...(projectId ? { projectId } : {}), ...(Number.isSafeInteger(r?.exitCode) ? { exitCode: r.exitCode } : {}) };
+        });
+        if (!recent.length)
+            return null;
+        const managed = processIds.size ? processManager.list() : [];
+        const processes = [...processIds].slice(0, 8).map(processId => {
+            const row = managed.find((item) => item.processId === processId);
+            return { processId, state: row ? (row.running ? "running" : "completed") : "not_retained", ...(row && Number.isSafeInteger(row.exitCode) ? { exitCode: row.exitCode } : {}) };
+        });
+        // Reuse the already guarded project briefing for bounded current Git
+        // status. Only configured project IDs actually observed in these receipts.
+        const repoStates = await Promise.all([...projects].filter(id => Object.hasOwn(PROJECT_DEFINITIONS, id)).slice(0, 2).map(async (project) => {
+            try {
+                const result = await capabilityRegistry.invoke("files", "project_context", { project, instruction_budget: 1000 });
+                const value = JSON.parse(extractTextContent(result));
+                const git = value.git;
+                if (git?.status !== "available")
+                    return { project, status: "unavailable" };
+                return { project, status: "available", branch: git.branch, head: git.head, clean: git.clean, changedEntries: git.changedEntries,
+                    changes: Array.isArray(git.changes) ? git.changes.slice(0, 8).map((line) => String(line).slice(0, 180)) : [], changesOmitted: Math.max(0, Number(git.changedEntries) - 8) };
+            }
+            catch {
+                return { project, status: "unavailable" };
+            }
+        }));
+        return { from: new Date(from).toISOString(), checkpointBoundaryKnown: Boolean(checkpoint), recent, processes, repoStates,
+            note: "Exact observed task association, retained receipts only. Current Git changes are not attributed to a particular invocation. Unknown or uncertain actions must not be replayed; inspect existing state first." };
     }
     async function getTaskRecoveryHistory(taskId, limit = 40) {
         const task = await taskCapsuleStore.read(taskId);
@@ -3316,6 +3368,48 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         textResult,
         errorResult,
     });
+    registerTextTool("connection_diagnosis", {
+        description: "Distinguish a responding Local runtime, its tunnel configuration and browser bridge state from an externally observed connector failure. Optional reported HTTP status/phase classifies evidence only; an unreachable peer is never assumed powered off. No network probe, credential exposure, restart or retry.",
+        inputSchema: {
+            target: z.enum(["local", "unreachable_peer"]).default("local"),
+            phase: z.enum(["mcp_probe", "tunnel_connect", "tool_response", "unknown"]).default("unknown"),
+            http_status: z.number().int().min(100).max(599).optional(),
+            symptom: z.enum(["timeout", "connection_refused", "connection_reset", "unknown"]).default("unknown"),
+        },
+        annotations: { title: "Diagnose connection layers", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async ({ target, phase, http_status, symptom }) => {
+        let classification = "insufficient_evidence", action = "Check runtime health on the target device and its normal connection status; do not replay a possibly dispatched mutation.";
+        if (http_status === 429) {
+            classification = "reported_rate_limit";
+            action = "The reported HTTP responder rate-limited the request. Respect Retry-After if present, avoid repeated probes, retry a read-only call once after the cooldown. Device power and tunnel health are not established.";
+        }
+        else if (http_status === 401 || http_status === 403) {
+            classification = "reported_auth_or_access_denied";
+            action = "Check connector/session authorization and the normal tunnel configuration. Do not regenerate keys or change permissions based only on this status.";
+        }
+        else if (http_status === 502 || http_status === 503 || http_status === 504) {
+            classification = "reported_upstream_unavailable";
+            action = "Check the target device runtime and tunnel status separately. A gateway response does not establish whether the target is powered on.";
+        }
+        else if (symptom === "timeout" || symptom === "connection_refused" || symptom === "connection_reset") {
+            classification = "reported_transport_failure";
+            action = "The reported transport failed; target power, runtime and tunnel are not distinguished. Verify the endpoint on the target device before repair. Observe any potentially dispatched action before repeating.";
+        }
+        if (target === "unreachable_peer")
+            return textResult(JSON.stringify({ target, reported: { phase, httpStatus: http_status ?? null, symptom }, classification, action,
+                evidence: { peerRuntime: "unknown", peerTunnel: "unknown", peerPower: "unknown" }, note: "This runtime cannot observe an unreachable peer; classification is based only on the supplied external evidence." }));
+        const onboarding = await getManagedOnboardingStatus({ installation: equinoxLocalInstallation, homeDir: runtimeHomeDir, supervisorMode: process.env.EQUINOX_LOCAL_SUPERVISOR_MODE || null });
+        const browser = equinoxBrowserBridge.snapshot();
+        const stateFor = (context) => {
+            const row = browser.contexts?.[context];
+            return { ready: row?.ready === true, consentAccepted: row?.consentAccepted === true, controlEnabled: row?.controlEnabled === true };
+        };
+        const mode = process.env.EQUINOX_LOCAL_SUPERVISOR_MODE === "tunnel" ? "tunnel" : "local_or_source";
+        const tunnelState = onboarding.needsAttention ? "configuration_attention" : onboarding.connectedThroughTunnel ? "runtime_using_configured_tunnel" : mode === "tunnel" ? "tunnel_supervisor_mode" : onboarding.transportConfigured ? "configured_not_active" : "not_observed";
+        return textResult(JSON.stringify({ target, reported: { phase, httpStatus: http_status ?? null, symptom }, classification, action,
+            evidence: { runtime: "responding", installation: equinoxLocalInstallation.kind, supervisorMode: mode, tunnel: tunnelState, browser: { user: stateFor("user"), agent: stateFor("agent") } },
+            note: "Local configuration and bridge evidence are live; external connector reachability and remote power cannot be independently inferred. No repair was performed." }));
+    }, { projectAware: false, capabilityDomain: "runtime" });
     registerTextTool("task_recovery_history", {
         description: "Read the current saved continuation/fresh-resume state and bounded retained recovery events for an exact Task Capsule. No browser mutations, transcript or arbitrary log details. Reservation count is not a retry count.",
         inputSchema: { task_id: z.string().regex(/^task-[a-z0-9-]{6,80}$/u), limit: z.number().int().min(1).max(100).default(40) },
@@ -3343,6 +3437,22 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         registry: capabilityRegistry,
         textResult,
         externalDomains: { desktop: desktopCapabilityProvider },
+        readFileExcerpt: async ({ project, path: relative, start_line, line_count }) => {
+            const context = await resolveProjectContext(project);
+            return projectContextStorage.run(context, async () => {
+                const resolved = await safeResolve(relative);
+                const requested = path.resolve(getActiveProjectRoot(), relative);
+                if (path.relative(requested, resolved) !== "")
+                    throw new Error("Batch file excerpt requires a canonical ordinary file.");
+                assertNotProtectedAgentPath(resolved);
+                const { data } = await readBoundedNormalFile(resolved, { maxBytes: 256 * 1024, encoding: "utf8", label: "Batch file excerpt" });
+                if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(data))
+                    throw new Error("Batch file excerpt requires text.");
+                const lines = data.split(/\r?\n/u), start = start_line - 1;
+                return JSON.stringify({ project: context.id, path: relative, startLine: start_line, totalLines: lines.length,
+                    lines: lines.slice(start, start + line_count), more: start + line_count < lines.length });
+            });
+        },
         turnBudgetController,
     });
     const cliBridge = createEquinoxLocalCliBridge({
