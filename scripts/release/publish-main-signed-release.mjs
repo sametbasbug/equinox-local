@@ -28,7 +28,7 @@ async function hashFile(file,max=1024*1024*1024){
  try{
   const a=await handle.stat();
   if(!a.isFile()||a.nlink!==1||a.size<1||a.size>max)throw Error('Immutable Main source must be a bounded normal file.');
-  const hash=createHash('sha256');for await(const data of handle.createReadStream({autoClose:false}))hash.update(data);
+  const hash=createHash('sha256');for await(const data of handle.createReadStream({autoClose:false,highWaterMark:1024*1024}))hash.update(data);
   const b=await handle.stat();if(a.dev!==b.dev||a.ino!==b.ino||a.mtimeMs!==b.mtimeMs||a.size!==b.size)throw Error('Immutable source changed.');
   return {sha256:hash.digest('hex'),bytes:a.size};
  }finally{await handle.close().catch(()=>{});}
@@ -44,8 +44,7 @@ export async function inspectMainSignedRelease({sourceSha,archiveDir,signedDir})
  const pointerBytes=await fs.readFile(path.join(signedDir,pointerName));
  if(pointerBytes.length<200||pointerBytes.length>16384)throw Error('Signed Main pointer size invalid.');
  const pointer=validateTrustedMainInstallPointer(JSON.parse(pointerBytes.toString('utf8')),{expectedSourceSha:sourceSha});
- const files=[];
- for(const target of TARGETS){
+ const grouped=await Promise.all(TARGETS.map(async target=>{
   const base=`equinox-local-main-${sourceSha}-${target}`;
   const manifestName=base+'.json',archiveName=base+(target.startsWith('darwin-')?'.tar.gz':'.zip');
   const manifestBytes=await fs.readFile(path.join(archiveDir,manifestName));
@@ -55,10 +54,9 @@ export async function inspectMainSignedRelease({sourceSha,archiveDir,signedDir})
   if(!entry||entry.runtimeContractSha256!==manifest.runtimeContractSha256||entry.artifact.sha256!==manifest.artifact.sha256||entry.artifact.bytes!==manifest.artifact.bytes||entry.artifact.url!==ORIGIN+'/snapshots/'+sourceSha+'/'+archiveName)throw Error('Signed Main pointer/native manifest mismatch.');
   const archive=await hashFile(path.join(archiveDir,archiveName));
   if(archive.sha256!==manifest.artifact.sha256||archive.bytes!==manifest.artifact.bytes)throw Error('Native archive differs from signed hash.');
-  files.push({name:archiveName,file:path.join(archiveDir,archiveName),...archive});
-  files.push({name:manifestName,file:path.join(archiveDir,manifestName),sha256:digest(manifestBytes),bytes:manifestBytes.length});
- }
- return Object.freeze({sourceSha,files:Object.freeze(files),pointer,pointerFile:path.join(signedDir,pointerName),pointerSha256:digest(pointerBytes),pointerBytes:pointerBytes.length});
+  return [{name:archiveName,file:path.join(archiveDir,archiveName),...archive},{name:manifestName,file:path.join(archiveDir,manifestName),sha256:digest(manifestBytes),bytes:manifestBytes.length}];
+ }));
+ return Object.freeze({sourceSha,files:Object.freeze(grouped.flat()),pointer,pointerFile:path.join(signedDir,pointerName),pointerSha256:digest(pointerBytes),pointerBytes:pointerBytes.length});
 }
 
 async function verifyCdnObject(key,sha,bytes,cache){
@@ -69,29 +67,40 @@ async function verifyCdnObject(key,sha,bytes,cache){
  if(size!==bytes||hash.digest('hex')!==sha)throw Error('Public Main CDN body differs from signed bytes.');
 }
 
+// Public reachability proof formerly performed by the standalone snapshot job.
+// The full body is independently verified at the R2 origin above the CAS.
+async function verifyCdnArchiveRange(key,bytes){
+ const r=await fetch(`${ORIGIN}/${key}`,{redirect:'error',headers:{range:'bytes=0-0','accept-encoding':'identity','cache-control':'no-cache'},signal:AbortSignal.timeout(40000)});
+ try{
+  if(r.status!==206||r.headers.get('content-range')!==`bytes 0-0/${bytes}`||r.headers.get('cache-control')?.replace(/,\s*/gu,',')!==CACHE||!r.body)throw Error('Public Main archive range/cache proof failed.');
+  let size=0;
+  for await(const chunk of r.body){size+=chunk.length;if(size>1)throw Error('Public Main archive range exceeded one byte.');}
+  if(size!==1)throw Error('Public Main archive range truncated.');
+ }finally{if(r.body&&!r.body.locked)await r.body.cancel().catch(()=>{});}
+}
+
 export async function publishMainSignedRelease({sourceSha,archiveDir,signedDir,credentials,store=createMainSignedR2Store({credentials}),readHead}={}){
  const authority=readHead??(async()=>{const {stdout}=await exec('git',['ls-remote','https://github.com/sametbasbug/equinox-local.git','refs/heads/main'],{timeout:30000});return stdout.trim().split(/\s+/u)[0];});
  const check=async()=>{if((await authority())!==sourceSha)throw Error('Signed Main source SHA no longer equals canonical main HEAD.');};
  await check();
  const proof=await inspectMainSignedRelease({sourceSha,archiveDir,signedDir});
- // Network-bound R2 operations are independent per immutable file. Four
- // bounded in-flight transfers preserve full SHA-256 admission before CAS.
- for(let start=0;start<proof.files.length;start+=4){
-  await Promise.all(proof.files.slice(start,start+4).map(async item=>{
-   await check();
-   const contract={bucket:'equinox-local-main',key:`snapshots/${sourceSha}/${item.name}`,ifNoneMatch:'*',metadata:{sha256:item.sha256},cacheControl:CACHE,bytes:item.bytes,bodyName:item.name};
-   await store.putIfAbsent({contract,file:item.file});
-  }));
- }
- for(let start=0;start<proof.files.length;start+=4){
-  await Promise.all(proof.files.slice(start,start+4).map(async item=>{
-   const head=await store.headArchive(sourceSha,item.name);
-   if(head.bytes!==item.bytes||head.immutable!==true||(head.sha256Metadata!=null&&head.sha256Metadata!==item.sha256))throw Error('Remote R2 immutable file metadata mismatch.');
-   const hash=createHash('sha256');let bytes=0;
-   for await(const chunk of store.streamArchive(sourceSha,item.name)){hash.update(chunk);bytes+=chunk.length;if(bytes>item.bytes)throw Error('R2 immutable body exceeded signed bounds.');}
-   if(bytes!==item.bytes||hash.digest('hex')!==item.sha256)throw Error('Remote R2 immutable object full-body mismatch.');
-  }));
- }
+ // There are exactly four archives and four tiny manifests. Overlap each
+ // immutable PUT with its own readback and public-CDN proof; no duplicate
+ // snapshot upload or second GitHub artifact download. All eight objects
+ // must pass before the signed latest selector is made visible.
+ await Promise.all(proof.files.map(async item=>{
+  await check();
+  const contract={bucket:'equinox-local-main',key:`snapshots/${sourceSha}/${item.name}`,ifNoneMatch:'*',metadata:{sha256:item.sha256},cacheControl:CACHE,bytes:item.bytes,bodyName:item.name};
+  await store.putIfAbsent({contract,file:item.file});
+  const head=await store.headArchive(sourceSha,item.name);
+  if(head.bytes!==item.bytes||head.immutable!==true||(head.sha256Metadata!=null&&head.sha256Metadata!==item.sha256))throw Error('Remote R2 immutable file metadata mismatch.');
+  const hash=createHash('sha256');let bytes=0;
+  for await(const chunk of store.streamArchive(sourceSha,item.name)){hash.update(chunk);bytes+=chunk.length;if(bytes>item.bytes)throw Error('R2 immutable body exceeded signed bounds.');}
+  if(bytes!==item.bytes||hash.digest('hex')!==item.sha256)throw Error('Remote R2 immutable object full-body mismatch.');
+  const key=`snapshots/${sourceSha}/${item.name}`;
+  if(item.name.endsWith('.json'))await verifyCdnObject(key,item.sha256,item.bytes,CACHE);
+  else await verifyCdnArchiveRange(key,item.bytes);
+ }));
  await check();
  const pointer=await store.putImmutableMainPointer({sourceSha,file:proof.pointerFile,sha256:proof.pointerSha256,bytes:proof.pointerBytes});
  const immutable=await store.readMainPointer({sourceSha});

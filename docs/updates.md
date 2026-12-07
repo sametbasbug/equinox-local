@@ -27,12 +27,16 @@ To remove a managed installation, use **Uninstall** during initial setup or the 
 ## Source SHA and verification
 
 1. CI builds complete native candidates for `darwin-arm64`, `darwin-x64`, `win32-arm64` and `win32-x64` from one canonical Git source commit.
-2. The publisher stages immutable, exact-SHA platform archives and produces the **production Ed25519-signed** Main selector. The mutable `latest/main.json` pointer is promoted only after admission and publication of the complete four-target set.
+2. After the maintainer approves the exact SHA, the protected production publisher downloads the four CI artifacts once, signs the **production Ed25519-signed** Main selector and uploads each immutable archive/manifest once. It verifies the exact R2 bytes and public CDN availability of all four targets before promoting `latest/main.json`, then moves the tag-only `main-snapshot` reference. The approval and signing environments remain separate.
 3. The public shell/PowerShell installer downloads the latest signed selector, verifies the pinned signing identity and streams one SHA-256/byte-count check of the selected archive. It unpacks the authenticated archive with the native extractor into private staging and checks native/source runtime identity before activation. The fresh installer reuses that payload and the original ZIP on Windows; it does not authenticate or decompress the same archive again. A single durable-store fingerprint records the admitted installed tree for subsequent independent startup/recovery checks, and the same-process promotion receipt avoids redundant full scans during pointer publication and health confirmation.
 4. The installer stops/replaces only owned program processes/files and requires the new native installation to return a matching, healthy completion receipt.
 5. Control Center's Update action runs this same external signed OS installer. The existing running installation does not bypass the first-install verification boundary.
 
 Signed Main is **not the same thing** as the most recent numbered GitHub Release. The README Equinox Local version badge reads the published signed Main selector (`latest/main.json`), while the Equinox Browser version badge reads the separately published Chrome Web Store version; neither badge requires a manual README edit. The app's displayed version, Git commit SHA and published signed-native identity are separately validated. A code change can advance the SHA while retaining the presentation version. A documentation-only commit does not claim a new runtime version; Main publishing follows the existing CI impact gates.
+
+### CI build efficiency
+
+The four native hosts build in parallel from exact source checkouts. macOS prepares independent runtime components concurrently, revalidates SHA-256-pinned raw runtime archives restored from the per-target cache, and uses bounded batched directory ACL inspection and moderate gzip compression. Build logs record component and desktop packaging timings; caching does not replace native architecture, code-signature, archive or publication verification.
 
 ### Retention
 

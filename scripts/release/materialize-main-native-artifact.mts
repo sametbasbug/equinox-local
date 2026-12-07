@@ -67,7 +67,7 @@ export async function materializeEquinoxLocalMainNativeArtifact({
   const artifactName = `equinox-local-main-${sourceSha}-${target}${contract.artifactExtension}`;
   const artifactPath = path.join(output, artifactName);
   const manifestPath = path.join(output, `equinox-local-main-${sourceSha}-${target}.json`);
-  await fs.copyFile(candidate, artifactPath, fsConstants.COPYFILE_EXCL);
+  await fs.copyFile(candidate, artifactPath, fsConstants.COPYFILE_EXCL | (process.platform==="darwin"?fsConstants.COPYFILE_FICLONE:0));
   let createdManifest = false;
   try {
     const digest = await hashFileImpl(artifactPath, { suppressCloseErrors: true });

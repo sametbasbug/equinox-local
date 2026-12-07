@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import { execFile as execFileCallback } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -177,25 +178,6 @@ export async function copyProductionNodeModules(rootDir, releaseDir) {
         },
     });
 }
-async function assertNoSymlinks(root) {
-    const stack = [root];
-    while (stack.length > 0) {
-        const directory = stack.pop();
-        if (!directory)
-            throw new Error("Release traversal found an empty directory entry.");
-        const entries = await fs.readdir(directory, { withFileTypes: true });
-        for (const entry of entries) {
-            const absolute = path.join(directory, entry.name);
-            const stat = await fs.lstat(absolute);
-            if (stat.isSymbolicLink())
-                throw new Error(`Managed release contains a symbolic link: ${path.relative(root, absolute)}`);
-            if (stat.isDirectory())
-                stack.push(absolute);
-            else if (!stat.isFile())
-                throw new Error(`Managed release contains an unsupported entry: ${path.relative(root, absolute)}`);
-        }
-    }
-}
 export const EQUINOX_LOCAL_RELEASE_EPOCH_MS = Date.UTC(2000, 0, 1, 0, 0, 0);
 export async function normalizeManagedReleaseTree(releaseDir, { epochMs = EQUINOX_LOCAL_RELEASE_EPOCH_MS, } = {}) {
     if (!Number.isFinite(epochMs) || epochMs < 0)
@@ -237,7 +219,7 @@ export async function createDeterministicManagedReleaseArchive({ transaction, re
     await execFileImpl(TAR_PATH, [
         "-czf", artifactPath,
         "--format", "ustar",
-        "--options", "gzip:!timestamp",
+        "--options", "gzip:compression-level=3,gzip:!timestamp",
         "--uid", "0",
         "--gid", "0",
         "--uname", "root",
@@ -252,6 +234,38 @@ export async function createDeterministicManagedReleaseArchive({ transaction, re
         "-T", manifestPath,
     ], { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
     return Object.freeze({ entryCount: entries.length });
+}
+async function pinnedArchive(destination, expected, maximum, download) {
+    const cache = process.env.GITHUB_ACTIONS === "true" ? process.env.EQUINOX_MAC_PINNED_ARCHIVE_CACHE_DIR : undefined;
+    if (!cache || !path.isAbsolute(cache))
+        return download();
+    await fs.mkdir(cache, { recursive: true, mode: 0o700 });
+    const cacheStat = await fs.lstat(cache);
+    if (!cacheStat.isDirectory() || cacheStat.isSymbolicLink() || await fs.realpath(cache) !== cache)
+        throw new Error("Pinned archive cache must be a canonical directory.");
+    const entry = path.join(cache, expected + ".archive");
+    try {
+        const stat = await fs.lstat(entry);
+        if (stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size > 0 && stat.size <= maximum) {
+            await fs.copyFile(entry, destination, fsConstants.COPYFILE_EXCL);
+            const digest = await hashFile(destination);
+            if (digest.sha256 === expected) {
+                process.stderr.write("Pinned macOS archive cache hit: " + expected.slice(0, 12) + "\n");
+                return;
+            }
+            await fs.rm(destination, { force: true });
+        }
+        // A cache is an optimization, not an authority. Never run cached
+        // unverified bytes, and do not overwrite a restored immutable entry.
+        process.stderr.write("Pinned macOS archive cache entry rejected; downloading exact pinned source.\n");
+        return download();
+    }
+    catch (error) {
+        if (!hasErrorCode(error, "ENOENT"))
+            throw error;
+    }
+    await download();
+    await fs.copyFile(destination, entry, fsConstants.COPYFILE_EXCL);
 }
 async function downloadPinnedNodeArchive(target, destination, { fetchImpl = globalThis.fetch } = {}) {
     const distribution = NODE_DISTRIBUTIONS[target];
@@ -298,7 +312,7 @@ async function installPinnedNodeBinary(target, releaseDir, options = {}) {
     const extracted = path.join(transaction, "extracted");
     await fs.mkdir(extracted, { recursive: true, mode: 0o700 });
     try {
-        await downloadPinnedNodeArchive(target, archive, options);
+        await pinnedArchive(archive, NODE_DISTRIBUTIONS[target].sha256, MAX_NODE_ARCHIVE_BYTES, () => downloadPinnedNodeArchive(target, archive, options));
         await execFile(TAR_PATH, ["-xzf", archive, "-C", extracted], { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
         const distribution = NODE_DISTRIBUTIONS[target];
         const rootName = distribution.filename.replace(/\.tar\.gz$/u, "");
@@ -464,7 +478,7 @@ export async function installPinnedPeekabooRuntime(releaseDir, options = {}) {
     const extracted = path.join(transaction, "extracted");
     await fs.mkdir(extracted, { recursive: true, mode: 0o700 });
     try {
-        await downloadPinnedPeekabooArchive(archive, options);
+        await pinnedArchive(archive, PEEKABOO_DISTRIBUTION.sha256, MAX_PEEKABOO_ARCHIVE_BYTES, () => downloadPinnedPeekabooArchive(archive, options));
         const [{ stdout: namesText }, { stdout: verboseText }] = await Promise.all([
             execFile(TAR_PATH, ["-tzf", archive], { timeout: 20_000, maxBuffer: 2 * 1024 * 1024 }),
             execFile(TAR_PATH, ["-tvzf", archive], { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }),
@@ -520,7 +534,7 @@ async function sha256File(target) {
     const result = await hashFile(target, { suppressCloseErrors: true });
     return Object.freeze({ sha256: result.sha256, bytes: result.bytes });
 }
-export async function packageManagedEquinoxRelease({ rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."), target = equinoxLocalUpdateTarget(), outputDir = path.join(rootDir, "backups", "local-packages"), fetchImpl = globalThis.fetch, } = {}) {
+export async function packageManagedEquinoxRelease({ rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."), target = equinoxLocalUpdateTarget(), outputDir = path.join(rootDir, "backups", "local-packages"), fetchImpl = globalThis.fetch, deferArtifactHash = false, } = {}) {
     const hostTarget = equinoxLocalUpdateTarget();
     if (target !== hostTarget) {
         throw new Error(`Cross-target release builds are disabled because node_modules is target-native (${hostTarget}).`);
@@ -538,12 +552,32 @@ export async function packageManagedEquinoxRelease({ rootDir = path.resolve(path
     const artifactPath = path.join(outputDir, `equinox-local-${EQUINOX_LOCAL_VERSION}-${target}.tar.gz`);
     await fs.mkdir(releaseDir, { recursive: true, mode: 0o700 });
     try {
-        await copyFileTree(rootDir, releaseDir, sourceFiles);
-        await copyProductionNodeModules(rootDir, releaseDir);
-        await installPinnedNodeBinary(admittedTarget, releaseDir, { fetchImpl });
-        await installPinnedTunnelRuntime(admittedTarget, releaseDir, { fetchImpl });
-        await installPinnedPeekabooRuntime(releaseDir, { fetchImpl });
-        const nativeApp = await buildManagedMacDesktopPayload({ rootDir, releaseDir, target: admittedTarget, sourceSha });
+        const component = async (label, fn) => {
+            const start = performance.now();
+            try {
+                return await fn();
+            }
+            finally {
+                process.stderr.write(`macOS package phase: ${label}; durationSeconds=${((performance.now() - start) / 1000).toFixed(2)}\n`);
+            }
+        };
+        // Each component has a disjoint destination; wait for every sibling
+        // before cleaning the transaction even when one component fails.
+        const prepared = await Promise.allSettled([
+            component("sources", () => copyFileTree(rootDir, releaseDir, sourceFiles)),
+            component("production-dependencies", () => copyProductionNodeModules(rootDir, releaseDir)),
+            component("node", () => installPinnedNodeBinary(admittedTarget, releaseDir, { fetchImpl })),
+            component("tunnel", () => installPinnedTunnelRuntime(admittedTarget, releaseDir, { fetchImpl })),
+            component("peekaboo", () => installPinnedPeekabooRuntime(releaseDir, { fetchImpl })),
+            component("desktop", () => buildManagedMacDesktopPayload({ rootDir, releaseDir, target: admittedTarget, sourceSha })),
+        ]);
+        for (const result of prepared)
+            if (result.status === "rejected")
+                throw result.reason;
+        const desktop = prepared[5];
+        if (desktop.status !== "fulfilled")
+            throw desktop.reason;
+        const nativeApp = desktop.value;
         await fs.writeFile(path.join(releaseDir, "release.json"), `${JSON.stringify({
             schemaVersion: 1,
             version: EQUINOX_LOCAL_VERSION,
@@ -554,13 +588,11 @@ export async function packageManagedEquinoxRelease({ rootDir = path.resolve(path
             nativeAppShellVersion: nativeApp.shellVersion,
             serverEntry: "server.js",
         }, null, 2)}\n`, { mode: 0o644 });
-        await assertNoSymlinks(releaseDir);
-        await createDeterministicManagedReleaseArchive({
-            transaction,
-            releaseDir,
-            artifactPath,
-        });
-        const digest = await sha256File(artifactPath);
+        // The deterministic archive's tree normalization already rejects
+        // every symlink/unsupported entry; do not walk the whole tree twice.
+        await component("archive", () => createDeterministicManagedReleaseArchive({ transaction, releaseDir, artifactPath }));
+        // Main materialization hashes the final artifact itself; standalone packaging still returns its digest.
+        const digest = deferArtifactHash ? {} : await component("hash-archive", () => sha256File(artifactPath));
         return Object.freeze({
             version: EQUINOX_LOCAL_VERSION,
             target,

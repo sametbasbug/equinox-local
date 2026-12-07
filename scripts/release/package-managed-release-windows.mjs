@@ -571,7 +571,7 @@ async function createManagedZip(rootDir, releaseDir, artifactPath) {
         throw error;
     }
 }
-export async function packageManagedEquinoxWindowsRelease({ rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."), outputDir = path.join(rootDir, "backups", "local-packages"), target = process.env.EQUINOX_WINDOWS_PACKAGE_TARGET || `${process.platform}-${process.arch}`, browserLauncherPath = process.env.EQUINOX_WINDOWS_BROWSER_LAUNCHER_PATH || null, nativeHelperCacheDir = process.env.GITHUB_ACTIONS === "true" ? process.env.EQUINOX_WINDOWS_NATIVE_HELPER_CACHE_DIR || null : null, nativeHelperCacheHit = process.env.GITHUB_ACTIONS === "true" && process.env.EQUINOX_WINDOWS_NATIVE_HELPER_CACHE_HIT === "true", fetchImpl = globalThis.fetch, ...obsoleteOptions } = {}) {
+export async function packageManagedEquinoxWindowsRelease({ rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."), outputDir = path.join(rootDir, "backups", "local-packages"), target = process.env.EQUINOX_WINDOWS_PACKAGE_TARGET || `${process.platform}-${process.arch}`, browserLauncherPath = process.env.EQUINOX_WINDOWS_BROWSER_LAUNCHER_PATH || null, nativeHelperCacheDir = process.env.GITHUB_ACTIONS === "true" ? process.env.EQUINOX_WINDOWS_NATIVE_HELPER_CACHE_DIR || null : null, nativeHelperCacheHit = process.env.GITHUB_ACTIONS === "true" && process.env.EQUINOX_WINDOWS_NATIVE_HELPER_CACHE_HIT === "true", fetchImpl = globalThis.fetch, deferArtifactHash = false, ...obsoleteOptions } = {}) {
     if ("shellPublishDir" in obsoleteOptions || process.env.EQUINOX_WINDOWS_SHELL_PUBLISH_DIR !== undefined) {
         throw new Error("Obsolete Windows shell publish input: remove shellPublishDir/EQUINOX_WINDOWS_SHELL_PUBLISH_DIR; the managed Electron shell is built from the exact clean source checkout.");
     }
@@ -658,8 +658,9 @@ export async function packageManagedEquinoxWindowsRelease({ rootDir = path.resol
         await createManagedZip(rootDir, releaseDir, artifactPath);
         timed("write-zip", zipStarted);
         const hashStarted = Date.now();
-        const digest = await sha256File(artifactPath);
-        timed("hash-zip", hashStarted);
+        const digest = deferArtifactHash ? {} : await sha256File(artifactPath);
+        if (!deferArtifactHash)
+            timed("hash-zip", hashStarted);
         // Cache only after the whole source-bound package has passed validation.
         if (nativeHelperCacheDir && !nativeHelperCacheHit) {
             await fs.mkdir(nativeHelperCacheDir, { recursive: true });

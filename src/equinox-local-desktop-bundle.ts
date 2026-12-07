@@ -82,15 +82,29 @@ type Namespace = Array<{ location: string; stat: Stats }>;
 const runFile = promisify(execFile);
 // POSIX mode checks alone do not account for macOS ACL grants. Deny-only
 // ACLs (including the usual home-directory delete denial) cannot grant access.
-async function noAclGrants(location: string): Promise<void> {
-  const { stdout } = await runFile('/bin/ls', ['-lde', location], { encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024, env: { ...process.env, LC_ALL: 'C' } });
-  const lines = stdout.trimEnd().split('\n');
-  if (!/^d[rwxstST-]{9}[+@ ]/u.test(lines[0] ?? '')) fail('unrecognized directory ACL listing');
-  const hasAcl = /^\S*\+/u.test(lines[0] ?? '');
-  if (hasAcl && lines.length === 1) fail('unreadable directory ACL');
-  for (const line of lines.slice(1)) {
-    if (!/^\s*\d+: (?:user|group):\S+ deny [a-z_,]+$/u.test(line)) fail('directory ACL grants or unrecognized ACL');
+async function noAclGrantsBatch(locations: string[]): Promise<void> {
+  // Absolute, control-character-free paths cannot introduce an ls option or
+  // another listing/ACL line. Bound argv and output; require one complete
+  // directory record for every distinct argument, including deny-only ACLs.
+  if (!locations.length) return;
+  if (locations.length > 32 || new Set(locations).size !== locations.length) fail('invalid directory ACL batch');
+  for (const location of locations) literal(location);
+  const { stdout } = await runFile('/bin/ls', ['-lde', ...locations], { encoding: 'utf8', timeout: 10000, maxBuffer: 2 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
+  let count = 0, requiresAcl = false, aclEntries = 0;
+  const finishRecord = () => { if (requiresAcl && aclEntries === 0) fail('unreadable directory ACL'); };
+  for (const line of stdout.trimEnd().split('\n')) {
+    if (/^d[rwxstST-]{9}[+@ ]/u.test(line)) {
+      finishRecord(); count++; requiresAcl = /^\S*\+/u.test(line); aclEntries = 0;
+    } else {
+      if (!count || !/^\s*\d+: (?:user|group):\S+ deny [a-z_,]+$/u.test(line)) fail('directory ACL grants or unrecognized ACL');
+      aclEntries++;
+    }
   }
+  finishRecord();
+  if (count !== locations.length) fail('incomplete directory ACL listing');
+}
+async function noAclGrants(location: string): Promise<void> {
+  await noAclGrantsBatch([location]);
 }
 async function namespace(value: string): Promise<Namespace> {
   literal(value);
@@ -208,23 +222,51 @@ function validate(tree: Tree): void {
 async function physical(bundle: string): Promise<Tree> {
   await owned(bundle, true);
   const tree: Tree = new Map(); const folds = new Set<string>(); let total = 0;
-  const walk = async (p: string, relative: string): Promise<void> => {
-    const s = await lstat(p);
-    if (s.uid !== process.getuid!() || (s.mode & (s.isSymbolicLink() ? 0o7000 : 0o7022)) !== 0) fail('unsafe physical ownership/mode');
-    const type = s.isSymbolicLink() ? 'SymbolicLink' : s.isDirectory() ? 'Directory' : s.isFile() ? 'File' : fail('unsupported physical type');
-    if (type === 'File' && s.nlink !== 1) fail('physical hardlink');
-    const e: Entry = { type, size: type === 'File' ? s.size : 0, mode: s.mode & 0o7777, link: type === 'SymbolicLink' ? await readlink(p) : '' };
-    // Symlink permission bits are not applied by extraction on macOS.
-    if (type === 'SymbolicLink') e.mode = 0o777;
-    add(tree, folds, relative, e); total += e.size;
-    if (total > EXPANDED) fail('physical size limit');
-    if (type === 'Directory') {
-      await noAclGrants(p);
-      for (const child of (await readdir(p)).sort()) await walk(path.join(p, child), `${relative}/${child}`);
-      if (!same(s, await lstat(p))) fail('physical directory changed');
+  const pending = [{ location: bundle, relative: ROOT }];
+  const checkedDirectories: Array<{ location: string; stat: Stats }> = [];
+  for (let cursor = 0; cursor < pending.length;) {
+    const batch = pending.slice(cursor, cursor + 32); cursor += batch.length;
+    const directories: Array<{ location: string; relative: string; stat: Stats }> = [];
+    for (const {location: p, relative} of batch) {
+      const s = await lstat(p);
+      if (s.uid !== process.getuid!() || (s.mode & (s.isSymbolicLink() ? 0o7000 : 0o7022)) !== 0) fail('unsafe physical ownership/mode');
+      const type = s.isSymbolicLink() ? 'SymbolicLink' : s.isDirectory() ? 'Directory' : s.isFile() ? 'File' : fail('unsupported physical type');
+      if (type === 'File' && s.nlink !== 1) fail('physical hardlink');
+      const e: Entry = { type, size: type === 'File' ? s.size : 0, mode: s.mode & 0o7777, link: type === 'SymbolicLink' ? await readlink(p) : '' };
+      if (type === 'SymbolicLink') e.mode = 0o777;
+      add(tree, folds, relative, e); total += e.size;
+      if (total > EXPANDED) fail('physical size limit');
+      if (type === 'Directory') directories.push({location:p,relative,stat:s});
     }
+    // Check every directory's ACL before reading children, but amortize
+    // process startup across up to 32 entries rather than spawning one ls
+    // per Electron framework/localization directory. Recheck inode/mode
+    // before descent and after the complete traversal.
+    await noAclGrantsBatch(directories.map(d => d.location));
+    for (const d of directories) {
+      const current=await lstat(d.location);
+      if (!same(d.stat,current) || d.stat.mode!==current.mode) fail('physical directory changed');
+      for (const child of (await readdir(d.location)).sort()) {
+        if (pending.length >= ENTRIES) fail('physical entry count limit');
+        pending.push({location:path.join(d.location,child),relative:`${d.relative}/${child}`});
+      }
+      checkedDirectories.push(d);
+    }
+  }
+  for (const d of checkedDirectories) {
+    const current=await lstat(d.location);
+    if(!same(d.stat,current)||d.stat.mode!==current.mode)fail('physical directory changed');
+  }
+  validate(tree);
+  // Preserve the original component-wise sorted depth-first archive order.
+  const order=(a:string,b:string)=>{
+    const left=a.split('/'),right=b.split('/');
+    for(let i=0;i<Math.min(left.length,right.length);i++){
+      if(left[i]!==right[i])return left[i]!<right[i]!?-1:1;
+    }
+    return left.length-right.length;
   };
-  await walk(bundle, ROOT); validate(tree); return tree;
+  return new Map([...tree.entries()].sort(([a],[b])=>order(a,b)));
 }
 const parserOptions = { strict: true, preservePaths: false, maxMetaEntrySize: META_BYTES, maxDepth: 64 } as const;
 function fromRead(e: EntryData): Entry {
@@ -311,7 +353,7 @@ export async function sealDesktopBundle(bundlePath: string, archivePath: string)
     let writer: ReturnType<typeof output.createWriteStream> | undefined;
     try {
       writer = output.createWriteStream({ autoClose: false });
-      await pipeline(create({ cwd: path.dirname(bundlePath), strict: true, follow: false, noDirRecurse: true, noMtime: true }, [...before.keys()]), new Limit(EXPANDED), createGzip(), new Limit(COMPRESSED), writer);
+      await pipeline(create({ cwd: path.dirname(bundlePath), strict: true, follow: false, noDirRecurse: true, noMtime: true }, [...before.keys()]), new Limit(EXPANDED), createGzip({level:3}), new Limit(COMPRESSED), writer);
     } finally { writer?.destroy(); await output.close(); }
     await recheckNamespace(bundleNamespace);
     equalTrees(before, await physical(bundlePath));
