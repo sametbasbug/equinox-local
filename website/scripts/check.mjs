@@ -191,7 +191,7 @@ await assertCopied('reviewer');
 // The published Main installer, Control Center handoff and verifier MUST be
 // precisely the same tracked originals. A stale site copy would reinstall
 // Stable or yield a verifier-404 even when the canonical source is correct.
-for (const filename of ['install-equinox-local.sh','install-equinox-local.ps1','install-main-verify.mjs']) {
+for (const filename of ['install-equinox-local.sh','install-equinox-local.ps1','install-main-verify.mjs','install-main-verify-v2.mjs']) {
   const source = await fs.readFile(path.join('..','scripts',filename));
   const published = await fs.readFile(path.join(root,'downloads','updates',filename));
   if (!source.equals(published)) throw new Error(`public Main installer/verifier differs from canonical scripts/${filename}`);
@@ -199,7 +199,16 @@ for (const filename of ['install-equinox-local.sh','install-equinox-local.ps1','
 const verifySource = await fs.readFile(path.join(root,'downloads','updates','install-main-verify.mjs'));
 if (verifySource.length !== 9728 || crypto.createHash('sha256').update(verifySource).digest('hex') !==
     '7a34d70e65c5b641c63baba1b5bd00f6b64ab9237d47f01fabce67702c4f99a5') {
-  throw new Error('public native Main verifier no longer matches the SHA pinned in BOTH installers');
+  throw new Error('legacy native Main verifier changed; previously shipped installers still pin these bytes');
+}
+const progressVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v2.mjs'));
+const progressDigest = crypto.createHash('sha256').update(progressVerifier).digest('hex');
+const bashInstaller = await fs.readFile(path.join(root,'downloads','updates','install-equinox-local.sh'),'utf8');
+const psInstaller = await fs.readFile(path.join(root,'downloads','updates','install-equinox-local.ps1'),'utf8');
+if (!bashInstaller.includes('install-main-verify-v2.mjs') || !psInstaller.includes('install-main-verify-v2.mjs') ||
+    !bashInstaller.includes(`MAIN_VERIFY_SHA256="${progressDigest}"`) || !psInstaller.includes(`$MainVerifySha256 = '${progressDigest}'`) ||
+    !bashInstaller.includes(`MAIN_VERIFY_BYTES=${progressVerifier.length}\n`) || !psInstaller.includes(`$MainVerifyBytes = ${progressVerifier.length}\n`)) {
+  throw new Error('public progress verifier does not match both installer pins');
 }
 
 console.log('Site integrity checks passed.');
