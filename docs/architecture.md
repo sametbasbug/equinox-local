@@ -163,7 +163,7 @@ Windows desktop startup uses the packaged native Job Object gate and waits for i
 
 ## Observability and recovery
 
-Runtime events are bounded, rotated, and sanitized before persistence. Diagnosis converts correlated evidence into explicit incidents. Repair recipes and automatic recovery policies are fixed operations with ownership/health guards; they are not arbitrary commands generated from model output.
+Runtime events are bounded, rotated, and sanitized before persistence. Task-local continuation inspection and successful browser reconnection do not report an ongoing runtime repair; historical informational recovery markers from these operations are excluded from runtime health. Diagnosis converts correlated evidence into explicit incidents. Repair recipes and automatic recovery policies are fixed operations with ownership/health guards; they are not arbitrary commands generated from model output.
 
 ## Internal module boundaries
 

@@ -468,6 +468,11 @@ export function createRuntimeObservability({
       // not failures of the Equinox Local runtime itself. A known modern
       // discovery rejection is protocol negotiation, not a transport recovery.
       if (event.component === "harness" || (event.component === "process" && event.type === "process.crashed") || event.type === "mcp.legacy_discovery_probe") continue;
+      // Continuation inspection is task-local, not runtime repair. Older
+      // runtimes reported these informational events as recovering even
+      // when the task had already been cancelled or the browser was back.
+      if (event.component === "auto-continue" && event.severity === "info" && event.status === "recovering" &&
+          ["continuation.browser_reconnected", "continuation.inspect_retry"].includes(event.type)) continue;
       latestByHealthKey.set(healthKeyForEvent(event), event);
     }
 
