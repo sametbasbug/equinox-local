@@ -639,6 +639,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     const processManager = createProcessManager({
         platform,
         arch,
+        archiveRoot: path.join(runtimePlatformPaths.stateRoot, "process-output"),
         onEvent: (event) => {
             observeNativePromotedExit(event);
             return recordRuntimeEvent(event);

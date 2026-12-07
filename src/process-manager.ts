@@ -37,7 +37,7 @@ type ProcessManagerOptions={
  groupExistsImpl?:(pid:number)=>boolean;
  ownershipAdapter?:Owner|null;
  now?:()=>number;randomId?:()=>string;
- maxActiveProcesses?:number;maxRetainedProcesses?:number;maxBufferChars?:number;groupPollMs?:number;maxArchiveChars?:number;maxTotalArchiveChars?:number;
+ maxActiveProcesses?:number;maxRetainedProcesses?:number;maxBufferChars?:number;groupPollMs?:number;maxArchiveChars?:number;maxTotalArchiveChars?:number;archiveRoot?:string;
  onEvent?:((event:Record<string,unknown>)=>unknown)|null;
 };
 type LogOptions={processId:string;cursor?:number|null;maxChars?:number;stripAnsiCodes?:boolean;waitMs?:number};
@@ -225,6 +225,7 @@ export function createProcessManager({
   groupPollMs = DEFAULT_GROUP_POLL_MS,
   maxArchiveChars=DEFAULT_MAX_ARCHIVE_CHARS,
   maxTotalArchiveChars=DEFAULT_MAX_TOTAL_ARCHIVE_CHARS,
+  archiveRoot,
   onEvent = null,
 }:ProcessManagerOptions={}) {
   const sessions = new Map<string,Session>();
@@ -232,12 +233,12 @@ export function createProcessManager({
   let archiveChars=0;
   let staleArchiveSweepDone=false;
   const sweepStaleWindowsArchives=()=>{
-    if(platform!=="win32"||staleArchiveSweepDone)return;
+    if(platform!=="win32"||!archiveRoot||staleArchiveSweepDone)return;
     staleArchiveSweepDone=true;
     try{
-      for(const entry of fs.readdirSync(os.tmpdir(),{withFileTypes:true})){
+      for(const entry of fs.readdirSync(archiveRoot,{withFileTypes:true})){
         if(!entry.isDirectory()||entry.isSymbolicLink()||!/^equinox-process-output-[a-zA-Z0-9_-]{6,30}$/u.test(entry.name))continue;
-        const directory=path.join(os.tmpdir(),entry.name);
+        const directory=path.join(archiveRoot,entry.name);
         try{
           const stat=fs.lstatSync(directory);
           if(!stat.isDirectory()||stat.isSymbolicLink()||now()-stat.mtimeMs<24*60*60_000)continue;
@@ -304,8 +305,14 @@ export function createProcessManager({
     if(count<=0){session.archiveUnavailable=true;return;}
     try{
       if(!archive){
-        sweepStaleWindowsArchives();
-        const directory=fs.mkdtempSync(path.join(os.tmpdir(),"equinox-process-output-"));
+        if(archiveRoot){
+          fs.mkdirSync(archiveRoot,{recursive:true,mode:0o700});
+          const root=fs.lstatSync(archiveRoot);
+          if(!root.isDirectory()||root.isSymbolicLink()||path.relative(archiveRoot,fs.realpathSync(archiveRoot))!=="")
+            throw new Error("Invalid private archive root.");
+          sweepStaleWindowsArchives();
+        }
+        const directory=fs.mkdtempSync(path.join(archiveRoot??os.tmpdir(),"equinox-process-output-"));
         try{
           fs.chmodSync(directory,0o700);
           if(platform==="win32")fs.writeFileSync(path.join(directory,"owner"),"equinox-output:"+process.pid,{flag:"wx",mode:0o600});

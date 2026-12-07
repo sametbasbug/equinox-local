@@ -147,20 +147,20 @@ function defaultProcessGroupExists(pid) {
         throw error;
     }
 }
-export function createProcessManager({ platform = process.platform, arch = process.arch, spawnImpl = nodeSpawn, killImpl = process.kill.bind(process), groupExistsImpl = defaultProcessGroupExists, ownershipAdapter = null, now = () => Date.now(), randomId = () => randomUUID().slice(0, 8), maxActiveProcesses = DEFAULT_MAX_ACTIVE_PROCESSES, maxRetainedProcesses = DEFAULT_MAX_RETAINED_PROCESSES, maxBufferChars = DEFAULT_MAX_BUFFER_CHARS, groupPollMs = DEFAULT_GROUP_POLL_MS, maxArchiveChars = DEFAULT_MAX_ARCHIVE_CHARS, maxTotalArchiveChars = DEFAULT_MAX_TOTAL_ARCHIVE_CHARS, onEvent = null, } = {}) {
+export function createProcessManager({ platform = process.platform, arch = process.arch, spawnImpl = nodeSpawn, killImpl = process.kill.bind(process), groupExistsImpl = defaultProcessGroupExists, ownershipAdapter = null, now = () => Date.now(), randomId = () => randomUUID().slice(0, 8), maxActiveProcesses = DEFAULT_MAX_ACTIVE_PROCESSES, maxRetainedProcesses = DEFAULT_MAX_RETAINED_PROCESSES, maxBufferChars = DEFAULT_MAX_BUFFER_CHARS, groupPollMs = DEFAULT_GROUP_POLL_MS, maxArchiveChars = DEFAULT_MAX_ARCHIVE_CHARS, maxTotalArchiveChars = DEFAULT_MAX_TOTAL_ARCHIVE_CHARS, archiveRoot, onEvent = null, } = {}) {
     const sessions = new Map();
     let pendingStarts = 0;
     let archiveChars = 0;
     let staleArchiveSweepDone = false;
     const sweepStaleWindowsArchives = () => {
-        if (platform !== "win32" || staleArchiveSweepDone)
+        if (platform !== "win32" || !archiveRoot || staleArchiveSweepDone)
             return;
         staleArchiveSweepDone = true;
         try {
-            for (const entry of fs.readdirSync(os.tmpdir(), { withFileTypes: true })) {
+            for (const entry of fs.readdirSync(archiveRoot, { withFileTypes: true })) {
                 if (!entry.isDirectory() || entry.isSymbolicLink() || !/^equinox-process-output-[a-zA-Z0-9_-]{6,30}$/u.test(entry.name))
                     continue;
-                const directory = path.join(os.tmpdir(), entry.name);
+                const directory = path.join(archiveRoot, entry.name);
                 try {
                     const stat = fs.lstatSync(directory);
                     if (!stat.isDirectory() || stat.isSymbolicLink() || now() - stat.mtimeMs < 24 * 60 * 60_000)
@@ -266,8 +266,14 @@ export function createProcessManager({ platform = process.platform, arch = proce
         }
         try {
             if (!archive) {
-                sweepStaleWindowsArchives();
-                const directory = fs.mkdtempSync(path.join(os.tmpdir(), "equinox-process-output-"));
+                if (archiveRoot) {
+                    fs.mkdirSync(archiveRoot, { recursive: true, mode: 0o700 });
+                    const root = fs.lstatSync(archiveRoot);
+                    if (!root.isDirectory() || root.isSymbolicLink() || path.relative(archiveRoot, fs.realpathSync(archiveRoot)) !== "")
+                        throw new Error("Invalid private archive root.");
+                    sweepStaleWindowsArchives();
+                }
+                const directory = fs.mkdtempSync(path.join(archiveRoot ?? os.tmpdir(), "equinox-process-output-"));
                 try {
                     fs.chmodSync(directory, 0o700);
                     if (platform === "win32")

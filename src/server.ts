@@ -879,6 +879,7 @@ const processManager:RuntimeBoundary =
   createProcessManager({
     platform,
     arch,
+    archiveRoot:path.join(runtimePlatformPaths.stateRoot,"process-output"),
     onEvent:(event:RuntimeBoundary)=>{
       observeNativePromotedExit(event);
       return recordRuntimeEvent(event);
