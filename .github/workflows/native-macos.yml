@@ -27,20 +27,37 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      # Resolve Apple's SDK and compiler paths before CodeQL enables its
+      # build tracer. Invoke the toolchain directly rather than tracing xcrun.
+      - name: Resolve native toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          printf 'NATIVE_CLANG=%s\n' "$(xcrun --find clang)" >> "$GITHUB_ENV"
+          printf 'NATIVE_SWIFTC=%s\n' "$(xcrun --find swiftc)" >> "$GITHUB_ENV"
+          printf 'NATIVE_SDK=%s\n' "$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - uses: github/codeql-action/init@v4.39.5
         if: github.event.repository.private == false
         with:
           languages: c-cpp,swift
           build-mode: manual
           queries: security-extended
-      - name: Compile native helpers
+      - name: Compile C process helper
         shell: bash
+        timeout-minutes: 3
         run: |
           set -euo pipefail
-          target="$(uname -m)-apple-macos13.0"
-          xcrun clang -std=c11 -O2 -Wall -Wextra -Werror -target "$target" \
+          echo "Compiling C helper with $NATIVE_CLANG"
+          "$NATIVE_CLANG" -std=c11 -O2 -Wall -Wextra -Werror -isysroot "$NATIVE_SDK" -target "$(uname -m)-apple-macos13.0" \
             native/macos/equinox-local-process-session.c -o "$RUNNER_TEMP/equinox-local-process-session"
-          xcrun swiftc -swift-version 5 -parse-as-library -O -target "$target" \
+      - name: Compile Swift capture helper
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          echo "Compiling Swift helper with $NATIVE_SWIFTC"
+          "$NATIVE_SWIFTC" -swift-version 5 -parse-as-library -O -sdk "$NATIVE_SDK" -target "$(uname -m)-apple-macos13.0" \
             native/macos/equinox-local-window-capture.swift -o "$RUNNER_TEMP/equinox-local-window-capture"
       - uses: github/codeql-action/analyze@v4.39.5
         if: github.event.repository.private == false
