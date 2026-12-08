@@ -434,6 +434,52 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
         const stdout = await queryWindowsChromeProcessInventory(execFileAsync, env);
         return parseWindowsAgentBrowserMainPids(stdout, resolvedProfileRoot, chromePath);
     }
+    async function identifyHostContext(pid) {
+        if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1)
+            throw new Error("Native host process identity is unavailable.");
+        const rows = new Map();
+        if (platform === "darwin") {
+            const { stdout = "" } = await execFileAsync(DARWIN_PS_BINARY, ["-axww", "-o", "pid=,ppid=,command="], {
+                timeout: 5000, maxBuffer: 2 * 1024 * 1024, env: { HOME: homeDir, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+            });
+            for (const line of String(stdout).split(/\r?\n/u)) {
+                const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
+                if (match)
+                    rows.set(Number(match[1]), { parent: Number(match[2]), command: match[3], executable: "" });
+            }
+        }
+        else if (platform === "win32") {
+            const query = `[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='node.exe' OR Name='equinox-browser-native-host.exe' OR Name='cmd.exe'" | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress`;
+            const { stdout = "" } = await execFileAsync(windowsAgentBrowserSystemTool("powershell", env), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query], { timeout: 7000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env });
+            const decoded = JSON.parse(String(stdout) || "[]");
+            for (const row of (Array.isArray(decoded) ? decoded : [decoded])) {
+                if (row && typeof row === "object")
+                    rows.set(Number(row.ProcessId), { parent: Number(row.ParentProcessId), command: String(row.CommandLine || ""), executable: String(row.ExecutablePath || "") });
+            }
+        }
+        else
+            throw new Error("Native host profile identity is unsupported.");
+        const chromePath = platform === "win32" ? (lastChromePath ?? await resolveWindowsChrome()).toLowerCase() : null;
+        let current = pid;
+        for (let depth = 0; depth < 8 && current > 1; depth++) {
+            const row = rows.get(current);
+            if (!row)
+                break;
+            const chrome = platform === "darwin" ? (row.command.includes(DARWIN_CHROME_MAIN_PROCESS_FRAGMENT) || row.command.endsWith(DARWIN_CHROME_MAIN_PROCESS_FRAGMENT.trimEnd())) && !row.command.includes("/Helpers/")
+                : path.win32.normalize(row.executable).toLowerCase() === chromePath;
+            if (chrome && !/(?:^|\s)--type=/u.test(row.command)) {
+                const command = platform === "win32" ? row.command.replaceAll('"', "").toLowerCase() : row.command;
+                const root = platform === "win32" ? resolvedProfileRoot.toLowerCase() : resolvedProfileRoot;
+                const flag = `--user-data-dir=${root}`;
+                const index = command.indexOf(flag);
+                return index >= 0 && (index === 0 || /\s/u.test(command[index - 1])) && (index + flag.length === command.length || /\s/u.test(command[index + flag.length])) ? "agent" : "user";
+            }
+            if (row.parent === current)
+                break;
+            current = row.parent;
+        }
+        throw new Error("Native host is not descended from a recognized Chrome browser process.");
+    }
     function processAlive(pid) {
         try {
             signalProcess(pid, 0);
@@ -599,5 +645,5 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
             storeUrl: EQUINOX_BROWSER_STORE_URL,
         };
     }
-    return Object.freeze({ launch, ensureReady, shutdown, status, snapshot });
+    return Object.freeze({ launch, ensureReady, shutdown, status, snapshot, identifyHostContext });
 }

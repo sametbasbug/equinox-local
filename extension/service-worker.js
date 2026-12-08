@@ -971,9 +971,10 @@ async function createFreshChatResume({ resumeId, sourceTabId, sourceConversation
         await updateFreshChatResumeReceipt(resumeId, { status: "destination_created", destinationTabId: created.id });
         await waitForFreshChatHome(created.id, sourceRoute);
         await waitForFreshChatComposer(created.id, sourceRoute);
-        await requireDebuggableTab(created.id);
-        await attachTab(created.id);
+        beginTabOperation(created.id);
         try {
+            await requireDebuggableTab(created.id);
+            await attachTab(created.id);
             await fillSelectorWithSemanticInput(created.id, '#prompt-textarea[contenteditable="true"][role="textbox"], [data-composer-markdown][contenteditable="true"][role="textbox"]', message, { label: "composer" });
             await updateFreshChatResumeReceipt(resumeId, { status: "filled" });
             const submitDeadline = Date.now() + 4_000;
@@ -1033,6 +1034,7 @@ async function createFreshChatResume({ resumeId, sourceTabId, sourceConversation
         }
         finally {
             scheduleDetach(created.id, CONTINUATION_MUTATION_DETACH_MS);
+            endTabOperation(created.id);
         }
         const deadline = Date.now() + 10_000;
         while (Date.now() < deadline) {

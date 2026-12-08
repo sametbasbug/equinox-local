@@ -1620,6 +1620,7 @@ const equinoxBrowserIpc = equinoxBrowserIpcEndpoint({
 });
 const equinoxBrowserBridge:RuntimeBoundary = createEquinoxBrowserBridge({
   bridgeEndpoint: equinoxBrowserIpc,
+  identifyHostContext:pid=>equinoxAgentBrowser.identifyHostContext(pid),
   recordEvent: recordRuntimeEvent,
   handleExtensionRequest: async ({ context, method, args }) => {
     if (method !== "agent_browser.open") {

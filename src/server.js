@@ -1174,6 +1174,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     });
     const equinoxBrowserBridge = createEquinoxBrowserBridge({
         bridgeEndpoint: equinoxBrowserIpc,
+        identifyHostContext: pid => equinoxAgentBrowser.identifyHostContext(pid),
         recordEvent: recordRuntimeEvent,
         handleExtensionRequest: async ({ context, method, args }) => {
             if (method !== "agent_browser.open") {
