@@ -170,6 +170,12 @@ async function assertNoManagedPlist(homeDir, sourceLabel, fsImpl) {
     }
     throw new Error("Canonical managed LaunchAgent conflicts with Source preparation.");
 }
+// Older Source wrappers joined the two log maintenance calls with a literal
+// backslash-n. Admit only that exact generated predecessor during migration.
+function sourceWrapperPredecessors(content) {
+    const legacy = content.replace(/(  cap_launch_log [^\n]+)\n(  cap_launch_log [^\n]+)/u, "$1\\n$2");
+    return legacy === content ? [content] : [content, legacy];
+}
 async function admittedExactSourceFile(target, contents, fsImpl) {
     const parent = path.dirname(target);
     let directory;
@@ -232,7 +238,7 @@ export async function synchronizeSourceDesktopRuntimes({ configPath = process.en
     });
     const wrapperPath = equinoxLocalAppRuntimeWrapperPath(homeDir);
     const previousContent = render(before.config);
-    const predecessor = await admittedExactSourceFile(wrapperPath, [previousContent], fsImpl);
+    const predecessor = await admittedExactSourceFile(wrapperPath, sourceWrapperPredecessors(previousContent), fsImpl);
     if (!predecessor)
         throw new Error("Existing Source Electron wrapper is missing or differs from the admitted runtime config.");
     const [{ syncSourceTunnelRuntime }, { syncSourcePeekabooRuntime }, { syncSourceNodeRuntime }] = await Promise.all([
@@ -246,12 +252,12 @@ export async function synchronizeSourceDesktopRuntimes({ configPath = process.en
     const after = await readSourceRuntimeConfig({ configPath: before.configPath, fsImpl });
     if (!after.configured)
         throw new Error("Developer runtime config disappeared during synchronization.");
-    const current = await admittedExactSourceFile(wrapperPath, [previousContent], fsImpl);
+    const current = await admittedExactSourceFile(wrapperPath, sourceWrapperPredecessors(previousContent), fsImpl);
     if (!current || JSON.stringify(current) !== JSON.stringify(predecessor)) {
         throw new Error("Source Electron wrapper changed during runtime synchronization.");
     }
     const nextContent = render(after.config);
-    if (nextContent !== previousContent)
+    if (nextContent !== previousContent || predecessor.size !== Buffer.byteLength(previousContent))
         await atomicWrite(wrapperPath, nextContent, 0o700, { fsImpl });
     return Object.freeze({ synchronized: true });
 }
@@ -299,7 +305,7 @@ export async function prepareSourceAppHost({ homeDir = os.homedir(), configPath 
     const retired = await admittedRetiredSourcePlist(homeDir, launchAgentLabel, fsImpl);
     if (installedInfo && ((installedElectron && installedInfo.EquinoxLocalRuntimeRole !== "source") || (!installedElectron && !retired)))
         throw new Error("Existing application is not an admitted legacy Source job or Source Electron host; profile conversion refused.");
-    predecessorWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? [wrapperContent] : [wrapperContent, legacyWrapperContent], fsImpl);
+    predecessorWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? sourceWrapperPredecessors(wrapperContent) : [...sourceWrapperPredecessors(wrapperContent), ...sourceWrapperPredecessors(legacyWrapperContent)], fsImpl);
     if (installedInfo && !predecessorWrapper)
         throw new Error("Existing Source application requires its exact private Source wrapper.");
     if (retired && installedInfo && !installedElectron)
@@ -314,7 +320,7 @@ export async function prepareSourceAppHost({ homeDir = os.homedir(), configPath 
         await buildSourceMacDesktopPayload({ rootDir: repositoryRoot, releaseDir, target, sourceSha: String(head.stdout).trim() });
         await assertSourceOwnersStopped(homeDir, launchAgentLabel);
         await assertNoManagedPlist(homeDir, launchAgentLabel, fsImpl);
-        const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? [wrapperContent] : [wrapperContent, legacyWrapperContent], fsImpl);
+        const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? sourceWrapperPredecessors(wrapperContent) : [...sourceWrapperPredecessors(wrapperContent), ...sourceWrapperPredecessors(legacyWrapperContent)], fsImpl);
         if (JSON.stringify(currentWrapper) !== JSON.stringify(predecessorWrapper))
             throw new Error("Source predecessor wrapper changed during preparation.");
         const current = await admittedRetiredSourcePlist(homeDir, launchAgentLabel, fsImpl);
@@ -338,7 +344,7 @@ export async function prepareSourceAppHost({ homeDir = os.homedir(), configPath 
         await fsImpl.rm(stage, { recursive: true, force: true });
     }
     await assertNoManagedPlist(homeDir, launchAgentLabel, fsImpl);
-    const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? [wrapperContent] : [wrapperContent, legacyWrapperContent], fsImpl);
+    const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? sourceWrapperPredecessors(wrapperContent) : [...sourceWrapperPredecessors(wrapperContent), ...sourceWrapperPredecessors(legacyWrapperContent)], fsImpl);
     if (JSON.stringify(currentWrapper) !== JSON.stringify(predecessorWrapper))
         throw new Error("Source predecessor wrapper changed before replacement.");
     await atomicWrite(runtimeWrapperPath, wrapperContent, 0o700, { fsImpl });
