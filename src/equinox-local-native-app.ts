@@ -6,13 +6,6 @@ import { promisify } from "node:util";
 
 const execFile = promisify(execFileCallback);
 type NativeTarget = "darwin-arm64" | "darwin-x64";
-type NativeExec = typeof execFile;
-type NativeBuildOptions = {
-  rootDir?: string;
-  releaseDir?: string;
-  target?: NativeTarget;
-  execFileImpl?: NativeExec;
-};
 export type NativeAppMetadata = Readonly<{
   schemaVersion: 1;
   shellVersion: number;
@@ -28,10 +21,9 @@ export type NativeAppMetadata = Readonly<{
 }>;
 
 const FILE_PATH = "/usr/bin/file";
-const NATIVE_SOURCE_DIR = "app";
 const NATIVE_OUTPUT_DIR = path.join("runtime", "app");
 
-// Factory/source preparation deliberately retains the schema-1 Swift shell.
+// Historical schema-1 identity remains for migration of an installed shell.
 export const EQUINOX_LOCAL_NATIVE_APP_SHELL_VERSION = 24;
 export const EQUINOX_LOCAL_DESKTOP_SHELL_VERSION = 25;
 export const EQUINOX_LOCAL_DESKTOP_APP_ARCHIVE = "desktop-app.tar.gz";
@@ -118,11 +110,6 @@ function fileArchitecture(target: unknown): string {
   throw new Error(`Unsupported Equinox Local native app target: ${target}.`);
 }
 
-async function sha256File(filePath: string): Promise<string> {
-  const data = await fs.readFile(filePath);
-  return createHash("sha256").update(data).digest("hex");
-}
-
 async function assertNormalFile(filePath: string, label: string) {
   const stat = await fs.lstat(filePath);
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`${label} is not a safe normal file.`);
@@ -167,70 +154,6 @@ export function normalizeMachOUuidBytes(input: Uint8Array): Buffer {
 async function normalizeMachOUuid(filePath: string): Promise<void> {
   const data = normalizeMachOUuidBytes(await fs.readFile(filePath));
   await fs.writeFile(filePath, data);
-}
-
-export async function buildEquinoxLocalNativeAppArtifacts({
-  rootDir,
-  releaseDir,
-  target,
-  execFileImpl = execFile,
-}: NativeBuildOptions = {}): Promise<NativeAppMetadata> {
-  const root = path.resolve(rootDir!);
-  const releaseRoot = path.resolve(releaseDir!);
-  const source = path.join(root, NATIVE_SOURCE_DIR, "EquinoxLocalApp.swift");
-  const icon = path.join(root, NATIVE_SOURCE_DIR, EQUINOX_LOCAL_NATIVE_APP_ICON);
-  const menuIcon = path.join(root, NATIVE_SOURCE_DIR, EQUINOX_LOCAL_NATIVE_APP_MENU_ICON);
-  const companionAsset = path.join(root, NATIVE_SOURCE_DIR, EQUINOX_LOCAL_NATIVE_APP_COMPANION_ASSET);
-  await assertNormalFile(source, "Equinox Local native app source");
-  await assertNormalFile(icon, "Equinox Local native app icon");
-  await assertNormalFile(menuIcon, "Equinox Local native menu-bar icon");
-  await assertNormalFile(companionAsset, "Equinox Local companion asset");
-
-  const outputRoot = path.join(releaseRoot, NATIVE_OUTPUT_DIR);
-  await fs.mkdir(outputRoot, { recursive: true, mode: 0o700 });
-  const executable = path.join(outputRoot, EQUINOX_LOCAL_NATIVE_APP_EXECUTABLE);
-  const outputIcon = path.join(outputRoot, EQUINOX_LOCAL_NATIVE_APP_ICON);
-  const outputMenuIcon = path.join(outputRoot, EQUINOX_LOCAL_NATIVE_APP_MENU_ICON);
-  const outputCompanionAsset = path.join(outputRoot, EQUINOX_LOCAL_NATIVE_APP_COMPANION_ASSET);
-
-  await execFileImpl("/usr/bin/xcrun", [
-    "swiftc",
-    "-O",
-    "-whole-module-optimization",
-    "-target", targetTriple(target),
-    "-module-name", "EquinoxLocalApp",
-    source,
-    "-o", executable,
-    "-framework", "AppKit",
-    "-framework", "WebKit",
-    "-framework", "UserNotifications",
-  ], { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 });
-  await normalizeMachOUuid(executable);
-  await fs.chmod(executable, 0o755);
-
-  const { stdout: fileOutput } = await execFileImpl(FILE_PATH, [executable], { timeout: 5_000, maxBuffer: 1024 * 1024 });
-  if (!String(fileOutput).includes(fileArchitecture(target))) {
-    throw new Error(`Equinox Local native app architecture does not match ${target}.`);
-  }
-
-  await fs.copyFile(icon, outputIcon);
-  await fs.copyFile(menuIcon, outputMenuIcon);
-  await fs.copyFile(companionAsset, outputCompanionAsset);
-  const metadata = Object.freeze({
-    schemaVersion: 1,
-    shellVersion: EQUINOX_LOCAL_NATIVE_APP_SHELL_VERSION,
-    target: target!,
-    executable: EQUINOX_LOCAL_NATIVE_APP_EXECUTABLE,
-    executableSha256: await sha256File(executable),
-    icon: EQUINOX_LOCAL_NATIVE_APP_ICON,
-    iconSha256: await sha256File(outputIcon),
-    menuIcon: EQUINOX_LOCAL_NATIVE_APP_MENU_ICON,
-    menuIconSha256: await sha256File(outputMenuIcon),
-    companionAsset: EQUINOX_LOCAL_NATIVE_APP_COMPANION_ASSET,
-    companionAssetSha256: await sha256File(outputCompanionAsset),
-  });
-  await fs.writeFile(path.join(outputRoot, EQUINOX_LOCAL_NATIVE_APP_METADATA), `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o644 });
-  return metadata;
 }
 
 export function equinoxLocalNativeAppArtifactPaths(releaseDir: string) {
