@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
+import {constants as fsConstants} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -308,9 +309,14 @@ async function ensurePrivateDirectory(directory:string,{
 }:PrivateOptions={}) {
   if (platform !== "win32") {
     await fsImpl.mkdir(directory, { recursive: true, mode: 0o700 });
-    const stat = await fsImpl.lstat(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw profileError("Authenticated HTTP credential directory is unsafe.");
-    await fsImpl.chmod(directory, 0o700);
+    const handle=await fsImpl.open(directory,fsConstants.O_RDONLY|(fsConstants.O_DIRECTORY??0)|(fsConstants.O_NOFOLLOW??0));
+    try {
+      const opened=await handle.stat(),named=await fsImpl.lstat(directory);
+      if(!opened.isDirectory()||!named.isDirectory()||named.isSymbolicLink()||opened.dev!==named.dev||opened.ino!==named.ino||(typeof process.getuid==="function"&&opened.uid!==process.getuid()))throw profileError("Authenticated HTTP credential directory is unsafe.");
+      if((opened.mode&0o777)!==0o700)await handle.chmod(0o700);
+      const after=await fsImpl.lstat(directory);
+      if(!after.isDirectory()||after.isSymbolicLink()||after.dev!==opened.dev||after.ino!==opened.ino)throw profileError("Authenticated HTTP credential directory changed.");
+    } finally { await handle.close(); }
     return;
   }
 
@@ -373,7 +379,9 @@ async function readStore({
 }:StoreOptions={}) :Promise<Store> {
   let text:string;
   let stat;
+  let before:Awaited<ReturnType<typeof fs.lstat>>|null=null;
   if (platform === "win32") {
+    try{before=await fsImpl.lstat(storePath);}catch(error){if((error as TypedError)?.code==="ENOENT")return emptyStore();throw error;}
     const security = await inspectWindowsPrivateFile(storePath, { fsImpl, verifyWindowsAcl, allowMissing: true });
     if (!security.exists) return emptyStore();
   }
@@ -384,6 +392,7 @@ async function readStore({
       maxBytes: AUTHENTICATED_HTTP_LIMITS.maxStoreBytes,
       encoding: "utf8",
       label: "Authenticated HTTP profile store",
+      requireSingleLink:true,
     }));
   } catch (error) {
     if ((error as TypedError)?.code === "ENOENT") return emptyStore();
@@ -394,6 +403,8 @@ async function readStore({
   }
   if (platform === "win32") {
     await inspectWindowsPrivateFile(storePath, { fsImpl, verifyWindowsAcl });
+    const after=await fsImpl.lstat(storePath);
+    if(!before||before.dev!==stat.dev||before.ino!==stat.ino||before.ctimeMs!==stat.ctimeMs||after.dev!==stat.dev||after.ino!==stat.ino||after.ctimeMs!==stat.ctimeMs)throw privateStateError("identity-changed");
   } else {
     if ((stat.mode & 0o777) !== 0o600) throw profileError();
     const uid = typeof process.getuid === "function" ? process.getuid() : null;

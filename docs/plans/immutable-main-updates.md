@@ -1,3 +1,5 @@
+> **Historical record.** This plan documents the retired Stable/managed-source A/B implementation. For current installation, repair, update and recovery behavior, use [Updates](../updates.md) and [the audit remediation plan](audit-remediation.md). Do not follow historical mutation or recovery commands on a current installation.
+
 ## CP388 — installed Windows original Guardian terminal OS acceptance gate (LOCAL, UNPUSHED; 2026-10-25)
 
 - Resumed live CP387 rev37; previous Auto Continue `cont-9b734be3-1` DELIVERED to new user project chat. Clean public `4cedb07` and factory `c6d3300` verified before editing; no repeat full test or remote CI.

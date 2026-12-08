@@ -1,3 +1,5 @@
+> **Historical record.** This plan documents the retired Stable/managed-source A/B implementation. For current installation, repair, update and recovery behavior, use [Updates](../updates.md) and [the audit remediation plan](audit-remediation.md). Do not follow historical mutation or recovery commands on a current installation.
+
 # One Main, One Installer, One Public Repository
 
 Status: **historical implementation log; signed Main distribution and canonical public site are live** (reviewed 2026-10-31)

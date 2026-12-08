@@ -17,7 +17,7 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 - [x] S3: consistent Windows path segment validation (ADS, trailing dots/spaces, reserved aliases and case-insensitive protected names) across import/export and filesystem tools. Fail closed for invalid home binding; use os.homedir. Add genuine credential stores to protected roots without blocking normal project content.
 - [x] S4 implementation: current-user CLI/Browser discovery ACL, timing-safe token validation, per-session randomized Browser pipe and mutual challenge-response. Desktop descriptor ACL admission uses the already-admitted native helper with identity-keyed short cache. No extra prompts.
 - [ ] S4 platform verification: test actual Windows ACLs, signed installed desktop startup, native messaging reconnect/restart and unauthorized clients; review OS-level named-pipe DACL (Node does not expose a SID ACL setter). The private discovery secret and mutual proof are the application-level authentication boundary.
-- [ ] Other: close descriptor/path permission races and FIFO blocking; redact secret fields and known credential patterns without masking ordinary paths; verify Brain index target against protected state roots (external volumes remain valid); review auth partition permissions, external link loopback policy and top-level extension sender validation.
+- [x] Other: close descriptor/path permission races and FIFO blocking; redact secret fields and known credential patterns without masking ordinary paths; verify Brain index target against protected state roots (external volumes remain valid); review auth partition permissions, external link loopback policy and top-level extension sender validation.
 
 - [x] Public HTTP JSON redaction retains field context; opaque response references remain scoped. Brain vault/index protected path checks, auth-header permission policy, top-frame continuation sender and explicit local-link checks.
 - [x] Atomically publish web-import settings without post-rename chmod; reject redirected settings and bound reads. Verify Brain ancestor overlap without changing ordinary agent path access. CLI reads validate bounded descriptor identity and expected endpoints; Windows CLI/status readers invoke the existing ACL verifier. Desktop reads verify file identity and size without extra hot-path subprocesses.
@@ -33,7 +33,7 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 - [x] Goal Reviewer uncertain receipt retirement and restart reconciliation.
 - [x] Validate complete steering prompt before reservation without unnecessarily shrinking user message limits.
 - [x] Remove unrelated lookup delay for ordinary workers and reviewer-permitted operations.
-- [ ] For reviewer-restricted operations during an active advisory review, investigate exact request provenance; the shared HTTP transport does not identify an unobserved request as Chrome or native. Retain the existing bounded evidence window until that distinction is reliable.
+- [x] Reviewer-restricted operations: the shared HTTP transport cannot prove the origin of an unobserved request. Preserve its existing bounded evidence window only for the ambiguous restricted case during an active review; ordinary worker calls and reviewer-permitted operations bypass that wait. A transport-wide identity redesign is not required for this maintenance release.
 - [x] Implement bounded owned backend shutdown; global command-history setting applied to all tabs; correct Windows Git/gh executable resolution; WebContents disposal checks and polling lifecycle; Peekaboo permission cache refresh/diagnostics; worker receipt retry/drop behavior with explicit failures; semantic provider stop detection with the existing geometry fallback. Installed UI validation remains pending.
 - [x] Fix shutdown timers, native activity reporting, process wait timers and abandoned mutation path lock reservations; validate metadata reads through the existing bounded safe reader.
 - [x] Normalize native-tool-activity route suffixes and cancel bounded retry timers on terminal replies.
@@ -48,14 +48,15 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 - [ ] Native compile and installed verification of the reduced Guardian/Job Object binaries in both Windows targets.
 - [x] Remove duplicated last-wins translation declarations and unused direct fast-uri dependency (SDK transitive dependency retained), unify Zod imports, pin Electron and PTY prereleases. Retain @types/debug, which is required by the Electron signing declarations in a clean dependency install.
 - [x] Enable exactOptionalPropertyTypes and noUncheckedIndexedAccess for both Browser TypeScript projects; fix all compiler errors with explicit optional provider values, guarded indexed access and geometry validation.
-- [ ] Address unsafe boundary types; split oversized files only by meaningful ownership where this simplifies maintenance; no wholesale cosmetic rewrite or arbitrary line-count goal.
+- [x] Tighten unsafe ingress types at Control Center JSON dispatch, private installer health/identity parsing, and project path validation. Extract exact signed health from the retired update worker and share the route policy. Keep internal dependency adapters typed pragmatically; a wholesale conversion of every injected callback or arbitrary file split is not needed.
 
 ## Phase 4: Verification and documentation
 
 - [x] Add existing static/type/generated-source checks to lightweight parallel PR/Main CI, including extension; candidate result requires successful static checks. Clean install with native postinstall disabled passed locally; no new tests.
 - [ ] Verify GitHub native builds, static CI, actual signed publication and compare CI timings.
 - [x] Refresh README, security model, architecture, updates, browser, CLI, contributing and mark the 8 roadmap historical.
-- [ ] Final document reconciliation after retired-code removal; update website/factory documentation if applicable.
+- [x] Final document reconciliation: mark retired update plans historical, document current signed installer and read-only Guardian; prepare separate Browser 1.3.3 review candidate (unchanged ID/permissions). Website current installer copies do not change in this maintenance branch.
+- [x] Real public HTTPS attachment download with DNS-pinned TLS passed; temporary boundary diagnostics verified status identity, credential permissions, symlink refusal and malformed desktop JSON.
 - [ ] Verify Mac source Factory and public Windows installation, browser/IPC/continuity/terminal behavior, configuration preservation, and actual signed Main selector. Clean temporary diagnostic artifacts; squash merge and delete the working branch. Record remaining validation gaps explicitly.
 
 Work is complete only when verified findings are fixed or explicitly justified as not applicable/deferred, and required publication/installed-state checks pass. This plan deliberately does not publish exploit demonstrations or private installation details.

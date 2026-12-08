@@ -13,6 +13,10 @@ import {
 
 type JsonBoundary=any;
 type JsonRecord=Record<string,JsonBoundary>;
+const integer=(value:unknown):value is number=>typeof value==="number"&&Number.isInteger(value);
+const safeInteger=(value:unknown):value is number=>typeof value==="number"&&Number.isSafeInteger(value);
+const oneOf=(values:readonly string[],value:unknown):value is string=>typeof value==="string"&&values.includes(value);
+const isJsonRecord=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==="object"&&!Array.isArray(value);
 type ControlError=Error&{statusCode?:number;code?:string};
 type Callback=(...args:any[])=>any;
 type ConfigManagerBoundary={
@@ -94,8 +98,8 @@ function badRequest(message:string):ControlError {
   return error;
 }
 
-function validateReplaceEnvelope(body:JsonBoundary) {
-  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+function validateReplaceEnvelope(body:unknown) {
+  if (!isJsonRecord(body)) {
     throw badRequest("Config güncelleme gövdesi JSON nesnesi olmalı.");
   }
   const keys = Object.keys(body);
@@ -105,14 +109,14 @@ function validateReplaceEnvelope(body:JsonBoundary) {
   if (typeof body.expectedRevision !== "string" || !/^[a-f0-9]{64}$/u.test(body.expectedRevision)) {
     throw badRequest("expectedRevision 64 karakterlik SHA-256 olmalı.");
   }
-  if (body.config === null || typeof body.config !== "object" || Array.isArray(body.config)) {
+  if (!isJsonRecord(body.config)) {
     throw badRequest("config JSON nesnesi olmalı.");
   }
-  return body;
+  return {expectedRevision:body.expectedRevision,config:body.config};
 }
 
-function validateBrowserSettings(body:JsonBoundary) {
-  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+function validateBrowserSettings(body:unknown) {
+  if (!isJsonRecord(body)) {
     throw badRequest("Browser settings body must be a JSON object.");
   }
   const keys = Object.keys(body);
@@ -120,7 +124,7 @@ function validateBrowserSettings(body:JsonBoundary) {
     !["enabled", "agentCursorEnabled", "agentCursorName"].some((key) => Object.hasOwn(body, key))) {
     throw badRequest("Browser settings body has no supported settings or contains an unsupported field.");
   }
-  if (!["agent", "user"].includes(body.context)) {
+  if (!oneOf(["agent", "user"],body.context)) {
     throw badRequest("Browser settings context must be agent or user.");
   }
   if (typeof body.expectedConnectionId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(body.expectedConnectionId)) {
@@ -140,15 +144,15 @@ function validateBrowserSettings(body:JsonBoundary) {
   return body;
 }
 
-function validateEmptyObject(body:JsonBoundary,label:string) {
-  if (body === null || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 0) {
+function validateEmptyObject(body:unknown,label:string) {
+  if (!isJsonRecord(body) || Object.keys(body).length !== 0) {
     throw badRequest(`${label} body must be an empty JSON object.`);
   }
   return body;
 }
 
-function validateExactObject(body:JsonBoundary,allowedKeys:string[],label:string) {
-  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+function validateExactObject(body:unknown,allowedKeys:string[],label:string) {
+  if (!isJsonRecord(body)) {
     throw badRequest(`${label} body must be a JSON object.`);
   }
   if (Object.keys(body).some((key) => !allowedKeys.includes(key))) {
@@ -157,7 +161,7 @@ function validateExactObject(body:JsonBoundary,allowedKeys:string[],label:string
   return body;
 }
 
-function validateHttpProfileControlUpsert(body:JsonBoundary) {
+function validateHttpProfileControlUpsert(body:unknown) {
   const value = validateExactObject(body, ["profile", "credential"], "Authenticated HTTP profile");
   if (value.profile === null || typeof value.profile !== "object" || Array.isArray(value.profile)) {
     throw badRequest("Authenticated HTTP profile metadata must be a JSON object.");
@@ -182,14 +186,14 @@ function validateHttpProfileControlUpsert(body:JsonBoundary) {
   return { profile, ...(credential !== undefined ? { credential } : {}) };
 }
 
-function validateTurnBudgetRequest(body:JsonBoundary) {
+function validateTurnBudgetRequest(body:unknown) {
   const value = validateExactObject(body, ["enabled", "warningMinutes","checkpointMinutes","cutoffMinutes", "fallbackResetMinutes", "autoContinueMaxHops","managedChatLimit","workerLimit"], "Turn Budget settings");
-  if(typeof value.enabled!=="boolean"||!Number.isInteger(value.cutoffMinutes))throw badRequest("Turn Budget enabled and integer cutoffMinutes are required.");
+  if(typeof value.enabled!=="boolean"||!integer(value.cutoffMinutes))throw badRequest("Turn Budget enabled and integer cutoffMinutes are required.");
   try{return normalizeTurnBudgetSettings(value);}
   catch(error){throw badRequest(error instanceof Error?error.message:String(error));}
 }
 
-function validateHttpProfileManagementRequest(body:JsonBoundary) {
+function validateHttpProfileManagementRequest(body:unknown) {
   const value = validateExactObject(body, ["enabled"], "Authenticated HTTP profile management");
   if (typeof value.enabled !== "boolean") {
     throw badRequest("Authenticated HTTP profile management enabled must be boolean.");
@@ -197,7 +201,7 @@ function validateHttpProfileManagementRequest(body:JsonBoundary) {
   return { enabled: value.enabled };
 }
 
-function validateHttpProfileDeleteRequest(body:JsonBoundary) {
+function validateHttpProfileDeleteRequest(body:unknown) {
   const value = validateExactObject(body, ["profileId"], "Authenticated HTTP profile delete");
   if (typeof value.profileId !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/u.test(value.profileId)) {
     throw badRequest("Authenticated HTTP profile id is invalid.");
@@ -205,7 +209,7 @@ function validateHttpProfileDeleteRequest(body:JsonBoundary) {
   return { profileId: value.profileId };
 }
 
-function validateHttpProfileTestRequest(body:JsonBoundary) {
+function validateHttpProfileTestRequest(body:unknown) {
   const value = validateExactObject(
     body,
     ["profileId", "method", "path", "query", "headers", "body", "timeoutMs"],
@@ -214,7 +218,7 @@ function validateHttpProfileTestRequest(body:JsonBoundary) {
   if (typeof value.profileId !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/u.test(value.profileId)) {
     throw badRequest("Authenticated HTTP profile id is invalid.");
   }
-  if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(value.method)) {
+  if (!oneOf(["GET", "POST", "PUT", "PATCH", "DELETE"],value.method)) {
     throw badRequest("Authenticated HTTP test method is invalid.");
   }
   if (
@@ -232,15 +236,15 @@ function validateHttpProfileTestRequest(body:JsonBoundary) {
   }
   if (
     value.timeoutMs !== undefined &&
-    (!Number.isInteger(value.timeoutMs) || value.timeoutMs < 1000 || value.timeoutMs > AUTHENTICATED_HTTP_LIMITS.maxTimeoutMs)
+    (!integer(value.timeoutMs) || value.timeoutMs < 1000 || value.timeoutMs > AUTHENTICATED_HTTP_LIMITS.maxTimeoutMs)
   ) {
     throw badRequest("Authenticated HTTP test timeout is invalid.");
   }
   return value;
 }
 
-function validateDoctorRepairRequest(body:JsonBoundary) {
-  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+function validateDoctorRepairRequest(body:unknown) {
+  if (!isJsonRecord(body)) {
     throw badRequest("Doctor repair body must be a JSON object.");
   }
   const keys = Object.keys(body).sort();
@@ -254,8 +258,8 @@ function validateDoctorRepairRequest(body:JsonBoundary) {
   return Object.freeze({ incidentId, recipeId });
 }
 
-function validateUninstallRequest(body:JsonBoundary) {
-  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+function validateUninstallRequest(body:unknown) {
+  if (!isJsonRecord(body)) {
     throw badRequest("Uninstall body must be a JSON object.");
   }
   const keys = Object.keys(body).sort();
@@ -273,12 +277,12 @@ function parseTaskRoute(pathname:string) {
   return Object.freeze({ taskId: match[1], action: match[2] || null });
 }
 
-function validateTaskUpdateRequest(body:JsonBoundary) {
-  if (body === null || typeof body !== "object" || Array.isArray(body)) throw badRequest("Task update body must be a JSON object.");
+function validateTaskUpdateRequest(body:unknown) {
+  if (!isJsonRecord(body)) throw badRequest("Task update body must be a JSON object.");
   const allowed = new Set(["expectedRevision", "title", "objective", "completed", "next", "references"]);
   const keys = Object.keys(body);
   if (keys.some((key) => !allowed.has(key))) throw badRequest("Task update body contains an unsupported field.");
-  if (!Number.isInteger(body.expectedRevision) || body.expectedRevision < 1) throw badRequest("expectedRevision must be a positive integer.");
+  if (!integer(body.expectedRevision) || body.expectedRevision < 1) throw badRequest("expectedRevision must be a positive integer.");
   if (typeof body.title !== "string" || body.title.trim().length < 1 || body.title.trim().length > 160) throw badRequest("Task title must be 1-160 characters.");
   if (typeof body.objective !== "string" || body.objective.trim().length < 1 || Buffer.byteLength(body.objective.trim(), "utf8") > 12 * 1024) throw badRequest("Task objective is invalid or too large.");
   for (const field of ["completed", "next"]) {
@@ -289,7 +293,7 @@ function validateTaskUpdateRequest(body:JsonBoundary) {
   for (const reference of body.references) {
     if (!reference || typeof reference !== "object" || Array.isArray(reference)) throw badRequest("Each task reference must be an object.");
     if (Object.keys(reference).some((key) => !["type", "label", "value"].includes(key))) throw badRequest("Task reference contains an unsupported field.");
-    if (!["project", "branch", "commit", "file", "url", "note"].includes(reference.type)) throw badRequest("Task reference type is unsupported.");
+    if (!oneOf(["project", "branch", "commit", "file", "url", "note"],reference.type)) throw badRequest("Task reference type is unsupported.");
     if (typeof reference.label !== "string" || !reference.label.trim() || reference.label.trim().length > 120) throw badRequest("Task reference label is invalid.");
     if (typeof reference.value !== "string" || !reference.value.trim() || Buffer.byteLength(reference.value.trim(), "utf8") > 2048) throw badRequest("Task reference value is invalid.");
   }
@@ -402,7 +406,7 @@ export function createEquinoxLocalControlApi({
   const dispatchControlOperation = async (
     method: string | undefined,
     pathname: string,
-    readBody: () => Promise<JsonBoundary>,
+    readBody: () => Promise<Record<string,unknown>>,
     send: ControlDispatchSend,
   ): Promise<void> => {
     try {
@@ -413,10 +417,10 @@ export function createEquinoxLocalControlApi({
       if(method==="POST"&&pathname==="/api/v1/workspace/connector-refresh"){
 
         const body=validateExactObject(await readBody(),["action","context","url","expectedRevision","expectedHash","enabled","confirmed"],"Connector refresh");
-        if(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0)throw badRequest("Invalid connector refresh revision.");
+        if(!safeInteger(body.expectedRevision)||body.expectedRevision<0)throw badRequest("Invalid connector refresh revision.");
         let result;
         if(body.action==="configure"&&configureConnectorRefresh){
-          if(!["user","agent"].includes(body.context)||typeof body.url!=="string"||body.url.length>256||typeof body.expectedHash!=="string"||!/^[a-f0-9]{64}$/u.test(body.expectedHash)||typeof body.enabled!=="boolean")throw badRequest("Invalid connector refresh configuration.");
+          if(!oneOf(["user","agent"],body.context)||typeof body.url!=="string"||body.url.length>256||typeof body.expectedHash!=="string"||!/^[a-f0-9]{64}$/u.test(body.expectedHash)||typeof body.enabled!=="boolean")throw badRequest("Invalid connector refresh configuration.");
           result=await configureConnectorRefresh(body);
         }else if(body.action==="disable"&&disableConnectorRefresh){
           if(Object.keys(body).some(key=>!["action","expectedRevision"].includes(key)))throw badRequest("Invalid connector refresh disable.");
@@ -439,7 +443,7 @@ export function createEquinoxLocalControlApi({
         }
         if(action!=="preview"&&(action!=="import"||body.id!==undefined)&&
           (typeof body.id!=="string"||!/^skill-[a-f0-9-]{36}$/u.test(body.id)))throw badRequest("Invalid skill selection.");
-        if(["import","enable","remove"].includes(action)&&(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0))throw badRequest("Invalid skill revision.");
+        if(["import","enable","remove"].includes(action)&&(!safeInteger(body.expectedRevision)||body.expectedRevision<0))throw badRequest("Invalid skill revision.");
         if(action==="import"&&(typeof body.name!=="string"||!body.name.trim()||body.name.length>100||typeof body.sha256!=="string"||!/^[a-f0-9]{64}$/u.test(body.sha256)||
           (body.projectId!==null&&(typeof body.projectId!=="string"||!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId)))))throw badRequest("Invalid skill import.");
         if(action==="enable"&&typeof body.enabled!=="boolean")throw badRequest("Invalid skill permission.");
@@ -458,9 +462,9 @@ export function createEquinoxLocalControlApi({
         const callback=stop?stopTerminalDock:readTerminalDock;
         if(typeof callback!=="function")throw Object.assign(new Error("Terminal Dock is unavailable."),{statusCode:503});
         const body=validateExactObject(await readBody(),stop?["kind","id","createdAt"]:["kind","id","createdAt","cursor","fromStart"],"Managed session");
-        if(!["process","terminal"].includes(body.kind)||typeof body.id!=="string"||!/^[a-zA-Z0-9_-]{1,80}$/u.test(body.id)||
+        if(!oneOf(["process","terminal"],body.kind)||typeof body.id!=="string"||!/^[a-zA-Z0-9_-]{1,80}$/u.test(body.id)||
           typeof body.createdAt!=="string"||body.createdAt.length>40||!Number.isFinite(Date.parse(body.createdAt))||
-          (body.cursor!==undefined&&(!Number.isSafeInteger(body.cursor)||body.cursor<0))||
+          (body.cursor!==undefined&&(!safeInteger(body.cursor)||body.cursor<0))||
           (body.fromStart!==undefined&&(typeof body.fromStart!=="boolean"||body.cursor!==undefined)))throw badRequest("Invalid managed session selection.");
         const result=await callback(body);
         if(stop)state.mutationCount+=1;
@@ -587,8 +591,8 @@ export function createEquinoxLocalControlApi({
 
         if(typeof updateTaskGoal!=="function"){const error:ControlError=new Error("Goal controls are unavailable.");error.statusCode=503;throw error;}
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedGoalRevision","configuration"],"Goal action");
-        if(!["configure","pause","resume","stop"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
-          !Number.isSafeInteger(body.expectedGoalRevision)||body.expectedGoalRevision<0)throw badRequest("Invalid goal action.");
+        if(!oneOf(["configure","pause","resume","stop"],body.action)||!safeInteger(body.expectedRevision)||body.expectedRevision<1||
+          !safeInteger(body.expectedGoalRevision)||body.expectedGoalRevision<0)throw badRequest("Invalid goal action.");
         if(body.action==="configure"){
           const c=validateExactObject(body.configuration,["objective","reviewer","reviewerModel"],"Goal configuration");
           if(typeof c.objective!=="string"||!c.objective.trim()||c.objective.length>1600||c.reviewer!==undefined&&typeof c.reviewer!=="boolean"||c.reviewerModel!==undefined&&(c.reviewer!==true||typeof c.reviewerModel!=="string"||!c.reviewerModel.trim()||c.reviewerModel.length>80))throw badRequest("Invalid goal configuration.");
@@ -601,9 +605,9 @@ export function createEquinoxLocalControlApi({
 
         if(typeof updateTaskWorker!=="function"){const error:ControlError=new Error("Worker controls are unavailable.");error.statusCode=503;throw error;}
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedWorkerRevision","expectedAdmissionRevision","text"],"Worker message");
-        if(body.action!=="message"||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
-          !Number.isSafeInteger(body.expectedWorkerRevision)||body.expectedWorkerRevision<1||
-          !Number.isSafeInteger(body.expectedAdmissionRevision)||body.expectedAdmissionRevision<1||
+        if(body.action!=="message"||!safeInteger(body.expectedRevision)||body.expectedRevision<1||
+          !safeInteger(body.expectedWorkerRevision)||body.expectedWorkerRevision<1||
+          !safeInteger(body.expectedAdmissionRevision)||body.expectedAdmissionRevision<1||
           typeof body.text!=="string"||!body.text.trim()||body.text.length>2400||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(body.text))
           throw badRequest("Invalid worker message.");
         const result=await updateTaskWorker(taskRoute.taskId,body);
@@ -614,8 +618,8 @@ export function createEquinoxLocalControlApi({
 
         if(typeof updateTaskAdmission!=="function"){const error:ControlError=new Error("Managed admission controls are unavailable.");error.statusCode=503;throw error;}
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedAdmissionRevision"],"Managed admission");
-        if(!["sleep","start"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
-           !Number.isSafeInteger(body.expectedAdmissionRevision)||body.expectedAdmissionRevision<0)throw badRequest("Invalid managed admission action.");
+        if(!oneOf(["sleep","start"],body.action)||!safeInteger(body.expectedRevision)||body.expectedRevision<1||
+           !safeInteger(body.expectedAdmissionRevision)||body.expectedAdmissionRevision<0)throw badRequest("Invalid managed admission action.");
         const result=await updateTaskAdmission(taskRoute.taskId,body);
         state.mutationCount+=1;send(200,{ok:true,...result});return;
       }
@@ -624,14 +628,14 @@ export function createEquinoxLocalControlApi({
 
         if(!updateTaskSchedule)throw Object.assign(new Error("Scheduled tasks are unavailable."),{statusCode:503});
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedScheduleRevision","configuration"],"Schedule action");
-        if(!["configure","cancel","pause","resume","run_now"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
-          !Number.isSafeInteger(body.expectedScheduleRevision)||body.expectedScheduleRevision<0)throw badRequest("Invalid schedule action.");
+        if(!oneOf(["configure","cancel","pause","resume","run_now"],body.action)||!safeInteger(body.expectedRevision)||body.expectedRevision<1||
+          !safeInteger(body.expectedScheduleRevision)||body.expectedScheduleRevision<0)throw badRequest("Invalid schedule action.");
         if(body.action==="configure"){
           const c=validateExactObject(body.configuration,["localStart","repeat","missed","text","timeZone","intervalHours"],"Schedule configuration");
           if(typeof c.localStart!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u.test(c.localStart)||
             (c.timeZone!==undefined&&(typeof c.timeZone!=="string"||!c.timeZone.length||c.timeZone.length>100))||
-            (c.repeat==="hours"?(!Number.isInteger(c.intervalHours)||c.intervalHours<1||c.intervalHours>24):c.intervalHours!==undefined)||
-            !["once","hours","daily","weekdays","weekly"].includes(c.repeat)||!["skip","run-once"].includes(c.missed)||typeof c.text!=="string"||!c.text.trim()||c.text.length>1200)
+            (c.repeat==="hours"?(!integer(c.intervalHours)||c.intervalHours<1||c.intervalHours>24):c.intervalHours!==undefined)||
+            !oneOf(["once","hours","daily","weekdays","weekly"],c.repeat)||!oneOf(["skip","run-once"],c.missed)||typeof c.text!=="string"||!c.text.trim()||c.text.length>1200)
             throw badRequest("Invalid schedule configuration.");
         }else if(body.configuration!==undefined)throw badRequest("Configuration is only allowed when scheduling.");
         const result=await updateTaskSchedule(taskRoute.taskId,body);
@@ -643,8 +647,8 @@ export function createEquinoxLocalControlApi({
         if(typeof updateTaskSteering!=="function"){const error:ControlError=new Error("Steering controls are unavailable.");error.statusCode=503;throw error;}
         const body=await readBody();
         if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(key=>!["action","expectedRevision","expectedSteeringRevision","text","itemId"].includes(key))||
-            !["enqueue","cancel"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
-            !Number.isSafeInteger(body.expectedSteeringRevision)||body.expectedSteeringRevision<0||
+            !oneOf(["enqueue","cancel"],body.action)||!safeInteger(body.expectedRevision)||body.expectedRevision<1||
+            !safeInteger(body.expectedSteeringRevision)||body.expectedSteeringRevision<0||
             (body.action==="enqueue"?(typeof body.text!=="string"||!body.text.trim()||body.text.length>1200||body.itemId!==undefined):
               (body.text!==undefined||typeof body.itemId!=="string"||!/^steer-[a-z0-9-]{6,80}$/u.test(body.itemId))))throw badRequest("Invalid steering action.");
         const result=await updateTaskSteering(taskRoute.taskId,body);
@@ -657,8 +661,8 @@ export function createEquinoxLocalControlApi({
         if(typeof resolveTaskHumanStep!=="function"){const error:ControlError=new Error("Human step controls are unavailable.");error.statusCode=503;throw error;}
         const body=await readBody();
         if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(key=>!["stepId","expectedRevision","outcome","note","resume"].includes(key))||
-            typeof body.stepId!=="string"||!/^step-[a-z0-9-]{6,80}$/u.test(body.stepId)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
-            !["done","skipped"].includes(body.outcome)||typeof body.resume!=="boolean"||
+            typeof body.stepId!=="string"||!/^step-[a-z0-9-]{6,80}$/u.test(body.stepId)||!safeInteger(body.expectedRevision)||body.expectedRevision<1||
+            !oneOf(["done","skipped"],body.outcome)||typeof body.resume!=="boolean"||
             (body.note!==undefined&&(typeof body.note!=="string"||Buffer.byteLength(body.note,"utf8")>2048)))throw badRequest("Invalid human step resolution.");
         const result=await resolveTaskHumanStep(taskRoute.taskId,body);
         state.mutationCount+=1;
@@ -916,7 +920,7 @@ export function createEquinoxLocalControlApi({
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/preferences") {
          const body=await readBody();
-        if(!brainPreferences || !body || typeof body!=="object" || Array.isArray(body) || Object.keys(body).some(k=>k!=="profile") || (body.profile!==undefined && !["normal","economical","manual"].includes(body.profile)))throw badRequest("Invalid Brain preference request.");
+        if(!brainPreferences || !body || typeof body!=="object" || Array.isArray(body) || Object.keys(body).some(k=>k!=="profile") || (body.profile!==undefined && !oneOf(["normal","economical","manual"],body.profile)))throw badRequest("Invalid Brain preference request.");
         const result=await brainPreferences(body.profile); state.mutationCount+=1; send(200,{ok:true,...result}); return;
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/sync") {
@@ -1188,10 +1192,8 @@ export function createEquinoxLocalControlApi({
 
   // This entrypoint is bound only to the existing current-user token-authenticated
   // CLI IPC server. It is never exposed as an HTTP route or an agent capability.
-  const executeDesktop = async (value: {
-    method: string; path: string; body?: string; backgroundRefresh?: boolean;
-  }): Promise<ControlDispatchReply> => {
-    if (!value || typeof value !== "object" || Array.isArray(value) ||
+  const executeDesktop = async (value:unknown): Promise<ControlDispatchReply> => {
+    if (!isJsonRecord(value) ||
         Object.keys(value).some(key => !["method", "path", "body", "backgroundRefresh"].includes(key))) {
       throw badRequest("Invalid desktop operation envelope.");
     }
@@ -1204,10 +1206,10 @@ export function createEquinoxLocalControlApi({
     }
     if (!(backgroundRefresh && CONTROL_CENTER_BACKGROUND_REFRESH_PATHS.has(route))) state.requestCount += 1;
     let response: ControlDispatchReply | undefined;
-    const readBody = async (): Promise<JsonBoundary> => {
+    const readBody = async (): Promise<Record<string,unknown>> => {
       if (typeof body !== "string" || body.length === 0) throw badRequest("JSON request body cannot be empty.");
-      try { return JSON.parse(body); }
-      catch { throw badRequest("Invalid desktop JSON request body."); }
+      try { const parsed:unknown=JSON.parse(body); if(!isJsonRecord(parsed))throw new Error("Object required");return parsed; }
+      catch { throw badRequest("Invalid desktop JSON request body; expected an object."); }
     };
     // A mutation here has the authenticated private IPC token, not a web
     // origin/CSRF token. Its route handler still performs all validation and

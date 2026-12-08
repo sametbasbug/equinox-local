@@ -376,7 +376,9 @@ async function readTelegramCredentials({
 }:TelegramRuntimeOptions={}) {
   let text;
   let stat;
+  let before:Awaited<ReturnType<typeof fs.lstat>>|null=null;
   if (process.platform === "win32") {
+    try{before=await fsImpl.lstat(credentialPath);}catch(error){if((error as TelegramError)?.code==="ENOENT")return null;throw error;}
     const security = await assertPrivateFileSecurity(credentialPath, { fsImpl, label: "Telegram credential file", allowMissing: true });
     if (!security!.exists) return null;
   }
@@ -388,7 +390,7 @@ async function readTelegramCredentials({
       maxBytes: MAX_CREDENTIAL_BYTES,
       encoding: "utf8",
       label: "Telegram credential file",
-      requireSingleLink: process.platform !== "win32",
+      requireSingleLink:true,
     }));
   } catch (error) {
     if ((error as TelegramError)?.code === "ENOENT") return null;
@@ -404,6 +406,8 @@ async function readTelegramCredentials({
   await assertPrivateReadParent(credentialPath, { fsImpl });
   if (process.platform === "win32") {
     await assertPrivateFileSecurity(credentialPath, { fsImpl, label: "Telegram credential file" });
+    const after=await fsImpl.lstat(credentialPath);
+    if(!before||before.dev!==stat.dev||before.ino!==stat.ino||before.ctimeMs!==stat.ctimeMs||after.dev!==stat.dev||after.ino!==stat.ino||after.ctimeMs!==stat.ctimeMs)throw credentialError("Telegram credential file changed during admission.");
   } else {
     // Telegram credentials are an exclusive owned inode, not a foreign file alias.
     if (!stat.isFile() || stat.nlink !== 1) throw credentialError();
@@ -930,7 +934,8 @@ async function ensureTelegramAttachmentRoot(rootPath:string,fsImpl:TelegramFs=fs
   await fsImpl.mkdir(rootPath, { recursive: true, mode: 0o700 });
   const stat = await fsImpl.lstat(rootPath);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Telegram attachment root must be a normal directory.");
-  await fsImpl.chmod(rootPath, 0o700);
+  // A user-selected download directory may be shared intentionally. Do not
+  // change an existing directory's permissions while downloading a file.
   return fsImpl.realpath(rootPath);
 }
 

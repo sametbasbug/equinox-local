@@ -1,4 +1,4 @@
-import { readEquinoxLocalPrivateStatus } from "./equinox-local-ipc-status.js";
+import { readEquinoxLocalPrivateStatus, parseNativeHealthStatus } from "./equinox-local-ipc-status.js";
 export const EQUINOX_LOCAL_CONTROL_CENTER_STATUS_URL = "http://127.0.0.1:24891/api/v1/status";
 // New Electron releases verify the responding backend over current-user
 // authenticated IPC, not a browser-accessible local HTTP status endpoint.
@@ -14,7 +14,5 @@ export async function readEquinoxLocalHealthStatus(fetchImpl = globalThis.fetch,
     if (!response?.ok)
         throw new Error(`Legacy health endpoint returned HTTP ${response?.status ?? "unknown"}.`);
     const result = await response.json();
-    if (!result || typeof result !== "object" || Array.isArray(result))
-        throw new Error("Legacy health response is invalid.");
-    return result;
+    return parseNativeHealthStatus(result);
 }

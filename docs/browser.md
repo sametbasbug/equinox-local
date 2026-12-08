@@ -89,7 +89,7 @@ Generated ZIP files are release artifacts and are intentionally not committed to
 
 **Equinox Browser 1.3.1 (2026-11-26 release preparation):** Retains actually observed public ChatGPT commentary across completed turns and reloads using bounded profile-local storage (240 rows, 512 KiB, 30 days). The extension ID, requested permissions and Chat Bridge v13 are unchanged. Unseen commentary and private reasoning are not reconstructed. The ZIP is for separate maintainer-submitted Chrome Web Store review; packaging does not publish it.
 
-**Current source manifest:** 1.3.2. Chrome Web Store review/publication is independent of the Local Main channel. The store-installed version may differ from source.
+**Current source manifest:** 1.3.3. Chrome Web Store review/publication is independent of the Local Main channel. The store-installed version may differ from source.
 
 **Historical Equinox Browser 1.3.0 (2026-11-25 release preparation):** The manifest is raised to **1.3.0 / Chat Bridge v13** without changing the pinned extension ID or permissions. The ZIP is produced for the maintainer's manual Chrome Web Store submission; an older deployed or draft version does not auto-update merely because this source version or Equinox Local's GitHub Release changes. The dated 1.2.9 checkpoint below is historical, not the current manifest.
 
@@ -98,3 +98,5 @@ Generated ZIP files are release artifacts and are intentionally not committed to
 **Native Chat replacement (2026-11-24, development source):** The old first-party Chat UI and its 17 exclusive Chrome bridge operations have been retired. The extension retains the shared Telegram Chat Bridge operations (`inspect`, `deliver`, `read_final`, `model`, `stage_new`, `recent`, `live`) and the existing browser, Task Capsule, Auto Continue and Fresh Chat Resume mechanisms. The new Chat experience will mount the genuine isolated provider view inside Equinox Local. The previous Chrome-backed continuation workflow remains supported until native continuity is proven. See the [approved replacement plan](plans/native-chat-codex-replacement.md). No extension release is implied by source changes.
 
 **Equinox Browser 1.3.2:** Preserve paragraph boundaries when checking multiline Auto Continue and Fresh Chat Resume prompts. The extension ID and permissions are unchanged. Chrome Web Store review and distribution remain separate from Equinox Local publication.
+
+**Equinox Browser 1.3.3:** Tightens top-frame continuation sender validation and handles missing Chrome API values and incomplete browser geometry safely. Extension ID, permissions and Native Messaging protocol remain unchanged.
