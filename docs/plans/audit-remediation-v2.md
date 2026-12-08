@@ -28,7 +28,7 @@ Baseline: Main `1c4aac7`. Corrective maintenance, approved 2026-12-08. Preserve 
 - [ ] Review DST, workspace preview case handling, Turn Budget atomic writes and clock skew, Companion disposal, embedded chat permission lifecycle, observability/recovery shutdown, artifact quotas/size limits and task binding UI. Fix verified defects only.
 
 ## 5. Installer performance
-- [ ] Measure Windows old executable preservation/stop phase (37s of 85s in last actual install) and activation (27.07s including health 13.59s). Identify specific waits/IO; optimize without weakening signature, ownership, rollback or configuration preservation. Record before/after timings on real Windows.
+- [ ] Measure Windows old executable preservation/stop phase (37s of 85s in last actual install) and activation (27.07s including health 13.59s). Identify specific waits/IO; optimize without weakening signature, ownership, rollback or configuration preservation. Record before/after timings on real Windows. Baseline sampling on the Windows PC: name-filtered CIM 3.586s, whole inventory 3.338s, PID-filtered CIM 3.474s, five shell processes. Installer now prioritizes shell roots and skips vanished PIDs before expensive CIM revalidation, preserving the exact live process ownership checks and final inventory; added two phase timing messages. Installed before/after timing and activation analysis pending.
 
 ## 6. Maintenance and delivery
 - [ ] Target native compilation/security checks by changed paths; preserve fast parallel CI and signed production gate. Extend existing static checks where practical, no new test suites.

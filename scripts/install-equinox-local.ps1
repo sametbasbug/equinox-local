@@ -328,7 +328,12 @@ function Stop-ExistingEquinoxExecutables([string]$InstallRoot, [string]$ProgramR
   $oldShells = @(Get-CimInstance Win32_Process -Filter "Name='EquinoxLocal.exe'" -ErrorAction Stop | Where-Object {
     [string]::Equals([string]$_.ExecutablePath, $app, [StringComparison]::OrdinalIgnoreCase)
   })
-  foreach ($shell in $oldShells) {
+  # Stop shell trees before their Electron children. Skip vanished PIDs using
+  # the cheap process table; CIM is still required for every surviving target.
+  $shellIds = @($oldShells | ForEach-Object { [int]$_.ProcessId })
+  $orderedShells = @($oldShells | Where-Object { [int]$_.ParentProcessId -notin $shellIds }) + @($oldShells | Where-Object { [int]$_.ParentProcessId -in $shellIds })
+  foreach ($shell in $orderedShells) {
+    if ($null -eq (Get-Process -Id ([int]$shell.ProcessId) -ErrorAction SilentlyContinue)) { continue }
     $still = Get-CimInstance Win32_Process -Filter ("ProcessId=" + [int]$shell.ProcessId) -ErrorAction Stop
     if ($null -eq $still -or $still.CreationDate -ne $shell.CreationDate -or
         -not [string]::Equals([string]$still.ExecutablePath,$app,[StringComparison]::OrdinalIgnoreCase)) { continue }
@@ -353,6 +358,7 @@ function Stop-ExistingEquinoxExecutables([string]$InstallRoot, [string]$ProgramR
     })
     if ($owned.Count -eq 0) { return }
     foreach ($item in $owned) {
+      if ($null -eq (Get-Process -Id ([int]$item.ProcessId) -ErrorAction SilentlyContinue)) { continue }
       $live = Get-CimInstance Win32_Process -Filter ("ProcessId=" + [int]$item.ProcessId) -ErrorAction Stop
       if ($null -eq $live -or $live.CreationDate -ne $item.CreationDate -or
           -not (Test-ExistingEquinoxOwnedProcess $live $InstallRoot $ProgramRoot)) { continue }
@@ -448,6 +454,7 @@ function Preserve-ExistingEquinoxExecutables([string]$InstallRoot) {
   $programRoot = Join-Path ([IO.Path]::GetDirectoryName($InstallRoot)) 'Programs\Equinox Local'
   try {
     Stop-ExistingEquinoxExecutables $InstallRoot $programRoot
+    Write-Info 'Previous executable processes stopped'
   } catch {
     # No old program was moved yet. Avoid leaving an empty recovery marker
     # that would otherwise block the next attempt.
@@ -515,6 +522,7 @@ function Invoke-EquinoxLocalInstall {
     Write-Step 4 "Installing Equinox Local $($main.version)"
     Write-Info 'Your settings and data will be preserved.'
     $suspendedHost = Suspend-OldEquinoxChromeHost $installRoot
+    Write-Info 'Previous browser host registration checked'
     $savedRoot = $null
     try {
       $savedRoot = Preserve-ExistingEquinoxExecutables $installRoot
