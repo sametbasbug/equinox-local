@@ -791,6 +791,10 @@ export function createAutoContinueController({
     stopped = true;
     for (const continuationId of [...timers.keys()]) clearMonitor(continuationId);
     await Promise.allSettled([...inFlightTicks,steeringPoll]);
+    // A tick may have already removed its timer when shutdown starts.
+    // Clear every remaining monitor entry only after those ticks settle.
+    quietSince.clear();identityMissingSince.clear();inspectRetries.clear();
+    restartReconnectUntil.clear();reconnectWaiting.clear();activeDeliveries.clear();
   };
 
   return Object.freeze({ arm, armBound, cancel, pollSteering, start, shutdown, resolveTarget, resolveBoundTarget, captureBinding, rebindCurrent });

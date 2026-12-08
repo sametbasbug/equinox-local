@@ -1,6 +1,7 @@
 import path from "node:path";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
 const BLOCKED_FILENAMES = new Set([
+    ".git",
     ".npmrc",
     ".netrc",
     "auth-profiles.json",
@@ -133,7 +134,7 @@ export function isSensitiveAgentName(name) {
 }
 export function createProtectedAgentPathChecker(homeDir, { platform = process.platform, arch = process.arch, env = process.env, includeAncestors = false } = {}) {
     const pathApi = pathApiFor(platform);
-    if (typeof homeDir !== "string" || !pathApi.isAbsolute(homeDir)) {
+    if (typeof homeDir !== "string" || !pathApi.isAbsolute(homeDir) || hasUnsafeWindowsPathSegment(homeDir, platform)) {
         return () => true;
     }
     const protectedRoots = protectedRootsForPlatform(homeDir, { platform, arch, env });

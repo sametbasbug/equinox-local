@@ -282,7 +282,7 @@ const IGNORED_DIRECTORIES = new Set([
 
 const isProtectedAgentPath = createProtectedAgentPathChecker(runtimeHomeDir, { platform });
 
-function assertNotProtectedAgentPath(absolutePath:RuntimeBoundary) {
+function assertNotProtectedAgentPath(absolutePath:unknown) {
   if (isProtectedAgentPath(absolutePath)) {
     throw new Error("Bu yol hassas kimlik bilgisi veya uygulama credential alanı olarak korunuyor.");
   }
@@ -511,7 +511,7 @@ function errorResult(error:RuntimeBoundary) {
   };
 }
 
-function isInsideProject(targetPath:RuntimeBoundary) {
+function isInsideProject(targetPath:string) {
   const relative = path.relative(getActiveProjectRoot(), targetPath);
 
   return (
@@ -524,7 +524,7 @@ function isInsideProject(targetPath:RuntimeBoundary) {
 
 const isSensitiveName = isSensitiveAgentName;
 
-function checkRequestedPath(relativePath:RuntimeBoundary) {
+function checkRequestedPath(relativePath:unknown):asserts relativePath is string {
   if (typeof relativePath !== "string" || relativePath.includes("\0")) {
     throw new Error("Geçersiz dosya yolu.");
   }
@@ -571,7 +571,7 @@ async function safeResolve(relativePath = ".") {
   return realCandidate;
 }
 
-function displayPath(absolutePath:RuntimeBoundary) {
+function displayPath(absolutePath:string) {
   const relative = path.relative(getActiveProjectRoot(), absolutePath);
   return relative || ".";
 }

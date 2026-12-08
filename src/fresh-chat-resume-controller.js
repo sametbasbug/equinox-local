@@ -294,6 +294,9 @@ export function createFreshChatResumeController({ store, browserBridge, autoCont
         for (const resumeId of [...timers.keys()])
             clearMonitor(resumeId);
         await Promise.allSettled([...inFlightTicks]);
+        quietSince.clear();
+        restartReconnectUntil.clear();
+        activeMutations.clear();
     };
     return Object.freeze({ prepare, cancel, abandon, cancelAll, start, shutdown, resolveSource });
 }

@@ -12,6 +12,7 @@ type AgentPathOptions = Readonly<{
 }>;
 
 const BLOCKED_FILENAMES = new Set([
+  ".git",
   ".npmrc",
   ".netrc",
   "auth-profiles.json",
@@ -171,7 +172,7 @@ export function createProtectedAgentPathChecker(
   { platform = process.platform, arch = process.arch, env = process.env,includeAncestors=false }:AgentPathOptions = {},
 ): (absolutePath:unknown)=>boolean {
   const pathApi = pathApiFor(platform);
-  if (typeof homeDir !== "string" || !pathApi.isAbsolute(homeDir)) {
+  if (typeof homeDir !== "string" || !pathApi.isAbsolute(homeDir) || hasUnsafeWindowsPathSegment(homeDir,platform)) {
     return () => true;
   }
 
