@@ -533,6 +533,7 @@ export function createTelegramTaskInboxController({
   if (!store?.list || !store?.readInternal || !store?.checkpoint || !store?.bindChat || !store?.queueHumanInput || !store?.finish || !store?.cancel || !autoContinueController?.armBound || typeof pauseAgent !== "function" || typeof resumeAgent !== "function" || typeof requestRestart !== "function" || typeof deliverChatMessage !== "function" || typeof readChatResponse !== "function" || typeof inspectChatIdentity !== "function" || typeof startTaskChat !== "function") throw new Error("Telegram task inbox controller dependencies are missing.");
   let state:TaskInboxState|null=null;
   let stopped = true;
+  let lastTypingSentAt:number|null = null;
   let timer:NodeJS.Timeout|null=null;
   let operationTail = Promise.resolve();
   let backoffMs = pollMs;
@@ -1605,7 +1606,9 @@ export function createTelegramTaskInboxController({
     if (typeof getAgentActivity !== "function" || typeof sendTyping !== "function") return false;
     const activity = await getAgentActivity().catch(() => null);
     if (activity?.working !== true) return false;
-    await sendTyping().catch(() => {});
+    const result = await sendTyping().catch(() => null);
+    if (result?.sent !== true) return false;
+    lastTypingSentAt = now();
     return true;
   };
 
@@ -1659,6 +1662,7 @@ export function createTelegramTaskInboxController({
     if (timer) clearTimeoutImpl(timer);
     timer = null;
     state = emptyState(now);
+    lastTypingSentAt = null;
     backoffMs = pollMs;
     if (persistState) await persist();
     if (!stopped) schedule(pollMs);
@@ -1675,6 +1679,7 @@ export function createTelegramTaskInboxController({
 
   const snapshot = () => Object.freeze({
     running: !stopped,
+    lastTypingSentAt,
     mappings: state?.mappings?.length ?? 0,
     controlCards: state?.controlCards?.length ?? 0,
     chatPickers: state?.chatPickers?.length ?? 0,

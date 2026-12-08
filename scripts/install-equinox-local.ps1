@@ -323,8 +323,10 @@ function Restore-OldEquinoxChromeHost($Suspended) {
 # time immediately before acting. The retained handle prevents PID recycling
 # while taskkill runs. CIM truncates FILETIME to microsecond precision.
 function Get-VerifiedLiveEquinoxProcess($Snapshot) {
-  $process = Get-Process -Id ([int]$Snapshot.ProcessId) -ErrorAction SilentlyContinue
-  if ($null -eq $process) { return $null }
+  # Windows PowerShell's Get-Process cmdlet repeatedly enumerates processes.
+  # The direct PID lookup retains the same pinned handle and identity checks.
+  try { $process = [Diagnostics.Process]::GetProcessById([int]$Snapshot.ProcessId) }
+  catch [ArgumentException] { return $null }
   $admitted = $false
   try {
     $null = $process.Handle
@@ -344,15 +346,20 @@ function Get-VerifiedLiveEquinoxProcess($Snapshot) {
   }
 }
 
-function Stop-ExistingEquinoxExecutables([string]$InstallRoot, [string]$ProgramRoot) {
+function Stop-ExistingEquinoxExecutables([string]$InstallRoot, [string]$ProgramRoot, [object[]]$InitialInventory = $null) {
+  # Reuse the pre-retirement snapshot for shell discovery and the first pass.
+  # Every subsequent pass is a fresh full OS inventory, including the final
+  # proof that no owned process remains. Never accept the initial snapshot
+  # alone as evidence that the installation is stopped.
+  if ($null -eq $InitialInventory) { $InitialInventory = @(Get-CimInstance Win32_Process -ErrorAction Stop) }
   # Shut down the verified old product shell TREE before stopping individual
   # children. Stop-Process on only the root leaves detached old Node/job
   # helpers running, and those processes can keep the previous native-store
   # executable directory alive throughout the rename transaction.
   $app = [IO.Path]::GetFullPath((Join-Path $ProgramRoot 'EquinoxLocal.exe'))
   $systemKill = Join-Path ([Environment]::SystemDirectory) 'taskkill.exe'
-  $oldShells = @(Get-CimInstance Win32_Process -Filter "Name='EquinoxLocal.exe'" -ErrorAction Stop | Where-Object {
-    [string]::Equals([string]$_.ExecutablePath, $app, [StringComparison]::OrdinalIgnoreCase)
+  $oldShells = @($InitialInventory | Where-Object {
+    $_.Name -eq 'EquinoxLocal.exe' -and [string]::Equals([string]$_.ExecutablePath, $app, [StringComparison]::OrdinalIgnoreCase)
   })
   # Stop shell trees before their Electron children. Each live handle is
   # verified against the original ownership snapshot before termination.
@@ -379,11 +386,12 @@ function Stop-ExistingEquinoxExecutables([string]$InstallRoot, [string]$ProgramR
   # The old supervisor may relaunch children while exiting, and Chrome may
   # still hold a Native Messaging host. Re-query exact OS identities until no
   # owned processes remain; never terminate a same-PID foreign replacement.
+  $inventory = $InitialInventory
   for ($attempt = 0; $attempt -lt 24; $attempt++) {
-    $owned = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+    $owned = @($inventory | Where-Object {
       Test-ExistingEquinoxOwnedProcess $_ $InstallRoot $ProgramRoot
     })
-    if ($owned.Count -eq 0) { return }
+    if ($attempt -gt 0 -and $owned.Count -eq 0) { return }
     foreach ($item in $owned) {
       $live = Get-VerifiedLiveEquinoxProcess $item
       if ($null -eq $live) { continue }
@@ -391,11 +399,13 @@ function Stop-ExistingEquinoxExecutables([string]$InstallRoot, [string]$ProgramR
       catch { if (-not $live.HasExited) { throw } }
       finally { $live.Dispose() }
     }
-    Start-Sleep -Milliseconds 400
+    if ($owned.Count -gt 0) { Start-Sleep -Milliseconds 400 }
+    $inventory = @(Get-CimInstance Win32_Process -ErrorAction Stop)
   }
-  $remains=@(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+  $remains=@($inventory | Where-Object {
     Test-ExistingEquinoxOwnedProcess $_ $InstallRoot $ProgramRoot
   } | ForEach-Object { "$($_.Name):$($_.ProcessId)" })
+  if ($remains.Count -eq 0) { return }
   Fail ('old Equinox Local processes still hold the runtime: ' + ($remains -join ', '))
 }
 
@@ -462,7 +472,7 @@ function Resume-PreviousEquinoxShell([string]$ProgramRoot, [bool]$WasRunning) {
   }
 }
 
-function Preserve-ExistingEquinoxExecutables([string]$InstallRoot) {
+function Preserve-ExistingEquinoxExecutables([string]$InstallRoot, [object[]]$InitialInventory) {
   $savedRoot = Join-Path $InstallRoot '.equinox-main-reinstall-preserved'
   if ($null -ne (Get-NormalExistingEntry $savedRoot)) {
     Fail "previous interrupted installation may be recoverable at $savedRoot; refusing to overwrite it"
@@ -475,7 +485,7 @@ function Preserve-ExistingEquinoxExecutables([string]$InstallRoot) {
   [IO.Directory]::CreateDirectory($savedRoot) | Out-Null
   $programRoot = Join-Path ([IO.Path]::GetDirectoryName($InstallRoot)) 'Programs\Equinox Local'
   try {
-    Stop-ExistingEquinoxExecutables $InstallRoot $programRoot
+    Stop-ExistingEquinoxExecutables $InstallRoot $programRoot $InitialInventory
     Write-Info 'Previous executable processes stopped'
   } catch {
     # No old program was moved yet. Avoid leaving an empty recovery marker
@@ -536,18 +546,18 @@ function Invoke-EquinoxLocalInstall {
     # No user settings, workspace or secrets are ever moved.
     $programRoot = Join-Path ([IO.Path]::GetDirectoryName($installRoot)) 'Programs\Equinox Local'
     $priorShellPath = [IO.Path]::GetFullPath((Join-Path $programRoot 'EquinoxLocal.exe'))
-    $priorShellWasRunning = @(
-      Get-CimInstance Win32_Process -Filter "Name='EquinoxLocal.exe'" -ErrorAction Stop | Where-Object {
-        [string]::Equals([string]$_.ExecutablePath, $priorShellPath, [StringComparison]::OrdinalIgnoreCase)
-      }
-    ).Count -gt 0
     Write-Step 4 "Installing Equinox Local $($main.version)"
     Write-Info 'Your settings and data will be preserved.'
+    $priorInventory = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+    $priorShellWasRunning = @($priorInventory | Where-Object {
+      $_.Name -eq 'EquinoxLocal.exe' -and [string]::Equals([string]$_.ExecutablePath, $priorShellPath, [StringComparison]::OrdinalIgnoreCase)
+    }).Count -gt 0
+    Write-Info 'Previous executable inventory captured'
     $suspendedHost = Suspend-OldEquinoxChromeHost $installRoot
     Write-Info 'Previous browser host registration checked'
     $savedRoot = $null
     try {
-      $savedRoot = Preserve-ExistingEquinoxExecutables $installRoot
+      $savedRoot = Preserve-ExistingEquinoxExecutables $installRoot $priorInventory
       Write-Info 'Previous executable roots preserved'
       # An older published payload may not understand direct placement. Only
       # use it when its authenticated inspector advertised support. Never
