@@ -6,7 +6,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { configurePrivateControlAclHelper, CONTROL_ORIGIN, isControlDocument, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
+import { configureDevelopmentControlAclVerifier, configurePrivateControlAclHelper, CONTROL_ORIGIN, isControlDocument, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
 import { controlPageURL, installControlAssets, registerControlScheme } from "./control-assets.js";
 import { createRuntimeOwner } from "./runtime-owner.js";
 import { resolveInstalledRuntime } from "./runtime-installation.js";
@@ -1433,7 +1433,7 @@ ipcMain.handle("equinox-shell:control-request", async (event, value) => {
     // The window is deliberately visible while Guardian admits the Windows
     // runtime. Initial hydration is read-only and must wait for that admission,
     // not treat the not-yet-configured ACL verifier as a permanent fault.
-    if (process.platform === "win32" && !development && !initializationComplete && !controlLost && runtimeState !== "attention" && request?.path === "/api/v1/health" && (request.method === undefined || request.method === "GET")) {
+    if (process.platform === "win32" && !development && !initializationComplete && !controlLost && runtimeState !== "attention" && (request?.method === undefined || request.method === "GET")) {
         throw new Error("EQUINOX_IPC_STARTING: Windows runtime admission is in progress.");
     }
     if (request?.path !== "/api/v1/assistant-task")
@@ -1790,6 +1790,10 @@ else {
             catch (error) {
                 console.warn("[Equinox Local shell] Native accessibility initialization unavailable", error instanceof Error ? error.message : String(error));
             }
+        }
+        if (development && process.platform === "win32") {
+            const verifier = await import(new URL("../src/equinox-local-private-state.js", import.meta.url).href);
+            configureDevelopmentControlAclVerifier(async (file) => (await verifier.verifyWindowsPrivateStateAcl({ target: file, type: "file" })).safe);
         }
         createWindow();
         restoreAssistantTabs();

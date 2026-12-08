@@ -18,7 +18,7 @@ type TelegramAttachment={fileId:string;fileUniqueId:string|null;kind:"photo"|"do
 type TelegramInboxItem={updateId:number;kind:"message"|"callback";messageId:number|null;receivedAt:string;text?:string|null;attachment?:TelegramAttachment|null;replyToMessageId?:number|null;callbackQueryId?:string;data?:string};
 type TelegramInbox={version:number;nextUpdateId:number;pending:TelegramInboxItem[]};
 type TelegramPairing={version:number;botToken:string;botUsername:string|null;expiresAt:string;nextUpdateId:number;candidate:{telegramUserId:string;label:string}|null};
-type TelegramError=Error&{code?:string;reason?:string;telegramStatus?:number|null};
+type TelegramError=Error&{code?:string;reason?:string;telegramStatus?:number|null;retryAfterMs?:number};
 type TelegramRuntimeOptions={fsImpl?:TelegramFs;fetchImpl?:typeof fetch;now?:()=>number;[key:string]:any};
 type TelegramBoundary=any;
 
@@ -510,6 +510,9 @@ async function callTelegramJson({
       if (response?.status === 409) failure = new Error("Telegram bot has an active webhook. Remove the webhook before pairing it with Equinox Local.");
       else failure = mapTelegramFailure(response?.status, failurePayload?.description);
       failure.telegramStatus = response?.status ?? null;
+      const retryAfter=Number(failurePayload?.parameters?.retry_after);
+      if(response?.status===429&&Number.isFinite(retryAfter)&&retryAfter>0)
+        failure.retryAfterMs=Math.min(3_600_000,Math.ceil(retryAfter*1000));
       throw failure;
     }
     let payload;
@@ -1246,6 +1249,7 @@ export async function sendTelegramTaskCard({
   text, keyboard = null, credentialPath = defaultTelegramCredentialPath(), fsImpl = fs, fetchImpl = globalThis.fetch,
 }:TelegramRuntimeOptions={}) {
   const messageText = validateTelegramMessage(text);
+  if([...messageText].length>4096)throw new Error("Telegram task card exceeds the 4096-character limit.");
   const credential = await readTelegramCredentials({ credentialPath, fsImpl });
   if (!credential) throw new Error("Telegram is not connected in Equinox Local Control Center.");
   const result = await callTelegramJson({
@@ -1261,6 +1265,7 @@ export async function editTelegramTaskCard({
 }:TelegramRuntimeOptions={}) {
   if (!Number.isInteger(messageId) || messageId < 1) throw new Error("Telegram task message id is invalid.");
   const messageText = validateTelegramMessage(text);
+  if([...messageText].length>4096)throw new Error("Telegram task card exceeds the 4096-character limit.");
   const credential = await readTelegramCredentials({ credentialPath, fsImpl });
   if (!credential) throw new Error("Telegram is not connected in Equinox Local Control Center.");
   try {

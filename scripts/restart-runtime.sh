@@ -14,9 +14,21 @@ elif [ -x "$DEFAULT_DEV_NODE" ]; then
 else
   DEV_NODE="$(command -v node 2>/dev/null || true)"
 fi
-LOG_FILE="${TMPDIR:-/tmp}/equinox-local-restart.log"
+# launchd may omit TMPDIR. Never publish helper files or locks under a
+# predictable name in a shared writable directory.
+RESTART_STATE_DIR="$HOME/Library/Logs/Equinox Local Source Restart"
+if ! /bin/mkdir -p "$RESTART_STATE_DIR" || [ -L "$RESTART_STATE_DIR" ] ||
+   [ "$(/usr/bin/stat -f '%u:%Lp' "$RESTART_STATE_DIR")" != "$(/usr/bin/id -u):700" ]; then
+  printf 'Equinox Local source restart: private state directory is unavailable.\n' >&2
+  exit 1
+fi
+LOG_FILE="$RESTART_STATE_DIR/equinox-local-restart.log"
+if [ -L "$LOG_FILE" ] || { [ -e "$LOG_FILE" ] && [ ! -f "$LOG_FILE" ]; }; then
+  printf 'Equinox Local source restart: unsafe log file.\n' >&2
+  exit 1
+fi
 RESTART_HELPER_LABEL="dev.equinox.local.source-restart-helper"
-RESTART_HELPER_PLIST="${TMPDIR:-/tmp}/equinox-local-source-restart-helper.plist"
+RESTART_HELPER_PLIST="$RESTART_STATE_DIR/equinox-local-source-restart-helper.plist"
 WORKER_MODE=0
 if [ "${1:-}" = "--worker" ]; then
   WORKER_MODE=1
@@ -190,6 +202,8 @@ acquire_restart_lock() {
 ' "$$" > "$RESTART_LOCK_DIR/pid"
     return
   fi
+  [ -d "$RESTART_LOCK_DIR" ] && [ ! -L "$RESTART_LOCK_DIR" ] &&
+    [ ! -L "$RESTART_LOCK_DIR/pid" ] || fail "unsafe source restart lock"
   existing_pid="$(/bin/cat "$RESTART_LOCK_DIR/pid" 2>/dev/null || true)"
   if [[ "$existing_pid" =~ ^[0-9]+$ ]] && /bin/kill -0 "$existing_pid" >/dev/null 2>&1; then
     fail "another source restart is already running (pid $existing_pid)"

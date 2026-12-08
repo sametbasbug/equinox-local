@@ -512,6 +512,9 @@ async function callTelegramJson({ botToken, method, body = {}, fetchImpl = globa
             else
                 failure = mapTelegramFailure(response?.status, failurePayload?.description);
             failure.telegramStatus = response?.status ?? null;
+            const retryAfter = Number(failurePayload?.parameters?.retry_after);
+            if (response?.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0)
+                failure.retryAfterMs = Math.min(3_600_000, Math.ceil(retryAfter * 1000));
             throw failure;
         }
         let payload;
@@ -1248,6 +1251,8 @@ function normalizeInlineKeyboard(value) {
 }
 export async function sendTelegramTaskCard({ text, keyboard = null, credentialPath = defaultTelegramCredentialPath(), fsImpl = fs, fetchImpl = globalThis.fetch, } = {}) {
     const messageText = validateTelegramMessage(text);
+    if ([...messageText].length > 4096)
+        throw new Error("Telegram task card exceeds the 4096-character limit.");
     const credential = await readTelegramCredentials({ credentialPath, fsImpl });
     if (!credential)
         throw new Error("Telegram is not connected in Equinox Local Control Center.");
@@ -1263,6 +1268,8 @@ export async function editTelegramTaskCard({ messageId, text, keyboard = null, c
     if (!Number.isInteger(messageId) || messageId < 1)
         throw new Error("Telegram task message id is invalid.");
     const messageText = validateTelegramMessage(text);
+    if ([...messageText].length > 4096)
+        throw new Error("Telegram task card exceeds the 4096-character limit.");
     const credential = await readTelegramCredentials({ credentialPath, fsImpl });
     if (!credential)
         throw new Error("Telegram is not connected in Equinox Local Control Center.");

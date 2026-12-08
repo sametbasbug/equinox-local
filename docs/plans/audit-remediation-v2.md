@@ -3,24 +3,24 @@
 Baseline: Main `1c4aac7`. Corrective maintenance, approved 2026-12-08. Preserve the first audit's design constraints: Full/selected access, private integrations, intentional terminal execution, independent concurrency, no generic approvals, new tests or feature work. Verify each finding and avoid cosmetic refactors.
 
 ## 1. Security and platform regressions
-- [ ] H1 Browser upload: realpath policy parity, including protected paths and traversal.
-- [ ] H2 Native Windows gate: trusted internal binary discovery; safe batch command construction without blocking intentional project commands.
-- [ ] H3 Desktop explicit file inputs/outputs: enforce existing root/path boundaries, not blanket network or application restrictions. Review URI dispatch.
-- [ ] H4 Source restart: private helper files, logs and lock; preserve restart lifecycle.
-- [ ] H5 Include interactive PTY gate in Windows packaging and runtime admission; verify installed interactive shell separately from finite commands.
-- [ ] H6 Windows dev/source ACL helper admission and early read-only IPC readiness; no uncertain mutation replay.
+- [x] H1 Browser upload: realpath policy parity, including protected paths and traversal.
+- [ ] H2 Native Windows gate (implementation ready; native compilation and installed check pending): trusted internal binary discovery; safe batch command construction without blocking intentional project commands.
+- [ ] H3 Desktop explicit file inputs/outputs (implementation ready; platform/URI review pending): enforce existing root/path boundaries, not blanket network or application restrictions. Review URI dispatch.
+- [x] H4 Source restart: private helper files, logs and lock; preserve restart lifecycle.
+- [ ] H5 Include interactive PTY gate (package contract updated; installed check pending) in Windows packaging and runtime admission; verify installed interactive shell separately from finite commands.
+- [ ] H6 Windows dev/source ACL helper (implementation ready; cold-start verification pending) admission and early read-only IPC readiness; no uncertain mutation replay.
 
 ## 2. Telegram correctness and responsiveness
-- [ ] Typing reflects fresh generation observations in all native Assistant tabs, independent of Turn Budget attribution, and preserves browser support.
-- [ ] Task picker row/label bounds; attachment failures must not block unrelated messages.
-- [ ] Keep API and download deadlines through response body; bounded queue capacity without discarding unprocessed messages; preserve durable offsets.
-- [ ] Check rich/long replies, whitespace, 429 retry hints, card length, shutdown and restart action reconciliation. Preserve exact task binding and one-human boundary.
+- [ ] Typing (implementation ready; live verification pending) reflects fresh generation observations in all native Assistant tabs, independent of Turn Budget attribution, and preserves browser support.
+- [x] Task picker row/label bounds; attachment failures must not block unrelated messages.
+- [x] Keep API and download deadlines through response body; bounded queue capacity without discarding unprocessed messages; preserve durable offsets.
+- [x] Check rich/long replies, whitespace, 429 retry hints, card length, shutdown and restart action reconciliation. Preserve exact task binding and one-human boundary.
 
 ## 3. Browser
-- [ ] Per-tab attach singleflight and active-operation lease; detach only when idle; clean network/ref state and avoid short inspection detach.
-- [ ] Align wait and after operation bridge deadlines to actual allowed durations.
+- [ ] Per-tab attach singleflight (implementation ready; live concurrency and fresh-resume review pending) and active-operation lease; detach only when idle; clean network/ref state and avoid short inspection detach.
+- [x] Align wait and after operation bridge deadlines to actual allowed durations.
 - [ ] Verify restricted navigation/observations, secret URL handling, download ownership and Agent Browser profile pairing proof.
-- [ ] Fix concurrent launch and ready-marker races without global serialization.
+- [x] Fix concurrent launch and ready-marker races without global serialization.
 
 ## 4. Runtime and smaller boundary fixes
 - [ ] Janitor project ID; Windows canonical paths and directory identity (including short aliases); log maintenance shell newline.
@@ -35,3 +35,5 @@ Baseline: Main `1c4aac7`. Corrective maintenance, approved 2026-12-08. Preserve 
 - [ ] Verify references before removing retired code/actions; reconcile visible Turkish strings and current architecture/security/update/CLI docs.
 - [ ] Existing type/parity/static checks and relevant native builds; manual targeted validation on Mac Factory and Windows Public including interactive terminal and native Telegram typing.
 - [ ] Consolidated squash merge, signed Main publication, exact Mac Factory upgrade and Windows public verification. Browser CWS ZIP only when required; maintainer submits. Record limitations, clean branch/worktree and temporary artifacts.
+
+Initial source implementation passes all existing static/type/generated parity checks. Checkboxes denote implementation completion only; the final installed verification and publication remain mandatory.

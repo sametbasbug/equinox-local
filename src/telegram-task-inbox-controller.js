@@ -1399,12 +1399,15 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
         }
     };
     const bridgeTelegramText = (response) => {
-        const text = String(response.text || "").trim();
-        if (!response.truncated)
-            return text;
+        const text = String(response.text || "").replace(/\0/gu, "").trim();
+        const mediaNotice = response.hasRichMedia === true ? "[ChatGPT included media. Open the bound conversation to view it.]" : "";
+        const combined = [text, mediaNotice].filter(Boolean).join("\n\n") || "[ChatGPT returned no text.]";
+        const chars = [...combined];
+        if (!response.truncated && chars.length <= 12_000)
+            return combined;
         const suffix = "\n\n[ChatGPT response truncated at the 12,000-character bridge limit.]";
-        const keep = Math.max(1, 12_000 - [...suffix].length);
-        return `${[...text].slice(0, keep).join("")}${suffix}`;
+        const keep = 12_000 - [...suffix].length;
+        return `${chars.slice(0, keep).join("")}${suffix}`;
     };
     const processChatBridgeResponse = async () => {
         await initialize();
@@ -1571,7 +1574,11 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
                     await editCard({ messageId: control.messageId, text: "🔄 Equinox Local restart requested. The connection may disconnect briefly.", keyboard: null });
                     if (item.callbackQueryId)
                         await answerCallback({ callbackQueryId: item.callbackQueryId, text: "Restart requested." });
+                    // Persist the acknowledged dispatch intent before the runtime can
+                    // disappear. A failed scheduling call is still recorded below.
+                    await settleAction(action, "done", "restart_requested");
                     await requestRestart();
+                    return "done";
                 }
             }
             await settleAction(action, "done");
@@ -1724,7 +1731,8 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
                 }
                 catch (error) {
                     emit({ component: "telegram-task-inbox", type: "telegram.poll_failed", severity: "warn", status: "failed", message: "Telegram task inbox poll failed.", details: { error: errorMessage(error).slice(0, 240) } });
-                    backoffMs = Math.min(MAX_BACKOFF_MS, Math.max(pollMs, backoffMs * 2));
+                    const retryAfterMs = error?.retryAfterMs ?? 0;
+                    backoffMs = Math.max(retryAfterMs, Math.min(MAX_BACKOFF_MS, Math.max(pollMs, backoffMs * 2)));
                 }
                 finally {
                     schedule(backoffMs);
@@ -1773,7 +1781,13 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
     return Object.freeze({
         initialize: () => serialize(initialize),
         start: () => serialize(start),
-        shutdown: () => serialize(shutdown),
+        shutdown: () => {
+            stopped = true;
+            if (timer)
+                clearTimeoutImpl(timer);
+            timer = null;
+            return serialize(shutdown);
+        },
         reset: (options) => serialize(() => reset(options)),
         cycle: () => serialize(cycle),
         syncTasks: () => serialize(syncTasks),

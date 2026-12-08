@@ -268,7 +268,10 @@ export function createEquinoxLocalCliBridge({ stateRoot, platform = process.plat
         const instance = net.createServer((socket) => {
             connections.add(socket);
             socket.once("close", () => connections.delete(socket));
-            socket.setTimeout(150_000, () => socket.destroy());
+            socket.setTimeout(5_000, () => socket.destroy());
+            const authDeadline = setTimeout(() => socket.destroy(), 5_000);
+            authDeadline.unref?.();
+            socket.once("close", () => clearTimeout(authDeadline));
             socket.setEncoding("utf8");
             let input = "";
             let handled = false;
@@ -291,6 +294,8 @@ export function createEquinoxLocalCliBridge({ stateRoot, platform = process.plat
                         const request = JSON.parse(input.slice(0, newline));
                         if (!request || typeof request !== "object" || Array.isArray(request) || typeof request.token !== "string" || !/^[a-f0-9]{64}$/u.test(request.token) || !timingSafeEqual(Buffer.from(request.token, "hex"), tokenBytes))
                             throw new Error("CLI request authentication failed.");
+                        clearTimeout(authDeadline);
+                        socket.setTimeout(150_000);
                         if (request.action !== "control.request" && Buffer.byteLength(input.slice(0, newline), "utf8") > MAX_LEGACY_CLI_REQUEST_BYTES) {
                             throw new Error("CLI request exceeds its original size limit.");
                         }

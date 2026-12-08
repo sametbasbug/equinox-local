@@ -245,8 +245,7 @@ async function hasInstalledAgentExtension(profileRoot: string): Promise<boolean>
 
 async function writeReadyMarker(profileRoot: string, { platform = process.platform }: {platform?: string} = {}): Promise<void> {
   const marker = path.join(profileRoot, READY_MARKER);
-  const temporary = path.join(profileRoot, `${READY_MARKER}.tmp`);
-  await fs.rm(temporary, { force: true }).catch(() => {});
+  const temporary = path.join(profileRoot, `${READY_MARKER}.${randomBytes(8).toString("hex")}.tmp`);
   try {
     await fs.writeFile(temporary, "ready\n", { flag: "wx", mode: 0o600 });
     await fs.rename(temporary, marker);
@@ -400,7 +399,16 @@ export function createEquinoxAgentBrowser({
     return chromePath;
   }
 
-  async function launch({ setup = false }: {setup?: boolean} = {}) {
+  let launchInFlight: ReturnType<typeof launchOnce> | null = null;
+  function launch(options: {setup?: boolean} = {}) {
+    if (launchInFlight) return launchInFlight;
+    const operation = launchOnce(options);
+    launchInFlight = operation;
+    void operation.finally(() => { if (launchInFlight === operation) launchInFlight = null; }).catch(() => {});
+    return operation;
+  }
+
+  async function launchOnce({ setup = false }: {setup?: boolean} = {}) {
     if (!supportedPlatform(platform)) throw new Error("Agent Browser bu platformda desteklenmiyor.");
     await ensurePrivateDirectory(resolvedProfileRoot, { platform });
     if (platform === "darwin") await ensureAgentBrowserNativeMessagingManifest({ homeDir, profileRoot: resolvedProfileRoot });
@@ -526,6 +534,7 @@ export function createEquinoxAgentBrowser({
     throw new Error("Agent Browser güvenli kapanış süresinde tamamen durmadı.");
   }
 
+  let readinessWaiters = 0;
   async function ensureReady({ timeoutMs = DEFAULT_READY_TIMEOUT_MS }: {timeoutMs?: number} = {}): Promise<BrowserSnapshot> {
     if (bridge.readyFor(EQUINOX_AGENT_BROWSER_CONTEXT)) {
       await ensurePrivateDirectory(resolvedProfileRoot, { platform });
@@ -533,8 +542,10 @@ export function createEquinoxAgentBrowser({
       setupComplete = true;
       return bridge.snapshotContext(EQUINOX_AGENT_BROWSER_CONTEXT);
     }
-    await launch({ setup: false });
+    const firstWaiter = readinessWaiters++ === 0;
     try {
+      if (launchInFlight) await launchInFlight;
+      else if (firstWaiter) await launch({ setup: false });
       const ready = await bridge.waitUntilReady(timeoutMs, { context: EQUINOX_AGENT_BROWSER_CONTEXT });
       bridge.cancelExpectedContext();
       await writeReadyMarker(resolvedProfileRoot, { platform });
@@ -547,7 +558,7 @@ export function createEquinoxAgentBrowser({
         ? "Agent Browser açıldı ancak Equinox Browser uzantısı bu izole profile henüz bağlanmadı. Açılan Chrome Web Store sekmesinden uzantıyı kurup izin ekranını tamamlayın."
         : "Agent Browser açıldı ancak Equinox Browser bağlantısı hazır olmadı.";
       throw new Error(`${detail} (${errorMessage(error)})`);
-    }
+    } finally { readinessWaiters--; }
   }
 
   async function status() {

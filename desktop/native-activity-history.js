@@ -51,7 +51,7 @@ export function createNativeActivityHistory(directory, initialEnabled) {
     }
     let records = [];
     const privateDirectory = () => {
-        if (fs.realpathSync(directory) !== directory)
+        if ((process.platform === "win32" ? path.win32.relative(directory, fs.realpathSync(directory)) !== "" : fs.realpathSync(directory) !== directory))
             throw new Error("Unsafe history directory.");
         const stat = fs.lstatSync(directory);
         if (!stat.isDirectory() || stat.isSymbolicLink() || (process.platform !== "win32" &&

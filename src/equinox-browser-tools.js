@@ -966,7 +966,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     ref,
                     ...(richRequested ? { button, modifiers, delayMs: delay_ms } : {}),
                     ...(afterArgs ? { after: afterArgs } : {}),
-                });
+                }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
                 requireFeatureVersion(result, "actionabilityVersion", 7, "Phase-aware click stale recovery için Equinox Browser actionability v7 desteği gerekiyor.");
                 if (richRequested) {
                     requireFeatureVersion(result, "clickVersion", 2, "Gelişmiş click button/modifier/delay semantiği için Equinox Browser uzantısının güncel sürümü gerekiyor.");
@@ -1065,7 +1065,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     tabId: tab_id,
                     ref,
                     ...(afterArgs ? { after: afterArgs } : {}),
-                });
+                }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
                 const version = Number(result?.doubleClickVersion);
                 if (!Number.isFinite(version) || version < 1) {
                     throw new Error("Double click için Equinox Browser uzantısının güncel sürümü gerekiyor. Uzantı güncellendikten sonra tekrar deneyin.");
@@ -1119,7 +1119,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     steps,
                     durationMs: duration_ms,
                     ...(afterArgs ? { after: afterArgs } : {}),
-                });
+                }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
                 if (mode === "html5") {
                     requireFeatureVersion(result, "html5DragVersion", 1, "Semantic HTML5 drag/drop için Equinox Browser uzantısının güncel sürümü gerekiyor. Uzantı güncellendikten sonra tekrar deneyin.");
                 }
@@ -1231,7 +1231,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     ref,
                     option,
                     ...(afterArgs ? { after: afterArgs } : {}),
-                });
+                }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
                 if (afterArgs) {
                     requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Select after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
                 }
@@ -1264,7 +1264,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     ref,
                     checked,
                     ...(afterArgs ? { after: afterArgs } : {}),
-                });
+                }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
                 requireFeatureVersion(result, "actionabilityVersion", 7, "Phase-aware detached-node recovery için Equinox Browser actionability v7 desteği gerekiyor.");
                 if (afterArgs) {
                     requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Check after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
@@ -1301,7 +1301,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     ref,
                     ...(value != null ? { value } : { percent }),
                     ...(afterArgs ? { after: afterArgs } : {}),
-                });
+                }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
                 requireFeatureVersion(result, "rangeVersion", 2, "Semantic range_set için Equinox Browser rangeSet v2 desteği gerekiyor.");
                 requireFeatureVersion(result, "actionabilityVersion", 7, "Semantic range_set stale recovery için Equinox Browser actionability v7 desteği gerekiyor.");
                 if (afterArgs)
@@ -1444,7 +1444,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     value,
                     ...(submit ? { submit } : {}),
                     ...(afterArgs ? { after: afterArgs } : {}),
-                });
+                }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
                 if (afterArgs) {
                     requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Fill after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
                 }
@@ -1486,7 +1486,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     key,
                     ...(ref ? { ref } : {}),
                     ...(afterArgs ? { after: afterArgs } : {}),
-                });
+                }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
                 if (ref) {
                     requireFeatureVersion(result, "inputVersion", 1, "Ref-targeted keyboard input için Equinox Browser uzantısının güncel sürümü gerekiyor.");
                 }
@@ -1529,7 +1529,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     delayMs: delay_ms,
                     ...(submit ? { submit } : {}),
                     ...(afterArgs ? { after: afterArgs } : {}),
-                });
+                }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
                 requireFeatureVersion(result, "inputVersion", 1, "Gerçek type_text input için Equinox Browser uzantısının güncel sürümü gerekiyor.");
                 if (afterArgs) {
                     requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Type text after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");

@@ -46,7 +46,7 @@ export function openAssistantSession(directory:string){
     (process.platform==="win32"||(stat.uid===process.getuid?.()&&(stat.mode&0o077)===0));
   const checkDirectory=()=>{
     const stat=fs.lstatSync(directory);
-    if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(directory)!==directory||
+    if(!stat.isDirectory()||stat.isSymbolicLink()||(process.platform==="win32"?path.win32.relative(directory,fs.realpathSync(directory))!=="":fs.realpathSync(directory)!==directory)||
       (process.platform!=="win32"&&(stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)))throw new Error("Unsafe Assistant session directory.");
   };
   let current=empty();

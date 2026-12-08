@@ -151,6 +151,7 @@ export function createMcpToolReplayGuard({
       settledAt: null,
       promise: null,
     };
+    if (exact?.settledAt != null) removeRecord(exact);
     records.add(record);
     byRequest.set(key, record);
 
