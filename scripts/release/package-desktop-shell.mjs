@@ -69,12 +69,13 @@ async function packageDesktopShell({ rootDir, outputDir, target }, identity, rol
     if (identity && process.platform !== platform)
         throw new Error("Managed desktop packaging requires its native build host.");
     const packageJson = JSON.parse(await fs.readFile(path.join(rootDir, "package.json"), "utf8"));
-    // Install uses the manifest range; package exactly the lockfile-resolved
-    // version, then bind it into the signed shell metadata for runtime checks.
+    // The manifest, lockfile and installed Electron must agree on one exact
+    // release. Bind that version into signed shell metadata for runtime checks.
+    const lock = JSON.parse(await fs.readFile(path.join(rootDir, "package-lock.json"), "utf8"));
     const installedElectron = JSON.parse(await fs.readFile(path.join(rootDir, "node_modules", "electron", "package.json"), "utf8"));
     const version = installedElectron.version;
-    if (!String(packageJson.devDependencies?.electron || "").startsWith("^46.") || typeof version !== "string" || !/^46\./u.test(version)) {
-        throw new Error("Desktop build requires a resolved Electron 46 version.");
+    if (typeof version !== "string" || !/^46\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(version) || packageJson.devDependencies?.electron !== version || lock.packages?.["node_modules/electron"]?.version !== version) {
+        throw new Error("Desktop build requires matching pinned Electron 46 manifest, lockfile and installed versions.");
     }
     await fs.mkdir(outputDir, { recursive: true, mode: 0o700 });
     const outputStat = await fs.lstat(outputDir);
