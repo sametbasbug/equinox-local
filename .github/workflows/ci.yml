@@ -53,7 +53,7 @@ concurrency:
 jobs:
   static-checks:
     name: Static and generated source checks
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7.0.1
@@ -64,9 +64,7 @@ jobs:
           node-version: 26.14.0
           cache: npm
       - name: Install analysis dependencies without native postinstall
-        # Linux runs source-only checks, not the desktop application. Retain the
-        # supported OS declaration and select a supported dependency platform.
-        run: npm ci --os=darwin --ignore-scripts --prefer-offline --no-audit --no-fund
+        run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
       - name: Check TypeScript, syntax and generated source parity
         shell: bash
         run: |
