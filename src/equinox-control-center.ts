@@ -4584,7 +4584,7 @@ async function runFullDoctorChecks() {
 const INITIAL_IPC_RETRY_DELAY_MS = 500;
 const INITIAL_IPC_MAX_RETRIES = 120;
 function isTransientStartupIpcError(error: unknown): boolean {
-  return /\b(?:ENOENT|ECONNREFUSED|ECONNRESET)\b/u.test(
+  return /\b(?:ENOENT|ECONNREFUSED|ECONNRESET|EQUINOX_IPC_STARTING)\b/u.test(
     error instanceof Error ? error.message : String(error),
   );
 }

@@ -1430,6 +1430,12 @@ ipcMain.handle("equinox-shell:control-request", async (event, value) => {
     if (!trustedSender(event) || quitting)
         throw new Error("Untrusted desktop control request.");
     const request = value;
+    // The window is deliberately visible while Guardian admits the Windows
+    // runtime. Initial hydration is read-only and must wait for that admission,
+    // not treat the not-yet-configured ACL verifier as a permanent fault.
+    if (process.platform === "win32" && !development && !initializationComplete && !controlLost && runtimeState !== "attention" && request?.path === "/api/v1/health" && (request.method === undefined || request.method === "GET")) {
+        throw new Error("EQUINOX_IPC_STARTING: Windows runtime admission is in progress.");
+    }
     if (request?.path !== "/api/v1/assistant-task")
         return await requestUiControlJson(request);
     const before = embeddedChat?.currentTaskIdentity() ?? null;
