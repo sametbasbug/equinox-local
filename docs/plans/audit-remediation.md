@@ -18,6 +18,9 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 - [ ] S4: current-user CLI discovery ACL and constant-time token checks; inspect named-pipe identity and existing native messaging trust, enforce a practical same-user authenticated boundary without extra user prompts. Bound connections where needed.
 - [ ] Other: close descriptor/path permission races and FIFO blocking; redact secret fields and known credential patterns without masking ordinary paths; verify Brain index target against protected state roots (external volumes remain valid); review auth partition permissions, external link loopback policy and top-level extension sender validation.
 
+- [x] Public HTTP JSON redaction retains field context; opaque response references remain scoped. Brain vault/index protected path checks, auth-header permission policy, top-frame continuation sender and explicit local-link checks.
+- [ ] Finish IPC reader/named-pipe checks and remaining settings-file descriptor/race review; Windows device verification pending.
+
 ## Phase 2: Runtime correctness and speed
 
 - [x] Preserve completed exact scoped MCP request replay within existing TTL; never deduplicate independent requests by argument similarity.
@@ -25,20 +28,25 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 - [x] Fresh Resume restart reconnection window and exact native instance propagation. Do not cancel valid recoverable transitions prematurely.
 - [x] Task Capsule copy-on-write persistence for every mutation, including multi-record/restart paths; no live state promotion before durable write.
 - [x] Goal Reviewer uncertain receipt retirement and restart reconciliation.
-- [ ] Validate complete steering prompt before reservation without unnecessarily shrinking user message limits.
-- [ ] Remove unrelated Chrome MCP reviewer lookup delay while preserving reviewer admission when evidence arrives. Identify transport/provenance rather than treating every unknown request as reviewer.
-- [ ] Bounded owned backend shutdown; global command-history setting applied to all tabs; correct Windows Git/gh executable resolution; WebContents disposal checks and polling lifecycle; Peekaboo permission cache refresh/diagnostics; worker receipt retry/drop behavior with explicit failures; provider stop detection resilient to UI changes.
-- [ ] Review stale timers, quiet maps, native activity reporting, mutation lock waiter cleanup and platform path checks. Keep synchronization scoped to actual shared state.
+- [x] Validate complete steering prompt before reservation without unnecessarily shrinking user message limits.
+- [x] Remove unrelated lookup delay for ordinary workers and reviewer-permitted operations.
+- [ ] For reviewer-restricted operations during an active advisory review, investigate exact request provenance; the shared HTTP transport does not identify an unobserved request as Chrome or native. Retain the existing bounded evidence window until that distinction is reliable.
+- [x] Implement bounded owned backend shutdown; global command-history setting applied to all tabs; correct Windows Git/gh executable resolution; WebContents disposal checks and polling lifecycle; Peekaboo permission cache refresh/diagnostics; worker receipt retry/drop behavior with explicit failures; semantic provider stop detection with the existing geometry fallback. Installed UI validation remains pending.
+- [x] Fix shutdown timers, native activity reporting, process wait timers and abandoned mutation path lock reservations; validate metadata reads through the existing bounded safe reader.
+- [ ] Finish native-tool-activity trailing-slash/retry lifecycle and quiet-map cleanup audit.
 
 ## Phase 3: Retired code and maintenance
 
 - [ ] Trace runtime, packaging, installer, recovery and CLI reachability before removing unused modules and retired Stable/A/B updater, Guardian/WPF, AppKit and workflow execution paths. Preserve necessary signed installed-state audit, ownership helpers, supported legacy settings/data migration and uninstall. Remove obsolete routes and no-op callbacks only with verified callers.
-- [ ] Resolve duplicate translation keys, genuinely unused dependencies, mixed Zod imports, exact prerelease dependency pins and unsafe boundary types. Split oversized files by meaningful ownership where this simplifies maintenance; no wholesale cosmetic rewrite or arbitrary line-count goal.
+- [x] Remove duplicated last-wins translation declarations and unused direct fast-uri dependency (SDK transitive dependency retained), unify Zod imports, pin Electron and PTY prereleases. Retain @types/debug, which is required by the Electron signing declarations in a clean dependency install.
+- [ ] Address unsafe boundary types and extension strict optional/indexed-access findings. Split oversized files by meaningful ownership where this simplifies maintenance; no wholesale cosmetic rewrite or arbitrary line-count goal.
 
 ## Phase 4: Verification and documentation
 
-- [ ] Add existing static/type/generated-source checks to lightweight parallel PR/Main CI, including extension; avoid repeated installs/checks on critical path. No new tests. Verify native builds and actual signed publication; compare CI timings, not estimates.
-- [ ] Synchronize README, security model, architecture, updates, browser, CLI, contributing and historical 8 plan with current implementation. Mark historical material as such, retain useful migration history; update website/factory documentation where applicable.
+- [x] Add existing static/type/generated-source checks to lightweight parallel PR/Main CI, including extension; candidate result requires successful static checks. Clean install with native postinstall disabled passed locally; no new tests.
+- [ ] Verify GitHub native builds, static CI, actual signed publication and compare CI timings.
+- [x] Refresh README, security model, architecture, updates, browser, CLI, contributing and mark the 8 roadmap historical.
+- [ ] Final document reconciliation after retired-code removal; update website/factory documentation if applicable.
 - [ ] Verify Mac source Factory and public Windows installation, browser/IPC/continuity/terminal behavior, configuration preservation, and actual signed Main selector. Clean temporary diagnostic artifacts; squash merge and delete the working branch. Record remaining validation gaps explicitly.
 
 Work is complete only when verified findings are fixed or explicitly justified as not applicable/deferred, and required publication/installed-state checks pass. This plan deliberately does not publish exploit demonstrations or private installation details.
