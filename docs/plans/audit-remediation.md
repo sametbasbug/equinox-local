@@ -12,16 +12,16 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 
 ## Phase 1: Credential and transport boundaries
 
-- [ ] S1: bind credential retention to the actual HTTP authorization scope (origin, authentication type/header, base path, methods, permitted path prefixes and headers). Preserve agent profile management; narrowing or unrelated metadata edits should not require reauthorization. Reject or clear the credential for broadened/changed authority. Invalidate scoped response references when appropriate.
-- [ ] S2: validate attachment URL and every redirect before connecting; bounded redirects and deadline; disallow credentials in URLs and unsafe network targets for attachment imports, including DNS rebinding. Preserve normal public HTTPS downloads; do not ban deliberately configured local HTTP integrations.
+- [x] S1: bind credential retention to the actual HTTP authorization scope (origin, authentication type/header, base path, methods, permitted path prefixes and headers). Preserve agent profile management; narrowing or unrelated metadata edits should not require reauthorization. Reject or clear the credential for broadened/changed authority. Invalidate scoped response references when appropriate.
+- [x] S2: validate attachment URL and every redirect before connecting; bounded redirects and deadline; disallow credentials in URLs and unsafe network targets for attachment imports, including DNS rebinding. Preserve normal public HTTPS downloads; do not ban deliberately configured local HTTP integrations.
 - [ ] S3: consistent Windows path segment validation (ADS, trailing dots/spaces, reserved aliases and case-insensitive protected names) across import/export and filesystem tools. Fail closed for invalid home binding; use os.homedir. Add genuine credential stores to protected roots without blocking normal project content.
 - [ ] S4: current-user CLI discovery ACL and constant-time token checks; inspect named-pipe identity and existing native messaging trust, enforce a practical same-user authenticated boundary without extra user prompts. Bound connections where needed.
 - [ ] Other: close descriptor/path permission races and FIFO blocking; redact secret fields and known credential patterns without masking ordinary paths; verify Brain index target against protected state roots (external volumes remain valid); review auth partition permissions, external link loopback policy and top-level extension sender validation.
 
 ## Phase 2: Runtime correctness and speed
 
-- [ ] Preserve completed exact scoped MCP request replay within existing TTL; never deduplicate independent requests by argument similarity.
-- [ ] Await project-aware handler in error normalization; release failed PTY cleanup promise for retry; keep socket error handling through destroy.
+- [x] Preserve completed exact scoped MCP request replay within existing TTL; never deduplicate independent requests by argument similarity.
+- [x] Await project-aware handler in error normalization; release failed PTY cleanup promise for retry; keep socket error handling through destroy.
 - [ ] Fresh Resume restart reconnection window and exact native instance propagation. Do not cancel valid recoverable transitions prematurely.
 - [ ] Task Capsule copy-on-write persistence for every mutation, including multi-record/restart paths; no live state promotion before durable write.
 - [ ] Goal Reviewer uncertain receipt retirement and restart reconciliation; validate complete steering prompt before reservation without unnecessarily shrinking user message limits.

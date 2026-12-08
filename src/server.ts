@@ -26,6 +26,7 @@ import { createEquinoxLocalToolRegistrar, invocationMetricContext } from "./equi
 import { createEquinoxLocalWorkspaceRuntime } from "./equinox-local-workspace-runtime.js";
 import {
   createProtectedAgentPathChecker,
+  hasUnsafeWindowsPathSegment,
   isSensitiveAgentName,
 } from "./equinox-local-agent-path-policy.js";
 import {
@@ -541,8 +542,8 @@ function checkRequestedPath(relativePath:RuntimeBoundary) {
     throw new Error("Geçersiz dosya yolu.");
   }
 
-  if (path.isAbsolute(relativePath)) {
-    throw new Error("Yalnızca proje köküne göre göreli yollar kullanılabilir.");
+  if (hasUnsafeWindowsPathSegment(relativePath) || path.isAbsolute(relativePath)) {
+    throw new Error("Yalnızca güvenli, proje köküne göre göreli yollar kullanılabilir.");
   }
 
   const parts = path
@@ -551,7 +552,7 @@ function checkRequestedPath(relativePath:RuntimeBoundary) {
     .filter((part) => part && part !== ".");
 
   for (const part of parts) {
-    if (IGNORED_DIRECTORIES.has(part)) {
+    if (IGNORED_DIRECTORIES.has(part.toLowerCase())) {
       throw new Error(`Bu klasöre erişim kapalı: ${part}`);
     }
 
@@ -3173,7 +3174,7 @@ async function prepareGoalReview(taskId:string,continuationId:string):Promise<"w
     task=await save(task,review);
     let children=(await taskCapsuleStore.listWorkers(taskId)).filter((item:RuntimeBoundary)=>item.status==="active"&&item.worker?.reviewer);
     let child=children[0]?await taskCapsuleStore.readInternal(children[0].taskId):null;
-    if(child&&(child.admission?.bridge?.status==="ambiguous"||child.admission?.bridge?.status==="reserved"||child.worker.modelChoice!==task.goal.reviewerModel)){
+    if(child&&(Boolean(child.admission?.lastUncertainBridge)||child.admission?.bridge?.status==="reserved"||child.worker.modelChoice!==task.goal.reviewerModel)){
       await retire(child.taskId);child=null;
     }
     const brief=("Review this saved Goal step. Findings only: correctness, regressions, validation gaps, and recommended corrections. Do not change files or delegate. Return the review in your final reply, without finishing the Task Capsule; the parent makes changes. Start with BLOCKING: only when Goal must pause for a blocking finding.\nGoal: "+String(task.goal.objective).slice(0,550)+"\nReported step evidence:\n"+evidence.slice(0,850)+"\nReferences:\n"+refs.slice(0,420)+inventory.slice(0,500)).slice(0,2400);

@@ -89,7 +89,7 @@ export async function readBoundedNormalFile(filePath: unknown, {
 
   const flags = platform === "win32"
     ? fsConstants.O_RDONLY
-    : fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
+    : fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
   let handle;
   try {
     handle = await fsImpl.open(filePath, flags);

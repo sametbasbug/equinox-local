@@ -23,7 +23,7 @@ import { createMcpToolReplayGuard } from "./mcp-tool-replay-guard.js";
 import { registerInlineRunResource } from "./equinox-inline-run.js";
 import { createEquinoxLocalToolRegistrar, invocationMetricContext } from "./equinox-local-tool-registration.js";
 import { createEquinoxLocalWorkspaceRuntime } from "./equinox-local-workspace-runtime.js";
-import { createProtectedAgentPathChecker, isSensitiveAgentName, } from "./equinox-local-agent-path-policy.js";
+import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName, } from "./equinox-local-agent-path-policy.js";
 import { createTerminalManager, } from "./terminal-manager.js";
 import { registerTerminalTools, } from "./equinox-local-terminal-tools.js";
 import { createProcessManager, } from "./process-manager.js";
@@ -321,15 +321,15 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         if (typeof relativePath !== "string" || relativePath.includes("\0")) {
             throw new Error("Geçersiz dosya yolu.");
         }
-        if (path.isAbsolute(relativePath)) {
-            throw new Error("Yalnızca proje köküne göre göreli yollar kullanılabilir.");
+        if (hasUnsafeWindowsPathSegment(relativePath) || path.isAbsolute(relativePath)) {
+            throw new Error("Yalnızca güvenli, proje köküne göre göreli yollar kullanılabilir.");
         }
         const parts = path
             .normalize(relativePath)
             .split(path.sep)
             .filter((part) => part && part !== ".");
         for (const part of parts) {
-            if (IGNORED_DIRECTORIES.has(part)) {
+            if (IGNORED_DIRECTORIES.has(part.toLowerCase())) {
                 throw new Error(`Bu klasöre erişim kapalı: ${part}`);
             }
             if (isSensitiveName(part)) {
@@ -2745,7 +2745,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             task = await save(task, review);
             let children = (await taskCapsuleStore.listWorkers(taskId)).filter((item) => item.status === "active" && item.worker?.reviewer);
             let child = children[0] ? await taskCapsuleStore.readInternal(children[0].taskId) : null;
-            if (child && (child.admission?.bridge?.status === "ambiguous" || child.admission?.bridge?.status === "reserved" || child.worker.modelChoice !== task.goal.reviewerModel)) {
+            if (child && (Boolean(child.admission?.lastUncertainBridge) || child.admission?.bridge?.status === "reserved" || child.worker.modelChoice !== task.goal.reviewerModel)) {
                 await retire(child.taskId);
                 child = null;
             }

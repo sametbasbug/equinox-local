@@ -248,8 +248,26 @@ function validateCredential(value:unknown):string {
   return value;
 }
 
-function trustIdentity(profile:Profile):string {
+function credentialIdentity(profile:Profile):string {
   return `${profile.origin}\n${profile.auth.type}\n${profile.auth.type === "secret_header" ? profile.auth.headerName : "authorization"}`;
+}
+
+function effectivePrefixes(profile:Profile):string[] {
+  return profile.allowedPathPrefixes.map(prefix=>profile.basePath==="/"?prefix:prefix==="/"?profile.basePath:`${profile.basePath}${prefix}`);
+}
+
+function trustIdentity(profile:Profile):string {
+  return JSON.stringify([credentialIdentity(profile),effectivePrefixes(profile).sort(),[...profile.allowedMethods].sort(),[...profile.allowedAgentHeaders].sort()]);
+}
+
+function canRetainAgentCredential(previous:Profile,next:Profile):boolean {
+  // An agent may narrow authority or edit metadata, but a credential must
+  // not silently gain methods, headers or reachable paths. Compare absolute
+  // request prefixes rather than independent base/relative path strings.
+  return credentialIdentity(previous)===credentialIdentity(next)&&
+    next.allowedMethods.every(method=>previous.allowedMethods.includes(method))&&
+    next.allowedAgentHeaders.every(header=>previous.allowedAgentHeaders.includes(header))&&
+    effectivePrefixes(next).every(prefix=>effectivePrefixes(previous).some(old=>pathAllowed(prefix,old)));
 }
 
 function publicProfile(record:StoredProfile) {
@@ -460,13 +478,13 @@ export async function upsertAuthenticatedHttpProfileFromAgent({profile,responseS
     throw new Error("Agent HTTP profile management is disabled in Equinox Local Control Center.");
   }
   const existing = store.profiles.find((item) => item.id === normalized.id);
-  const preserveCredential = existing && trustIdentity(existing) === trustIdentity(normalized);
+  const preserveCredential = existing && canRetainAgentCredential(existing, normalized);
   const record = {
     ...normalized,
     ...(preserveCredential && existing.credential ? { credential: existing.credential } : {}),
   };
   const next = await writeStore({ ...store, profiles: replaceOrAppendProfile(store, record) }, options);
-  if (existing && !preserveCredential) responseStore?.purgeProfile?.(normalized.id);
+  if (existing && trustIdentity(existing)!==trustIdentity(normalized)) responseStore?.purgeProfile?.(normalized.id);
   return publicProfile(next.profiles.find((item) => item.id === normalized.id)!);
 }
 
@@ -474,13 +492,13 @@ export async function upsertAuthenticatedHttpProfileFromControlCenter({profile,c
   const normalized = validateAuthenticatedHttpProfileInput(profile);
   const store = await readStore(options);
   const existing = store.profiles.find((item) => item.id === normalized.id);
-  const sameTrust = existing && trustIdentity(existing) === trustIdentity(normalized);
+  const sameTrust = existing && credentialIdentity(existing) === credentialIdentity(normalized);
   let nextCredential:string|undefined;
   if (credential !== undefined && credential !== null && credential !== "") nextCredential = validateCredential(credential);
   else if (sameTrust && existing?.credential) nextCredential = existing.credential;
   const record = { ...normalized, ...(nextCredential ? { credential: nextCredential } : {}) };
   const next = await writeStore({ ...store, profiles: replaceOrAppendProfile(store, record) }, options);
-  if (existing && !sameTrust) responseStore?.purgeProfile?.(normalized.id);
+  if (existing && (trustIdentity(existing)!==trustIdentity(normalized)||nextCredential!==existing.credential)) responseStore?.purgeProfile?.(normalized.id);
   return publicProfile(next.profiles.find((item) => item.id === normalized.id)!);
 }
 

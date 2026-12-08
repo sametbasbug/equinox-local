@@ -461,6 +461,8 @@ export function createTerminalManager({ platform = process.platform, arch = proc
                 });
                 if (session.shellExited)
                     finalizeSession(session);
+                else
+                    session.cleanupPromise = null;
                 throw error;
             }
         })();

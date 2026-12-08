@@ -379,6 +379,8 @@ export function createEquinoxBrowserBridge({
     rejectPendingForState(state, reason);
     if (destroy && state.socket && !state.socket.destroyed) {
       state.socket.removeAllListeners();
+      // A pending transport error may arrive after the close is requested.
+      state.socket.on("error", () => {});
       state.socket.destroy();
     }
     emit("disconnected", {

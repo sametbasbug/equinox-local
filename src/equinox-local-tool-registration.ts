@@ -449,7 +449,7 @@ export function createEquinoxLocalToolRegistrar({
         try {
           const context = await resolveContext(project);
           const lockPlan = getMutationLockPlan(mutationScopes, context,handlerInput);
-          return projectContextStorage.run(
+          return await projectContextStorage.run(
             context,
             () => withMutationLockPlan(
               lockPlan,
