@@ -38,8 +38,13 @@ const PRODUCTION_EXTENSION_ORIGIN = "chrome-extension://npdneefcobilfkjlihghjgjn
 const READY_MARKER = ".equinox-agent-browser-ready";
 const AGENT_EXTENSION_ID = "npdneefcobilfkjlihghjgjnknenhfoj";
 const DEFAULT_READY_TIMEOUT_MS = 8_000;
+// A cold Windows PowerShell + CIM query can legitimately exceed five seconds.
+// Use bounded platform-specific deadlines without delaying successful calls.
+const WINDOWS_READY_TIMEOUT_MS = 15_000;
+const WINDOWS_PROCESS_QUERY_TIMEOUT_MS = 10_000;
+const WINDOWS_TREE_STOP_TIMEOUT_MS = 12_000;
 const WINDOWS_CHROME_PROCESS_QUERY = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Select-Object ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
-const WINDOWS_CHROME_PROCESS_QUERY_ATTEMPTS = 3;
+const WINDOWS_CHROME_PROCESS_QUERY_ATTEMPTS = 2;
 const WINDOWS_CHROME_PROCESS_QUERY_RETRY_DELAY_MS = 100;
 const WINDOWS_CHROME_LAUNCH_SCRIPT = "$profileArg = '--user-data-dir=\"' + $env:EQUINOX_AGENT_PROFILE + '\"'; Start-Process -FilePath $env:EQUINOX_AGENT_CHROME -ArgumentList @($profileArg,'--no-first-run','--no-default-browser-check',$env:EQUINOX_AGENT_URL) | Out-Null";
 function errorMessage(error) {
@@ -299,7 +304,7 @@ export async function queryWindowsChromeProcessInventory(execFileAsync, env = pr
     for (let attempt = 1; attempt <= WINDOWS_CHROME_PROCESS_QUERY_ATTEMPTS; attempt += 1) {
         try {
             const { stdout = "" } = await execFileAsync(powershellPath, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_CHROME_PROCESS_QUERY], {
-                timeout: 5_000, maxBuffer: 512 * 1024, windowsHide: true, env,
+                timeout: WINDOWS_PROCESS_QUERY_TIMEOUT_MS, maxBuffer: 512 * 1024, windowsHide: true, env,
             });
             return stdout;
         }
@@ -470,7 +475,7 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
         }
         else if (platform === "win32") {
             const query = `[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='node.exe' OR Name='equinox-browser-native-host.exe' OR Name='cmd.exe'" | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress`;
-            const { stdout = "" } = await execFileAsync(windowsAgentBrowserSystemTool("powershell", env), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query], { timeout: 7000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env });
+            const { stdout = "" } = await execFileAsync(windowsAgentBrowserSystemTool("powershell", env), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query], { timeout: WINDOWS_PROCESS_QUERY_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env });
             const decoded = JSON.parse(String(stdout) || "[]");
             for (const row of (Array.isArray(decoded) ? decoded : [decoded])) {
                 if (row && typeof row === "object")
@@ -544,7 +549,7 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
             signalProcess(pid, "SIGTERM");
         }
         else {
-            const options = { timeout: 5_000, maxBuffer: 64 * 1024, windowsHide: true, env };
+            const options = { timeout: WINDOWS_TREE_STOP_TIMEOUT_MS, maxBuffer: 64 * 1024, windowsHide: true, env };
             const taskkillPath = windowsAgentBrowserSystemTool("taskkill", env);
             const forceExactTree = async () => {
                 const exactPids = await listMainProcessPids();
@@ -600,7 +605,7 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
         throw new Error("Agent Browser güvenli kapanış süresinde tamamen durmadı.");
     }
     let readinessWaiters = 0;
-    async function ensureReady({ timeoutMs = DEFAULT_READY_TIMEOUT_MS } = {}) {
+    async function ensureReady({ timeoutMs = platform === "win32" ? WINDOWS_READY_TIMEOUT_MS : DEFAULT_READY_TIMEOUT_MS } = {}) {
         if (bridge.readyFor(EQUINOX_AGENT_BROWSER_CONTEXT)) {
             await ensurePrivateDirectory(resolvedProfileRoot, { platform });
             await writeReadyMarker(resolvedProfileRoot, { platform });
