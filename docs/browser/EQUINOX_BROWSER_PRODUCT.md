@@ -46,12 +46,10 @@ On the private Mac mini Factory, both **User Browser** and **Agent Browser** loa
 
 ## Native Messaging install / update / uninstall
 
-- Installation order is: install/update Equinox Local first, install its per-user Native Messaging host, then install Equinox Browser from Chrome Web Store (or load the keyed product source during development).
-- `scripts/install-browser-host.sh` copies the host entrypoint and reconnect runtime into `~/Library/Application Support/Equinox Local/`, pins the current Node executable in a small wrapper, and atomically writes the per-user Chrome Native Messaging manifest.
-- The default installer permits only the permanent production origin. Passing explicit extension IDs is reserved for a deliberate migration/rollback window.
-- Re-running the installer is the update path and is idempotent. It replaces only the known Equinox Browser host runtime files/manifest.
-- `scripts/uninstall-browser-host.sh` is idempotent and removes only the known Native Messaging manifest/wrapper/runtime files. It deliberately leaves Equinox Local runtime data and sockets untouched.
-- The Native Messaging manifest is installed at the macOS user level; individual Chrome profiles still need the Equinox Browser extension installed/enabled in that profile.
+- Install or update Equinox Local first; its managed installation registers the per-user Native Messaging host automatically. Then install Equinox Browser from Chrome Web Store (or load the keyed product source during development).
+- The managed host registration permits the permanent production extension origin. The existing verified migration and runtime lifecycle manage any legacy host files.
+- Updating Equinox Local refreshes its owned host registration. Uninstalling Local removes the owned registration and executable files according to the selected data policy.
+- Native Messaging registration is at the OS user level; individual Chrome profiles still need the extension installed and enabled.
 
 ## Agent Browser vs. Your Browser
 

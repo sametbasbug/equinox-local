@@ -81,6 +81,14 @@ const READ_WINDOWS_STARTUP_SCRIPT = [
     "  [Console]::Out.WriteLine('value:' + $hex)",
     "} finally { $key.Dispose() }",
 ].join("; ");
+function windowsRegPath(env = process.env) {
+    const root = env?.SystemRoot || env?.SYSTEMROOT;
+    if (typeof root === "string" && path.win32.isAbsolute(root))
+        return path.win32.join(root, "System32", "reg.exe");
+    if (process.platform !== "win32")
+        return "reg.exe";
+    throw new Error("Windows SystemRoot is unavailable for registry access.");
+}
 function windowsPowerShellPath(env = process.env) {
     const root = env?.SystemRoot || env?.SYSTEMROOT;
     if (typeof root === "string" && path.win32.isAbsolute(root)) {
@@ -290,7 +298,7 @@ export async function unregisterWindowsStartupRegistration({ expectedCommand, ex
     const current = await readImpl({ expectedCommand, execFileImpl, env });
     if (!current.enabled)
         return Object.freeze({ removed: false });
-    await execFileImpl("reg.exe", ["DELETE", WINDOWS_STARTUP_REGISTRY_KEY, "/v", WINDOWS_STARTUP_VALUE_NAME, "/f"], {
+    await execFileImpl(windowsRegPath(env), ["DELETE", WINDOWS_STARTUP_REGISTRY_KEY, "/v", WINDOWS_STARTUP_VALUE_NAME, "/f"], {
         timeout: 5_000, maxBuffer: 64 * 1024, windowsHide: true, env,
     });
     const after = await readImpl({ expectedCommand, execFileImpl, env });

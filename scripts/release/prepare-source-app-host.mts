@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,6 +19,7 @@ import { EQUINOX_LOCAL_NATIVE_APP_SHELL_VERSION } from "../../src/equinox-local-
 import { readSourceRuntimeConfig } from "../../src/equinox-local-source-runtime.js";
 import { readLegacyMacShellPreferences, retainLegacyMacShellPending } from "../../src/equinox-local-macos-installer.js";
 import { requestDesktopUpdateShutdown } from "../../src/equinox-local-desktop-control.js";
+import { equinoxBrowserSocketDirectory } from "../../src/equinox-browser-socket.js";
 import { setTimeout as sleep } from "node:timers/promises";
 
 function shellQuote(value: string): string {
@@ -110,6 +112,44 @@ export function sourceLaunchAgentPlist({ homeDir, label }: { homeDir: string; la
 
 const execFile = promisify(execFileCallback);
 
+// The current backend uses owned Unix sockets, not the retired dashboard
+// TCP port. Refuse a live private endpoint even after its Electron owner has
+// exited; a stale socket with no listener is harmless.
+async function sourceRuntimeSocketBusy(): Promise<boolean> {
+  const directory = equinoxBrowserSocketDirectory({namespace: process.env.EQUINOX_LOCAL_BROWSER_SOCKET_NAMESPACE});
+  const parent = await fs.lstat(directory).catch((error:NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!parent) return false;
+  if (!parent.isDirectory() || parent.isSymbolicLink() || parent.uid !== process.getuid!() || (parent.mode & 0o077) !== 0)
+    throw new Error("Source runtime socket directory is not private.");
+  for (const name of ["cli.sock", "browser.sock"]) {
+    const endpoint = path.join(directory, name);
+    const stat = await fs.lstat(endpoint).catch((error:NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!stat) continue;
+    if (!stat.isSocket() || stat.isSymbolicLink() || stat.uid !== process.getuid!())
+      throw new Error("Source runtime socket is not owned.");
+    const active = await new Promise<boolean>((resolve,reject) => {
+      const socket = net.createConnection(endpoint);
+      const timer = setTimeout(() => finish(true),500);
+      const finish = (value:boolean,error?:Error) => {
+        clearTimeout(timer);
+        socket.destroy();
+        if (error) reject(error); else resolve(value);
+      };
+      socket.once("connect",() => finish(true));
+      socket.once("error",(error:NodeJS.ErrnoException) =>
+        ["ENOENT","ECONNREFUSED"].includes(error.code??"") ? finish(false) : finish(true,error));
+    });
+    if (active) return true;
+  }
+  return false;
+}
+
 async function assertSourceOwnersStopped(homeDir: string, label: string) {
   const options = { timeout: 10_000, maxBuffer: 4 * 1024 * 1024 };
   const executable = equinoxLocalAppExecutablePath(homeDir);
@@ -125,14 +165,7 @@ async function assertSourceOwnersStopped(homeDir: string, label: string) {
     }
     throw new Error("Configured Source or canonical managed job is still loaded; replacement refused.");
   }
-  try {
-    await execFile("/usr/sbin/lsof", ["-nP", "-iTCP:24891", "-sTCP:LISTEN", "-t"], options);
-  } catch (error) {
-    const failure = error as { code?: unknown; stdout?: string; stderr?: string };
-    if (failure.code === 1 && !String(failure.stdout || "").trim() && !String(failure.stderr || "").trim()) return;
-    throw error;
-  }
-  throw new Error("Port 24891 still has a listener; source Electron replacement refused.");
+  if (await sourceRuntimeSocketBusy()) throw new Error("Source runtime IPC is still active; replacement refused.");
 }
 
 async function assertNoManagedPlist(homeDir: string, sourceLabel: string, fsImpl: typeof fs) {
@@ -337,7 +370,7 @@ async function refreshInstalledSourceElectron(expectedSha: string, installedSha:
   if (sha !== expectedSha || branch !== "main" || dirty || root !== repo || role !== "source" || await plist("EquinoxLocalSourceSha") !== installedSha) {
     throw new Error("Factory refresh refused: local main or original installed Source identity changed.");
   }
-  // Let /api/v1/update/apply finish its HTTP response before the owner quits.
+  // Let /api/v1/update/apply finish its private IPC response before the owner quits.
   await sleep(1200);
   await reportPhase("shutdown-request");
   const shutdown = await requestDesktopUpdateShutdown({homeDir:os.homedir()});
@@ -348,17 +381,13 @@ async function refreshInstalledSourceElectron(expectedSha: string, installedSha:
     await reportPhase("waiting-for-owner");
     for (let attempt = 0;attempt < 90;attempt++) {
       const processState = await execFile("/bin/ps",["-p",String(ownerPid),"-o","comm="],{timeout:3000}).then(r=>r.stdout.trim()).catch(()=>"");
-      const portBusy = await execFile("/usr/sbin/lsof",["-nP","-iTCP:24891","-sTCP:LISTEN","-t"],{timeout:5000}).then(r=>Boolean(r.stdout.trim())).catch((error:NodeJS.ErrnoException)=>{
-        if (Number((error as {code?:unknown}).code) === 1) return false;
-        throw error;
-      });
-      if (!processState && !portBusy) { stopped=true; break; }
+      if (!processState && !(await sourceRuntimeSocketBusy())) { stopped=true; break; }
       if (processState && processState !== path.join(appPath,"Contents","MacOS","applet")) {
         throw new Error("Source desktop owner PID identity changed during shutdown.");
       }
       await sleep(1000);
     }
-    if (!stopped) throw new Error("Source desktop or its original port did not stop safely.");
+    if (!stopped) throw new Error("Source desktop or its private runtime IPC did not stop safely.");
     if (await plist("EquinoxLocalSourceSha") !== installedSha) throw new Error("Original installed Source SHA changed before replacement.");
     // The Update button bypasses restart_runtime: synchronize Source Node,
     // tunnel and Peekaboo before rebuilding the exact admitted Source wrapper.

@@ -64,7 +64,10 @@ function calendarOccurrence(input:ZonedScheduleInput,at:number,direction:1|-1):n
   const step=input.repeat==="weekly"?7*day:day;
   const localNow=wallAt(Math.floor(at/1000)*1000,format);
   let index=Math.floor((Math.min(localNow,lastWall-1)-wall)/step);
+  // During a clock fold, wall time may precede an already elapsed occurrence.
+  index-=direction;
   if(direction===1)index=Math.max(0,index);
+  else if(wall+index*step>lastWall)index--;
   for(let i=0;i<8;i++,index+=direction){
     const candidate=wall+index*step;
     if(index<0||candidate>lastWall)return null;

@@ -29,7 +29,7 @@ type Connection={
  socket:net.Socket;id:string|null;lineChunks:Buffer[];lineBytes:number;partialLineTimer:NodeJS.Timeout|null;
  hostInfo:HostInfo|null;extensionInfo:ExtensionInfo|null;connectedAt:string|null;
  authTimer:NodeJS.Timeout|null;authChallenge:{client:string;server:string}|null;authenticated:boolean;
- instanceId:string|null;context:BrowserContext|null;writeQueue:Buffer[];
+ instanceId:string|null;context:BrowserContext|null;identifying:boolean;writeQueue:Buffer[];
  writeQueueBytes:number;writeBlocked:boolean;closed:boolean;
 };
 type Waiter={resolve:(value:unknown)=>void;reject:(reason:Error)=>void;
@@ -42,6 +42,7 @@ type BridgeOptions={
  expectedExtensionIds?:readonly string[];callTimeoutMs?:number;
  recordEvent?:(event:BrowserEvent)=>unknown;
  handleExtensionRequest?:((request:ExtensionRequest)=>Promise<unknown>)|null;
+ identifyHostContext?:(pid:unknown)=>Promise<BrowserContext>;
  maxTransportLineBytes?:number;maxTransportWriteQueueBytes?:number;maxTransportWriteQueueMessages?:number;
  maxConnections?:number;maxPendingCalls?:number;partialLineTimeoutMs?:number;
 };
@@ -197,6 +198,7 @@ export function createEquinoxBrowserBridge({
   callTimeoutMs = 15_000,
   recordEvent = () => {},
   handleExtensionRequest = null,
+  identifyHostContext,
   maxTransportLineBytes = MAX_BRIDGE_LINE_BYTES,
   maxTransportWriteQueueBytes = MAX_BRIDGE_WRITE_QUEUE_BYTES,
   maxTransportWriteQueueMessages = MAX_BRIDGE_WRITE_QUEUE_MESSAGES,
@@ -488,26 +490,12 @@ export function createEquinoxBrowserBridge({
       }));
   }
 
-  function assignContext(state:Connection,reportedContext:unknown):BrowserContext|null {
+  function assignContext(state:Connection,reportedContext:unknown,verified:BrowserContext):BrowserContext|null {
     const normalizedReported = normalizeBrowserContext(reportedContext, { allowUnassigned: true });
-    let context = normalizedReported;
-    let shouldPersist = false;
-
-    if (context === "unassigned") {
-      const expected = consumePairingExpectation();
-      if (expected) {
-        if (!state.instanceId) {
-          throw new Error("Agent Browser pairing requires an Equinox Browser build with per-profile instance identity");
-        }
-        context = expected;
-        shouldPersist = true;
-      } else if (!contexts.has("user")) {
-        context = "user";
-        shouldPersist = Boolean(state.instanceId);
-      } else {
-        return null;
-      }
-    }
+    const context=verified;
+    const shouldPersist=Boolean(state.instanceId)&&normalizedReported!==verified;
+    if(context==="agent"&&!state.instanceId)throw new Error("Agent Browser pairing requires per-profile instance identity");
+    if(context==="user"&&normalizedReported==="unassigned"&&contexts.has("user")&&contexts.get("user")?.instanceId!==state.instanceId)return null;
 
     const existing = contexts.get(context);
     if (existing && existing !== state) {
@@ -572,7 +560,7 @@ export function createEquinoxBrowserBridge({
     }
   }
 
-  function handleExtensionMessage(state:Connection,message:JsonObject):void {
+  async function handleExtensionMessage(state:Connection,message:JsonObject):Promise<void> {
     if (message?.type === "extension.hello") {
       if (!expectedExtensionIdSet.has(message.extensionId)) {
         clearConnection(state, `Unexpected extension id: ${message.extensionId || "unknown"}`);
@@ -583,10 +571,14 @@ export function createEquinoxBrowserBridge({
         return;
       }
 
+      if(state.identifying||state.extensionInfo)return;
+      state.identifying=true;
       try {
         state.instanceId = normalizeInstanceId(message.instanceId);
         const reportedContext = message.browserContext ?? "unassigned";
-        const assignedContext = assignContext(state, reportedContext);
+        const verified=identifyHostContext?await identifyHostContext(state.hostInfo.pid):"user";
+        if(state.closed)return;
+        const assignedContext = assignContext(state, reportedContext,verified);
         state.id = randomUUID();
         state.extensionInfo = {
           extensionId: message.extensionId,
@@ -696,6 +688,8 @@ export function createEquinoxBrowserBridge({
     } else waiter.reject(new Error(message.error?.message || message.error || "Browser command failed"));
   }
 
+  const maxUnauthenticatedConnections = Math.min(4, maxConnections);
+
   function handleHostLine(state:Connection,line:string):void {
     if (!line.trim()) return;
     let message;
@@ -715,6 +709,11 @@ export function createEquinoxBrowserBridge({
       const challenge=state.authChallenge;
       if(message?.type!=="host.hello"||!challenge||!matchesBrowserPipeProof(message.proof,browserPipeProof(pipeSession.secret,"client",challenge.client,challenge.server))){
         clearConnection(state,"Native host session authentication failed");return;
+      }
+      // Unauthenticated handshakes have a separate small budget. They
+      // cannot consume the slots reserved for authenticated native hosts.
+      if([...connections].filter(connection=>connection.authenticated).length>=maxConnections){
+        clearConnection(state,"Authenticated native host connection budget exceeded");return;
       }
       state.authenticated=true;state.authChallenge=null;
       if(state.authTimer)clearTimeout(state.authTimer);state.authTimer=null;
@@ -740,12 +739,16 @@ export function createEquinoxBrowserBridge({
     }
 
     if (message?.type === "extension.message") {
-      handleExtensionMessage(state, message.message);
+      void handleExtensionMessage(state, message.message).catch(error=>clearConnection(state,errorMessage(error)));
     }
   }
 
   function attachHost(socket:net.Socket):void {
-    if (connections.size >= maxConnections) {
+    const connectionBudgetExceeded = pipeSession
+      ? connections.size >= maxConnections + maxUnauthenticatedConnections ||
+        [...connections].filter(connection => !connection.authenticated).length >= maxUnauthenticatedConnections
+      : connections.size >= maxConnections;
+    if (connectionBudgetExceeded) {
       socket.destroy();
       emit("connection_rejected", { reason: "connection budget exceeded" });
       return;
@@ -762,6 +765,7 @@ export function createEquinoxBrowserBridge({
       connectedAt: null,
       instanceId: null,
       context: null,
+      identifying:false,
       writeQueue: [],
       writeQueueBytes: 0,
       writeBlocked: false,

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { isCanonicalPrivateDirectoryPath } from "./private-directory.js";
 const MAX_ITEMS = 240;
 const MAX_BYTES = 3 * 1024 * 1024;
 const MAX_AGE = 30 * 24 * 60 * 60_000;
@@ -51,7 +52,7 @@ export function createNativeActivityHistory(directory, initialEnabled) {
     }
     let records = [];
     const privateDirectory = () => {
-        if (fs.realpathSync(directory) !== directory)
+        if (!isCanonicalPrivateDirectoryPath(directory))
             throw new Error("Unsafe history directory.");
         const stat = fs.lstatSync(directory);
         if (!stat.isDirectory() || stat.isSymbolicLink() || (process.platform !== "win32" &&

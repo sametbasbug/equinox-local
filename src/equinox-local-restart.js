@@ -1,3 +1,4 @@
+import os from "node:os";
 import { spawn as spawnChild } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -95,7 +96,7 @@ export async function scheduleSourceCheckoutRestart({ fsImpl = fs, pathImpl = pa
     return Object.freeze({
         scheduled: true,
         scriptPath,
-        logPath: pathImpl.join(processImpl.env.TMPDIR ?? "/tmp", "equinox-local-restart.log"),
+        logPath: pathImpl.join(sourceRestartEnv.HOME ?? os.homedir(), "Library", "Logs", "Equinox Local Source Restart", "equinox-local-restart.log"),
     });
 }
 export function registerRestartRuntimeTool({ registerTextTool, installation, scheduleManagedRestart = scheduleEquinoxLocalRestart, scheduleSourceRestart = scheduleSourceCheckoutRestart, sourceModuleUrl = import.meta.url, fsImpl = fs, pathImpl = path, processImpl = process, markRestartPending = () => { }, beforeRestart = async () => { }, restartFailed = async () => { }, textResult, errorResult, }) {

@@ -1,3 +1,4 @@
+import os from "node:os";
 import { spawn as spawnChild } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -157,7 +158,8 @@ export async function scheduleSourceCheckoutRestart({
     scheduled: true,
     scriptPath,
     logPath: pathImpl.join(
-      processImpl.env.TMPDIR ?? "/tmp",
+      sourceRestartEnv.HOME ?? os.homedir(),
+      "Library", "Logs", "Equinox Local Source Restart",
       "equinox-local-restart.log",
     ),
   });

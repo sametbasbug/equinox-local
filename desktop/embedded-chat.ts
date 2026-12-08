@@ -2095,7 +2095,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     if (permission === "fileSystem") {
       const request = details as Electron.FilesystemPermissionRequest;
       const file = request.filePath;
-      if (request.fileAccessType !== "writable" || request.isDirectory ||
+      if (win.isDestroyed() || providerContents.isDestroyed() || request.fileAccessType !== "writable" || request.isDirectory ||
           !file || !path.isAbsolute(file)) { reply(false); return; }
       if (approvedFileWrites.has(file)) { reply(true); return; }
       // Chromium's File System Access API has its own permission gate,

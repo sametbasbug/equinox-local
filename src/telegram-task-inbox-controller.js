@@ -721,7 +721,7 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
         for (let index = 0; index < tasks.length; index += 1) {
             const task = tasks[index];
             const routeId = ("q-" + randomId() + "-" + index).toLowerCase().replace(/[^a-z0-9-]/gu, "").slice(0, 40);
-            const label = String(task.title || task.taskId).slice(0, 54);
+            const label = String(task.title || task.taskId).replace(/[\r\n\0]+/gu, " ").trim().slice(0, 54) || task.taskId;
             rows.push([{ text: "🛠 " + label, callbackData: "eqx:q:" + routeId }]);
             choices.push({ routeId, kind: "task", target: task.taskId, label });
         }
@@ -869,16 +869,26 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
         action.reason = reason;
         await persist();
     };
+    const notifyAttachmentFailure = async (action, error) => {
+        const reason = errorMessage(error).slice(0, 180);
+        await settleAction(action, "done", `attachment_download_failed:${reason}`);
+        await sendMessage({ message: "⚠️ Attachment could not be downloaded. Please resend the message or attachment. Other messages can still be processed." }).catch(() => { });
+    };
     const processReply = async (item, mapping) => {
-        const attachments = [];
-        if (item.attachment) {
-            const downloaded = await downloadAttachment({ updateId: item.updateId, attachment: item.attachment });
-            attachments.push(downloaded);
-        }
         const action = await reserveAction(item, mapping, "reply");
         if (action.status !== "processing")
             return action.status;
         try {
+            const attachments = [];
+            if (item.attachment) {
+                try {
+                    attachments.push(await downloadAttachment({ updateId: item.updateId, attachment: item.attachment }));
+                }
+                catch (error) {
+                    await notifyAttachmentFailure(action, error);
+                    return "done";
+                }
+            }
             const inputText = item.text || (attachments[0] ? `Telegram ${attachments[0].kind} attached: ${attachments[0].fileName}` : "Telegram reply received.");
             const task = await store.queueHumanInput({
                 taskId: mapping.taskId,
@@ -1292,13 +1302,20 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
             await settleAction(action, "done", `chat_turn_${blockedStatus}`);
             return "done";
         }
-        let downloadedAttachment = null;
-        if (item.attachment)
-            downloadedAttachment = await downloadAttachment({ updateId: item.updateId, attachment: item.attachment });
         const action = await reserveAction(item, null, "chat:send");
         if (action.status !== "processing")
             return action.status;
         try {
+            let downloadedAttachment = null;
+            if (item.attachment) {
+                try {
+                    downloadedAttachment = await downloadAttachment({ updateId: item.updateId, attachment: item.attachment });
+                }
+                catch (error) {
+                    await notifyAttachmentFailure(action, error);
+                    return "done";
+                }
+            }
             const text = typeof item.text === "string" ? item.text.trim() : "";
             if (!text && !downloadedAttachment) {
                 await sendMessage({ message: "Send a text message or one attachment for Chat Bridge, or reply to a task card for task-specific input." });
@@ -1382,12 +1399,15 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
         }
     };
     const bridgeTelegramText = (response) => {
-        const text = String(response.text || "").trim();
-        if (!response.truncated)
-            return text;
+        const text = String(response.text || "").replace(/\0/gu, "").trim();
+        const mediaNotice = response.hasRichMedia === true ? "[ChatGPT included media. Open the bound conversation to view it.]" : "";
+        const combined = [text, mediaNotice].filter(Boolean).join("\n\n") || "[ChatGPT returned no text.]";
+        const chars = [...combined];
+        if (!response.truncated && chars.length <= 12_000)
+            return combined;
         const suffix = "\n\n[ChatGPT response truncated at the 12,000-character bridge limit.]";
-        const keep = Math.max(1, 12_000 - [...suffix].length);
-        return `${[...text].slice(0, keep).join("")}${suffix}`;
+        const keep = 12_000 - [...suffix].length;
+        return `${chars.slice(0, keep).join("")}${suffix}`;
     };
     const processChatBridgeResponse = async () => {
         await initialize();
@@ -1554,7 +1574,11 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
                     await editCard({ messageId: control.messageId, text: "🔄 Equinox Local restart requested. The connection may disconnect briefly.", keyboard: null });
                     if (item.callbackQueryId)
                         await answerCallback({ callbackQueryId: item.callbackQueryId, text: "Restart requested." });
+                    // Persist the acknowledged dispatch intent before the runtime can
+                    // disappear. A failed scheduling call is still recorded below.
+                    await settleAction(action, "done", "restart_requested");
                     await requestRestart();
+                    return "done";
                 }
             }
             await settleAction(action, "done");
@@ -1707,7 +1731,8 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
                 }
                 catch (error) {
                     emit({ component: "telegram-task-inbox", type: "telegram.poll_failed", severity: "warn", status: "failed", message: "Telegram task inbox poll failed.", details: { error: errorMessage(error).slice(0, 240) } });
-                    backoffMs = Math.min(MAX_BACKOFF_MS, Math.max(pollMs, backoffMs * 2));
+                    const retryAfterMs = error?.retryAfterMs ?? 0;
+                    backoffMs = Math.max(retryAfterMs, Math.min(MAX_BACKOFF_MS, Math.max(pollMs, backoffMs * 2)));
                 }
                 finally {
                     schedule(backoffMs);
@@ -1756,7 +1781,13 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
     return Object.freeze({
         initialize: () => serialize(initialize),
         start: () => serialize(start),
-        shutdown: () => serialize(shutdown),
+        shutdown: () => {
+            stopped = true;
+            if (timer)
+                clearTimeoutImpl(timer);
+            timer = null;
+            return serialize(shutdown);
+        },
         reset: (options) => serialize(() => reset(options)),
         cycle: () => serialize(cycle),
         syncTasks: () => serialize(syncTasks),

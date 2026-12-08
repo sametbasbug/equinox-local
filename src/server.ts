@@ -936,6 +936,12 @@ const toolRegistrar:RuntimeBoundary = createEquinoxLocalToolRegistrar({
     // Canonical known operation only; no schema serialization or caller data.
     return capabilityRegistry.metricOperation(operation,domains[name])??name;
   },
+  resolveReplayReadOnly: (name:string,input:RuntimeBoundary) => {
+    const domains:Record<string,string>={runtime_call:"runtime",files_call:"files",browser_call:"browser",integrations_call:"integrations"};
+    if(!Object.hasOwn(domains,name)||typeof input?.operation!=="string")return false;
+    try{return capabilityRegistry.directDefinition(domains[name],input.operation).annotations?.readOnlyHint===true;}
+    catch{return false;}
+  },
   authorizeMcpInvocation:authorizeAgentInvocation,
   onInvocationStart: beginLiveInvocation,
   onInvocation: (metric:RuntimeBoundary) => runtimeObservability.record({
@@ -1591,6 +1597,17 @@ async function resolveBrowserUploadFile(
     );
   }
 
+  checkRequestedPath(path.relative(context.rootRealPath, realCandidate));
+  // The public default Workspace is an intentional file root inside app data,
+  // not a credential root. Never exempt aliases or the surrounding state tree.
+  const defaultWorkspace = path.join(runtimePlatformPaths.appDataRoot, "workspace");
+  const managedWorkspace = context.configured && context.id === WORKSPACE_PROJECT_ID
+    && path.relative(defaultWorkspace, context.rootRealPath) === ""
+    && path.relative(workflowRuntimePaths.workspace.rootRealPath, context.rootRealPath) === "";
+  if (!managedWorkspace) {
+    assertNotProtectedAgentPath(candidate);
+    assertNotProtectedAgentPath(realCandidate);
+  }
   return Object.freeze({
     rootId,
     absolutePath: realCandidate,
@@ -1609,6 +1626,7 @@ const equinoxBrowserIpc = equinoxBrowserIpcEndpoint({
 });
 const equinoxBrowserBridge:RuntimeBoundary = createEquinoxBrowserBridge({
   bridgeEndpoint: equinoxBrowserIpc,
+  identifyHostContext:pid=>equinoxAgentBrowser.identifyHostContext(pid),
   recordEvent: recordRuntimeEvent,
   handleExtensionRequest: async ({ context, method, args }) => {
     if (method !== "agent_browser.open") {
@@ -2211,6 +2229,11 @@ const telegramTaskInboxController:RuntimeBoundary = createTelegramTaskInboxContr
     };
   },
   getAgentActivity: async () => {
+    // Typing is a presence indicator, not request ownership attribution.
+    // All fresh native views count, including background Assistant tabs.
+    if (nativeChatChannel.views().some(view => view.state.generationActive)) {
+      return { working: true };
+    }
     const budget = await turnBudgetController.refreshSnapshot();
     return { working: budget?.active?.source === "browser"||budget?.active?.source==="native", startedAt: budget?.active?.startedAt ?? null };
   },
@@ -3590,6 +3613,25 @@ const desktopCapabilityProvider = registerDesktopGatewayTools(({
   desktopBridge,
   desktopLabel,
   desktopScreenshotRoot: workflowRuntimePaths.desktopScreenshotRoot,
+  authorizeFilePath: async (candidate:string, realCandidate:string) => {
+    const workspace = workflowRuntimePaths.workspace.rootRealPath;
+    const defaultWorkspace = path.join(runtimePlatformPaths.appDataRoot, "workspace");
+    for (const target of [candidate, realCandidate]) {
+      if (!path.isAbsolute(target) || target === path.parse(target).root) throw new Error("Desktop file path must identify a file or folder.");
+      checkRequestedPath(path.relative(path.parse(target).root, target));
+      if (!(path.relative(defaultWorkspace, workspace) === "" && isPathInsideRoot(workspace, target))) {
+        assertNotProtectedAgentPath(target);
+      }
+    }
+    if (!FULL_FILE_ACCESS) {
+      const roots = await Promise.all(FILE_ROOT_IDS.map(async id => {
+        try { return (await resolveFileRootContext(id)).rootRealPath; } catch { return null; }
+      }));
+      if (!roots.some(root => root !== null && isPathInsideRoot(root, candidate) && isPathInsideRoot(root, realCandidate))) {
+        throw new Error("Desktop file path is outside the configured Selected Agent Access roots.");
+      }
+    }
+  },
   withMutationLocks,
   normalizeChromeToolResult,
   extractTextContent,

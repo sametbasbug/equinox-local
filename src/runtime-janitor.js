@@ -428,7 +428,7 @@ export function createRuntimeJanitor({ rootDir, workspaceRoot, workflowRoot, vis
                     throw error;
             }
             for (const entry of entries) {
-                if (entry.isDirectory() && /^[a-z0-9_]+$/u.test(entry.name))
+                if (entry.isDirectory() && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(entry.name))
                     projects.add(entry.name);
             }
         }

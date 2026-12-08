@@ -149,7 +149,7 @@ export function recoveryReceipt(result, operation) {
         return;
     }
 }
-function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplayGuard, authorizeMcpInvocation, errorResult, onInvocation, onInvocationStart, resolveMetricOperation, hasOutputSchema = false, }) {
+function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplayGuard, authorizeMcpInvocation, errorResult, onInvocation, onInvocationStart, resolveMetricOperation, resolveReplayReadOnly, hasOutputSchema = false, }) {
     if (!exposeToMcp)
         return handler;
     return async (...args) => {
@@ -166,6 +166,7 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
             toolName: name,
             input: args[0],
             extra: args[1],
+            readOnly: readOnly || resolveReplayReadOnly?.(name, args[0]) === true,
             invoke: async () => invocationMetricContext.run({ providerRequestId }, async () => {
                 const started = performance.now();
                 let outcome = "uncertain";
@@ -231,7 +232,7 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
         });
     };
 }
-export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, authorizeMcpInvocation, onInvocation, onInvocationStart, resolveMetricOperation, } = {}) {
+export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, authorizeMcpInvocation, onInvocation, onInvocationStart, resolveMetricOperation, resolveReplayReadOnly, } = {}) {
     let registeredToolCount = 0;
     const publishedTools = new Map();
     let publicationUnsupported = false;
@@ -354,6 +355,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             onInvocation,
             onInvocationStart,
             resolveMetricOperation,
+            resolveReplayReadOnly,
             hasOutputSchema: Boolean(registeredConfig.outputSchema),
         });
         return registerBoundary({
@@ -398,6 +400,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             onInvocation,
             onInvocationStart,
             resolveMetricOperation,
+            resolveReplayReadOnly,
             hasOutputSchema: Boolean(config.outputSchema),
         });
         return registerBoundary({

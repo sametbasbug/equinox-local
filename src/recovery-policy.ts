@@ -276,9 +276,11 @@ export function createRecoveryPolicyController({
     }, null, 2) + "\n";
     const operation = async () => {
       const temporary = `${statePath}.${process.pid}.${randomId()}.tmp`;
-      await fs.writeFile(temporary, snapshot, { mode: 0o600 });
-      await fs.rename(temporary, statePath);
-      await fs.chmod(statePath, 0o600).catch(() => {});
+      try {
+        await fs.writeFile(temporary, snapshot, { mode: 0o600, flag: "wx" });
+        await fs.rename(temporary, statePath);
+        await fs.chmod(statePath, 0o600).catch(() => {});
+      } finally { await fs.rm(temporary,{force:true}).catch(()=>{}); }
     };
     const pending = writeTail.then(operation, operation);
     writeTail = pending.then(() => undefined, () => undefined);
@@ -684,9 +686,8 @@ export function createRecoveryPolicyController({
   const shutdown = async ({ timeoutMs = 5_000 }:{timeoutMs?:number} = {}):Promise<void> => {
     stopping = true;
     const jobs = [...activeJobs.values()].map((entry) => entry.promise);
-    if (jobs.length === 0) return;
     await Promise.race([
-      Promise.allSettled(jobs),
+      Promise.allSettled(jobs).then(()=>writeTail),
       delay(timeoutMs),
     ]).catch(() => {});
   };

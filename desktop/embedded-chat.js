@@ -2217,7 +2217,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
         if (permission === "fileSystem") {
             const request = details;
             const file = request.filePath;
-            if (request.fileAccessType !== "writable" || request.isDirectory ||
+            if (win.isDestroyed() || providerContents.isDestroyed() || request.fileAccessType !== "writable" || request.isDirectory ||
                 !file || !path.isAbsolute(file)) {
                 reply(false);
                 return;

@@ -308,7 +308,7 @@ export function createTelegramChatBridgeController({ browserBridge, agentControl
       throw taskChatNotStarted("New Chat needs two to four distinct, bounded local files.");
     if(files&&(file||tool))throw taskChatNotStarted("New Chat cannot combine file batches with a tool or single file.");
     const attachments=files??(file?[file]:[]);
-    const prompt = initialMessage ?? `Start task ${taskId} from checkpoint ${checkpointRevision}. Read the latest Task Capsule from Equinox Local and carry out its objective.`;
+    const prompt = initialMessage?.trim() || `Start task ${taskId} from checkpoint ${checkpointRevision}. Read the latest Task Capsule from Equinox Local and carry out its objective.`;
 
     try{agentControl.assertMutationAllowed("telegram_task_chat_create");}catch(error){throw taskChatNotStarted(errorMessage(error));}
     const bridgeSnapshot = browserBridge.snapshot();

@@ -10,6 +10,7 @@ import { CONTROL_DOCUMENT_ORIGIN } from "./control-assets.js";
 export const CONTROL_ORIGIN = CONTROL_DOCUMENT_ORIGIN;
 const execFile = promisify(execFileCallback);
 let admittedAclHelper = null;
+let developmentAclVerifier = null;
 let aclAdmission = null;
 // Set only by the signed installed-runtime admission in Electron main.
 export function configurePrivateControlAclHelper(helper) {
@@ -22,18 +23,28 @@ export function configurePrivateControlAclHelper(helper) {
         aclAdmission = null;
     }
 }
+export function configureDevelopmentControlAclVerifier(verify) {
+    if (process.platform !== "win32")
+        return;
+    if (admittedAclHelper)
+        throw new Error("Cannot replace signed IPC ACL admission with a development verifier.");
+    developmentAclVerifier = verify;
+    aclAdmission = null;
+}
 function descriptorIdentity(stat) { return JSON.stringify([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, stat.nlink]); }
 async function verifyDescriptorAcl(file, stat) {
-    if (!admittedAclHelper)
-        throw new Error("Admitted Windows IPC ACL verifier is unavailable.");
+    if (!admittedAclHelper && !developmentAclVerifier)
+        throw new Error("EQUINOX_IPC_STARTING: Windows IPC ACL admission is not ready.");
     const identity = descriptorIdentity(stat);
     if (aclAdmission?.identity === identity && Date.now() < aclAdmission.until)
         return aclAdmission.promise;
     const helper = admittedAclHelper;
     const entry = { identity, until: Date.now() + 30_000, promise: Promise.resolve() };
     entry.promise = (async () => {
-        const result = await execFile(helper, ["--verify-private-state", file, "file"], { windowsHide: true, timeout: 5000, maxBuffer: 4096 });
-        if (JSON.parse(result.stdout)?.safe !== true)
+        const safe = helper
+            ? JSON.parse((await execFile(helper, ["--verify-private-state", file, "file"], { windowsHide: true, timeout: 5000, maxBuffer: 4096 })).stdout)?.safe === true
+            : await developmentAclVerifier(file);
+        if (!safe)
             throw new Error("Desktop control IPC descriptor ACL is not private.");
         if (descriptorIdentity(await fs.lstat(file)) !== identity)
             throw new Error("Desktop control IPC descriptor changed during ACL admission.");

@@ -4250,7 +4250,10 @@ async function refreshAssistantTaskPanel(){
     if(epoch===assistantTaskEpoch&&!$("assistant-task-panel").hidden&&!document.hidden)renderAssistantTaskPanel(result.panel);
   }catch{
     if(epoch===assistantTaskEpoch&&!$("assistant-task-panel").hidden){renderAssistantTaskPanel(null);setText("assistant-task-empty","Task panel is temporarily unavailable.");}
-  }finally{assistantTaskBusy=false;}
+  }finally{
+    assistantTaskBusy=false;
+    if(epoch!==assistantTaskEpoch&&!$("assistant-task-panel").hidden)void refreshAssistantTaskPanel();
+  }
 }
 function invalidateAssistantTaskPanel(){
   ++assistantTaskEpoch;

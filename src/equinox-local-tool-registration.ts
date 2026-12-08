@@ -29,6 +29,7 @@ type ReplayGuard = {
     toolName: string;
     input: unknown;
     extra: unknown;
+    readOnly?: boolean;
     invoke: () => unknown | Promise<unknown>;
   }) => unknown | Promise<unknown>;
 };
@@ -61,6 +62,7 @@ type RegistrarDependencies = {
   onInvocation?: (metric:InvocationMetric)=>unknown;
   onInvocationStart?: (entry:Pick<InvocationMetric,"tool"|"operation">)=>void|(()=>void);
   resolveMetricOperation?: (name:string,input:unknown)=>string;
+  resolveReplayReadOnly?: (name:string,input:unknown)=>boolean;
 };
 type GuardedOptions = {
   name: string;
@@ -85,6 +87,7 @@ type McpBoundaryOptions = {
   onInvocation?: RegistrarDependencies["onInvocation"];
   onInvocationStart?: RegistrarDependencies["onInvocationStart"];
   resolveMetricOperation?: RegistrarDependencies["resolveMetricOperation"];
+  resolveReplayReadOnly?: RegistrarDependencies["resolveReplayReadOnly"];
   hasOutputSchema?:boolean;
 };
 type RegisterBoundaryOptions = {
@@ -245,6 +248,7 @@ function wrapAtMcpBoundary({
   onInvocation,
   onInvocationStart,
   resolveMetricOperation,
+  resolveReplayReadOnly,
   hasOutputSchema=false,
 }: McpBoundaryOptions): InvocationHandler {
   if (!exposeToMcp) return handler;
@@ -258,6 +262,7 @@ function wrapAtMcpBoundary({
     toolName: name,
     input: args[0],
     extra: args[1],
+    readOnly: readOnly || resolveReplayReadOnly?.(name,args[0]) === true,
     invoke: async () => invocationMetricContext.run({providerRequestId},async()=>{
       const started=performance.now();
       let outcome:InvocationMetric["outcome"]="uncertain";
@@ -323,6 +328,7 @@ export function createEquinoxLocalToolRegistrar({
   onInvocation,
   onInvocationStart,
   resolveMetricOperation,
+  resolveReplayReadOnly,
 }: RegistrarDependencies = {} as RegistrarDependencies) {
   let registeredToolCount = 0;
   const publishedTools=new Map<string,unknown>();
@@ -472,6 +478,7 @@ export function createEquinoxLocalToolRegistrar({
       onInvocation,
       onInvocationStart,
       resolveMetricOperation,
+      resolveReplayReadOnly,
       hasOutputSchema:Boolean(registeredConfig.outputSchema),
     });
 
@@ -517,6 +524,7 @@ export function createEquinoxLocalToolRegistrar({
       onInvocation,
       onInvocationStart,
       resolveMetricOperation,
+      resolveReplayReadOnly,
       hasOutputSchema:Boolean(config.outputSchema),
     });
 

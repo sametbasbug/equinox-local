@@ -1,6 +1,6 @@
 import path from "node:path";
 import { readEquinoxLocalMainNativePointer } from "./equinox-local-main-native-state.js";
-import { readEquinoxLocalHealthStatus } from "./equinox-local-health-status.js";
+import { readEquinoxLocalPrivateStatus } from "./equinox-local-ipc-status.js";
 const HEALTH_ATTEMPTS = 40;
 const FRESH_WINDOWS_NATIVE_HEALTH_ATTEMPTS = 180;
 const HEALTH_DELAY_MS = 500;
@@ -8,7 +8,7 @@ const errorMessage = (error) => error instanceof Error ? error.message : String(
 // Direct signed Main installations have no Git checkout. Their health gate
 // must bind the immutable native-store pointer to the RESPONDING process; a
 // healthy old A process at the same manually displayed version is not enough.
-export async function waitForExactNativeMainHealth({ transactionRoot, sourceSha, target, version, runtimeContractSha256, fetchImpl = globalThis.fetch, readNativePointerImpl = readEquinoxLocalMainNativePointer, sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), attempts = HEALTH_ATTEMPTS, }) {
+export async function waitForExactNativeMainHealth({ transactionRoot, sourceSha, target, version, runtimeContractSha256, readStatusImpl = readEquinoxLocalPrivateStatus, readNativePointerImpl = readEquinoxLocalMainNativePointer, sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), attempts = HEALTH_ATTEMPTS, }) {
     if (typeof transactionRoot !== "string" || !path.isAbsolute(transactionRoot) ||
         path.resolve(transactionRoot) !== transactionRoot ||
         !/^[a-f0-9]{40}$/u.test(sourceSha) ||
@@ -28,7 +28,7 @@ export async function waitForExactNativeMainHealth({ transactionRoot, sourceSha,
     let lastError = null;
     for (let attempt = 0; attempt < attempts; attempt++) {
         try {
-            const result = await readEquinoxLocalHealthStatus(fetchImpl);
+            const result = await readStatusImpl();
             const observed = result?.status;
             const installed = observed?.installation;
             if (observed?.health?.state === "HEALTHY" &&

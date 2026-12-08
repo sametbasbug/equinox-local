@@ -214,8 +214,7 @@ async function hasInstalledAgentExtension(profileRoot) {
 }
 async function writeReadyMarker(profileRoot, { platform = process.platform } = {}) {
     const marker = path.join(profileRoot, READY_MARKER);
-    const temporary = path.join(profileRoot, `${READY_MARKER}.tmp`);
-    await fs.rm(temporary, { force: true }).catch(() => { });
+    const temporary = path.join(profileRoot, `${READY_MARKER}.${randomBytes(8).toString("hex")}.tmp`);
     try {
         await fs.writeFile(temporary, "ready\n", { flag: "wx", mode: 0o600 });
         await fs.rename(temporary, marker);
@@ -313,6 +312,13 @@ export async function queryWindowsChromeProcessInventory(execFileAsync, env = pr
     }
     throw lastError;
 }
+function windowsChromeProfileFlag(command) {
+    // Preserve quoted argument boundaries, including Chrome's
+    // --user-data-dir="path with spaces" spelling.
+    const args = command.match(/(?:[^\s"]+|"[^"]*")+/gu) ?? [];
+    return args.map(arg => arg.replaceAll('"', "").toLowerCase())
+        .findLast(arg => arg.startsWith("--user-data-dir="));
+}
 export function parseWindowsAgentBrowserMainPids(jsonOutput, profileRoot, chromePath) {
     const normalizedProfile = requireAbsoluteForPlatform(profileRoot, "win32", "Agent Browser profil kökü").toLowerCase();
     const normalizedChrome = requireAbsoluteForPlatform(chromePath, "win32", "Chrome executable").toLowerCase();
@@ -330,8 +336,8 @@ export function parseWindowsAgentBrowserMainPids(jsonOutput, profileRoot, chrome
     return rows.filter((row) => row && typeof row === "object")
         .filter((row) => typeof row.ExecutablePath === "string" && path.win32.normalize(row.ExecutablePath).toLowerCase() === normalizedChrome)
         .filter((row) => {
-        const command = String(row.CommandLine || "").replaceAll('"', "").toLowerCase();
-        return command.includes(profileFlag) && !/(?:^|\s)--type=/u.test(command);
+        const command = String(row.CommandLine || "");
+        return windowsChromeProfileFlag(command) === profileFlag && !/(?:^|\s)--type=/u.test(command);
     })
         .map((row) => Number(row.ProcessId))
         .filter((pid) => Number.isInteger(pid) && pid > 1);
@@ -369,7 +375,17 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
         lastChromePath = chromePath;
         return chromePath;
     }
-    async function launch({ setup = false } = {}) {
+    let launchInFlight = null;
+    function launch(options = {}) {
+        if (launchInFlight)
+            return launchInFlight;
+        const operation = launchOnce(options);
+        launchInFlight = operation;
+        void operation.finally(() => { if (launchInFlight === operation)
+            launchInFlight = null; }).catch(() => { });
+        return operation;
+    }
+    async function launchOnce({ setup = false } = {}) {
         if (!supportedPlatform(platform))
             throw new Error("Agent Browser bu platformda desteklenmiyor.");
         await ensurePrivateDirectory(resolvedProfileRoot, { platform });
@@ -413,17 +429,87 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
             throw new Error(`Agent Browser başlatılamadı: ${lastLaunchError}`);
         }
     }
+    async function readMacProfileLockPid() {
+        const lock = await fs.readlink(path.join(resolvedProfileRoot, "SingletonLock")).catch((error) => {
+            if (error.code === "ENOENT")
+                return null;
+            throw error;
+        });
+        const pid = Number(lock?.match(/-(\d+)$/u)?.[1]);
+        return Number.isSafeInteger(pid) && pid > 1 ? pid : null;
+    }
     async function listMainProcessPids() {
         if (platform === "darwin") {
             const { stdout = "" } = await execFileAsync(DARWIN_PS_BINARY, ["-axo", "pid=,command="], {
                 timeout: 5_000, maxBuffer: 512 * 1024,
                 env: { HOME: homeDir, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
             });
-            return parseAgentBrowserMainPids(stdout, resolvedProfileRoot);
+            const candidates = parseAgentBrowserMainPids(stdout, resolvedProfileRoot);
+            if (!candidates.length)
+                return [];
+            const lockPid = await readMacProfileLockPid();
+            return candidates.filter(pid => pid === lockPid);
         }
         const chromePath = lastChromePath ?? await resolveWindowsChrome();
         const stdout = await queryWindowsChromeProcessInventory(execFileAsync, env);
         return parseWindowsAgentBrowserMainPids(stdout, resolvedProfileRoot, chromePath);
+    }
+    async function identifyHostContext(pid) {
+        if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1)
+            throw new Error("Native host process identity is unavailable.");
+        const rows = new Map();
+        if (platform === "darwin") {
+            const { stdout = "" } = await execFileAsync(DARWIN_PS_BINARY, ["-axww", "-o", "pid=,ppid=,command="], {
+                timeout: 5000, maxBuffer: 2 * 1024 * 1024, env: { HOME: homeDir, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+            });
+            for (const line of String(stdout).split(/\r?\n/u)) {
+                const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
+                if (match)
+                    rows.set(Number(match[1]), { parent: Number(match[2]), command: match[3], executable: "" });
+            }
+        }
+        else if (platform === "win32") {
+            const query = `[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='node.exe' OR Name='equinox-browser-native-host.exe' OR Name='cmd.exe'" | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress`;
+            const { stdout = "" } = await execFileAsync(windowsAgentBrowserSystemTool("powershell", env), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query], { timeout: 7000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env });
+            const decoded = JSON.parse(String(stdout) || "[]");
+            for (const row of (Array.isArray(decoded) ? decoded : [decoded])) {
+                if (row && typeof row === "object")
+                    rows.set(Number(row.ProcessId), { parent: Number(row.ParentProcessId), command: String(row.CommandLine || ""), executable: String(row.ExecutablePath || "") });
+            }
+        }
+        else
+            throw new Error("Native host profile identity is unsupported.");
+        const chromePath = platform === "win32" ? (lastChromePath ?? await resolveWindowsChrome()).toLowerCase() : null;
+        let current = pid;
+        for (let depth = 0; depth < 8 && current > 1; depth++) {
+            const row = rows.get(current);
+            if (!row)
+                break;
+            const chrome = platform === "darwin" ? (row.command.includes(DARWIN_CHROME_MAIN_PROCESS_FRAGMENT) || row.command.endsWith(DARWIN_CHROME_MAIN_PROCESS_FRAGMENT.trimEnd())) && !row.command.includes("/Helpers/")
+                : path.win32.normalize(row.executable).toLowerCase() === chromePath;
+            if (chrome && !/(?:^|\s)--type=/u.test(row.command)) {
+                if (platform === "win32") {
+                    // Preserve quoted argument boundaries: a different profile whose
+                    // name merely starts with the Agent root must remain personal.
+                    const profileFlag = `--user-data-dir=${resolvedProfileRoot.toLowerCase()}`;
+                    return windowsChromeProfileFlag(row.command) === profileFlag ? "agent" : "user";
+                }
+                // ps renders macOS argv as a space-joined string. Chrome's own
+                // profile singleton lock supplies the missing exact PID proof.
+                const flag = `--user-data-dir=${resolvedProfileRoot}`;
+                const index = row.command.indexOf(flag);
+                if (index < 0 || (index > 0 && !/\s/u.test(row.command[index - 1])) ||
+                    (index + flag.length < row.command.length && !/\s/u.test(row.command[index + flag.length])))
+                    return "user";
+                if (await readMacProfileLockPid() === current)
+                    return "agent";
+                throw new Error("Native host Agent Browser profile lock does not match its Chrome process.");
+            }
+            if (row.parent === current)
+                break;
+            current = row.parent;
+        }
+        throw new Error("Native host is not descended from a recognized Chrome browser process.");
     }
     function processAlive(pid) {
         try {
@@ -513,6 +599,7 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
         }
         throw new Error("Agent Browser güvenli kapanış süresinde tamamen durmadı.");
     }
+    let readinessWaiters = 0;
     async function ensureReady({ timeoutMs = DEFAULT_READY_TIMEOUT_MS } = {}) {
         if (bridge.readyFor(EQUINOX_AGENT_BROWSER_CONTEXT)) {
             await ensurePrivateDirectory(resolvedProfileRoot, { platform });
@@ -520,8 +607,12 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
             setupComplete = true;
             return bridge.snapshotContext(EQUINOX_AGENT_BROWSER_CONTEXT);
         }
-        await launch({ setup: false });
+        const firstWaiter = readinessWaiters++ === 0;
         try {
+            if (launchInFlight)
+                await launchInFlight;
+            else if (firstWaiter)
+                await launch({ setup: false });
             const ready = await bridge.waitUntilReady(timeoutMs, { context: EQUINOX_AGENT_BROWSER_CONTEXT });
             bridge.cancelExpectedContext();
             await writeReadyMarker(resolvedProfileRoot, { platform });
@@ -535,6 +626,9 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
                 ? "Agent Browser açıldı ancak Equinox Browser uzantısı bu izole profile henüz bağlanmadı. Açılan Chrome Web Store sekmesinden uzantıyı kurup izin ekranını tamamlayın."
                 : "Agent Browser açıldı ancak Equinox Browser bağlantısı hazır olmadı.";
             throw new Error(`${detail} (${errorMessage(error)})`);
+        }
+        finally {
+            readinessWaiters--;
         }
     }
     async function status() {
@@ -582,5 +676,5 @@ export function createEquinoxAgentBrowser({ bridge, homeDir = process.env.HOME, 
             storeUrl: EQUINOX_BROWSER_STORE_URL,
         };
     }
-    return Object.freeze({ launch, ensureReady, shutdown, status, snapshot });
+    return Object.freeze({ launch, ensureReady, shutdown, status, snapshot, identifyHostContext });
 }

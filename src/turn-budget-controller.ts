@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
@@ -79,7 +80,7 @@ type BudgetResult = {
   structuredContent?: {text?: unknown; [key: string]: unknown};
   [key: string]: unknown;
 };
-type FileSystem = Pick<typeof fs, "readFile" | "mkdir" | "chmod" | "writeFile">;
+type FileSystem = Pick<typeof fs, "readFile" | "mkdir" | "chmod" | "writeFile" | "rename" | "unlink">;
 type TurnBudgetControllerOptions = {
   settingsPath?: string;
   fsImpl?: FileSystem;
@@ -215,7 +216,7 @@ function exactNativeKey(value: TurnIdentityInput, timestamp: number): string | n
     || !Number.isSafeInteger(nativeTabId) || Number(nativeTabId) < 1 || !id(conversationId) || !id(userEpoch) || !id(assistantTurnKey)
     || generationStartedAtMs !== null && generationStartedAtMs !== undefined
       && (!Number.isSafeInteger(generationStartedAtMs) || Number(generationStartedAtMs) <= 0
-        || Number(generationStartedAtMs) > timestamp || timestamp - Number(generationStartedAtMs) > 2 * 60 * 60_000)) return null;
+        || Number(generationStartedAtMs) > timestamp + 1_000 || timestamp - Number(generationStartedAtMs) > 2 * 60 * 60_000)) return null;
   // Generation start is mutable observation data, not identity. A stable key
   // lets every poll and tool result join the same turn even if its first
   // timestamp arrives a little later than the initial DOM observation.
@@ -236,8 +237,11 @@ export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSet
     const parent = path.dirname(settingsPath);
     await fsImpl.mkdir(parent, { recursive: true, mode: 0o700 });
     await fsImpl.chmod(parent, 0o700).catch(() => {});
-    await fsImpl.writeFile(settingsPath, `${JSON.stringify(normalized, null, 2)}\n`, { mode: 0o600 });
-    await fsImpl.chmod(settingsPath, 0o600).catch(() => {});
+    const tempPath = `${settingsPath}.${randomBytes(8).toString("hex")}.tmp`;
+    try {
+      await fsImpl.writeFile(tempPath, `${JSON.stringify(normalized, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+      await fsImpl.rename(tempPath, settingsPath);
+    } finally { await fsImpl.unlink(tempPath).catch(() => {}); }
     settings = normalized;
     if (!settings.enabled) budgets.clear();
     return snapshot();
@@ -281,9 +285,9 @@ export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSet
       : `${browserContext}:${browserInstanceId}:${tabId}:${conversationId}:${turnKey}`);
     const startedAt = value.generationStartedAtMs;
     if (nativeIdentity && typeof startedAt === "number"
-      && (!Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt > timestamp || timestamp - startedAt > maxTurnAgeMs)) return null;
+      && (!Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt > timestamp + 1_000 || timestamp - startedAt > maxTurnAgeMs)) return null;
     const generationStartedAtMs = typeof startedAt === "number" && Number.isSafeInteger(startedAt)
-      && startedAt > 0 && startedAt <= timestamp && timestamp - startedAt <= maxTurnAgeMs ? startedAt : null;
+      && startedAt > 0 && startedAt <= timestamp + 1_000 && timestamp - startedAt <= maxTurnAgeMs ? Math.min(startedAt,timestamp) : null;
     return Object.freeze({
       key, browserContext, generationStartedAtMs,
       title: typeof value.title === "string" ? value.title.slice(0, 160) : "ChatGPT",

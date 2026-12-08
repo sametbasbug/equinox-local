@@ -1,6 +1,6 @@
 import path from "node:path";
 import { readEquinoxLocalMainNativePointer } from "./equinox-local-main-native-state.js";
-import { readEquinoxLocalHealthStatus } from "./equinox-local-health-status.js";
+import { readEquinoxLocalPrivateStatus } from "./equinox-local-ipc-status.js";
 
 const HEALTH_ATTEMPTS=40;
 const FRESH_WINDOWS_NATIVE_HEALTH_ATTEMPTS=180;
@@ -12,13 +12,13 @@ const errorMessage=(error:unknown)=>error instanceof Error?error.message:String(
 // healthy old A process at the same manually displayed version is not enough.
 export async function waitForExactNativeMainHealth({
   transactionRoot, sourceSha, target, version, runtimeContractSha256,
-  fetchImpl = globalThis.fetch,
+  readStatusImpl = readEquinoxLocalPrivateStatus,
   readNativePointerImpl = readEquinoxLocalMainNativePointer,
   sleepImpl = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
   attempts = HEALTH_ATTEMPTS,
 }: {
   transactionRoot:string;sourceSha:string;target:string;version:string;
-  runtimeContractSha256:string;fetchImpl?:typeof fetch;
+  runtimeContractSha256:string;readStatusImpl?:typeof readEquinoxLocalPrivateStatus;
   readNativePointerImpl?:typeof readEquinoxLocalMainNativePointer;
   sleepImpl?:(ms:number)=>Promise<unknown>;attempts?:number;
 }):Promise<boolean> {
@@ -41,7 +41,7 @@ export async function waitForExactNativeMainHealth({
   let lastError:unknown = null;
   for (let attempt=0;attempt<attempts;attempt++) {
     try {
-      const result = await readEquinoxLocalHealthStatus(fetchImpl);
+      const result = await readStatusImpl();
       const observed = result?.status;
       const installed = observed?.installation;
       if (observed?.health?.state === "HEALTHY" &&

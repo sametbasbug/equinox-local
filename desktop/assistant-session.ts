@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { isCanonicalPrivateDirectoryPath } from "./private-directory.js";
 
 export type SavedAssistantTab = {id:string;instanceId:string;tabId:number;url:string};
 export type AssistantSession = {version:1;activeId:string|null;tabs:SavedAssistantTab[]};
@@ -46,7 +47,7 @@ export function openAssistantSession(directory:string){
     (process.platform==="win32"||(stat.uid===process.getuid?.()&&(stat.mode&0o077)===0));
   const checkDirectory=()=>{
     const stat=fs.lstatSync(directory);
-    if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(directory)!==directory||
+    if(!stat.isDirectory()||stat.isSymbolicLink()||!isCanonicalPrivateDirectoryPath(directory)||
       (process.platform!=="win32"&&(stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)))throw new Error("Unsafe Assistant session directory.");
   };
   let current=empty();

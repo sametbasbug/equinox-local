@@ -115,7 +115,7 @@ export function hasUnsafeWindowsPathSegment(value, platform = process.platform) 
     const root = path.win32.parse(spelling).root;
     if (root.startsWith("\\\\?\\") || root.startsWith("\\\\.\\"))
         return true;
-    if (root && !path.win32.isAbsolute(value))
+    if (root === "\\" || (root && !path.win32.isAbsolute(value)))
         return true;
     const segments = (root.startsWith("\\\\") ? spelling : spelling.slice(root.length)).split(/\\/u).filter(Boolean);
     return segments.some(segment => segment !== "." && segment !== ".." && (/[<>:"|?*\u0000-\u001f]/u.test(segment) || /[ .]$/u.test(segment) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:[ .]|$)/iu.test(segment)));

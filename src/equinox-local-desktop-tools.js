@@ -4,6 +4,8 @@ import { suggestCapabilityNames } from "./capability-discovery.js";
 import { inspectImageBuffer } from "./equinox-local-image-tools.js";
 import path from "node:path";
 import os from "node:os";
+import { fileURLToPath } from "node:url";
+import { hasUnsafeWindowsPathSegment, isSensitiveAgentName } from "./equinox-local-agent-path-policy.js";
 import { randomUUID } from "node:crypto";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -80,7 +82,7 @@ function publicDesktopTool(tool) {
         inputSchema: tool.inputSchema ?? { type: "object", additionalProperties: false },
     };
 }
-export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, desktopBridge = null, peekabooBridge = null, desktopLabel = null, desktopScreenshotRoot, withMutationLocks, normalizeChromeToolResult, extractTextContent, textResult, errorResult, assertMutationAllowed = () => { }, turnBudgetController = null, }) {
+export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, desktopBridge = null, peekabooBridge = null, desktopLabel = null, desktopScreenshotRoot, authorizeFilePath, withMutationLocks, normalizeChromeToolResult, extractTextContent, textResult, errorResult, assertMutationAllowed = () => { }, turnBudgetController = null, }) {
     const bridge = (desktopBridge ?? peekabooBridge);
     if (!bridge)
         throw new Error("Desktop bridge is required.");
@@ -151,13 +153,52 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             return path.join(await resolveOutputLocation(parent), path.basename(target));
         }
     }
+    async function authorizeExplicitPath(target, { output = false } = {}) {
+        if (!target.trim() || target.includes("\0") || hasUnsafeWindowsPathSegment(target))
+            throw new Error("Invalid desktop file path.");
+        const expanded = target === "~" ? os.homedir() : target.startsWith("~/") || target.startsWith("~\\") ? path.join(os.homedir(), target.slice(2)) : target;
+        const resolved = path.resolve(expanded);
+        const canonical = await resolveOutputLocation(resolved);
+        if (output && (isWithin(desktopScreenshotRoot, resolved) || isWithin(desktopScreenshotRoot, canonical))) {
+            throw new Error("desktop-screenshots is reserved for automatic temporary captures. Omit the output path, or choose a durable location outside this directory.");
+        }
+        await authorizeFilePath(resolved, canonical);
+        return canonical;
+    }
     async function assertExplicitOutput(target) {
         if (typeof target !== "string" || !target.trim())
-            return;
-        const expanded = target.startsWith("~/") || target.startsWith("~\\") ? path.join(os.homedir(), target.slice(2)) : target;
-        const resolved = path.resolve(expanded);
-        if (isWithin(desktopScreenshotRoot, resolved) || isWithin(desktopScreenshotRoot, await resolveOutputLocation(resolved))) {
-            throw new Error("desktop-screenshots is reserved for automatic temporary captures. Omit the output path, or choose a durable location outside this directory.");
+            return undefined;
+        return authorizeExplicitPath(target, { output: true });
+    }
+    async function authorizeDesktopFileArguments(operation, args) {
+        if (isPeekaboo && operation === "clipboard" && typeof args.file_path === "string") {
+            args.file_path = await authorizeExplicitPath(args.file_path, { output: args.action === "save" });
+        }
+        if (isPeekaboo && operation === "dialog" && args.action === "file") {
+            if (typeof args.name === "string" && (!args.name || args.name === "." || args.name === ".." || args.name.includes("\0") ||
+                /[\\/]/u.test(args.name) || isSensitiveAgentName(args.name) || args.name.toLowerCase() === ".git"))
+                throw new Error("Dialog file name must be an ordinary file name.");
+            if (typeof args.path === "string") {
+                const canonical = await authorizeExplicitPath(args.path);
+                if (typeof args.name === "string")
+                    await authorizeExplicitPath(path.join(canonical, args.name));
+                args.path = canonical;
+            }
+            else if (typeof args.name === "string") {
+                throw new Error("Provide the target directory when setting a file dialog name.");
+            }
+        }
+        if (!isPeekaboo && operation === "app" && typeof args.name === "string" && ["open", "launch", "relaunch"].includes(String(args.action))) {
+            const name = args.name;
+            // Preserve ordinary desktop app launch and explicitly supported protocol
+            // targets, but never let file URIs bypass the explicit path policy.
+            if (/^search(?:-ms)?:/iu.test(name))
+                throw new Error("Windows search protocol targets are not supported by desktop app dispatch.");
+            if (/^file:/iu.test(name))
+                args.name = await authorizeExplicitPath(fileURLToPath(name));
+            else if (/^\\\\/u.test(name) || (path.isAbsolute(name) || /^[a-z]:/iu.test(name) || name.startsWith("~") || /[\\/]/u.test(name) && !/^https?:/iu.test(name) && !/^[a-z][a-z0-9+.-]*:/iu.test(name))) {
+                args.name = await authorizeExplicitPath(name);
+            }
         }
     }
     const fixedCaptureSchema = z.object({
@@ -204,6 +245,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         return textResult(JSON.stringify(receipt));
     }
     async function callDesktop(operation, args) {
+        await authorizeDesktopFileArguments(operation, args);
         const field = outputField(operation);
         if (!field)
             return bridge.callTool(operation, args);
@@ -233,9 +275,14 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         }
         // Explicit destinations remain entirely caller-owned. Only the generated
         // capture directory carries the runtime ownership marker.
-        await assertExplicitOutput(args[field]);
-        if (operation === "capture")
-            await assertExplicitOutput(args.video_out);
+        const explicitOutput = await assertExplicitOutput(args[field]);
+        if (explicitOutput !== undefined)
+            args[field] = explicitOutput;
+        if (operation === "capture") {
+            const videoOutput = await assertExplicitOutput(args.video_out);
+            if (videoOutput !== undefined)
+                args.video_out = videoOutput;
+        }
         if (args[field] !== undefined && args[field] !== "")
             return bridge.callTool(operation, args);
         await assertDesktopScreenshotRoot(desktopScreenshotRoot);

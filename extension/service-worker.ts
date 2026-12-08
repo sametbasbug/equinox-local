@@ -248,6 +248,22 @@ type AttachedDebuggerTab = {
   sessions: Map<string, DebuggerChildSession>;
 };
 const attachedTabs = new Map<number, AttachedDebuggerTab>();
+const attachingTabs = new Map<number, Promise<void>>();
+const detachingTabs = new Map<number, Promise<void>>();
+const activeTabOps = new Map<number, {count:number;idleMs:number}>();
+function beginTabOperation(tabId:number){
+  const active=activeTabOps.get(tabId);
+  if(active)active.count++;
+  else activeTabOps.set(tabId,{count:1,idleMs:DEFAULT_ATTACH_IDLE_MS});
+  const state=attachedTabs.get(tabId);
+  if(state?.timer!==null&&state?.timer!==undefined){clearTimeout(state.timer);state.timer=null;}
+}
+function endTabOperation(tabId:number){
+  const active=activeTabOps.get(tabId);
+  if(!active||--active.count>0)return;
+  activeTabOps.delete(tabId);
+  scheduleDetach(tabId,active.idleMs);
+}
 const refStates = new Map();
 const refRegistries = new Map();
 type SnapshotHistoryElement = ReadableSnapshotElement & {
@@ -1095,9 +1111,10 @@ async function createFreshChatResume({ resumeId, sourceTabId, sourceConversation
     await waitForFreshChatHome(created.id, sourceRoute);
     await waitForFreshChatComposer(created.id, sourceRoute);
 
-    await requireDebuggableTab(created.id);
-    await attachTab(created.id);
+    beginTabOperation(created.id);
     try {
+      await requireDebuggableTab(created.id);
+      await attachTab(created.id);
       await fillSelectorWithSemanticInput(
         created.id,
         '#prompt-textarea[contenteditable="true"][role="textbox"], [data-composer-markdown][contenteditable="true"][role="textbox"]',
@@ -1163,6 +1180,7 @@ async function createFreshChatResume({ resumeId, sourceTabId, sourceConversation
       await updateFreshChatResumeReceipt(resumeId, { status: "submitted" });
     } finally {
       scheduleDetach(created.id, CONTINUATION_MUTATION_DETACH_MS);
+      endTabOperation(created.id);
     }
 
     const deadline = Date.now() + 10_000;
@@ -1730,18 +1748,13 @@ async function inspectChatBridgeState({ tabId }: { tabId?: unknown } = {}) {
   const identity = chatGptConversationIdentity(tab);
   if (!identity) throw new Error("Chat Bridge target is not a chatgpt.com conversation.");
   await requireDebuggableTab(tabId);
-  await attachTab(tabId);
-  try {
-    const state = await readChatBridgeAttachedState(tabId);
-    return {
-      chatBridgeVersion: CHAT_BRIDGE_VERSION,
-      tabId,
-      ...identity,
-      ...state,
-    };
-  } finally {
-    scheduleDetach(tabId, CONTINUATION_MUTATION_DETACH_MS);
-  }
+  const state = await readChatBridgeAttachedState(tabId);
+  return {
+    chatBridgeVersion: CHAT_BRIDGE_VERSION,
+    tabId,
+    ...identity,
+    ...state,
+  };
 }
 
 async function deliverChatBridgeMessage({
@@ -3808,7 +3821,17 @@ function scheduleDetach(tabId: number | undefined, idleMs: number | null = DEFAU
   const state = attachedTabs.get(tabId);
   if (!state || state.persistent || currentDialogRecord(tabId)) return;
   if (state.timer !== null) clearTimeout(state.timer);
+  state.timer = null;
+  const active=activeTabOps.get(tabId);
+  if(active){
+    // A short internal inspection must not shorten a concurrent snapshot's
+    // reference lifetime. Idle time begins only after the last operation.
+    active.idleMs=active.count>1||refStates.has(tabId) ? Math.max(active.idleMs,idleMs??0) : idleMs??0;
+    return;
+  }
   state.timer = setTimeout(() => {
+    state.timer=null;
+    if(activeTabOps.has(tabId))return;
     void detachTab(tabId).catch(() => {});
   }, idleMs ?? 0);
   // Node tests expose unref(); Chrome MV3 uses numeric timer handles.
@@ -3835,25 +3858,35 @@ function normalizeDebuggerAttachError(error: unknown, tab: WorkerTab | null): un
 
 async function attachTab(tabId: number | undefined, idleMs = DEFAULT_ATTACH_IDLE_MS, { persistent = false }: { persistent?: boolean } = {}) {
   if (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 1) throw new Error("Debugger attach requires a valid Chrome tab id");
+  const detaching=detachingTabs.get(tabId);
+  if(detaching)await detaching;
   if (!attachedTabs.has(tabId)) {
-    try {
-      await workerDebuggerLease().attach({ tabId }, PROTOCOL_VERSION);
-    } catch (error) {
-      let tab = null;
-      try {
-        tab = await workerTabs().get(tabId);
-      } catch {
-        // Preserve the original debugger error if the tab disappeared.
-      }
-      throw normalizeDebuggerAttachError(error, tab);
+    let pending=attachingTabs.get(tabId);
+    if(!pending){
+      pending=(async()=>{
+        try {
+          await workerDebuggerLease().attach({ tabId }, PROTOCOL_VERSION);
+        } catch (error) {
+          let tab = null;
+          try {
+            tab = await workerTabs().get(tabId);
+          } catch {
+            // Preserve the original debugger error if the tab disappeared.
+          }
+          throw normalizeDebuggerAttachError(error, tab);
+        }
+        attachedTabs.set(tabId, {
+          attachedAt: Date.now(),
+          timer: null,
+          persistent: false,
+          frameRoutingReady: false,
+          sessions: new Map(),
+        });
+      })();
+      attachingTabs.set(tabId,pending);
     }
-    attachedTabs.set(tabId, {
-      attachedAt: Date.now(),
-      timer: null,
-      persistent: false,
-      frameRoutingReady: false,
-      sessions: new Map(),
-    });
+    try{await pending;}
+    finally{if(attachingTabs.get(tabId)===pending)attachingTabs.delete(tabId);}
   }
   const state = attachedTabs.get(tabId);
   if (!state) throw new Error("Debugger attachment state disappeared after attach.");
@@ -3868,18 +3901,30 @@ async function attachTab(tabId: number | undefined, idleMs = DEFAULT_ATTACH_IDLE
 
 async function detachTab(tabId: number | undefined) {
   if (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 1) return;
-  const state = attachedTabs.get(tabId);
-  if (state?.timer) clearTimeout(state.timer);
-  attachedTabs.delete(tabId);
-  refStates.delete(tabId);
-  observationStates.delete(tabId);
-  dialogStates.delete(tabId);
-  rejectPendingHtml5DragIntercept(tabId, "Debugger detached while waiting for HTML5 drag interception");
-  try {
-    await workerDebuggerLease().detach({ tabId });
-  } catch {
-    // Already detached or tab closed.
-  }
+  const existing=detachingTabs.get(tabId);
+  if(existing)return existing;
+  const operation=(async()=>{
+    const pending=attachingTabs.get(tabId);
+    if(pending)await pending.catch(()=>{});
+    const state = attachedTabs.get(tabId);
+    if (state?.timer) clearTimeout(state.timer);
+    attachedTabs.delete(tabId);
+    refStates.delete(tabId);
+    observationStates.delete(tabId);
+    dialogStates.delete(tabId);
+    networkWaitStates.delete(tabId);
+    networkResponseWaitStates.delete(tabId);
+    rejectPendingHtml5DragIntercept(tabId, "Debugger detached while waiting for HTML5 drag interception");
+    try {
+      await workerDebuggerLease().detach({ tabId });
+    } catch {
+      // Already detached or tab closed.
+    }
+  })();
+  detachingTabs.set(tabId,operation);
+  try{await operation;}
+  finally{if(detachingTabs.get(tabId)===operation)detachingTabs.delete(tabId);}
+
 }
 
 async function requireDebuggableTab(tabId: number | undefined) {
@@ -4027,6 +4072,8 @@ function safeObservedUrl(rawUrl: unknown): string {
   try {
     const parsed = new URL(value);
     parsed.hash = "";
+    parsed.username = "";
+    parsed.password = "";
     for (const [key] of parsed.searchParams) {
       if (/(token|key|secret|auth|password|passwd|session|code)/i.test(key)) parsed.searchParams.set(key, "[REDACTED]");
     }
@@ -8796,6 +8843,23 @@ async function browserWindowTypes(): Promise<Map<number, string | null>> {
   }
 }
 
+function redactTabUrl(raw:string):string{
+  try{
+    const url=new URL(raw);
+    let changed=Boolean(url.username||url.password);
+    url.username="";url.password="";
+    for(const key of [...new Set(url.searchParams.keys())]){
+      if(/(?:^|[_-])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|code|api[_-]?key)(?:$|[_-])/iu.test(key)){
+        url.searchParams.set(key,"[REDACTED]");changed=true;
+      }
+    }
+    if(/(?:^|[?#&])(?:access_token|refresh_token|id_token|token|code|password|secret)=/iu.test(url.hash)){
+      url.hash="[REDACTED]";changed=true;
+    }
+    return changed?url.toString():raw;
+  }catch{return raw;}
+}
+
 function publicTab(tab: WorkerTab, { windowTypes = new Map<number, string | null>(), creation = null }: { windowTypes?: Map<number, string | null>; creation?: TabCreationEvent | null } = {}) {
   const policy = classifyBrowserPage(tab);
   return {
@@ -8806,8 +8870,8 @@ function publicTab(tab: WorkerTab, { windowTypes = new Map<number, string | null
     active: tab.active,
     pinned: tab.pinned,
     title: tab.title,
-    url: tab.url,
-    pendingUrl: tab.pendingUrl || null,
+    url: tab.url ? redactTabUrl(tab.url) : tab.url,
+    pendingUrl: tab.pendingUrl ? redactTabUrl(tab.pendingUrl) : null,
     status: tab.status,
     pageKind: policy.kind,
     debuggerSupported: policy.debuggerSupported,
@@ -8975,6 +9039,7 @@ async function browserDownloadWait({ downloadId, sinceSequence, timeoutMs = 60_0
     throw new Error("Exactly one of downloadId or sinceSequence is required");
   }
   if (!workerDownloads()?.search) throw new Error("Chrome downloads API is unavailable");
+  if (hasDownloadId && !creationEventForDownload(downloadId!)) throw new Error("Download was not created in this Browser session.");
   const timeout = Math.max(100, Math.min(Number(timeoutMs) || 60_000, 60_000));
   const deadline = Date.now() + timeout;
   let resolvedDownloadId: number | null = hasDownloadId && typeof downloadId === "number" ? downloadId : null;
@@ -9034,8 +9099,17 @@ async function browserHistoryNavigateViaDebugger(tab: WorkerTab, normalizedDirec
   if (!entry || !Number.isInteger(entry.id)) {
     throw new Error(`Cannot find a ${normalizedDirection === "forward" ? "next" : "previous"} page in Chrome navigation history`);
   }
+  const targetPolicy=classifyBrowserPage(String(entry.url||""));
+  if(!targetPolicy.openSupported)throw restrictedPageError(targetPolicy);
+  if(!targetPolicy.debuggerSupported&&persistent){
+    // Native browser navigation remains available; never carry a persistent
+    // debugger observer onto a restricted page.
+    const state=attachedTabs.get(tab.id);
+    if(state)state.persistent=false;
+  }
   await send(tab.id, "Page.navigateToHistoryEntry", { entryId: entry.id });
-  if (!persistent) scheduleDetach(tab.id);
+  if(!targetPolicy.debuggerSupported)await detachTab(tab.id);
+  else if (!persistent) scheduleDetach(tab.id);
   return entry;
 }
 
@@ -9494,6 +9568,7 @@ type BrowserConsoleReadOptions = { tabId?: number; limit?: unknown; clear?: bool
 async function browserConsoleRead({ tabId, limit = 100, clear = false, afterCursor = null, level = null, query = null }: BrowserConsoleReadOptions = {}) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) throw new Error("Console read requires a valid Chrome tab id");
+  await requireDebuggableTab(tab.id);
   const state = getObservation(tab.id);
   const normalizedLevel = normalizeConsoleLevelFilter(level);
   const normalizedQuery = query == null || query === "" ? null : String(query).slice(0, 1_000);
@@ -9520,6 +9595,7 @@ async function browserNetworkRead({
 }: BrowserNetworkReadOptions = {}) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) throw new Error("Network read requires a valid Chrome tab id");
+  await requireDebuggableTab(tab.id);
   const state = getObservation(tab.id);
   const filters = normalizeNetworkFilters({ urlContains, method, status, resourceType });
   const count = state.network.length;
@@ -9770,6 +9846,13 @@ const COMMANDS = {
   "context.set": async ({ context }: { context?: unknown } = {}) => setBrowserContext(context),
 };
 
+// These handlers resolve the current tab when no explicit tab id is supplied.
+const DEFAULT_TAB_LEASE_METHODS = new Set([
+  "history.back","history.forward","reload","open","navigate","emulate","emulation.clear","snapshot",
+  "pdf.data","screenshot","find","reacquire","click","tap","swipe","double_click","drag","hover","scroll",
+  "scroll_into_view","ref_info","select","check","range_set","wait","fill","press","type_text","eval",
+  "observe.start","observe.stop","console.read","network.read","dialog","close","upload",
+]);
 const DISABLED_CONTROL_METHODS = new Set([
   "status", "settings.status", "settings.update", "context.set",
 ]);
@@ -9803,8 +9886,23 @@ async function handleCommand(message: NativeWorkerMessage, sourcePort: NativeMes
     });
     return;
   }
+  let leasedTabId:number|null=null;
   try {
-    const result: unknown = await Reflect.apply(handler, undefined, [message.args || {}]);
+    let args=message.args||{};
+    let tabId=args.tabId;
+    const method=message.method||"";
+    const defaultLease=DEFAULT_TAB_LEASE_METHODS.has(method)&&!(method==="wait"&&args.milliseconds!=null);
+    const needsLease=defaultLease||["continuation.deliver","chat_bridge.deliver","chat_bridge.read_final",
+      "chat_bridge.model","chat_bridge.stage_new","chat_bridge.recent","chat_bridge.live"].includes(method);
+    if(tabId===undefined&&defaultLease){
+      tabId=(await chooseTab()).id;
+      args={...args,tabId};
+    }
+    if(needsLease&&typeof tabId==="number"&&Number.isSafeInteger(tabId)&&tabId>0){
+      leasedTabId=tabId;
+      beginTabOperation(tabId);
+    }
+    const result: unknown = await Reflect.apply(handler, undefined, [args]);
     postSuccessfulResponse(message.id, result, sourcePort);
     if (message.method === "self.reload") {
       setTimeout(() => workerRuntime().reload(), SELF_RELOAD_DELAY_MS);
@@ -9816,6 +9914,8 @@ async function handleCommand(message: NativeWorkerMessage, sourcePort: NativeMes
       ok: false,
       error: { message: errorMessage(error), stack: error instanceof Error ? error.stack || null : null },
     });
+  } finally {
+    if(leasedTabId!==null)endTabOperation(leasedTabId);
   }
 }
 
@@ -10130,6 +10230,9 @@ workerTabs().onUpdated.addListener((tabId, changeInfo) => {
   if (!browserEnabled || !hasCurrentBrowserControlConsent()) return;
   if (changeInfo?.url || changeInfo?.status === "loading") {
     invalidateRefs(tabId, { bumpGeneration: true });
+  }
+  if(changeInfo?.url&&!classifyBrowserPage(changeInfo.url).debuggerSupported&&attachedTabs.has(tabId)){
+    void detachTab(tabId).catch(()=>{});
   }
 });
 

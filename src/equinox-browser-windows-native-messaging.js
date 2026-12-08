@@ -27,6 +27,14 @@ const READ_REGISTRY_SCRIPT = [
 // Keep the script static and avoid native argv newline/quoting differences.
 const READ_REGISTRY_ENCODED_COMMAND = Buffer.from(READ_REGISTRY_SCRIPT, "utf16le").toString("base64");
 const MANIFEST_MAX_BYTES = 16 * 1024;
+function windowsRegPath(env = process.env) {
+    const root = env?.SystemRoot || env?.SYSTEMROOT;
+    if (typeof root === "string" && path.win32.isAbsolute(root))
+        return path.win32.join(root, "System32", "reg.exe");
+    if (process.platform !== "win32")
+        return "reg.exe";
+    throw new Error("Windows SystemRoot is unavailable for registry access.");
+}
 function windowsPowerShellPath(env = process.env) {
     const root = env?.SystemRoot || env?.SYSTEMROOT;
     if (typeof root === "string" && path.win32.isAbsolute(root)) {
@@ -250,7 +258,7 @@ export async function registerWindowsNativeMessagingHost({ manifestRoot, launche
             }
         }
         else {
-            await execFileAsync("reg.exe", [
+            await execFileAsync(windowsRegPath(env), [
                 "ADD", EQUINOX_BROWSER_WINDOWS_REGISTRY_KEY, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f",
             ], { timeout: 5_000, maxBuffer: 64 * 1024, windowsHide: true, env });
             registryChanged = true;
@@ -288,7 +296,7 @@ export async function unregisterWindowsNativeMessagingHost({ manifestPath, launc
         return Object.freeze({ removed: false, manifestRemoved: false, reason: null });
     }
     if (registered !== null) {
-        await execFileAsync("reg.exe", ["DELETE", EQUINOX_BROWSER_WINDOWS_REGISTRY_KEY, "/f"], {
+        await execFileAsync(windowsRegPath(env), ["DELETE", EQUINOX_BROWSER_WINDOWS_REGISTRY_KEY, "/f"], {
             timeout: 5_000, maxBuffer: 64 * 1024, windowsHide: true, env,
         });
     }

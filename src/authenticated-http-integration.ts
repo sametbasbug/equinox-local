@@ -513,7 +513,7 @@ export async function upsertAuthenticatedHttpProfileFromControlCenter({profile,c
   return publicProfile(next.profiles.find((item) => item.id === normalized.id)!);
 }
 
-export async function setAuthenticatedHttpProfileCredential({profileId,credential,...options}:{profileId:string;credential:string}&StoreOptions={} as {profileId:string;credential:string}) {
+export async function setAuthenticatedHttpProfileCredential({profileId,credential,responseStore=DEFAULT_RESPONSE_REFERENCE_STORE,...options}:{profileId:string;credential:string;responseStore?:ResponseStore|null}&StoreOptions={} as {profileId:string;credential:string}) {
   const id = normalizeProfileId(profileId);
   const secret = validateCredential(credential);
   const store = await readStore(options);
@@ -521,6 +521,7 @@ export async function setAuthenticatedHttpProfileCredential({profileId,credentia
   if (!existing) throw new Error(`Unknown authenticated HTTP profile: ${id}`);
   const record = { ...existing, credential: secret };
   const next = await writeStore({ ...store, profiles: replaceOrAppendProfile(store, record) }, options);
+  if (existing.credential !== secret) responseStore?.purgeProfile?.(id);
   return publicProfile(next.profiles.find((item) => item.id === id)!);
 }
 

@@ -205,12 +205,57 @@ std::wstring QuoteWindowsArg(const std::wstring& value) {
   return result;
 }
 
+// An explicit path is an intentional caller choice. Bare executable names
+// never search the project's working directory implicitly.
+bool AbsoluteGateDirectory(const std::wstring& value) {
+  return (value.size() >= 3 && iswalpha(value[0]) && value[1] == L':' &&
+          (value[2] == L'\\' || value[2] == L'/')) ||
+         (value.size() >= 3 && value[0] == L'\\' && value[1] == L'\\');
+}
+
 std::wstring ResolveGateCommand(const std::wstring& input) {
   if (input.empty() || input.find_first_of(L"\r\n\"") != std::wstring::npos) return {};
+  const bool explicitPath = input.find_first_of(L"\\/:") != std::wstring::npos;
+  std::wstring searchPath;
+  auto appendDirectory = [&](std::wstring directory) {
+    if (directory.size() >= 2 && directory.front() == L'"' && directory.back() == L'"')
+      directory = directory.substr(1, directory.size() - 2);
+    if (!AbsoluteGateDirectory(directory) || directory.find_first_of(L"\"\r\n;") != std::wstring::npos) return;
+    if (!searchPath.empty()) searchPath += L';';
+    searchPath += directory;
+  };
+  if (!explicitPath) {
+    wchar_t systemDir[MAX_PATH]{};
+    UINT length = GetSystemDirectoryW(systemDir, MAX_PATH);
+    if (length && length < MAX_PATH) appendDirectory(systemDir);
+    length = GetWindowsDirectoryW(systemDir, MAX_PATH);
+    if (length && length < MAX_PATH) appendDirectory(systemDir);
+    const DWORD required = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    if (required && required <= 32768) {
+      std::wstring environment(required, L'\0');
+      const DWORD count = GetEnvironmentVariableW(L"PATH", environment.data(), required);
+      if (count && count < required) {
+        environment.resize(count);
+        std::wstringstream entries(environment);
+        std::wstring directory;
+        while (std::getline(entries, directory, L';')) appendDirectory(directory);
+      }
+    }
+    if (searchPath.empty()) return {};
+  }
   for (const wchar_t* ext : { L"", L".exe", L".cmd", L".bat", L".com" }) {
     std::wstring result(32768, L'\0');
-    DWORD length = SearchPathW(nullptr, input.c_str(), *ext ? ext : nullptr,
-                               static_cast<DWORD>(result.size()), result.data(), nullptr);
+    DWORD length = 0;
+    if (explicitPath) {
+      // Normalize a deliberately supplied project-relative or absolute path.
+      // Do not resolve a drive-relative alias against hidden per-drive CWD.
+      if (input.size() >= 2 && input[1] == L':' && !AbsoluteGateDirectory(input)) return {};
+      const std::wstring candidate = input + ext;
+      length = GetFullPathNameW(candidate.c_str(), static_cast<DWORD>(result.size()), result.data(), nullptr);
+    } else {
+      length = SearchPathW(searchPath.c_str(), input.c_str(), *ext ? ext : nullptr,
+                           static_cast<DWORD>(result.size()), result.data(), nullptr);
+    }
     if (length && length < result.size()) {
       result.resize(length);
       DWORD attributes = GetFileAttributesW(result.c_str());
@@ -286,7 +331,12 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
   if (stdioGate && extension != L".exe") return 127;
   const bool batch = extension == L".cmd" || extension == L".bat";
   std::wstring line;
+  std::wstring application = command;
   if (batch) {
+    if (command.find_first_of(L"\r\n\"%!^") != std::wstring::npos) {
+      std::cerr << "Resolved Windows batch path contains unsupported CMD expansion or quoting characters.\n";
+      return 127;
+    }
     for (int i = 2; i < argc; ++i) {
       if (std::wstring(argv[i]).find_first_of(L"\r\n\"%!^") != std::wstring::npos) {
         std::cerr << "Windows batch argument contains unsupported CMD expansion or quoting characters.\n";
@@ -297,6 +347,7 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
     const UINT length = GetSystemDirectoryW(systemDir, MAX_PATH);
     if (!length || length >= MAX_PATH) return 127;
     const std::wstring shell = std::wstring(systemDir) + L"\\cmd.exe";
+    application = shell;
     line = QuoteWindowsArg(shell) + L" /d /v:off /s /c \"\"" + command + L"\"";
     for (int i = 3; i < argc; ++i) line += L" \"" + std::wstring(argv[i]) + L"\"";
     line += L"\"";
@@ -342,7 +393,7 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
   // Unsupported Windows builds retain the previous no-window fallback.
   const DWORD creationFlags = EnsureInheritedWindowlessConsole() ? 0 : CREATE_NO_WINDOW;
   PROCESS_INFORMATION child{};
-  const BOOL created = CreateProcessW(stdioGate ? command.c_str() : nullptr, line.data(), nullptr, nullptr, TRUE,
+  const BOOL created = CreateProcessW(application.c_str(), line.data(), nullptr, nullptr, TRUE,
                                       creationFlags, nullptr, nullptr, &startup, &child);
   DWORD createError = created ? ERROR_SUCCESS : GetLastError();
   CloseHandle(input);

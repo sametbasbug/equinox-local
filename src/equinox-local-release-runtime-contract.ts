@@ -91,6 +91,7 @@ const WINDOWS_RELEASE_FILES = Object.freeze([
   "equinox-local-windows-desktop.ps1",
   "equinox-local-windows-private-state.ps1",
   "equinox-local-windows-process-gate.ps1",
+  "equinox-local-windows-pty-gate.ps1",
   "equinox-local-windows-release-zip.ps1",
 ]);
 

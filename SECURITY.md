@@ -20,8 +20,8 @@ Do not include real credentials, private project contents, or unrelated personal
 
 Reports are especially useful when they demonstrate a concrete bypass of one of these guarantees:
 
-- Control Center is reachable only through loopback and rejects unsafe Host/origin patterns.
-- Control Center mutations require the intended same-origin/CSRF flow and bounded request bodies.
+- Control Center runs as a packaged native Electron surface and communicates over authenticated current-user IPC; it has no management HTTP listener.
+- Control Center mutations require the authenticated private IPC contract and bounded request bodies.
 - Agents cannot escape the active Full/selected filesystem boundary through filesystem-root access, protected-secret paths, traversal or symlink tricks.
 - Guarded mutations cannot bypass expected revision/SHA checks or mutation ownership rules.
 - Equinox Browser cannot perform browser automation before consent/control is enabled.
@@ -44,7 +44,7 @@ The following are generally not vulnerabilities by themselves:
 
 ## Automated security scanning
 
-The public repository runs a GitHub CodeQL workflow for JavaScript/TypeScript using the `security-extended` query suite alongside four-target macOS and Windows ARM64/x64 native package validation. Private factory/release infrastructure is kept outside the public source boundary rather than relying on a private-publication staging mode for security coverage.
+The public repository runs a GitHub CodeQL workflow for JavaScript/TypeScript using the `security-extended` query suite, with path-targeted native C/C++, Swift and C# compilation and security analysis on relevant pull requests, alongside four-target macOS and Windows ARM64/x64 native package validation. Private factory/release infrastructure is kept outside the public source boundary rather than relying on a private-publication staging mode for security coverage.
 
 CodeQL supplements the explicit product security checks, signature verification, and static/type/native-build gates; it cannot by itself prove runtime security.
 

@@ -7,6 +7,11 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "New chat": "Yeni sohbet",
+    "Admitted Main update": "Doğrulanmış Main güncellemesi",
+    "Fallback idle timeout (minutes)": "Yedek boşta kalma süresi (dakika)",
+    "Install": "Kur",
+    "Shared preferences": "Ortak tercihler",
     "Skills and project context": "Beceriler ve proje bağlamı",
     "Skill": "Beceri",
     "Choose a skill": "Beceri seç",

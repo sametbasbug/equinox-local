@@ -194,6 +194,7 @@ export function createRuntimeObservability({
 
   const currentPath = path.join(rootDir, CURRENT_FILE);
   let initialized = false;
+  let initializing:Promise<void>|null=null;
   let appendTail = Promise.resolve();
   const segmentCache = new Map<string, CachedSegment>();
   const knownMalformedCounts = new Map<string, number>();
@@ -216,6 +217,7 @@ export function createRuntimeObservability({
   const pruneSegments = async () => {
     const segments = await listSegments();
     const present = new Set(segments.map((segment) => segment.filePath));
+    for(const file of knownMalformedCounts.keys())if(file!==currentPath&&!present.has(file))knownMalformedCounts.delete(file);
     for (const cachedPath of segmentCache.keys()) {
       if (!present.has(cachedPath)) segmentCache.delete(cachedPath);
     }
@@ -223,19 +225,23 @@ export function createRuntimeObservability({
     for (const segment of segments.slice(0, excess)) {
       await fs.rm(segment.filePath, { force: true });
       segmentCache.delete(segment.filePath);
+      knownMalformedCounts.delete(segment.filePath);
     }
+    malformedLines=[...knownMalformedCounts.values()].reduce((sum,count)=>sum+count,0);
   };
 
   const initialize = async () => {
-    if (initialized) {
-      return;
-    }
-    await fs.mkdir(rootDir, { recursive: true, mode: 0o700 });
-    await fs.chmod(rootDir, 0o700).catch(() => {});
-    await fs.appendFile(currentPath, "", { mode: 0o600 });
-    await fs.chmod(currentPath, 0o600).catch(() => {});
-    await pruneSegments();
-    initialized = true;
+    if (initialized) return;
+    if(initializing)return initializing;
+    initializing=(async()=>{
+      await fs.mkdir(rootDir, { recursive: true, mode: 0o700 });
+      await fs.chmod(rootDir, 0o700).catch(() => {});
+      await fs.appendFile(currentPath, "", { mode: 0o600 });
+      await fs.chmod(currentPath, 0o600).catch(() => {});
+      await pruneSegments();
+      initialized = true;
+    })();
+    try{await initializing;}finally{initializing=null;}
   };
 
   const rotateIfNeeded = async (incomingBytes: number) => {

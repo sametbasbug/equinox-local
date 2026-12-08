@@ -138,7 +138,7 @@ function sameSocketIdentity(left, right) {
         left.isSocket?.() && !left.isSymbolicLink?.() &&
         left.dev === right.dev && left.ino === right.ino);
 }
-export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath = EQUINOX_BROWSER_SOCKET_PATH, expectedExtensionIds = EQUINOX_BROWSER_EXTENSION_IDS, callTimeoutMs = 15_000, recordEvent = () => { }, handleExtensionRequest = null, maxTransportLineBytes = MAX_BRIDGE_LINE_BYTES, maxTransportWriteQueueBytes = MAX_BRIDGE_WRITE_QUEUE_BYTES, maxTransportWriteQueueMessages = MAX_BRIDGE_WRITE_QUEUE_MESSAGES, maxConnections = MAX_BRIDGE_CONNECTIONS, maxPendingCalls = MAX_BRIDGE_PENDING_CALLS, partialLineTimeoutMs = DEFAULT_PARTIAL_LINE_TIMEOUT_MS, } = {}) {
+export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath = EQUINOX_BROWSER_SOCKET_PATH, expectedExtensionIds = EQUINOX_BROWSER_EXTENSION_IDS, callTimeoutMs = 15_000, recordEvent = () => { }, handleExtensionRequest = null, identifyHostContext, maxTransportLineBytes = MAX_BRIDGE_LINE_BYTES, maxTransportWriteQueueBytes = MAX_BRIDGE_WRITE_QUEUE_BYTES, maxTransportWriteQueueMessages = MAX_BRIDGE_WRITE_QUEUE_MESSAGES, maxConnections = MAX_BRIDGE_CONNECTIONS, maxPendingCalls = MAX_BRIDGE_PENDING_CALLS, partialLineTimeoutMs = DEFAULT_PARTIAL_LINE_TIMEOUT_MS, } = {}) {
     const transportEndpoint = bridgeEndpoint ?? (socketPath
         ? Object.freeze({ kind: "unix", endpoint: socketPath, implemented: true })
         : null);
@@ -417,27 +417,14 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
             message: errorMessage(error),
         }));
     }
-    function assignContext(state, reportedContext) {
+    function assignContext(state, reportedContext, verified) {
         const normalizedReported = normalizeBrowserContext(reportedContext, { allowUnassigned: true });
-        let context = normalizedReported;
-        let shouldPersist = false;
-        if (context === "unassigned") {
-            const expected = consumePairingExpectation();
-            if (expected) {
-                if (!state.instanceId) {
-                    throw new Error("Agent Browser pairing requires an Equinox Browser build with per-profile instance identity");
-                }
-                context = expected;
-                shouldPersist = true;
-            }
-            else if (!contexts.has("user")) {
-                context = "user";
-                shouldPersist = Boolean(state.instanceId);
-            }
-            else {
-                return null;
-            }
-        }
+        const context = verified;
+        const shouldPersist = Boolean(state.instanceId) && normalizedReported !== verified;
+        if (context === "agent" && !state.instanceId)
+            throw new Error("Agent Browser pairing requires per-profile instance identity");
+        if (context === "user" && normalizedReported === "unassigned" && contexts.has("user") && contexts.get("user")?.instanceId !== state.instanceId)
+            return null;
         const existing = contexts.get(context);
         if (existing && existing !== state) {
             if (state.instanceId && existing.instanceId === state.instanceId) {
@@ -503,7 +490,7 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
             emit("extension_request", { context: state.context ?? null, method: message?.method ?? null, ok: false, message: messageText.slice(0, 500) });
         }
     }
-    function handleExtensionMessage(state, message) {
+    async function handleExtensionMessage(state, message) {
         if (message?.type === "extension.hello") {
             if (!expectedExtensionIdSet.has(message.extensionId)) {
                 clearConnection(state, `Unexpected extension id: ${message.extensionId || "unknown"}`);
@@ -513,10 +500,16 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
                 clearConnection(state, `Extension id does not match native host origin: ${message.extensionId || "unknown"}`);
                 return;
             }
+            if (state.identifying || state.extensionInfo)
+                return;
+            state.identifying = true;
             try {
                 state.instanceId = normalizeInstanceId(message.instanceId);
                 const reportedContext = message.browserContext ?? "unassigned";
-                const assignedContext = assignContext(state, reportedContext);
+                const verified = identifyHostContext ? await identifyHostContext(state.hostInfo.pid) : "user";
+                if (state.closed)
+                    return;
+                const assignedContext = assignContext(state, reportedContext, verified);
                 state.id = randomUUID();
                 state.extensionInfo = {
                     extensionId: message.extensionId,
@@ -624,6 +617,7 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
         else
             waiter.reject(new Error(message.error?.message || message.error || "Browser command failed"));
     }
+    const maxUnauthenticatedConnections = Math.min(4, maxConnections);
     function handleHostLine(state, line) {
         if (!line.trim())
             return;
@@ -645,6 +639,12 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
             const challenge = state.authChallenge;
             if (message?.type !== "host.hello" || !challenge || !matchesBrowserPipeProof(message.proof, browserPipeProof(pipeSession.secret, "client", challenge.client, challenge.server))) {
                 clearConnection(state, "Native host session authentication failed");
+                return;
+            }
+            // Unauthenticated handshakes have a separate small budget. They
+            // cannot consume the slots reserved for authenticated native hosts.
+            if ([...connections].filter(connection => connection.authenticated).length >= maxConnections) {
+                clearConnection(state, "Authenticated native host connection budget exceeded");
                 return;
             }
             state.authenticated = true;
@@ -672,11 +672,15 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
             return;
         }
         if (message?.type === "extension.message") {
-            handleExtensionMessage(state, message.message);
+            void handleExtensionMessage(state, message.message).catch(error => clearConnection(state, errorMessage(error)));
         }
     }
     function attachHost(socket) {
-        if (connections.size >= maxConnections) {
+        const connectionBudgetExceeded = pipeSession
+            ? connections.size >= maxConnections + maxUnauthenticatedConnections ||
+                [...connections].filter(connection => !connection.authenticated).length >= maxUnauthenticatedConnections
+            : connections.size >= maxConnections;
+        if (connectionBudgetExceeded) {
             socket.destroy();
             emit("connection_rejected", { reason: "connection budget exceeded" });
             return;
@@ -693,6 +697,7 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
             connectedAt: null,
             instanceId: null,
             context: null,
+            identifying: false,
             writeQueue: [],
             writeQueueBytes: 0,
             writeBlocked: false,

@@ -173,42 +173,46 @@ function validateWindowLifecycleArguments(args) {
 }
 function targetArgs(args) {
     if (args.app !== undefined)
-        return ["-a", args.app];
+        return [`--app=${args.app}`];
     if (args.window !== undefined)
-        return ["-w", args.window];
+        return [`--window=${args.window}`];
     if (args.pid !== undefined)
-        return ["-a", String(args.pid)];
+        return [`--app=${args.pid}`];
     return [];
 }
 function scopedFilterArgs(args) {
     return [
-        ...(args.root ? ["--root", args.root] : []),
-        ...(args.type ? ["--type", args.type] : []),
-        ...(args.class_name ? ["--class-name", args.class_name] : []),
+        ...(args.root ? [`--root=${args.root}`] : []),
+        ...(args.type ? [`--type=${args.type}`] : []),
+        ...(args.class_name ? [`--class-name=${args.class_name}`] : []),
     ];
 }
 function commandArgs(toolName, args, { screenshotOutput = null } = {}) {
     const target = targetArgs(args);
+    // The pinned winapp parser supports both --option=value and the end-of-
+    // options marker. Literal text/selectors may therefore start with '-' or
+    // equal a CLI option without changing the command or its security flags.
+    const ui = (command, options = [], positional = []) => ["ui", command, ...options, "--json", ...(positional.length ? ["--", ...positional] : [])];
     switch (toolName) {
-        case "list_windows": return ["ui", "list-windows", ...target, ...(args.show_hidden ? ["--show-hidden"] : []), "--json"];
-        case "inspect_ui": return ["ui", "inspect", ...(args.selector ? [args.selector] : []), ...target, ...(args.depth ? ["--depth", String(args.depth)] : []), ...(args.ancestors ? ["--ancestors"] : []), ...(args.interactive ? ["--interactive"] : []), ...(args.hide_disabled ? ["--hide-disabled"] : []), ...(args.hide_offscreen ? ["--hide-offscreen"] : []), "--json"];
-        case "search": return ["ui", "search", args.query, ...target, ...(args.max ? ["--max", String(args.max)] : []), ...scopedFilterArgs(args), "--json"];
-        case "get_property": return ["ui", "get-property", args.selector, ...target, ...(args.property ? ["--property", args.property] : []), ...scopedFilterArgs(args), "--json"];
-        case "get_value": return ["ui", "get-value", args.selector, ...target, ...scopedFilterArgs(args), "--json"];
-        case "get_focused": return ["ui", "get-focused", ...target, "--json"];
-        case "wait_for": return ["ui", "wait-for", args.selector, ...target, ...(args.value !== undefined ? ["--value", args.value] : []), ...(args.property ? ["--property", args.property] : []), ...(args.gone ? ["--gone"] : []), ...(args.contains ? ["--contains"] : []), ...scopedFilterArgs(args), "--timeout", String(args.timeout_ms ?? 10_000), "--json"];
-        case "screenshot": return ["ui", "screenshot", ...(args.selector ? [args.selector] : []), ...target, "--output", args.output ?? screenshotOutput, ...(args.capture_screen ? ["--capture-screen"] : []), ...(args.focus ? ["--focus"] : []), "--json"];
-        case "set_value": return ["ui", "set-value", args.selector, args.value, ...target, "--json"];
-        case "invoke": return ["ui", "invoke", args.selector, ...target, "--json"];
-        case "focus": return ["ui", "focus", args.selector, ...target, "--json"];
-        case "click": return ["ui", "click", args.selector, ...target, ...(args.double ? ["--double"] : []), ...(args.right ? ["--right"] : []), "--json"];
-        case "drag": return ["ui", "drag", args.from, args.to, ...target, ...(args.right ? ["--right"] : []), ...(args.hold_ms !== undefined ? ["--hold-ms", String(args.hold_ms)] : []), ...(args.dwell_ms !== undefined ? ["--dwell-ms", String(args.dwell_ms)] : []), "--json"];
-        case "hover": return ["ui", "hover", args.selector, ...target, ...(args.dwell_ms !== undefined ? ["--dwell-time", String(args.dwell_ms)] : []), "--json"];
-        case "send_keys": return ["ui", "send-keys", args.keys, ...target, ...(args.target ? ["--target", args.target] : []), ...(args.verbatim ? ["--verbatim"] : []), ...(args.via ? ["--via", args.via] : []), ...(args.allow_system_keys ? ["--allow-system-keys"] : []), "--json"];
-        case "paste": return ["ui", "send-keys", "ctrl+v", ...target, ...(args.target ? ["--target", args.target] : []), "--via", args.via ?? "send-input", "--json"];
-        case "scroll_into_view": return ["ui", "scroll-into-view", args.selector, ...target, "--json"];
-        case "scroll": return ["ui", "scroll", args.selector, ...target, ...(args.direction ? ["--direction", args.direction] : []), ...(args.to ? ["--to", args.to] : []), ...(args.wheel !== undefined ? ["--wheel", String(args.wheel)] : []), "--json"];
-        case "yield": return ["ui", "yield", "--json"];
+        case "list_windows": return ui("list-windows", [...target, ...(args.show_hidden ? ["--show-hidden"] : [])]);
+        case "inspect_ui": return ui("inspect", [...target, ...(args.depth ? ["--depth", String(args.depth)] : []), ...(args.ancestors ? ["--ancestors"] : []), ...(args.interactive ? ["--interactive"] : []), ...(args.hide_disabled ? ["--hide-disabled"] : []), ...(args.hide_offscreen ? ["--hide-offscreen"] : [])], args.selector ? [args.selector] : []);
+        case "search": return ui("search", [...target, ...(args.max ? ["--max", String(args.max)] : []), ...scopedFilterArgs(args)], [args.query]);
+        case "get_property": return ui("get-property", [...target, ...(args.property ? [`--property=${args.property}`] : []), ...scopedFilterArgs(args)], [args.selector]);
+        case "get_value": return ui("get-value", [...target, ...scopedFilterArgs(args)], [args.selector]);
+        case "get_focused": return ui("get-focused", target);
+        case "wait_for": return ui("wait-for", [...target, ...(args.value !== undefined ? [`--value=${args.value}`] : []), ...(args.property ? [`--property=${args.property}`] : []), ...(args.gone ? ["--gone"] : []), ...(args.contains ? ["--contains"] : []), ...scopedFilterArgs(args), "--timeout", String(args.timeout_ms ?? 10_000)], [args.selector]);
+        case "screenshot": return ui("screenshot", [...target, `--output=${args.output ?? screenshotOutput}`, ...(args.capture_screen ? ["--capture-screen"] : []), ...(args.focus ? ["--focus"] : [])], args.selector ? [args.selector] : []);
+        case "set_value": return ui("set-value", target, [args.selector, args.value]);
+        case "invoke": return ui("invoke", target, [args.selector]);
+        case "focus": return ui("focus", target, [args.selector]);
+        case "click": return ui("click", [...target, ...(args.double ? ["--double"] : []), ...(args.right ? ["--right"] : [])], [args.selector]);
+        case "drag": return ui("drag", [...target, ...(args.right ? ["--right"] : []), ...(args.hold_ms !== undefined ? ["--hold-ms", String(args.hold_ms)] : []), ...(args.dwell_ms !== undefined ? ["--dwell-ms", String(args.dwell_ms)] : [])], [args.from, args.to]);
+        case "hover": return ui("hover", [...target, ...(args.dwell_ms !== undefined ? ["--dwell-time", String(args.dwell_ms)] : [])], [args.selector]);
+        case "send_keys": return ui("send-keys", [...target, ...(args.target ? [`--target=${args.target}`] : []), ...(args.verbatim ? ["--verbatim"] : []), ...(args.via ? ["--via", args.via] : []), ...(args.allow_system_keys ? ["--allow-system-keys"] : [])], [args.keys]);
+        case "paste": return ui("send-keys", [...target, ...(args.target ? [`--target=${args.target}`] : []), "--via", args.via ?? "send-input"], ["ctrl+v"]);
+        case "scroll_into_view": return ui("scroll-into-view", target, [args.selector]);
+        case "scroll": return ui("scroll", [...target, ...(args.direction ? ["--direction", args.direction] : []), ...(args.to ? [`--to=${args.to}`] : []), ...(args.wheel !== undefined ? ["--wheel", String(args.wheel)] : [])], [args.selector]);
+        case "yield": return ui("yield");
         default: throw new Error(`winapp tool is not allowed: ${toolName}`);
     }
 }

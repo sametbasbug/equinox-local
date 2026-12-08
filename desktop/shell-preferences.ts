@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { isCanonicalPrivateDirectoryPath } from "./private-directory.js";
 
 export const COMPANION_IDS = ["nyx", "hemera", "asteria", "selene"] as const;
 export type CompanionId = typeof COMPANION_IDS[number];
@@ -39,7 +40,7 @@ export function openShellPreferences(directory: string) {
       if (current === path.dirname(current)) break;
     }
     for (const entry of missing.reverse()) fs.mkdirSync(entry, { mode: 0o700 });
-    if (fs.realpathSync(directory) !== directory) throw new Error("Shell profile changed.");
+    if (!isCanonicalPrivateDirectoryPath(directory)) throw new Error("Shell profile changed.");
     const profile = fs.lstatSync(directory);
     if (process.platform !== "win32" && (profile.uid !== process.getuid?.() || (profile.mode & 0o077) !== 0)) throw new Error("Shell profile is not private.");
     try {
@@ -93,7 +94,7 @@ export function openShellPreferences(directory: string) {
       const next = { ...values, ...patch };
       const temporary = path.join(directory, `.shell-preferences-${randomUUID()}.tmp`);
       try {
-        if (fs.realpathSync(directory) !== directory) throw new Error("Shell profile changed.");
+        if (!isCanonicalPrivateDirectoryPath(directory)) throw new Error("Shell profile changed.");
         try { if (!normal(fs.lstatSync(file))) throw new Error("Unsafe preferences target."); }
         catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
         const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow, 0o600);

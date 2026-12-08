@@ -4882,6 +4882,8 @@ async function refreshAssistantTaskPanel() {
     }
     finally {
         assistantTaskBusy = false;
+        if (epoch !== assistantTaskEpoch && !$("assistant-task-panel").hidden)
+            void refreshAssistantTaskPanel();
     }
 }
 function invalidateAssistantTaskPanel() {
