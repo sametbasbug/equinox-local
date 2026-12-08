@@ -167,22 +167,27 @@ async function readPrivateControlDescriptor({ ownershipProbe = false } = {}) {
     if (!stateRoot)
         throw new Error("Desktop control IPC is unsupported on this host.");
     const file = path.join(stateRoot, "cli-ipc.json");
-    const before = await fs.lstat(file);
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1)
-        throw new Error("Desktop control IPC descriptor is not a normal private file.");
-    if (process.platform === "win32" && !ownershipProbe)
-        await verifyDescriptorAcl(file, before);
+    // Open first without following links or blocking on a FIFO on POSIX.
+    // Admission and all bounded reads are bound to this one open handle;
+    // Windows ACL verification is performed before any descriptor bytes are read.
     const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     let descriptor;
     try {
         const stat = await handle.stat();
-        const after = await fs.lstat(file);
-        if (!after.isFile() || after.isSymbolicLink() || after.dev !== stat.dev || after.ino !== stat.ino || descriptorIdentity(before) !== descriptorIdentity(stat) || descriptorIdentity(after) !== descriptorIdentity(stat))
-            throw new Error("Desktop control IPC descriptor changed during read.");
         if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 8192 ||
+            (stat.dev === 0 && stat.ino === 0) ||
             (process.platform === "darwin" && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0))) {
             throw new Error("Desktop control IPC descriptor is not private.");
         }
+        const assertNamedIdentity = async () => {
+            const named = await fs.lstat(file);
+            if (!named.isFile() || named.isSymbolicLink() || descriptorIdentity(named) !== descriptorIdentity(stat) || descriptorIdentity(await handle.stat()) !== descriptorIdentity(stat))
+                throw new Error("Desktop control IPC descriptor changed during read.");
+        };
+        await assertNamedIdentity();
+        if (process.platform === "win32" && !ownershipProbe)
+            await verifyDescriptorAcl(file, stat);
+        await assertNamedIdentity();
         const bytes = Buffer.alloc(8193);
         let offset = 0;
         while (offset < bytes.length) {
@@ -193,6 +198,7 @@ async function readPrivateControlDescriptor({ ownershipProbe = false } = {}) {
         }
         if (offset < 1 || offset > 8192)
             throw new Error("Desktop control IPC descriptor exceeds its size limit.");
+        await assertNamedIdentity();
         descriptor = JSON.parse(bytes.subarray(0, offset).toString("utf8"));
     }
     finally {
