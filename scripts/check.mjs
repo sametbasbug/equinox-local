@@ -1,20 +1,54 @@
 import path from "node:path";
+import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { checkProject } from "./lib/factory-tooling.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const JSON_FILES = Object.freeze([
     "package.json",
+    "tsconfig.json",
+    "tsconfig.runtime.json",
+    "tsconfig.desktop.json",
+    "tsconfig.tooling.json",
+    "tsconfig.browser-extension.json",
+    "tsconfig.browser-worker.json",
     "extension/manifest.json",
     "examples/equinox-local-config.example.json",
 ]);
+// Handwritten bootstrap/signing entrypoints and the explicitly generated
+// commentary preload are intentionally not tsc sibling outputs.
+const NON_TSC_JAVASCRIPT = new Set([
+    "desktop/chatgpt-commentary-preload.cjs",
+    "src/equinox-local-control-routes.mjs",
+    "src/equinox-local-windows-runtime-gate.mjs",
+    "scripts/eqlocal.mjs",
+    "scripts/install-main-verify.mjs",
+    "scripts/install-main-verify-v2.mjs",
+    "scripts/install-main-verify-v3.mjs",
+    "scripts/install-main-verify-v4.mjs",
+    "scripts/release/main-signed-r2-store.mjs",
+    "scripts/release/prune-main-r2.mjs",
+    "scripts/release/publish-main-signed-release.mjs",
+    "scripts/release/sign-main-snapshot-set.mjs",
+]);
 export async function checkPublicProject({ rootDir = root, spawnSyncImpl, shellCommand } = {}) {
-    return checkProject({
+    const report = await checkProject({
         rootDir,
         recursiveDirectories: ["src", "scripts", "extension", "desktop"],
         jsonFiles: JSON_FILES,
         spawnSyncImpl,
         shellCommand,
     });
+    if (report.exitCode !== 0)
+        return report;
+    for (const file of report.javascriptFiles) {
+        if (NON_TSC_JAVASCRIPT.has(file.split(path.sep).join("/")))
+            continue;
+        const source = file.replace(/\.([mc]?)js$/u, ".$1ts");
+        if (!await fs.stat(path.join(rootDir, source)).then(stat => stat.isFile()).catch(() => false)) {
+            throw new Error(`Orphan JavaScript output: ${file}; expected ${source} or an explicit handwritten entrypoint.`);
+        }
+    }
+    return report;
 }
 export function parseCheckShellCommand(argv = process.argv.slice(2)) {
     const options = argv.filter((value) => value.startsWith("--shell-command="));

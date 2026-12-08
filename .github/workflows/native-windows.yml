@@ -1,0 +1,68 @@
+name: Native Windows checks
+
+on:
+  pull_request:
+    paths:
+      - 'native/windows/**'
+      - '**/*.ps1'
+      - 'scripts/release/package-managed-release-windows.*'
+      - '.github/workflows/native-windows.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - uses: github/codeql-action/init@v4.39.5
+        if: github.event.repository.private == false
+        with:
+          languages: c-cpp,csharp
+          build-mode: manual
+          queries: security-extended
+      - name: Parse PowerShell sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($file in (git ls-files '*.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $PWD $file), [ref]$tokens, [ref]$errors)
+            if ($errors.Count) { throw "$file : $($errors -join '; ')" }
+          }
+      - name: Compile Windows native helpers
+        shell: cmd
+        run: |
+          @echo off
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b %errorlevel%
+          pushd "%RUNNER_TEMP%"
+          cl.exe /nologo /std:c++17 /O2 /EHsc /MT /DUNICODE /D_UNICODE "%GITHUB_WORKSPACE%\native\windows\equinox-local-job-object-helper.cpp" /Fe:equinox-local-job-object-helper.exe /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup
+          if errorlevel 1 exit /b %errorlevel%
+          cl.exe /nologo /std:c++17 /O2 /EHsc /DUNICODE /D_UNICODE "%GITHUB_WORKSPACE%\native\windows\equinox-browser-native-host-launcher.cpp" /Fe:equinox-browser-native-host.exe
+          if errorlevel 1 exit /b %errorlevel%
+          popd
+      - name: Compile Windows Guardian
+        shell: pwsh
+        run: dotnet build native/windows/EquinoxLocal.Guardian/EquinoxLocal.Guardian.csproj -c Release -r win-x64 -p:Platform=x64
+      - uses: github/codeql-action/analyze@v4.39.5
+        if: github.event.repository.private == false

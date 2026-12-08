@@ -1,6 +1,6 @@
 # Architecture
 
-Equinox Local is a per-user **macOS and Windows** runtime that exposes local capabilities to AI clients while providing a native Control Center. The in-progress Electron 7.0.0 cutover packages the Control Center UI in the app; the current 7.0.0 runtime no longer starts a loopback web dashboard or API listener. Historical rollback releases retain their own prior behavior. Native shells and process supervision follow each platform’s lifecycle rules.
+Equinox Local is a per-user **macOS and Windows** runtime that exposes local capabilities to AI clients while providing a native Control Center. The Electron application packages the Control Center UI and communicates with the runtime over authenticated current-user IPC; there is no management HTTP listener. Historical releases retain their own prior behavior. Native shells and process supervision follow each platform’s lifecycle rules.
 
 ## Repository and installation ownership
 

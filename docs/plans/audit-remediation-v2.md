@@ -5,7 +5,7 @@ Baseline: Main `1c4aac7`. Corrective maintenance, approved 2026-12-08. Preserve 
 ## 1. Security and platform regressions
 - [x] H1 Browser upload: realpath policy parity, including protected paths and traversal.
 - [ ] H2 Native Windows gate (implementation ready; native compilation and installed check pending): trusted internal binary discovery; safe batch command construction without blocking intentional project commands.
-- [ ] H3 Desktop explicit file inputs/outputs (implementation ready; platform/URI review pending): enforce existing root/path boundaries, not blanket network or application restrictions. Review URI dispatch.
+- [ ] H3 Desktop explicit file inputs/outputs (implementation and explicit URI/path review ready; installed verification pending): enforce existing root/path boundaries, not blanket network or application restrictions. Review URI dispatch.
 - [x] H4 Source restart: private helper files, logs and lock; preserve restart lifecycle.
 - [ ] H5 Include interactive PTY gate (package contract updated; installed check pending) in Windows packaging and runtime admission; verify installed interactive shell separately from finite commands.
 - [ ] H6 Windows dev/source ACL helper (implementation ready; cold-start verification pending) admission and early read-only IPC readiness; no uncertain mutation replay.
@@ -17,23 +17,23 @@ Baseline: Main `1c4aac7`. Corrective maintenance, approved 2026-12-08. Preserve 
 - [x] Check rich/long replies, whitespace, 429 retry hints, card length, shutdown and restart action reconciliation. Preserve exact task binding and one-human boundary.
 
 ## 3. Browser
-- [ ] Per-tab attach singleflight (implementation ready; live concurrency and fresh-resume review pending) and active-operation lease; detach only when idle; clean network/ref state and avoid short inspection detach.
+- [ ] Per-tab attach singleflight (implementation and fresh-resume review ready; live concurrency pending) and active-operation lease; detach only when idle; clean network/ref state and avoid short inspection detach.
 - [x] Align wait and after operation bridge deadlines to actual allowed durations.
-- [ ] Verify restricted navigation/observations, secret URL handling, download ownership and Agent Browser profile pairing proof.
+- [x] Review restricted navigation/observations, secret URL handling, download ownership and Agent Browser profile pairing proof. Actual macOS and Windows Chrome process inventories classify personal and Agent profiles separately; new installed runtime confirmation remains pending.
 - [x] Fix concurrent launch and ready-marker races without global serialization.
 
 ## 4. Runtime and smaller boundary fixes
-- [ ] Janitor project ID; Windows canonical paths and directory identity (including short aliases); log maintenance shell newline.
-- [ ] Review replay record replacement and identity; preserve exact delivery and uncertain mutation results. Bound unauthenticated IPC resource use; credential response invalidation, safe output redaction, trusted internal executable paths and winapp argument handling.
-- [ ] Review DST, workspace preview case handling, Turn Budget atomic writes and clock skew, Companion disposal, embedded chat permission lifecycle, observability/recovery shutdown, artifact quotas/size limits and task binding UI. Fix verified defects only.
+- [x] Janitor project ID; Windows canonical paths and directory identity (including short aliases); log maintenance shell newline.
+- [x] Review replay record replacement and identity; preserve exact delivery and uncertain mutation results. Bound unauthenticated IPC resource use; credential response invalidation, safe output redaction, trusted internal executable paths and winapp argument handling.
+- [x] Review DST, workspace preview case handling, Turn Budget atomic writes and clock skew, Companion disposal, embedded chat permission lifecycle, observability/recovery shutdown, artifact quotas/size limits and task binding UI. Fix verified defects only.
 
 ## 5. Installer performance
 - [ ] Measure Windows old executable preservation/stop phase (37s of 85s in last actual install) and activation (27.07s including health 13.59s). Identify specific waits/IO; optimize without weakening signature, ownership, rollback or configuration preservation. Record before/after timings on real Windows. Baseline sampling on the Windows PC: name-filtered CIM 3.586s, whole inventory 3.338s, PID-filtered CIM 3.474s, five shell processes. Installer now prioritizes shell roots and skips vanished PIDs before expensive CIM revalidation, preserving the exact live process ownership checks and final inventory; added two phase timing messages. Installed before/after timing and activation analysis pending.
 
 ## 6. Maintenance and delivery
-- [ ] Target native compilation/security checks by changed paths; preserve fast parallel CI and signed production gate. Extend existing static checks where practical, no new test suites.
+- [x] Target native compilation/security checks by changed paths; preserve fast parallel CI and signed production gate. Extend existing static checks where practical, no new test suites.
 - [ ] Verify references before removing retired code/actions; reconcile visible Turkish strings and current architecture/security/update/CLI docs.
 - [ ] Existing type/parity/static checks and relevant native builds; manual targeted validation on Mac Factory and Windows Public including interactive terminal and native Telegram typing.
 - [ ] Consolidated squash merge, signed Main publication, exact Mac Factory upgrade and Windows public verification. Browser CWS ZIP only when required; maintainer submits. Record limitations, clean branch/worktree and temporary artifacts.
 
-Initial source implementation passes all existing static/type/generated parity checks. Checkboxes denote implementation completion only; the final installed verification and publication remain mandatory.
+Source implementation passes the existing static check; native PR workflow execution and final full type/generated parity verification remain pending. Checkboxes denote implementation completion only; the final installed verification and publication remain mandatory.

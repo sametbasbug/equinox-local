@@ -49,7 +49,7 @@ Contributions must not quietly weaken these rules:
 
 - Equinox Browser is the only product browser transport; Agent Browser is the isolated default, Your Browser is explicit personal Chrome, and neither context may silently fall back to the other.
 - Browser automation starts disabled until the user accepts the disclosure and enables control.
-- Control Center stays loopback-only and does not expose an arbitrary command backend.
+- Control Center stays native and uses authenticated current-user IPC; it does not expose a management HTTP listener or an arbitrary command backend.
 - Filesystem access follows the user's Full/selected Agent Access mode. Selected mode stays on configured roots; Full mode may use a contained home/absolute folder while filesystem root, credential/application-secret areas, traversal, and symlink escape remain blocked.
 - Existing path containment, symlink defenses, revision/SHA guards, and mutation locks remain in force beneath both UI and agent operations.
 - Production Main update artifacts are pinned to the Equinox Local HTTPS distribution origin and require the trusted Ed25519 signer, exact SHA-256 and full native source identity.

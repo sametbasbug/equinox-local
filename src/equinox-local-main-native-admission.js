@@ -26,12 +26,12 @@ const SHARED_NATIVE_ADMISSION_PATHS = Object.freeze([
 ]);
 const DARWIN_NATIVE_PATHS = Object.freeze([
     "app/",
+    "native/macos/",
     "src/equinox-local-native-app.js",
     "src/equinox-local-native-app-host.js",
     "scripts/release/prepare-source-app-host.mjs",
 ]);
 const WINDOWS_NATIVE_PATHS = Object.freeze([
-    ".github/actions/prepare-arm64-package/",
     "native/windows/",
     "scripts/release/package-managed-release-windows.mjs",
     "scripts/release/windows-managed-zip.ps1",
