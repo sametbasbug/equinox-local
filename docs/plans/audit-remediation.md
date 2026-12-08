@@ -14,14 +14,15 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 
 - [x] S1: bind credential retention to the actual HTTP authorization scope (origin, authentication type/header, base path, methods, permitted path prefixes and headers). Preserve agent profile management; narrowing or unrelated metadata edits should not require reauthorization. Reject or clear the credential for broadened/changed authority. Invalidate scoped response references when appropriate.
 - [x] S2: validate attachment URL and every redirect before connecting; bounded redirects and deadline; disallow credentials in URLs and unsafe network targets for attachment imports, including DNS rebinding. Preserve normal public HTTPS downloads; do not ban deliberately configured local HTTP integrations.
-- [ ] S3: consistent Windows path segment validation (ADS, trailing dots/spaces, reserved aliases and case-insensitive protected names) across import/export and filesystem tools. Fail closed for invalid home binding; use os.homedir. Add genuine credential stores to protected roots without blocking normal project content.
+- [x] S3: consistent Windows path segment validation (ADS, trailing dots/spaces, reserved aliases and case-insensitive protected names) across import/export and filesystem tools. Fail closed for invalid home binding; use os.homedir. Add genuine credential stores to protected roots without blocking normal project content.
 - [x] S4 implementation: current-user CLI/Browser discovery ACL, timing-safe token validation, per-session randomized Browser pipe and mutual challenge-response. Desktop descriptor ACL admission uses the already-admitted native helper with identity-keyed short cache. No extra prompts.
 - [ ] S4 platform verification: test actual Windows ACLs, signed installed desktop startup, native messaging reconnect/restart and unauthorized clients; review OS-level named-pipe DACL (Node does not expose a SID ACL setter). The private discovery secret and mutual proof are the application-level authentication boundary.
 - [ ] Other: close descriptor/path permission races and FIFO blocking; redact secret fields and known credential patterns without masking ordinary paths; verify Brain index target against protected state roots (external volumes remain valid); review auth partition permissions, external link loopback policy and top-level extension sender validation.
 
 - [x] Public HTTP JSON redaction retains field context; opaque response references remain scoped. Brain vault/index protected path checks, auth-header permission policy, top-frame continuation sender and explicit local-link checks.
 - [x] Atomically publish web-import settings without post-rename chmod; reject redirected settings and bound reads. Verify Brain ancestor overlap without changing ordinary agent path access. CLI reads validate bounded descriptor identity and expected endpoints; Windows CLI/status readers invoke the existing ACL verifier. Desktop reads verify file identity and size without extra hot-path subprocesses.
-- [ ] Validate Windows ACL migration, admitted desktop descriptor verification and the new Browser pipe handshake on the physical Windows device. Do not claim installed verification until actual device checks pass.
+- [x] On the physical Windows device, confirmed inherited ACLs in the existing installation and verified private-directory migration, protection of an open descriptor before write, atomic rename and native ACL verification in a disposable directory.
+- [ ] Validate the new installed desktop descriptor and Browser pipe handshake after publication. Do not claim installed verification until actual device checks pass.
 
 ## Phase 2: Runtime correctness and speed
 
@@ -36,7 +37,7 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 - [x] Implement bounded owned backend shutdown; global command-history setting applied to all tabs; correct Windows Git/gh executable resolution; WebContents disposal checks and polling lifecycle; Peekaboo permission cache refresh/diagnostics; worker receipt retry/drop behavior with explicit failures; semantic provider stop detection with the existing geometry fallback. Installed UI validation remains pending.
 - [x] Fix shutdown timers, native activity reporting, process wait timers and abandoned mutation path lock reservations; validate metadata reads through the existing bounded safe reader.
 - [x] Normalize native-tool-activity route suffixes and cancel bounded retry timers on terminal replies.
-- [ ] Finish remaining quiet-map / view lifecycle review.
+- [x] Clear all continuation and fresh-resume monitor maps after in-flight ticks settle at shutdown. Native view destruction and terminal retry cleanup were handled in prior changes.
 
 ## Phase 3: Retired code and maintenance
 
