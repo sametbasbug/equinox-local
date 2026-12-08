@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import {browserPipeNonce,browserPipeProof,matchesBrowserPipeProof,isBrowserPipeNonce,createBrowserPipeSession,publishBrowserPipeSession,removeBrowserPipeSession,type BrowserPipeSession} from "./equinox-browser-ipc-auth.js";
 import { lstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
@@ -27,6 +28,7 @@ type StreamState={field:string;total:number;chunks:Array<string|undefined>;recei
 type Connection={
  socket:net.Socket;id:string|null;lineChunks:Buffer[];lineBytes:number;partialLineTimer:NodeJS.Timeout|null;
  hostInfo:HostInfo|null;extensionInfo:ExtensionInfo|null;connectedAt:string|null;
+ authTimer:NodeJS.Timeout|null;authChallenge:{client:string;server:string}|null;authenticated:boolean;
  instanceId:string|null;context:BrowserContext|null;writeQueue:Buffer[];
  writeQueueBytes:number;writeBlocked:boolean;closed:boolean;
 };
@@ -211,7 +213,8 @@ export function createEquinoxBrowserBridge({
   if (transportEndpoint && transportEndpoint.implemented !== true) {
     throw new Error(`Equinox Browser IPC endpoint ${transportEndpoint.kind} is not implemented.`);
   }
-  const transportPath = transportEndpoint?.endpoint ?? null;
+  let transportPath = transportEndpoint?.endpoint ?? null;
+  let pipeSession:BrowserPipeSession|null=null;
   const canonicalSocketDirectoryOptions = transportEndpoint?.kind === "unix"
     ? canonicalBrowserSocketDirectoryOptions(transportPath)
     : null;
@@ -373,12 +376,16 @@ export function createEquinoxBrowserBridge({
   function clearConnection(state:Connection|null,reason="native host disconnected",{destroy=true}:{destroy?:boolean}={}):void {
     if (!state || state.closed) return;
     clearPartialLineTimer(state);
+    if(state.authTimer)clearTimeout(state.authTimer);
+    state.authTimer=null;state.authChallenge=null;
     state.closed = true;
     connections.delete(state);
     if (state.context && contexts.get(state.context) === state) contexts.delete(state.context);
     rejectPendingForState(state, reason);
     if (destroy && state.socket && !state.socket.destroyed) {
       state.socket.removeAllListeners();
+      // A pending transport error may arrive after the close is requested.
+      state.socket.on("error", () => {});
       state.socket.destroy();
     }
     emit("disconnected", {
@@ -699,8 +706,21 @@ export function createEquinoxBrowserBridge({
       return;
     }
 
+    if(pipeSession&&!state.authenticated){
+      if(message?.type==="host.challenge"&&!state.authChallenge&&isBrowserPipeNonce(message.client)){
+        const challenge={client:message.client,server:browserPipeNonce()};state.authChallenge=challenge;
+        state.socket.write(JSON.stringify({type:"host.challenge.reply",...challenge,proof:browserPipeProof(pipeSession.secret,"server",challenge.client,challenge.server)})+"\n");
+        return;
+      }
+      const challenge=state.authChallenge;
+      if(message?.type!=="host.hello"||!challenge||!matchesBrowserPipeProof(message.proof,browserPipeProof(pipeSession.secret,"client",challenge.client,challenge.server))){
+        clearConnection(state,"Native host session authentication failed");return;
+      }
+      state.authenticated=true;state.authChallenge=null;
+      if(state.authTimer)clearTimeout(state.authTimer);state.authTimer=null;
+    }
     if (message?.type === "host.hello") {
-      if (!expectedOriginSet.has(message.origin)) {
+      if (state.hostInfo||!expectedOriginSet.has(message.origin)) {
         clearConnection(state, `Unexpected native host origin: ${message.origin || "unknown"}`);
         return;
       }
@@ -714,6 +734,7 @@ export function createEquinoxBrowserBridge({
         version: message.version ?? null,
       };
       state.connectedAt = nowIso();
+      if(pipeSession)state.socket.write(JSON.stringify({type:"host.authenticated"})+"\n");
       emit("host_connected", { pid: state.hostInfo.pid });
       return;
     }
@@ -736,6 +757,7 @@ export function createEquinoxBrowserBridge({
       lineBytes: 0,
       partialLineTimer: null,
       hostInfo: null,
+      authTimer:null,authChallenge:null,authenticated:!pipeSession,
       extensionInfo: null,
       connectedAt: null,
       instanceId: null,
@@ -746,6 +768,7 @@ export function createEquinoxBrowserBridge({
       closed: false,
     };
     connections.add(state);
+    if(pipeSession){state.authTimer=setTimeout(()=>clearConnection(state,"Native host authentication timed out"),5000);state.authTimer.unref?.();}
 
     socket.on("data", (chunk) => {
       const buffer = Buffer.from(chunk);
@@ -754,7 +777,7 @@ export function createEquinoxBrowserBridge({
         const newline = buffer.indexOf(0x0a, offset);
         const end = newline < 0 ? buffer.length : newline;
         const piece = buffer.subarray(offset, end);
-        if (state.lineBytes + piece.length > maxTransportLineBytes) {
+        if (state.lineBytes + piece.length > (state.authenticated?maxTransportLineBytes:2048)) {
           clearConnection(state, "native host inbound line exceeded transport budget");
           return;
         }
@@ -811,6 +834,7 @@ export function createEquinoxBrowserBridge({
       await prepareBridgeSocketPath(transportPath);
     }
 
+    if(transportEndpoint!.kind==="named-pipe"){pipeSession=createBrowserPipeSession(transportEndpoint!.endpoint);transportPath=pipeSession.endpoint;}
     server = net.createServer(attachHost);
     const activeServer=server;
     try {
@@ -825,10 +849,12 @@ export function createEquinoxBrowserBridge({
           throw new Error("Equinox Browser bridge did not create a safe Unix socket.");
         }
         ownedSocketIdentity = { dev: socketStat.dev, ino: socketStat.ino };
-      }
+      }else if(pipeSession)await publishBrowserPipeSession(transportEndpoint!.endpoint,pipeSession);
     } catch (error) {
       const failedServer = server;
       server = null;
+      for(const state of [...connections])clearConnection(state,"Browser IPC startup failed");
+      if(pipeSession){await removeBrowserPipeSession(transportEndpoint!.endpoint,pipeSession);pipeSession=null;transportPath=transportEndpoint!.endpoint;}
       await new Promise<void>((resolve) => failedServer.close(() => resolve())).catch(() => {});
       throw error;
     }
@@ -863,6 +889,7 @@ export function createEquinoxBrowserBridge({
       }
       ownedSocketIdentity = null;
     }
+    if(pipeSession){await removeBrowserPipeSession(transportEndpoint!.endpoint,pipeSession);pipeSession=null;transportPath=transportEndpoint!.endpoint;}
     emit("closed");
   }
 

@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {z as schemaZ} from "zod";
+import {z as schemaZ} from "zod/v4";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 
@@ -449,7 +449,7 @@ export function createEquinoxLocalToolRegistrar({
         try {
           const context = await resolveContext(project);
           const lockPlan = getMutationLockPlan(mutationScopes, context,handlerInput);
-          return projectContextStorage.run(
+          return await projectContextStorage.run(
             context,
             () => withMutationLockPlan(
               lockPlan,

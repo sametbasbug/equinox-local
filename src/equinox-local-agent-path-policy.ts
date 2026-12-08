@@ -8,9 +8,11 @@ type AgentPathOptions = Readonly<{
   platform?:Platform;
   arch?:string;
   env?:Readonly<Record<string, unknown>>;
+  includeAncestors?:boolean;
 }>;
 
 const BLOCKED_FILENAMES = new Set([
+  ".git",
   ".npmrc",
   ".netrc",
   "auth-profiles.json",
@@ -19,6 +21,14 @@ const BLOCKED_FILENAMES = new Set([
   "service-account.json",
   "id_rsa",
   "id_ed25519",
+  "id_dsa",
+  "id_ecdsa",
+  "id_ecdsa_sk",
+  "id_ed25519_sk",
+  ".pypirc",
+  ".pgpass",
+  ".my.cnf",
+  ".htpasswd",
 ]);
 
 const BLOCKED_EXTENSIONS = new Set([
@@ -26,6 +36,9 @@ const BLOCKED_EXTENSIONS = new Set([
   ".key",
   ".p12",
   ".pfx",
+  ".jks",
+  ".kdbx",
+  ".ppk",
 ]);
 
 const AGENT_PROTECTED_HOME_RELATIVE_ROOTS = Object.freeze([
@@ -37,6 +50,12 @@ const AGENT_PROTECTED_HOME_RELATIVE_ROOTS = Object.freeze([
   ".docker",
   ".config/gh",
   ".config/gcloud",
+  ".config/op",
+  ".cargo/credentials",
+  ".cargo/credentials.toml",
+  ".gem/credentials",
+  ".gemini/oauth_creds.json",
+  ".gemini/mcp-oauth-tokens.json",
   ".codex/auth.json",
   ".codex/credentials.json",
   ".openclaw/credentials",
@@ -51,6 +70,7 @@ const AGENT_PROTECTED_HOME_RELATIVE_ROOTS = Object.freeze([
 
 const DARWIN_PROTECTED_HOME_RELATIVE_ROOTS = Object.freeze([
   "Library/Keychains",
+  "Library/Cookies",
   "Library/Safari",
   "Library/Application Support/Equinox Local Developer",
   "Library/Application Support/Google/Chrome",
@@ -89,7 +109,7 @@ function isInsideComparisonRoot(rootPath:string,targetPath:string,platform:Platf
   );
 }
 
-function protectedRootsForPlatform(homeDir:string,{platform,arch,env}:Required<AgentPathOptions>):string[] {
+function protectedRootsForPlatform(homeDir:string,{platform,arch,env}:Required<Omit<AgentPathOptions,"includeAncestors">>):string[] {
   const pathApi = pathApiFor(platform);
   const roots = AGENT_PROTECTED_HOME_RELATIVE_ROOTS.map((relativePath) =>
     pathApi.resolve(homeDir, relativePath),
@@ -107,6 +127,7 @@ function protectedRootsForPlatform(homeDir:string,{platform,arch,env}:Required<A
   if (platform === "win32") {
     const layout = equinoxLocalPlatformPaths({ platform, arch, homeDir, env });
     roots.push(layout.appDataRoot);
+    roots.push(path.win32.resolve(homeDir,"AppData/Roaming/Microsoft/Protect"),path.win32.resolve(homeDir,"AppData/Roaming/Microsoft/Credentials"));
     const localAppData = path.win32.dirname(layout.appDataRoot);
     roots.push(...WINDOWS_BROWSER_LOCALAPPDATA_RELATIVE_ROOTS.map((segments) =>
       path.win32.join(localAppData, ...segments),
@@ -114,6 +135,19 @@ function protectedRootsForPlatform(homeDir:string,{platform,arch,env}:Required<A
   }
 
   return roots;
+}
+
+// Validate the actual Windows path spelling before normalization or I/O.
+// A drive or UNC root is parsed separately; colons in every other segment
+// are NTFS stream/drive-relative aliases, not normal filenames.
+export function hasUnsafeWindowsPathSegment(value:string,platform:string=process.platform):boolean {
+  if(platform!=="win32")return false;
+  const spelling=value.replaceAll("/","\\");
+  const root=path.win32.parse(spelling).root;
+  if(root.startsWith("\\\\?\\")||root.startsWith("\\\\.\\"))return true;
+  if(root&& !path.win32.isAbsolute(value))return true;
+  const segments=(root.startsWith("\\\\")?spelling:spelling.slice(root.length)).split(/\\/u).filter(Boolean);
+  return segments.some(segment=>segment!=="."&&segment!==".."&&(/[<>:"|?*\u0000-\u001f]/u.test(segment)||/[ .]$/u.test(segment)||/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:[ .]|$)/iu.test(segment)));
 }
 
 export function isSensitiveAgentName(name:unknown):boolean {
@@ -135,21 +169,22 @@ export function isSensitiveAgentName(name:unknown):boolean {
 
 export function createProtectedAgentPathChecker(
   homeDir:unknown,
-  { platform = process.platform, arch = process.arch, env = process.env }:AgentPathOptions = {},
+  { platform = process.platform, arch = process.arch, env = process.env,includeAncestors=false }:AgentPathOptions = {},
 ): (absolutePath:unknown)=>boolean {
   const pathApi = pathApiFor(platform);
-  if (typeof homeDir !== "string" || !pathApi.isAbsolute(homeDir)) {
-    return () => false;
+  if (typeof homeDir !== "string" || !pathApi.isAbsolute(homeDir) || hasUnsafeWindowsPathSegment(homeDir,platform)) {
+    return () => true;
   }
 
   const protectedRoots = protectedRootsForPlatform(homeDir, { platform, arch, env });
 
   return (absolutePath:unknown) => {
     if (typeof absolutePath !== "string" || !pathApi.isAbsolute(absolutePath)) {
-      return false;
+      return true;
     }
+    if(hasUnsafeWindowsPathSegment(absolutePath,platform))return true;
     return protectedRoots.some((root) =>
-      isInsideComparisonRoot(root, absolutePath, platform, pathApi),
+      isInsideComparisonRoot(root, absolutePath, platform, pathApi)||(includeAncestors&&isInsideComparisonRoot(absolutePath,root,platform,pathApi)),
     );
   };
 }

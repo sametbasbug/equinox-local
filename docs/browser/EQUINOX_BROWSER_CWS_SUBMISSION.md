@@ -3,10 +3,10 @@
 ## Existing Store item
 
 - Item: **Equinox Browser**, Unlisted, extension ID `npdneefcobilfkjlihghjgjnknenhfoj` (do not create a new listing).
-- Currently approved live version: **`1.0.0`**. Next review candidate: **`1.0.1`** (prepared, **not yet submitted or approved**).
+- Current source review candidate: **`1.3.3`**. Confirm the actual approved live version and review status in the authorized Store dashboard; source version is not evidence of Store approval.
 - Source: canonical public `extension/`; reproducible ZIP: `npm run browser:package` after review-branch merge, from the exact reviewed commit.
 - Retain manifest public `key` (same permanent ID), current seven permissions and limited `https://chatgpt.com/*` passive content script, and Native Messaging protocol v1. No new host permissions or remote code.
-- Final package contains only allowlisted runtime files, no test credentials, transcripts or fixture data. Verify manifest version `1.0.1` and pinned extension ID with the packaging command. The new candidate carries the observed ChatGPT generation-start timestamp for Browser Turn Budget.
+- Final package contains only allowlisted runtime files, no test credentials, transcripts or fixture data. Verify manifest version `1.3.3` and pinned extension ID with the packaging command. This maintenance candidate tightens top-frame continuation sender validation and guards optional Chrome API and geometry values.
 
 ## Reviewer instructions
 

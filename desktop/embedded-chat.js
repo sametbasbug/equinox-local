@@ -26,6 +26,12 @@ function openProviderAuthentication(parent, isolated, language, onClose) {
         autoHideMenuBar: true,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, devTools: false, partition: "equinox-auth-chrome" },
     });
+    // The app-owned auth header needs no privileged browser capabilities.
+    const headerSession = popup.webContents.session;
+    headerSession.setPermissionCheckHandler(() => false);
+    headerSession.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
+    headerSession.removeAllListeners("will-download");
+    headerSession.on("will-download", event => event.preventDefault());
     popup.setMenuBarVisibility(false);
     const provider = new WebContentsView({ webPreferences: { session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false,
             nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false, webviewTag: false, webSecurity: true, allowRunningInsecureContent: false, devTools: false } });
@@ -190,7 +196,8 @@ function permittedExternalLink(value) {
         const url = new URL(value);
         if (url.protocol !== "https:" || url.username || url.password || url.port)
             return null;
-        if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+        const host = url.hostname.toLowerCase().replace(/\.$/u, "");
+        if (host === "localhost" || host.endsWith(".localhost") || host.startsWith("127.") || host === "0.0.0.0" || host === "[::1]")
             return null;
         if (!url.hostname.includes("."))
             return null;

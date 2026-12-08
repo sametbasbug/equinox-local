@@ -1,12 +1,17 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import https from "node:https";
+import { BlockList, isIP } from "node:net";
+import { Readable } from "node:stream";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { TextDecoder } from "node:util";
 
-import { createProtectedAgentPathChecker, isSensitiveAgentName } from "./equinox-local-agent-path-policy.js";
+import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName } from "./equinox-local-agent-path-policy.js";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
+import { inspectPrivateStatePath,verifyWindowsPrivateStateAcl,protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
 import { isPathInside } from "./worktree-utils.js";
 
 type TransferFs = typeof fs;
@@ -94,7 +99,7 @@ async function ensureNormalDirectory(value:unknown, { fsImpl = fs, create = fals
 export async function getWebImportSettings({ settingsPath = defaultWebImportSettingsPath(), homeDir = os.homedir(), fsImpl = fs }:ImportLocationOptions = {}) {
   const defaultPath = defaultWebImportRoot(homeDir);
   let parsed: {downloadPath?:unknown}|null = null;
-  try { parsed = JSON.parse(await fsImpl.readFile(settingsPath, "utf8")); }
+  try { parsed = JSON.parse((await readBoundedNormalFile(settingsPath,{fsImpl,maxBytes:16*1024,encoding:"utf8",requireSingleLink:true})).data as string); }
   catch (error) { if (errorCode(error) !== "ENOENT") throw error; }
   const configuredPath = parsed?.downloadPath ? normalizeWebImportPath(parsed.downloadPath) : defaultPath;
   return Object.freeze({ path: configuredPath, isDefault: configuredPath === defaultPath, autoCleanup: false });
@@ -109,9 +114,28 @@ export async function setWebImportLocation({ downloadPath = null, settingsPath =
     : await ensureNormalDirectory(downloadPath, { fsImpl, create: false });
   const parent = path.dirname(settingsPath);
   await fsImpl.mkdir(parent, { recursive: true, mode: 0o700 });
-  await fsImpl.chmod(parent, 0o700).catch(() => {});
-  await fsImpl.writeFile(settingsPath, `${JSON.stringify({ version: 1, downloadPath: resetToDefault || selected === defaultReal ? null : selected }, null, 2)}\n`, { mode: 0o600 });
-  await fsImpl.chmod(settingsPath, 0o600).catch(() => {});
+  const parentStat=await fsImpl.lstat(parent);
+  if(!parentStat.isDirectory()||parentStat.isSymbolicLink()||(process.platform!=="win32"&&(parentStat.uid!==process.getuid?.()||(parentStat.mode&0o077)!==0)))throw new Error("Web import settings directory is not private.");
+  if(process.platform==="win32"){
+    const security=await inspectPrivateStatePath(parent,{type:"directory",verifyWindowsAcl:verifyWindowsPrivateStateAcl,fsImpl});
+    if(!security.safe){
+      // The managed settings folder may be newly created with inherited
+      // Windows ACLs. Secure it before publishing its first descriptor.
+      await protectWindowsPrivateStatePath({target:parent,type:"directory"});
+    }
+  }
+  const temp=path.join(parent,`.web-imports-${randomUUID()}.tmp`);
+  try{
+    const handle=await fsImpl.open(temp,"wx",0o600);
+    try{
+      if(process.platform==="win32")await protectWindowsPrivateStatePath({target:temp,type:"file"});
+      await handle.writeFile(`${JSON.stringify({version:1,downloadPath:resetToDefault||selected===defaultReal?null:selected},null,2)}\n`);
+      await handle.sync();
+    }finally{await handle.close();}
+    const previous=await fsImpl.lstat(settingsPath).catch(error=>errorCode(error)==="ENOENT"?null:Promise.reject(error));
+    if(previous&&(!previous.isFile()||previous.isSymbolicLink()||previous.nlink!==1))throw new Error("Web import settings must be a normal file.");
+    await fsImpl.rename(temp,settingsPath);
+  }finally{await fsImpl.rm(temp,{force:true}).catch(()=>{});}
   return getWebImportSettings({ settingsPath, homeDir, fsImpl });
 }
 
@@ -128,14 +152,16 @@ const MIME_BY_EXTENSION = new Map([
 function expandUserPath(value:unknown, homeDir:string|undefined, label:string):string {
   if (typeof value !== "string" || !value.trim() || value.includes("\0")) throw new Error(`${label} must be a non-empty local path.`);
   const input = value.trim();
+  if(hasUnsafeWindowsPathSegment(value))throw new Error(`${label} contains an unsafe Windows path segment.`);
   const expanded = input === "~" ? homeDir! : input.startsWith("~/") ? path.join(homeDir!, input.slice(2)) : input;
   if (!path.isAbsolute(expanded)) throw new Error(`${label} must be absolute or start with ~/.`);
   return path.normalize(expanded);
 }
 
 function assertTransferPathParts(absolutePath:string):void {
-  for (const part of path.normalize(absolutePath).split(path.sep).filter(Boolean)) {
-    if (part === ".git") throw new Error("File transfer cannot traverse a .git directory.");
+  if(hasUnsafeWindowsPathSegment(absolutePath))throw new Error("File transfer path contains an unsafe Windows path segment.");
+  for (const part of absolutePath.slice(path.parse(absolutePath).root.length).split(path.sep).filter(Boolean)) {
+    if (part.toLowerCase() === ".git") throw new Error("File transfer cannot traverse a .git directory.");
     if (isSensitiveAgentName(part)) throw new Error(`File transfer path contains a protected sensitive name: ${part}`);
   }
 }
@@ -167,7 +193,7 @@ function assertAllowedByRoots(targetPath:string, roots:readonly string[], label:
   if (!roots.some((root) => isPathInside(root, targetPath))) throw new Error(`${label} is outside the configured Selected Agent Access roots.`);
 }
 
-export async function resolveFileExportPath({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir, fsImpl = fs }:ExportOptions = {}) {
+export async function resolveFileExportPath({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir = os.homedir(), fsImpl = fs }:ExportOptions = {}) {
   const candidate = expandUserPath(filePath, homeDir, "file_export path");
   assertTransferPathParts(candidate);
   const isProtectedPath = createProtectedAgentPathChecker(homeDir);
@@ -233,21 +259,96 @@ async function inspectDestination({ destination, sourceFileName, fullFileAccess,
   return Object.freeze({ target, parentReal });
 }
 
+// Attachment imports are public downloads, not the explicitly configured
+// authenticated-HTTP integration. Resolve and pin the address actually used
+// by HTTPS; pre-resolving and then invoking normal fetch would permit DNS
+// rebinding between admission and connection.
+const nonPublicAttachmentAddresses=new BlockList();
+for(const [address,bits] of [
+  ["0.0.0.0",8],["10.0.0.0",8],["100.64.0.0",10],["127.0.0.0",8],
+  ["169.254.0.0",16],["172.16.0.0",12],["192.0.0.0",24],["192.0.2.0",24],
+  ["192.168.0.0",16],["198.18.0.0",15],["198.51.100.0",24],["203.0.113.0",24],
+  ["224.0.0.0",4],["240.0.0.0",4],
+] as const)nonPublicAttachmentAddresses.addSubnet(address,bits,"ipv4");
+const globalAttachmentIpv6=new BlockList();
+globalAttachmentIpv6.addSubnet("2000::",3,"ipv6");
+for(const [address,bits] of [["2001::",23],["2001:db8::",32],["2002::",16],["3fff::",20]] as const)nonPublicAttachmentAddresses.addSubnet(address,bits,"ipv6");
+function publicAttachmentAddress(address:string):boolean {
+  const family=isIP(address);
+  if(family===4)return !nonPublicAttachmentAddresses.check(address,"ipv4");
+  if(family===6)return globalAttachmentIpv6.check(address,"ipv6")&&!nonPublicAttachmentAddresses.check(address,"ipv6");
+  return false;
+}
+function attachmentHostname(url:URL):string {
+  return url.hostname.startsWith("[")?url.hostname.slice(1,-1):url.hostname;
+}
+function admitAttachmentUrl(url:URL):void {
+  const host=attachmentHostname(url).replace(/\.$/u,"").toLowerCase();
+  if(url.protocol!=="https:"||url.username||url.password||!host||host==="localhost"||host.endsWith(".localhost")||(isIP(host)!==0&&!publicAttachmentAddress(host)))throw new Error("file_import requires a public HTTPS attachment URL without embedded credentials.");
+}
+async function requestPublicAttachment(url:URL,signal:AbortSignal):Promise<Response> {
+  const hostname=attachmentHostname(url);
+  signal.throwIfAborted();
+  const addresses=isIP(hostname)?[{address:hostname,family:isIP(hostname)}]:await lookup(hostname,{all:true});
+  signal.throwIfAborted();
+  const selected=addresses[0];
+  if(!selected||addresses.some(row=>!publicAttachmentAddress(row.address)))throw new Error("file_import attachment host did not resolve exclusively to public addresses.");
+  return new Promise((resolve,reject)=>{
+    const request=https.get(url,{signal,agent:false,
+      headers:{"accept-encoding":"identity"},
+      lookup:(_hostname,options,callback)=>{
+        if(options.all)callback(null,addresses);
+        else callback(null,selected.address,selected.family);
+      },
+    },response=>{
+      try {
+        const status=response.statusCode??0;
+        const headers=new Headers();
+        for(const [name,value] of Object.entries(response.headers)){
+          if(Array.isArray(value))for(const item of value)headers.append(name,item);
+          else if(value!==undefined)headers.set(name,value);
+        }
+        const encoding=headers.get("content-encoding");
+        if(encoding&&encoding!=="identity")throw new Error("file_import received an unsupported content encoding.");
+        const noBody=status===204||status===205||status===304;
+        if(noBody)response.destroy();
+        resolve(new Response(noBody?null:Readable.toWeb(response,{strategy:{highWaterMark:1024*1024,size:(chunk:Uint8Array)=>chunk.byteLength}}) as ReadableStream<Uint8Array>,{status,headers}));
+      } catch(error){response.destroy();reject(error);}
+    });
+    request.on("error",reject);
+  });
+}
+async function fetchAttachment(url:URL,signal:AbortSignal,fetchImpl:typeof fetch):Promise<Response> {
+  for(let redirects=0;;redirects++){
+    admitAttachmentUrl(url);
+    signal.throwIfAborted();
+    // The injected fetch seam is for controlled local diagnostics. The
+    // production path owns DNS, TLS, redirects and cancellation itself.
+    const response=fetchImpl===globalThis.fetch?await requestPublicAttachment(url,signal):await fetchImpl(url.href,{method:"GET",redirect:"manual",signal});
+    if([301,302,303,307,308].includes(response.status)){
+      const location=response.headers.get("location");
+      await response.body?.cancel().catch(()=>{});
+      if(!location||redirects>=5)throw new Error("file_import attachment redirect limit or missing location.");
+      url=new URL(location,url);
+      continue;
+    }
+    return response;
+  }
+}
+
 async function downloadAttachmentToTemp({ file, parentReal, fetchImpl = globalThis.fetch, fsImpl = fs, maxBytes = MAX_FILE_IMPORT_BYTES, timeoutMs = FILE_IMPORT_TIMEOUT_MS }:{file:Attachment;parentReal:string;fetchImpl?:typeof fetch;fsImpl?:TransferFs;maxBytes?:number;timeoutMs?:number}):Promise<ImportFile> {
   if (typeof fetchImpl !== "function") throw new Error("file_import requires fetch support.");
   let parsed;
   try { parsed = new URL(file.download_url); } catch { throw new Error("file_import received an invalid download URL."); }
-  if (parsed.protocol !== "https:") throw new Error("file_import accepts only HTTPS attachment download URLs.");
-  const signal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined;
-  const response = await fetchImpl(parsed.href, { method: "GET", redirect: "follow", ...(signal ? { signal } : {}) });
-  if (!response?.ok) throw new Error(`file_import download failed with HTTP ${response?.status ?? "unknown"}.`);
-  if (response.url && new URL(response.url).protocol !== "https:") throw new Error("file_import refused a redirect to a non-HTTPS URL.");
+  const signal=AbortSignal.timeout(timeoutMs);
+  const response=await fetchAttachment(parsed,signal,fetchImpl);
+  if(!response.ok){await response.body?.cancel().catch(()=>{});throw new Error(`file_import download failed with HTTP ${response.status}.`);}
   const declaredLength = Number.parseInt(response.headers?.get?.("content-length") ?? "", 10);
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) throw new Error(`file_import supports attachments up to ${maxBytes / 1024 / 1024} MiB.`);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes){await response.body?.cancel().catch(()=>{});throw new Error(`file_import supports attachments up to ${maxBytes / 1024 / 1024} MiB.`);}
   if (!response.body || typeof response.body.getReader !== "function") throw new Error("file_import response body is unavailable.");
 
   const temporaryPath = path.join(parentReal, `.equinox-import-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  const handle = await fsImpl.open(temporaryPath, "wx", 0o644);
+  const handle = await fsImpl.open(temporaryPath, "wx", 0o644).catch(async error=>{await response.body?.cancel().catch(()=>{});throw error;});
   const hash = createHash("sha256");
   let total = 0;
   let succeeded = false;
@@ -264,9 +365,14 @@ async function downloadAttachmentToTemp({ file, parentReal, fetchImpl = globalTh
           throw new Error(`file_import supports attachments up to ${maxBytes / 1024 / 1024} MiB.`);
         }
         hash.update(chunk);
-        await handle.write(chunk);
+        for(let offset=0;offset<chunk.length;){
+          const {bytesWritten}=await handle.write(chunk,offset,chunk.length-offset);
+          if(bytesWritten<1)throw new Error("file_import disk write made no progress.");
+          offset+=bytesWritten;
+        }
       }
     } finally {
+      await reader.cancel().catch(()=>{});
       reader.releaseLock?.();
     }
     await handle.sync();
@@ -334,7 +440,7 @@ export async function importChatGptFile({ file, destination, collision = "rename
   }
 }
 
-export function registerFileTransferTools({ registerRawTool, z, fullFileAccess, fileRootIds, projectIds, resolveFileRootContext, resolveProjectContext, homeDir = process.env.HOME, webImportSettingsPath = defaultWebImportSettingsPath(homeDir), fetchImpl = globalThis.fetch, fsImpl = fs }:RegistrationOptions) {
+export function registerFileTransferTools({ registerRawTool, z, fullFileAccess, fileRootIds, projectIds, resolveFileRootContext, resolveProjectContext, homeDir = os.homedir(), webImportSettingsPath = defaultWebImportSettingsPath(homeDir), fetchImpl = globalThis.fetch, fsImpl = fs }:RegistrationOptions) {
   registerRawTool("file_export", {
     description: "Intentionally transfer one normal local file from this computer into the current ChatGPT conversation as a native downloadable file result. Do not use this merely to inspect a local PNG/JPEG/WebP; use image_view so the model can inspect the local path directly without a transfer/container-copy workflow. Arbitrary file types are supported up to 128 MiB. Full Agent Access accepts accessible absolute/~/ paths except protected credential/application-data paths; Selected mode stays inside configured roots. Symlinks and .git/sensitive credential paths are blocked.",
     inputSchema: { path: z.string().min(1).max(4096).describe("Absolute local file path or ~/ path to send to ChatGPT") },

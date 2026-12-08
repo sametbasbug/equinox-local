@@ -1,8 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { prepareEquinoxBrowserSocketDirectory } from "./equinox-browser-socket.js";
+import { verifyWindowsPrivateStateAcl, inspectPrivateStatePath, protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
 const MAX_REQUEST_BYTES = 256 * 1024 * 2 + 4096; // double-escaped desktop JSON envelope; decoded body remains 256 KiB
 const MAX_LEGACY_CLI_REQUEST_BYTES = 128 * 1024;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -233,7 +234,16 @@ export function createEquinoxLocalCliBridge({ stateRoot, platform = process.plat
         if (server)
             throw new Error("CLI bridge is already started.");
         await fs.mkdir(stateRoot, { recursive: true, mode: 0o700 });
+        if (platform === "win32") {
+            const state = await inspectPrivateStatePath(stateRoot, { platform, type: "directory", verifyWindowsAcl: verifyWindowsPrivateStateAcl });
+            if (!state.safe) {
+                // Migrate existing inherited application-state ACLs once. The
+                // native helper refuses reparse points and verifies the result.
+                await protectWindowsPrivateStatePath({ target: stateRoot, type: "directory" });
+            }
+        }
         const token = randomBytes(32).toString("hex");
+        const tokenBytes = Buffer.from(token, "hex");
         const endpoint = platform === "darwin"
             ? path.join(await prepareEquinoxBrowserSocketDirectory({ namespace }), "cli.sock")
             : `\\\\.\\pipe\\equinox-local-cli-${randomBytes(16).toString("hex")}`;
@@ -279,7 +289,7 @@ export function createEquinoxLocalCliBridge({ stateRoot, platform = process.plat
                     let response;
                     try {
                         const request = JSON.parse(input.slice(0, newline));
-                        if (!request || typeof request !== "object" || Array.isArray(request) || request.token !== token)
+                        if (!request || typeof request !== "object" || Array.isArray(request) || typeof request.token !== "string" || !/^[a-f0-9]{64}$/u.test(request.token) || !timingSafeEqual(Buffer.from(request.token, "hex"), tokenBytes))
                             throw new Error("CLI request authentication failed.");
                         if (request.action !== "control.request" && Buffer.byteLength(input.slice(0, newline), "utf8") > MAX_LEGACY_CLI_REQUEST_BYTES) {
                             throw new Error("CLI request exceeds its original size limit.");
@@ -299,16 +309,27 @@ export function createEquinoxLocalCliBridge({ stateRoot, platform = process.plat
             });
             socket.on("error", () => { });
         });
+        // Match the existing MCP ingress connection bound; ordinary polling
+        // and independent tool calls stay concurrent.
+        instance.maxConnections = 128;
         try {
             await new Promise((resolve, reject) => { instance.once("error", reject); instance.listen(endpoint, () => { instance.removeListener("error", reject); resolve(); }); });
             if (platform === "darwin")
                 await fs.chmod(endpoint, 0o600);
             const tempPath = `${discoveryPath}.${randomBytes(8).toString("hex")}.tmp`;
             try {
-                await fs.writeFile(tempPath, JSON.stringify({ version: 1, endpoint, token, pid: process.pid }) + "\n", { mode: 0o600, flag: "wx" });
+                const handle = await fs.open(tempPath, "wx", 0o600);
+                try {
+                    // Protect the empty descriptor before writing a token; the private
+                    // parent prevents substitution during protection and publication.
+                    if (platform === "win32")
+                        await protectWindowsPrivateStatePath({ target: tempPath, type: "file" });
+                    await handle.writeFile(JSON.stringify({ version: 1, endpoint, token, pid: process.pid }) + "\n");
+                }
+                finally {
+                    await handle.close();
+                }
                 await fs.rename(tempPath, discoveryPath);
-                if (platform === "darwin")
-                    await fs.chmod(discoveryPath, 0o600);
             }
             finally {
                 await fs.unlink(tempPath).catch(() => { });

@@ -71,8 +71,12 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
         workerController = { id: input.controllerId, at: Date.now() };
         if (input.reply !== undefined) {
             const reply = input.reply;
-            if (!reply || typeof reply.id !== "string" || !["confirmed", "not_started", "ambiguous"].includes(reply.outcome))
-                throw new Error("Invalid worker receipt.");
+            if (!reply || typeof reply.id !== "string" || !["confirmed", "not_started", "ambiguous"].includes(reply.outcome)) {
+                const malformed = typeof reply?.id === "string" ? workerPending.get(reply.id) : undefined;
+                if (malformed && malformed.claimedBy === input.controllerId)
+                    finishWorker(malformed, new Error("Native worker returned an invalid receipt; outcome uncertain."));
+                throw Object.assign(new Error("Invalid worker receipt."), { code: "WORKER_RECEIPT_INVALID" });
+            }
             const entry = workerPending.get(reply.id);
             if (entry && entry.claimedBy === input.controllerId) {
                 const command = entry.command;
@@ -321,9 +325,11 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
             view.state.conversationId === owner.conversationId && view.state.canonicalUrl === owner.canonicalUrl ? owner : null;
     };
     const requestRole = requestCorrelation.role;
-    const hasLiveWorker = () => [...observed.values()].some(view => view.worker && view.state?.generationActive && Date.now() - view.at <= MAX_AGE) ||
-        [...workerPending.values()].some(entry => entry.command.method === "start" || entry.command.method === "send");
-    return { exchange, workerExchange, workerCall, current, views, hasFreshObservation, status, adapt, requestOwner, requestRole, hasLiveWorker,
+    // Ordinary workers have the same tool authority as other agents. Only
+    // a live advisory reviewer creates a reason to await request ownership.
+    const hasLiveReviewer = () => [...observed.values()].some(view => view.reviewer && view.state?.generationActive && Date.now() - view.at <= MAX_AGE) ||
+        [...workerPending.values()].some(entry => entry.command.reviewer === true && (entry.command.method === "start" || entry.command.method === "send"));
+    return { exchange, workerExchange, workerCall, current, views, hasFreshObservation, status, adapt, requestOwner, requestRole, hasLiveReviewer,
         close: () => { closed = true; observed.clear(); primaryId = null; requestCorrelation.clear(); for (const entry of workerPending.values())
             finishWorker(entry, new Error("Native channel closed.")); for (const id of pendingByView.keys())
             finish(id, new Error("Native channel closed.")); } };

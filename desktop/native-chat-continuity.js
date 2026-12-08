@@ -47,7 +47,8 @@ function providerProbe(action, expected) {
             return false;
         }
     });
-    const generationActive = modernStop || nodes('button[data-testid="stop-button"]').some(visible);
+    const semanticStop = nodes('button[data-testid="stop-button"],button[data-testid="stop-generating-button"],button[aria-label="Stop generating" i],button[aria-label="Stop streaming" i],button[aria-label="Yanıtı durdur" i],button[aria-label="Oluşturmayı durdur" i]').some(visible);
+    const generationActive = semanticStop || modernStop;
     const draft = composer?.textContent || "";
     const canonicalUrl = route && !url.search && !url.hash ? url.origin + url.pathname.replace(/\/$/u, "") : null;
     // Confirm only the latest turn, never a matching prompt in old history.
@@ -359,10 +360,12 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             return;
         try {
             const state = await observe();
-            if (stopped)
+            if (!alive())
                 return;
             if (onTabState) {
                 const snapshot = state ?? await probe();
+                if (!alive())
+                    return;
                 if (snapshot)
                     onTabState({ title: state?.title ?? "New chat", working: snapshot.generationActive });
             }
@@ -371,10 +374,12 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             const requestEvidence = state?.generationActive && state.conversationId === routeIdentity(contents.getURL())?.conversationId
                 ? await contents.executeJavaScript("window.__equinoxNativeRequestEvidence?.(" + JSON.stringify(state.conversationId) + "," + JSON.stringify(state.generationStartedAtMs) + ") ?? []").catch(() => [])
                 : [];
+            if (!alive())
+                return;
             const result = await exchangeNativeChat({ instanceId, viewVisible: aliveVisible(), state, ...(worker ? { worker: true, reviewer } : {}),
                 ...(Array.isArray(requestEvidence) ? { requestEvidence } : {}), ...(reply ? { reply } : {}) });
             reply = undefined;
-            if (!stopped) {
+            if (alive()) {
                 const statuses = result.promotedProcessStatus;
                 if (state && state.canonicalUrl === routeIdentity(contents.getURL())?.canonicalUrl && Array.isArray(statuses) && statuses.length <= 128 && statuses.length) {
                     // The authenticated private exchange returns only exact native
@@ -396,12 +401,14 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
                 }
                 else
                     lastPromotedDelivery = null;
+                if (!alive())
+                    return;
                 const remaining = result.budgetRemainingMs;
                 onBudget(usable() && state?.generationActive && state.canonicalUrl === routeIdentity(contents.getURL())?.canonicalUrl
                     && typeof remaining === "number" && Number.isFinite(remaining) && remaining >= 0 && remaining <= 120 * 60_000
                     && !result.request ? remaining : null);
             }
-            if (!stopped && result.request) {
+            if (alive() && result.request) {
                 const request = result.request;
                 try {
                     reply = await deliver(request);
@@ -415,10 +422,14 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             onBudget(null); /* Runtime unavailable or exchange lost; never repeat a claimed operation. */
         }
         finally {
-            if (!stopped)
+            if (alive())
                 timer = setTimeout(() => { void tick(); }, reply ? 0 : aliveVisible() ? 650 : 1_000);
         }
     }
+    function dispose() { if (stopped)
+        return; stopped = true; if (timer)
+        clearTimeout(timer); timer = null; contents.removeListener("destroyed", dispose); onBudget(null); }
+    contents.once("destroyed", dispose);
     void tick();
     return {
         async sendWorkerText(text, expiresAt, start, savedUrl, verifyBeforeSubmit) {
@@ -545,7 +556,6 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             }
             return false;
         },
-        dispose() { stopped = true; if (timer)
-            clearTimeout(timer); onBudget(null); }
+        dispose
     };
 }

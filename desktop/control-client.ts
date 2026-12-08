@@ -1,4 +1,8 @@
+import {allowedUiOperation} from "../src/equinox-local-control-routes.mjs";
 import net from "node:net";
+import {execFile as execFileCallback} from "node:child_process";
+import {promisify} from "node:util";
+import type {Stats} from "node:fs";
 import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import os from "node:os";
@@ -6,6 +10,30 @@ import path from "node:path";
 import { CONTROL_DOCUMENT_ORIGIN } from "./control-assets.js";
 
 export const CONTROL_ORIGIN = CONTROL_DOCUMENT_ORIGIN;
+const execFile=promisify(execFileCallback);
+let admittedAclHelper:string|null=null;
+let aclAdmission:{identity:string;until:number;promise:Promise<void>}|null=null;
+// Set only by the signed installed-runtime admission in Electron main.
+export function configurePrivateControlAclHelper(helper:string|undefined){
+  if(process.platform!=="win32")return;
+  if(!helper||!path.isAbsolute(helper)||path.basename(helper).toLowerCase()!=="equinox-local-job-object-helper.exe")throw new Error("Admitted Windows IPC ACL verifier is unavailable.");
+  if(admittedAclHelper!==helper){admittedAclHelper=helper;aclAdmission=null;}
+}
+function descriptorIdentity(stat:Stats){return JSON.stringify([stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs,stat.nlink]);}
+async function verifyDescriptorAcl(file:string,stat:Stats){
+  if(!admittedAclHelper)throw new Error("Admitted Windows IPC ACL verifier is unavailable.");
+  const identity=descriptorIdentity(stat);
+  if(aclAdmission?.identity===identity&&Date.now()<aclAdmission.until)return aclAdmission.promise;
+  const helper=admittedAclHelper;
+  const entry={identity,until:Date.now()+30_000,promise:Promise.resolve()};
+  entry.promise=(async()=>{
+    const result=await execFile(helper,["--verify-private-state",file,"file"],{windowsHide:true,timeout:5000,maxBuffer:4096});
+    if(JSON.parse(result.stdout)?.safe!==true)throw new Error("Desktop control IPC descriptor ACL is not private.");
+    if(descriptorIdentity(await fs.lstat(file))!==identity)throw new Error("Desktop control IPC descriptor changed during ACL admission.");
+  })();
+  aclAdmission=entry;
+  try{await entry.promise;}catch(error){if(aclAdmission===entry)aclAdmission=null;throw error;}
+}
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MUTATION_PATHS = new Set([
@@ -50,44 +78,7 @@ export async function mutateControl(route: string): Promise<void> {
 // operations. No raw URL, headers, shell command or native IPC channel crosses
 // the preload bridge. The renderer connects to the existing current-user authenticated IPC socket
 // through Electron main, without a browser-accessible management route.
-const UI_READ_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/connector-refresh",
-  "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
-  "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
-  "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
-  "/api/v1/integrations/telegram/pair", "/api/v1/integrations/http-profiles",
-  "/api/v1/files/import-settings", "/api/v1/plugins",
-]);
-const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
-  POST: new Set([
-    "/api/v1/workspace/connector-refresh",
 
-    "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
-    "/api/v1/workspace/assistant-project-context", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
-    "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
-    "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",
-    "/api/v1/update/apply", "/api/v1/uninstall", "/api/v1/folder-picker",
-    "/api/v1/onboarding/tunnel", "/api/v1/integrations/telegram/pair/start",
-    "/api/v1/integrations/telegram/pair/confirm", "/api/v1/integrations/telegram/pair/cancel",
-    "/api/v1/integrations/telegram/test", "/api/v1/integrations/telegram/disconnect",
-    "/api/v1/integrations/http-profiles/test", "/api/v1/integrations/http-profiles/delete",
-    "/api/v1/plugins/brain/connect", "/api/v1/plugins/brain/install", "/api/v1/plugins/brain/disconnect",
-    "/api/v1/plugins/brain/search-access", "/api/v1/plugins/brain/sync", "/api/v1/plugins/brain/write-access", "/api/v1/plugins/brain/preferences", "/api/v1/plugins/brain/diagnostics", "/api/v1/plugins/brain/update/plan", "/api/v1/plugins/brain/update/apply", "/api/v1/plugins/brain/lifecycle-access", "/api/v1/plugins/brain/context-review", "/api/v1/plugins/brain/browser-lifecycle-access",
-  ]),
-  PUT: new Set([
-    "/api/v1/config", "/api/v1/turn-budget", "/api/v1/browser/settings",
-    "/api/v1/files/import-settings", "/api/v1/integrations/telegram/downloads",
-    "/api/v1/integrations/telegram/remote-control", "/api/v1/integrations/telegram",
-    "/api/v1/integrations/http-profiles/management", "/api/v1/integrations/http-profiles/profile",
-  ]),
-};
-
-function allowedUiOperation(method: string, route: string): boolean {
-  if (method === "GET" && (UI_READ_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))) return true;
-  if (UI_WRITE_PATHS[method]?.has(route)) return true;
-  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|schedule))?$/u.exec(route);
-  return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
-}
 
 // Only dedicated native handlers can request the single-use launch URL.
 // Keep these paths outside the renderer's generic operation allowlist.
@@ -118,7 +109,7 @@ export async function requestUiControlJson(value: UiControlRequest): Promise<{ s
 /** The runtime owner refuses a second backend even after the HTTP listener is retired. */
 export async function assertNoOtherLocalRuntime(): Promise<void> {
   let descriptor: Awaited<ReturnType<typeof readPrivateControlDescriptor>>;
-  try { descriptor = await readPrivateControlDescriptor(); }
+  try { descriptor = await readPrivateControlDescriptor({ownershipProbe:true}); }
   catch (error) {
     // A missing descriptor/socket means a previous instance is not listening.
     // A malformed or foreign-owned descriptor must fail closed.
@@ -133,6 +124,7 @@ export async function assertNoOtherLocalRuntime(): Promise<void> {
       finished = true;
       clearTimeout(timer);
       socket.removeAllListeners();
+      socket.on("error",()=>{});
       socket.destroy();
       if (error) reject(error); else resolve();
     };
@@ -148,22 +140,38 @@ export async function assertNoOtherLocalRuntime(): Promise<void> {
 // Electron main is the only reader of the credential-bearing, mode-bounded
 // discovery descriptor. Reuse these checks for both IPC requests and the
 // single-owner startup guard; no endpoint or token reaches the renderer.
-async function readPrivateControlDescriptor(): Promise<{endpoint: string; token: string}> {
+async function readPrivateControlDescriptor({ownershipProbe=false}={}): Promise<{endpoint: string; token: string}> {
   const stateRoot = process.platform === "darwin"
     ? path.join(os.homedir(), "Library", "Application Support", "Equinox Local")
     : process.platform === "win32" && typeof process.env.LOCALAPPDATA === "string"
       ? path.join(process.env.LOCALAPPDATA, "Equinox Local", "state") : null;
   if (!stateRoot) throw new Error("Desktop control IPC is unsupported on this host.");
   const file = path.join(stateRoot, "cli-ipc.json");
-  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  // Open first without following links or blocking on a FIFO on POSIX.
+  // Admission and all bounded reads are bound to this one open handle;
+  // Windows ACL verification is performed before any descriptor bytes are read.
+  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK??0));
   let descriptor: { version?: unknown; endpoint?: unknown; token?: unknown; pid?: unknown };
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 8192 ||
+        (stat.dev===0&&stat.ino===0) ||
         (process.platform === "darwin" && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0))) {
       throw new Error("Desktop control IPC descriptor is not private.");
     }
-    descriptor = JSON.parse(await handle.readFile("utf8"));
+    const assertNamedIdentity=async()=>{
+      const named=await fs.lstat(file);
+      if(!named.isFile()||named.isSymbolicLink()||descriptorIdentity(named)!==descriptorIdentity(stat)||descriptorIdentity(await handle.stat())!==descriptorIdentity(stat))throw new Error("Desktop control IPC descriptor changed during read.");
+    };
+    await assertNamedIdentity();
+    if(process.platform==="win32"&&!ownershipProbe)await verifyDescriptorAcl(file,stat);
+    await assertNamedIdentity();
+    const bytes=Buffer.alloc(8193);
+    let offset=0;
+    while(offset<bytes.length){const read=await handle.read(bytes,offset,bytes.length-offset,offset);if(!read.bytesRead)break;offset+=read.bytesRead;}
+    if(offset<1||offset>8192)throw new Error("Desktop control IPC descriptor exceeds its size limit.");
+    await assertNamedIdentity();
+    descriptor=JSON.parse(bytes.subarray(0,offset).toString("utf8"));
   } finally { await handle.close(); }
   if (!descriptor || descriptor.version !== 1 || typeof descriptor.token !== "string" ||
       !/^[a-f0-9]{64}$/u.test(descriptor.token) || typeof descriptor.endpoint !== "string" ||
@@ -246,8 +254,7 @@ async function callAuthenticatedControlSocket(request: {
         const envelope: unknown = JSON.parse(received.slice(0, newline));
         if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) throw new Error("Invalid desktop control IPC reply.");
         const response = envelope as Record<string, any>;
-        if (response.ok !== true) throw new Error(typeof response.error?.message === "string"
-          ? response.error.message : "Desktop control IPC request failed.");
+        if(response.ok!==true)throw Object.assign(new Error(typeof response.error?.message==="string"?response.error.message:"Desktop control IPC request failed."),{code:typeof response.error?.code==="string"?response.error.code:undefined});
         const result = response.result;
         if (!result || typeof result !== "object" || !Number.isInteger(result.status) ||
             !result.body || typeof result.body !== "object" || Array.isArray(result.body)) {

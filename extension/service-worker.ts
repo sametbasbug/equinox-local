@@ -257,7 +257,7 @@ type SnapshotHistoryEntry = {
   id: string;
   createdAt: number;
   documentGeneration: number;
-  url?: string;
+  url?: string | undefined;
   mutationCounter: number | null;
   filters: Record<string, unknown>;
   elements: SnapshotHistoryElement[];
@@ -614,7 +614,7 @@ async function setBrowserContext(nextContext: unknown) {
 
 // Scope identity and durable Fresh Chat Resume receipts: remain tied to
 // their source conversation and Project before a new chat is submitted.
-type ChatGptTabRouteInput = string | { url?: string | null; title?: string | null } | null | undefined;
+type ChatGptTabRouteInput = string | { url?: string | null | undefined; title?: string | null | undefined } | null | undefined;
 type ChatGptConversationIdentity = Readonly<{ conversationId: string; canonicalUrl: string; title: string }>;
 type AutoContinueTarget = Readonly<{ mode: "task-tab" }> | Readonly<{ mode: "pinned"; tabId: number; conversationId: string; canonicalUrl: string; title: string }>;
 type ChatGptConversationRoute = Readonly<{
@@ -631,16 +631,16 @@ type ChatGptFreshHomeRoute = Readonly<{
   canonicalUrl: string;
 }>;
 type WorkerTab = {
-  id?: number;
-  windowId?: number;
-  url?: string;
-  title?: string;
-  status?: string;
-  active?: boolean;
-  openerTabId?: number;
-  index?: number;
-  pinned?: boolean;
-  pendingUrl?: string;
+  id?: number | undefined;
+  windowId?: number | undefined;
+  url?: string | undefined;
+  title?: string | undefined;
+  status?: string | undefined;
+  active?: boolean | undefined;
+  openerTabId?: number | undefined;
+  index?: number | undefined;
+  pinned?: boolean | undefined;
+  pendingUrl?: string | undefined;
 };
 type WorkerTabAccess = {
   get(tabId: number): Promise<WorkerTab>;
@@ -691,7 +691,7 @@ function chatGptResumeRoute(tabOrUrl: ChatGptTabRouteInput): ChatGptConversation
   }
   if (parsed.protocol !== "https:" || parsed.hostname !== "chatgpt.com") return null;
   const parts = parsed.pathname.split("/").filter(Boolean);
-  const conversationIdValid = (value: unknown): boolean => /^[A-Za-z0-9-]{8,160}$/u.test(String(value || ""));
+  const conversationIdValid = (value: unknown): value is string => typeof value==="string"&&/^[A-Za-z0-9-]{8,160}$/u.test(value);
   if (parts.length === 2 && parts[0] === "c" && conversationIdValid(parts[1])) {
     return Object.freeze({
       scopeKind: "root",
@@ -704,7 +704,7 @@ function chatGptResumeRoute(tabOrUrl: ChatGptTabRouteInput): ChatGptConversation
   if (parts.length === 4 && parts[0] === "g" && parts[2] === "c" && conversationIdValid(parts[3])) {
     const scopeToken = String(parts[1] || "");
     const projectMatch = /^(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?$/u.exec(scopeToken);
-    if (!projectMatch) return null;
+    if (!projectMatch?.[1]) return null;
     const projectId = projectMatch[1];
     return Object.freeze({
       scopeKind: "project",
@@ -733,7 +733,7 @@ function chatGptFreshHomeRoute(tabOrUrl: ChatGptTabRouteInput): ChatGptFreshHome
   }
   if (parts.length !== 3 || parts[0] !== "g" || parts[2] !== "project") return null;
   const projectMatch = /^(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?$/u.exec(String(parts[1] || ""));
-  if (!projectMatch) return null;
+  if (!projectMatch?.[1]) return null;
   return Object.freeze({
     scopeKind: "project",
     projectId: projectMatch[1],
@@ -814,7 +814,9 @@ async function updateFreshChatResumeReceipt(resumeId: string, patch: FreshChatRe
     const current = await freshChatResumeReceipts();
     const index = current.findIndex((item) => item?.resumeId === resumeId);
     if (index < 0) throw new Error("Fresh Chat Resume receipt is missing.");
-    const receipt = { ...current[index], ...patch, updatedAt: new Date().toISOString() };
+    const previous=current[index];
+    if(!previous)throw new Error("Fresh Chat Resume receipt is missing.");
+    const receipt = { ...previous, ...patch, updatedAt: new Date().toISOString() };
     const next = [...current];
     next[index] = receipt;
     await workerStorageLocal().set({ [FRESH_CHAT_RESUME_RECEIPTS_STORAGE_KEY]: next });
@@ -942,7 +944,7 @@ async function waitForFreshChatComposer(tabId: number, sourceRoute: ChatGptConve
 }
 
 type FreshChatElementTarget = { backendNodeId: number; frameId: null; sessionId: null };
-type FreshChatActionOptions = { label?: string; agentName?: string | null };
+type FreshChatActionOptions = { label?: string; agentName?: string | null | undefined };
 type ChatGptObserverState = Readonly<{
   generationActive: boolean;
   generationStartedAtMs: number | null;
@@ -3120,7 +3122,7 @@ type WorkerRuntime = {
   reload(): void;
   lastError?: { message?: string };
   connectNative(hostName: string): NativeMessagingPort;
-  onMessage?: { addListener(listener: (message: unknown, sender: { id?: string; tab?: WorkerTab; url?: string }, sendResponse: (payload: unknown) => void) => boolean | void): void };
+  onMessage?: { addListener(listener: (message: unknown, sender: { id?: string; tab?: WorkerTab; url?: string; frameId?: number }, sendResponse: (payload: unknown) => void) => boolean | void): void };
   onStartup: { addListener(listener: () => void): void };
   onInstalled: { addListener(listener: () => void): void };
 };
@@ -4063,7 +4065,7 @@ function observationRead(state: ObservationReadState, stream: "console" | "netwo
   } else {
     items = candidates.slice(0, boundedLimit);
     hasMore = candidates.length > items.length;
-    if (hasMore && items.length > 0) nextCursor = Number(items[items.length - 1].cursor);
+    if (hasMore && items.length > 0) nextCursor = Number(items[items.length - 1]!.cursor);
   }
   if (clear) list.length = 0;
   return {
@@ -4459,11 +4461,11 @@ function snapshotFrameRelevance(frame: CdpFrameContext | null | undefined, mainF
 type SnapshotFrameSelector = {
   mainFrameId?: string | null;
   pageKind?: string;
-  rootTarget?: { frameId?: string | null; sessionId?: string | null } | null;
+  rootTarget?: { frameId?: string | null | undefined; sessionId?: string | null } | null;
   mainFrameOnly?: boolean;
   excludeAuxiliaryFrames?: boolean;
   activeLayerOnly?: boolean;
-  frameId?: string | null;
+  frameId?: string | null | undefined;
 };
 function selectSnapshotFrames(frames: CdpFrameContext[], {
   mainFrameId,
@@ -4492,7 +4494,7 @@ function selectSnapshotFrames(frames: CdpFrameContext[], {
     const ranked = selected
       .map((frame) => ({ frame, score: snapshotFrameRelevance(frame, mainFrameId, pageKind || "") }))
       .sort((a, b) => b.score - a.score);
-    selected = ranked.length ? [ranked[0].frame] : [];
+    selected = ranked[0] ? [ranked[0].frame] : [];
   }
   if (excludeAuxiliaryFrames) selected = selected.filter((frame) => !isAuxiliaryFrame(frame));
   return selected;
@@ -4586,7 +4588,7 @@ function coalesceReadableInlineElements<T extends ReadableSnapshotElement>(eleme
     ) {
       previous.name = `${previous.name} ${element.name}`.replace(/\s+/gu, " ").trim().slice(0, 320);
       previous.coalescedInlineCount = (previous.coalescedInlineCount || 1) + 1;
-      previous.axOrder = element.axOrder;
+      if(element.axOrder===undefined)delete previous.axOrder;else previous.axOrder=element.axOrder;
       continue;
     }
     output.push({ ...element });
@@ -5066,7 +5068,7 @@ async function semanticProjectionState(tabId: number, { query = "", roles = null
       continue;
     }
     for (const node of tree?.nodes || []) {
-      if (node?.ignored) continue;
+      if (!node || node.ignored) continue;
       const role = String(node?.role?.value || "");
       const name = String(node?.name?.value || "");
       const value = node?.value?.value == null ? "" : String(node.value.value);
@@ -5318,30 +5320,30 @@ function normalizeSnapshotOutput(output: unknown): string {
 type SnapshotProjectionResponse = {
   tab: WorkerTab;
   snapshotVersion: number;
-  deltaVersion?: number;
+  deltaVersion?: number | undefined;
   restricted: boolean;
   pageKind: string;
   debuggerSupported: boolean;
   reason?: string | null;
   snapshot?: { id: string; documentGeneration?: number };
-  refCount?: number;
-  containerRefCount?: number;
+  refCount?: number | undefined;
+  containerRefCount?: number | undefined;
   privacy?: Record<string, unknown>;
-  elementCount?: number;
-  returnedElementCount?: number;
+  elementCount?: number | undefined;
+  returnedElementCount?: number | undefined;
   truncated?: boolean;
   deltaOnly?: boolean;
-  currentSnapshotId?: string | null;
+  currentSnapshotId?: string | null | undefined;
   refContextValid?: boolean;
   freshSnapshotRequired?: boolean;
   refContextReason?: string;
-  currentDocumentGeneration?: number;
+  currentDocumentGeneration?: number | undefined;
   text?: string;
   frames?: Record<string, unknown>[];
   delta?: SnapshotDeltaResult | null;
   elements?: ReadableSnapshotElement[];
 };
-function projectSnapshotOutput(response: SnapshotProjectionResponse, output: unknown) {
+function projectSnapshotOutput(response: SnapshotProjectionResponse, output: unknown):SnapshotProjectionResponse & {outputMode:string} {
   const mode = normalizeSnapshotOutput(output);
   if (mode === "both") return { ...response, outputMode: mode };
   const common = {
@@ -5413,7 +5415,7 @@ function restrictedSnapshot(tab: WorkerTab, policy: Pick<BrowserPagePolicy, "kin
 }
 
 type BrowserSnapshotOptions = {
-  tabId?: number;
+  tabId?: number | undefined;
   includeReadable?: boolean;
   mode?: unknown;
   scope?: unknown;
@@ -5557,6 +5559,7 @@ async function browserSnapshot({
     const fallbackNames = new Map();
     for (let candidateIndex = 0; candidateIndex < nodes.length; candidateIndex += 1) {
       const candidateNode = nodes[candidateIndex];
+      if(!candidateNode)continue;
       const candidateRole = candidateNode?.role?.value || "";
       if (!INTERACTIVE_ROLES.has(candidateRole) || typeof candidateNode?.backendDOMNodeId !== "number" || !Number.isInteger(candidateNode.backendDOMNodeId)) continue;
       if (String(candidateNode?.name?.value || "").trim()) continue;
@@ -5568,6 +5571,7 @@ async function browserSnapshot({
     const containerIdentityCounts = new Map();
     for (let candidateIndex = 0; candidateIndex < nodes.length; candidateIndex += 1) {
       const candidateNode = nodes[candidateIndex];
+      if(!candidateNode)continue;
       const candidateRole = candidateNode?.role?.value || "";
       const candidateBackendId = candidateNode?.backendDOMNodeId;
       if (INTERACTIVE_ROLES.has(candidateRole) && Number.isInteger(candidateBackendId)) {
@@ -5588,7 +5592,7 @@ async function browserSnapshot({
 
     for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex += 1) {
       const node = nodes[nodeIndex];
-      if (node?.ignored) continue;
+      if (!node || node.ignored) continue;
       const role = node?.role?.value || "";
       const normalizedRole = normalizedIdentityText(role, 40);
       const backendNodeId = node?.backendDOMNodeId;
@@ -5651,7 +5655,7 @@ async function browserSnapshot({
         frameId: frame.id, frameProcess: frame.isOopif ? "oopif" : "same-process",
         disabled: axProperty(node, "disabled"), checked: axProperty(node, "checked"), selected: axProperty(node, "selected"),
         pressed: axProperty(node, "pressed"), expanded: axProperty(node, "expanded"), required: axProperty(node, "required"), focusable: axProperty(node, "focusable"),
-        backendNodeId: interactive || containerMatched ? backendNodeId : null,
+        backendNodeId: interactive || containerMatched ? backendNodeId??null : null,
         axParentId: node?.parentId == null ? null : String(node.parentId), axOrder: nodeIndex,
         ...(fallback?.source ? { nameSource: fallback.source } : {}),
         ...(containerMatched ? { scopeRef: true, interactive: false } : {}),
@@ -5802,7 +5806,7 @@ function screenshotAnnotationOverlaps(candidate: ScreenshotAnnotationRect, occup
 }
 
 function placeScreenshotAnnotation(ref: string, anchorX: number, anchorY: number, captureClip: ScreenshotClip, occupied: ScreenshotAnnotationRect[]): ScreenshotAnnotation | null {
-  const offsets = [[0, 0], [0, 20], [0, -20], [44, 0], [-44, 0], [44, 20], [-44, 20]];
+  const offsets = [[0, 0], [0, 20], [0, -20], [44, 0], [-44, 0], [44, 20], [-44, 20]] as const;
   for (const [dx, dy] of offsets) {
     const x = Math.max(captureClip.x + 2, Math.min(anchorX + dx, captureClip.x + captureClip.width - 34));
     const y = Math.max(captureClip.y + 2, Math.min(anchorY + dy, captureClip.y + captureClip.height - 18));
@@ -6180,7 +6184,7 @@ async function browserReacquire({ tabId, oldRef, fromSnapshotId }: { tabId?: num
       unique: true,
       confidence: "high",
       oldRef: ref,
-      newRef: candidates[0].ref,
+      newRef: candidates[0]!.ref,
       sourceSnapshotId: sourceSnapshot.id,
       targetSnapshotId: fresh.snapshot.id,
       candidateCount: 1,
@@ -6248,8 +6252,9 @@ function lookupScopeRef(tabId: number, ref: string) {
 }
 
 function quadCenter(quad: readonly number[]): { x: number; y: number } {
-  const xs = [quad[0], quad[2], quad[4], quad[6]];
-  const ys = [quad[1], quad[3], quad[5], quad[7]];
+  if(quad.length<8||quad.slice(0,8).some(value=>!Number.isFinite(value)))throw new Error("Invalid browser geometry quad.");
+  const xs = [quad[0]!, quad[2]!, quad[4]!, quad[6]!];
+  const ys = [quad[1]!, quad[3]!, quad[5]!, quad[7]!];
   return {
     x: xs.reduce((sum, value) => sum + value, 0) / xs.length,
     y: ys.reduce((sum, value) => sum + value, 0) / ys.length,
@@ -6257,10 +6262,11 @@ function quadCenter(quad: readonly number[]): { x: number; y: number } {
 }
 
 function quadPoint(quad: readonly number[], fx: number, fy: number): { x: number; y: number } {
-  const p0 = { x: quad[0], y: quad[1] };
-  const p1 = { x: quad[2], y: quad[3] };
-  const p2 = { x: quad[4], y: quad[5] };
-  const p3 = { x: quad[6], y: quad[7] };
+  if(quad.length<8||quad.slice(0,8).some(value=>!Number.isFinite(value)))throw new Error("Invalid browser geometry quad.");
+  const p0 = { x: quad[0]!, y: quad[1]! };
+  const p1 = { x: quad[2]!, y: quad[3]! };
+  const p2 = { x: quad[4]!, y: quad[5]! };
+  const p3 = { x: quad[6]!, y: quad[7]! };
   const top = {
     x: p0.x + (p1.x - p0.x) * fx,
     y: p0.y + (p1.y - p0.y) * fx,
@@ -6345,7 +6351,7 @@ function normalizeAgentCursorName(value: unknown): string {
   return normalized || DEFAULT_AGENT_CURSOR_NAME;
 }
 
-async function showAgentCursor(tabId: number, point: { x: number; y: number }, sessionId: string | null, { pulse = false, agentName }: { pulse?: boolean; agentName?: string | null } = {}) {
+async function showAgentCursor(tabId: number, point: { x: number; y: number }, sessionId: string | null, { pulse = false, agentName }: { pulse?: boolean; agentName?: string | null | undefined } = {}) {
   if (!(await ensureAgentCursorEnabledLoaded())) return false;
   if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return false;
   const resolvedAgentName = agentName == null
@@ -6472,7 +6478,7 @@ async function showAgentCursor(tabId: number, point: { x: number; y: number }, s
   return Boolean(result);
 }
 
-async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false, agentName }: { pulse?: boolean; agentName?: string | null } = {}) {
+async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false, agentName }: { pulse?: boolean; agentName?: string | null | undefined } = {}) {
   const target = lookupRef(tabId, ref);
   await send(tabId, "Page.bringToFront");
   await send(tabId, "DOM.scrollIntoViewIfNeeded", { backendNodeId: target.backendNodeId }, target.sessionId);
@@ -6505,7 +6511,7 @@ function isTransientRefActionabilityError(error: unknown) {
     || /Could not compute box model|box model|Element has no visible box|No node with given id|Could not find node|Node with given id|Cannot find context|object.*not found/i.test(message);
 }
 
-async function moveAgentCursorToRefWithRevalidation(tabId: number, ref: string, { pulse = false, agentName }: { pulse?: boolean; agentName?: string | null } = {}) {
+async function moveAgentCursorToRefWithRevalidation(tabId: number, ref: string, { pulse = false, agentName }: { pulse?: boolean; agentName?: string | null | undefined } = {}) {
   const sourceState = refStates.get(tabId) || null;
   const sourceSnapshotId = sourceState?.snapshotId || null;
   const sourceSnapshot = sourceSnapshotId ? snapshotStateById(tabId, sourceSnapshotId) : null;
@@ -6600,7 +6606,7 @@ async function moveAgentCursorToRefWithRevalidation(tabId: number, ref: string, 
       if (!candidateRef && sourceElement && Array.isArray(refreshed?.elements)) {
         const candidates = refreshed.elements.filter((element) => element.ref && sameReacquireFingerprint(sourceElement, element));
         if (candidates.length === 1) {
-          candidateRef = candidates[0].ref ?? null;
+          candidateRef = candidates[0]!.ref ?? null;
           revalidationStatus = "semantic_reacquired";
         } else {
           revalidationStatus = candidates.length > 1 ? "ambiguous" : "not_found";
@@ -6902,7 +6908,7 @@ async function dispatchNormalizedSemanticClick(
 type BrowserClickOptions = {
   tabId?: number;
   ref?: string;
-  agentName?: string | null;
+  agentName?: string | null | undefined;
   after?: unknown;
   clickCount?: number;
   button?: string;
@@ -7290,7 +7296,7 @@ type BrowserDragOptions = {
   mode?: string;
   steps?: number;
   durationMs?: number;
-  agentName?: string | null;
+  agentName?: string | null | undefined;
   after?: unknown;
 };
 async function browserDrag({ tabId, sourceRef, targetRef, mode = "pointer", steps = 8, durationMs = 350, agentName, after }: BrowserDragOptions = {}) {
@@ -7501,7 +7507,7 @@ async function refPoint(tabId: number, ref: string) {
   return { point: quadCenter(quad), sessionId: target.sessionId || null, frameId: target.frameId };
 }
 
-type BrowserRefActionOptions = { tabId?: number; ref: string; agentName?: string | null };
+type BrowserRefActionOptions = { tabId?: number; ref: string; agentName?: string | null | undefined };
 async function browserHover({ tabId, ref, agentName }: BrowserRefActionOptions) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
@@ -7659,7 +7665,7 @@ async function browserRefInfo({ tabId, ref }: { tabId?: number; ref: string }) {
   };
 }
 
-type BrowserScrollOptions = { tabId?: number; direction?: string; pixels?: number; ref?: string; agentName?: string | null };
+type BrowserScrollOptions = { tabId?: number; direction?: string; pixels?: number; ref?: string; agentName?: string | null | undefined };
 async function browserScroll({ tabId, direction = "down", pixels = 600, ref, agentName }: BrowserScrollOptions) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
@@ -7704,7 +7710,7 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
   };
 }
 
-type BrowserSelectOptions = { tabId?: number; ref: string; option: unknown; agentName?: string | null; after?: unknown };
+type BrowserSelectOptions = { tabId?: number; ref: string; option: unknown; agentName?: string | null | undefined; after?: unknown };
 async function browserSelect({ tabId, ref, option, agentName, after }: BrowserSelectOptions) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
@@ -7853,7 +7859,7 @@ function rangeVerificationTolerance(state: RangeObservedState, min: number, max:
   return Math.max((max - min) * 0.02, 1e-9);
 }
 
-type BrowserRangeSetOptions = { tabId?: number; ref?: string; value?: unknown; percent?: unknown; agentName?: string | null; after?: unknown };
+type BrowserRangeSetOptions = { tabId?: number; ref?: string; value?: unknown; percent?: unknown; agentName?: string | null | undefined; after?: unknown };
 async function browserRangeSet({ tabId, ref, value, percent, agentName, after }: BrowserRangeSetOptions = {}) {
   const request = normalizeRangeRequest(value, percent);
   const tab = await chooseTab(tabId);
@@ -8027,7 +8033,7 @@ async function browserRangeSet({ tabId, ref, value, percent, agentName, after }:
   };
 }
 
-type BrowserCheckOptions = { tabId?: number; ref: string; checked?: boolean; agentName?: string | null; after?: unknown };
+type BrowserCheckOptions = { tabId?: number; ref: string; checked?: boolean; agentName?: string | null | undefined; after?: unknown };
 async function browserCheck({ tabId, ref, checked = true, agentName, after }: BrowserCheckOptions) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
@@ -8472,7 +8478,7 @@ async function browserWait({
   }
 }
 
-type BrowserFillOptions = { tabId?: number; ref: string; value: unknown; submit?: unknown; agentName?: string | null; after?: unknown };
+type BrowserFillOptions = { tabId?: number; ref: string; value: unknown; submit?: unknown; agentName?: string | null | undefined; after?: unknown };
 async function browserFill({ tabId, ref, value, submit, agentName, after }: BrowserFillOptions) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) throw new Error("Fill requires a valid Chrome tab id");
@@ -8563,7 +8569,7 @@ function parseKeyChord(chord: unknown): { key: string; modifiers: number } {
   return { key, modifiers };
 }
 
-async function focusRefForInput(tabId: number, ref: string, { agentName, requireEditable = false }: { agentName?: string | null; requireEditable?: boolean } = {}) {
+async function focusRefForInput(tabId: number, ref: string, { agentName, requireEditable = false }: { agentName?: string | null | undefined; requireEditable?: boolean } = {}) {
   const moved = await moveAgentCursorToRefWithRevalidation(tabId, ref, { pulse: true, agentName });
   if (!moved.target) throw new Error(`Semantic target became stale before keyboard dispatch: ${moved.actionabilityReason}`);
   const target = moved.target;
@@ -8636,7 +8642,7 @@ function normalizeAtomicSubmit(submit: unknown, actionName: string) {
   return key;
 }
 
-type BrowserPressOptions = { tabId?: number; key: unknown; ref?: string; agentName?: string | null; after?: unknown };
+type BrowserPressOptions = { tabId?: number; key: unknown; ref?: string; agentName?: string | null | undefined; after?: unknown };
 async function browserPress({ tabId, key, ref, agentName, after }: BrowserPressOptions) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) throw new Error("Press requires a valid Chrome tab id");
@@ -8670,7 +8676,7 @@ async function browserPress({ tabId, key, ref, agentName, after }: BrowserPressO
   };
 }
 
-type BrowserTypeTextOptions = { tabId?: number; ref: string; text: unknown; delayMs?: number; submit?: unknown; agentName?: string | null; after?: unknown };
+type BrowserTypeTextOptions = { tabId?: number; ref: string; text: unknown; delayMs?: number; submit?: unknown; agentName?: string | null | undefined; after?: unknown };
 async function browserTypeText({ tabId, ref, text, delayMs = 0, submit, agentName, after }: BrowserTypeTextOptions) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) throw new Error("Type text requires a valid Chrome tab id");
@@ -8813,7 +8819,8 @@ function publicTab(tab: WorkerTab, { windowTypes = new Map<number, string | null
 
 function creationEventForTab(tabId: number): TabCreationEvent | null {
   for (let index = tabCreationEvents.length - 1; index >= 0; index -= 1) {
-    if (tabCreationEvents[index]?.tabId === tabId) return tabCreationEvents[index];
+    const event=tabCreationEvents[index];
+    if(event?.tabId===tabId)return event;
   }
   return null;
 }
@@ -8895,7 +8902,8 @@ function recordDownloadCreation(item: WorkerDownloadItem | null) {
 
 function creationEventForDownload(downloadId: number): DownloadCreationEvent | null {
   for (let index = downloadCreationEvents.length - 1; index >= 0; index -= 1) {
-    if (downloadCreationEvents[index]?.downloadId === downloadId) return downloadCreationEvents[index];
+    const event=downloadCreationEvents[index];
+    if(event?.downloadId===downloadId)return event;
   }
   return null;
 }
@@ -9226,7 +9234,7 @@ async function dispatchTouchTap(tabId: number, point: TouchPoint, sessionId: str
   await send(tabId, "Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, sessionId);
 }
 
-async function browserTap({ tabId, ref, agentName }: { tabId?: number; ref?: string; agentName?: string | null } = {}) {
+async function browserTap({ tabId, ref, agentName }: { tabId?: number; ref?: string; agentName?: string | null | undefined } = {}) {
   if (typeof ref !== "string" || !/^@e\d+$/.test(ref)) throw new Error("tap requires a current semantic ref.");
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) throw new Error("Tap requires a valid Chrome tab id");
@@ -9254,7 +9262,7 @@ async function browserTap({ tabId, ref, agentName }: { tabId?: number; ref?: str
   }
 }
 
-async function browserSwipe({ tabId, direction, distance = 400, ref, agentName }: { tabId?: number; direction?: string; distance?: number; ref?: string; agentName?: string | null } = {}) {
+async function browserSwipe({ tabId, direction, distance = 400, ref, agentName }: { tabId?: number; direction?: string; distance?: number; ref?: string; agentName?: string | null | undefined } = {}) {
   const normalizedDirection = String(direction || "").toLowerCase();
   if (!new Set(["up", "down", "left", "right"]).has(normalizedDirection)) {
     throw new Error("Swipe direction must be up, down, left or right.");
@@ -10167,7 +10175,7 @@ type WorkerPopupMessage = {
 function isWorkerPopupMessage(value: unknown): value is WorkerPopupMessage {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
-function isTrustedPopupSender(sender: { id?: string; tab?: WorkerTab; url?: string } | null | undefined): boolean {
+function isTrustedPopupSender(sender: { id?: string; tab?: WorkerTab; url?: string; frameId?: number } | null | undefined): boolean {
   const extensionId = workerRuntime().id;
   return typeof extensionId === "string" && extensionId.length > 0
     && sender?.id === extensionId
@@ -10187,7 +10195,7 @@ workerRuntime().onMessage?.addListener((message, sender, sendResponse) => {
         // A content script must not repopulate stale observer state after
         // Chrome has started leaving the committed conversation.
         && !(typeof sender.tab?.pendingUrl === "string" && sender.tab.pendingUrl.length > 0)
-        && (sender.url == null || frameIdentity?.canonicalUrl === tabIdentity.canonicalUrl)) {
+        && sender.frameId === 0 && typeof sender.url === "string" && frameIdentity?.canonicalUrl === tabIdentity.canonicalUrl) {
       rememberChatGptContinuationState(tabId, tabUrl, message.state);
     }
     sendResponse?.({ ok: true });

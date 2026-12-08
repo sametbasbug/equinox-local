@@ -5,6 +5,8 @@
     "moduleResolution": "Bundler",
     "moduleDetection": "legacy",
     "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": [],
     "rootDir": "extension",

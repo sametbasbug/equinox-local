@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { z as schemaZ } from "zod";
+import { z as schemaZ } from "zod/v4";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 function createGuardedInvocation({ name, config, handler, options, exposeToMcp, beforeHandler, errorResult, runtimeRestartGuardError, agentControl, noteManagedAgentCommand, }) {
@@ -336,7 +336,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
                 try {
                     const context = await resolveContext(project);
                     const lockPlan = getMutationLockPlan(mutationScopes, context, handlerInput);
-                    return projectContextStorage.run(context, () => withMutationLockPlan(lockPlan, () => executeHandler([handlerInput, ...rest])));
+                    return await projectContextStorage.run(context, () => withMutationLockPlan(lockPlan, () => executeHandler([handlerInput, ...rest])));
                 }
                 catch (error) {
                     return errorResult(error);

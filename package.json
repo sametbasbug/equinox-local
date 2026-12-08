@@ -17,7 +17,7 @@
     "browser:package": "bash scripts/package-browser-extension.sh",
     "local:release:package": "node scripts/release/package-managed-release.mjs",
     "local:release:package:windows": "node scripts/release/package-managed-release-windows.mjs",
-    "typecheck": "tsc --project tsconfig.json --noEmit",
+    "typecheck": "tsc --project tsconfig.json --noEmit && tsc --project tsconfig.browser-extension.json --noEmit && tsc --project tsconfig.browser-worker.json --noEmit",
     "verify:typed-runtime": "node scripts/verify-typescript-runtime.mjs",
     "build:typed-browser": "tsc --project tsconfig.browser-extension.json && tsc --project tsconfig.browser-worker.json",
     "verify:typed-browser": "node scripts/verify-typescript-browser.mjs",
@@ -53,8 +53,7 @@
   "homepage": "https://local.sametbasbug.dev/",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "fast-uri": "^4.2.4",
-    "node-pty": "^1.2.0-beta.19",
+    "node-pty": "1.2.0-beta.19",
     "pdfjs-dist": "^6.5.438",
     "pngjs": "^7.0.0",
     "tar": "^8.1.3",
@@ -67,7 +66,7 @@
     "@electron/packager": "^20.3.1",
     "@types/debug": "^4.1.13",
     "@types/node": "^26.6.11",
-    "electron": "^46.0.0-alpha.16",
+    "electron": "46.0.0-alpha.16",
     "typescript": "^7.0.2"
   }
 }

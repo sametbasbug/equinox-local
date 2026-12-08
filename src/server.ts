@@ -16,7 +16,6 @@ import { execFile as execFileCallback, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { maybeScheduleMacStableMainBridge } from "./equinox-local-mac-main-bridge.js";
 import { launchDetachedHelper } from "./equinox-local-detached-helper.js";
 import { projectDarwinDetachedHelperEnvironment } from "./equinox-local-darwin-helper-environment.js";
 import { pruneVerifiedMainLargeStorage, pruneDisenrolledWindowsMainLargeStorage } from "./equinox-local-main-storage-retention.js";
@@ -26,6 +25,7 @@ import { createEquinoxLocalToolRegistrar, invocationMetricContext } from "./equi
 import { createEquinoxLocalWorkspaceRuntime } from "./equinox-local-workspace-runtime.js";
 import {
   createProtectedAgentPathChecker,
+  hasUnsafeWindowsPathSegment,
   isSensitiveAgentName,
 } from "./equinox-local-agent-path-policy.js";
 import {
@@ -64,7 +64,7 @@ import {
   parseGitWorktreePorcelain,
   publicWorktreeRecord,
 } from "./worktree-utils.js";
-import { createWorkflowManager } from "./workflow-manager.js";
+import { createWorkflowArchive } from "./workflow-manager.js";
 import { inspectProjectContext, inspectRelatedFolders } from "./equinox-local-project-context.js";
 import {
   createPeekabooBridge,
@@ -159,18 +159,9 @@ import {
   resolveEquinoxLocalManagedSourceInstallation,
 } from "./equinox-local-managed-source-installation.js";
 import {
-  createEquinoxLocalUpdater,
-} from "./equinox-local-updater.js";
-import {
-  createEquinoxLocalUpdateCoordinator,
-} from "./equinox-local-update-coordinator.js";
-import {
   createEquinoxLocalMainUpdateDiscovery,
 } from "./equinox-local-main-update.js";
-import {
-  createEquinoxLocalMainApplyController,
-} from "./equinox-local-main-apply-controller.js";
-import { createEquinoxLocalMainChannelNotice, createEquinoxLocalSignedMainNativeNotice } from "./equinox-local-update-awareness.js";
+import { createEquinoxLocalSignedMainNativeNotice } from "./equinox-local-update-awareness.js";
 import {
   configureManagedTunnel,
   getManagedOnboardingStatus,
@@ -199,9 +190,6 @@ import {
   inspectSourcePeekabooRuntime,
   inspectSourceTunnelRuntime,
 } from "./equinox-local-source-runtime.js";
-import {
-  EQUINOX_LOCAL_UPDATE_KEYS,
-} from "./equinox-local-update-keys.js";
 import {
   EQUINOX_LOCAL_VERSION,
 } from "./equinox-local-version.js";
@@ -294,7 +282,7 @@ const IGNORED_DIRECTORIES = new Set([
 
 const isProtectedAgentPath = createProtectedAgentPathChecker(runtimeHomeDir, { platform });
 
-function assertNotProtectedAgentPath(absolutePath:RuntimeBoundary) {
+function assertNotProtectedAgentPath(absolutePath:unknown) {
   if (isProtectedAgentPath(absolutePath)) {
     throw new Error("Bu yol hassas kimlik bilgisi veya uygulama credential alanı olarak korunuyor.");
   }
@@ -523,7 +511,7 @@ function errorResult(error:RuntimeBoundary) {
   };
 }
 
-function isInsideProject(targetPath:RuntimeBoundary) {
+function isInsideProject(targetPath:string) {
   const relative = path.relative(getActiveProjectRoot(), targetPath);
 
   return (
@@ -536,13 +524,13 @@ function isInsideProject(targetPath:RuntimeBoundary) {
 
 const isSensitiveName = isSensitiveAgentName;
 
-function checkRequestedPath(relativePath:RuntimeBoundary) {
+function checkRequestedPath(relativePath:unknown):asserts relativePath is string {
   if (typeof relativePath !== "string" || relativePath.includes("\0")) {
     throw new Error("Geçersiz dosya yolu.");
   }
 
-  if (path.isAbsolute(relativePath)) {
-    throw new Error("Yalnızca proje köküne göre göreli yollar kullanılabilir.");
+  if (hasUnsafeWindowsPathSegment(relativePath) || path.isAbsolute(relativePath)) {
+    throw new Error("Yalnızca güvenli, proje köküne göre göreli yollar kullanılabilir.");
   }
 
   const parts = path
@@ -551,7 +539,7 @@ function checkRequestedPath(relativePath:RuntimeBoundary) {
     .filter((part) => part && part !== ".");
 
   for (const part of parts) {
-    if (IGNORED_DIRECTORIES.has(part)) {
+    if (IGNORED_DIRECTORIES.has(part.toLowerCase())) {
       throw new Error(`Bu klasöre erişim kapalı: ${part}`);
     }
 
@@ -575,6 +563,7 @@ async function safeResolve(relativePath = ".") {
   if (!isInsideProject(realCandidate)) {
     throw new Error("Sembolik bağlantı üzerinden proje dışına çıkış engellendi.");
   }
+  checkRequestedPath(path.relative(getActiveProjectRoot(),realCandidate));
   if (FULL_FILE_ACCESS && !getActiveProjectContext().configured) {
     assertNotProtectedAgentPath(realCandidate);
   }
@@ -582,7 +571,7 @@ async function safeResolve(relativePath = ".") {
   return realCandidate;
 }
 
-function displayPath(absolutePath:RuntimeBoundary) {
+function displayPath(absolutePath:string) {
   const relative = path.relative(getActiveProjectRoot(), absolutePath);
   return relative || ".";
 }
@@ -690,26 +679,10 @@ async function scheduleFactorySourceUpdate() {
   factoryUpdateRequestedAt=Date.now();
   return {status:"scheduled",targetSha:status.targetSha};
 }
-const equinoxLocalUpdater:RuntimeBoundary = createEquinoxLocalUpdater({
-  currentVersion: SERVER_VERSION,
-  installation: equinoxLocalInstallation.kind === "managed-main"
-    ? { ...equinoxLocalInstallation, selfUpdateSupported: false }
-    : equinoxLocalInstallation,
-  publicKeys: EQUINOX_LOCAL_UPDATE_KEYS,
-});
-const equinoxLocalUpdateCoordinator:RuntimeBoundary = createEquinoxLocalUpdateCoordinator({
-  installation: equinoxLocalInstallation,
-  updater: equinoxLocalUpdater,
-});
-const equinoxLocalMainUpdateDiscovery = createEquinoxLocalMainUpdateDiscovery({
-  installation: equinoxLocalInstallation,
-  gitPath: equinoxLocalInstallation.gitPath ?? "git",
-});
-const equinoxLocalMainApplyController = createEquinoxLocalMainApplyController({
-  installation: equinoxLocalInstallation,
-  discovery: equinoxLocalMainUpdateDiscovery,
-});
-const equinoxMainChannelNotice = createEquinoxLocalMainChannelNotice();
+// Only ordinary developer source checkouts need read-only Git discovery.
+// The signed Main installer and Factory are the two active update paths.
+const sourceMainDiscovery=!factorySourceUpdate&&equinoxLocalInstallation.kind==="source"
+  ?createEquinoxLocalMainUpdateDiscovery({installation:equinoxLocalInstallation,gitPath:equinoxLocalInstallation.gitPath??"git"}):null;
 const signedNativeMainNotice = equinoxLocalInstallation.kind === "managed-main"
   ? createEquinoxLocalSignedMainNativeNotice({
       installedSha:equinoxLocalInstallation.mainNativeSha,
@@ -738,28 +711,28 @@ const checkInstalledChannelForUpdates = async ({ force = false } = {}) => {
     await signedNativeMainNotice?.check({force});
     return;
   }
-  if (["source", "managed-source"].includes(equinoxLocalInstallation.kind)) {
-    await equinoxLocalMainUpdateDiscovery.check({ force });
-  } else {
-    // A Stable installation learns about Main, but never downloads or applies Main.
-    await Promise.allSettled([equinoxLocalUpdater.check(), equinoxMainChannelNotice.check({ force })]);
-  }
+  await sourceMainDiscovery?.check({force});
 };
 // Keep update awareness alive when Control Center is closed. All checks are
 // bounded, informational and use the existing verified update channels.
 const automaticUpdateCheck = () => { void checkInstalledChannelForUpdates().catch(() => {}); };
-setTimeout(automaticUpdateCheck, 5_000).unref?.();
-setInterval(automaticUpdateCheck, 6 * 60 * 60_000).unref?.();
+const initialUpdateTimer=setTimeout(automaticUpdateCheck,5_000);initialUpdateTimer.unref?.();
+const automaticUpdateTimer=setInterval(automaticUpdateCheck,6*60*60_000);automaticUpdateTimer.unref?.();
 const getCombinedUpdateStatus = async () => Object.freeze({
-  ...equinoxLocalUpdateCoordinator.snapshot(),
-  mainNotice: equinoxMainChannelNotice.snapshot(),
+  currentVersion:SERVER_VERSION,
+  channel:"main",
+  installationKind:equinoxLocalInstallation.kind,
+  managedInstallation:Boolean(equinoxLocalInstallation.managed),
+  configured:equinoxLocalInstallation.kind==="managed-main",
+  selfUpdateSupported:equinoxLocalInstallation.kind==="managed-main",
+  reason:equinoxLocalInstallation.kind==="source"?"Use the local source checkout.":"Use the signed Main installer to migrate an older installation.",
   factory: await factoryUpdateStatus(),
   main: factorySourceUpdate ? Object.freeze({checkSupported:false,mode:"factory-source"})
     : equinoxLocalInstallation.kind === "managed-main" && signedNativeMainNotice
     ? Object.freeze((()=>{
         const signed=signedNativeMainNotice.snapshot();
         return {
-          mode:"signed-native",checkSupported:true,channel:"main",
+          mode:"signed-native" as const,checkSupported:true,channel:"main",
           state:signed.status==="available"?"behind":
             signed.status==="up_to_date"?"up_to_date":
             signed.status==="unavailable"?"unavailable":"unknown",
@@ -776,10 +749,7 @@ const getCombinedUpdateStatus = async () => Object.freeze({
           reason:signed.lastError,
         };
       })())
-    : Object.freeze({
-        ...equinoxLocalMainUpdateDiscovery.snapshot(),
-        ...await equinoxLocalMainApplyController.reconcile(),
-      }),
+    : Object.freeze(sourceMainDiscovery?.snapshot()??{checkSupported:false,mode:"external-installer-required",state:"unsupported",applyAvailable:false}),
 });
 
 async function noteManagedAgentCommand() {
@@ -1020,16 +990,6 @@ const mutationPathLocks = createMutationPathLockManager({
 
 async function authorizeAgentInvocation(requestId:string|null,name:string,input:RuntimeBoundary,readOnly:boolean){
     if(!requestId)return;
-    let role=nativeChatChannel.requestRole(requestId);
-    // The official tunnel request can precede the matching passive stream
-    // observation by one poll. Only wait while a worker exists.
-    if(!role&&nativeChatChannel.hasLiveWorker()){
-      for(let i=0;i<12&&!role;i++){
-        await new Promise(resolve=>setTimeout(resolve,200));
-        role=nativeChatChannel.requestRole(requestId);
-      }
-    }
-    if(role!=="reviewer")return;
     // Reference parity: reviewer is an advisory role, not a shell sandbox.
     // Gate the resolved gateway operation rather than the gateway itself.
     const domains:Record<string,string>={runtime_call:"runtime",files_call:"files",browser_call:"browser",integrations_call:"integrations"};
@@ -1041,6 +1001,17 @@ async function authorizeAgentInvocation(requestId:string|null,name:string,input:
       try{readOnly=capabilityRegistry.describe(domain,input?.operation)?.readOnly===true;}catch{readOnly=false;}
     }
     const localName=operation.replace(/^runtime\./u,"");
+    // Reviewer-permitted operations need no correlation delay, regardless
+    // of whether the caller is Chrome, a native worker or the reviewer.
+    if(localName==="parallel_batch"||localName==="read_batch"||readOnly||["terminal_exec","terminal_start","terminal_write","terminal_read","terminal_list","terminal_resize","terminal_stop","process_wait","process_logs","process_stop"].includes(localName))return;
+    let role=nativeChatChannel.requestRole(requestId);
+    if(!role&&nativeChatChannel.hasLiveReviewer()){
+      for(let i=0;i<12&&!role&&nativeChatChannel.hasLiveReviewer();i++){
+        await new Promise(resolve=>setTimeout(resolve,200));
+        role=nativeChatChannel.requestRole(requestId);
+      }
+    }
+    if(role!=="reviewer")return;
     if(["task_worker_request","task_worker_control","task_rebind_chat","continuation_arm"].includes(localName))throw new Error("Reviewer cannot manage workers or continuations.");
     if(localName==="task_finish"){
       const owner=nativeChatChannel.requestOwner(requestId);
@@ -1050,8 +1021,6 @@ async function authorizeAgentInvocation(requestId:string|null,name:string,input:
       }
       throw new Error("Reviewer can finish only its own review.");
     }
-    if(localName==="parallel_batch"||localName==="read_batch")return;
-    if(readOnly||["terminal_exec","terminal_start","terminal_write","terminal_read","terminal_list","terminal_resize","terminal_stop","process_wait","process_logs","process_stop"].includes(localName))return;
     throw new Error("Reviewer reviews and runs tests; report requested changes to the parent instead of authoring them.");
   }
 
@@ -1313,7 +1282,7 @@ async function runGitWithCode(
   try {
     const { stdout = "", stderr = "" } =
       await execFile(
-        "/usr/bin/git",
+        platform==="win32"?equinoxLocalInstallation.gitPath??"git.exe":"/usr/bin/git",
         args,
         {
           cwd,
@@ -1321,8 +1290,7 @@ async function runGitWithCode(
           maxBuffer: 4 * 1024 * 1024,
           env: {
             ...process.env,
-            PATH:
-              "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+            ...(platform==="win32"?{}:{PATH:"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}),
             GIT_TERMINAL_PROMPT: "0",
             LC_ALL: "C",
           },
@@ -1373,6 +1341,11 @@ async function runGitWithCode(
 }
 
 async function resolveGhBinary() {
+  if(platform==="win32"){
+    // Use the installed CLI on the user's ordinary executable search path.
+    // The spawn call receives argv, never a shell command.
+    return "gh.exe";
+  }
   const candidates = [
     "/opt/homebrew/bin/gh",
     "/usr/local/bin/gh",
@@ -1412,8 +1385,7 @@ async function runGhWithCode(
         cwd: getActiveProjectRoot(),
         env: {
           ...process.env,
-          PATH:
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+          ...(platform==="win32"?{}:{PATH:"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}),
           GH_PROMPT_DISABLED: "1",
           GH_NO_UPDATE_NOTIFIER: "1",
           NO_COLOR: "1",
@@ -1999,11 +1971,7 @@ const workflowRuntimePaths:RuntimeBoundary =
   await ensureWorkspaceRuntimeDirectories();
 // Retain historical records and owned-process cleanup, not the retired
 // project workflow executor. New project work belongs to terminal/native CI.
-const workflowManager:RuntimeBoundary = createWorkflowManager({
-  rootDir: workflowRuntimePaths.workflowRoot,
-  executeStep: async () => { throw new Error("Legacy project workflow execution is retired."); },
-  onEvent: recordRuntimeEvent,
-});
+const workflowManager=createWorkflowArchive({rootDir:workflowRuntimePaths.workflowRoot,onEvent:recordRuntimeEvent});
 await workflowManager.initialize();
 // Observe open chats through the existing bridge. A failed or stale read is
 // incomplete coverage, and cannot turn an unknown chat into an observed idle one.
@@ -2068,7 +2036,7 @@ const autoContinueController:RuntimeBoundary = createAutoContinueController({
 // Reuse the Browser observer poll for queued steering even when Control Center
 // is closed. Each controller owns its work and suppresses overlapping polls.
 let turnBudgetObservationBusy = false;
-setInterval(() => {
+const turnBudgetObservationTimer=setInterval(() => {
   void autoContinueController.pollSteering().catch(() => {});
   if (turnBudgetObservationBusy) return;
   turnBudgetObservationBusy = true;
@@ -2078,7 +2046,7 @@ setInterval(() => {
   })().catch(() => {}).finally(() => {
     turnBudgetObservationBusy = false;
   });
-}, 3_000).unref?.();
+}, 3_000);turnBudgetObservationTimer.unref?.();
 
 const taskScheduleController=createTaskScheduleController({
   store:taskCapsuleStore,isPaused:()=>agentControl.snapshot().paused,
@@ -2244,7 +2212,7 @@ const telegramTaskInboxController:RuntimeBoundary = createTelegramTaskInboxContr
   },
   getAgentActivity: async () => {
     const budget = await turnBudgetController.refreshSnapshot();
-    return { working: budget?.active?.source === "browser", startedAt: budget?.active?.startedAt ?? null };
+    return { working: budget?.active?.source === "browser"||budget?.active?.source==="native", startedAt: budget?.active?.startedAt ?? null };
   },
   sendTyping: () => sendTelegramTyping(),
   pauseAgent: () => pauseAgentForHuman("telegram_emergency_stop"),
@@ -3050,7 +3018,6 @@ async function getControlCenterOnboardingStatus() {
 const checkUpdateForControlCenter = async () => {
     if (factorySourceUpdate) return getCombinedUpdateStatus();
     await checkInstalledChannelForUpdates({ force: true });
-    if (["source", "managed-source"].includes(equinoxLocalInstallation.kind)) equinoxLocalMainApplyController.resetError();
     if(equinoxLocalInstallation.kind==="managed-main" && !signedMainInstallerPending())signedMainInstallerError=null;
     return getCombinedUpdateStatus();
 };
@@ -3085,9 +3052,7 @@ const applyUpdateForControlCenter = async () => withMutationLocks(["local-update
         throw Object.assign(new Error(signedMainInstallerError),{statusCode:503});
       }
     }
-    return equinoxLocalInstallation.kind === "managed-source"
-      ? equinoxLocalMainApplyController.apply()
-      : equinoxLocalUpdateCoordinator.apply();
+    throw Object.assign(new Error("This installation uses the retired update layout. Run the current signed Main installer to migrate it."),{statusCode:409});
 });
 
 const workspaceReview=createWorkspaceReview({
@@ -3173,7 +3138,7 @@ async function prepareGoalReview(taskId:string,continuationId:string):Promise<"w
     task=await save(task,review);
     let children=(await taskCapsuleStore.listWorkers(taskId)).filter((item:RuntimeBoundary)=>item.status==="active"&&item.worker?.reviewer);
     let child=children[0]?await taskCapsuleStore.readInternal(children[0].taskId):null;
-    if(child&&(child.admission?.bridge?.status==="ambiguous"||child.admission?.bridge?.status==="reserved"||child.worker.modelChoice!==task.goal.reviewerModel)){
+    if(child&&(Boolean(child.admission?.lastUncertainBridge)||child.admission?.bridge?.status==="reserved"||child.worker.modelChoice!==task.goal.reviewerModel)){
       await retire(child.taskId);child=null;
     }
     const brief=("Review this saved Goal step. Findings only: correctness, regressions, validation gaps, and recommended corrections. Do not change files or delegate. Return the review in your final reply, without finishing the Task Capsule; the parent makes changes. Start with BLOCKING: only when Goal must pause for a blocking finding.\nGoal: "+String(task.goal.objective).slice(0,550)+"\nReported step evidence:\n"+evidence.slice(0,850)+"\nReferences:\n"+refs.slice(0,420)+inventory.slice(0,500)).slice(0,2400);
@@ -3517,15 +3482,6 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
     });
   },
   getPeekabooStatus: getControlCenterPeekabooStatus,
-  checkGitHub: async () => {
-    const context = await resolveProjectContext(EQUINOX_LOCAL_CONFIG.defaultProject);
-    const result = await projectContextStorage.run(context,
-      () => runGhWithCode(["api", "user", "--jq", ".login"], "", 15_000),
-    ).catch(() => null);
-    const rawAccount = result?.code === 0 ? String(result.stdout ?? "").trim() : "";
-    const account = /^[A-Za-z0-9-]{1,39}$/u.test(rawAccount) ? rawAccount : null;
-    return { ready: Boolean(account), account };
-  },
   getWebImportSettings: async () => getWebImportSettings(),
   updateWebImportDownloads: async ({ path: downloadPath }) => withMutationLocks(["file-import-settings"], async () => (
     setWebImportLocation({ downloadPath })
@@ -3725,27 +3681,14 @@ registerTextTool("update_runtime", {
 }, async () => {
   try {
     const update=await checkUpdateForControlCenter();
-    const mode=update.factory?.mode === "factory-source" ? "factory"
-      : equinoxLocalInstallation.kind === "managed-main" ? "signed-main"
-      : equinoxLocalInstallation.kind === "managed-source" ? "managed-source"
-      : equinoxLocalInstallation.managed && equinoxLocalInstallation.selfUpdateSupported ? "managed" : null;
-    if (!mode) return errorResult(new Error("This installation has no authorized Control Center update path."));
-    if (mode === "factory") {
-      if (update.factory.state === "up_to_date") return textResult("Mac Factory zaten yerel main commit'iyle güncel. Güncelleme başlatılmadı.");
-      if (update.factory.state !== "behind" || update.factory.updateAvailable !== true) {
-        return errorResult(new Error(update.factory.reason || "Factory Source update is unavailable."));
-      }
-    } else if (mode === "signed-main" || mode === "managed-source") {
-      if (update.main.state === "up_to_date" && update.main.currentSha === update.main.targetSha) {
-        return textResult("Equinox Local zaten doğrulanmış Main commit'iyle güncel. Güncelleme başlatılmadı.");
-      }
-      if (update.main.state !== "behind" || update.main.applyAvailable !== true) {
-        return errorResult(new Error(update.main.applyError || update.main.reason || "A verified Main update is not available."));
-      }
-    } else if (update.updateAvailable !== true || update.lastError) {
-      if (update.updateAvailable === false && !update.lastError) return textResult("Equinox Local zaten güncel. Güncelleme başlatılmadı.");
-      return errorResult(new Error("The managed update channel is not ready or has no verified candidate."));
-    }
+    const mode=update.factory?.mode==="factory-source"?"factory":("mode" in update.main&&update.main.mode==="signed-native")?"signed-main":null;
+    if(update.factory?.mode==="factory-source"){
+      if(update.factory.state==="up_to_date")return textResult("Mac Factory zaten yerel main commit'iyle güncel. Güncelleme başlatılmadı.");
+      if(update.factory.state!=="behind"||update.factory.updateAvailable!==true)return errorResult(new Error(update.factory.reason||"Factory Source update is unavailable."));
+    }else if("mode" in update.main&&update.main.mode==="signed-native"&&"currentSha" in update.main){
+      if(update.main.state==="up_to_date"&&update.main.currentSha===update.main.targetSha)return textResult("Equinox Local zaten doğrulanmış Main commit'iyle güncel. Güncelleme başlatılmadı.");
+      if(update.main.state!=="behind"||update.main.applyAvailable!==true)return errorResult(new Error(update.main.applyError||update.main.reason||"A verified Main update is not available."));
+    }else return errorResult(new Error("This installation has no authorized update path. Use the current signed Main installer."));
     let scheduled:RuntimeBoundary;
     try {
       await quiesceContinuityForRestart();
@@ -3994,6 +3937,7 @@ function shutdownLocalResources({ reason = "api" } = {}):Promise<void> {
 }
 
 async function closeLocalResources(reason:string) {
+  clearTimeout(initialUpdateTimer);clearInterval(automaticUpdateTimer);clearInterval(turnBudgetObservationTimer);
   await httpIngress?.close();
   nativeChatChannel.close();
   await withMutationLocks(["plugins"],()=>pluginCatalog.shutdown()).catch(()=>{});
@@ -4018,7 +3962,6 @@ async function closeLocalResources(reason:string) {
   await telegramTaskInboxController.shutdown();
   await freshChatResumeController.shutdown();
   await autoContinueController.shutdown();
-  await workflowManager.shutdown();
 
   await Promise.all([
     cliBridge.close(),
@@ -4208,18 +4151,6 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
       );
     });
   }, 500).unref?.();
-
-  if (platform === "darwin" && equinoxLocalInstallation.kind === "managed") {
-    setTimeout(() => {
-      void maybeScheduleMacStableMainBridge({
-        installation: equinoxLocalInstallation,platform,env:runtimeEnv,
-      }).catch(() => {
-        // Never let a migration launch failure interrupt the signed Stable
-        // Control Center; no secrets or raw child diagnostics are logged.
-        console.error("[Equinox Local] Signed Stable Main migration bridge could not be scheduled.");
-      });
-    }, 1_500).unref?.();
-  }
 
   return startRuntimeLifecycle({
     connect: async () => {

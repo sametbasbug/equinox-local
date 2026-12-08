@@ -7,7 +7,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { CONTROL_ORIGIN, isControlDocument, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
+import { configurePrivateControlAclHelper, CONTROL_ORIGIN, isControlDocument, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
 import { controlPageURL, installControlAssets, registerControlScheme } from "./control-assets.js";
 import { createRuntimeOwner } from "./runtime-owner.js";
 import type { RuntimeLaunch, RuntimeOwnerState } from "./runtime-owner.js";
@@ -435,11 +435,14 @@ async function initializeOwner(): Promise<void> {
   if (!installedIdentity) return;
   const initial = await resolveInstalledRuntime(installedIdentity, process.resourcesPath);
   if (quitting) throw new Error("Application startup was cancelled.");
+  configurePrivateControlAclHelper(initial.controlHelper);
   let prepared: RuntimeLaunch | null = initial;
   uninstallLaunch = process.platform === "win32" ? initial : null;
   runtimeOwner = createRuntimeOwner(async () => {
     if (prepared) { const launch = prepared; prepared = null; return launch; }
-    return await resolveInstalledRuntime(installedIdentity, process.resourcesPath);
+    const next=await resolveInstalledRuntime(installedIdentity,process.resourcesPath);
+    configurePrivateControlAclHelper(next.controlHelper);
+    return next;
   }, (state) => { runtimeState = state; updateMenus(); });
   lifecycleControl = await openLifecycleControl({
     ...(initial.controlHelper ? { helperPath: initial.controlHelper } : {}),
@@ -709,6 +712,7 @@ function beginQuit(): void {
     quitting = false; shutdownPromise = null; runtimeState = "attention";
     updateMenus();
     await reportLifecycleFailure();
+    if(!quitting)void refresh();
   });
 }
 
@@ -1283,7 +1287,7 @@ ipcMain.handle("equinox-shell:command-history-status", async event => {
 });
 ipcMain.handle("equinox-shell:command-history-enable", async (event,value:unknown) => {
   if(!trustedSender(event)||quitting||!activityHistory||!shellPreferences||typeof value!=="boolean")throw new Error("Command history is unavailable.");
-  await embeddedChat?.discardHistoryPending(!value);
+  await Promise.all([...assistantTabs.values()].map(tab=>tab.view.discardHistoryPending(!value)));
   if(value){
     await activityHistory.setEnabled(true);
     if(!shellPreferences.write({commandHistory:true})){
@@ -1296,14 +1300,14 @@ ipcMain.handle("equinox-shell:command-history-enable", async (event,value:unknow
     if(!shellPreferences.write({commandHistory:false}))throw new Error("Could not save command history preference.");
     await activityHistory.setEnabled(false);
   }
-  embeddedChat?.refreshHistory();
+  for(const tab of assistantTabs.values())tab.view.refreshHistory();
   return activityHistory.status();
 });
 ipcMain.handle("equinox-shell:command-history-clear", async event => {
   if(!trustedSender(event)||quitting||!activityHistory)throw new Error("Command history is unavailable.");
-  await embeddedChat?.discardHistoryPending(true);
+  await Promise.all([...assistantTabs.values()].map(tab=>tab.view.discardHistoryPending(true)));
   await activityHistory.clear();
-  embeddedChat?.refreshHistory();
+  for(const tab of assistantTabs.values())tab.view.refreshHistory();
   return activityHistory.status();
 });
 ipcMain.handle("equinox-shell:assistant-home", (event, value: unknown) => {

@@ -110,9 +110,28 @@ const stateRoot = process.platform === 'win32'
 
 async function request(payload) {
   let discovery;
-  try {discovery = JSON.parse(await fs.readFile(path.join(stateRoot, 'cli-ipc.json'), 'utf8'));}
-  catch {throw new Error('Equinox Local CLI bridge is unavailable. Start or update Equinox Local first.');}
-  if (discovery.version !== 1 || typeof discovery.endpoint !== 'string' || typeof discovery.token !== 'string') throw new Error('Invalid CLI bridge discovery data.');
+  try {
+    // Source checkout and flattened signed release are the only two layouts.
+    const packaged=new URL('../equinox-local-safe-file.js',import.meta.url);
+    const base=await fs.access(packaged).then(()=>new URL('../',import.meta.url),error=>{if(error.code==='ENOENT')return new URL('../src/',import.meta.url);throw error;});
+    const {readBoundedNormalFile}=await import(new URL('equinox-local-safe-file.js',base).href);
+    const file=path.join(stateRoot,'cli-ipc.json');
+    if(process.platform==='win32'){
+      const {inspectPrivateStatePath,verifyWindowsPrivateStateAcl}=await import(new URL('equinox-local-private-state.js',base).href);
+      const security=await inspectPrivateStatePath(file,{type:'file',verifyWindowsAcl:verifyWindowsPrivateStateAcl});
+      if(!security.safe)throw new Error('CLI descriptor ACL is not private.');
+    }
+    const {data,stat}=await readBoundedNormalFile(file,{minBytes:1,maxBytes:8192,encoding:'utf8',requireSingleLink:true});
+    if(process.platform==='darwin'&&(stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0))throw new Error('CLI descriptor is not private.');
+    discovery=JSON.parse(data);
+    if(discovery?.version!==1||typeof discovery.endpoint!=='string'||typeof discovery.token!=='string'||!/^[a-f0-9]{64}$/u.test(discovery.token)||!Number.isSafeInteger(discovery.pid)||discovery.pid<1)throw new Error('Invalid CLI bridge discovery data.');
+    if(process.platform==='darwin'){
+      const uid=process.getuid?.(),parent=path.dirname(discovery.endpoint);
+      if(typeof uid!=='number'||!new RegExp(`^/tmp/equinox-local-${uid}(?:-[a-z0-9][a-z0-9-]{0,31})?$`,'u').test(parent)||path.basename(discovery.endpoint)!=='cli.sock')throw new Error('Invalid CLI socket endpoint.');
+      const folder=await fs.lstat(parent);
+      if(!folder.isDirectory()||folder.isSymbolicLink()||folder.uid!==uid||(folder.mode&0o077)!==0)throw new Error('CLI socket directory is not private.');
+    }else if(process.platform!=='win32'||!/^\\\\\.\\pipe\\equinox-local-cli-[a-f0-9]{32}$/u.test(discovery.endpoint))throw new Error('Invalid CLI endpoint.');
+  }catch(error){throw new Error('Equinox Local CLI bridge is unavailable or untrusted. Start or update Equinox Local first.',{cause:error});}
   const message = JSON.stringify({token: discovery.token, ...payload});
   if (Buffer.byteLength(message) > 128 * 1024) throw new Error('CLI request exceeds 128 KiB.');
   return new Promise((resolve, reject) => {

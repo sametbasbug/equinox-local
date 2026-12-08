@@ -14,8 +14,7 @@ import {
   launchAgentLogMaintenanceShell,
 } from "../../src/equinox-local-app-host.js";
 import { synchronizeEquinoxLocalNativeAppHost } from "../../src/equinox-local-native-app-host.js";
-import { readEquinoxLocalMainNativePointer } from "../../src/equinox-local-main-native-state.js";
-import { buildEquinoxLocalNativeAppArtifacts, equinoxLocalNativeAppArtifactPaths, EQUINOX_LOCAL_NATIVE_APP_SHELL_VERSION } from "../../src/equinox-local-native-app.js";
+import { EQUINOX_LOCAL_NATIVE_APP_SHELL_VERSION } from "../../src/equinox-local-native-app.js";
 import { readSourceRuntimeConfig } from "../../src/equinox-local-source-runtime.js";
 import { readLegacyMacShellPreferences, retainLegacyMacShellPending } from "../../src/equinox-local-macos-installer.js";
 import { requestDesktopUpdateShutdown } from "../../src/equinox-local-desktop-control.js";
@@ -230,29 +229,19 @@ async function admittedRetiredSourcePlist(homeDir: string, label: string, fsImpl
 }
 
 type PrepareOptions = {
-  electronSource?: boolean;
   homeDir?: string;
   configPath?: string | undefined;
   nodePath?: string;
   fsImpl?: typeof fs;
-  ensureAppHostImpl?: ((options: { homeDir: string }) => Promise<unknown>) | null;
-  readMainNativePointerImpl?: typeof readEquinoxLocalMainNativePointer;
   synchronizeNativeAppImpl?: typeof synchronizeEquinoxLocalNativeAppHost;
-  buildNativeAppImpl?: typeof buildEquinoxLocalNativeAppArtifacts;
-  mainTransactionRoot?: string;
 };
 
 export async function prepareSourceAppHost({
-  electronSource = false,
   homeDir = os.homedir(),
   configPath = process.env.EQUINOX_LOCAL_DEV_RUNTIME_CONFIG,
   nodePath = process.env.EQUINOX_LOCAL_DEV_NODE || process.execPath,
   fsImpl = fs,
-  ensureAppHostImpl = null,
-  readMainNativePointerImpl = readEquinoxLocalMainNativePointer,
   synchronizeNativeAppImpl = synchronizeEquinoxLocalNativeAppHost,
-  buildNativeAppImpl = buildEquinoxLocalNativeAppArtifacts,
-  mainTransactionRoot = path.join(homeDir, "Library", "Application Support", "Equinox Local Developer", "main-update"),
 }: PrepareOptions = {}) {
   if (process.platform !== "darwin") throw new Error("Source app host is supported only on macOS.");
   const loaded = await readSourceRuntimeConfig({ configPath, fsImpl });
@@ -289,87 +278,43 @@ export async function prepareSourceAppHost({
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
   }
   const installedElectron = installedInfo?.EquinoxLocalRuntimeRole === "source" || !!installedInfo?.ElectronAsarIntegrity || Number(installedInfo?.EquinoxLocalNativeShellVersion) > EQUINOX_LOCAL_NATIVE_APP_SHELL_VERSION;
-  if (!electronSource && installedElectron) throw new Error("Installed Electron host must be prepared explicitly with --electron-source; legacy downgrade is forbidden.");
-  if (electronSource) {
-    if (homeDir !== os.homedir() || await fsImpl.realpath(homeDir) !== homeDir) throw new Error("Source Electron preparation requires the canonical current-user home.");
-    if (ensureAppHostImpl) throw new Error("Source Electron preparation requires the sealed native host synchronization path.");
+  if (homeDir !== os.homedir() || await fsImpl.realpath(homeDir) !== homeDir) throw new Error("Source Electron preparation requires the canonical current-user home.");
+  await assertSourceOwnersStopped(homeDir, launchAgentLabel);
+  await assertNoManagedPlist(homeDir, launchAgentLabel, fsImpl);
+  const retired = await admittedRetiredSourcePlist(homeDir, launchAgentLabel, fsImpl);
+  if (installedInfo && ((installedElectron && installedInfo.EquinoxLocalRuntimeRole !== "source") || (!installedElectron && !retired))) throw new Error("Existing application is not an admitted legacy Source job or Source Electron host; profile conversion refused.");
+  predecessorWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? [wrapperContent] : [wrapperContent, legacyWrapperContent], fsImpl);
+  if (installedInfo && !predecessorWrapper) throw new Error("Existing Source application requires its exact private Source wrapper.");
+  if (retired && installedInfo && !installedElectron) await retainLegacyMacShellPending(await readLegacyMacShellPreferences());
+  const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const head = await execFile("git", ["-C", repositoryRoot, "rev-parse", "HEAD"], { timeout: 10_000, maxBuffer: 16384 });
+  const stage = await fsImpl.mkdtemp(path.join(await fsImpl.realpath(os.tmpdir()), "equinox-source-desktop-"));
+  try {
+    const releaseDir = path.join(stage, "release");
+    await fsImpl.mkdir(path.join(releaseDir, "runtime"), { recursive: true, mode: 0o700 });
+    const target = process.arch === "x64" ? "darwin-x64" : "darwin-arm64";
+    await buildSourceMacDesktopPayload({ rootDir: repositoryRoot, releaseDir, target, sourceSha: String(head.stdout).trim() });
     await assertSourceOwnersStopped(homeDir, launchAgentLabel);
     await assertNoManagedPlist(homeDir, launchAgentLabel, fsImpl);
-    const retired = await admittedRetiredSourcePlist(homeDir, launchAgentLabel, fsImpl);
-    if (installedInfo && ((installedElectron && installedInfo.EquinoxLocalRuntimeRole !== "source") || (!installedElectron && !retired))) throw new Error("Existing application is not an admitted legacy Source job or Source Electron host; profile conversion refused.");
-    predecessorWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? [wrapperContent] : [wrapperContent, legacyWrapperContent], fsImpl);
-    if (installedInfo && !predecessorWrapper) throw new Error("Existing Source application requires its exact private Source wrapper.");
-    if (retired && installedInfo && !installedElectron) await retainLegacyMacShellPending(await readLegacyMacShellPreferences());
-    const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-    const head = await execFile("git", ["-C", repositoryRoot, "rev-parse", "HEAD"], { timeout: 10_000, maxBuffer: 16384 });
-    const stage = await fsImpl.mkdtemp(path.join(await fsImpl.realpath(os.tmpdir()), "equinox-source-desktop-"));
-    try {
-      const releaseDir = path.join(stage, "release");
-      await fsImpl.mkdir(path.join(releaseDir, "runtime"), { recursive: true, mode: 0o700 });
-      const target = process.arch === "x64" ? "darwin-x64" : "darwin-arm64";
-      await buildSourceMacDesktopPayload({ rootDir: repositoryRoot, releaseDir, target, sourceSha: String(head.stdout).trim() });
-      await assertSourceOwnersStopped(homeDir, launchAgentLabel);
-      await assertNoManagedPlist(homeDir, launchAgentLabel, fsImpl);
-      const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? [wrapperContent] : [wrapperContent, legacyWrapperContent], fsImpl);
-      if (JSON.stringify(currentWrapper) !== JSON.stringify(predecessorWrapper)) throw new Error("Source predecessor wrapper changed during preparation.");
-      const current = await admittedRetiredSourcePlist(homeDir, launchAgentLabel, fsImpl);
-      if (current?.dev !== retired?.dev || current?.ino !== retired?.ino) throw new Error("Retired source plist changed during preparation.");
-      const beforeReplace = await fsImpl.lstat(installedPlist).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; });
-      const originalIdentity = installedIdentity;
-      const identityFields = ["dev", "ino", "size", "mtimeMs", "ctimeMs", "uid", "mode"] as const;
-      if (!!beforeReplace !== !!originalIdentity || (beforeReplace && originalIdentity && identityFields.some(key => beforeReplace[key] !== originalIdentity[key]))) throw new Error("Installed application identity changed during source preparation.");
-      await synchronizeNativeAppImpl({ homeDir, releaseDir, fsImpl, requirePayloadIdentity: true });
-      if (current) {
-        const final = await admittedRetiredSourcePlist(homeDir, launchAgentLabel, fsImpl);
-        if (!final || final.dev !== current.dev || final.ino !== current.ino) throw new Error("Retired source plist changed; removal refused.");
-        await fsImpl.unlink(final.target);
-      }
-    } finally { await fsImpl.rm(stage, { recursive: true, force: true }); }
-  } else if (ensureAppHostImpl) {
-    await ensureAppHostImpl({ homeDir });
-  } else {
-    const target = process.arch === "x64" ? "darwin-x64" : "darwin-arm64";
-    const pointerPath = path.join(mainTransactionRoot, "current-native.json");
-    let mainNative = null;
-    try {
-      mainNative = await readMainNativePointerImpl(pointerPath, { transactionRoot: mainTransactionRoot, fsImpl });
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-    }
-    if (mainNative && mainNative.target !== target) throw new Error("Main native pointer does not match the source host platform.");
-    // A Factory checkout may outlive a historical signed native pointer.
-    // New native menu code must not be pinned forever to an older shell binary.
-    // The pointer is independently authenticated before inspecting its metadata.
-    const pointerMetadata = mainNative
-      ? JSON.parse(await fsImpl.readFile(equinoxLocalNativeAppArtifactPaths(mainNative.releaseDir).metadata, "utf8"))
-      : null;
-    if (mainNative && Number.isSafeInteger(pointerMetadata?.shellVersion)
-        && pointerMetadata.shellVersion >= EQUINOX_LOCAL_NATIVE_APP_SHELL_VERSION) {
-      await synchronizeNativeAppImpl({ homeDir, releaseDir: mainNative.releaseDir, fsImpl, requirePayloadIdentity: true });
-    } else {
-      const artifactRoot = await fsImpl.mkdtemp(path.join(os.tmpdir(), "equinox-source-native-app-"));
-      try {
-        const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-        await buildNativeAppImpl({ rootDir: repositoryRoot, releaseDir: artifactRoot, target });
-        await synchronizeNativeAppImpl({ homeDir, releaseDir: artifactRoot, fsImpl });
-      } finally {
-        await fsImpl.rm(artifactRoot, { recursive: true, force: true });
-      }
-    }
-  }
-
-  if (electronSource) {
-    await assertNoManagedPlist(homeDir, launchAgentLabel, fsImpl);
     const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? [wrapperContent] : [wrapperContent, legacyWrapperContent], fsImpl);
-    if (JSON.stringify(currentWrapper) !== JSON.stringify(predecessorWrapper)) throw new Error("Source predecessor wrapper changed before replacement.");
-  }
+    if (JSON.stringify(currentWrapper) !== JSON.stringify(predecessorWrapper)) throw new Error("Source predecessor wrapper changed during preparation.");
+    const current = await admittedRetiredSourcePlist(homeDir, launchAgentLabel, fsImpl);
+    if (current?.dev !== retired?.dev || current?.ino !== retired?.ino) throw new Error("Retired source plist changed during preparation.");
+    const beforeReplace = await fsImpl.lstat(installedPlist).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; });
+    const originalIdentity = installedIdentity;
+    const identityFields = ["dev", "ino", "size", "mtimeMs", "ctimeMs", "uid", "mode"] as const;
+    if (!!beforeReplace !== !!originalIdentity || (beforeReplace && originalIdentity && identityFields.some(key => beforeReplace[key] !== originalIdentity[key]))) throw new Error("Installed application identity changed during source preparation.");
+    await synchronizeNativeAppImpl({ homeDir, releaseDir, fsImpl, requirePayloadIdentity: true });
+    if (current) {
+      const final = await admittedRetiredSourcePlist(homeDir, launchAgentLabel, fsImpl);
+      if (!final || final.dev !== current.dev || final.ino !== current.ino) throw new Error("Retired source plist changed; removal refused.");
+      await fsImpl.unlink(final.target);
+    }
+  } finally { await fsImpl.rm(stage, { recursive: true, force: true }); }
+  await assertNoManagedPlist(homeDir, launchAgentLabel, fsImpl);
+  const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? [wrapperContent] : [wrapperContent, legacyWrapperContent], fsImpl);
+  if (JSON.stringify(currentWrapper) !== JSON.stringify(predecessorWrapper)) throw new Error("Source predecessor wrapper changed before replacement.");
   await atomicWrite(runtimeWrapperPath, wrapperContent, 0o700, { fsImpl });
-  if (!electronSource) {
-    const launchAgentsRoot = path.join(homeDir, "Library", "LaunchAgents");
-    await fsImpl.mkdir(launchAgentsRoot, { recursive: true, mode: 0o700 });
-    const launchAgentPath = path.join(launchAgentsRoot, `${launchAgentLabel}.plist`);
-    await atomicWrite(launchAgentPath, sourceLaunchAgentPlist({ homeDir, label: launchAgentLabel }), 0o600, { fsImpl });
-  }
 
   return Object.freeze({ ready: true, appIdentity: "Equinox Local", bundleId: "dev.equinox.local" });
 }
@@ -420,7 +365,7 @@ async function refreshInstalledSourceElectron(expectedSha: string, installedSha:
     await reportPhase("runtime-sync");
     await synchronizeSourceDesktopRuntimes();
     await reportPhase("package-and-install");
-    await prepareSourceAppHost({electronSource:true});
+    await prepareSourceAppHost();
     await reportPhase("verify-installation");
     if (await plist("EquinoxLocalSourceSha") !== expectedSha || await plist("EquinoxLocalRuntimeRole") !== "source") {
       throw new Error("New Source desktop did not preserve its exact commit and role.");
@@ -454,7 +399,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
       await refreshInstalledSourceElectron(args[1]!, args[2]!, async next => { phase = next; await report("running"); });
       await report("completed");
     } catch (error) { await report("failed", error); throw error; }
-  })() : prepareSourceAppHost({electronSource: args[0] === "--electron-source" });
+  })() : prepareSourceAppHost();
   work.then((result) => {
     process.stdout.write(`${JSON.stringify(result)}\n`);
   }).catch((error) => {

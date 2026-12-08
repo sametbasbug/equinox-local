@@ -362,7 +362,16 @@ function telegramUserHint(userId) {
 async function readTelegramCredentials({ credentialPath = defaultTelegramCredentialPath(), fsImpl = fs, } = {}) {
     let text;
     let stat;
+    let before = null;
     if (process.platform === "win32") {
+        try {
+            before = await fsImpl.lstat(credentialPath);
+        }
+        catch (error) {
+            if (error?.code === "ENOENT")
+                return null;
+            throw error;
+        }
         const security = await assertPrivateFileSecurity(credentialPath, { fsImpl, label: "Telegram credential file", allowMissing: true });
         if (!security.exists)
             return null;
@@ -375,7 +384,7 @@ async function readTelegramCredentials({ credentialPath = defaultTelegramCredent
             maxBytes: MAX_CREDENTIAL_BYTES,
             encoding: "utf8",
             label: "Telegram credential file",
-            requireSingleLink: process.platform !== "win32",
+            requireSingleLink: true,
         }));
     }
     catch (error) {
@@ -391,6 +400,9 @@ async function readTelegramCredentials({ credentialPath = defaultTelegramCredent
     await assertPrivateReadParent(credentialPath, { fsImpl });
     if (process.platform === "win32") {
         await assertPrivateFileSecurity(credentialPath, { fsImpl, label: "Telegram credential file" });
+        const after = await fsImpl.lstat(credentialPath);
+        if (!before || before.dev !== stat.dev || before.ino !== stat.ino || before.ctimeMs !== stat.ctimeMs || after.dev !== stat.dev || after.ino !== stat.ino || after.ctimeMs !== stat.ctimeMs)
+            throw credentialError("Telegram credential file changed during admission.");
     }
     else {
         // Telegram credentials are an exclusive owned inode, not a foreign file alias.
@@ -899,7 +911,8 @@ async function ensureTelegramAttachmentRoot(rootPath, fsImpl = fs) {
     const stat = await fsImpl.lstat(rootPath);
     if (!stat.isDirectory() || stat.isSymbolicLink())
         throw new Error("Telegram attachment root must be a normal directory.");
-    await fsImpl.chmod(rootPath, 0o700);
+    // A user-selected download directory may be shared intentionally. Do not
+    // change an existing directory's permissions while downloading a file.
     return fsImpl.realpath(rootPath);
 }
 function validateTelegramFilePath(value) {
@@ -1004,7 +1017,6 @@ export async function downloadTelegramAttachment({ updateId, attachment, credent
                 throw error;
         }
         await fsImpl.rename(temp, target);
-        await fsImpl.chmod(target, 0o600);
     }
     catch (error) {
         await fsImpl.rm(temp, { force: true }).catch(() => { });

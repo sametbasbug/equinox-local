@@ -58,7 +58,8 @@ function providerProbe(action: "inspect" | "focus" | "submit" | "fresh" | "retur
     try { const box = path.getBBox(); return box.x >= 4 && box.x <= 5.5 && box.y >= 4 && box.y <= 5.5 && box.width >= 10 && box.width <= 12 && box.height >= 10 && box.height <= 12 && Math.abs(box.width - box.height) <= 1; }
     catch { return false; }
   });
-  const generationActive = modernStop || nodes('button[data-testid="stop-button"]').some(visible);
+  const semanticStop=nodes('button[data-testid="stop-button"],button[data-testid="stop-generating-button"],button[aria-label="Stop generating" i],button[aria-label="Stop streaming" i],button[aria-label="Yanıtı durdur" i],button[aria-label="Oluşturmayı durdur" i]').some(visible);
+  const generationActive = semanticStop || modernStop;
   const draft = composer?.textContent || "";
   const canonicalUrl = route && !url.search && !url.hash ? url.origin + url.pathname.replace(/\/$/u, "") : null;
   // Confirm only the latest turn, never a matching prompt in old history.
@@ -290,9 +291,10 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
     if (stopped) return;
     try {
       const state = await observe();
-      if (stopped) return;
+      if (!alive()) return;
       if(onTabState){
         const snapshot=state??await probe();
+        if(!alive())return;
         if(snapshot)onTabState({title:state?.title??"New chat",working:snapshot.generationActive});
       }
       // Only metadata from the exact currently observed provider route is
@@ -300,10 +302,11 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
       const requestEvidence=state?.generationActive&&state.conversationId===routeIdentity(contents.getURL())?.conversationId
         ? await contents.executeJavaScript("window.__equinoxNativeRequestEvidence?.("+JSON.stringify(state.conversationId)+","+JSON.stringify(state.generationStartedAtMs)+") ?? []").catch(()=>[])
         : [];
+      if(!alive())return;
       const result = await exchangeNativeChat({instanceId, viewVisible: aliveVisible(), state, ...(worker?{worker:true,reviewer}:{}),
         ...(Array.isArray(requestEvidence)?{requestEvidence}:{}), ...(reply ? {reply} : {})});
       reply = undefined;
-      if (!stopped) {
+      if (alive()) {
         const statuses=result.promotedProcessStatus;
         if(state&&state.canonicalUrl===routeIdentity(contents.getURL())?.canonicalUrl&&Array.isArray(statuses)&&statuses.length<=128&&statuses.length){
           // The authenticated private exchange returns only exact native
@@ -323,18 +326,21 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
             if(applied===true)lastPromotedDelivery={signature,at:Date.now()};
           }
         }else lastPromotedDelivery=null;
+        if(!alive())return;
         const remaining = result.budgetRemainingMs;
         onBudget(usable() && state?.generationActive && state.canonicalUrl === routeIdentity(contents.getURL())?.canonicalUrl
           && typeof remaining === "number" && Number.isFinite(remaining) && remaining >= 0 && remaining <= 120 * 60_000
           && !result.request ? remaining : null);
       }
-      if (!stopped && result.request) {
+      if (alive() && result.request) {
         const request = result.request as Request;
         try {reply = await deliver(request);} catch {reply = {id: request.id, confirmed: false};}
       }
     } catch { onBudget(null); /* Runtime unavailable or exchange lost; never repeat a claimed operation. */ }
-    finally { if (!stopped) timer = setTimeout(() => { void tick(); }, reply ? 0 : aliveVisible() ? 650 : 1_000); }
+    finally { if (alive()) timer = setTimeout(() => { void tick(); }, reply ? 0 : aliveVisible() ? 650 : 1_000); }
   }
+  function dispose(){if(stopped)return;stopped=true;if(timer)clearTimeout(timer);timer=null;contents.removeListener("destroyed",dispose);onBudget(null);}
+  contents.once("destroyed",dispose);
   void tick();
   return {
     async sendWorkerText(text:string,expiresAt:number,start:boolean,savedUrl?:string,verifyBeforeSubmit?:()=>Promise<boolean>){
@@ -437,6 +443,6 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
       }
       return false;
     },
-    dispose() {stopped = true; if (timer) clearTimeout(timer); onBudget(null);}
+    dispose
   };
 }

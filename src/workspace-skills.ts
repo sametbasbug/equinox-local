@@ -3,7 +3,7 @@ import {constants as fsConstants} from "node:fs";
 import type {Stats} from "node:fs";
 import path from "node:path";
 import {createHash,randomUUID} from "node:crypto";
-import {isSensitiveAgentName} from "./equinox-local-agent-path-policy.js";
+import {isSensitiveAgentName,hasUnsafeWindowsPathSegment} from "./equinox-local-agent-path-policy.js";
 import {readBoundedNormalFile} from "./equinox-local-safe-file.js";
 import {inspectPrivateStatePath,protectWindowsPrivateStatePath,verifyWindowsPrivateStateAcl} from "./equinox-local-private-state.js";
 
@@ -16,7 +16,7 @@ const hash=(text:string)=>createHash("sha256").update(text,"utf8").digest("hex")
 const plain=(value:unknown,max:number):value is string=>typeof value==="string"&&value.length>0&&value.length<=max&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value);
 const validText=(value:unknown):value is string=>typeof value==="string"&&!!value.trim()&&Buffer.byteLength(value,"utf8")<=MAX_TEXT&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffd\u202a-\u202e\u2066-\u2069]/u.test(value);
 const containsPrivateKey=(value:string)=>/-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/u.test(value);
-const validSource=(value:unknown):value is string=>plain(value,1024)&&path.isAbsolute(value)&&path.parse(value).root!==value;
+const validSource=(value:unknown):value is string=>plain(value,1024)&&path.isAbsolute(value)&&!hasUnsafeWindowsPathSegment(value)&&path.parse(value).root!==value;
 const safeName=(name:string)=>plain(name,255)&&!/[\\:*?"<>|]|[. ]$/u.test(name)&&
   !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:[ .]|$)/iu.test(name)&&!isSensitiveAgentName(name);
 const safeRelative=(value:unknown):value is string=>plain(value,MAX_PATH)&&

@@ -3,7 +3,7 @@ import { constants as fileConstants } from "node:fs";
 import path from "node:path";
 // @ts-expect-error: pngjs v7 has no bundled declarations; use the existing runtime dependency.
 import { PNG } from "pngjs";
-import { createProtectedAgentPathChecker, isSensitiveAgentName, } from "./equinox-local-agent-path-policy.js";
+import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName, } from "./equinox-local-agent-path-policy.js";
 import { isPathInside } from "./worktree-utils.js";
 import { assertDesktopScreenshotRoot, isOwnedDesktopCapture, DESKTOP_CAPTURE_DIRECTORY_PATTERN, DESKTOP_CAPTURE_MARKER } from "./equinox-local-workspace-runtime.js";
 export const MAX_IMAGE_VIEW_BYTES = 12 * 1024 * 1024;
@@ -17,9 +17,11 @@ const JPEG_SOF_MARKERS = new Set([
     0xcd, 0xce, 0xcf,
 ]);
 function assertSafePathParts(absolutePath) {
-    const parts = path.normalize(absolutePath).split(path.sep).filter(Boolean);
+    if (hasUnsafeWindowsPathSegment(absolutePath))
+        throw new Error("Image path contains an unsafe Windows path segment.");
+    const parts = absolutePath.slice(path.parse(absolutePath).root.length).split(path.sep).filter(Boolean);
     for (const part of parts) {
-        if (part === ".git")
+        if (part.toLowerCase() === ".git")
             throw new Error("Image path cannot traverse a .git directory.");
         if (isSensitiveAgentName(part)) {
             throw new Error(`Image path contains a protected sensitive name: ${part}`);
@@ -173,6 +175,8 @@ export async function resolveImageViewPath({ filePath, fullFileAccess, fileRootI
     if (typeof filePath !== "string" || !path.isAbsolute(filePath)) {
         throw new Error("image_view requires an absolute local image path.");
     }
+    if (hasUnsafeWindowsPathSegment(filePath))
+        throw new Error("Image path contains an unsafe Windows path segment.");
     const candidate = path.normalize(filePath);
     assertSafePathParts(candidate);
     const isProtectedPath = createProtectedAgentPathChecker(homeDir);

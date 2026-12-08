@@ -1,4 +1,4 @@
-import type * as zod from "zod";
+import type * as zod from "zod/v4";
 
 type JanitorCategory = string;
 type JanitorOutcome =

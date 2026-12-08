@@ -2,6 +2,8 @@ const REQUIRED_FRESH_CHAT_RESUME_VERSION = 1;
 const DEFAULT_POLL_MS = 600;
 const DEFAULT_QUIET_MS = 1_200;
 const FRESH_RESUME_BROWSER_TIMEOUT_MS = 40_000;
+const RESTART_RECONNECT_MS = 30_000;
+const NATIVE_RESTART_RECONNECT_MS = 120_000;
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
@@ -21,6 +23,7 @@ export function createFreshChatResumeController({ store, browserBridge, autoCont
     }
     const timers = new Map();
     const quietSince = new Map();
+    const restartReconnectUntil = new Map();
     const activeMutations = new Set();
     const inFlightTicks = new Set();
     let stopped = false;
@@ -34,6 +37,7 @@ export function createFreshChatResumeController({ store, browserBridge, autoCont
             clearTimeoutImpl(timer);
         timers.delete(resumeId);
         quietSince.delete(resumeId);
+        restartReconnectUntil.delete(resumeId);
     };
     const schedule = (taskId, resumeId, delayMs = pollMs) => {
         if (stopped || timers.has(resumeId))
@@ -113,6 +117,18 @@ export function createFreshChatResumeController({ store, browserBridge, autoCont
             return;
         }
         const source = freshResume.source;
+        const waitForReconnect = () => {
+            const deadline = restartReconnectUntil.get(resumeId) ?? 0;
+            if (now() >= deadline || stopped || agentControl.snapshot().paused)
+                return false;
+            const current = browserBridge.snapshot(source)?.contexts?.[source.browserContext];
+            const identity = current?.extension?.instanceId || current?.host?.instanceId;
+            if (current?.ready && identity && identity !== source.browserInstanceId)
+                return false;
+            quietSince.delete(resumeId);
+            schedule(taskId, resumeId, Math.min(1000, deadline - now()));
+            return true;
+        };
         let state;
         try {
             const context = browserBridge.snapshot(source)?.contexts?.[source.browserContext];
@@ -125,12 +141,16 @@ export function createFreshChatResumeController({ store, browserBridge, autoCont
                     return;
                 }
             }
-            state = await callContext(source.browserContext, "continuation.inspect", { tabId: source.tabId });
+            state = await callContext(source.browserContext, "continuation.inspect", { tabId: source.tabId,
+                ...(source.browserContext === "native" ? { browserInstanceId: source.browserInstanceId } : {}) });
         }
         catch {
+            if (waitForReconnect())
+                return;
             await cancelForReason(taskId, resumeId, "browser_source_unavailable");
             return;
         }
+        restartReconnectUntil.delete(resumeId);
         if (state?.conversationId !== source.conversationId || state.tabId !== source.tabId || state.canonicalUrl !== source.canonicalUrl) {
             await cancelForReason(taskId, resumeId, "conversation_changed");
             return;
@@ -261,8 +281,11 @@ export function createFreshChatResumeController({ store, browserBridge, autoCont
         stopped = false;
         const reconciled = await store.reconcileFreshResumesAfterRestart();
         for (const task of reconciled.resumable) {
-            if (task.freshResume?.resumeId)
-                schedule(task.taskId, task.freshResume.resumeId);
+            if (task.freshResume?.resumeId) {
+                const id = task.freshResume.resumeId;
+                restartReconnectUntil.set(id, now() + (task.freshResume.source.browserContext === "native" ? NATIVE_RESTART_RECONNECT_MS : RESTART_RECONNECT_MS));
+                schedule(task.taskId, id);
+            }
         }
         return { resumed: reconciled.resumable.length, retired: reconciled.retired.length };
     };
@@ -271,6 +294,9 @@ export function createFreshChatResumeController({ store, browserBridge, autoCont
         for (const resumeId of [...timers.keys()])
             clearMonitor(resumeId);
         await Promise.allSettled([...inFlightTicks]);
+        quietSince.clear();
+        restartReconnectUntil.clear();
+        activeMutations.clear();
     };
     return Object.freeze({ prepare, cancel, abandon, cancelAll, start, shutdown, resolveSource });
 }

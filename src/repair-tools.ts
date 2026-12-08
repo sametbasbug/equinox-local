@@ -1,5 +1,5 @@
 import { REPAIR_RECIPE_IDS } from "./repair-engine.js";
-import type * as zod from "zod";
+import type * as zod from "zod/v4";
 
 const REPAIR_OUTCOMES = Object.freeze([
   "RECOVERED",

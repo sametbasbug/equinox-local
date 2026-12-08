@@ -32,7 +32,7 @@ internal static partial class Program
         string selectorPath, string expectedSourceSha, string hostTarget)
     {
         InspectionPhase = "signed-native-original-ed25519";
-        using var selectorDoc = ReadOwnedTransitionRecord(selectorPath, 16 * 1024);
+        using var selectorDoc = ReadBoundedRecord(selectorPath, 16 * 1024);
         var pointer = selectorDoc.RootElement;
         RequireExactKeys(pointer, ["schemaVersion", "channel", "sourceSha", "version",
             "publishedAt", "targets", "signature"]);

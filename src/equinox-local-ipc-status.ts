@@ -1,28 +1,41 @@
 import fs from "node:fs/promises";
-import { constants } from "node:fs";
+import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import net from "node:net";
 import path from "node:path";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
+import { verifyWindowsPrivateStateAcl, inspectPrivateStatePath } from "./equinox-local-private-state.js";
+
+type StatusRecord=Record<string,unknown>;
+const record=(value:unknown):StatusRecord|null=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value as StatusRecord:null;
+export type NativeHealthStatus=Readonly<{
+  status:Readonly<{
+    health:Readonly<{state:string}>;
+    server:Readonly<{pid?:number;version:string}>;
+    installation:Readonly<{kind:string;target:string;sourceSha:string;mainNativeSha:string}>;
+  }>;
+}>;
+export function parseNativeHealthStatus(value:unknown,expectedPid?:number):NativeHealthStatus {
+  const status=record(record(value)?.status),health=record(status?.health),server=record(status?.server),installation=record(status?.installation);
+  if(!health||!server||!installation||typeof health.state!=="string"||typeof server.version!=="string"||typeof installation.kind!=="string"||typeof installation.target!=="string"||typeof installation.sourceSha!=="string"||typeof installation.mainNativeSha!=="string"||(expectedPid!==undefined&&server.pid!==expectedPid))throw new Error("Private status responder identity or health fields are invalid.");
+  return {status:{health:{state:health.state},server:{version:server.version,...(typeof server.pid==="number"?{pid:server.pid}:{})},installation:{kind:installation.kind,target:installation.target,sourceSha:installation.sourceSha,mainNativeSha:installation.mainNativeSha}}};
+}
 
 // The signed installer and updater validate the RESPONDING process identity,
 // not a public loopback port. Reuse the already-running authenticated CLI
 // socket and its fixed Control Center status operation; this is not another
 // listener or generic IPC/command client.
-export async function readEquinoxLocalPrivateStatus(): Promise<Record<string, any>> {
+export async function readEquinoxLocalPrivateStatus(): Promise<NativeHealthStatus> {
   const platform = process.platform;
   if (platform !== "darwin" && platform !== "win32") throw new Error("Unsupported private status platform.");
   const directory = equinoxLocalPlatformPaths({platform}).stateRoot;
   const descriptorPath = path.join(directory, "cli-ipc.json");
-  const handle = await fs.open(descriptorPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  let descriptor: Record<string, unknown>;
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 8192 ||
-        (platform === "darwin" && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0))) {
-      throw new Error("Private status discovery file is not user-owned.");
-    }
-    descriptor = JSON.parse(await handle.readFile("utf8"));
-  } finally { await handle.close(); }
+  const before=await fs.lstat(descriptorPath);
+  if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1)throw new Error("Private status discovery file is not normal.");
+  const inspected=platform==="win32"?await inspectPrivateStatePath(descriptorPath,{platform,type:"file",verifyWindowsAcl:verifyWindowsPrivateStateAcl}):null;
+  if(inspected&&!inspected.safe)throw new Error("Private status discovery file is not private.");
+  const {data,stat}=await readBoundedNormalFile(descriptorPath,{minBytes:1,maxBytes:8192,encoding:"utf8",requireSingleLink:true,label:"Private status discovery file"});
+  if(before.dev!==stat.dev||before.ino!==stat.ino||before.ctimeMs!==stat.ctimeMs||(platform==="darwin"&&(stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)))throw new Error("Private status discovery file changed or is not user-owned.");
+  const descriptor=record(JSON.parse(data));
   if (!descriptor || descriptor.version !== 1 || typeof descriptor.endpoint !== "string" ||
       typeof descriptor.token !== "string" || !/^[a-f0-9]{64}$/u.test(descriptor.token) ||
       !Number.isSafeInteger(descriptor.pid) || Number(descriptor.pid) < 1) {
@@ -44,7 +57,7 @@ export async function readEquinoxLocalPrivateStatus(): Promise<Record<string, an
   }
   const request = JSON.stringify({token: descriptor.token, action: "control.request", method: "GET",
     path: "/api/v1/status", backgroundRefresh: true});
-  return await new Promise<Record<string, any>>((resolve, reject) => {
+  return await new Promise<NativeHealthStatus>((resolve, reject) => {
     const socket = net.createConnection(endpoint);
     socket.setEncoding("utf8");
     let settled = false;
@@ -66,20 +79,12 @@ export async function readEquinoxLocalPrivateStatus(): Promise<Record<string, an
       const line = data.indexOf("\n");
       if (line < 0) return;
       try {
-        const envelope: unknown = JSON.parse(data.slice(0, line));
-        if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) throw new Error("Invalid status reply envelope.");
-        const result = envelope as Record<string, any>;
-        if (result.ok !== true || result.result?.status !== 200 || result.result.body?.ok !== true) {
-          throw new Error("Private Control Center status is unavailable.");
-        }
-        const body: unknown = result.result.body;
-        if (!body || typeof body !== "object" || Array.isArray(body) ||
-            (body as Record<string, any>).status?.server?.pid !== descriptor.pid) {
-          throw new Error("Private status responder identity mismatch.");
-        }
-        settled = true;
+        const envelope=record(JSON.parse(data.slice(0,line))),result=record(envelope?.result),body=record(result?.body);
+        if(envelope?.ok!==true||result?.status!==200||body?.ok!==true)throw new Error("Private Control Center status is unavailable.");
+        const status=parseNativeHealthStatus(body,Number(descriptor.pid));
+        settled=true;
         socket.end();
-        resolve(body as Record<string, any>);
+        resolve(status);
       } catch (error) { fail(error instanceof Error ? error : new Error("Private status reply is invalid.")); }
     });
     socket.once("error", (error) => fail(error));

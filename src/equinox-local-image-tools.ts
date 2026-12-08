@@ -6,6 +6,7 @@ import { PNG } from "pngjs";
 
 import {
   createProtectedAgentPathChecker,
+  hasUnsafeWindowsPathSegment,
   isSensitiveAgentName,
 } from "./equinox-local-agent-path-policy.js";
 import { isPathInside } from "./worktree-utils.js";
@@ -48,9 +49,10 @@ const JPEG_SOF_MARKERS = new Set([
 ]);
 
 function assertSafePathParts(absolutePath:string):void {
-  const parts = path.normalize(absolutePath).split(path.sep).filter(Boolean);
+  if(hasUnsafeWindowsPathSegment(absolutePath))throw new Error("Image path contains an unsafe Windows path segment.");
+  const parts = absolutePath.slice(path.parse(absolutePath).root.length).split(path.sep).filter(Boolean);
   for (const part of parts) {
-    if (part === ".git") throw new Error("Image path cannot traverse a .git directory.");
+    if (part.toLowerCase() === ".git") throw new Error("Image path cannot traverse a .git directory.");
     if (isSensitiveAgentName(part)) {
       throw new Error(`Image path contains a protected sensitive name: ${part}`);
     }
@@ -209,6 +211,7 @@ export async function resolveImageViewPath({
   if (typeof filePath !== "string" || !path.isAbsolute(filePath)) {
     throw new Error("image_view requires an absolute local image path.");
   }
+  if(hasUnsafeWindowsPathSegment(filePath))throw new Error("Image path contains an unsafe Windows path segment.");
   const candidate = path.normalize(filePath);
   assertSafePathParts(candidate);
   const isProtectedPath = createProtectedAgentPathChecker(homeDir);

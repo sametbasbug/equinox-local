@@ -35,7 +35,7 @@ declare const chrome: {
 
   function firstMessageId(value: string | null | undefined): string | null {
     const text = String(value || "").trim();
-    return text ? text.split(/\s+/u)[0].slice(0, 200) : null;
+    return text ? text.split(/\s+/u)[0]!.slice(0, 200) : null;
   }
 
   function isVisibleComposerAction(button: Element): boolean {

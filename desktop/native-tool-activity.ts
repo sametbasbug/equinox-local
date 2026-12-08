@@ -14,14 +14,15 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     discardPending: (clearRestored?:boolean) => void;
     inspect: () => {frames: number; candidates: number; requests: number; replies: number; accepted: number}}};
   if (world.__equinoxRunTimeline && world.__equinoxRunTimeline.generation > generation) return;
-  if (update && (location.origin !== "https://chatgpt.com" || location.pathname !== update.pathname)) return;
+  const normalizePath=(value:string)=>value.replace(/\/+$/u,"")||"/";
+  if (update && (location.origin !== "https://chatgpt.com" || normalizePath(location.pathname) !== normalizePath(update.pathname))) return;
   // Reapplying appearance or reopening the same hidden view is not a new
   // transcript. Keep the verified rows and their disclosure state.
   if (update && world.__equinoxRunTimeline?.refresh(update.pathname,update.language,generation,update.recording===true)) return;
   world.__equinoxRunTimeline?.dispose();
   if (!update) { delete world.__equinoxRunTimeline; return; }
-  const route = location.origin + location.pathname;
-  const sameRoute = () => location.origin + location.pathname === route;
+  const route = location.origin + normalizePath(location.pathname);
+  const sameRoute = () => location.origin + normalizePath(location.pathname) === route;
   let language=update.language;
   let recording=update.recording===true;
   const pending=new Map<string,{owner:string;id:string;signature:string}>();
@@ -47,7 +48,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     const users=turn?.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]');
     const userId=users?.length===1?users[0]?.getAttribute("data-chatgpt-search-message-ids"):null;
     if(!conversation||!turnId||!scopeId||!userId||!turn?.contains(scope??null)||
-      !location.pathname.endsWith("/c/"+conversation)||turnId!==userId)return null;
+      !normalizePath(location.pathname).endsWith("/c/"+conversation)||turnId!==userId)return null;
     return JSON.stringify([conversation,turnId,scopeId,userId]);
   };
   const keyOf = (e: Presentation) => e.owner ? JSON.stringify([e.owner,e.id]) : null;
@@ -268,6 +269,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       processId:processIdOf(d.processId)};
     accepted=Math.min(10000,accepted+1);
     applyCompletedProcess(data);
+    if(!["running"].includes(data.state)){for(const timer of e.timers)window.clearTimeout(timer);e.timers.length=0;}
     const signature=JSON.stringify(data);
     if(signature===e.signature&&e.host?.isConnected){record(e);return;}
     renderRow(e,data,signature,true);
@@ -445,7 +447,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       observed:accepted,owned:[...entries.values()].filter(e=>e.owner&&e.signature).length,
       retained:retained.size});
   },refresh(pathname,nextLanguage,nextGeneration,nextRecording) {
-    if(disposed||!sameRoute()||location.pathname!==pathname)return false;
+    if(disposed||!sameRoute()||normalizePath(location.pathname)!==normalizePath(pathname))return false;
     this.generation=nextGeneration;
     recording=nextRecording;if(!recording)pending.clear();
     if(language!==nextLanguage){

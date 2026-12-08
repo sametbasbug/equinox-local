@@ -545,6 +545,7 @@ export function createTerminalManager({
           },
         });
         if (session.shellExited) finalizeSession(session);
+        else session.cleanupPromise = null;
         throw error;
       }
     })();

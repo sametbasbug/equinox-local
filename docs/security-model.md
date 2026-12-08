@@ -33,22 +33,14 @@ Filesystem roots are canonicalized and bounded. Selected mode resolves only thro
 
 Recursive file discovery skips protected areas in ad-hoc Full roots rather than traversing through them. A hidden directory is not sensitive merely because its name starts with a dot: agent workspaces such as `.codex`, `.openclaw` and `.claude` remain accessible in Full mode, while their known authentication/credential subpaths stay protected. Explicitly configured roots remain usable even when they live under Equinox Local's own managed Application Support tree.
 
-## Management API
+## Management boundary
 
-Control Center binds to `127.0.0.1` and exposes fixed management routes. Relevant protections include:
-
-- strict loopback bind validation;
-- Host validation against DNS-rebinding-style requests;
-- no permissive CORS bridge;
-- same-origin mutation checks;
-- session CSRF token requirements;
-- bounded request bodies and supported content types only;
-- no query-bearing mutation shortcuts; and
-- revision guards for configuration replacement.
-
-The management API intentionally does not expose a generic command/shell endpoint.
+The native Electron Control Center is served from the packaged `equinox://control/` scheme with sandboxing, context isolation and narrow preload IPC. There is no current HTTP management listener. The main process uses the existing authenticated current-user CLI socket with a private discovery descriptor, bounded requests, fixed routes, schema validation and configuration revision guards. The MCP tunnel ingress is a separate authenticated capability transport, not a dashboard or generic management endpoint. The provider view has no privileged Equinox preload.
 
 ## Browser boundary
+
+Windows Browser IPC uses a random per-launch pipe endpoint and a 256-bit secret in a current-user/System ACL-protected discovery descriptor. Fresh nonces and direction-separated HMAC proofs authenticate both endpoints before extension data is forwarded. The runtime rejects unauthenticated connections within a bounded handshake window. This is an application-level current-user trust boundary; it does not assert that Node's operating-system pipe DACL was replaced. Desktop CLI descriptor access additionally verifies the ACL through the already-admitted native helper, caching only the exact file identity for a short interval.
+
 
 Equinox Browser is the required product browser transport. Agent Browser is the isolated default context and Your Browser is explicit personal Chrome; the two contexts never silently fall back to each other. Fresh managed Setup requires the Your Browser context to be connected, consented and enabled before onboarding can complete. After the durable first-run completion milestone is written, a later Browser outage is surfaced as an attention state rather than relocking Control Center.
 
@@ -76,18 +68,9 @@ Restart, update activation, and uninstall helpers receive small explicitly const
 
 ## Managed updates
 
-The stable update channel uses Ed25519 signatures. The public key is shipped with Local; the signing private key is external to both the repository and the uninstallable Local application-data root.
+The single signed Main update channel uses Ed25519 signatures. The public key is shipped with Local; the production signing private key remains outside the repository and application-data root. Four exact-SHA native packages are admitted by the protected publication workflow before the latest selector is promoted.
 
-Before activation, Local verifies:
-
-1. the stable manifest signature and key ID;
-2. the pinned HTTPS update origin/path;
-3. the target architecture;
-4. artifact byte count and SHA-256;
-5. archive/tree safety; and
-6. release metadata/runtime expectations.
-
-Activation is versioned and health-checked. During an upgrade, if the requested new version fails health/version verification, Local restores the previous release and verifies the rollback target. During a fresh first install there is no rollback target: Local preserves the already verified release and active-release selection for a safe retry instead of deleting the backend. Recovery diagnostics stay platform-bounded: macOS reports/stops the failed LaunchAgent, while Windows x64 relies on the owned stable-shell/current-version lifecycle state.
+The same external Bash/PowerShell installer is used for installation, repair and Update. It verifies the trusted signer, pinned HTTPS origin, exact native target and source SHA, signed byte count and SHA-256, safe extraction, release metadata and runtime identity. Program-file replacement preserves user configuration and the prior executable state for recovery if activation fails. The exact runtime health check uses authenticated IPC. Legacy Stable and A/B mechanisms are historical, and their old executors have been removed. Windows Guardian performs only read-only verification of the production selector and exact installed release. Current rollback belongs to the maintained external installer.
 
 Equinox Browser is updated by Chrome Web Store, not by the Local updater.
 
@@ -103,8 +86,8 @@ Legacy QA-browser repair recipes were retired with that backend; the public prod
 
 ## Optional desktop control
 
-Desktop control is optional on macOS and required on Windows; a missing Windows pinned winapp runtime is surfaced as Attention so users can repair it without disabling diagnostics. On macOS, Equinox Local runs its pinned Peekaboo 4.9.0 MCP child with explicit foreground authority and exposes the native desktop automation subset needed for effective UI work, including coordinate/pointer input, keyboard input, lifecycle controls, dialogs, paste, clipboard mutation, capture, and state verification. Peekaboo's duplicate AI/analyze/image/browser stacks stay outside the Desktop gateway. The retained macOS boundaries are local pinned execution (`--no-remote`), credential stripping, permission preflight, live version/schema compatibility checks, and bounded input/output. On Windows the separate pinned Microsoft winapp CLI integration provides a bounded UI automation subset; it is not presented as a macOS Peekaboo capability. Its short capture uses the existing local Windows helper, requires an exact HWND, rechecks process/window identity during sampling and bounds duration, resolution and frame count. Explicit foreground capture may include visible overlays and stops if the foreground changes; background capture does not silently fall back to the screen. Post-action observations do not replay uncertain inputs or assert causality. Only exact native request ownership permits projection of a promoted process's final status to its originating Assistant tab; no general process subscription is exposed to provider content.
+Desktop control is optional on macOS and required on Windows; a missing Windows pinned winapp runtime is surfaced as Attention so users can repair it without disabling diagnostics. On macOS, Equinox Local runs its pinned Peekaboo 4.9.11 MCP child with explicit foreground authority and exposes the native desktop automation subset needed for effective UI work, including coordinate/pointer input, keyboard input, lifecycle controls, dialogs, paste, clipboard mutation, capture, and state verification. Peekaboo's duplicate AI/analyze/image/browser stacks stay outside the Desktop gateway. The retained macOS boundaries are local pinned execution (`--no-remote`), credential stripping, permission preflight, live version/schema compatibility checks, and bounded input/output. On Windows the separate pinned Microsoft winapp CLI integration provides a bounded UI automation subset; it is not presented as a macOS Peekaboo capability. Its short capture uses the existing local Windows helper, requires an exact HWND, rechecks process/window identity during sampling and bounds duration, resolution and frame count. Explicit foreground capture may include visible overlays and stops if the foreground changes; background capture does not silently fall back to the screen. Post-action observations do not replay uncertain inputs or assert causality. Only exact native request ownership permits projection of a promoted process's final status to its originating Assistant tab; no general process subscription is exposed to provider content.
 
 ## Security regression rule
 
-A change that weakens one of these boundaries should be treated as a product-security change and should include explicit tests plus documentation updates.
+A change that weakens one of these boundaries should be treated as a product-security change and requires appropriate existing static, native build and manual verification plus documentation updates (do not add new automated tests).

@@ -136,7 +136,7 @@ export function createMcpToolReplayGuard({
       exact.signal === extra.signal
     );
     const exactStillInFlight = exact?.settledAt === null;
-    if (sameFingerprint && (sameSignal || exactStillInFlight)) {
+    if (sameFingerprint && (scope !== "" || sameSignal || exactStillInFlight)) {
       noteReplay(exact, toolName, "request_id");
       return exact.promise as Promise<T>;
     }

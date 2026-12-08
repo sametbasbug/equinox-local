@@ -1,4 +1,5 @@
 import net from "node:net";
+import {browserPipeNonce,browserPipeProof,matchesBrowserPipeProof,isBrowserPipeNonce,readBrowserPipeSession,type BrowserPipeSession} from "./equinox-browser-ipc-auth.js";
 
 type BridgeEndpoint = {
   kind: "unix" | "named-pipe" | string;
@@ -78,6 +79,11 @@ export function createEquinoxBrowserNativeHostRuntime({
   let nativePayload: Buffer | null = null;
   let nativePayloadBytes = 0;
   let connected = false;
+  let connecting=false;
+  let authTimer:ReturnType<typeof setTimeout>|null=null;
+  let pipeSession:BrowserPipeSession|null=null;
+  let clientNonce:string|null=null;
+  let helloProven=false;
   let closing = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let started = false;
@@ -207,7 +213,15 @@ export function createEquinoxBrowserNativeHostRuntime({
       log(`Invalid bridge JSON: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-    if (message?.type === "host.send" && message.message) writeNative(message.message);
+    if(pipeSession&&!connected){
+      if(message?.type==="host.challenge.reply"&&!helloProven&&clientNonce&&message.client===clientNonce&&isBrowserPipeNonce(message.server)&&matchesBrowserPipeProof(message.proof,browserPipeProof(pipeSession.secret,"server",clientNonce,message.server))){
+        helloProven=true;
+        socket?.write(JSON.stringify({type:"host.hello",origin,pid:process.pid,version:1,proof:browserPipeProof(pipeSession.secret,"client",clientNonce,message.server)})+"\n");return;
+      }
+      if(message?.type==="host.authenticated"&&helloProven){finishConnection();return;}
+      socket?.destroy();return;
+    }
+    if (connected&&message?.type === "host.send" && message.message) writeNative(message.message);
   }
 
   function handleSocketChunk(chunk: Buffer, nextSocket: net.Socket): void {
@@ -216,7 +230,7 @@ export function createEquinoxBrowserNativeHostRuntime({
       const newline = chunk.indexOf(0x0a, offset);
       const end = newline < 0 ? chunk.length : newline;
       const piece = chunk.subarray(offset, end);
-      if (socketLineBytes + piece.length > maxBridgeLineBytes) {
+      if (socketLineBytes + piece.length > (pipeSession&&!connected?2048:maxBridgeLineBytes)) {
         log(`Bridge line exceeded ${maxBridgeLineBytes} bytes; reconnecting.`);
         nextSocket.destroy();
         return;
@@ -244,27 +258,28 @@ export function createEquinoxBrowserNativeHostRuntime({
     }, reconnectDelayMs);
   }
 
-  function connectBridge(): void {
-    if (closing || connected || (socket && !socket.destroyed)) return;
-    const nextSocket = createConnection(endpoint!.endpoint);
-    socket = nextSocket;
-
-    nextSocket.on("connect", () => {
-      connected = true;
-      socketBackpressured = false;
-      writeNative({ type: "host.status", localConnected: true });
-
-      const hostHelloLine = `${JSON.stringify({ type: "host.hello", origin, pid: process.pid, version: 1 })}\n`;
-      writeSocketLineDirect(hostHelloLine);
-
-      if (lastExtensionHello) {
-        const extensionHelloLine = `${JSON.stringify({ type: "extension.message", message: lastExtensionHello })}\n`;
-        if (!writeSocketLineDirect(extensionHelloLine)) {
-          queueSocketLine(extensionHelloLine, { front: true });
-        }
-      }
-
-      flushQueue();
+  function finishConnection(){
+    if(authTimer)clearTimeout(authTimer);authTimer=null;
+    connected=true;socketBackpressured=false;
+    writeNative({type:"host.status",localConnected:true});
+    if(!pipeSession)writeSocketLineDirect(JSON.stringify({type:"host.hello",origin,pid:process.pid,version:1})+"\n");
+    if(lastExtensionHello){const line=JSON.stringify({type:"extension.message",message:lastExtensionHello})+"\n";if(!writeSocketLineDirect(line))queueSocketLine(line,{front:true});}
+    flushQueue();
+  }
+  async function connectBridge():Promise<void>{
+    if(closing||connecting||connected||(socket&&!socket.destroyed))return;
+    connecting=true;
+    try{pipeSession=endpoint!.kind==="named-pipe"?await readBrowserPipeSession(endpoint!.endpoint):null;}
+    catch{connecting=false;scheduleBridgeReconnect();return;}
+    connecting=false;if(closing)return;
+    let nextSocket:net.Socket;
+    try{nextSocket=createConnection(pipeSession?.endpoint??endpoint!.endpoint);}catch{scheduleBridgeReconnect();return;}
+    socket=nextSocket;
+    nextSocket.on("connect",()=>{
+      if(!pipeSession){finishConnection();return;}
+      clientNonce=browserPipeNonce();helloProven=false;
+      authTimer=setTimeout(()=>nextSocket.destroy(),5000);authTimer.unref?.();
+      nextSocket.write(JSON.stringify({type:"host.challenge",client:clientNonce})+"\n");
     });
 
     nextSocket.on("data", (chunk) => handleSocketChunk(Buffer.from(chunk), nextSocket));
@@ -281,6 +296,7 @@ export function createEquinoxBrowserNativeHostRuntime({
 
     nextSocket.on("close", () => {
       if (socket === nextSocket) {
+        if(authTimer)clearTimeout(authTimer);authTimer=null;pipeSession=null;clientNonce=null;helloProven=false;
         connected = false;
         socket = null;
         socketBackpressured = false;
@@ -367,6 +383,7 @@ export function createEquinoxBrowserNativeHostRuntime({
     if (closing) return;
     closing = true;
     if (reconnectTimer) clearTimeout(reconnectTimer);
+    if(authTimer)clearTimeout(authTimer);authTimer=null;pipeSession=null;
     reconnectTimer = null;
     input.off?.("data", onInputData);
     input.off?.("end", close);

@@ -68,15 +68,18 @@ export function createRuntimeOwner(
       try { await entry.job.close(); delete entry.job; entry.assigned = false; }
       catch (error) { leaseFailure = error; }
     }
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        entry.exit,
-        new Promise<never>((_resolve, reject) => {
-          deadline = setTimeout(() => reject(new Error("Owned runtime did not finish shutting down; refusing replacement.")), 12_000);
-        }),
-      ]);
-    } finally { if (deadline) clearTimeout(deadline); }
+    const waitForExit=async(ms:number)=>{
+      let deadline:ReturnType<typeof setTimeout>|undefined;
+      try{return await Promise.race([entry.exit.then(()=>true),new Promise<boolean>(resolve=>{deadline=setTimeout(()=>resolve(false),ms);})]);}
+      finally{if(deadline)clearTimeout(deadline);}
+    };
+    if(!await waitForExit(12_000)){
+      // Escalate only the still-owned direct child, not an arbitrary PID.
+      if(process.platform!=="win32"&&entry.child&&!entry.exited){
+        try{entry.child.kill("SIGKILL");}catch{/* Verify actual exit below. */}
+      }
+      if(!await waitForExit(3_000))throw new Error("Owned runtime did not finish shutting down; refusing replacement.");
+    }
     if (leaseFailure) throw new Error("Native runtime lease disposal could not be established; refusing replacement.", { cause: leaseFailure });
     if (worker === entry) worker = null;
   }

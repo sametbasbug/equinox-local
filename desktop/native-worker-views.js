@@ -5,6 +5,16 @@ const TASK = /^task-[a-z0-9-]{6,80}$/u;
 const INSTANCE = /^native-[a-f0-9-]{36}$/u;
 const ORIGIN = "https://chatgpt.com";
 const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+async function within(operation, ms, fallback) {
+    let timer;
+    try {
+        return await Promise.race([operation, new Promise(resolve => { timer = setTimeout(() => resolve(fallback), Math.max(0, ms)); })]);
+    }
+    finally {
+        if (timer)
+            clearTimeout(timer);
+    }
+}
 const validBinding = (value) => {
     if (!value || value.browserContext !== "native" || !INSTANCE.test(value.browserInstanceId) || !Number.isSafeInteger(value.tabId) || value.tabId < 1 ||
         !/^[A-Za-z0-9-]{8,160}$/u.test(value.conversationId))
@@ -99,7 +109,7 @@ export function createNativeWorkerViews(host) {
                 // second short picker timeout. Keep time for the send and receipt.
                 const pickerDeadline = command.expiresAt - 20_000;
                 const loadDeadline = pickerDeadline - (command.modelChoice ? 5000 : 0);
-                if (!await Promise.race([entry.loaded, wait(Math.max(0, loadDeadline - Date.now())).then(() => false)]))
+                if (!await within(entry.loaded, loadDeadline - Date.now(), false))
                     return { ...refused, reason: "view_load_timeout" };
                 let verifyBeforeSubmit;
                 if (command.modelChoice) {
@@ -118,14 +128,14 @@ export function createNativeWorkerViews(host) {
                     const selectionDeadline = pickerDeadline - 1500;
                     if (selectionDeadline <= Date.now())
                         return { ...refused, reason: "model_not_confirmed:deadline" };
-                    const ok = await Promise.race([frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + selectionDeadline + ",false,(" + readNativeModelSelection.toString() + "))").catch(() => "evaluation-failed"), wait(Math.max(0, pickerDeadline - Date.now())).then(() => "evaluation-timeout")]);
+                    const ok = await within(frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + selectionDeadline + ",false,(" + readNativeModelSelection.toString() + "))").catch(() => "evaluation-failed"), pickerDeadline - Date.now(), "evaluation-timeout");
                     if (ok !== "confirmed" || frame.isDestroyed() || frame.url !== ORIGIN + "/")
                         return { ...refused, reason: typeof ok === "string" && ["context", "route", "deadline", "composer-not-ready", "composer-not-empty", "evaluation-failed", "evaluation-timeout", "picker", "picker-trigger", "picker-trigger-absent", "picker-trigger-layout", "picker-trigger-excluded", "picker-trigger-ambiguous", "picker-trigger-unproven", "picker-trigger-changed", "picker-context", "picker-unmounted", "picker-closed", "catalog", "choice", "selection", "effort", "close"].includes(ok) ? "model_not_confirmed:" + ok : "model_not_confirmed" };
                     verifyBeforeSubmit = async () => {
                         const until = Math.min(command.expiresAt - 4000, Date.now() + 1500);
                         if (until <= Date.now() || frame.isDestroyed() || frame.url !== ORIGIN + "/")
                             return false;
-                        const proof = await Promise.race([frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + until + ",true,(" + readNativeModelSelection.toString() + "))").catch(() => null), wait(Math.max(0, until - Date.now())).then(() => null)]);
+                        const proof = await within(frame.executeJavaScript("(" + selectNativeWorkerModel.toString() + ")(" + JSON.stringify(command.modelChoice) + "," + JSON.stringify(command.effortLevel ?? null) + "," + until + ",true,(" + readNativeModelSelection.toString() + "))").catch(() => null), until - Date.now(), null);
                         return proof === "confirmed" && !frame.isDestroyed() && frame.url === ORIGIN + "/";
                     };
                 }
@@ -172,19 +182,23 @@ export function createNativeWorkerViews(host) {
                 closeAfterReceipt.set(command.id, command.taskId);
         }
     }
+    function acknowledgeReceipt(receipt) {
+        if (receipts[0] !== receipt)
+            return;
+        receipts.shift();
+        const taskId = closeAfterReceipt.get(receipt.id);
+        closeAfterReceipt.delete(receipt.id);
+        if (taskId && !busy.has(taskId))
+            views.get(taskId)?.dispose();
+    }
     async function tick() {
         if (stopped)
             return;
+        const receipt = receipts[0];
         try {
-            const receipt = receipts[0];
             const result = await exchangeNativeWorker({ controllerId, ownedTasks: [...views.keys()], ...(receipt ? { reply: receipt } : {}) });
-            if (receipt) {
-                receipts.shift();
-                const taskId = closeAfterReceipt.get(receipt.id);
-                closeAfterReceipt.delete(receipt.id);
-                if (taskId && !busy.has(taskId))
-                    views.get(taskId)?.dispose();
-            }
+            if (receipt)
+                acknowledgeReceipt(receipt);
             if (Array.isArray(result.retired))
                 for (const id of result.retired)
                     if (typeof id === "string" && !busy.has(id))
@@ -197,7 +211,15 @@ export function createNativeWorkerViews(host) {
                 }
             }
         }
-        catch { /* Runtime restart: unconfirmed commands are never replayed. */ }
+        catch (error) {
+            // Explicit permanent schema rejection is not a transport outage. The
+            // server has refused the malformed receipt; later receipts must proceed.
+            if (receipt && error?.code === "WORKER_RECEIPT_INVALID") {
+                console.warn("Equinox worker receipt permanently rejected; later receipts will continue.");
+                acknowledgeReceipt(receipt);
+            }
+            // Transient/uncertain transport failures retain the receipt, never the command.
+        }
         finally {
             if (!stopped)
                 timer = setTimeout(() => void tick(), 650);

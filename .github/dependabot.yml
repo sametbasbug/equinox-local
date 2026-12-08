@@ -11,9 +11,6 @@ updates:
     labels:
       - dependencies
     ignore:
-      - dependency-name: fast-uri
-        update-types:
-          - version-update:semver-major
       - dependency-name: node-pty
         versions:
           - 1.2.0-beta.15
