@@ -36,4 +36,4 @@ Baseline: Main `1c4aac7`. Corrective maintenance, approved 2026-12-08. Preserve 
 - [ ] Existing type/parity/static checks and relevant native builds; manual targeted validation on Mac Factory and Windows Public including interactive terminal and native Telegram typing.
 - [ ] Consolidated squash merge, signed Main publication, exact Mac Factory upgrade and Windows public verification. Browser CWS ZIP only when required; maintainer submits. Record limitations, clean branch/worktree and temporary artifacts.
 
-Source implementation passes the existing static check; native PR workflow execution and final full type/generated parity verification remain pending. Checkboxes denote implementation completion only; the final installed verification and publication remain mandatory.
+Existing static, type and all generated parity checks passed at 34d23a7; Mac ARM64 C and Swift helper builds passed. Native PR workflow execution and installed verification remain pending. Checkboxes denote implementation completion only; the final installed verification and publication remain mandatory.
