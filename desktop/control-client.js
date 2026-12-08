@@ -1,10 +1,52 @@
 import net from "node:net";
+import { execFile as execFileCallback } from "node:child_process";
+import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CONTROL_DOCUMENT_ORIGIN } from "./control-assets.js";
 export const CONTROL_ORIGIN = CONTROL_DOCUMENT_ORIGIN;
+const execFile = promisify(execFileCallback);
+let admittedAclHelper = null;
+let aclAdmission = null;
+// Set only by the signed installed-runtime admission in Electron main.
+export function configurePrivateControlAclHelper(helper) {
+    if (process.platform !== "win32")
+        return;
+    if (!helper || !path.isAbsolute(helper) || path.basename(helper).toLowerCase() !== "equinox-local-job-object-helper.exe")
+        throw new Error("Admitted Windows IPC ACL verifier is unavailable.");
+    if (admittedAclHelper !== helper) {
+        admittedAclHelper = helper;
+        aclAdmission = null;
+    }
+}
+function descriptorIdentity(stat) { return JSON.stringify([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, stat.nlink]); }
+async function verifyDescriptorAcl(file, stat) {
+    if (!admittedAclHelper)
+        throw new Error("Admitted Windows IPC ACL verifier is unavailable.");
+    const identity = descriptorIdentity(stat);
+    if (aclAdmission?.identity === identity && Date.now() < aclAdmission.until)
+        return aclAdmission.promise;
+    const helper = admittedAclHelper;
+    const entry = { identity, until: Date.now() + 30_000, promise: Promise.resolve() };
+    entry.promise = (async () => {
+        const result = await execFile(helper, ["--verify-private-state", file, "file"], { windowsHide: true, timeout: 5000, maxBuffer: 4096 });
+        if (JSON.parse(result.stdout)?.safe !== true)
+            throw new Error("Desktop control IPC descriptor ACL is not private.");
+        if (descriptorIdentity(await fs.lstat(file)) !== identity)
+            throw new Error("Desktop control IPC descriptor changed during ACL admission.");
+    })();
+    aclAdmission = entry;
+    try {
+        await entry.promise;
+    }
+    catch (error) {
+        if (aclAdmission === entry)
+            aclAdmission = null;
+        throw error;
+    }
+}
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MUTATION_PATHS = new Set([
@@ -118,7 +160,7 @@ export async function requestUiControlJson(value) {
 export async function assertNoOtherLocalRuntime() {
     let descriptor;
     try {
-        descriptor = await readPrivateControlDescriptor();
+        descriptor = await readPrivateControlDescriptor({ ownershipProbe: true });
     }
     catch (error) {
         // A missing descriptor/socket means a previous instance is not listening.
@@ -136,6 +178,7 @@ export async function assertNoOtherLocalRuntime() {
             finished = true;
             clearTimeout(timer);
             socket.removeAllListeners();
+            socket.on("error", () => { });
             socket.destroy();
             if (error)
                 reject(error);
@@ -153,7 +196,7 @@ export async function assertNoOtherLocalRuntime() {
 // Electron main is the only reader of the credential-bearing, mode-bounded
 // discovery descriptor. Reuse these checks for both IPC requests and the
 // single-owner startup guard; no endpoint or token reaches the renderer.
-async function readPrivateControlDescriptor() {
+async function readPrivateControlDescriptor({ ownershipProbe = false } = {}) {
     const stateRoot = process.platform === "darwin"
         ? path.join(os.homedir(), "Library", "Application Support", "Equinox Local")
         : process.platform === "win32" && typeof process.env.LOCALAPPDATA === "string"
@@ -164,12 +207,14 @@ async function readPrivateControlDescriptor() {
     const before = await fs.lstat(file);
     if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1)
         throw new Error("Desktop control IPC descriptor is not a normal private file.");
+    if (process.platform === "win32" && !ownershipProbe)
+        await verifyDescriptorAcl(file, before);
     const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     let descriptor;
     try {
         const stat = await handle.stat();
         const after = await fs.lstat(file);
-        if (!after.isFile() || after.isSymbolicLink() || after.dev !== stat.dev || after.ino !== stat.ino || before.dev !== stat.dev || before.ino !== stat.ino)
+        if (!after.isFile() || after.isSymbolicLink() || after.dev !== stat.dev || after.ino !== stat.ino || descriptorIdentity(before) !== descriptorIdentity(stat) || descriptorIdentity(after) !== descriptorIdentity(stat))
             throw new Error("Desktop control IPC descriptor changed during read.");
         if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 8192 ||
             (process.platform === "darwin" && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0))) {

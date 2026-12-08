@@ -6,7 +6,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { CONTROL_ORIGIN, isControlDocument, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
+import { configurePrivateControlAclHelper, CONTROL_ORIGIN, isControlDocument, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
 import { controlPageURL, installControlAssets, registerControlScheme } from "./control-assets.js";
 import { createRuntimeOwner } from "./runtime-owner.js";
 import { resolveInstalledRuntime } from "./runtime-installation.js";
@@ -521,6 +521,7 @@ async function initializeOwner() {
     const initial = await resolveInstalledRuntime(installedIdentity, process.resourcesPath);
     if (quitting)
         throw new Error("Application startup was cancelled.");
+    configurePrivateControlAclHelper(initial.controlHelper);
     let prepared = initial;
     uninstallLaunch = process.platform === "win32" ? initial : null;
     runtimeOwner = createRuntimeOwner(async () => {
@@ -529,7 +530,9 @@ async function initializeOwner() {
             prepared = null;
             return launch;
         }
-        return await resolveInstalledRuntime(installedIdentity, process.resourcesPath);
+        const next = await resolveInstalledRuntime(installedIdentity, process.resourcesPath);
+        configurePrivateControlAclHelper(next.controlHelper);
+        return next;
     }, (state) => { runtimeState = state; updateMenus(); });
     lifecycleControl = await openLifecycleControl({
         ...(initial.controlHelper ? { helperPath: initial.controlHelper } : {}),
