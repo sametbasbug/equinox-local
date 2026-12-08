@@ -1137,7 +1137,7 @@ function renderSidebarUpdateNotice(update: UiRemoteData, main: UiRemoteData, mai
   else if (mainChannel && main.state === "unavailable") {
     label = "Check unavailable";
     badge.classList.add("is-warning");
-  } else if (!mainChannel && update.updateAvailable === true) label = "Update available";
+  }
   if (label) {
     badge.hidden = false;
     $("settings-update-dot").hidden = false;
@@ -1164,8 +1164,7 @@ function renderUpdate() {
   const update = state.update || {};
   const main = update.main || {};
   const signedNativeMain = update.installationKind === "managed-main" && main.mode === "signed-native";
-  const mainChannel = (["source", "managed-source"].includes(update.installationKind) || signedNativeMain) && main.checkSupported === true;
-  const managedMain = update.installationKind === "managed-source";
+  const mainChannel = (update.installationKind === "source" || signedNativeMain) && main.checkSupported === true;
   const checkButton = $("check-update-button");
   const installButton = $("install-update-button");
   const mainMeta = $("update-main-meta");
@@ -1319,9 +1318,7 @@ function renderUpdate() {
       setBadge("update-badge", "Checking", "neutral");
     } else if (main.state === "behind") {
       setText("update-title", `Verified Main ${targetSha || "snapshot"} available`);
-      setText("update-copy", managedMain
-        ? "A newer Main is available. Update reinstalls signed program files and preserves settings."
-        : "A newer admitted Main snapshot is available. This developer source checkout remains check-only.");
+      setText("update-copy", "A newer admitted Main snapshot is available. This developer source checkout remains check-only.");
       setBadge("update-badge", "Main update available", "good");
     } else if (main.state === "up_to_date") {
       setText("update-title", "Main snapshot is up to date");
@@ -1352,73 +1349,21 @@ function renderUpdate() {
     const mainLocked = state.updateBusy || state.updateApplyBusy || Boolean(main.applying) || Boolean(main.restartScheduledFor);
     checkButton.disabled = mainLocked;
     checkButton.textContent = localizeUiText(state.updateBusy ? "Checking…" : signedNativeMain ? "Check signed SHA" : "Check main");
-    const nativeOrSourceMain = managedMain || signedNativeMain;
-    const canApplyMain = Boolean(nativeOrSourceMain && main.applyAvailable && !main.applyError && !main.restartScheduledFor);
-    installButton.hidden = !nativeOrSourceMain || (!canApplyMain && !state.updateApplyBusy && !main.applying && !main.restartScheduledFor);
-    installButton.disabled = mainLocked || !canApplyMain;
-    installButton.textContent = localizeUiText(state.updateApplyBusy || main.applying ? "Reinstalling Main…" : main.restartScheduledFor ? "Restarting…" : signedNativeMain ? "Reinstall Main" : "Update & restart");
+    // This branch is read-only developer source discovery. Managed updates
+    // are handled exclusively in the signed-native branch above.
+    installButton.hidden = true;
+    installButton.disabled = true;
     return;
   }
 
   setText("update-version", current ? `Current version ${current}` : "Current version unavailable");
-  setText("update-checked-at", update.checkedAt ? `Checked ${formatDate(update.checkedAt)}` : "Not checked yet");
-
-  if (update.restartScheduledFor) {
-    setText("update-title", `Restarting into Equinox Local ${update.restartScheduledFor}`);
-    setText("update-copy", "Control Center may disconnect while the installer replaces program files. Keep your settings; if installation fails, run the same signed installer again.");
-    setBadge("update-badge", "Restart scheduled", "warn");
-  } else if (update.restartError) {
-    setText("update-title", "Update restart was not confirmed");
-    setText("update-copy", update.restartError);
-    setBadge("update-badge", "Update needs attention", "bad");
-  } else if (state.updateApplyBusy || update.applying) {
-    setText("update-title", `Preparing Equinox Local ${update.latestVersion || "update"}`);
-    setText("update-copy", "Downloading the signed artifact, verifying its exact size and SHA-256 digest, then staging the release before any runtime switch occurs.");
-    setBadge("update-badge", "Preparing", "warn");
-  } else if (update.installationKind === "source") {
-    setText("update-title", "Source checkout");
-    setText("update-copy", "This source checkout is not eligible for canonical main discovery.");
-    setBadge("update-badge", "Development", "neutral");
-  } else if (!update.managedInstallation) {
-    setText("update-title", "Managed updates unavailable");
-    setText("update-copy", update.reason || "This installation is not eligible for managed self-update.");
-    setBadge("update-badge", "Unavailable", "warn");
-  } else if (!update.configured) {
-    setText("update-title", "Update channel not provisioned");
-    setText("update-copy", update.reason || "A trusted stable update signing key has not been provisioned in this build yet.");
-    setBadge("update-badge", "Not configured", "warn");
-  } else if (update.lastError) {
-    setText("update-title", "Update check needs attention");
-    setText("update-copy", update.lastError);
-    setBadge("update-badge", "Check failed", "bad");
-  } else if (update.updateAvailable === true) {
-    setText("update-title", `Equinox Local ${update.latestVersion} is available`);
-    setText("update-copy", "The signed stable release is verified. Update & restart prepares it in a separate release directory, switches atomically, verifies runtime health and rolls back automatically if activation fails.");
-    setBadge("update-badge", "Update available", "good");
-  } else if (update.updateAvailable === false) {
-    setText("update-title", "Equinox Local is up to date");
-    setText("update-copy", "The signed stable update channel reports no newer version.");
-    setBadge("update-badge", "Up to date", "good");
-  } else {
-    setText("update-title", "Stable update channel ready");
-    setText("update-copy", "Check the signed stable manifest when you want to look for a newer Equinox Local release.");
-    setBadge("update-badge", "Ready", "neutral");
-  }
-
-  const updateLocked = state.updateBusy || state.updateApplyBusy || Boolean(update.applying) || Boolean(update.restartScheduledFor);
-  checkButton.disabled = updateLocked || (!update.selfUpdateSupported && !update.managedInstallation);
-  checkButton.textContent = localizeUiText(state.updateBusy ? "Checking…" : "Check for updates");
-
-  const canApply = Boolean(
-    update.selfUpdateSupported &&
-    update.configured &&
-    update.updateAvailable === true &&
-    !update.lastError &&
-    !update.restartScheduledFor
-  );
-  installButton.hidden = !canApply && !state.updateApplyBusy && !update.applying && !update.restartScheduledFor;
-  installButton.disabled = updateLocked || !canApply;
-  installButton.textContent = localizeUiText(state.updateApplyBusy || update.applying ? "Preparing update…" : update.restartScheduledFor ? "Restarting…" : "Update & restart");
+  setText("update-checked-at", "Not checked yet");
+  setText("update-title", "Managed updates unavailable");
+  setText("update-copy", update.reason || "Use the current signed Main installer.");
+  setBadge("update-badge", "Unavailable", "warn");
+  checkButton.disabled = true;
+  installButton.hidden = true;
+  installButton.disabled = true;
 }
 
 function makeMiniBadge(text: UiRemoteData) {
@@ -5578,9 +5523,7 @@ async function checkForUpdates() {
       else if (main.state === "unavailable") showToast("Main update check is unavailable; no up-to-date result was assumed.");
       else showToast("Main source identity check finished.");
     } else {
-      if (state.update?.updateAvailable) showToast(`Equinox Local ${state.update.latestVersion} is available.`);
-      else if (state.update?.lastError) showToast("Stable update check unavailable.");
-      else showToast("Equinox Local is up to date.");
+      showToast("Use the current signed Main installer.");
     }
   } catch (error) {
     showError(error);
@@ -5602,15 +5545,8 @@ async function applyAvailableUpdate() {
     state.update?.factory?.updateAvailable && !state.update?.factory?.applying);
   const signedNativeMain = state.update?.installationKind === "managed-main" &&
     state.update?.main?.mode === "signed-native";
-  const managedMain = state.update?.installationKind === "managed-source" || signedNativeMain;
-  const canApplyMain = Boolean(managedMain && state.update?.main?.applyAvailable && !state.update?.main?.applyError);
-  const canApplyStable = Boolean(
-    !managedMain
-    && state.update?.selfUpdateSupported
-    && state.update?.updateAvailable === true
-    && !state.update?.lastError
-  );
-  if (state.updateApplyBusy || state.updateBusy || (!factoryReady && !canApplyMain && !canApplyStable)) return;
+  const canApplyMain=Boolean(signedNativeMain&&state.update?.main?.applyAvailable&&!state.update?.main?.applyError);
+  if(state.updateApplyBusy||state.updateBusy||(!factoryReady&&!canApplyMain))return;
 
   clearError();
   state.updateApplyBusy = true;
@@ -5621,31 +5557,13 @@ async function applyAvailableUpdate() {
     if (factoryMode) {
       state.update = {...(state.update || {}), factory: {...(state.update?.factory || {}),
         applying: true, restartScheduledFor: scheduled.targetSha || state.update?.factory?.targetSha || null}};
-    } else if (managedMain) {
-      state.update = {
-        ...(state.update || {}),
-        main: {
-          ...(state.update?.main || {}),
-          applying: false,
-          restartScheduledFor: scheduled.targetSha || state.update?.main?.targetSha || null,
-        },
-      };
-    } else {
-      state.update = {
-        ...(state.update || {}),
-        applying: false,
-        restartScheduledFor: scheduled.targetVersion || state.update?.latestVersion || null,
-      };
+    }else{
+      state.update={...(state.update||{}),main:{...(state.update?.main||{}),applying:false,restartScheduledFor:scheduled.targetSha||state.update?.main?.targetSha||null}};
     }
     if (state.health?.controlCenter) state.health.controlCenter.mutationCount += 1;
     renderUpdate();
     renderActivity();
-    showToast(factoryMode ? "Factory update started. The application will close and reopen."
-      : signedNativeMain
-      ? "Update started. Equinox Local may restart."
-      : managedMain
-      ? `Main ${shortUpdateSha(scheduled.targetSha) || "snapshot"} is prepared. Restarting safely…`
-      : `Equinox Local ${scheduled.targetVersion || "update"} is prepared. Restarting safely…`);
+    showToast(factoryMode?"Factory update started. The application will close and reopen.":"Update started. Equinox Local may restart.");
   } catch (error) {
     showError(error);
     try {

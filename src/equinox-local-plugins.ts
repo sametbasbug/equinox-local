@@ -36,7 +36,7 @@ async function inspectVault(vault: string,stateRoot:string): Promise<VaultMetada
       const relative=path.relative(root,target);
       return relative===""||(!relative.startsWith(".."+path.sep)&&relative!==".."&&!path.isAbsolute(relative));
     };
-    const protectedPath=createProtectedAgentPathChecker(os.homedir());
+    const protectedPath=createProtectedAgentPathChecker(os.homedir(),{includeAncestors:true});
     for(const candidate of [canonical,indexState]){
       if(hasUnsafeWindowsPathSegment(candidate)||protectedPath(candidate)||inside(managed,candidate)||inside(candidate,managed)||candidate.slice(path.parse(candidate).root.length).split(path.sep).some(isSensitiveAgentName))throw new Error("protected storage target");
     }

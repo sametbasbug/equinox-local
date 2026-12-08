@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { prepareEquinoxBrowserSocketDirectory } from "./equinox-browser-socket.js";
-import { inspectPrivateStatePath, protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
+import { verifyWindowsPrivateStateAcl, inspectPrivateStatePath, protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
 
 type JsonRecord = Record<string, any>;
 type Dependencies = {
@@ -205,8 +205,12 @@ export function createEquinoxLocalCliBridge({stateRoot, platform = process.platf
     if (server) throw new Error("CLI bridge is already started.");
     await fs.mkdir(stateRoot, {recursive: true, mode: 0o700});
     if(platform==="win32"){
-      const state=await inspectPrivateStatePath(stateRoot,{platform,type:"directory"});
-      if(!state.safe)throw new Error("CLI discovery directory is not private.");
+      const state=await inspectPrivateStatePath(stateRoot,{platform,type:"directory",verifyWindowsAcl:verifyWindowsPrivateStateAcl});
+      if(!state.safe){
+        // Migrate existing inherited application-state ACLs once. The
+        // native helper refuses reparse points and verifies the result.
+        await protectWindowsPrivateStatePath({target:stateRoot,type:"directory"});
+      }
     }
     const token = randomBytes(32).toString("hex");
     const tokenBytes=Buffer.from(token,"hex");

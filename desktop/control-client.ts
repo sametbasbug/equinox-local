@@ -155,15 +155,23 @@ async function readPrivateControlDescriptor(): Promise<{endpoint: string; token:
       ? path.join(process.env.LOCALAPPDATA, "Equinox Local", "state") : null;
   if (!stateRoot) throw new Error("Desktop control IPC is unsupported on this host.");
   const file = path.join(stateRoot, "cli-ipc.json");
-  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const before=await fs.lstat(file);
+  if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1)throw new Error("Desktop control IPC descriptor is not a normal private file.");
+  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK??0));
   let descriptor: { version?: unknown; endpoint?: unknown; token?: unknown; pid?: unknown };
   try {
     const stat = await handle.stat();
+    const after=await fs.lstat(file);
+    if(!after.isFile()||after.isSymbolicLink()||after.dev!==stat.dev||after.ino!==stat.ino||before.dev!==stat.dev||before.ino!==stat.ino)throw new Error("Desktop control IPC descriptor changed during read.");
     if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 8192 ||
         (process.platform === "darwin" && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0))) {
       throw new Error("Desktop control IPC descriptor is not private.");
     }
-    descriptor = JSON.parse(await handle.readFile("utf8"));
+    const bytes=Buffer.alloc(8193);
+    let offset=0;
+    while(offset<bytes.length){const read=await handle.read(bytes,offset,bytes.length-offset,offset);if(!read.bytesRead)break;offset+=read.bytesRead;}
+    if(offset<1||offset>8192)throw new Error("Desktop control IPC descriptor exceeds its size limit.");
+    descriptor=JSON.parse(bytes.subarray(0,offset).toString("utf8"));
   } finally { await handle.close(); }
   if (!descriptor || descriptor.version !== 1 || typeof descriptor.token !== "string" ||
       !/^[a-f0-9]{64}$/u.test(descriptor.token) || typeof descriptor.endpoint !== "string" ||

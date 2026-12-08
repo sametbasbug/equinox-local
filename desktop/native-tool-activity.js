@@ -9,7 +9,8 @@ export function decorateNativeToolActivity(update, generation) {
     const world = window;
     if (world.__equinoxRunTimeline && world.__equinoxRunTimeline.generation > generation)
         return;
-    if (update && (location.origin !== "https://chatgpt.com" || location.pathname !== update.pathname))
+    const normalizePath = (value) => value.replace(/\/+$/u, "") || "/";
+    if (update && (location.origin !== "https://chatgpt.com" || normalizePath(location.pathname) !== normalizePath(update.pathname)))
         return;
     // Reapplying appearance or reopening the same hidden view is not a new
     // transcript. Keep the verified rows and their disclosure state.
@@ -20,8 +21,8 @@ export function decorateNativeToolActivity(update, generation) {
         delete world.__equinoxRunTimeline;
         return;
     }
-    const route = location.origin + location.pathname;
-    const sameRoute = () => location.origin + location.pathname === route;
+    const route = location.origin + normalizePath(location.pathname);
+    const sameRoute = () => location.origin + normalizePath(location.pathname) === route;
     let language = update.language;
     let recording = update.recording === true;
     const pending = new Map();
@@ -44,7 +45,7 @@ export function decorateNativeToolActivity(update, generation) {
         const users = turn?.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]');
         const userId = users?.length === 1 ? users[0]?.getAttribute("data-chatgpt-search-message-ids") : null;
         if (!conversation || !turnId || !scopeId || !userId || !turn?.contains(scope ?? null) ||
-            !location.pathname.endsWith("/c/" + conversation) || turnId !== userId)
+            !normalizePath(location.pathname).endsWith("/c/" + conversation) || turnId !== userId)
             return null;
         return JSON.stringify([conversation, turnId, scopeId, userId]);
     };
@@ -320,6 +321,11 @@ export function decorateNativeToolActivity(update, generation) {
             processId: processIdOf(d.processId) };
         accepted = Math.min(10000, accepted + 1);
         applyCompletedProcess(data);
+        if (!["running"].includes(data.state)) {
+            for (const timer of e.timers)
+                window.clearTimeout(timer);
+            e.timers.length = 0;
+        }
         const signature = JSON.stringify(data);
         if (signature === e.signature && e.host?.isConnected) {
             record(e);
@@ -610,7 +616,7 @@ export function decorateNativeToolActivity(update, generation) {
                 observed: accepted, owned: [...entries.values()].filter(e => e.owner && e.signature).length,
                 retained: retained.size });
         }, refresh(pathname, nextLanguage, nextGeneration, nextRecording) {
-            if (disposed || !sameRoute() || location.pathname !== pathname)
+            if (disposed || !sameRoute() || normalizePath(location.pathname) !== normalizePath(pathname))
                 return false;
             this.generation = nextGeneration;
             recording = nextRecording;

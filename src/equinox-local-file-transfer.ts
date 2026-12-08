@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import https from "node:https";
 import { BlockList, isIP } from "node:net";
@@ -11,6 +11,7 @@ import { TextDecoder } from "node:util";
 import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName } from "./equinox-local-agent-path-policy.js";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
+import { inspectPrivateStatePath,verifyWindowsPrivateStateAcl,protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
 import { isPathInside } from "./worktree-utils.js";
 
 type TransferFs = typeof fs;
@@ -98,7 +99,7 @@ async function ensureNormalDirectory(value:unknown, { fsImpl = fs, create = fals
 export async function getWebImportSettings({ settingsPath = defaultWebImportSettingsPath(), homeDir = os.homedir(), fsImpl = fs }:ImportLocationOptions = {}) {
   const defaultPath = defaultWebImportRoot(homeDir);
   let parsed: {downloadPath?:unknown}|null = null;
-  try { parsed = JSON.parse(await fsImpl.readFile(settingsPath, "utf8")); }
+  try { parsed = JSON.parse((await readBoundedNormalFile(settingsPath,{fsImpl,maxBytes:16*1024,encoding:"utf8",requireSingleLink:true})).data as string); }
   catch (error) { if (errorCode(error) !== "ENOENT") throw error; }
   const configuredPath = parsed?.downloadPath ? normalizeWebImportPath(parsed.downloadPath) : defaultPath;
   return Object.freeze({ path: configuredPath, isDefault: configuredPath === defaultPath, autoCleanup: false });
@@ -113,9 +114,28 @@ export async function setWebImportLocation({ downloadPath = null, settingsPath =
     : await ensureNormalDirectory(downloadPath, { fsImpl, create: false });
   const parent = path.dirname(settingsPath);
   await fsImpl.mkdir(parent, { recursive: true, mode: 0o700 });
-  await fsImpl.chmod(parent, 0o700).catch(() => {});
-  await fsImpl.writeFile(settingsPath, `${JSON.stringify({ version: 1, downloadPath: resetToDefault || selected === defaultReal ? null : selected }, null, 2)}\n`, { mode: 0o600 });
-  await fsImpl.chmod(settingsPath, 0o600).catch(() => {});
+  const parentStat=await fsImpl.lstat(parent);
+  if(!parentStat.isDirectory()||parentStat.isSymbolicLink()||(process.platform!=="win32"&&(parentStat.uid!==process.getuid?.()||(parentStat.mode&0o077)!==0)))throw new Error("Web import settings directory is not private.");
+  if(process.platform==="win32"){
+    const security=await inspectPrivateStatePath(parent,{type:"directory",verifyWindowsAcl:verifyWindowsPrivateStateAcl,fsImpl});
+    if(!security.safe){
+      // The managed settings folder may be newly created with inherited
+      // Windows ACLs. Secure it before publishing its first descriptor.
+      await protectWindowsPrivateStatePath({target:parent,type:"directory"});
+    }
+  }
+  const temp=path.join(parent,`.web-imports-${randomUUID()}.tmp`);
+  try{
+    const handle=await fsImpl.open(temp,"wx",0o600);
+    try{
+      if(process.platform==="win32")await protectWindowsPrivateStatePath({target:temp,type:"file"});
+      await handle.writeFile(`${JSON.stringify({version:1,downloadPath:resetToDefault||selected===defaultReal?null:selected},null,2)}\n`);
+      await handle.sync();
+    }finally{await handle.close();}
+    const previous=await fsImpl.lstat(settingsPath).catch(error=>errorCode(error)==="ENOENT"?null:Promise.reject(error));
+    if(previous&&(!previous.isFile()||previous.isSymbolicLink()||previous.nlink!==1))throw new Error("Web import settings must be a normal file.");
+    await fsImpl.rename(temp,settingsPath);
+  }finally{await fsImpl.rm(temp,{force:true}).catch(()=>{});}
   return getWebImportSettings({ settingsPath, homeDir, fsImpl });
 }
 

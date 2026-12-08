@@ -22,7 +22,7 @@ type PortEvidence = {
   listeners?:PortListener[];lsofError?:string | null;managedProcesses?:ManagedProcess[];
   suggestedUrl?:string | null;error?:string | null;
 };
-type StepRecord = {id?:string;label?:string;status?:string;attempts?:number;error?:string};
+type StepRecord = {id?:string;label?:string;status?:string;attempts?:number;error?:string|null};
 type WorkflowRecord = {
   status?:string;steps?:StepRecord[];recipeId?:string;resumable?:boolean;
   [key:string]:unknown;

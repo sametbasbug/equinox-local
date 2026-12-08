@@ -131,7 +131,7 @@ export function isSensitiveAgentName(name) {
         BLOCKED_EXTENSIONS.has(path.extname(lowerName)) ||
         secretLikeDotfile);
 }
-export function createProtectedAgentPathChecker(homeDir, { platform = process.platform, arch = process.arch, env = process.env } = {}) {
+export function createProtectedAgentPathChecker(homeDir, { platform = process.platform, arch = process.arch, env = process.env, includeAncestors = false } = {}) {
     const pathApi = pathApiFor(platform);
     if (typeof homeDir !== "string" || !pathApi.isAbsolute(homeDir)) {
         return () => true;
@@ -143,6 +143,6 @@ export function createProtectedAgentPathChecker(homeDir, { platform = process.pl
         }
         if (hasUnsafeWindowsPathSegment(absolutePath, platform))
             return true;
-        return protectedRoots.some((root) => isInsideComparisonRoot(root, absolutePath, platform, pathApi));
+        return protectedRoots.some((root) => isInsideComparisonRoot(root, absolutePath, platform, pathApi) || (includeAncestors && isInsideComparisonRoot(absolutePath, root, platform, pathApi)));
     };
 }

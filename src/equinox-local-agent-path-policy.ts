@@ -8,6 +8,7 @@ type AgentPathOptions = Readonly<{
   platform?:Platform;
   arch?:string;
   env?:Readonly<Record<string, unknown>>;
+  includeAncestors?:boolean;
 }>;
 
 const BLOCKED_FILENAMES = new Set([
@@ -107,7 +108,7 @@ function isInsideComparisonRoot(rootPath:string,targetPath:string,platform:Platf
   );
 }
 
-function protectedRootsForPlatform(homeDir:string,{platform,arch,env}:Required<AgentPathOptions>):string[] {
+function protectedRootsForPlatform(homeDir:string,{platform,arch,env}:Required<Omit<AgentPathOptions,"includeAncestors">>):string[] {
   const pathApi = pathApiFor(platform);
   const roots = AGENT_PROTECTED_HOME_RELATIVE_ROOTS.map((relativePath) =>
     pathApi.resolve(homeDir, relativePath),
@@ -167,7 +168,7 @@ export function isSensitiveAgentName(name:unknown):boolean {
 
 export function createProtectedAgentPathChecker(
   homeDir:unknown,
-  { platform = process.platform, arch = process.arch, env = process.env }:AgentPathOptions = {},
+  { platform = process.platform, arch = process.arch, env = process.env,includeAncestors=false }:AgentPathOptions = {},
 ): (absolutePath:unknown)=>boolean {
   const pathApi = pathApiFor(platform);
   if (typeof homeDir !== "string" || !pathApi.isAbsolute(homeDir)) {
@@ -182,7 +183,7 @@ export function createProtectedAgentPathChecker(
     }
     if(hasUnsafeWindowsPathSegment(absolutePath,platform))return true;
     return protectedRoots.some((root) =>
-      isInsideComparisonRoot(root, absolutePath, platform, pathApi),
+      isInsideComparisonRoot(root, absolutePath, platform, pathApi)||(includeAncestors&&isInsideComparisonRoot(absolutePath,root,platform,pathApi)),
     );
   };
 }
