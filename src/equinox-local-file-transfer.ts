@@ -173,7 +173,7 @@ function assertAllowedByRoots(targetPath:string, roots:readonly string[], label:
   if (!roots.some((root) => isPathInside(root, targetPath))) throw new Error(`${label} is outside the configured Selected Agent Access roots.`);
 }
 
-export async function resolveFileExportPath({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir, fsImpl = fs }:ExportOptions = {}) {
+export async function resolveFileExportPath({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir = os.homedir(), fsImpl = fs }:ExportOptions = {}) {
   const candidate = expandUserPath(filePath, homeDir, "file_export path");
   assertTransferPathParts(candidate);
   const isProtectedPath = createProtectedAgentPathChecker(homeDir);

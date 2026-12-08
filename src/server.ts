@@ -576,6 +576,7 @@ async function safeResolve(relativePath = ".") {
   if (!isInsideProject(realCandidate)) {
     throw new Error("Sembolik bağlantı üzerinden proje dışına çıkış engellendi.");
   }
+  checkRequestedPath(path.relative(getActiveProjectRoot(),realCandidate));
   if (FULL_FILE_ACCESS && !getActiveProjectContext().configured) {
     assertNotProtectedAgentPath(realCandidate);
   }

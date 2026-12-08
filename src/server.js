@@ -347,6 +347,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         if (!isInsideProject(realCandidate)) {
             throw new Error("Sembolik bağlantı üzerinden proje dışına çıkış engellendi.");
         }
+        checkRequestedPath(path.relative(getActiveProjectRoot(), realCandidate));
         if (FULL_FILE_ACCESS && !getActiveProjectContext().configured) {
             assertNotProtectedAgentPath(realCandidate);
         }
