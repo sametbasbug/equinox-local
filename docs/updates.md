@@ -4,7 +4,7 @@ Equinox Local uses **one public, production-signed Main installation/update path
 
 > This guide documents the **current public signed-native Main path**. Older Stable, managed-source, A/B migration, and rollback machinery described in historical commits or older release notes is not an alternative installation method. For design decisions and migration history, see [the consolidation plan](plans/one-main-one-installer-one-repo.md).
 
-The current runtime does not invoke the retired Stable or Git-based managed A/B updater. Older managed installations migrate by running the current signed external Main installer; their historical on-disk formats and recovery evidence must not be confused with an active update channel. Ordinary non-Factory developer source discovery is informational only.
+The retired Stable and Git-based managed A/B updater, worker, transaction journals and historical recovery commands have been removed from current source. Their historical implementation remains available in the matching old Git revision (pre-remediation baseline `1e0fbad`); do not run those tools against a new Main installation. Current installer rollback uses the external installer’s existing stopped-owner backup and restore path. The independent Windows Guardian is a read-only verifier of the original production signature, retained ZIP and exact installed release; it does not launch a shell or mutate an A/B transaction. Older managed installations migrate by running the current signed external Main installer; their historical on-disk formats and recovery evidence must not be confused with an active update channel. Ordinary non-Factory developer source discovery is informational only.
 
 ## Install or repair
 

@@ -28,56 +28,6 @@ internal static partial class Program
     private sealed record NativeFingerprintRow(string Type, string Relative, int Mode, long Bytes, string? Sha256);
     private sealed record NativeFingerprintResult(string Sha256, int Entries, long Bytes);
 
-    // Recompute the entire exact native-store release fingerprint. No
-    // directory junction, reparse path, partial tree or caller-supplied file
-    // list can authorize this result. Remains a READ-ONLY audit stage.
-    private static NativeFingerprintResult FingerprintNativeMainRelease(string releaseRoot)
-    {
-        RequireNormalDirectory(releaseRoot);
-        var rows = new List<NativeFingerprintRow>();
-        var pending = new Stack<(string Absolute, string Relative)>();
-        pending.Push((releaseRoot, ""));
-        long totalBytes = 0;
-        var entries = 0;
-        while (pending.Count > 0)
-        {
-            var (directory, relativeParent) = pending.Pop();
-            RequireNormalDirectory(directory);
-            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
-            {
-                if (++entries > MaxNativeFingerprintEntries)
-                    throw new InvalidDataException("Native Main release contains too many entries.");
-                var attributes = File.GetAttributes(entry);
-                if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidDataException("Native Main release contains a reparse path.");
-                var name = Path.GetFileName(entry);
-                var relative = relativeParent.Length == 0 ? name : relativeParent + "/" + name;
-                if ((attributes & FileAttributes.Directory) != 0)
-                {
-                    rows.Add(new NativeFingerprintRow("dir", relative, WindowsNodeMode(attributes), 0, null));
-                    pending.Push((entry, relative));
-                }
-                else
-                {
-                    RequireNormalFile(entry);
-                    var original = new FileInfo(entry);
-                    totalBytes = checked(totalBytes + original.Length);
-                    if (totalBytes > MaxNativeFingerprintBytes)
-                        throw new InvalidDataException("Native Main release exceeds its maximum size.");
-                    using var stream = new FileStream(entry, FileMode.Open, FileAccess.Read,
-                        FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
-                    if (stream.Length != original.Length)
-                        throw new InvalidDataException("Native Main release size changed during inspection.");
-                    var hash = Convert.ToHexStringLower(SHA256.HashData(stream));
-                    if (new FileInfo(entry).Length != original.Length)
-                        throw new InvalidDataException("Native Main release bytes changed during inspection.");
-                    rows.Add(new NativeFingerprintRow("file", relative, WindowsNodeMode(attributes), original.Length, hash));
-                }
-            }
-        }
-        return BuildNativeFingerprint(rows, entries, totalBytes);
-    }
-
     private static NativeFingerprintResult BuildNativeFingerprint(List<NativeFingerprintRow> rows, int entries, long totalBytes)
     {
         rows.Sort((a, b) => CompareFingerprintNames(a.Relative, b.Relative));

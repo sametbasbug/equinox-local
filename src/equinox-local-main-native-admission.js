@@ -149,32 +149,6 @@ export async function computeEquinoxLocalMainNativeRuntimeContract({ rootDir, so
         inputs: entries,
     });
 }
-export async function planEquinoxLocalMainNativeTransition({ currentRoot, currentSha, targetRoot, targetSha, target, gitPath = "git", computeRuntimeContractImpl = computeEquinoxLocalMainNativeRuntimeContract, } = {}) {
-    if (typeof computeRuntimeContractImpl !== "function")
-        throw new Error("Main native transition contract computer is required.");
-    const [currentContract, targetContract] = await Promise.all([
-        computeRuntimeContractImpl({ rootDir: currentRoot, sourceSha: currentSha, target, gitPath }),
-        computeRuntimeContractImpl({ rootDir: targetRoot, sourceSha: targetSha, target, gitPath }),
-    ]);
-    if (currentContract?.target !== target || targetContract?.target !== target)
-        throw new Error("Main native transition contract target drifted.");
-    if (!DIGEST_PATTERN.test(currentContract?.sha256 ?? "") || !DIGEST_PATTERN.test(targetContract?.sha256 ?? "")) {
-        throw new Error("Main native transition contract digest is invalid.");
-    }
-    // Full replacement on EVERY Main update. A matching contract is not
-    // permission to reuse native executables left by any older installation.
-    // CI already publishes the four exact-SHA native artifacts for each
-    // product-bearing Main snapshot; use the fresh target archive every time.
-    const mode = "artifact_required";
-    return Object.freeze({
-        mode,
-        target,
-        currentSha,
-        targetSha,
-        currentRuntimeContractSha256: currentContract.sha256,
-        targetRuntimeContractSha256: targetContract.sha256,
-    });
-}
 const MAX_NATIVE_IMPACT_DIFF_BYTES = 8 * 1024 * 1024;
 const MAX_NATIVE_IMPACT_CHANGED_PATHS = 20_000;
 const DEFAULT_CANONICAL_MAIN_REF = "refs/remotes/origin/main";

@@ -65,11 +65,9 @@ const RELEASE_ENTRYPOINTS = Object.freeze([
   "src/equinox-local-bootstrap.js",
   "src/equinox-local-first-install.js",
   "src/equinox-browser-native-host.js",
-  "src/equinox-local-update-helper.js",
   "src/equinox-local-restart-helper.js",
   "src/equinox-local-uninstall-helper.js",
   "src/equinox-local-supervisor.js",
-  "src/equinox-local-main-update-worker.js",
 ]);
 
 export async function resolveManagedReleaseSourceSha(rootDir: string, { execFileImpl = execFile }: {execFileImpl?: ExecFile} = {}): Promise<string> {

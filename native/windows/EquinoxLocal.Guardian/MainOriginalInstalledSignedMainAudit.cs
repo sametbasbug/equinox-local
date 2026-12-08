@@ -16,7 +16,10 @@ internal static partial class Program
         if (!Compare.Equals(Path.GetFullPath(Environment.ProcessPath ?? ""), Path.GetFullPath(ownedGuardian)))
             throw new InvalidDataException("Installed Main audit must use the original installed Guardian.");
         RequireNormalDirectory(install);
+        RequireNormalDirectory(Path.Combine(install, "runtime"));
+        RequireNormalDirectory(Path.Combine(install, "runtime", "guardian"));
         RequireNormalFile(ownedGuardian);
+        RequireNormalDirectory(Path.Combine(install, "state"));
         var root = Path.Combine(install, "state", "main-update");
         RequireNormalDirectory(root);
         if (Directory.EnumerateFileSystemEntries(root, "active.json", SearchOption.TopDirectoryOnly).Any())
@@ -27,7 +30,7 @@ internal static partial class Program
             Architecture.Arm64 => "win32-arm64",
             _ => throw new PlatformNotSupportedException("Main native host architecture is unsupported."),
         };
-        using var pointerDoc = ReadOwnedTransitionRecord(Path.Combine(root, "current-native.json"), 8192);
+        using var pointerDoc = ReadBoundedRecord(Path.Combine(root, "current-native.json"), 8192);
         var pointer = pointerDoc.RootElement;
         RequireExactKeys(pointer, ["schemaVersion", "channel", "sourceSha", "target", "runtimeContractSha256"]);
         var sha = pointer.GetProperty("sourceSha").GetString() ?? "";
@@ -39,10 +42,12 @@ internal static partial class Program
             !DigestPattern.IsMatch(contract))
             throw new InvalidDataException("Signed Main native pointer does not match this Windows host.");
         var store = Path.Combine(root, "native-store", target, sha);
+        RequireNormalDirectory(Path.Combine(root, "native-store"));
+        RequireNormalDirectory(Path.Combine(root, "native-store", target));
         RequireNormalDirectory(store);
         var release = Path.Combine(store, "release");
         RequireNormalDirectory(release);
-        using var storeDoc = ReadOwnedTransitionRecord(Path.Combine(store, "native-store.json"), 8192);
+        using var storeDoc = ReadBoundedRecord(Path.Combine(store, "native-store.json"), 8192);
         var manifest = storeDoc.RootElement;
         RequireExactKeys(manifest, ["schemaVersion", "channel", "sourceSha", "target", "runtimeContractSha256",
             "artifactSha256", "artifactBytes", "payloadVersion", "releaseFingerprint"]);
@@ -57,7 +62,7 @@ internal static partial class Program
             manifest.GetProperty("artifactBytes").GetInt64() != signed.ArtifactBytes ||
             manifest.GetProperty("payloadVersion").GetString() != signed.Version)
             throw new InvalidDataException("Signed Main store does not match the production Ed25519 receipt.");
-        using var releaseDoc = ReadOwnedTransitionRecord(Path.Combine(release, "release.json"), 16384);
+        using var releaseDoc = ReadBoundedRecord(Path.Combine(release, "release.json"), 16384);
         var metadata = releaseDoc.RootElement;
         if (metadata.GetProperty("schemaVersion").GetInt32() != 1 ||
             metadata.GetProperty("sourceSha").GetString() != sha ||

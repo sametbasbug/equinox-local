@@ -70,7 +70,7 @@ Restart, update activation, and uninstall helpers receive small explicitly const
 
 The single signed Main update channel uses Ed25519 signatures. The public key is shipped with Local; the production signing private key remains outside the repository and application-data root. Four exact-SHA native packages are admitted by the protected publication workflow before the latest selector is promoted.
 
-The same external Bash/PowerShell installer is used for installation, repair and Update. It verifies the trusted signer, pinned HTTPS origin, exact native target and source SHA, signed byte count and SHA-256, safe extraction, release metadata and runtime identity. Program-file replacement preserves user configuration and the prior executable state for recovery if activation fails. The exact runtime health check uses authenticated IPC. Legacy Stable and A/B mechanisms are historical; they are not alternative current update channels.
+The same external Bash/PowerShell installer is used for installation, repair and Update. It verifies the trusted signer, pinned HTTPS origin, exact native target and source SHA, signed byte count and SHA-256, safe extraction, release metadata and runtime identity. Program-file replacement preserves user configuration and the prior executable state for recovery if activation fails. The exact runtime health check uses authenticated IPC. Legacy Stable and A/B mechanisms are historical, and their old executors have been removed. Windows Guardian performs only read-only verification of the production selector and exact installed release. Current rollback belongs to the maintained external installer.
 
 Equinox Browser is updated by Chrome Web Store, not by the Local updater.
 
