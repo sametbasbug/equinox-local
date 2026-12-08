@@ -4,6 +4,7 @@
 
 - Make Assistant tab loading and Retry resilient to detached-view and presentation readiness races without reloading a live document on presentation failure. Collapse the empty task panel activity summary, label common Assistant toolbar actions, and distinguish the installed Brain vault version from the verified engine update.
 
+- Align Brain 3.23 task-field retrieval and delivered query coverage, preserving remote visibility and secret filtering.
 - Refresh Electron to 46.0.0-beta.1, tar to 8.1.5, Wrangler to 4.172.0, reviewed Avenox Beyin to 3.23.0, and the website package manager to npm 12.2.3. Keep the reviewed Node and native toolchain pins.
 - Refresh Electron 46.0.0-alpha.16, node-pty 1.2.0-beta.19, tar 8.1.3, Node 26.14.0, tunnel-client 0.0.22, Avenox Beyin 3.21.0, Astro 7.4.14, Wrangler 4.171.0, Peekaboo 4.9.11, compatible npm lockfiles and GitHub Actions. Keep existing vault updates consent-bound and installer archive integrity pins synchronized.
 

@@ -247,11 +247,23 @@ export async function prepareBrainEngine(stateRoot) {
 const MEMORY = `import json, pathlib, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / 'template/.claude/scripts'))
-from beyin_v3 import MemoryStore, _status_allowed, effective_visibility, _tokens, _stem, _fold, STOPWORDS
+from beyin_v3 import MemoryStore, _status_allowed, effective_visibility, _tokens, _stem, _fold, STOPWORDS, TASK_SEARCH_FIELDS, _is_task
 from beyin_v3_sync import parse
+from beyin_v3_secrets import redact
 import hashlib, re
 request = json.load(sys.stdin)
-fields = ('id','source','title','text','kind','status','visibility','updated_at','text_truncated','revision','source_sha256','owner','next_action')
+fields = ('id','source','title','text','kind','status','visibility','updated_at','text_truncated','revision','source_sha256','owner')
+def project_record(item, source, store):
+    result = {k:(item[k] if k in item else source[k]) for k in fields if k in item or (k in source and k != 'text')}
+    # List cards omit task metadata. Deliver the same screened, bounded task
+    # fields in both modes; never use hidden/raw metadata for term coverage.
+    if _is_task(source):
+        for key in TASK_SEARCH_FIELDS:
+            value = item.get(key, source.get(key))
+            if isinstance(value, str):
+                screened = redact(value, store.state_dir, preserve_status=True)[0]
+                result[key] = screened if len(screened) <= 1000 else screened[:999] + '…'
+    return result
 def remote(record, store):
     # The latest engine narrows old rows with privacy aliases. Reparse the
     # current bounded source as well: old writers may have lost duplicate or
@@ -310,12 +322,12 @@ elif request['action'] in ('search','context'):
         source = source_records.get(item['id'])
         if source is None or not remote(source, store):
             continue
-        records.append({k:(item[k] if k in item else source[k]) for k in fields if k in item or (k in source and k != 'text')})
+        records.append(project_record(item, source, store))
     # Recompute coverage on the delivered excerpts, never on filtered private
     # records. Upstream 3.18/3.19 exposes unmatched query terms to agents.
     covered = set()
     for record in records:
-        covered.update(_tokens(' '.join(str(record.get(key,'')) for key in ('text','title'))))
+        covered.update(_tokens(' '.join(str(record.get(key,'')) for key in ('text','title',*TASK_SEARCH_FIELDS))))
     missing = sorted({word for word in re.findall(r'[a-z0-9]+', _fold(request['query'])) if _stem(word) not in STOPWORDS | covered})
     output = {'records':records,'citations':[{'id':r['id'],'source':r['source']} for r in records],'abstained':not records,'truncated':result.get('truncated',False) or len(records)!=len(result['records']),'stale_count':result.get('stale_count',0),'mode':'list' if list_mode else 'context','share':share,**({'contextMode':context_mode,'budget':budget} if context_mode is not None else {})}
     if len(json.dumps({**output,'unmatched_terms':missing},ensure_ascii=False)) <= budget:
@@ -327,7 +339,7 @@ elif request['action'] == 'read':
     if record is None:
         print(json.dumps({'found':False}))
     else:
-        item = {k:record[k] for k in fields if k in record}
+        item = project_record(record, record, store)
         text = item.get('text', '')
         item['text'] = text[:request['budget']]
         item['text_truncated'] = len(text) > request['budget']
