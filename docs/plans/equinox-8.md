@@ -1,6 +1,6 @@
 # Equinox Local 8.0: dependable agent workspace
 
-Approved 2026-12-01. Baseline: 7.2.0, signed Main 6245db92beb2b12618402e4875b9eb1947af8410. This is the canonical implementation roadmap, not a shipped-feature claim. Keep its checklist and evidence current at meaningful checkpoints. Use the existing Task Capsule, native Assistant, Browser and private IPC owners; do not build a parallel assistant, permission system or execution engine.
+Approved 2026-12-01. Baseline: 7.2.0, signed Main 6245db92beb2b12618402e4875b9eb1947af8410. This is the historical 8.0 implementation roadmap. The 8.0.0 release was published; the original phase checklists and interim authorization notes below describe that development period, not present release gates. Current corrective work is tracked separately in [audit remediation](audit-remediation.md). Keep its checklist and evidence current at meaningful checkpoints. Use the existing Task Capsule, native Assistant, Browser and private IPC owners; do not build a parallel assistant, permission system or execution engine.
 
 ## Scope and delivery
 

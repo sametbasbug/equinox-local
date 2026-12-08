@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {z as schemaZ} from "zod";
+import {z as schemaZ} from "zod/v4";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 

@@ -1022,16 +1022,6 @@ const mutationPathLocks = createMutationPathLockManager({
 
 async function authorizeAgentInvocation(requestId:string|null,name:string,input:RuntimeBoundary,readOnly:boolean){
     if(!requestId)return;
-    let role=nativeChatChannel.requestRole(requestId);
-    // The official tunnel request can precede the matching passive stream
-    // observation by one poll. Only wait while a worker exists.
-    if(!role&&nativeChatChannel.hasLiveWorker()){
-      for(let i=0;i<12&&!role;i++){
-        await new Promise(resolve=>setTimeout(resolve,200));
-        role=nativeChatChannel.requestRole(requestId);
-      }
-    }
-    if(role!=="reviewer")return;
     // Reference parity: reviewer is an advisory role, not a shell sandbox.
     // Gate the resolved gateway operation rather than the gateway itself.
     const domains:Record<string,string>={runtime_call:"runtime",files_call:"files",browser_call:"browser",integrations_call:"integrations"};
@@ -1043,6 +1033,17 @@ async function authorizeAgentInvocation(requestId:string|null,name:string,input:
       try{readOnly=capabilityRegistry.describe(domain,input?.operation)?.readOnly===true;}catch{readOnly=false;}
     }
     const localName=operation.replace(/^runtime\./u,"");
+    // Reviewer-permitted operations need no correlation delay, regardless
+    // of whether the caller is Chrome, a native worker or the reviewer.
+    if(localName==="parallel_batch"||localName==="read_batch"||readOnly||["terminal_exec","terminal_start","terminal_write","terminal_read","terminal_list","terminal_resize","terminal_stop","process_wait","process_logs","process_stop"].includes(localName))return;
+    let role=nativeChatChannel.requestRole(requestId);
+    if(!role&&nativeChatChannel.hasLiveReviewer()){
+      for(let i=0;i<12&&!role&&nativeChatChannel.hasLiveReviewer();i++){
+        await new Promise(resolve=>setTimeout(resolve,200));
+        role=nativeChatChannel.requestRole(requestId);
+      }
+    }
+    if(role!=="reviewer")return;
     if(["task_worker_request","task_worker_control","task_rebind_chat","continuation_arm"].includes(localName))throw new Error("Reviewer cannot manage workers or continuations.");
     if(localName==="task_finish"){
       const owner=nativeChatChannel.requestOwner(requestId);
@@ -1052,8 +1053,6 @@ async function authorizeAgentInvocation(requestId:string|null,name:string,input:
       }
       throw new Error("Reviewer can finish only its own review.");
     }
-    if(localName==="parallel_batch"||localName==="read_batch")return;
-    if(readOnly||["terminal_exec","terminal_start","terminal_write","terminal_read","terminal_list","terminal_resize","terminal_stop","process_wait","process_logs","process_stop"].includes(localName))return;
     throw new Error("Reviewer reviews and runs tests; report requested changes to the parent instead of authoring them.");
   }
 

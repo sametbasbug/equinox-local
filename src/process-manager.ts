@@ -1090,18 +1090,13 @@ export function createProcessManager({
       });
       await sendSignal(session, force ? "SIGKILL" : "SIGTERM");
 
-      await Promise.race([
-        session.exitPromise,
-        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
-      ]);
-
-      if (session.running && !force) {
-        await sendSignal(session, "SIGKILL");
-        await Promise.race([
-          session.exitPromise,
-          new Promise((resolve) => setTimeout(resolve, 700)),
-        ]);
-      }
+      const waitForExit=async(ms:number)=>{
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        try{await Promise.race([session.exitPromise,new Promise<void>(resolve=>{timer=setTimeout(resolve,ms);timer.unref?.();})]);}
+        finally{if(timer)clearTimeout(timer);}
+      };
+      await waitForExit(timeoutMs);
+      if(session.running&&!force){await sendSignal(session,"SIGKILL");await waitForExit(700);}
     }
 
     const result = publicProcess(session);

@@ -260,8 +260,7 @@ async function callAuthenticatedControlSocket(request) {
                     throw new Error("Invalid desktop control IPC reply.");
                 const response = envelope;
                 if (response.ok !== true)
-                    throw new Error(typeof response.error?.message === "string"
-                        ? response.error.message : "Desktop control IPC request failed.");
+                    throw Object.assign(new Error(typeof response.error?.message === "string" ? response.error.message : "Desktop control IPC request failed."), { code: typeof response.error?.code === "string" ? response.error.code : undefined });
                 const result = response.result;
                 if (!result || typeof result !== "object" || !Number.isInteger(result.status) ||
                     !result.body || typeof result.body !== "object" || Array.isArray(result.body)) {

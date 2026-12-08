@@ -1,4 +1,4 @@
-import { constants as fsConstants } from "node:fs";
+import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 function isSameOrAncestor(ancestor, target) {
@@ -21,24 +21,8 @@ function hasErrorCode(error, code) {
     return error !== null && typeof error === "object" && "code" in error && error.code === code;
 }
 async function readBoundedMetadataFile(filePath, label, { fsImpl = fs } = {}) {
-    let handle;
-    try {
-        handle = await fsImpl.open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
-        const stat = await handle.stat();
-        if (!stat.isFile() || stat.size < 1 || stat.size > 4096) {
-            throw new Error(`${label} is outside the allowed bounds.`);
-        }
-        return (await handle.readFile({ encoding: "utf8" })).trim();
-    }
-    catch (error) {
-        if (hasErrorCode(error, "ELOOP")) {
-            throw new Error(`${label} may not be a symlink.`);
-        }
-        throw error;
-    }
-    finally {
-        await handle?.close();
-    }
+    const { data } = await readBoundedNormalFile(filePath, { fsImpl, minBytes: 1, maxBytes: 4096, encoding: "utf8", label });
+    return data.trim();
 }
 export async function resolveGitCommonDirectory(projectRoot, { fsImpl = fs } = {}) {
     if (typeof projectRoot !== "string" || !path.isAbsolute(projectRoot)) {
@@ -116,8 +100,10 @@ export function createMutationPathLockManager({ waitMs = 30 * 60 * 1000 } = {}) 
         }
         finally {
             clearTimeout(timeoutHandle);
+            // Existing waiters still retain the original blockers. Removing the
+            // abandoned reservation immediately avoids accumulating timed-out tails.
             release();
-            void tail.finally(() => records.delete(record));
+            records.delete(record);
         }
     };
     return Object.freeze({ withLock });

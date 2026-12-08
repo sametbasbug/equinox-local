@@ -51,6 +51,31 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  static-checks:
+    name: Static and generated source checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.14.0
+          cache: npm
+      - name: Install analysis dependencies without native postinstall
+        run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+      - name: Check TypeScript, syntax and generated source parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run check
+          npm run typecheck
+          npm run verify:typed-runtime
+          npm run verify:typed-desktop
+          npm run verify:typed-browser
+          npm run verify:typed-tooling
+
   main-native-plan:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' && inputs.main_native_current != '' && inputs.main_native_target != '' }}
     name: Exact-SHA Main snapshot plan
@@ -190,7 +215,7 @@ jobs:
           compression-level: 0
 
   main-native-result:
-    needs: [main-native-plan, main-native-build]
+    needs: [main-native-plan, main-native-build, static-checks]
     if: ${{ always() && needs.main-native-plan.result != 'skipped' }}
     name: Main snapshot candidate result
     runs-on: ubuntu-latest
@@ -202,8 +227,13 @@ jobs:
           NATIVE_IMPACT: ${{ needs.main-native-plan.outputs.native-impact }}
           GITHUB_COUNT: ${{ needs.main-native-plan.outputs.github-count }}
           GITHUB_RESULT: ${{ needs.main-native-build.result }}
+          STATIC_RESULT: ${{ needs.static-checks.result }}
         shell: bash
         run: |
+          if [ "$STATIC_RESULT" != "success" ]; then
+            echo "Static and generated source checks must pass; result=$STATIC_RESULT" >&2
+            exit 1
+          fi
           if [ "$MAIN_UPDATE_IMPACT" != "true" ] && [ "$FORCE_BUILD" != "true" ]; then
             if [ "$GITHUB_RESULT" != "skipped" ]; then
               echo "Non-product Main change unexpectedly ran native snapshot builds; result=$GITHUB_RESULT" >&2
@@ -222,7 +252,7 @@ jobs:
             echo "- Exact-SHA snapshot target count: $GITHUB_COUNT"
             echo "- All four Main snapshot targets are built on GitHub; no factory host is required."
             echo ""
-            echo "Main Snapshot is a moving pre-release channel. Numbered Stable releases remain deliberate fresh-install/checkpoint baselines."
+            echo "Main is the single signed product update channel. Numbered releases are historical checkpoints, not a separate update channel."
           } >> "$GITHUB_STEP_SUMMARY"
 
   main-snapshot-publish:

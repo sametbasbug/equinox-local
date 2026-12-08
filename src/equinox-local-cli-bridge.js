@@ -306,6 +306,9 @@ export function createEquinoxLocalCliBridge({ stateRoot, platform = process.plat
             });
             socket.on("error", () => { });
         });
+        // Match the existing MCP ingress connection bound; ordinary polling
+        // and independent tool calls stay concurrent.
+        instance.maxConnections = 128;
         try {
             await new Promise((resolve, reject) => { instance.once("error", reject); instance.listen(endpoint, () => { instance.removeListener("error", reject); resolve(); }); });
             if (platform === "darwin")

@@ -1397,7 +1397,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       .filter((record) => record.status === "active" && ["armed", "delivering"].includes(record.continuation?.status as string))
       .map(cloneContinuationRecord);
   };
-  const reserveContinuationDelivery = (taskId:string,continuationId:string) => withMutation(async () => {
+  const reserveContinuationDelivery = (taskId:string,continuationId:string,validate?: (candidate:ReturnType<typeof publicTask>)=>void) => withMutation(async () => {
     await initialize();
     const record = requireTask(taskId);
     const continuation = record.continuation;
@@ -1430,6 +1430,8 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const updated:Capsule={...record,admission:record.admission?.status==="queued"?nextAdmission(record,"idle"):record.admission,continuation:{...continuation,status:"delivering",reason:null,deliveryStartedAt:started},
       steering:reserveSteering(record.steering,continuationId),updatedAt:started};
     if(continuation.goalDirected&&updated.goal)updated.goal=reserveGoalContinuation(updated.goal,continuationId,now(),getGoalTurnLimit());
+    // Validate the actual composed payload before committing a delivery reservation.
+    validate?.(publicTask(updated));
     await persist(updated);
     emit({ component: "task-capsule", type: "continuation.delivery_reserved", severity: "info", status: "delivering", message: "Auto Continue delivery was reserved before browser mutation.", details: { taskId: record.taskId, continuationId } });
     return publicTask(updated);

@@ -59,7 +59,7 @@ If a feature appears to require relaxing one of these rules, discuss the design 
 
 ## Continuous integration
 
-Product-impacting releases use exact-SHA native macOS/Windows package construction, production signing and CodeQL analysis. **Documentation/metadata-only changes** use a separate lightweight Docs workflow and do not advance the admitted `main-snapshot` runtime SHA. CI status is visible on each PR; do not treat a PR build as an authorized production release.
+Product-impacting releases use exact-SHA native macOS/Windows package construction, production signing and CodeQL analysis. **Documentation/metadata-only changes** use a separate lightweight Docs workflow and do not advance the admitted `main-snapshot` runtime SHA. Product-affecting PRs and Main pushes run the existing syntax, TypeScript (including the browser extension) and all four generated-source parity checks in a parallel lightweight job. It installs analysis dependencies without native postinstall scripts. Main publication requires that job and the exact native matrix to pass. Do not treat a PR build as an authorized production release.
 
 macOS/Windows ARM64 and x64 packages must each be built for the exact target source SHA. Do not reuse artifacts from another commit. See [architecture](docs/architecture.md) and [updates](docs/updates.md) for the current signed Main admission and install/recovery model.
 
