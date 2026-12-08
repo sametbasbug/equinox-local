@@ -1149,6 +1149,8 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         if (!isPathInsideRoot(context.rootRealPath, realCandidate)) {
             throw new Error("Browser upload dosyası sembolik bağlantı üzerinden izinli kökün dışına çıkıyor.");
         }
+        checkRequestedPath(path.relative(context.rootRealPath, realCandidate));
+        assertNotProtectedAgentPath(realCandidate);
         return Object.freeze({
             rootId,
             absolutePath: realCandidate,
@@ -1763,6 +1765,11 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             };
         },
         getAgentActivity: async () => {
+            // Typing is a presence indicator, not request ownership attribution.
+            // All fresh native views count, including background Assistant tabs.
+            if (nativeChatChannel.views().some(view => view.state.generationActive)) {
+                return { working: true };
+            }
             const budget = await turnBudgetController.refreshSnapshot();
             return { working: budget?.active?.source === "browser" || budget?.active?.source === "native", startedAt: budget?.active?.startedAt ?? null };
         },

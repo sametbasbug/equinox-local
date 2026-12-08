@@ -1591,6 +1591,8 @@ async function resolveBrowserUploadFile(
     );
   }
 
+  checkRequestedPath(path.relative(context.rootRealPath, realCandidate));
+  assertNotProtectedAgentPath(realCandidate);
   return Object.freeze({
     rootId,
     absolutePath: realCandidate,
@@ -2211,6 +2213,11 @@ const telegramTaskInboxController:RuntimeBoundary = createTelegramTaskInboxContr
     };
   },
   getAgentActivity: async () => {
+    // Typing is a presence indicator, not request ownership attribution.
+    // All fresh native views count, including background Assistant tabs.
+    if (nativeChatChannel.views().some(view => view.state.generationActive)) {
+      return { working: true };
+    }
     const budget = await turnBudgetController.refreshSnapshot();
     return { working: budget?.active?.source === "browser"||budget?.active?.source==="native", startedAt: budget?.active?.startedAt ?? null };
   },

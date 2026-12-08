@@ -698,7 +698,7 @@ export function createTelegramTaskInboxController({
     for (let index = 0; index < tasks.length; index += 1) {
       const task = tasks[index];
       const routeId = ("q-" + randomId() + "-" + index).toLowerCase().replace(/[^a-z0-9-]/gu, "").slice(0, 40);
-      const label = String(task.title || task.taskId).slice(0, 54);
+      const label = String(task.title || task.taskId).replace(/[\r\n\0]+/gu, " ").trim().slice(0, 54) || task.taskId;
       rows.push([{ text: "🛠 " + label, callbackData: "eqx:q:" + routeId }]);
       choices.push({ routeId, kind: "task", target: task.taskId, label });
     }
@@ -840,15 +840,25 @@ export function createTelegramTaskInboxController({
     await persist();
   };
 
+  const notifyAttachmentFailure = async (action:TaskAction,error:unknown) => {
+    const reason = errorMessage(error).slice(0, 180);
+    await settleAction(action, "done", `attachment_download_failed:${reason}`);
+    await sendMessage({ message: "⚠️ Attachment could not be downloaded. Please resend the message or attachment. Other messages can still be processed." }).catch(() => {});
+  };
+
   const processReply = async (item:TaskBoundary,mapping:TaskBoundary) => {
-    const attachments = [];
-    if (item.attachment) {
-      const downloaded = await downloadAttachment({ updateId: item.updateId, attachment: item.attachment });
-      attachments.push(downloaded);
-    }
     const action = await reserveAction(item, mapping, "reply");
     if (action.status !== "processing") return action.status;
     try {
+      const attachments = [];
+      if (item.attachment) {
+        try {
+          attachments.push(await downloadAttachment({ updateId: item.updateId, attachment: item.attachment }));
+        } catch (error) {
+          await notifyAttachmentFailure(action, error);
+          return "done";
+        }
+      }
       const inputText = item.text || (attachments[0] ? `Telegram ${attachments[0].kind} attached: ${attachments[0].fileName}` : "Telegram reply received.");
       const task = await store.queueHumanInput({
         taskId: mapping.taskId,
@@ -1224,11 +1234,18 @@ export function createTelegramTaskInboxController({
       await settleAction(action, "done", `chat_turn_${blockedStatus}`);
       return "done";
     }
-    let downloadedAttachment = null;
-    if (item.attachment) downloadedAttachment = await downloadAttachment({ updateId: item.updateId, attachment: item.attachment });
     const action = await reserveAction(item, null, "chat:send");
     if (action.status !== "processing") return action.status;
     try {
+      let downloadedAttachment = null;
+      if (item.attachment) {
+        try {
+          downloadedAttachment = await downloadAttachment({ updateId: item.updateId, attachment: item.attachment });
+        } catch (error) {
+          await notifyAttachmentFailure(action, error);
+          return "done";
+        }
+      }
       const text = typeof item.text === "string" ? item.text.trim() : "";
       if (!text && !downloadedAttachment) {
         await sendMessage({ message: "Send a text message or one attachment for Chat Bridge, or reply to a task card for task-specific input." });

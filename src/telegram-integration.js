@@ -17,7 +17,7 @@ const TELEGRAM_REMOTE_COMMANDS = Object.freeze([
 ]);
 const MAX_CREDENTIAL_BYTES = 16 * 1024;
 const MAX_PAIRING_BYTES = 16 * 1024;
-const MAX_INBOX_BYTES = 128 * 1024;
+const MAX_INBOX_BYTES = 2 * 1024 * 1024;
 const MAX_INBOX_MESSAGES = 50;
 const MAX_INBOUND_TEXT_CHARS = 4_000;
 export const MAX_TELEGRAM_DOWNLOAD_BYTES = 20 * 1024 * 1024;
@@ -486,46 +486,48 @@ async function callTelegramJson({ botToken, method, body = {}, fetchImpl = globa
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     timer.unref?.();
-    let response;
     try {
-        response = await fetchImpl(`${TELEGRAM_API_BASE}/bot${token}/${method}`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(body),
-            redirect: "error",
-            signal: controller.signal,
-        });
-    }
-    catch {
-        throw new Error("Telegram API connection failed.");
+        let response;
+        try {
+            response = await fetchImpl(`${TELEGRAM_API_BASE}/bot${token}/${method}`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(body),
+                redirect: "error",
+                signal: controller.signal,
+            });
+        }
+        catch {
+            throw new Error("Telegram API connection failed.");
+        }
+        if (!response?.ok) {
+            let failurePayload = null;
+            try {
+                failurePayload = await response.json();
+            }
+            catch { }
+            let failure;
+            if (response?.status === 409)
+                failure = new Error("Telegram bot has an active webhook. Remove the webhook before pairing it with Equinox Local.");
+            else
+                failure = mapTelegramFailure(response?.status, failurePayload?.description);
+            failure.telegramStatus = response?.status ?? null;
+            throw failure;
+        }
+        let payload;
+        try {
+            payload = await response.json();
+        }
+        catch {
+            throw new Error("Telegram API returned an invalid response.");
+        }
+        if (payload?.ok !== true)
+            throw new Error("Telegram API returned an unsuccessful response.");
+        return payload.result;
     }
     finally {
         clearTimeout(timer);
     }
-    if (!response?.ok) {
-        let failurePayload = null;
-        try {
-            failurePayload = await response.json();
-        }
-        catch { }
-        let failure;
-        if (response?.status === 409)
-            failure = new Error("Telegram bot has an active webhook. Remove the webhook before pairing it with Equinox Local.");
-        else
-            failure = mapTelegramFailure(response?.status, failurePayload?.description);
-        failure.telegramStatus = response?.status ?? null;
-        throw failure;
-    }
-    let payload;
-    try {
-        payload = await response.json();
-    }
-    catch {
-        throw new Error("Telegram API returned an invalid response.");
-    }
-    if (payload?.ok !== true)
-        throw new Error("Telegram API returned an unsuccessful response.");
-    return payload.result;
 }
 export async function sendTelegramTyping({ credentialPath = defaultTelegramCredentialPath(), fsImpl = fs, fetchImpl = globalThis.fetch, } = {}) {
     const credential = await readTelegramCredentials({ credentialPath, fsImpl });
@@ -799,9 +801,13 @@ export async function pollTelegramInboundOnce({ credentialPath = defaultTelegram
     if (!credential)
         return Object.freeze({ configured: false, received: 0, pendingCount: 0 });
     const inbox = await readTelegramInboxState({ inboxPath, fsImpl });
+    const available = MAX_INBOX_MESSAGES - inbox.pending.length;
+    // Do not acknowledge updates that cannot be durably queued.
+    if (available <= 0)
+        return Object.freeze({ configured: true, received: 0, pendingCount: inbox.pending.length, nextUpdateId: inbox.nextUpdateId });
     const updates = await callTelegramJson({
         botToken: credential.botToken, method: "getUpdates", fetchImpl,
-        body: { offset: inbox.nextUpdateId, limit: MAX_UPDATE_BATCH, timeout: 0, allowed_updates: ["message", "callback_query"] },
+        body: { offset: inbox.nextUpdateId, limit: Math.min(MAX_UPDATE_BATCH, available), timeout: 0, allowed_updates: ["message", "callback_query"] },
     });
     inbox.nextUpdateId = maxNextUpdateId(updates, inbox.nextUpdateId);
     let received = 0;
@@ -837,7 +843,8 @@ export async function pollTelegramInboundOnce({ credentialPath = defaultTelegram
             received += 1;
         }
     }
-    inbox.pending = inbox.pending.slice(-MAX_INBOX_MESSAGES);
+    if (inbox.pending.length > MAX_INBOX_MESSAGES)
+        throw new Error("Telegram returned more updates than requested.");
     await persistTelegramInboxState(inboxPath, inbox, { fsImpl });
     return Object.freeze({ configured: true, received, pendingCount: inbox.pending.length, nextUpdateId: inbox.nextUpdateId });
 }
@@ -951,87 +958,89 @@ export async function downloadTelegramAttachment({ updateId, attachment, credent
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FILE_REQUEST_TIMEOUT_MS);
     timer.unref?.();
-    let response;
     try {
-        response = await fetchImpl(`${TELEGRAM_API_BASE}/file/bot${credential.botToken}/${encodedPath}`, {
-            method: "GET", redirect: "error", signal: controller.signal,
+        let response;
+        try {
+            response = await fetchImpl(`${TELEGRAM_API_BASE}/file/bot${credential.botToken}/${encodedPath}`, {
+                method: "GET", redirect: "error", signal: controller.signal,
+            });
+        }
+        catch {
+            throw new Error("Telegram attachment download failed.");
+        }
+        if (!response?.ok)
+            throw new Error(`Telegram attachment download failed with HTTP ${response?.status ?? "unknown"}.`);
+        const declaredLength = Number.parseInt(response.headers?.get?.("content-length") ?? "", 10);
+        if (Number.isFinite(declaredLength) && declaredLength > MAX_TELEGRAM_DOWNLOAD_BYTES)
+            throw new Error("Telegram attachment exceeds the 20 MiB Bot API download limit.");
+        if (!response.body || typeof response.body.getReader !== "function")
+            throw new Error("Telegram attachment response body is unavailable.");
+        const temp = path.join(rootReal, `.download-${process.pid}-${randomBytes(8).toString("hex")}.tmp`);
+        const handle = await fsImpl.open(temp, "wx", 0o600);
+        const hash = createHash("sha256");
+        let total = 0;
+        let succeeded = false;
+        try {
+            const reader = response.body.getReader();
+            try {
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done)
+                        break;
+                    const chunk = Buffer.from(value);
+                    total += chunk.length;
+                    if (total > MAX_TELEGRAM_DOWNLOAD_BYTES) {
+                        await reader.cancel().catch(() => { });
+                        throw new Error("Telegram attachment exceeds the 20 MiB Bot API download limit.");
+                    }
+                    hash.update(chunk);
+                    await handle.write(chunk);
+                }
+            }
+            finally {
+                reader.releaseLock?.();
+            }
+            if (total < 1)
+                throw new Error("Telegram attachment download was empty.");
+            await handle.sync();
+            succeeded = true;
+        }
+        finally {
+            await handle.close().catch(() => { });
+            if (!succeeded)
+                await fsImpl.rm(temp, { force: true }).catch(() => { });
+        }
+        try {
+            try {
+                const existing = await fsImpl.lstat(target);
+                if (!existing.isFile() || existing.isSymbolicLink())
+                    throw new Error("Telegram attachment target is not a normal file.");
+                await fsImpl.rm(target);
+            }
+            catch (error) {
+                if (error?.code !== "ENOENT")
+                    throw error;
+            }
+            await fsImpl.rename(temp, target);
+        }
+        catch (error) {
+            await fsImpl.rm(temp, { force: true }).catch(() => { });
+            throw error;
+        }
+        const sha256 = hash.digest("hex");
+        return Object.freeze({
+            attachmentId,
+            kind: attachment.kind,
+            fileName: safeName,
+            mimeType: sanitizeTelegramLabel(attachment.mimeType, 200) || (attachment.kind === "photo" ? "image/jpeg" : "application/octet-stream"),
+            bytes: total,
+            sha256,
+            storagePath: target,
         });
-    }
-    catch {
-        throw new Error("Telegram attachment download failed.");
     }
     finally {
         clearTimeout(timer);
     }
-    if (!response?.ok)
-        throw new Error(`Telegram attachment download failed with HTTP ${response?.status ?? "unknown"}.`);
-    const declaredLength = Number.parseInt(response.headers?.get?.("content-length") ?? "", 10);
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_TELEGRAM_DOWNLOAD_BYTES)
-        throw new Error("Telegram attachment exceeds the 20 MiB Bot API download limit.");
-    if (!response.body || typeof response.body.getReader !== "function")
-        throw new Error("Telegram attachment response body is unavailable.");
-    const temp = path.join(rootReal, `.download-${process.pid}-${randomBytes(8).toString("hex")}.tmp`);
-    const handle = await fsImpl.open(temp, "wx", 0o600);
-    const hash = createHash("sha256");
-    let total = 0;
-    let succeeded = false;
-    try {
-        const reader = response.body.getReader();
-        try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done)
-                    break;
-                const chunk = Buffer.from(value);
-                total += chunk.length;
-                if (total > MAX_TELEGRAM_DOWNLOAD_BYTES) {
-                    await reader.cancel().catch(() => { });
-                    throw new Error("Telegram attachment exceeds the 20 MiB Bot API download limit.");
-                }
-                hash.update(chunk);
-                await handle.write(chunk);
-            }
-        }
-        finally {
-            reader.releaseLock?.();
-        }
-        if (total < 1)
-            throw new Error("Telegram attachment download was empty.");
-        await handle.sync();
-        succeeded = true;
-    }
-    finally {
-        await handle.close().catch(() => { });
-        if (!succeeded)
-            await fsImpl.rm(temp, { force: true }).catch(() => { });
-    }
-    try {
-        try {
-            const existing = await fsImpl.lstat(target);
-            if (!existing.isFile() || existing.isSymbolicLink())
-                throw new Error("Telegram attachment target is not a normal file.");
-            await fsImpl.rm(target);
-        }
-        catch (error) {
-            if (error?.code !== "ENOENT")
-                throw error;
-        }
-        await fsImpl.rename(temp, target);
-    }
-    catch (error) {
-        await fsImpl.rm(temp, { force: true }).catch(() => { });
-        throw error;
-    }
-    const sha256 = hash.digest("hex");
-    return Object.freeze({
-        attachmentId,
-        kind: attachment.kind,
-        fileName: safeName,
-        mimeType: sanitizeTelegramLabel(attachment.mimeType, 200) || (attachment.kind === "photo" ? "image/jpeg" : "application/octet-stream"),
-        bytes: total,
-        sha256,
-        storagePath: target,
-    });
 }
 function telegramUploadMime(fileName) {
     const ext = path.extname(fileName).toLowerCase();
@@ -1069,32 +1078,34 @@ async function callTelegramMultipart({ botToken, telegramUserId, method, fieldNa
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FILE_REQUEST_TIMEOUT_MS);
     timer.unref?.();
-    let response;
     try {
-        response = await fetchImpl(`${TELEGRAM_API_BASE}/bot${botToken}/${method}`, {
-            method: "POST", body: form, redirect: "error", signal: controller.signal,
-        });
-    }
-    catch {
-        throw new Error("Telegram file upload failed.");
+        let response;
+        try {
+            response = await fetchImpl(`${TELEGRAM_API_BASE}/bot${botToken}/${method}`, {
+                method: "POST", body: form, redirect: "error", signal: controller.signal,
+            });
+        }
+        catch {
+            throw new Error("Telegram file upload failed.");
+        }
+        let payload;
+        try {
+            payload = await response.json();
+        }
+        catch {
+            if (!response?.ok)
+                throw mapTelegramFailure(response?.status);
+            throw new Error("Telegram file upload returned an invalid response.");
+        }
+        if (!response?.ok)
+            throw mapTelegramFailure(response?.status, payload?.description);
+        if (payload?.ok !== true || !Number.isInteger(payload.result?.message_id))
+            throw new Error("Telegram file upload returned an unsuccessful response.");
+        return payload.result.message_id;
     }
     finally {
         clearTimeout(timer);
     }
-    let payload;
-    try {
-        payload = await response.json();
-    }
-    catch {
-        if (!response?.ok)
-            throw mapTelegramFailure(response?.status);
-        throw new Error("Telegram file upload returned an invalid response.");
-    }
-    if (!response?.ok)
-        throw mapTelegramFailure(response?.status, payload?.description);
-    if (payload?.ok !== true || !Number.isInteger(payload.result?.message_id))
-        throw new Error("Telegram file upload returned an unsuccessful response.");
-    return payload.result.message_id;
 }
 export async function sendTelegramFile({ filePath, caption = null, mode = "auto", resolveFile, credentialPath = defaultTelegramCredentialPath(), fsImpl = fs, fetchImpl = globalThis.fetch, } = {}) {
     if (typeof resolveFile !== "function")
@@ -1207,8 +1218,8 @@ export async function acknowledgeTelegramInboundUpdate(updateId, { inboxPath = d
 function normalizeInlineKeyboard(value) {
     if (value === null || value === undefined)
         return undefined;
-    if (!Array.isArray(value) || value.length > 3)
-        throw new Error("Telegram inline keyboard must have at most 3 rows.");
+    if (!Array.isArray(value) || value.length > 12)
+        throw new Error("Telegram inline keyboard must have at most 12 rows.");
     const inline_keyboard = value.map((row, rowIndex) => {
         if (!Array.isArray(row) || row.length < 1 || row.length > 3)
             throw new Error(`Telegram inline keyboard row ${rowIndex} is invalid.`);

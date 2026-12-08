@@ -1395,7 +1395,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     }, quietMs: quiet_ms } : {}),
                 ...(snapshot_changed ? { snapshotChanged: snapshot_changed } : {}),
             };
-            const result = await bridge.call("wait", waitArgs, { timeoutMs: Math.min(65_000, timeout_ms + 5_000) });
+            const result = await bridge.call("wait", waitArgs, { timeoutMs: Math.min(65_000, Math.max(timeout_ms, milliseconds ?? 0) + 5_000) });
             const waitVersion = Number(result?.waitVersion);
             if (smartRequested && (!Number.isFinite(waitVersion) || waitVersion < 2)) {
                 throw new Error("Bu Smart Wait koşulu için Equinox Browser uzantısının güncel sürümü gerekiyor. Uzantı güncellendikten sonra tekrar deneyin.");
