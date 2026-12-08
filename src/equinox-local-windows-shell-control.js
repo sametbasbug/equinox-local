@@ -99,48 +99,6 @@ export async function requestWindowsShellUpdateShutdown({ platform = process.pla
         result: () => Object.freeze({ requested: true }),
     });
 }
-export async function requestWindowsShellMainUpdateHandoff(transactionId, { platform = process.platform, connectImpl = net.createConnection, timeoutMs = DEFAULT_ACK_TIMEOUT_MS, } = {}) {
-    if (platform !== "win32")
-        throw new Error("Windows Main update handoff is available only on Windows.");
-    if (typeof transactionId !== "string" || !/^main-[a-f0-9]{32}$/u.test(transactionId)) {
-        throw new Error("Windows Main update handoff requires an exact transaction id.");
-    }
-    if (!Number.isInteger(timeoutMs) || timeoutMs < 250 || timeoutMs > 15_000) {
-        throw new Error("Windows Main update handoff timeout is out of bounds.");
-    }
-    return await requestAcknowledgedShellCommand({
-        connectImpl,
-        timeoutMs,
-        command: "main-update:" + transactionId + "\n",
-        timeoutError: "Equinox Local Windows shell did not acknowledge the Main update handoff in time.",
-        connectionError: "Equinox Local Windows Main update handoff failed: ",
-        replyBoundError: "Equinox Local Windows Main update handoff reply exceeded the bound.",
-        refusalPrefix: "Equinox Local Windows Main update handoff was refused: ",
-        invalidReplyError: "Equinox Local Windows Main update handoff returned an invalid reply.",
-        result: () => Object.freeze({ requested: true, transactionId }),
-    });
-}
-export async function requestWindowsShellManagedActivation(version, { platform = process.platform, connectImpl = net.createConnection, timeoutMs = DEFAULT_ACK_TIMEOUT_MS, } = {}) {
-    if (platform !== "win32")
-        throw new Error("Windows managed activation handoff is available only on Windows.");
-    if (typeof version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.test(version)) {
-        throw new Error("Windows managed activation requires an exact semantic version.");
-    }
-    if (!Number.isInteger(timeoutMs) || timeoutMs < 250 || timeoutMs > 15_000) {
-        throw new Error("Windows managed activation handoff timeout is out of bounds.");
-    }
-    return await requestAcknowledgedShellCommand({
-        connectImpl,
-        timeoutMs,
-        command: `activate-release:${version}\n`,
-        timeoutError: "Equinox Local Windows shell did not acknowledge the managed activation handoff in time.",
-        connectionError: "Equinox Local Windows activation handoff failed: ",
-        replyBoundError: "Equinox Local Windows activation handoff reply exceeded the bound.",
-        refusalPrefix: "Equinox Local Windows activation handoff was refused: ",
-        invalidReplyError: "Equinox Local Windows activation handoff returned an invalid reply.",
-        result: () => Object.freeze({ requested: true, version }),
-    });
-}
 export async function requestWindowsShellManagedUninstall(removeUserData, { platform = process.platform, connectImpl = net.createConnection, timeoutMs = DEFAULT_ACK_TIMEOUT_MS, } = {}) {
     if (platform !== "win32")
         throw new Error("Windows managed uninstall handoff is available only on Windows.");
@@ -160,38 +118,4 @@ export async function requestWindowsShellManagedUninstall(removeUserData, { plat
         invalidReplyError: "Equinox Local Windows uninstall handoff returned an invalid reply.",
         result: () => Object.freeze({ requested: true, removeUserData }),
     });
-}
-// The old WPF's shutdown-for-update command acknowledges the PIPE WRITE, not
-// exit. A new WPF started before the old instance releases its single-instance
-// coordinator exits as a duplicate and never starts its backend.
-export async function waitForWindowsShellPipeRelease({ platform = process.platform, connectImpl = net.createConnection, sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), attempts = 120, } = {}) {
-    if (platform !== "win32")
-        throw new Error("Windows shell exit wait requires Windows.");
-    if (!Number.isInteger(attempts) || attempts < 1 || attempts > 120) {
-        throw new Error("Windows shell exit wait attempts are out of bounds.");
-    }
-    let absent = 0;
-    for (let i = 0; i < attempts; i += 1) {
-        const stillListening = await new Promise((resolve) => {
-            const socket = connectImpl({ path: EQUINOX_LOCAL_WINDOWS_SHELL_PIPE });
-            let settled = false;
-            const finish = (value) => {
-                if (settled)
-                    return;
-                settled = true;
-                clearTimeout(timer);
-                socket.destroy();
-                resolve(value);
-            };
-            const timer = setTimeout(() => finish(true), 300);
-            socket.once("connect", () => finish(true));
-            socket.once("error", () => finish(false));
-        });
-        absent = stillListening ? 0 : absent + 1;
-        if (absent >= 2)
-            return;
-        if (i + 1 < attempts)
-            await sleepImpl(125);
-    }
-    throw new Error("Previous Windows WPF did not release its single-instance pipe before Stable activation.");
 }

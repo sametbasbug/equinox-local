@@ -3,28 +3,18 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { requestWindowsShellUpdateShutdown } from "./equinox-local-windows-shell-control.js";
-import { fingerprintEquinoxLocalNativeState } from "./equinox-local-native-state-fingerprint.js";
-import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 
 type ShellFs = typeof fs;
 type FsOptions = { fsImpl?: ShellFs };
 type SnapshotOptions = FsOptions & { ignoreLegacyCache?: boolean };
 type TreeRow = Readonly<{relative: string; bytes: number; sha256: string}>;
 type ShellPaths = FsOptions & { releaseDir?: string; programRoot?: string };
-type RollbackPaths = FsOptions & { programRoot?: string; snapshotReleaseDir?: string };
-type ReplacePaths = ShellPaths & {previousReleaseDir?: string; requestShutdownImpl?: typeof requestWindowsShellUpdateShutdown; sleepImpl?: (ms: number) => Promise<unknown>};
-type RestorePaths = RollbackPaths & {currentReleaseDir?: string; requestShutdownImpl?: typeof requestWindowsShellUpdateShutdown; sleepImpl?: (ms: number) => Promise<unknown>};
-type RenameOptions = FsOptions & {sleepImpl?: (ms: number) => Promise<unknown>; attempts?: number};
 type SpawnOptions = {spawnImpl?: typeof spawnChild};
 function hasErrorCode(error: unknown, code: string): boolean {
   return error !== null && typeof error === "object" && "code" in error && error.code === code;
 }
 const MAX_WINDOWS_SHELL_ENTRIES = 5_000;
 const MAX_WINDOWS_SHELL_BYTES = 512 * 1024 * 1024;
-const REPLACE_ATTEMPTS = 100;
-const REPLACE_DELAY_MS = 100;
-const RETRYABLE_RENAME_CODES = new Set(["EACCES", "EBUSY", "EPERM"]);
 
 async function sha256File(filePath: string, fsImpl: ShellFs = fs): Promise<string> {
   const digest = createHash("sha256");
@@ -131,74 +121,6 @@ export async function stageWindowsStableShellForRelease({ releaseDir, programRoo
   }
 }
 
-export async function snapshotWindowsStableShellForRollback({ programRoot, snapshotReleaseDir, fsImpl = fs }: RollbackPaths = {}) {
-  if (typeof programRoot !== "string" || typeof snapshotReleaseDir !== "string") throw new Error("Windows stable shell snapshot paths are required.");
-  // A running WPF can generate its two known legacy cache trees inside the
-  // program directory. These are not release bytes and must never be sealed
-  // into a rollback release: later live-shell verification intentionally
-  // excludes them. Validate their structure, but snapshot only the actual
-  // executable tree so every byte of the rollback remains fingerprinted.
-  const sourceSnapshot = await snapshotWindowsStableShellTree(programRoot, { fsImpl, ignoreLegacyCache: true });
-  const snapshotRoot = path.join(snapshotReleaseDir, "runtime", "shell");
-  try {
-    await fsImpl.lstat(snapshotReleaseDir);
-    throw Object.assign(new Error("Windows stable shell snapshot destination already exists."), { code: "EEXIST" });
-  } catch (error) {
-    if (!hasErrorCode(error, "ENOENT")) throw error;
-  }
-  await fsImpl.mkdir(path.dirname(snapshotRoot), { recursive: true });
-  try {
-    await fsImpl.cp(programRoot, snapshotRoot, {
-      recursive: true, force: false, errorOnExist: true, dereference: false,
-      filter: (source) => !LEGACY_WINDOWS_SHELL_RUNTIME_CACHE.has(path.relative(programRoot, source)),
-    });
-    const copiedSnapshot = await snapshotWindowsStableShellTree(snapshotRoot, { fsImpl });
-    if (!sameWindowsStableShellTree(sourceSnapshot, copiedSnapshot)) throw new Error("Windows stable shell rollback snapshot failed integrity verification.");
-    const fingerprint = await fingerprintEquinoxLocalNativeState(snapshotRoot, { fsImpl });
-    const manifestPrefix: {schemaVersion:1;kind:"windows-shell"} = {schemaVersion:1,kind:"windows-shell"};
-    await fsImpl.writeFile(path.join(snapshotReleaseDir, "rollback.json"), `${JSON.stringify({ ...manifestPrefix, ...fingerprint }, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    await fsImpl.rm(snapshotReleaseDir, { recursive: true, force: true }).catch(() => {});
-    throw error;
-  }
-  return Object.freeze({ snapshotReleaseDir, snapshotRoot, sourceSnapshot });
-}
-
-export async function inspectWindowsStableShellRollbackSnapshot({ snapshotReleaseDir, fsImpl = fs }: RollbackPaths = {}) {
-  if (typeof snapshotReleaseDir !== "string") throw new Error("Windows stable shell rollback snapshot path is required.");
-  const manifestPath = path.join(snapshotReleaseDir, "rollback.json");
-  const manifestFile = await readBoundedNormalFile(manifestPath, { fsImpl, minBytes: 1, maxBytes: 4096, encoding: "utf8", label: "Windows stable shell rollback manifest" });
-  const manifest = JSON.parse(manifestFile.data);
-  const snapshotRoot = path.join(snapshotReleaseDir, "runtime", "shell");
-  const fingerprint = await fingerprintEquinoxLocalNativeState(snapshotRoot, { fsImpl });
-  if (manifest?.schemaVersion !== 1 || manifest?.kind !== "windows-shell" || manifest?.sha256 !== fingerprint.sha256 || manifest?.entries !== fingerprint.entries || manifest?.bytes !== fingerprint.bytes) {
-    throw new Error("Windows stable shell rollback snapshot fingerprint mismatch.");
-  }
-  return Object.freeze({ snapshotReleaseDir, snapshotRoot, manifestPath, fingerprint });
-}
-
-export async function restoreWindowsStableShellRollbackSnapshot({
-  snapshotReleaseDir,
-  currentReleaseDir,
-  programRoot,
-  fsImpl = fs,
-  requestShutdownImpl = requestWindowsShellUpdateShutdown,
-  sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-}: RestorePaths = {}) {
-  if (typeof snapshotReleaseDir !== "string" || typeof currentReleaseDir !== "string" || typeof programRoot !== "string") {
-    throw new Error("Windows stable shell rollback paths are required.");
-  }
-  await inspectWindowsStableShellRollbackSnapshot({ snapshotReleaseDir, fsImpl });
-  return replaceWindowsStableShellForRelease({
-    releaseDir: snapshotReleaseDir,
-    previousReleaseDir: currentReleaseDir,
-    programRoot,
-    fsImpl,
-    requestShutdownImpl,
-    sleepImpl,
-  });
-}
-
 export async function assertWindowsStableShellOwnedByRelease({ releaseDir, programRoot, fsImpl = fs }: ShellPaths = {}) {
   if (typeof releaseDir !== "string" || typeof programRoot !== "string") throw new Error("Windows stable shell paths are required.");
   const desired = await verifiedReleaseShell(releaseDir, { fsImpl });
@@ -230,100 +152,6 @@ export async function synchronizeFreshWindowsShell({ releaseDir, programRoot, fs
     throw error;
   }
   return Object.freeze({ synchronized: true, reused: false, shellExecutable: path.join(programRoot, "EquinoxLocal.exe") });
-}
-
-export async function renameWindowsPathWhenUnlocked(source: string, destination: string, {
-  fsImpl = fs,
-  sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  attempts = REPLACE_ATTEMPTS,
-}: RenameOptions = {}) {
-  let lastError: unknown = null;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    try {
-      await fsImpl.rename(source, destination);
-      return;
-    } catch (error) {
-      lastError = error;
-      if (!(hasErrorCode(error, "EACCES") || hasErrorCode(error, "EBUSY") || hasErrorCode(error, "EPERM")) || attempt + 1 >= attempts) throw error;
-      await sleepImpl(REPLACE_DELAY_MS);
-    }
-  }
-  throw lastError ?? new Error("Windows stable shell rename did not complete.");
-}
-
-export async function replaceWindowsStableShellForRelease({
-  releaseDir,
-  previousReleaseDir,
-  programRoot,
-  fsImpl = fs,
-  requestShutdownImpl = requestWindowsShellUpdateShutdown,
-  sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-}: ReplacePaths = {}) {
-  if (typeof previousReleaseDir !== "string") throw new Error("Previous Windows release path is required for stable-shell replacement.");
-  if (typeof releaseDir !== "string" || typeof programRoot !== "string") throw new Error("Windows stable shell paths are required.");
-  const desired = await verifiedReleaseShell(releaseDir, { fsImpl });
-  const currentSnapshot = await snapshotWindowsStableShellTree(programRoot, { fsImpl, ignoreLegacyCache: true });
-  if (sameWindowsStableShellTree(desired.sourceSnapshot, currentSnapshot)) {
-    return Object.freeze({ synchronized: false, reused: true, shellExecutable: path.join(programRoot, "EquinoxLocal.exe") });
-  }
-  const previous = await verifiedReleaseShell(previousReleaseDir, { fsImpl });
-  if (!sameWindowsStableShellTree(previous.sourceSnapshot, currentSnapshot)) {
-    throw new Error("Existing Windows stable shell does not match the expected previous release.");
-  }
-
-  const staged = await stageWindowsStableShellForRelease({ releaseDir, programRoot, fsImpl });
-  const backupRoot = path.join(path.dirname(programRoot), `.equinox-shell-backup-${process.pid}-${randomBytes(8).toString("hex")}`);
-  let movedPrevious = false;
-  try {
-    await requestShutdownImpl({ platform: "win32" }).catch(() => null);
-    await renameWindowsPathWhenUnlocked(programRoot, backupRoot, { fsImpl, sleepImpl });
-    movedPrevious = true;
-    await fsImpl.rename(staged.stagedRoot, programRoot);
-    const installed = await snapshotWindowsStableShellTree(programRoot, { fsImpl, ignoreLegacyCache: true });
-    if (!sameWindowsStableShellTree(desired.sourceSnapshot, installed)) throw new Error("Installed Windows stable shell failed integrity verification.");
-    await fsImpl.rm(backupRoot, { recursive: true, force: false });
-    return Object.freeze({ synchronized: true, reused: false, shellExecutable: path.join(programRoot, "EquinoxLocal.exe") });
-  } catch (error) {
-    await fsImpl.rm(staged.stagedRoot, { recursive: true, force: true }).catch(() => {});
-    if (movedPrevious) {
-      // The previous executable tree is the last runnable native shell. Never
-      // erase a candidate or swallow a failed restore and pretend it rolled
-      // back. Verify the backup before moving any live program directory.
-      let quarantineRoot: string | null = null;
-      try {
-        const backupSnapshot = await snapshotWindowsStableShellTree(backupRoot, { fsImpl, ignoreLegacyCache: true });
-        if (!sameWindowsStableShellTree(previous.sourceSnapshot, backupSnapshot)) {
-          throw new Error("Windows shell backup identity changed after the native swap.");
-        }
-        let currentExists = false;
-        try {
-          const stat = await fsImpl.lstat(programRoot);
-          if (!stat.isDirectory() || stat.isSymbolicLink()) {
-            throw new Error("Windows shell candidate root is unsafe during native rollback.");
-          }
-          currentExists = true;
-        } catch (inner) {
-          if (!hasErrorCode(inner, "ENOENT")) throw inner;
-        }
-        if (currentExists) {
-          quarantineRoot = path.join(path.dirname(programRoot), `.equinox-shell-failed-${process.pid}-${randomBytes(8).toString("hex")}`);
-          await fsImpl.rename(programRoot, quarantineRoot);
-        }
-        await fsImpl.rename(backupRoot, programRoot);
-        const restored = await snapshotWindowsStableShellTree(programRoot, { fsImpl, ignoreLegacyCache: true });
-        if (!sameWindowsStableShellTree(previous.sourceSnapshot, restored)) {
-          throw new Error("Restored Windows native shell failed rollback integrity verification.");
-        }
-      } catch (rollbackError) {
-        // The old backup and (if renamed) quarantined candidate are deliberately
-        // retained for an independently owned supervisor/operator to inspect.
-        // This must not be reported as an ordinary candidate promotion error.
-        throw new AggregateError([error, rollbackError], "Windows shell native rollback failed; verified backup must be recovered before another update.");
-      }
-      if (quarantineRoot) await fsImpl.rm(quarantineRoot, { recursive: true, force: true }).catch(() => {});
-    }
-    throw error;
-  }
 }
 
 export async function launchWindowsStableShell(shellExecutable: string, { spawnImpl = spawnChild }: SpawnOptions = {}) {

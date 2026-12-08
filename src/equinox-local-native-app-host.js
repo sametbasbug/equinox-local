@@ -8,7 +8,6 @@ import { list as listTar } from "tar";
 import { EQUINOX_LOCAL_APP_BUNDLE_ID, EQUINOX_LOCAL_APP_NAME, equinoxLocalAppPath, validateEquinoxLocalAppHost, } from "./equinox-local-app-host.js";
 import { equinoxLocalNativeAppArtifactPaths, validateEquinoxLocalDesktopAppMetadata } from "./equinox-local-native-app.js";
 import { extractDesktopBundle, sealDesktopBundle } from "./equinox-local-desktop-bundle.js";
-import { fingerprintEquinoxLocalNativeState } from "./equinox-local-native-state-fingerprint.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 const execFile = promisify(execFileCallback);
 function hasErrorCode(error, code) {
@@ -35,15 +34,6 @@ export function nativePermissionDesignatedRequirementSource() {
 }
 function normalizedNativePermissionDesignatedRequirement() {
     return `designated => identifier "${EQUINOX_LOCAL_APP_BUNDLE_ID}" and info[${NATIVE_PERMISSION_IDENTITY_PLIST_KEY}] = ${NATIVE_PERMISSION_IDENTITY_VERSION}`;
-}
-function homeDirFromInstallation(installation) {
-    if (!isRecord(installation) || typeof installation.installRoot !== "string")
-        throw new Error("Managed installation root is required for native app synchronization.");
-    const homeDir = path.resolve(installation.installRoot, "../../..");
-    if (path.join(homeDir, "Library", "Application Support", "Equinox Local") !== path.resolve(installation.installRoot)) {
-        throw new Error("Managed installation root cannot be mapped to the user home directory.");
-    }
-    return homeDir;
 }
 async function sha256File(filePath, fsImpl = fs) {
     const data = await fsImpl.readFile(filePath);
@@ -559,104 +549,4 @@ export async function assertEquinoxLocalFreshNativeAppHostOwned({ homeDir, relea
         timeout: 15_000, maxBuffer: 1024 * 1024,
     });
     return Object.freeze({ appPath, owned: true });
-}
-export async function snapshotEquinoxLocalNativeAppHost({ homeDir, snapshotPath, fsImpl = fs, execFileImpl = execFile, } = {}) {
-    if (process.platform !== "darwin")
-        throw new Error("Equinox Local native app snapshot is supported only on macOS.");
-    if (typeof homeDir !== "string" || !path.isAbsolute(homeDir))
-        throw new Error("A trusted user home directory is required for native app snapshotting.");
-    if (typeof snapshotPath !== "string" || !path.isAbsolute(snapshotPath))
-        throw new Error("A trusted native app snapshot path is required.");
-    const appPath = equinoxLocalAppPath(homeDir);
-    await validateEquinoxLocalAppHost(appPath, { fsImpl, execFileImpl });
-    const manifestPath = `${snapshotPath}.rollback.json`;
-    for (const destination of [snapshotPath, manifestPath]) {
-        try {
-            await fsImpl.lstat(destination);
-            throw Object.assign(new Error("Equinox Local native app snapshot destination already exists."), { code: "EEXIST" });
-        }
-        catch (error) {
-            if (!hasErrorCode(error, "ENOENT"))
-                throw error;
-        }
-    }
-    await fsImpl.mkdir(path.dirname(snapshotPath), { recursive: true, mode: 0o700 });
-    try {
-        await fsImpl.cp(appPath, snapshotPath, { recursive: true, dereference: false, errorOnExist: true });
-        await validateEquinoxLocalAppHost(snapshotPath, { fsImpl, execFileImpl });
-        const fingerprint = await fingerprintEquinoxLocalNativeState(snapshotPath, { fsImpl });
-        const manifestPrefix = { schemaVersion: 1, kind: "darwin-app" };
-        await fsImpl.writeFile(manifestPath, `${JSON.stringify({ ...manifestPrefix, ...fingerprint }, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-        return Object.freeze({ appPath, snapshotPath, manifestPath, fingerprint });
-    }
-    catch (error) {
-        await fsImpl.rm(snapshotPath, { recursive: true, force: true }).catch(() => { });
-        await fsImpl.rm(manifestPath, { force: true }).catch(() => { });
-        throw error;
-    }
-}
-export async function inspectEquinoxLocalNativeAppHostSnapshot({ snapshotPath, fsImpl = fs, execFileImpl = execFile, } = {}) {
-    if (process.platform !== "darwin")
-        throw new Error("Equinox Local native app snapshot inspection is supported only on macOS.");
-    if (typeof snapshotPath !== "string" || !path.isAbsolute(snapshotPath))
-        throw new Error("A trusted native app snapshot path is required.");
-    await validateEquinoxLocalAppHost(snapshotPath, { fsImpl, execFileImpl });
-    const manifestPath = `${snapshotPath}.rollback.json`;
-    const manifestFile = await readBoundedNormalFile(manifestPath, { fsImpl, minBytes: 1, maxBytes: 4096, encoding: "utf8", label: "Equinox Local native app rollback manifest" });
-    const manifest = JSON.parse(manifestFile.data);
-    const fingerprint = await fingerprintEquinoxLocalNativeState(snapshotPath, { fsImpl });
-    if (manifest?.schemaVersion !== 1 || manifest?.kind !== "darwin-app" || manifest?.sha256 !== fingerprint.sha256 || manifest?.entries !== fingerprint.entries || manifest?.bytes !== fingerprint.bytes) {
-        throw new Error("Equinox Local native app rollback snapshot fingerprint mismatch.");
-    }
-    return Object.freeze({ snapshotPath, manifestPath, fingerprint });
-}
-export async function restoreEquinoxLocalNativeAppHostSnapshot({ homeDir, snapshotPath, fsImpl = fs, execFileImpl = execFile, } = {}) {
-    if (process.platform !== "darwin")
-        throw new Error("Equinox Local native app snapshot restore is supported only on macOS.");
-    if (typeof homeDir !== "string" || !path.isAbsolute(homeDir))
-        throw new Error("A trusted user home directory is required for native app snapshot restore.");
-    await inspectEquinoxLocalNativeAppHostSnapshot({ snapshotPath, fsImpl, execFileImpl });
-    const appPath = equinoxLocalAppPath(homeDir);
-    const replacement = path.join(path.dirname(appPath), `.Equinox-Local-rollback-${process.pid}-${randomBytes(8).toString("hex")}.app`);
-    try {
-        await fsImpl.cp(snapshotPath, replacement, { recursive: true, dereference: false, errorOnExist: true });
-        await validateEquinoxLocalAppHost(replacement, { fsImpl, execFileImpl });
-        await atomicReplaceApp(appPath, replacement, fsImpl);
-        await validateEquinoxLocalAppHost(appPath, { fsImpl, execFileImpl });
-    }
-    catch (error) {
-        await fsImpl.rm(replacement, { recursive: true, force: true }).catch(() => { });
-        throw error;
-    }
-    return Object.freeze({ appPath, executablePath: path.join(appPath, "Contents", "MacOS", "applet"), restored: true });
-}
-export async function restoreLegacyEquinoxLocalAppHost({ homeDir, fsImpl = fs, execFileImpl = execFile } = {}) {
-    const backup = legacyBackupPath(homeDir);
-    const backupStat = await fsImpl.lstat(backup);
-    if (!backupStat.isDirectory() || backupStat.isSymbolicLink())
-        throw new Error("Equinox Local legacy app backup is unavailable or unsafe.");
-    await validateEquinoxLocalAppHost(backup, { fsImpl, execFileImpl });
-    const appPath = equinoxLocalAppPath(homeDir);
-    const replacement = `${appPath}.legacy-${process.pid}-${randomBytes(8).toString("hex")}`;
-    await fsImpl.cp(backup, replacement, { recursive: true, dereference: false, errorOnExist: true });
-    await atomicReplaceApp(appPath, replacement, fsImpl);
-    return Object.freeze({ appPath, executablePath: path.join(appPath, "Contents", "MacOS", "applet"), restored: true });
-}
-export async function synchronizeEquinoxLocalAppHostForRelease({ installation, releaseDir, fsImpl = fs, execFileImpl = execFile, requirePayloadIdentity = false, } = {}) {
-    const homeDir = homeDirFromInstallation(installation);
-    try {
-        return await synchronizeEquinoxLocalNativeAppHost({ homeDir, releaseDir, fsImpl, execFileImpl, requirePayloadIdentity });
-    }
-    catch (error) {
-        if (!hasErrorCode(error, "ENOENT"))
-            throw error;
-        try {
-            return await restoreLegacyEquinoxLocalAppHost({ homeDir, fsImpl, execFileImpl });
-        }
-        catch (restoreError) {
-            if (hasErrorCode(restoreError, "ENOENT"))
-                return Object.freeze({ appPath: equinoxLocalAppPath(homeDir), changed: false, legacy: true });
-            throw restoreError;
-        }
-    }
 }

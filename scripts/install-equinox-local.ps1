@@ -318,6 +318,32 @@ function Restore-OldEquinoxChromeHost($Suspended) {
   } finally { $key.Dispose() }
 }
 
+# CIM supplies the command line and exact ownership classification once per
+# inventory. Pin a live process handle, then corroborate image and creation
+# time immediately before acting. The retained handle prevents PID recycling
+# while taskkill runs. CIM truncates FILETIME to microsecond precision.
+function Get-VerifiedLiveEquinoxProcess($Snapshot) {
+  $process = Get-Process -Id ([int]$Snapshot.ProcessId) -ErrorAction SilentlyContinue
+  if ($null -eq $process) { return $null }
+  $admitted = $false
+  try {
+    $null = $process.Handle
+    if ($process.HasExited) { return $null }
+    $difference = [Math]::Abs(($process.StartTime.ToUniversalTime() - $Snapshot.CreationDate.ToUniversalTime()).Ticks)
+    if ($difference -ge 10 -or -not [string]::Equals($process.MainModule.FileName, [string]$Snapshot.ExecutablePath, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+    if ($process.HasExited) { return $null }
+    $admitted = $true
+    return $process
+  } catch {
+    # Vanished processes are normal. An inaccessible surviving process must
+    # not be mistaken for a stopped or verified owner.
+    try { if ($process.HasExited) { return $null } } catch {}
+    throw
+  } finally {
+    if (-not $admitted) { $process.Dispose() }
+  }
+}
+
 function Stop-ExistingEquinoxExecutables([string]$InstallRoot, [string]$ProgramRoot) {
   # Shut down the verified old product shell TREE before stopping individual
   # children. Stop-Process on only the root leaves detached old Node/job
@@ -328,15 +354,13 @@ function Stop-ExistingEquinoxExecutables([string]$InstallRoot, [string]$ProgramR
   $oldShells = @(Get-CimInstance Win32_Process -Filter "Name='EquinoxLocal.exe'" -ErrorAction Stop | Where-Object {
     [string]::Equals([string]$_.ExecutablePath, $app, [StringComparison]::OrdinalIgnoreCase)
   })
-  # Stop shell trees before their Electron children. Skip vanished PIDs using
-  # the cheap process table; CIM is still required for every surviving target.
+  # Stop shell trees before their Electron children. Each live handle is
+  # verified against the original ownership snapshot before termination.
   $shellIds = @($oldShells | ForEach-Object { [int]$_.ProcessId })
   $orderedShells = @($oldShells | Where-Object { [int]$_.ParentProcessId -notin $shellIds }) + @($oldShells | Where-Object { [int]$_.ParentProcessId -in $shellIds })
   foreach ($shell in $orderedShells) {
-    if ($null -eq (Get-Process -Id ([int]$shell.ProcessId) -ErrorAction SilentlyContinue)) { continue }
-    $still = Get-CimInstance Win32_Process -Filter ("ProcessId=" + [int]$shell.ProcessId) -ErrorAction Stop
-    if ($null -eq $still -or $still.CreationDate -ne $shell.CreationDate -or
-        -not [string]::Equals([string]$still.ExecutablePath,$app,[StringComparison]::OrdinalIgnoreCase)) { continue }
+    $live = Get-VerifiedLiveEquinoxProcess $shell
+    if ($null -eq $live) { continue }
     # taskkill /T terminates only descendants of this exact, revalidated
     # signed product shell root, never all instances of a process by name.
     # taskkill can return nonzero if a verified descendant exits during /T.
@@ -347,7 +371,10 @@ function Stop-ExistingEquinoxExecutables([string]$InstallRoot, [string]$ProgramR
     try {
       $ErrorActionPreference = 'SilentlyContinue'
       & $systemKill /PID ([string]$shell.ProcessId) /T /F 2>$null | Out-Null
-    } finally { $ErrorActionPreference = $previousPreference }
+    } finally {
+      $ErrorActionPreference = $previousPreference
+      $live.Dispose()
+    }
   }
   # The old supervisor may relaunch children while exiting, and Chrome may
   # still hold a Native Messaging host. Re-query exact OS identities until no
@@ -358,16 +385,11 @@ function Stop-ExistingEquinoxExecutables([string]$InstallRoot, [string]$ProgramR
     })
     if ($owned.Count -eq 0) { return }
     foreach ($item in $owned) {
-      if ($null -eq (Get-Process -Id ([int]$item.ProcessId) -ErrorAction SilentlyContinue)) { continue }
-      $live = Get-CimInstance Win32_Process -Filter ("ProcessId=" + [int]$item.ProcessId) -ErrorAction Stop
-      if ($null -eq $live -or $live.CreationDate -ne $item.CreationDate -or
-          -not (Test-ExistingEquinoxOwnedProcess $live $InstallRoot $ProgramRoot)) { continue }
-      try { Stop-Process -Id ([int]$item.ProcessId) -Force -ErrorAction Stop }
-      catch {
-        $still = Get-CimInstance Win32_Process -Filter ("ProcessId=" + [int]$item.ProcessId) -ErrorAction Stop
-        if ($null -ne $still -and $still.CreationDate -eq $item.CreationDate -and
-            (Test-ExistingEquinoxOwnedProcess $still $InstallRoot $ProgramRoot)) { throw }
-      }
+      $live = Get-VerifiedLiveEquinoxProcess $item
+      if ($null -eq $live) { continue }
+      try { $live.Kill() }
+      catch { if (-not $live.HasExited) { throw } }
+      finally { $live.Dispose() }
     }
     Start-Sleep -Milliseconds 400
   }
