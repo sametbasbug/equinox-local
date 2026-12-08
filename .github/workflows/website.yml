@@ -32,8 +32,8 @@ jobs:
           cache: npm
           cache-dependency-path: website/package-lock.json
       - name: Install website dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm exec --yes --package="$(node -p 'require("./package.json").packageManager')" -- npm ci --no-audit --no-fund
       - name: Astro build and site integrity
-        run: npm run check
+        run: npm exec --yes --package="$(node -p 'require("./package.json").packageManager')" -- npm run check
       - name: Cloudflare Worker packaging (no deployment)
-        run: npm run deploy:dry
+        run: npm exec --yes --package="$(node -p 'require("./package.json").packageManager')" -- npm run deploy:dry

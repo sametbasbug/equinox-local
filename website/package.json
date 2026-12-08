@@ -16,12 +16,12 @@
     "@tailwindcss/vite": "^4.3.5",
     "astro": "^7.4.14",
     "tailwindcss": "^4.3.5",
-    "wrangler": "^4.171.0"
+    "wrangler": "^4.172.0"
   },
   "overrides": {
     "miniflare": {
       "sharp": "0.35.6"
     }
   },
-  "packageManager": "npm@11.21.3"
+  "packageManager": "npm@12.2.3"
 }
