@@ -341,6 +341,14 @@ export async function queryWindowsChromeProcessInventory(execFileAsync: BrowserE
   throw lastError;
 }
 
+function windowsChromeProfileFlag(command: string): string | undefined {
+  // Preserve quoted argument boundaries, including Chrome's
+  // --user-data-dir="path with spaces" spelling.
+  const args = command.match(/(?:[^\s"]+|"[^"]*")+/gu) ?? [];
+  return args.map(arg => arg.replaceAll('"', "").toLowerCase())
+    .findLast(arg => arg.startsWith("--user-data-dir="));
+}
+
 export function parseWindowsAgentBrowserMainPids(jsonOutput: unknown, profileRoot: string, chromePath: string): number[] {
   const normalizedProfile = requireAbsoluteForPlatform(profileRoot, "win32", "Agent Browser profil kökü").toLowerCase();
   const normalizedChrome = requireAbsoluteForPlatform(chromePath, "win32", "Chrome executable").toLowerCase();
@@ -352,8 +360,8 @@ export function parseWindowsAgentBrowserMainPids(jsonOutput: unknown, profileRoo
   return rows.filter((row) => row && typeof row === "object")
     .filter((row) => typeof row.ExecutablePath === "string" && path.win32.normalize(row.ExecutablePath as string).toLowerCase() === normalizedChrome)
     .filter((row) => {
-      const command = String(row.CommandLine || "").replaceAll('"', "").toLowerCase();
-      return command.includes(profileFlag) && !/(?:^|\s)--type=/u.test(command);
+      const command = String(row.CommandLine || "");
+      return windowsChromeProfileFlag(command) === profileFlag && !/(?:^|\s)--type=/u.test(command);
     })
     .map((row) => Number(row.ProcessId))
     .filter((pid) => Number.isInteger(pid) && pid > 1);
@@ -449,13 +457,25 @@ export function createEquinoxAgentBrowser({
     }
   }
 
+  async function readMacProfileLockPid(): Promise<number|null> {
+    const lock = await fs.readlink(path.join(resolvedProfileRoot, "SingletonLock")).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    const pid = Number(lock?.match(/-(\d+)$/u)?.[1]);
+    return Number.isSafeInteger(pid) && pid > 1 ? pid : null;
+  }
+
   async function listMainProcessPids(): Promise<number[]> {
     if (platform === "darwin") {
       const { stdout = "" } = await execFileAsync(DARWIN_PS_BINARY, ["-axo", "pid=,command="], {
         timeout: 5_000, maxBuffer: 512 * 1024,
         env: { HOME: homeDir, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
       });
-      return parseAgentBrowserMainPids(stdout, resolvedProfileRoot);
+      const candidates = parseAgentBrowserMainPids(stdout, resolvedProfileRoot);
+      if (!candidates.length) return [];
+      const lockPid = await readMacProfileLockPid();
+      return candidates.filter(pid => pid === lockPid);
     }
     const chromePath = lastChromePath ?? await resolveWindowsChrome();
     const stdout = await queryWindowsChromeProcessInventory(execFileAsync, env);
@@ -488,11 +508,20 @@ export function createEquinoxAgentBrowser({
       const chrome=platform==="darwin"?(row.command.includes(DARWIN_CHROME_MAIN_PROCESS_FRAGMENT)||row.command.endsWith(DARWIN_CHROME_MAIN_PROCESS_FRAGMENT.trimEnd()))&&!row.command.includes("/Helpers/")
         :path.win32.normalize(row.executable).toLowerCase()===chromePath;
       if(chrome&&!/(?:^|\s)--type=/u.test(row.command)){
-        const command=platform==="win32"?row.command.replaceAll('"',"").toLowerCase():row.command;
-        const root=platform==="win32"?resolvedProfileRoot.toLowerCase():resolvedProfileRoot;
-        const flag=`--user-data-dir=${root}`;
-        const index=command.indexOf(flag);
-        return index>=0&&(index===0||/\s/u.test(command[index-1]!))&&(index+flag.length===command.length||/\s/u.test(command[index+flag.length]!))?"agent":"user";
+        if(platform==="win32"){
+          // Preserve quoted argument boundaries: a different profile whose
+          // name merely starts with the Agent root must remain personal.
+          const profileFlag=`--user-data-dir=${resolvedProfileRoot.toLowerCase()}`;
+          return windowsChromeProfileFlag(row.command)===profileFlag?"agent":"user";
+        }
+        // ps renders macOS argv as a space-joined string. Chrome's own
+        // profile singleton lock supplies the missing exact PID proof.
+        const flag=`--user-data-dir=${resolvedProfileRoot}`;
+        const index=row.command.indexOf(flag);
+        if(index<0||(index>0&&!/\s/u.test(row.command[index-1]!))||
+          (index+flag.length<row.command.length&&!/\s/u.test(row.command[index+flag.length]!)))return "user";
+        if(await readMacProfileLockPid()===current)return "agent";
+        throw new Error("Native host Agent Browser profile lock does not match its Chrome process.");
       }
       if(row.parent===current)break;current=row.parent;
     }

@@ -617,6 +617,7 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
         else
             waiter.reject(new Error(message.error?.message || message.error || "Browser command failed"));
     }
+    const maxUnauthenticatedConnections = Math.min(4, maxConnections);
     function handleHostLine(state, line) {
         if (!line.trim())
             return;
@@ -638,6 +639,12 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
             const challenge = state.authChallenge;
             if (message?.type !== "host.hello" || !challenge || !matchesBrowserPipeProof(message.proof, browserPipeProof(pipeSession.secret, "client", challenge.client, challenge.server))) {
                 clearConnection(state, "Native host session authentication failed");
+                return;
+            }
+            // Unauthenticated handshakes have a separate small budget. They
+            // cannot consume the slots reserved for authenticated native hosts.
+            if ([...connections].filter(connection => connection.authenticated).length >= maxConnections) {
+                clearConnection(state, "Authenticated native host connection budget exceeded");
                 return;
             }
             state.authenticated = true;
@@ -669,7 +676,11 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
         }
     }
     function attachHost(socket) {
-        if (connections.size >= maxConnections) {
+        const connectionBudgetExceeded = pipeSession
+            ? connections.size >= maxConnections + maxUnauthenticatedConnections ||
+                [...connections].filter(connection => !connection.authenticated).length >= maxUnauthenticatedConnections
+            : connections.size >= maxConnections;
+        if (connectionBudgetExceeded) {
             socket.destroy();
             emit("connection_rejected", { reason: "connection budget exceeded" });
             return;
