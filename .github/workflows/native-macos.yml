@@ -17,8 +17,16 @@ concurrency:
 
 jobs:
   native:
+    name: native (${{ matrix.language }})
     runs-on: macos-15
-    timeout-minutes: 12
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [c-cpp, swift]
+    # Select a supported installed Xcode; Xcode 27 cannot trace Swift builds.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     permissions:
       contents: read
       security-events: write
@@ -27,8 +35,6 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      # Resolve Apple's SDK and compiler paths before CodeQL enables its
-      # build tracer. Invoke the toolchain directly rather than tracing xcrun.
       - name: Resolve native toolchain
         shell: bash
         run: |
@@ -37,27 +43,40 @@ jobs:
           printf 'NATIVE_CLANG=%s\n' "$(xcrun --find clang)" >> "$GITHUB_ENV"
           printf 'NATIVE_SWIFTC=%s\n' "$(xcrun --find swiftc)" >> "$GITHUB_ENV"
           printf 'NATIVE_SDK=%s\n' "$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
-      - uses: github/codeql-action/init@v4.39.5
-        if: github.event.repository.private == false
-        with:
-          languages: c-cpp,swift
-          build-mode: manual
-          queries: security-extended
-      - name: Compile C process helper
+      - name: Compile production Swift capture helper
+        if: matrix.language == 'swift'
         shell: bash
         timeout-minutes: 3
         run: |
           set -euo pipefail
-          echo "Compiling C helper with $NATIVE_CLANG"
-          "$NATIVE_CLANG" -std=c11 -O2 -Wall -Wextra -Werror -isysroot "$NATIVE_SDK" -target "$(uname -m)-apple-macos13.0" \
-            native/macos/equinox-local-process-session.c -o "$RUNNER_TEMP/equinox-local-process-session"
-      - name: Compile Swift capture helper
+          "$NATIVE_SWIFTC" -swift-version 5 -parse-as-library -O -sdk "$NATIVE_SDK" \
+            -module-cache-path "$RUNNER_TEMP/swift-sdk-modules" -target "$(uname -m)-apple-macos13.0" \
+            native/macos/equinox-local-window-capture.swift -o "$RUNNER_TEMP/equinox-local-window-capture"
+      - uses: github/codeql-action/init@v4.39.5
+        if: github.event.repository.private == false
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: manual
+          queries: security-extended
+      - name: Compile C process helper
+        if: matrix.language == 'c-cpp'
         shell: bash
         timeout-minutes: 4
         run: |
           set -euo pipefail
-          echo "Compiling Swift helper with $NATIVE_SWIFTC"
-          "$NATIVE_SWIFTC" -swift-version 5 -parse-as-library -O -sdk "$NATIVE_SDK" -target "$(uname -m)-apple-macos13.0" \
-            native/macos/equinox-local-window-capture.swift -o "$RUNNER_TEMP/equinox-local-window-capture"
+          "$NATIVE_CLANG" -std=c11 -O2 -Wall -Wextra -Werror -isysroot "$NATIVE_SDK" -target "$(uname -m)-apple-macos13.0" \
+            native/macos/equinox-local-process-session.c -o "$RUNNER_TEMP/equinox-local-process-session"
+      - name: Compile Swift source for security analysis
+        if: matrix.language == 'swift' && github.event.repository.private == false
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # Recompile all product Swift source; reuse only imported SDK modules.
+          "$NATIVE_SWIFTC" -swift-version 5 -parse-as-library -Onone -sdk "$NATIVE_SDK" \
+            -module-cache-path "$RUNNER_TEMP/swift-sdk-modules" -target "$(uname -m)-apple-macos13.0" \
+            native/macos/equinox-local-window-capture.swift -o "$RUNNER_TEMP/equinox-local-window-capture-analysis"
       - uses: github/codeql-action/analyze@v4.39.5
         if: github.event.repository.private == false
+        with:
+          category: /language:${{ matrix.language }}/platform:macos
