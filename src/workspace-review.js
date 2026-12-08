@@ -118,9 +118,21 @@ export function createWorkspaceReview({ resolveProject, gitPath, isProtectedPath
                         if (i === file.split("/").length - 1) {
                             if (!stat.isFile() || stat.nlink > 1)
                                 return null;
-                            if (path.relative(absolute, await fs.realpath(absolute)) !== "")
+                            const real = await fs.realpath(absolute);
+                            const relative = path.relative(root, real);
+                            if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative) ||
+                                isProtectedPath(real) || sensitivePath(relative.split(path.sep).join("/")))
                                 return null;
-                            return { absolute, stamp: [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":"), exists: true };
+                            if (path.relative(absolute, real) !== "") {
+                                // A case-insensitive filesystem may canonicalize a Git path
+                                // differently. Verify actual file identity rather than case-folding
+                                // an arbitrary path (which would be unsafe on case-sensitive APFS).
+                                const canonical = await fs.lstat(real);
+                                if (!canonical.isFile() || canonical.isSymbolicLink() || canonical.nlink > 1 ||
+                                    canonical.dev !== stat.dev || canonical.ino !== stat.ino || !canonical.ino)
+                                    return null;
+                            }
+                            return { absolute: real, stamp: [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":"), exists: true };
                         }
                         if (!stat.isDirectory())
                             return null;

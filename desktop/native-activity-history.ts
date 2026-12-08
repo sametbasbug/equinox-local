@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { isCanonicalPrivateDirectoryPath } from "./private-directory.js";
 
 export type ActivityHistoryItem = { owner: string; id: string; signature: string };
 type Saved = ActivityHistoryItem & { pathname: string; at: number };
@@ -49,7 +50,7 @@ export function createNativeActivityHistory(directory: string, initialEnabled: b
   }
   let records:Saved[]=[];
   const privateDirectory=()=>{
-    if((process.platform==="win32"?path.win32.relative(directory,fs.realpathSync(directory))!=="":fs.realpathSync(directory)!==directory))throw new Error("Unsafe history directory.");
+    if(!isCanonicalPrivateDirectoryPath(directory))throw new Error("Unsafe history directory.");
     const stat=fs.lstatSync(directory);
     if(!stat.isDirectory()||stat.isSymbolicLink()||(process.platform!=="win32"&&
       (stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)))throw new Error("History directory is not private.");

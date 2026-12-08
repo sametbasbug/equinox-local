@@ -196,7 +196,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                 throw new Error("Windows search protocol targets are not supported by desktop app dispatch.");
             if (/^file:/iu.test(name))
                 args.name = await authorizeExplicitPath(fileURLToPath(name));
-            else if (/^\\\\/u.test(name) || args.action === "open" && (path.isAbsolute(name) || name.startsWith("~") || /[\\/]/u.test(name) && !/^https?:/iu.test(name) && !/^[a-z][a-z0-9+.-]*:/iu.test(name))) {
+            else if (/^\\\\/u.test(name) || (path.isAbsolute(name) || /^[a-z]:/iu.test(name) || name.startsWith("~") || /[\\/]/u.test(name) && !/^https?:/iu.test(name) && !/^[a-z][a-z0-9+.-]*:/iu.test(name))) {
                 args.name = await authorizeExplicitPath(name);
             }
         }

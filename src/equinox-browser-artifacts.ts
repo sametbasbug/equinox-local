@@ -295,19 +295,43 @@ async function inspectScreenshotCapture(root: string, captureDir: string): Promi
 
 export async function pruneScreenshotStorage(screenshotRoot: string, nowMs = Date.now()) {
   await fs.mkdir(screenshotRoot, { recursive: true, mode: 0o700 });
+  const rootStat = await fs.lstat(screenshotRoot);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() ||
+      path.relative(screenshotRoot, await fs.realpath(screenshotRoot)) !== "")
+    throw new Error("Browser screenshot storage is not a canonical directory.");
   await fs.chmod(screenshotRoot, 0o700).catch(() => {});
   const entries = await fs.readdir(screenshotRoot, { withFileTypes: true });
   const captures: ScreenshotCapture[] = [];
+  const overgrown: {id:string;absolute:string}[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || !SCREENSHOT_CAPTURE_ID_PATTERN.test(entry.name)) continue;
     const absolute = path.join(screenshotRoot, entry.name);
     const inspected = await inspectScreenshotCapture(screenshotRoot, absolute);
     if (inspected.safe) captures.push({ id: entry.name, absolute, ...inspected });
+    else if (inspected.reason === "too-many-entries") overgrown.push({id:entry.name,absolute});
   }
 
   const removed: {id: string; bytes: number; reason: string}[] = [];
+  const removeOwnedDirectory = async (absolute: string) => {
+    const currentRoot = await fs.lstat(screenshotRoot);
+    if (!currentRoot.isDirectory() || currentRoot.isSymbolicLink() ||
+        currentRoot.dev !== rootStat.dev || currentRoot.ino !== rootStat.ino)
+      throw new Error("Browser screenshot storage changed during cleanup.");
+    const current = await fs.lstat(absolute).catch(() => null);
+    if (!current?.isDirectory() || current.isSymbolicLink()) return false;
+    await fs.rm(absolute, {recursive:true,force:true});
+    return true;
+  };
+  let unmeasuredRemovedCaptures = 0;
+  // Capture IDs are owned ephemeral subdirectories, not arbitrary user
+  // folders. Oversized trees must not bypass the retention/count/byte quota.
+  for (const capture of overgrown) {
+    if (!await removeOwnedDirectory(capture.absolute)) continue;
+    removed.push({id:capture.id,bytes:0,reason:"entry-quota"});
+    unmeasuredRemovedCaptures++;
+  }
   const removeCapture = async (capture: ScreenshotCapture, reason: string) => {
-    await fs.rm(capture.absolute, { recursive: true, force: true });
+    if (!await removeOwnedDirectory(capture.absolute)) return;
     removed.push({ id: capture.id, bytes: capture.bytes, reason });
   };
 
@@ -326,6 +350,7 @@ export async function pruneScreenshotStorage(screenshotRoot: string, nowMs = Dat
   }
   return {
     removedCaptures: removed.length,
+    unmeasuredRemovedCaptures,
     reclaimedBytes: removed.reduce((sum, item) => sum + item.bytes, 0),
     retainedCaptures: retained.length,
     retainedBytes: totalBytes,

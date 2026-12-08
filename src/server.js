@@ -711,6 +711,17 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             // Canonical known operation only; no schema serialization or caller data.
             return capabilityRegistry.metricOperation(operation, domains[name]) ?? name;
         },
+        resolveReplayReadOnly: (name, input) => {
+            const domains = { runtime_call: "runtime", files_call: "files", browser_call: "browser", integrations_call: "integrations" };
+            if (!Object.hasOwn(domains, name) || typeof input?.operation !== "string")
+                return false;
+            try {
+                return capabilityRegistry.directDefinition(domains[name], input.operation).annotations?.readOnlyHint === true;
+            }
+            catch {
+                return false;
+            }
+        },
         authorizeMcpInvocation: authorizeAgentInvocation,
         onInvocationStart: beginLiveInvocation,
         onInvocation: (metric) => runtimeObservability.record({

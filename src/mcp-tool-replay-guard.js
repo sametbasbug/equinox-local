@@ -74,7 +74,7 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
             // Replay telemetry must never break the owned invocation/result boundary.
         }
     };
-    const run = ({ toolName, input, extra, invoke }) => {
+    const run = ({ toolName, input, extra, readOnly = false, invoke }) => {
         if (typeof invoke !== "function")
             throw new Error("MCP replay guard invoke callback is required.");
         const key = requestKey(toolName, extra);
@@ -95,7 +95,10 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
             extra?.signal &&
             exact.signal === extra.signal);
         const exactStillInFlight = exact?.settledAt === null;
-        if (sameFingerprint && (scope !== "" || sameSignal || exactStillInFlight)) {
+        // Polling clients can reuse a JSON-RPC ID inside one provider workflow.
+        // A settled read with a new SDK signal must observe current state. Keep
+        // exact/in-flight replay and all uncertain mutation receipts unchanged.
+        if (sameFingerprint && (sameSignal || exactStillInFlight || (!readOnly && scope !== ""))) {
             noteReplay(exact, toolName, "request_id");
             return exact.promise;
         }
@@ -109,12 +112,21 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
             settledAt: null,
             promise: null,
         };
-        if (exact?.settledAt != null)
-            removeRecord(exact);
+        if (exact) {
+            exact.requestKeys.delete(key);
+            if (exact.settledAt !== null)
+                removeRecord(exact);
+        }
         records.add(record);
         byRequest.set(key, record);
         record.promise = Promise.resolve().then(invoke);
-        record.promise.then(() => { record.settledAt = now(); cleanup(); }, () => { record.settledAt = now(); cleanup(); });
+        const settled = () => {
+            record.settledAt = now();
+            if (record.requestKeys.size === 0)
+                removeRecord(record);
+            cleanup();
+        };
+        record.promise.then(settled, settled);
         return record.promise;
     };
     return Object.freeze({

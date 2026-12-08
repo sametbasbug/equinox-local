@@ -1082,6 +1082,7 @@ export async function registerEquinoxBrowserTools({
             cleanup: {
               removedCaptures: cleanupBefore.removedCaptures + cleanupAfter.removedCaptures,
               reclaimedBytes: cleanupBefore.reclaimedBytes + cleanupAfter.reclaimedBytes,
+              unmeasuredRemovedCaptures: cleanupBefore.unmeasuredRemovedCaptures + cleanupAfter.unmeasuredRemovedCaptures,
             },
           });
         });

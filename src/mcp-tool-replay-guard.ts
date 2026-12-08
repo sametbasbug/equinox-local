@@ -32,6 +32,7 @@ type Invocation<T> = Readonly<{
   toolName:string;
   input:unknown;
   extra?:ReplayExtra|null;
+  readOnly?:boolean;
   invoke:()=>T|Promise<T>;
 }>;
 
@@ -114,7 +115,7 @@ export function createMcpToolReplayGuard({
     }
   };
 
-  const run = <T>({toolName,input,extra,invoke}:Invocation<T>):T|Promise<T> => {
+  const run = <T>({toolName,input,extra,readOnly=false,invoke}:Invocation<T>):T|Promise<T> => {
     if (typeof invoke !== "function") throw new Error("MCP replay guard invoke callback is required.");
     const key = requestKey(toolName, extra);
     // Stateless HTTP has no SDK session identity. When the authenticated
@@ -136,7 +137,10 @@ export function createMcpToolReplayGuard({
       exact.signal === extra.signal
     );
     const exactStillInFlight = exact?.settledAt === null;
-    if (sameFingerprint && (scope !== "" || sameSignal || exactStillInFlight)) {
+    // Polling clients can reuse a JSON-RPC ID inside one provider workflow.
+    // A settled read with a new SDK signal must observe current state. Keep
+    // exact/in-flight replay and all uncertain mutation receipts unchanged.
+    if (sameFingerprint && (sameSignal || exactStillInFlight || (!readOnly && scope !== ""))) {
       noteReplay(exact, toolName, "request_id");
       return exact.promise as Promise<T>;
     }
@@ -151,15 +155,20 @@ export function createMcpToolReplayGuard({
       settledAt: null,
       promise: null,
     };
-    if (exact?.settledAt != null) removeRecord(exact);
+    if (exact) {
+      exact.requestKeys.delete(key);
+      if (exact.settledAt !== null) removeRecord(exact);
+    }
     records.add(record);
     byRequest.set(key, record);
 
     record.promise = Promise.resolve().then(invoke);
-    record.promise.then(
-      () => { record.settledAt = now(); cleanup(); },
-      () => { record.settledAt = now(); cleanup(); },
-    );
+    const settled = () => {
+      record.settledAt = now();
+      if (record.requestKeys.size === 0) removeRecord(record);
+      cleanup();
+    };
+    record.promise.then(settled, settled);
     return record.promise as Promise<T>;
   };
 

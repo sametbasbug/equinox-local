@@ -823,6 +823,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     cleanup: {
                         removedCaptures: cleanupBefore.removedCaptures + cleanupAfter.removedCaptures,
                         reclaimedBytes: cleanupBefore.reclaimedBytes + cleanupAfter.reclaimedBytes,
+                        unmeasuredRemovedCaptures: cleanupBefore.unmeasuredRemovedCaptures + cleanupAfter.unmeasuredRemovedCaptures,
                     },
                 });
             });
