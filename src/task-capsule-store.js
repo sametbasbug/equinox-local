@@ -459,6 +459,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     const records = new Map();
     const loadErrors = [];
     let initialized = false;
+    let initialization = null;
     let mutation = Promise.resolve();
     const emit = (event) => { if (typeof onEvent === "function")
         void Promise.resolve(onEvent(event)).catch(() => { }); };
@@ -508,20 +509,25 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             record.admission.queueReason === "fresh_resume" && record.freshResume?.status !== "prepared")) {
             record.admission = nextAdmission(record, "idle");
         }
-        const output = `${JSON.stringify(record, null, 2)}\n`;
+        // Only publish an isolated snapshot after atomic file replacement.
+        const committed = structuredClone(record);
+        const output = `${JSON.stringify(committed, null, 2)}\n`;
         if (bytes(output) > maxStateBytes)
             throw new Error("Task Capsule exceeds the state size limit.");
         const target = statePath(record.taskId);
         const temporary = `${target}.${process.pid}.${randomId()}.tmp`;
-        await fs.writeFile(temporary, output, { mode: 0o600, flag: "wx" });
+        const handle = await fs.open(temporary, "wx", 0o600);
         try {
+            await handle.writeFile(output);
+            await handle.close();
             const existing = await fs.lstat(target).catch((error) => error?.code === "ENOENT" ? null : Promise.reject(error));
             if (existing && (existing.isSymbolicLink() || !existing.isFile()))
                 throw new Error("Task Capsule target must be a normal file.");
             await fs.rename(temporary, target);
-            await fs.chmod(target, 0o600).catch(() => { });
+            records.set(committed.taskId, committed);
         }
         finally {
+            await handle.close().catch(() => { });
             await fs.rm(temporary, { force: true }).catch(() => { });
         }
     };
@@ -532,7 +538,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             error.code = TASK_CAPSULE_ERROR_CODES.notFound;
             throw error;
         }
-        return record;
+        return structuredClone(record);
     };
     const exactTarget = (record, target) => {
         const binding = record.chatBinding;
@@ -597,8 +603,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const removable = [...records.values()].filter((record) => record.status !== "active" && (!record.worker || records.get(record.worker.parentTaskId)?.status !== "active")).sort((a, b) => String(a.updatedAt).localeCompare(String(b.updatedAt)));
         while (records.size >= maxRetained && removable.length) {
             const record = removable.shift();
-            records.delete(record.taskId);
             await fs.rm(statePath(record.taskId), { force: true });
+            records.delete(record.taskId);
         }
         if (records.size >= maxRetained)
             throw new Error("Task Capsule retention limit is full of active tasks; finish or cancel a task before creating another.");
@@ -687,11 +693,10 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 admission.requestedAt = iso(Date.parse(last) + 1);
             const updated = { ...record, admission, updatedAt: admission.updatedAt };
             await persist(updated);
-            records.set(record.taskId, updated);
         }
         throw admissionError("Waiting for a free chat slot.", "TASK_ADMISSION_QUEUED");
     };
-    const initialize = async () => {
+    const load = async () => {
         if (initialized)
             return { loaded: records.size, errors: [...loadErrors] };
         await fs.mkdir(rootDir, { recursive: true, mode: 0o700 });
@@ -727,6 +732,13 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         initialized = true;
         return { loaded: records.size, errors: [...loadErrors] };
+    };
+    const initialize = () => {
+        if (initialized)
+            return Promise.resolve({ loaded: records.size, errors: [...loadErrors] });
+        if (!initialization)
+            initialization = load().finally(() => { initialization = null; });
+        return initialization;
     };
     const checkpoint = (input) => withMutation(async () => {
         await initialize();
@@ -780,7 +792,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 emitContinuationState(updated);
             if (resumeCancelled)
                 emitFreshResumeState(updated);
-            records.set(updated.taskId, updated);
             emit({ component: "task-capsule", type: "task.checkpointed", severity: "info", status: "updated", message: "Task Capsule checkpoint was updated.", details: { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision } });
             return publicTask(updated);
         }
@@ -790,7 +801,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const timestamp = iso(now());
         const record = { taskId, schemaVersion: TASK_CAPSULE_SCHEMA_VERSION, ...snapshot, contextCoveredCompleted: snapshot.context ? snapshot.completed.length : 0, status: "active", checkpointRevision: 1, createdAt: timestamp, updatedAt: timestamp, completedAt: null, continuation: null, freshResume: null, chatBinding: null, humanInput: null, lastHumanInputSourceId: null };
         await persist(record);
-        records.set(taskId, record);
         emit({ component: "task-capsule", type: "task.created", severity: "info", status: "active", message: "Task Capsule was created.", details: { taskId, checkpointRevision: 1 } });
         return publicTask(record);
     });
@@ -819,7 +829,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const child = { taskId, schemaVersion: TASK_CAPSULE_SCHEMA_VERSION, ...snapshot, status: "active", checkpointRevision: 1, createdAt: timestamp, updatedAt: timestamp,
             completedAt: null, continuation: null, freshResume: null, chatBinding: null, humanInput: null, lastHumanInputSourceId: null, worker: proposal };
         await persist(child);
-        records.set(taskId, child);
         emit({ component: "task-capsule", type: "task.worker_proposed", severity: "info", status: "pending", message: "A worker is ready to start from Tasks.", details: { taskId, parentTaskId } });
         return publicTask(child);
     });
@@ -853,7 +862,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const updated = { ...record, goal, updatedAt: iso(now()) };
         const cancelled = updated.continuation?.goalDirected && clearContinuation(updated, "goal_changed");
         await persist(updated);
-        records.set(taskId, updated);
         if (cancelled)
             emitContinuationState(updated);
         return publicTask(updated);
@@ -873,7 +881,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             clearContinuation(updated, "reviewer_blocking");
         }
         await persist(updated);
-        records.set(taskId, updated);
         if (blocking)
             emitContinuationState(updated);
         return publicTask(updated);
@@ -891,7 +898,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const updated = { ...record, goal: recordGoalReport(goal, record.checkpointRevision, { decision, next }, now()), updatedAt: iso(now()) };
         const cancelled = decision !== "continue" && updated.continuation?.goalDirected && clearContinuation(updated, "goal_report_changed");
         await persist(updated);
-        records.set(taskId, updated);
         if (cancelled)
             emitContinuationState(updated);
         return publicTask(updated);
@@ -915,7 +921,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const timestamp = iso(now());
         const updated = { ...record, plan: { revision: prior + 1, updatedAt: timestamp, steps: normalized }, updatedAt: timestamp };
         await persist(updated);
-        records.set(updated.taskId, updated);
         emit({ component: "task-capsule", type: "task.plan_updated", severity: "info", status: "updated", message: "Task plan was updated.", details: { taskId: record.taskId, checkpointRevision: record.checkpointRevision, planRevision: prior + 1, stepCount: normalized.length } });
         return { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision, plan: cloneTaskPlan(updated.plan) };
     });
@@ -942,7 +947,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const continuationCancelled = clearContinuation(updated, "human_step_requested");
         const resumeCancelled = clearPreparedFreshResume(updated, "human_step_requested");
         await persist(updated);
-        records.set(updated.taskId, updated);
         if (continuationCancelled)
             emitContinuationState(updated);
         if (resumeCancelled)
@@ -967,7 +971,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 ...(note === undefined ? {} : { note: boundedText(note, { label: "human step note", maxBytes: 2048, allowEmpty: true }) }) },
             updatedAt: timestamp };
         await persist(updated);
-        records.set(updated.taskId, updated);
         emit({ component: "task-capsule", type: "task.human_step_resolved", severity: "info", status: outcome, message: "A human explicitly resolved a task step.", details: { taskId: updated.taskId, checkpointRevision: updated.checkpointRevision, source: "local" } });
         return publicTask(updated);
     });
@@ -997,7 +1000,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const updated = { ...record, steering, updatedAt: timestamp };
         const cancelled = updated.continuation?.steeringOnly === true && !steeringPending(steering) && clearContinuation(updated, "steering_cancelled");
         await persist(updated);
-        records.set(updated.taskId, updated);
         if (cancelled)
             emitContinuationState(updated);
         emit({ component: "task-capsule", type: "task.steering_updated", severity: "info", status: "updated", message: "Human steering queue changed.", details: { taskId, steeringRevision: steering.revision } });
@@ -1021,7 +1023,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const schedule = createTaskSchedule(input, "schedule-" + randomUUID(), scheduleBindingHash(record.chatBinding), expectedScheduleRevision + 1);
         const updated = { ...record, schedule, updatedAt: iso(now()) };
         await persist(updated);
-        records.set(taskId, updated);
         return publicTask(updated);
     });
     const changeScheduleState = ({ taskId, expectedRevision, expectedScheduleRevision }, action) => withMutation(async () => {
@@ -1043,7 +1044,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 clearContinuation(updated, "scheduled_occurrence_cancelled");
         }
         await persist(updated);
-        records.set(taskId, updated);
         return publicTask(updated);
     });
     const cancelSchedule = (identity) => changeScheduleState(identity, "cancel");
@@ -1062,7 +1062,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         checkConversationOwner(record, normalized);
         const updated = { ...record, chatBinding: normalized, updatedAt: iso(now()) };
         await persist(updated);
-        records.set(taskId, updated);
     });
     const queueScheduledOccurrence = ({ taskId, expectedRevision, expectedScheduleRevision, runNow = false }) => withMutation(async () => {
         await initialize();
@@ -1091,7 +1090,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         // Occurrence identity and exact steering item commit together. A restart
         // may resume the existing item but cannot enqueue the same occurrence.
         await persist(updated);
-        records.set(taskId, updated);
         return { task: publicTask(updated), outcome: prepared.last?.status === "skipped" ? "skipped" : "queued" };
     });
     const scheduledTasks = async () => {
@@ -1135,7 +1133,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             return publicTask(record);
         const updated = { ...record, admission: nextAdmission(record, status), updatedAt: iso(now()) };
         await persist(updated);
-        records.set(taskId, updated);
         return publicTask(updated);
     });
     const reserveManagedChat = ({ taskId, expectedRevision, expectedAdmissionRevision, expectedWorkerRevision, kind, binding }) => withMutation(async () => {
@@ -1167,7 +1164,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (expiredGoalArm)
             clearContinuation(updated, "goal_budget_exhausted");
         await persist(updated);
-        records.set(taskId, updated);
         if (expiredGoalArm)
             emitContinuationState(updated);
         return bridge.id;
@@ -1192,7 +1188,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const updated = { ...record, chatBinding: normalized ?? record.chatBinding,
             admission: nextAdmission(record, outcome === "not_started" && bridge.waking ? "sleeping" : "idle", outcome === "ambiguous" ? { ...bridge, status: "ambiguous" } : undefined), updatedAt: iso(now()) };
         await persist(updated);
-        records.set(taskId, updated);
         if (outcome === "confirmed")
             noteConfirmedSend(updated.chatBinding);
         return publicTask(updated);
@@ -1239,7 +1234,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             assertFreshResumeNotUnresolved(item, status);
         }
         for (const child of children)
-            await terminateRecord(child, "cancelled");
+            await terminateRecord(structuredClone(child), "cancelled");
         await terminateRecord(record, status);
         return publicTask(record);
     });
@@ -1451,7 +1446,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     const cancelAllContinuations = (reason = "emergency_stop") => withMutation(async () => {
         await initialize();
         const changed = [];
-        for (const record of records.values()) {
+        for (const original of records.values()) {
+            const record = structuredClone(original);
             const cancelled = clearContinuation(record, reason);
             const goal = record.goal && record.status === "active" ? pauseGoalForStop(record.goal) : record.goal;
             const schedule = reason === "emergency_stop" && record.schedule ? disableSchedule(record.schedule) : record.schedule;
@@ -1534,7 +1530,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const started = iso(now());
         const updated = { ...record, admission: record.admission?.status === "queued" ? nextAdmission(record, "idle") : record.admission, freshResume: { ...freshResume, status: "creating", mutationStartedAt: started, reason: null }, updatedAt: started };
         await persist(updated);
-        records.set(taskId, updated);
         emit({ component: "task-capsule", type: "fresh_resume.mutation_reserved", severity: "info", status: "creating", message: "Fresh Chat Resume reserved browser mutation before creating a destination chat.", details: { taskId: record.taskId, resumeId } });
         return publicTask(updated);
     });
@@ -1617,7 +1612,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const cancelled = [];
         const ambiguous = [];
         const timestamp = iso(now());
-        for (const record of records.values()) {
+        for (const original of records.values()) {
+            const record = structuredClone(original);
             const freshResume = record.freshResume;
             if (!freshResume || record.status !== "active")
                 continue;
@@ -1648,7 +1644,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         await initialize();
         const resumable = [];
         const retired = [];
-        for (const record of records.values()) {
+        for (const original of records.values()) {
+            const record = structuredClone(original);
             const freshResume = record.freshResume;
             if (!freshResume || record.status !== "active")
                 continue;
@@ -1709,7 +1706,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             (continuation.steeringOnly && !steeringPending(record.steering))) {
             const updated = { ...record, continuation: { ...continuation, status: "cancelled", reason: "steering_binding_changed" }, updatedAt: iso(now()) };
             await persist(updated);
-            records.set(taskId, updated);
             emitContinuationState(updated);
             throw new Error("Continuation reservation no longer matches the saved task.");
         }
@@ -1727,7 +1723,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (continuation.goalDirected && updated.goal)
             updated.goal = reserveGoalContinuation(updated.goal, continuationId, now(), getGoalTurnLimit());
         await persist(updated);
-        records.set(taskId, updated);
         emit({ component: "task-capsule", type: "continuation.delivery_reserved", severity: "info", status: "delivering", message: "Auto Continue delivery was reserved before browser mutation.", details: { taskId: record.taskId, continuationId } });
         return publicTask(updated);
     });
@@ -1751,7 +1746,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (updated.goal?.pendingDelivery)
             updated.goal = settleGoalContinuation(updated.goal, continuationId, status === "delivered", now(), getGoalTurnLimit());
         await persist(updated);
-        records.set(taskId, updated);
         emit({ component: "task-capsule", type: status === "delivered" ? "continuation.delivered" : "continuation.delivery_failed", severity: status === "delivered" ? "info" : "warn", status, message: status === "delivered" ? "Auto Continue delivery was confirmed." : "Auto Continue delivery failed without retry.", details: { taskId: record.taskId, continuationId, reason: finalReason } });
         if (status === "delivered")
             noteConfirmedSend(updated.chatBinding);
@@ -1778,7 +1772,6 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                         { ...queued, status: "cancelled", settledAt: timestamp } : { ...queued, status: "queued" };
                 }) } };
         await persist(updated);
-        records.set(taskId, updated);
         emitContinuationState(updated);
     });
     const expireContinuation = (taskId, continuationId) => withMutation(async () => {
@@ -1800,13 +1793,13 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         await initialize();
         const resumable = [];
         const retired = [];
-        for (let record of records.values()) {
+        for (const original of records.values()) {
+            let record = structuredClone(original);
             const occurrence = record.schedule?.last;
             if (occurrence?.status === "queued" && occurrence.armId &&
                 (record.continuation?.continuationId !== occurrence.armId || !["armed", "delivering"].includes(record.continuation.status))) {
                 record = { ...record };
                 await persist(record);
-                records.set(record.taskId, record);
             }
             const continuation = record.continuation;
             if (!continuation || record.status !== "active")
@@ -1825,6 +1818,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
                 continue;
             }
             if (continuation.status === "armed" && Date.parse(continuation.expiresAt) <= now()) {
+                if (continuation.goalDirected)
+                    interruptGoalReview(record);
                 continuation.status = "expired";
                 continuation.reason = "ttl_expired";
                 record.updatedAt = iso(now());

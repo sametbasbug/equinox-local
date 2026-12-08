@@ -22,9 +22,10 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 
 - [x] Preserve completed exact scoped MCP request replay within existing TTL; never deduplicate independent requests by argument similarity.
 - [x] Await project-aware handler in error normalization; release failed PTY cleanup promise for retry; keep socket error handling through destroy.
-- [ ] Fresh Resume restart reconnection window and exact native instance propagation. Do not cancel valid recoverable transitions prematurely.
-- [ ] Task Capsule copy-on-write persistence for every mutation, including multi-record/restart paths; no live state promotion before durable write.
-- [ ] Goal Reviewer uncertain receipt retirement and restart reconciliation; validate complete steering prompt before reservation without unnecessarily shrinking user message limits.
+- [x] Fresh Resume restart reconnection window and exact native instance propagation. Do not cancel valid recoverable transitions prematurely.
+- [x] Task Capsule copy-on-write persistence for every mutation, including multi-record/restart paths; no live state promotion before durable write.
+- [x] Goal Reviewer uncertain receipt retirement and restart reconciliation.
+- [ ] Validate complete steering prompt before reservation without unnecessarily shrinking user message limits.
 - [ ] Remove unrelated Chrome MCP reviewer lookup delay while preserving reviewer admission when evidence arrives. Identify transport/provenance rather than treating every unknown request as reviewer.
 - [ ] Bounded owned backend shutdown; global command-history setting applied to all tabs; correct Windows Git/gh executable resolution; WebContents disposal checks and polling lifecycle; Peekaboo permission cache refresh/diagnostics; worker receipt retry/drop behavior with explicit failures; provider stop detection resilient to UI changes.
 - [ ] Review stale timers, quiet maps, native activity reporting, mutation lock waiter cleanup and platform path checks. Keep synchronization scoped to actual shared state.

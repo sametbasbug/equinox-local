@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
+import { inspectPrivateStatePath } from "./equinox-local-private-state.js";
 // The signed installer and updater validate the RESPONDING process identity,
 // not a public loopback port. Reuse the already-running authenticated CLI
 // socket and its fixed Control Center status operation; this is not another
@@ -13,7 +14,10 @@ export async function readEquinoxLocalPrivateStatus() {
         throw new Error("Unsupported private status platform.");
     const directory = equinoxLocalPlatformPaths({ platform }).stateRoot;
     const descriptorPath = path.join(directory, "cli-ipc.json");
-    const handle = await fs.open(descriptorPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const inspected = platform === "win32" ? await inspectPrivateStatePath(descriptorPath, { platform, type: "file" }) : null;
+    if (inspected && !inspected.safe)
+        throw new Error("Private status discovery file is not private.");
+    const handle = await fs.open(descriptorPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     let descriptor;
     try {
         const stat = await handle.stat();

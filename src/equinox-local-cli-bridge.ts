@@ -1,8 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { prepareEquinoxBrowserSocketDirectory } from "./equinox-browser-socket.js";
+import { inspectPrivateStatePath, protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
 
 type JsonRecord = Record<string, any>;
 type Dependencies = {
@@ -203,7 +204,12 @@ export function createEquinoxLocalCliBridge({stateRoot, platform = process.platf
   async function start() {
     if (server) throw new Error("CLI bridge is already started.");
     await fs.mkdir(stateRoot, {recursive: true, mode: 0o700});
+    if(platform==="win32"){
+      const state=await inspectPrivateStatePath(stateRoot,{platform,type:"directory"});
+      if(!state.safe)throw new Error("CLI discovery directory is not private.");
+    }
     const token = randomBytes(32).toString("hex");
+    const tokenBytes=Buffer.from(token,"hex");
     const endpoint = platform === "darwin"
       ? path.join(await prepareEquinoxBrowserSocketDirectory({namespace}), "cli.sock")
       : `\\\\.\\pipe\\equinox-local-cli-${randomBytes(16).toString("hex")}`;
@@ -240,7 +246,7 @@ export function createEquinoxLocalCliBridge({stateRoot, platform = process.platf
           let response: JsonRecord;
           try {
             const request = JSON.parse(input.slice(0, newline));
-            if (!request || typeof request !== "object" || Array.isArray(request) || request.token !== token) throw new Error("CLI request authentication failed.");
+            if (!request || typeof request !== "object" || Array.isArray(request) || typeof request.token!=="string" || !/^[a-f0-9]{64}$/u.test(request.token) || !timingSafeEqual(Buffer.from(request.token,"hex"),tokenBytes)) throw new Error("CLI request authentication failed.");
             if (request.action !== "control.request" && Buffer.byteLength(input.slice(0, newline), "utf8") > MAX_LEGACY_CLI_REQUEST_BYTES) {
               throw new Error("CLI request exceeds its original size limit.");
             }
@@ -261,9 +267,14 @@ export function createEquinoxLocalCliBridge({stateRoot, platform = process.platf
       if (platform === "darwin") await fs.chmod(endpoint, 0o600);
       const tempPath = `${discoveryPath}.${randomBytes(8).toString("hex")}.tmp`;
       try {
-        await fs.writeFile(tempPath, JSON.stringify({version: 1, endpoint, token, pid: process.pid}) + "\n", {mode: 0o600, flag: "wx"});
+        const handle=await fs.open(tempPath,"wx",0o600);
+        try {
+          // Protect the empty descriptor before writing a token; the private
+          // parent prevents substitution during protection and publication.
+          if(platform==="win32")await protectWindowsPrivateStatePath({target:tempPath,type:"file"});
+          await handle.writeFile(JSON.stringify({version:1,endpoint,token,pid:process.pid})+"\n");
+        } finally {await handle.close();}
         await fs.rename(tempPath, discoveryPath);
-        if (platform === "darwin") await fs.chmod(discoveryPath, 0o600);
       } finally {await fs.unlink(tempPath).catch(() => {});}
       socketPath = endpoint; session = token; server = instance;
     } catch (error) {await new Promise<void>((resolve) => instance.close(() => resolve())).catch(() => {}); throw error;}
