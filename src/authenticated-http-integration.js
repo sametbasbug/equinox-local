@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { readBoundedNormalFile, SAFE_FILE_ERROR_CODES, } from "./equinox-local-safe-file.js";
-import { sanitizeWorkflowOutput } from "./workflow-security.js";
+import { isSecretOutputField, sanitizeWorkflowOutput } from "./workflow-security.js";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
 import { inspectPrivateStatePath, protectWindowsPrivateStatePath, verifyWindowsPrivateStateAcl } from "./equinox-local-private-state.js";
 import { applyAuthenticatedHttpResponseBindings, createAuthenticatedHttpResponseReferenceStore, resolveAuthenticatedHttpResponseReferences, } from "./authenticated-http-response-references.js";
@@ -395,19 +395,22 @@ async function writeStore(store, { storePath = defaultAuthenticatedHttpStorePath
     }
     const temp = path.join(parent, `.equinox-auth-http-${process.pid}-${randomBytes(8).toString("hex")}.tmp`);
     try {
-        await fsImpl.writeFile(temp, payload, { flag: "wx", mode: 0o600 });
-        if (platform === "win32") {
-            await protectWindowsAcl({ target: temp, type: "file" });
-            await inspectWindowsPrivateFile(temp, { fsImpl, verifyWindowsAcl });
+        const handle = await fsImpl.open(temp, "wx", 0o600);
+        try {
+            if (platform === "win32") {
+                await protectWindowsAcl({ target: temp, type: "file" });
+                await inspectWindowsPrivateFile(temp, { fsImpl, verifyWindowsAcl });
+            }
+            await handle.writeFile(payload);
+            await handle.sync();
         }
+        finally {
+            await handle.close();
+        }
+        // The private temporary inode already has its required permissions.
         await fsImpl.rename(temp, storePath);
-        if (platform === "win32") {
-            await protectWindowsAcl({ target: storePath, type: "file" });
+        if (platform === "win32")
             await inspectWindowsPrivateFile(storePath, { fsImpl, verifyWindowsAcl });
-        }
-        else {
-            await fsImpl.chmod(storePath, 0o600);
-        }
     }
     catch (error) {
         await fsImpl.rm(temp, { force: true }).catch(() => { });
@@ -576,7 +579,7 @@ function redactJsonValueExact(value, secrets, depth = 0) {
     if (value && typeof value === "object") {
         const output = {};
         for (const [key, item] of Object.entries(value).slice(0, 10_000)) {
-            output[exactOnlyRedact(key, secrets)] = redactJsonValueExact(item, secrets, depth + 1);
+            Object.defineProperty(output, exactOnlyRedact(key, secrets), { value: redactJsonValueExact(item, secrets, depth + 1), enumerable: true, writable: true, configurable: true });
         }
         return output;
     }
@@ -592,7 +595,10 @@ function redactJsonValuePublic(value, secrets, depth = 0) {
     if (value && typeof value === "object") {
         const output = {};
         for (const [key, item] of Object.entries(value).slice(0, 10_000)) {
-            output[publicRedact(key, secrets)] = redactJsonValuePublic(item, secrets, depth + 1);
+            // Public output must not lose the parent key context. Keep opaque
+            // response references scoped to the same profile for legitimate API
+            // chaining, but never expose credential-shaped values to the agent.
+            Object.defineProperty(output, publicRedact(key, secrets), { value: isSecretOutputField(key) ? "[REDACTED]" : redactJsonValuePublic(item, secrets, depth + 1), enumerable: true, writable: true, configurable: true });
         }
         return output;
     }

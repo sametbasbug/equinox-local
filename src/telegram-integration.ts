@@ -1028,7 +1028,6 @@ export async function downloadTelegramAttachment({
       if ((error as TelegramError)?.code !== "ENOENT") throw error;
     }
     await fsImpl.rename(temp, target);
-    await fsImpl.chmod(target, 0o600);
   } catch (error) {
     await fsImpl.rm(temp, { force: true }).catch(() => {});
     throw error;

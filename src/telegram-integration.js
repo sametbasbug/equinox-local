@@ -1004,7 +1004,6 @@ export async function downloadTelegramAttachment({ updateId, attachment, credent
                 throw error;
         }
         await fsImpl.rename(temp, target);
-        await fsImpl.chmod(target, 0o600);
     }
     catch (error) {
         await fsImpl.rm(temp, { force: true }).catch(() => { });

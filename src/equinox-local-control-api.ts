@@ -1,4 +1,5 @@
 import path from "node:path";
+import { sanitizeWorkflowOutput } from "./workflow-security.js";
 
 import { EQUINOX_LOCAL_CONFIG_ERROR_CODES } from "./equinox-local-config.js";
 import { TASK_CAPSULE_ERROR_CODES } from "./task-capsule-store.js";
@@ -58,14 +59,14 @@ const CONTROL_CENTER_BACKGROUND_REFRESH_PATHS = new Set([
 ]);
 
 function redactErrorMessage(value:unknown):string {
-  return String(value ?? "")
+  return sanitizeWorkflowOutput(value)
     .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/giu, "Bearer [REDACTED]")
     .replace(
       /\b(authorization|token|secret|password|api[_-]?key|credential(?:token)?)\s*[:=]\s*[^\s,;]+/giu,
       "$1=[REDACTED]",
     )
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/gu, "[REDACTED_GITHUB_SECRET]")
-    .replace(/\b\d{6,}:[A-Za-z0-9_-]{20,}\b/gu, "[REDACTED_TELEGRAM_TOKEN]")
+    .replace(/\b\d{5,}:[A-Za-z0-9_-]{20,}\b/gu, "[REDACTED_TELEGRAM_TOKEN]")
     .replace(
       /(?:\/Users\/|\/private\/var\/folders\/|\/var\/folders\/|\/tmp\/)[^\s"'`;,]*/gu,
       "[REDACTED_PATH]",

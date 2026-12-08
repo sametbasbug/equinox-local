@@ -530,8 +530,10 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     // Keep update awareness alive when Control Center is closed. All checks are
     // bounded, informational and use the existing verified update channels.
     const automaticUpdateCheck = () => { void checkInstalledChannelForUpdates().catch(() => { }); };
-    setTimeout(automaticUpdateCheck, 5_000).unref?.();
-    setInterval(automaticUpdateCheck, 6 * 60 * 60_000).unref?.();
+    const initialUpdateTimer = setTimeout(automaticUpdateCheck, 5_000);
+    initialUpdateTimer.unref?.();
+    const automaticUpdateTimer = setInterval(automaticUpdateCheck, 6 * 60 * 60_000);
+    automaticUpdateTimer.unref?.();
     const getCombinedUpdateStatus = async () => Object.freeze({
         ...equinoxLocalUpdateCoordinator.snapshot(),
         mainNotice: equinoxMainChannelNotice.snapshot(),
@@ -983,13 +985,13 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     });
     async function runGitWithCode(args, timeoutMs = 30_000, cwd = getActiveProjectRoot()) {
         try {
-            const { stdout = "", stderr = "" } = await execFile("/usr/bin/git", args, {
+            const { stdout = "", stderr = "" } = await execFile(platform === "win32" ? equinoxLocalInstallation.gitPath ?? "git.exe" : "/usr/bin/git", args, {
                 cwd,
                 timeout: timeoutMs,
                 maxBuffer: 4 * 1024 * 1024,
                 env: {
                     ...process.env,
-                    PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                    ...(platform === "win32" ? {} : { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" }),
                     GIT_TERMINAL_PROMPT: "0",
                     LC_ALL: "C",
                 },
@@ -1028,6 +1030,11 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         }
     }
     async function resolveGhBinary() {
+        if (platform === "win32") {
+            // Use the installed CLI on the user's ordinary executable search path.
+            // The spawn call receives argv, never a shell command.
+            return "gh.exe";
+        }
         const candidates = [
             "/opt/homebrew/bin/gh",
             "/usr/local/bin/gh",
@@ -1052,7 +1059,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 cwd: getActiveProjectRoot(),
                 env: {
                     ...process.env,
-                    PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                    ...(platform === "win32" ? {} : { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" }),
                     GH_PROMPT_DISABLED: "1",
                     GH_NO_UPDATE_NOTIFIER: "1",
                     NO_COLOR: "1",
@@ -1596,7 +1603,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     // Reuse the Browser observer poll for queued steering even when Control Center
     // is closed. Each controller owns its work and suppresses overlapping polls.
     let turnBudgetObservationBusy = false;
-    setInterval(() => {
+    const turnBudgetObservationTimer = setInterval(() => {
         void autoContinueController.pollSteering().catch(() => { });
         if (turnBudgetObservationBusy)
             return;
@@ -1609,7 +1616,8 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         })().catch(() => { }).finally(() => {
             turnBudgetObservationBusy = false;
         });
-    }, 3_000).unref?.();
+    }, 3_000);
+    turnBudgetObservationTimer.unref?.();
     const taskScheduleController = createTaskScheduleController({
         store: taskCapsuleStore, isPaused: () => agentControl.snapshot().paused,
         withTaskLock: (taskId, action) => withMutationLocks(["agent-control", "task:" + taskId], action),
@@ -1787,7 +1795,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         },
         getAgentActivity: async () => {
             const budget = await turnBudgetController.refreshSnapshot();
-            return { working: budget?.active?.source === "browser", startedAt: budget?.active?.startedAt ?? null };
+            return { working: budget?.active?.source === "browser" || budget?.active?.source === "native", startedAt: budget?.active?.startedAt ?? null };
         },
         sendTyping: () => sendTelegramTyping(),
         pauseAgent: () => pauseAgentForHuman("telegram_emergency_stop"),
@@ -3598,6 +3606,9 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         return localShutdownPromise ??= Promise.resolve().then(() => closeLocalResources(reason));
     }
     async function closeLocalResources(reason) {
+        clearTimeout(initialUpdateTimer);
+        clearInterval(automaticUpdateTimer);
+        clearInterval(turnBudgetObservationTimer);
         await httpIngress?.close();
         nativeChatChannel.close();
         await withMutationLocks(["plugins"], () => pluginCatalog.shutdown()).catch(() => { });

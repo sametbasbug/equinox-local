@@ -3120,7 +3120,7 @@ type WorkerRuntime = {
   reload(): void;
   lastError?: { message?: string };
   connectNative(hostName: string): NativeMessagingPort;
-  onMessage?: { addListener(listener: (message: unknown, sender: { id?: string; tab?: WorkerTab; url?: string }, sendResponse: (payload: unknown) => void) => boolean | void): void };
+  onMessage?: { addListener(listener: (message: unknown, sender: { id?: string; tab?: WorkerTab; url?: string; frameId?: number }, sendResponse: (payload: unknown) => void) => boolean | void): void };
   onStartup: { addListener(listener: () => void): void };
   onInstalled: { addListener(listener: () => void): void };
 };
@@ -10167,7 +10167,7 @@ type WorkerPopupMessage = {
 function isWorkerPopupMessage(value: unknown): value is WorkerPopupMessage {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
-function isTrustedPopupSender(sender: { id?: string; tab?: WorkerTab; url?: string } | null | undefined): boolean {
+function isTrustedPopupSender(sender: { id?: string; tab?: WorkerTab; url?: string; frameId?: number } | null | undefined): boolean {
   const extensionId = workerRuntime().id;
   return typeof extensionId === "string" && extensionId.length > 0
     && sender?.id === extensionId
@@ -10187,7 +10187,7 @@ workerRuntime().onMessage?.addListener((message, sender, sendResponse) => {
         // A content script must not repopulate stale observer state after
         // Chrome has started leaving the committed conversation.
         && !(typeof sender.tab?.pendingUrl === "string" && sender.tab.pendingUrl.length > 0)
-        && (sender.url == null || frameIdentity?.canonicalUrl === tabIdentity.canonicalUrl)) {
+        && sender.frameId === 0 && typeof sender.url === "string" && frameIdentity?.canonicalUrl === tabIdentity.canonicalUrl) {
       rememberChatGptContinuationState(tabId, tabUrl, message.state);
     }
     sendResponse?.({ ok: true });

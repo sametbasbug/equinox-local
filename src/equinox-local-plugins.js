@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
+import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName } from "./equinox-local-agent-path-policy.js";
 import { randomUUID } from "node:crypto";
 import { BRAIN_RELEASE, brainVersionCompatible, brainUpdateAvailable, checkLatestBrainVersion, runBrainUpdate, installBrainVault, prepareBrainEngine, runBrainMemory, brainEngineDiagnostics, startBrainWebView } from "./equinox-local-brain-install.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
@@ -10,7 +12,7 @@ function invalid(message) { return Object.assign(new Error(message), { statusCod
 function validPath(value) {
     return typeof value === "string" && value.length <= 1024 && path.isAbsolute(value) && path.parse(value).root !== value && !/[\u0000-\u001f\u007f]/u.test(value);
 }
-async function inspectVault(vault) {
+async function inspectVault(vault, stateRoot) {
     // Registration is read-only: selecting a vault does not execute its Python,
     // change its hook configuration, or add it to agent filesystem permissions.
     try {
@@ -27,10 +29,22 @@ async function inspectVault(vault) {
         const version = stamp.trim();
         if (!VERSION.test(version) || !version.startsWith("3.") || pin.schema !== 1 || !validPath(pin.state))
             throw new Error("invalid V3 metadata");
-        const relative = path.relative(canonical, path.resolve(pin.state));
-        if (!relative || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative)))
-            throw new Error("state inside vault");
-        return { vault: canonical, version, indexState: path.resolve(pin.state) };
+        const indexState = await fs.realpath(pin.state);
+        if (path.relative(indexState, path.resolve(pin.state)) !== "" || !(await fs.lstat(indexState)).isDirectory())
+            throw new Error("redirected index");
+        const managed = await fs.realpath(stateRoot);
+        const inside = (root, target) => {
+            const relative = path.relative(root, target);
+            return relative === "" || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative));
+        };
+        const protectedPath = createProtectedAgentPathChecker(os.homedir());
+        for (const candidate of [canonical, indexState]) {
+            if (hasUnsafeWindowsPathSegment(candidate) || protectedPath(candidate) || inside(managed, candidate) || inside(candidate, managed) || candidate.slice(path.parse(candidate).root.length).split(path.sep).some(isSensitiveAgentName))
+                throw new Error("protected storage target");
+        }
+        if (inside(canonical, indexState) || inside(indexState, canonical))
+            throw new Error("overlapping vault and index");
+        return { vault: canonical, version, indexState };
     }
     catch {
         throw invalid("Select an installed Avenox Beyin V3 vault containing beyin.py and its installation metadata.");
@@ -84,7 +98,7 @@ export function createPluginCatalog(stateRoot) {
             return { brain: null, offeredVersion: BRAIN_RELEASE.version, updateAvailable: false };
         const base = { vault: brain.vault, version: brain.version, searchEnabled: brain.searchEnabled === true, writeEnabled: brain.writeEnabled === true, lifecycleEnabled: brain.lifecycleEnabled === true, browserLifecycleEnabled: brain.browserLifecycleEnabled === true, webRunning: webView?.running() === true };
         try {
-            const actual = await inspectVault(brain.vault);
+            const actual = await inspectVault(brain.vault, stateRoot);
             return { brain: { ...base, version: actual.version, available: true, searchCompatible: brainVersionCompatible(actual.version) && (!brain.searchEnabled || actual.indexState === brain.indexState) }, offeredVersion: BRAIN_RELEASE.version, updateAvailable: brainUpdateAvailable(actual.version) };
         }
         catch {
@@ -92,7 +106,7 @@ export function createPluginCatalog(stateRoot) {
         }
     }
     async function engineConnection(brain, forUpdate = false) {
-        const actual = await inspectVault(brain.vault);
+        const actual = await inspectVault(brain.vault, stateRoot);
         if (!forUpdate && !brainVersionCompatible(actual.version))
             throw invalid("This vault version has not been reviewed for the current Brain engine. The connected vault has not been changed.");
         const canonicalState = await fs.realpath(actual.indexState).catch(() => null);
@@ -108,7 +122,7 @@ export function createPluginCatalog(stateRoot) {
         const result = await runBrainMemory(stateRoot, { action: "sync", ...connection });
         if (!["succeeded", "degraded"].includes(result.status))
             throw invalid("The Brain index could not be refreshed.");
-        return { vault: brain.vault, version: (await inspectVault(brain.vault)).version, searchEnabled: true, indexState: connection.state };
+        return { vault: brain.vault, version: (await inspectVault(brain.vault, stateRoot)).version, searchEnabled: true, indexState: connection.state };
     }
     async function registerBrain(metadata, enableMemory) {
         const linked = { vault: metadata.vault, version: metadata.version, searchEnabled: false };
@@ -139,7 +153,7 @@ export function createPluginCatalog(stateRoot) {
                 throw invalid("Choose an absolute vault folder.");
             if (await read())
                 throw invalid("Disconnect the current vault before connecting another.");
-            const brain = await inspectVault(value);
+            const brain = await inspectVault(value, stateRoot);
             return registerBrain(brain, enableMemory);
         }, async install(value, enableMemory = false) {
             if (typeof enableMemory !== "boolean")
@@ -149,7 +163,7 @@ export function createPluginCatalog(stateRoot) {
             if (await read())
                 throw invalid("Disconnect the current vault before installing another.");
             await installBrainVault(value, stateRoot);
-            const brain = await inspectVault(value);
+            const brain = await inspectVault(value, stateRoot);
             if (brain.version !== BRAIN_RELEASE.version)
                 throw invalid("Installed vault version could not be confirmed.");
             return registerBrain(brain, enableMemory);
@@ -158,7 +172,7 @@ export function createPluginCatalog(stateRoot) {
             const brain = await read();
             if (!brain)
                 throw invalid("Connect a memory vault first.");
-            const actual = await inspectVault(brain.vault);
+            const actual = await inspectVault(brain.vault, stateRoot);
             const upstreamVersion = await checkLatestBrainVersion();
             if (!brainUpdateAvailable(actual.version))
                 return { plugins: await status(), report: null, planId: null, upstreamVersion };
@@ -179,7 +193,7 @@ export function createPluginCatalog(stateRoot) {
             const brain = await read();
             if (!brain)
                 throw invalid("Connect a memory vault first.");
-            const actual = await inspectVault(brain.vault), connection = await engineConnection(brain, true);
+            const actual = await inspectVault(brain.vault, stateRoot), connection = await engineConnection(brain, true);
             if (actual.version !== planned.version || connection.vault !== planned.vault || connection.state !== planned.state)
                 throw invalid("The connected Brain changed. Review the update again.");
             const current = await runBrainUpdate(stateRoot, connection, true);
@@ -187,7 +201,7 @@ export function createPluginCatalog(stateRoot) {
                 throw invalid("The update plan changed. Review it again.");
             await stopWeb();
             const result = await runBrainUpdate(stateRoot, connection, false);
-            const after = await inspectVault(brain.vault);
+            const after = await inspectVault(brain.vault, stateRoot);
             if (after.version !== BRAIN_RELEASE.version || after.indexState !== planned.state || after.vault !== planned.vault || !["updated", "noop"].includes(result.status))
                 throw invalid("Brain update needs attention. Check upstream doctor before retrying.");
             // Preserve every existing permission and exact state binding; never enable

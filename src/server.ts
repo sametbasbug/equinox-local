@@ -750,8 +750,8 @@ const checkInstalledChannelForUpdates = async ({ force = false } = {}) => {
 // Keep update awareness alive when Control Center is closed. All checks are
 // bounded, informational and use the existing verified update channels.
 const automaticUpdateCheck = () => { void checkInstalledChannelForUpdates().catch(() => {}); };
-setTimeout(automaticUpdateCheck, 5_000).unref?.();
-setInterval(automaticUpdateCheck, 6 * 60 * 60_000).unref?.();
+const initialUpdateTimer=setTimeout(automaticUpdateCheck,5_000);initialUpdateTimer.unref?.();
+const automaticUpdateTimer=setInterval(automaticUpdateCheck,6*60*60_000);automaticUpdateTimer.unref?.();
 const getCombinedUpdateStatus = async () => Object.freeze({
   ...equinoxLocalUpdateCoordinator.snapshot(),
   mainNotice: equinoxMainChannelNotice.snapshot(),
@@ -1315,7 +1315,7 @@ async function runGitWithCode(
   try {
     const { stdout = "", stderr = "" } =
       await execFile(
-        "/usr/bin/git",
+        platform==="win32"?equinoxLocalInstallation.gitPath??"git.exe":"/usr/bin/git",
         args,
         {
           cwd,
@@ -1323,8 +1323,7 @@ async function runGitWithCode(
           maxBuffer: 4 * 1024 * 1024,
           env: {
             ...process.env,
-            PATH:
-              "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+            ...(platform==="win32"?{}:{PATH:"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}),
             GIT_TERMINAL_PROMPT: "0",
             LC_ALL: "C",
           },
@@ -1375,6 +1374,11 @@ async function runGitWithCode(
 }
 
 async function resolveGhBinary() {
+  if(platform==="win32"){
+    // Use the installed CLI on the user's ordinary executable search path.
+    // The spawn call receives argv, never a shell command.
+    return "gh.exe";
+  }
   const candidates = [
     "/opt/homebrew/bin/gh",
     "/usr/local/bin/gh",
@@ -1414,8 +1418,7 @@ async function runGhWithCode(
         cwd: getActiveProjectRoot(),
         env: {
           ...process.env,
-          PATH:
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+          ...(platform==="win32"?{}:{PATH:"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}),
           GH_PROMPT_DISABLED: "1",
           GH_NO_UPDATE_NOTIFIER: "1",
           NO_COLOR: "1",
@@ -2070,7 +2073,7 @@ const autoContinueController:RuntimeBoundary = createAutoContinueController({
 // Reuse the Browser observer poll for queued steering even when Control Center
 // is closed. Each controller owns its work and suppresses overlapping polls.
 let turnBudgetObservationBusy = false;
-setInterval(() => {
+const turnBudgetObservationTimer=setInterval(() => {
   void autoContinueController.pollSteering().catch(() => {});
   if (turnBudgetObservationBusy) return;
   turnBudgetObservationBusy = true;
@@ -2080,7 +2083,7 @@ setInterval(() => {
   })().catch(() => {}).finally(() => {
     turnBudgetObservationBusy = false;
   });
-}, 3_000).unref?.();
+}, 3_000);turnBudgetObservationTimer.unref?.();
 
 const taskScheduleController=createTaskScheduleController({
   store:taskCapsuleStore,isPaused:()=>agentControl.snapshot().paused,
@@ -2246,7 +2249,7 @@ const telegramTaskInboxController:RuntimeBoundary = createTelegramTaskInboxContr
   },
   getAgentActivity: async () => {
     const budget = await turnBudgetController.refreshSnapshot();
-    return { working: budget?.active?.source === "browser", startedAt: budget?.active?.startedAt ?? null };
+    return { working: budget?.active?.source === "browser"||budget?.active?.source==="native", startedAt: budget?.active?.startedAt ?? null };
   },
   sendTyping: () => sendTelegramTyping(),
   pauseAgent: () => pauseAgentForHuman("telegram_emergency_stop"),
@@ -3996,6 +3999,7 @@ function shutdownLocalResources({ reason = "api" } = {}):Promise<void> {
 }
 
 async function closeLocalResources(reason:string) {
+  clearTimeout(initialUpdateTimer);clearInterval(automaticUpdateTimer);clearInterval(turnBudgetObservationTimer);
   await httpIngress?.close();
   nativeChatChannel.close();
   await withMutationLocks(["plugins"],()=>pluginCatalog.shutdown()).catch(()=>{});

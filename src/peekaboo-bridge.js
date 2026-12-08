@@ -695,7 +695,8 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
     };
     const readPermissions = async (refresh = false) => {
         const timestamp = now();
-        if (!refresh && permissionCache) {
+        // Permission grants can change while the helper remains connected.
+        if (!refresh && permissionCache && timestamp - permissionCache.fetchedAt < 15_000) {
             return permissionCache;
         }
         await listTools();
@@ -884,6 +885,7 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         get reconnectCount() {
             return reconnectCount;
         },
+        get unexpectedCloseCount() { return unexpectedCloseCount; },
         listTools,
         callTool,
         status,

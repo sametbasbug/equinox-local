@@ -9670,7 +9670,7 @@ workerRuntime().onMessage?.addListener((message, sender, sendResponse) => {
             // A content script must not repopulate stale observer state after
             // Chrome has started leaving the committed conversation.
             && !(typeof sender.tab?.pendingUrl === "string" && sender.tab.pendingUrl.length > 0)
-            && (sender.url == null || frameIdentity?.canonicalUrl === tabIdentity.canonicalUrl)) {
+            && sender.frameId === 0 && typeof sender.url === "string" && frameIdentity?.canonicalUrl === tabIdentity.canonicalUrl) {
             rememberChatGptContinuationState(tabId, tabUrl, message.state);
         }
         sendResponse?.({ ok: true });
