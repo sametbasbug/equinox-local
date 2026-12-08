@@ -1340,7 +1340,7 @@ ipcMain.on("equinox-shell:language-snapshot", (event) => {
 });
 
 if (process.versions.electron !== expectedElectron || !process.versions.node.startsWith("26.")) {
-  throw new Error("Equinox Local requires the pinned Electron 46 alpha.10 with Node 26.");
+  throw new Error("Equinox Local requires its pinned Electron 46 runtime with Node 26.");
 }
 if (installerProfile) {
   // Finite installer-only maintenance. No single-instance handoff, UI, socket,
