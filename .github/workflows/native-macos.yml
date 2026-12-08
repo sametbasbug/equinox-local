@@ -18,8 +18,8 @@ concurrency:
 jobs:
   native:
     name: native (${{ matrix.language }})
-    runs-on: macos-15
-    timeout-minutes: 10
+    runs-on: ${{ matrix.language == 'swift' && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: ${{ matrix.language == 'swift' && 20 || 10 }}
     strategy:
       fail-fast: false
       matrix:
@@ -69,13 +69,13 @@ jobs:
       - name: Compile Swift source for security analysis
         if: matrix.language == 'swift' && github.event.repository.private == false
         shell: bash
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           # Recompile all product Swift source; reuse only imported SDK modules.
-          "$NATIVE_SWIFTC" -swift-version 5 -parse-as-library -Onone -sdk "$NATIVE_SDK" \
+          "$NATIVE_SWIFTC" -v -c -swift-version 5 -parse-as-library -Onone -sdk "$NATIVE_SDK" \
             -module-cache-path "$RUNNER_TEMP/swift-sdk-modules" -target "$(uname -m)-apple-macos13.0" \
-            native/macos/equinox-local-window-capture.swift -o "$RUNNER_TEMP/equinox-local-window-capture-analysis"
+            native/macos/equinox-local-window-capture.swift -o "$RUNNER_TEMP/equinox-local-window-capture-analysis.o"
       - uses: github/codeql-action/analyze@v4.39.5
         if: github.event.repository.private == false
         with:
