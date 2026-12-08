@@ -4,6 +4,8 @@ Equinox Local uses **one public, production-signed Main installation/update path
 
 > This guide documents the **current public signed-native Main path**. Older Stable, managed-source, A/B migration, and rollback machinery described in historical commits or older release notes is not an alternative installation method. For design decisions and migration history, see [the consolidation plan](plans/one-main-one-installer-one-repo.md).
 
+The current runtime does not invoke the retired Stable or Git-based managed A/B updater. Older managed installations migrate by running the current signed external Main installer; their historical on-disk formats and recovery evidence must not be confused with an active update channel. Ordinary non-Factory developer source discovery is informational only.
+
 ## Install or repair
 
 The same public installer handles fresh installation, reinstall/repair and Control Center **Update**. Run as your own signed-in OS user, **not as root or Administrator**.

@@ -19,7 +19,8 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 - [ ] Other: close descriptor/path permission races and FIFO blocking; redact secret fields and known credential patterns without masking ordinary paths; verify Brain index target against protected state roots (external volumes remain valid); review auth partition permissions, external link loopback policy and top-level extension sender validation.
 
 - [x] Public HTTP JSON redaction retains field context; opaque response references remain scoped. Brain vault/index protected path checks, auth-header permission policy, top-frame continuation sender and explicit local-link checks.
-- [ ] Finish IPC reader/named-pipe checks and remaining settings-file descriptor/race review; Windows device verification pending.
+- [x] Atomically publish web-import settings without post-rename chmod; reject redirected settings and bound reads. Verify Brain ancestor overlap without changing ordinary agent path access. CLI reads validate bounded descriptor identity and expected endpoints; Windows CLI/status readers invoke the existing ACL verifier. Desktop reads verify file identity and size without extra hot-path subprocesses.
+- [ ] Validate Windows ACL migration and desktop discovery trust, finish browser named-pipe authentication and test on Windows. Do not claim installed verification until actual device checks pass.
 
 ## Phase 2: Runtime correctness and speed
 
@@ -33,11 +34,13 @@ Baseline: Main `1e0fbad` (8.0.0). This is a corrective maintenance plan, not a f
 - [ ] For reviewer-restricted operations during an active advisory review, investigate exact request provenance; the shared HTTP transport does not identify an unobserved request as Chrome or native. Retain the existing bounded evidence window until that distinction is reliable.
 - [x] Implement bounded owned backend shutdown; global command-history setting applied to all tabs; correct Windows Git/gh executable resolution; WebContents disposal checks and polling lifecycle; Peekaboo permission cache refresh/diagnostics; worker receipt retry/drop behavior with explicit failures; semantic provider stop detection with the existing geometry fallback. Installed UI validation remains pending.
 - [x] Fix shutdown timers, native activity reporting, process wait timers and abandoned mutation path lock reservations; validate metadata reads through the existing bounded safe reader.
-- [ ] Finish native-tool-activity trailing-slash/retry lifecycle and quiet-map cleanup audit.
+- [x] Normalize native-tool-activity route suffixes and cancel bounded retry timers on terminal replies.
+- [ ] Finish remaining quiet-map / view lifecycle review.
 
 ## Phase 3: Retired code and maintenance
 
-- [ ] Trace runtime, packaging, installer, recovery and CLI reachability before removing unused modules and retired Stable/A/B updater, Guardian/WPF, AppKit and workflow execution paths. Preserve necessary signed installed-state audit, ownership helpers, supported legacy settings/data migration and uninstall. Remove obsolete routes and no-op callbacks only with verified callers.
+- [x] Remove current runtime and UI Stable/A/B execution paths and six unreferenced/retired coordinator modules. Keep read-only ordinary developer source discovery; old managed layouts must migrate through the maintained signed installer. Replace retired workflow execution with a historical archive retaining diagnosis, owned-process cleanup and terminal-record retention.
+- [ ] Trace remaining release/diagnostic entrypoints and native packaging before removing additional retired Stable/A/B, Guardian/WPF and AppKit code. Preserve necessary signed installed-state audit, ownership helpers, supported legacy settings/data migration and uninstall. Remove obsolete routes and no-op callbacks only with verified callers.
 - [x] Remove duplicated last-wins translation declarations and unused direct fast-uri dependency (SDK transitive dependency retained), unify Zod imports, pin Electron and PTY prereleases. Retain @types/debug, which is required by the Electron signing declarations in a clean dependency install.
 - [ ] Address unsafe boundary types and extension strict optional/indexed-access findings. Split oversized files by meaningful ownership where this simplifies maintenance; no wholesale cosmetic rewrite or arbitrary line-count goal.
 
