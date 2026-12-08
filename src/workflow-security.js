@@ -35,7 +35,7 @@ export function buildSafeWorkflowEnvironment(baseEnvironment = process.env) {
 // token_count, authorization_status or public_key.
 export function isSecretOutputField(key) {
     const normalized = key.replace(/([a-z0-9])([A-Z])/gu, "$1_$2").toLowerCase().replace(/[.-]/gu, "_");
-    return /^(?:(?:access|refresh|id|auth|bearer|session|bot|github|api|oauth)_?token|token|client_?secret|secret|password|passwd|credential(?:s|_?token)?|authorization|api_?key|private_?key|secret_?access_?key|aws_?secret_?access_?key)$/u.test(normalized);
+    return /^(?:(?:access|refresh|id|auth|bearer|session|bot|github|api|oauth)_?token|token|client_?secret|secret_?key|signing_?secret|webhook_?secret|jwt|cookie|set_?cookie|secret|password|passwd|credential(?:s|_?token)?|authorization|api_?key|private_?key|secret_?access_?key|aws_?secret_?access_?key)$/u.test(normalized);
 }
 export function sanitizeWorkflowOutput(rawValue) {
     let value = String(rawValue ?? "");

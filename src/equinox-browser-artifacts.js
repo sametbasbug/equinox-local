@@ -186,6 +186,8 @@ export function decodeScreenshotPng(data) {
     const encoded = String(data || "");
     if (!encoded)
         throw new Error("Equinox Browser boş screenshot verisi döndürdü.");
+    if (encoded.length > Math.ceil(MAX_SCREENSHOT_PNG_BYTES / 3) * 4)
+        throw new Error("Screenshot PNG encoded size exceeds the capture limit.");
     const buffer = Buffer.from(encoded, "base64");
     if (buffer.length === 0 || buffer.length > MAX_SCREENSHOT_PNG_BYTES) {
         throw new Error(`Screenshot PNG ${MAX_SCREENSHOT_PNG_BYTES / 1024 / 1024} MB güvenlik sınırını aşıyor.`);

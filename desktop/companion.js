@@ -183,10 +183,21 @@ export function createCompanionController(options) {
             contents.on("render-process-gone", () => fail(surface, window));
             contents.on("did-fail-load", (_event, _code, _description, _url, mainFrame) => { if (mainFrame)
                 fail(surface, window); });
-            window.on("closed", () => { if (windows.get(surface) === window) {
-                ready.delete(surface);
-                windows.delete(surface);
-            } });
+            window.on("closed", () => {
+                if (windows.get(surface) === window) {
+                    ready.delete(surface);
+                    windows.delete(surface);
+                    if (surface === "pet" && !disposed) {
+                        visible = false;
+                        drag = null;
+                        actionsRequested = false;
+                        hidePopups();
+                        notify();
+                    }
+                    else if (surface === "actions")
+                        actionsRequested = false;
+                }
+            });
             window.on("close", event => {
                 if (!disposed) {
                     event.preventDefault();
