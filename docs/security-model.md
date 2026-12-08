@@ -39,6 +39,9 @@ The native Electron Control Center is served from the packaged `equinox://contro
 
 ## Browser boundary
 
+Windows Browser IPC uses a random per-launch pipe endpoint and a 256-bit secret in a current-user/System ACL-protected discovery descriptor. Fresh nonces and direction-separated HMAC proofs authenticate both endpoints before extension data is forwarded. The runtime rejects unauthenticated connections within a bounded handshake window. This is an application-level current-user trust boundary; it does not assert that Node's operating-system pipe DACL was replaced. Desktop CLI descriptor access additionally verifies the ACL through the already-admitted native helper, caching only the exact file identity for a short interval.
+
+
 Equinox Browser is the required product browser transport. Agent Browser is the isolated default context and Your Browser is explicit personal Chrome; the two contexts never silently fall back to each other. Fresh managed Setup requires the Your Browser context to be connected, consented and enabled before onboarding can complete. After the durable first-run completion milestone is written, a later Browser outage is surfaced as an attention state rather than relocking Control Center.
 
 A fresh extension install keeps automation off until the user accepts the current browser-data disclosure. Turning control off causes browser automation commands to be rejected; the local settings channel may remain connected so status/settings stay manageable.

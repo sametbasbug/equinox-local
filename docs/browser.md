@@ -51,7 +51,7 @@ Agent
                       -> Agent Browser tab OR Your Browser tab
 ```
 
-The transport endpoint belongs to the signed-in user: a private Unix socket on macOS or a scoped named pipe on Windows. The bridge authenticates the expected native-host origin and extension identity before routing commands.
+The transport endpoint belongs to the signed-in user: a private Unix socket on macOS or a randomized per-runtime named pipe on Windows. Windows native hosts discover the session through a private current-user ACL-protected descriptor and perform mutual HMAC challenge-response before forwarding extension traffic; the session secret never travels over the pipe. The bridge authenticates the expected native-host origin and extension identity before routing commands.
 
 ## Chrome Web Store updates
 

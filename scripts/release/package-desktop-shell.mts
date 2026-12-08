@@ -14,6 +14,7 @@ const execFile = promisify(execFileCallback);
 const TARGETS = new Set(["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"]);
 const SHELL_ASSETS = Object.freeze([
   "THIRD_PARTY_NOTICES.md", "licenses/chat-on-steroids.txt",
+  "src/equinox-local-control-routes.mjs",
   "desktop/companion.html", "desktop/companion.css",
   "app/EquinoxLocal.png", "app/EquinoxLocalMenuBar.png", "app/EquinoxCompanionNyx.webp",
   "app/EquinoxCompanionHemera.webp", "app/EquinoxCompanionAsteria.webp", "app/EquinoxCompanionSelene.webp",

@@ -552,7 +552,7 @@ function chatGptResumeRoute(tabOrUrl) {
     if (parsed.protocol !== "https:" || parsed.hostname !== "chatgpt.com")
         return null;
     const parts = parsed.pathname.split("/").filter(Boolean);
-    const conversationIdValid = (value) => /^[A-Za-z0-9-]{8,160}$/u.test(String(value || ""));
+    const conversationIdValid = (value) => typeof value === "string" && /^[A-Za-z0-9-]{8,160}$/u.test(value);
     if (parts.length === 2 && parts[0] === "c" && conversationIdValid(parts[1])) {
         return Object.freeze({
             scopeKind: "root",
@@ -565,7 +565,7 @@ function chatGptResumeRoute(tabOrUrl) {
     if (parts.length === 4 && parts[0] === "g" && parts[2] === "c" && conversationIdValid(parts[3])) {
         const scopeToken = String(parts[1] || "");
         const projectMatch = /^(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?$/u.exec(scopeToken);
-        if (!projectMatch)
+        if (!projectMatch?.[1])
             return null;
         const projectId = projectMatch[1];
         return Object.freeze({
@@ -597,7 +597,7 @@ function chatGptFreshHomeRoute(tabOrUrl) {
     if (parts.length !== 3 || parts[0] !== "g" || parts[2] !== "project")
         return null;
     const projectMatch = /^(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?$/u.exec(String(parts[1] || ""));
-    if (!projectMatch)
+    if (!projectMatch?.[1])
         return null;
     return Object.freeze({
         scopeKind: "project",
@@ -680,7 +680,10 @@ async function updateFreshChatResumeReceipt(resumeId, patch) {
         const index = current.findIndex((item) => item?.resumeId === resumeId);
         if (index < 0)
             throw new Error("Fresh Chat Resume receipt is missing.");
-        const receipt = { ...current[index], ...patch, updatedAt: new Date().toISOString() };
+        const previous = current[index];
+        if (!previous)
+            throw new Error("Fresh Chat Resume receipt is missing.");
+        const receipt = { ...previous, ...patch, updatedAt: new Date().toISOString() };
         const next = [...current];
         next[index] = receipt;
         await workerStorageLocal().set({ [FRESH_CHAT_RESUME_RECEIPTS_STORAGE_KEY]: next });
@@ -4239,7 +4242,7 @@ function selectSnapshotFrames(frames, { mainFrameId, pageKind, rootTarget = null
         const ranked = selected
             .map((frame) => ({ frame, score: snapshotFrameRelevance(frame, mainFrameId, pageKind || "") }))
             .sort((a, b) => b.score - a.score);
-        selected = ranked.length ? [ranked[0].frame] : [];
+        selected = ranked[0] ? [ranked[0].frame] : [];
     }
     if (excludeAuxiliaryFrames)
         selected = selected.filter((frame) => !isAuxiliaryFrame(frame));
@@ -4327,7 +4330,10 @@ function coalesceReadableInlineElements(elements) {
             (previous.coalescedInlineCount || 1) < 4) {
             previous.name = `${previous.name} ${element.name}`.replace(/\s+/gu, " ").trim().slice(0, 320);
             previous.coalescedInlineCount = (previous.coalescedInlineCount || 1) + 1;
-            previous.axOrder = element.axOrder;
+            if (element.axOrder === undefined)
+                delete previous.axOrder;
+            else
+                previous.axOrder = element.axOrder;
             continue;
         }
         output.push({ ...element });
@@ -4782,7 +4788,7 @@ async function semanticProjectionState(tabId, { query = "", roles = null, minNod
             continue;
         }
         for (const node of tree?.nodes || []) {
-            if (node?.ignored)
+            if (!node || node.ignored)
                 continue;
             const role = String(node?.role?.value || "");
             const name = String(node?.name?.value || "");
@@ -5222,6 +5228,8 @@ async function browserSnapshot({ tabId, includeReadable = true, mode, scope = "d
         const fallbackNames = new Map();
         for (let candidateIndex = 0; candidateIndex < nodes.length; candidateIndex += 1) {
             const candidateNode = nodes[candidateIndex];
+            if (!candidateNode)
+                continue;
             const candidateRole = candidateNode?.role?.value || "";
             if (!INTERACTIVE_ROLES.has(candidateRole) || typeof candidateNode?.backendDOMNodeId !== "number" || !Number.isInteger(candidateNode.backendDOMNodeId))
                 continue;
@@ -5235,6 +5243,8 @@ async function browserSnapshot({ tabId, includeReadable = true, mode, scope = "d
         const containerIdentityCounts = new Map();
         for (let candidateIndex = 0; candidateIndex < nodes.length; candidateIndex += 1) {
             const candidateNode = nodes[candidateIndex];
+            if (!candidateNode)
+                continue;
             const candidateRole = candidateNode?.role?.value || "";
             const candidateBackendId = candidateNode?.backendDOMNodeId;
             if (INTERACTIVE_ROLES.has(candidateRole) && Number.isInteger(candidateBackendId)) {
@@ -5254,7 +5264,7 @@ async function browserSnapshot({ tabId, includeReadable = true, mode, scope = "d
         }
         for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex += 1) {
             const node = nodes[nodeIndex];
-            if (node?.ignored)
+            if (!node || node.ignored)
                 continue;
             const role = node?.role?.value || "";
             const normalizedRole = normalizedIdentityText(role, 40);
@@ -5327,7 +5337,7 @@ async function browserSnapshot({ tabId, includeReadable = true, mode, scope = "d
                 frameId: frame.id, frameProcess: frame.isOopif ? "oopif" : "same-process",
                 disabled: axProperty(node, "disabled"), checked: axProperty(node, "checked"), selected: axProperty(node, "selected"),
                 pressed: axProperty(node, "pressed"), expanded: axProperty(node, "expanded"), required: axProperty(node, "required"), focusable: axProperty(node, "focusable"),
-                backendNodeId: interactive || containerMatched ? backendNodeId : null,
+                backendNodeId: interactive || containerMatched ? backendNodeId ?? null : null,
                 axParentId: node?.parentId == null ? null : String(node.parentId), axOrder: nodeIndex,
                 ...(fallback?.source ? { nameSource: fallback.source } : {}),
                 ...(containerMatched ? { scopeRef: true, interactive: false } : {}),
@@ -5878,6 +5888,8 @@ function lookupScopeRef(tabId, ref) {
     return item;
 }
 function quadCenter(quad) {
+    if (quad.length < 8 || quad.slice(0, 8).some(value => !Number.isFinite(value)))
+        throw new Error("Invalid browser geometry quad.");
     const xs = [quad[0], quad[2], quad[4], quad[6]];
     const ys = [quad[1], quad[3], quad[5], quad[7]];
     return {
@@ -5886,6 +5898,8 @@ function quadCenter(quad) {
     };
 }
 function quadPoint(quad, fx, fy) {
+    if (quad.length < 8 || quad.slice(0, 8).some(value => !Number.isFinite(value)))
+        throw new Error("Invalid browser geometry quad.");
     const p0 = { x: quad[0], y: quad[1] };
     const p1 = { x: quad[2], y: quad[3] };
     const p2 = { x: quad[4], y: quad[5] };
@@ -8365,8 +8379,9 @@ function publicTab(tab, { windowTypes = new Map(), creation = null } = {}) {
 }
 function creationEventForTab(tabId) {
     for (let index = tabCreationEvents.length - 1; index >= 0; index -= 1) {
-        if (tabCreationEvents[index]?.tabId === tabId)
-            return tabCreationEvents[index];
+        const event = tabCreationEvents[index];
+        if (event?.tabId === tabId)
+            return event;
     }
     return null;
 }
@@ -8440,8 +8455,9 @@ function recordDownloadCreation(item) {
 }
 function creationEventForDownload(downloadId) {
     for (let index = downloadCreationEvents.length - 1; index >= 0; index -= 1) {
-        if (downloadCreationEvents[index]?.downloadId === downloadId)
-            return downloadCreationEvents[index];
+        const event = downloadCreationEvents[index];
+        if (event?.downloadId === downloadId)
+            return event;
     }
     return null;
 }

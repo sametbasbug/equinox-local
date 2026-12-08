@@ -207,7 +207,7 @@ installation. Its Control Center Update button compares the currently installed
 Electron ASAR source SHA to the **local clean `main` checkout**. It never fetches
 Git or checks the public signed release channel. When behind, one detached
 operation asks the existing native desktop owner to quit, invokes the existing
-`prepare-source-app-host --electron-source` packaging/synchronization logic,
+Electron-only `prepare-source-app-host` packaging/synchronization logic (the historical flag remains accepted),
 then reopens the installed Source app. The detached helper retains one bounded, private phase/result receipt; a failed receipt for the still-needed exact SHA is shown in Factory update status. Source-role main-process exception diagnostics preserve the last bounded stack without changing Electron error handling. Public managed installers retain their
 original signed external update path. A normal runtime restart alone cannot
 replace the sealed Electron ASAR.

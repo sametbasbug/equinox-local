@@ -1,3 +1,4 @@
+import {allowedDesktopUiOperation} from "./equinox-local-control-routes.mjs";
 import path from "node:path";
 import { sanitizeWorkflowOutput } from "./workflow-security.js";
 
@@ -32,7 +33,7 @@ type ControlApiOptions={
   checkForUpdates?:Callback|null;applyUpdate?:Callback|null;configureTunnel?:Callback|null;
   pauseAgent?:Callback|null;resumeAgent?:Callback|null;restartRuntime?:Callback|null;
   scheduleUninstall?:Callback|null;chooseFolder?:Callback|null;updateBrowserSettings?:Callback|null;
-  openAgentBrowser?:Callback|null;checkGitHub?:Callback|null;getPeekabooStatus?:Callback|null;
+  openAgentBrowser?:Callback|null;getPeekabooStatus?:Callback|null;
   getTelegramStatus?:Callback|null;getWebImportSettings?:Callback|null;updateWebImportDownloads?:Callback|null;
   updateTelegramRemoteControl?:Callback|null;updateTelegramDownloads?:Callback|null;
   configureTelegram?:Callback|null;startTelegramPairing?:Callback|null;pollTelegramPairing?:Callback|null;
@@ -337,7 +338,6 @@ export function createEquinoxLocalControlApi({
   chooseFolder = null,
   updateBrowserSettings = null,
   openAgentBrowser = null,
-  checkGitHub = null,
   getPeekabooStatus = null,
   getTelegramStatus = null,
   getWebImportSettings = null,
@@ -403,7 +403,6 @@ export function createEquinoxLocalControlApi({
     method: string | undefined,
     pathname: string,
     readBody: () => Promise<JsonBoundary>,
-    authorizeMutation: () => void,
     send: ControlDispatchSend,
   ): Promise<void> => {
     try {
@@ -412,7 +411,7 @@ export function createEquinoxLocalControlApi({
         send(200,{ok:true,refresh:await getConnectorRefresh()});return;
       }
       if(method==="POST"&&pathname==="/api/v1/workspace/connector-refresh"){
-        authorizeMutation();
+
         const body=validateExactObject(await readBody(),["action","context","url","expectedRevision","expectedHash","enabled","confirmed"],"Connector refresh");
         if(!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0)throw badRequest("Invalid connector refresh revision.");
         let result;
@@ -430,7 +429,7 @@ export function createEquinoxLocalControlApi({
         send(200,{ok:true,library:await getWorkspaceSkills()});return;
       }
       if(method==="POST"&&pathname.startsWith("/api/v1/workspace/skills/")){
-        authorizeMutation();
+
         const action=pathname.slice("/api/v1/workspace/skills/".length);
         const callbacks:Record<string,Callback|null>={preview:previewWorkspaceSkill,read:readWorkspaceSkill,import:importWorkspaceSkill,enable:enableWorkspaceSkill,remove:removeWorkspaceSkill};
         if(!Object.hasOwn(callbacks,action)||!callbacks[action])throw badRequest("Skill action is unavailable.");
@@ -454,7 +453,7 @@ export function createEquinoxLocalControlApi({
         send(200,{ok:true,dock:await getTerminalDock()});return;
       }
       if(method==="POST"&&["/api/v1/workspace/terminal-output","/api/v1/workspace/terminal-stop"].includes(pathname)){
-        authorizeMutation();
+
         const stop=pathname.endsWith("/terminal-stop");
         const callback=stop?stopTerminalDock:readTerminalDock;
         if(typeof callback!=="function")throw Object.assign(new Error("Terminal Dock is unavailable."),{statusCode:503});
@@ -468,7 +467,7 @@ export function createEquinoxLocalControlApi({
         send(200,{ok:true,dock:result});return;
       }
       if(method==="POST"&&pathname==="/api/v1/workspace/review"){
-        authorizeMutation();
+
         if(typeof getWorkspaceReview!=="function")throw Object.assign(new Error("Workspace review is unavailable."),{statusCode:503});
         const body=validateExactObject(await readBody(),["projectId","base","file","snapshot"],"Workspace review");
         if(typeof body.projectId!=="string"||!/^[a-zA-Z0-9._-]{1,64}$/u.test(body.projectId)||
@@ -506,7 +505,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "PUT" && pathname === "/api/v1/turn-budget") {
-        authorizeMutation();
+
         if (typeof updateTurnBudget !== "function") { const error:ControlError = new Error("Turn Budget settings are unavailable."); error.statusCode = 503; throw error; }
         const turnBudget = await updateTurnBudget(validateTurnBudgetRequest(await readBody()));
         state.mutationCount += 1;
@@ -526,7 +525,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/doctor/repair") {
-        authorizeMutation();
+
         if (typeof applyDoctorRepair !== "function") { const error:ControlError = new Error("Doctor repair is unavailable on this installation."); error.statusCode = 503; throw error; }
         const request = validateDoctorRepairRequest(await readBody());
         const result = await applyDoctorRepair(request);
@@ -551,7 +550,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if(method==="POST"&&pathname==="/api/v1/workspace/assistant-project-context"){
-        authorizeMutation();
+
         const body=validateExactObject(await readBody(),["projectId"],"Assistant project context");
         if(!getAssistantProjectContext||typeof body.projectId!=="string"||!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(body.projectId))throw badRequest("Invalid Assistant project selection.");
         send(200,{ok:true,project:await getAssistantProjectContext(body.projectId)});return;
@@ -576,7 +575,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "PUT" && taskRoute?.action === null) {
-        authorizeMutation();
+
         if (typeof updateTask !== "function") { const error:ControlError = new Error("Task editing is unavailable on this installation."); error.statusCode = 503; throw error; }
         const task = await updateTask(taskRoute.taskId, validateTaskUpdateRequest(await readBody()));
         state.mutationCount += 1;
@@ -585,7 +584,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if(method==="POST"&&taskRoute?.action==="goal"){
-        authorizeMutation();
+
         if(typeof updateTaskGoal!=="function"){const error:ControlError=new Error("Goal controls are unavailable.");error.statusCode=503;throw error;}
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedGoalRevision","configuration"],"Goal action");
         if(!["configure","pause","resume","stop"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
@@ -599,7 +598,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if(method==="POST"&&taskRoute?.action==="worker"){
-        authorizeMutation();
+
         if(typeof updateTaskWorker!=="function"){const error:ControlError=new Error("Worker controls are unavailable.");error.statusCode=503;throw error;}
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedWorkerRevision","expectedAdmissionRevision","text"],"Worker message");
         if(body.action!=="message"||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
@@ -612,7 +611,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if(method==="POST"&&taskRoute?.action==="admission"){
-        authorizeMutation();
+
         if(typeof updateTaskAdmission!=="function"){const error:ControlError=new Error("Managed admission controls are unavailable.");error.statusCode=503;throw error;}
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedAdmissionRevision"],"Managed admission");
         if(!["sleep","start"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
@@ -622,7 +621,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if(method==="POST"&&taskRoute?.action==="schedule"){
-        authorizeMutation();
+
         if(!updateTaskSchedule)throw Object.assign(new Error("Scheduled tasks are unavailable."),{statusCode:503});
         const body=validateExactObject(await readBody(),["action","expectedRevision","expectedScheduleRevision","configuration"],"Schedule action");
         if(!["configure","cancel","pause","resume","run_now"].includes(body.action)||!Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<1||
@@ -640,7 +639,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if(method==="POST"&&taskRoute?.action==="steering"){
-        authorizeMutation();
+
         if(typeof updateTaskSteering!=="function"){const error:ControlError=new Error("Steering controls are unavailable.");error.statusCode=503;throw error;}
         const body=await readBody();
         if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(key=>!["action","expectedRevision","expectedSteeringRevision","text","itemId"].includes(key))||
@@ -654,7 +653,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if(method==="POST"&&taskRoute?.action==="human-step/resolve"){
-        authorizeMutation();
+
         if(typeof resolveTaskHumanStep!=="function"){const error:ControlError=new Error("Human step controls are unavailable.");error.statusCode=503;throw error;}
         const body=await readBody();
         if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(key=>!["stepId","expectedRevision","outcome","note","resume"].includes(key))||
@@ -668,7 +667,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && taskRoute?.action) {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Task action");
         if (taskRoute.action === "delete") {
           if (typeof deleteTask !== "function") { const error:ControlError = new Error("Task deletion is unavailable on this installation."); error.statusCode = 503; throw error; }
@@ -700,7 +699,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/agent/pause") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Agent pause");
         if (typeof pauseAgent !== "function") {
           const error:ControlError = new Error("Agent emergency stop is unavailable on this installation.");
@@ -714,7 +713,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/agent/resume") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Agent resume");
         if (typeof resumeAgent !== "function") {
           const error:ControlError = new Error("Agent resume is unavailable on this installation.");
@@ -728,7 +727,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/onboarding/tunnel") {
-        authorizeMutation();
+
         if (typeof configureTunnel !== "function") {
           const error:ControlError = new Error("Tunnel onboarding is unavailable on this installation.");
           error.statusCode = 503;
@@ -741,7 +740,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/runtime/restart") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Runtime restart");
         if (typeof restartRuntime !== "function") {
           const error:ControlError = new Error("Equinox Local restart is unavailable on this installation.");
@@ -755,7 +754,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/uninstall") {
-        authorizeMutation();
+
         if (typeof scheduleUninstall !== "function") {
           const error:ControlError = new Error("Equinox Local uninstall is unavailable on this installation.");
           error.statusCode = 503;
@@ -769,7 +768,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/update/check") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Update check");
         if (typeof checkForUpdates !== "function") {
           const error:ControlError = new Error("Equinox Local update check is unavailable on this installation.");
@@ -781,7 +780,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/update/apply") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Update apply");
         if (typeof applyUpdate !== "function") {
           const error:ControlError = new Error("Equinox Local update installation is unavailable on this installation.");
@@ -795,7 +794,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "PUT" && pathname === "/api/v1/config") {
-        authorizeMutation();
+
         const body = validateReplaceEnvelope(await readBody());
         const result = await configManager.replacePersisted(body.config, {
           expectedRevision: body.expectedRevision,
@@ -811,7 +810,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/folder-picker") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Folder picker");
         if (typeof chooseFolder !== "function") {
           const error:ControlError = new Error("Visual folder selection is unavailable on this installation.");
@@ -824,7 +823,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/browser/agent/open") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Agent Browser open");
         if (typeof openAgentBrowser !== "function") {
           const error:ControlError = new Error("Agent Browser launch control is unavailable.");
@@ -838,7 +837,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "PUT" && pathname === "/api/v1/browser/settings") {
-        authorizeMutation();
+
         if (typeof updateBrowserSettings !== "function") {
           const error:ControlError = new Error("Equinox Browser settings control is unavailable.");
           error.statusCode = 503;
@@ -848,16 +847,6 @@ export function createEquinoxLocalControlApi({
         const result = await updateBrowserSettings(settings);
         state.mutationCount += 1;
         send(200, { ok: true, settings: result });
-        return;
-      }
-
-      if (method === "GET" && pathname === "/api/v1/integrations/github") {
-        if (typeof checkGitHub !== "function") {
-          const error:ControlError = new Error("GitHub integration status is unavailable.");
-          error.statusCode = 503;
-          throw error;
-        }
-        send(200, { ok: true, github: await checkGitHub() });
         return;
       }
 
@@ -871,28 +860,12 @@ export function createEquinoxLocalControlApi({
         return;
       }
 
-      if (method === "POST" && pathname === "/api/v1/integrations/github/check") {
-        authorizeMutation();
-        validateEmptyObject(await readBody(), "GitHub check");
-        if (typeof checkGitHub !== "function") {
-          const error:ControlError = new Error("GitHub integration check is unavailable.");
-          error.statusCode = 503;
-          throw error;
-        }
-        const result = await checkGitHub();
-        send(200, {
-          ok: true,
-          github: result,
-        });
-        return;
-      }
-
       if (method === "GET" && pathname === "/api/v1/plugins") {
         if (!getPlugins) throw badRequest("Plugin catalog is unavailable.");
         send(200, { ok: true, plugins: await getPlugins() }); return;
       }
       if (method === "POST" && ["/api/v1/plugins/brain/connect", "/api/v1/plugins/brain/install"].includes(pathname)) {
-        authorizeMutation();
+
         const action = pathname.endsWith("/install") ? installBrain : connectBrain;
         const body = await readBody();
         if (!action || !body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k=>!["vault","enableMemory"].includes(k)) || typeof body.vault !== "string" || (body.enableMemory!==undefined&&typeof body.enableMemory!=="boolean")) throw badRequest("Choose a vault folder.");
@@ -901,57 +874,57 @@ export function createEquinoxLocalControlApi({
         send(200, {ok:true, plugins}); return;
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/search-access") {
-        authorizeMutation(); const body=await readBody();
+         const body=await readBody();
         if(!setBrainSearch || !body || Object.keys(body).length!==1 || typeof body.enabled!=="boolean")throw badRequest("Invalid memory search preference.");
         const plugins=await setBrainSearch(body.enabled); state.mutationCount+=1; send(200,{ok:true,plugins}); return;
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/write-access") {
-        authorizeMutation(); const body=await readBody();
+         const body=await readBody();
         if(!setBrainWrite || !body || Object.keys(body).length!==1 || typeof body.enabled!=="boolean")throw badRequest("Invalid memory writing preference.");
         const plugins=await setBrainWrite(body.enabled); state.mutationCount+=1; send(200,{ok:true,plugins}); return;
       }
       if (method === "POST" && ["/api/v1/plugins/brain/lifecycle-access","/api/v1/plugins/brain/browser-lifecycle-access"].includes(pathname)) {
-        authorizeMutation();const body=await readBody();
+        const body=await readBody();
         const change=pathname.endsWith("/browser-lifecycle-access")?setBrainBrowserLifecycle:setBrainLifecycle;
         if(!change||!body||Object.keys(body).length!==1||typeof body.enabled!=="boolean")throw badRequest("Invalid memory refresh preference.");
         const plugins=await change(body.enabled);state.mutationCount+=1;send(200,{ok:true,plugins});return;
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/context-review") {
-        authorizeMutation();const body=await readBody();
+        const body=await readBody();
         if(!brainContextReview||!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).some(k=>!["query","project"].includes(k))||typeof body.query!=="string"||!body.query.trim()||body.query.length>2000||(body.project!==undefined&&(typeof body.project!=="string"||!body.project.trim()||body.project.length>160)))throw badRequest("Invalid memory topic.");
         const context=await brainContextReview({query:body.query.trim(),...(body.project===undefined?{}:{project:body.project.trim()}),limit:5,budget:5000});send(200,{ok:true,context});return;
       }
       if (method === "POST" && ["/api/v1/plugins/brain/web/open","/api/v1/plugins/brain/web/stop"].includes(pathname)) {
-        authorizeMutation();const action=pathname.endsWith("/open")?openBrainWeb:stopBrainWeb;
+        const action=pathname.endsWith("/open")?openBrainWeb:stopBrainWeb;
         if(!action)throw badRequest("Brain web view is unavailable.");
         const body=await readBody();if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).length)throw badRequest("Invalid web view request.");
         const result=await action();send(200,{ok:true,...result});return;
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/update/plan") {
-        authorizeMutation();const body=await readBody();
+        const body=await readBody();
         if(!brainPlanUpdate||!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).length)throw badRequest("Invalid Brain update review request.");
         send(200,{ok:true,...await brainPlanUpdate()});return;
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/update/apply") {
-        authorizeMutation();const body=await readBody();
+        const body=await readBody();
         if(!brainApplyUpdate||!body||Object.keys(body).length!==1||typeof body.planId!=="string")throw badRequest("Review the Brain update first.");
         const result=await brainApplyUpdate(body.planId);state.mutationCount+=1;send(200,{ok:true,...result});return;
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/diagnostics") {
-        authorizeMutation(); if(!brainDiagnostics)throw badRequest("Brain diagnostics are unavailable.");
+         if(!brainDiagnostics)throw badRequest("Brain diagnostics are unavailable.");
         const result=await brainDiagnostics(); send(200,{ok:true,...result}); return;
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/preferences") {
-        authorizeMutation(); const body=await readBody();
+         const body=await readBody();
         if(!brainPreferences || !body || typeof body!=="object" || Array.isArray(body) || Object.keys(body).some(k=>k!=="profile") || (body.profile!==undefined && !["normal","economical","manual"].includes(body.profile)))throw badRequest("Invalid Brain preference request.");
         const result=await brainPreferences(body.profile); state.mutationCount+=1; send(200,{ok:true,...result}); return;
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/sync") {
-        authorizeMutation(); if(!syncBrain)throw badRequest("Brain index refresh is unavailable.");
+         if(!syncBrain)throw badRequest("Brain index refresh is unavailable.");
         const result=await syncBrain(); state.mutationCount+=1; send(200,{ok:true,...result}); return;
       }
       if (method === "POST" && pathname === "/api/v1/plugins/brain/disconnect") {
-        authorizeMutation();
+
         if (!disconnectBrain) throw badRequest("Plugin catalog is unavailable.");
         const plugins = await disconnectBrain();
         state.mutationCount += 1;
@@ -968,7 +941,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "PUT" && pathname === "/api/v1/integrations/http-profiles/management") {
-        authorizeMutation();
+
         if (typeof setHttpProfileManagement !== "function") {
           const error:ControlError = new Error("Authenticated HTTP profile management is unavailable.");
           error.statusCode = 503;
@@ -982,7 +955,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "PUT" && pathname === "/api/v1/integrations/http-profiles/profile") {
-        authorizeMutation();
+
         if (typeof upsertHttpProfile !== "function") {
           const error:ControlError = new Error("Authenticated HTTP profile setup is unavailable.");
           error.statusCode = 503;
@@ -996,7 +969,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/integrations/http-profiles/test") {
-        authorizeMutation();
+
         if (typeof testHttpProfile !== "function") {
           const error:ControlError = new Error("Authenticated HTTP profile test is unavailable.");
           error.statusCode = 503;
@@ -1010,7 +983,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/integrations/http-profiles/delete") {
-        authorizeMutation();
+
         if (typeof deleteHttpProfile !== "function") {
           const error:ControlError = new Error("Authenticated HTTP profile deletion is unavailable.");
           error.statusCode = 503;
@@ -1030,7 +1003,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "PUT" && pathname === "/api/v1/files/import-settings") {
-        authorizeMutation();
+
         if (typeof updateWebImportDownloads !== "function") { const error:ControlError = new Error("Web file transfer settings control is unavailable."); error.statusCode = 503; throw error; }
         const body = await readBody();
         const keys = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body) : [];
@@ -1054,7 +1027,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "PUT" && pathname === "/api/v1/integrations/telegram/remote-control") {
-        authorizeMutation();
+
         if (typeof updateTelegramRemoteControl !== "function") {
           const error:ControlError = new Error("Telegram remote-control settings are unavailable.");
           error.statusCode = 503;
@@ -1074,7 +1047,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "PUT" && pathname === "/api/v1/integrations/telegram/downloads") {
-        authorizeMutation();
+
         if (typeof updateTelegramDownloads !== "function") {
           const error:ControlError = new Error("Telegram download location control is unavailable.");
           error.statusCode = 503;
@@ -1094,7 +1067,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "PUT" && pathname === "/api/v1/integrations/telegram") {
-        authorizeMutation();
+
         if (typeof configureTelegram !== "function") {
           const error:ControlError = new Error("Telegram integration setup is unavailable.");
           error.statusCode = 503;
@@ -1107,7 +1080,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/integrations/telegram/pair/start") {
-        authorizeMutation();
+
         if (typeof startTelegramPairing !== "function") {
           const error:ControlError = new Error("Telegram pairing is unavailable.");
           error.statusCode = 503;
@@ -1137,7 +1110,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/integrations/telegram/pair/confirm") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Telegram pairing confirmation");
         if (typeof confirmTelegramPairing !== "function") {
           const error:ControlError = new Error("Telegram pairing confirmation is unavailable.");
@@ -1151,7 +1124,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/integrations/telegram/pair/cancel") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Telegram pairing cancellation");
         if (typeof cancelTelegramPairing !== "function") {
           const error:ControlError = new Error("Telegram pairing cancellation is unavailable.");
@@ -1165,7 +1138,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/integrations/telegram/test") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Telegram test");
         if (typeof testTelegram !== "function") {
           const error:ControlError = new Error("Telegram integration test is unavailable.");
@@ -1179,7 +1152,7 @@ export function createEquinoxLocalControlApi({
       }
 
       if (method === "POST" && pathname === "/api/v1/integrations/telegram/disconnect") {
-        authorizeMutation();
+
         validateEmptyObject(await readBody(), "Telegram disconnect");
         if (typeof disconnectTelegram !== "function") {
           const error:ControlError = new Error("Telegram integration disconnect is unavailable.");
@@ -1210,44 +1183,7 @@ export function createEquinoxLocalControlApi({
 
   // A second permission boundary inside the private IPC server, independent
   // of the renderer and Electron main allowlist. Keep lists synchronized.
-const UI_READ_PATHS = new Set([
-  "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/connector-refresh",
-  "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
-  "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",
-  "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
-  "/api/v1/integrations/telegram/pair", "/api/v1/integrations/http-profiles",
-  "/api/v1/files/import-settings", "/api/v1/plugins",
-]);
-const UI_WRITE_PATHS: Readonly<Record<string, ReadonlySet<string>>> = {
-  POST: new Set([
-    "/api/v1/workspace/connector-refresh",
 
-    "/api/v1/workspace/skills/preview", "/api/v1/workspace/skills/read", "/api/v1/workspace/skills/import", "/api/v1/workspace/skills/enable", "/api/v1/workspace/skills/remove",
-    "/api/v1/workspace/assistant-project-context", "/api/v1/workspace/review", "/api/v1/workspace/terminal-output", "/api/v1/workspace/terminal-stop",
-    "/api/v1/agent/pause", "/api/v1/agent/resume", "/api/v1/runtime/restart",
-    "/api/v1/browser/agent/open", "/api/v1/doctor/repair", "/api/v1/update/check",
-    "/api/v1/update/apply", "/api/v1/uninstall", "/api/v1/folder-picker",
-    "/api/v1/onboarding/tunnel", "/api/v1/integrations/telegram/pair/start",
-    "/api/v1/integrations/telegram/pair/confirm", "/api/v1/integrations/telegram/pair/cancel",
-    "/api/v1/integrations/telegram/test", "/api/v1/integrations/telegram/disconnect",
-    "/api/v1/integrations/http-profiles/test", "/api/v1/integrations/http-profiles/delete",
-    "/api/v1/plugins/brain/connect", "/api/v1/plugins/brain/install", "/api/v1/plugins/brain/disconnect",
-    "/api/v1/plugins/brain/search-access", "/api/v1/plugins/brain/sync", "/api/v1/plugins/brain/write-access", "/api/v1/plugins/brain/preferences", "/api/v1/plugins/brain/diagnostics", "/api/v1/plugins/brain/update/plan", "/api/v1/plugins/brain/update/apply", "/api/v1/plugins/brain/lifecycle-access", "/api/v1/plugins/brain/context-review", "/api/v1/plugins/brain/browser-lifecycle-access", "/api/v1/plugins/brain/web/open", "/api/v1/plugins/brain/web/stop",
-  ]),
-  PUT: new Set([
-    "/api/v1/config", "/api/v1/turn-budget", "/api/v1/browser/settings",
-    "/api/v1/files/import-settings", "/api/v1/integrations/telegram/downloads",
-    "/api/v1/integrations/telegram/remote-control", "/api/v1/integrations/telegram",
-    "/api/v1/integrations/http-profiles/management", "/api/v1/integrations/http-profiles/profile",
-  ]),
-};
-
-function allowedDesktopUiOperation(method: string, route: string): boolean {
-  if (method === "GET" && (UI_READ_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))) return true;
-  if (UI_WRITE_PATHS[method]?.has(route)) return true;
-  const match = /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}(?:\/(complete|cancel|delete|continuation\/cancel|fresh-resume\/cancel|fresh-resume\/abandon|human-step\/resolve|steering|admission|worker|goal|schedule))?$/u.exec(route);
-  return Boolean(match && ((method === "PUT" && !match[1]) || (method === "POST" && match[1])));
-}
 
 
   // This entrypoint is bound only to the existing current-user token-authenticated
@@ -1276,7 +1212,7 @@ function allowedDesktopUiOperation(method: string, route: string): boolean {
     // A mutation here has the authenticated private IPC token, not a web
     // origin/CSRF token. Its route handler still performs all validation and
     // capability-specific authorization/revision/mutation guards.
-    await dispatchControlOperation(method, route, readBody, () => {},
+    await dispatchControlOperation(method, route, readBody,
       (status, payload) => { response = { status, body: payload }; });
     if (!response) throw new Error("Desktop operation produced no result.");
     return response;

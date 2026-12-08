@@ -16,7 +16,6 @@ import { execFile as execFileCallback, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { maybeScheduleMacStableMainBridge } from "./equinox-local-mac-main-bridge.js";
 import { launchDetachedHelper } from "./equinox-local-detached-helper.js";
 import { projectDarwinDetachedHelperEnvironment } from "./equinox-local-darwin-helper-environment.js";
 import { pruneVerifiedMainLargeStorage, pruneDisenrolledWindowsMainLargeStorage } from "./equinox-local-main-storage-retention.js";
@@ -3483,15 +3482,6 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
     });
   },
   getPeekabooStatus: getControlCenterPeekabooStatus,
-  checkGitHub: async () => {
-    const context = await resolveProjectContext(EQUINOX_LOCAL_CONFIG.defaultProject);
-    const result = await projectContextStorage.run(context,
-      () => runGhWithCode(["api", "user", "--jq", ".login"], "", 15_000),
-    ).catch(() => null);
-    const rawAccount = result?.code === 0 ? String(result.stdout ?? "").trim() : "";
-    const account = /^[A-Za-z0-9-]{1,39}$/u.test(rawAccount) ? rawAccount : null;
-    return { ready: Boolean(account), account };
-  },
   getWebImportSettings: async () => getWebImportSettings(),
   updateWebImportDownloads: async ({ path: downloadPath }) => withMutationLocks(["file-import-settings"], async () => (
     setWebImportLocation({ downloadPath })
@@ -4161,18 +4151,6 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
       );
     });
   }, 500).unref?.();
-
-  if (platform === "darwin" && equinoxLocalInstallation.kind === "managed") {
-    setTimeout(() => {
-      void maybeScheduleMacStableMainBridge({
-        installation: equinoxLocalInstallation,platform,env:runtimeEnv,
-      }).catch(() => {
-        // Never let a migration launch failure interrupt the signed Stable
-        // Control Center; no secrets or raw child diagnostics are logged.
-        console.error("[Equinox Local] Signed Stable Main migration bridge could not be scheduled.");
-      });
-    }, 1_500).unref?.();
-  }
 
   return startRuntimeLifecycle({
     connect: async () => {
