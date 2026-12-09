@@ -291,7 +291,7 @@ public static class EquinoxWindowCapture {
           Frame frame=result.frames[i]; int x=(i%cols)*240,y=(i/cols)*165;
           using(Image image=Image.FromFile(Path.Combine(directory,frame.file))) {
             double scale=Math.Min(230.0/image.Width,140.0/image.Height);
-            g.DrawImage(image,x+5,y+5,(int)(image.Width*scale),(int)(image.Height*scale));
+            g.DrawImage(image,x+5,y+5,Math.Max(1,(int)(image.Width*scale)),Math.Max(1,(int)(image.Height*scale)));
           }
           g.DrawString(frame.timestampMs+" ms",SystemFonts.DefaultFont,Brushes.Black,x+5,y+145);
         }

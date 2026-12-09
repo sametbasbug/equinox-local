@@ -25,15 +25,42 @@ $ipcDescriptor = Join-Path $root 'state\cli-ipc.json'
 
 # Classify startup barriers without reading any private values. Use the
 # installed, version-pinned helper to verify ACLs; do not repair anything.
-$pointer = Join-Path $root 'current-version.json'
+$nativePointer = Join-Path $root 'state\main-update\current-native.json'
 $version = $null
-try {
-  if ((Get-Item -LiteralPath $pointer -Force -ErrorAction Stop).Length -le 4096) {
-    $candidate = (Get-Content -LiteralPath $pointer -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).version
-    if ($candidate -is [string] -and $candidate -match '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { $version = $candidate }
-  }
-} catch { }
-$release = if ($version) { Join-Path (Join-Path $root 'releases') $version } else { $null }
+$release = $null
+$nativeIdentityVerified = $false
+if (Test-Path -LiteralPath $nativePointer -PathType Leaf) {
+  try {
+    $item = Get-Item -LiteralPath $nativePointer -Force
+    if ($item.Length -gt 4096 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe native pointer' }
+    $native = Get-Content -LiteralPath $nativePointer -Raw | ConvertFrom-Json
+    if ($native.channel -cne 'main' -or $native.sourceSha -cnotmatch '^[a-f0-9]{40}$' -or $native.target -cnotmatch '^win32-(arm64|x64)$') { throw 'Invalid native pointer' }
+    $guardian = Join-Path $root 'runtime\guardian\EquinoxLocalGuardian.exe'
+    $guardianItem = Get-Item -LiteralPath $guardian -Force
+    if ($guardianItem.PSIsContainer -or ($guardianItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe Guardian' }
+    & $guardian '--audit-installed-signed-main' 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Guardian verification failed' }
+    $again = Get-Content -LiteralPath $nativePointer -Raw | ConvertFrom-Json
+    if ($again.sourceSha -cne $native.sourceSha -or $again.target -cne $native.target -or $again.runtimeContractSha256 -cne $native.runtimeContractSha256) { throw 'Native pointer changed' }
+    $store = Join-Path (Join-Path (Join-Path $root 'state\main-update\native-store') $native.target) $native.sourceSha
+    $selector = Get-Item -LiteralPath (Join-Path $store 'signed-selector.json') -Force
+    if ($selector.Length -gt 16384 -or ($selector.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe selector' }
+    $identity = Get-Content -LiteralPath $selector.FullName -Raw | ConvertFrom-Json
+    if ($identity.version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or $identity.sourceSha -cne $native.sourceSha) { throw 'Invalid signed identity' }
+    $release = Join-Path $store 'release'
+    $version = $identity.version
+    $nativeIdentityVerified = $true
+  } catch { $release = $null; $version = $null }
+} else {
+  $pointer = Join-Path $root 'current-version.json'
+  try {
+    if ((Get-Item -LiteralPath $pointer -Force -ErrorAction Stop).Length -le 4096) {
+      $candidate = (Get-Content -LiteralPath $pointer -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).version
+      if ($candidate -is [string] -and $candidate -match '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { $version = $candidate }
+    }
+  } catch { }
+  $release = if ($version) { Join-Path (Join-Path $root 'releases') $version } else { $null }
+}
 $privateHelper = if ($release) { Join-Path $release 'equinox-local-windows-private-state.ps1' } else { $null }
 $helperPresent = [bool]($privateHelper -and (Test-Path -LiteralPath $privateHelper -PathType Leaf))
 $secretFile = Join-Path $root 'secrets\openai-runtime-key'
@@ -70,6 +97,7 @@ try {
   LastShellPhase = if ($phases.Count -gt 0) { $phases[-1] } else { 'none' }
   RecentGateExitCount = $gateExits
   RecentRuntimeErrorCount = $runtimeErrors
+  NativeSignedIdentityVerified = $nativeIdentityVerified
   InstalledVersion = if ($version) { $version } else { 'unavailable' }
   TunnelClientExeExists = [bool]($release -and (Test-Path -LiteralPath (Join-Path $release 'runtime\tunnel\tunnel-client.exe') -PathType Leaf))
   RuntimeNodeExeExists = [bool]($release -and (Test-Path -LiteralPath (Join-Path $release 'runtime\node\bin\node.exe') -PathType Leaf))

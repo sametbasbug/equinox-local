@@ -4212,8 +4212,7 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
       process.send({type:"equinox-mcp-http-ready",port:httpIngress.port});
     },
     shutdown: shutdownLocalResources,
-    consumeOwnedStdin: Boolean(httpToken) || (process.platform === "win32"
-      && process.env.EQUINOX_LOCAL_SUPERVISOR_MODE === "local-only"),
+    consumeOwnedStdin: Boolean(httpToken) || process.env.EQUINOX_LOCAL_SUPERVISOR_MODE === "local-only",
   });
 }
 

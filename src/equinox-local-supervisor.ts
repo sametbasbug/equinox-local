@@ -36,10 +36,12 @@ type ManagedChildResult = Readonly<{
   code: number | null;
   signal: NodeJS.Signals | null;
   terminatingSignal: NodeJS.Signals | null;
+  retryRequested?:boolean;
 }>;
 type ManagedChildOptions = {
   cwd: string; env: NodeJS.ProcessEnv;
   stdio: ["ignore" | "pipe", "inherit", "inherit"];
+  reconnect?:{delayMs:number;preflight:()=>Promise<unknown>};
 };
 type ManagedInstall = {kind?: string; sourceRoot?: string; [key: string]: unknown};
 type ManagedSourceResolver = NonNullable<ManagedSupervisorOptions["resolveManagedSourceImpl"]>;
@@ -267,26 +269,38 @@ export function supervisorChildEnvironment({ paths, releaseDir, sourceEnv = proc
 }
 
 
-async function runChild(command: string, args: string[], options: SpawnOptions = {}): Promise<ManagedChildResult> {
-  return await new Promise<ManagedChildResult>((resolve, reject) => {
-    const child = spawnChild(command, args, options);
-    let terminatingSignal: NodeJS.Signals | null = null;
-    const forward = (signal: NodeJS.Signals) => {
-      terminatingSignal = signal;
-      if (!child.killed) child.kill(signal);
+async function runChild(command:string,args:string[],options:ManagedChildOptions):Promise<ManagedChildResult>{
+  return new Promise((resolve,reject)=>{
+    const {reconnect,...spawnOptions}=options;
+    const child=spawnChild(command,args,spawnOptions as SpawnOptions);
+    let terminatingSignal:NodeJS.Signals|null=null;
+    let closed=false,retryRequested=false,failedProbes=0;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const schedule=()=>{
+      if(!reconnect||closed||terminatingSignal)return;
+      timer=setTimeout(async()=>{
+        timer=undefined;
+        try{
+          await reconnect.preflight();
+          if(closed||terminatingSignal)return;
+          retryRequested=true;
+          child.stdin?.end();
+        }catch{failedProbes++;schedule();}
+      },Math.min(600_000,reconnect.delayMs*2**Math.min(failedProbes,8)));
     };
-    process.once("SIGTERM", forward);
-    process.once("SIGINT", forward);
-    child.once("error", (error) => {
-      process.removeListener("SIGTERM", forward);
-      process.removeListener("SIGINT", forward);
-      reject(error);
-    });
-    child.once("exit", (code, signal) => {
-      process.removeListener("SIGTERM", forward);
-      process.removeListener("SIGINT", forward);
-      resolve(Object.freeze({ code, signal, terminatingSignal }));
-    });
+    const forward=(signal:NodeJS.Signals)=>{
+      terminatingSignal=signal;
+      clearTimeout(timer);
+      if(!child.killed)child.kill(signal);
+    };
+    const cleanup=()=>{
+      closed=true;clearTimeout(timer);
+      process.off("SIGTERM",forward);process.off("SIGINT",forward);
+    };
+    process.once("SIGTERM",forward);process.once("SIGINT",forward);
+    child.once("spawn",schedule);
+    child.once("error",error=>{cleanup();reject(error);});
+    child.once("close",(code,signal)=>{cleanup();resolve(Object.freeze({code,signal,terminatingSignal,retryRequested}));});
   });
 }
 
@@ -347,28 +361,34 @@ export async function runManagedSupervisor({
     log(`Tunnel configuration needs attention; starting local-only Control Center: ${error instanceof Error ? error.message : error}`);
   }
 
-  if (transport) {
-    try {
-      await fs.mkdir(paths.profileDir, { recursive: true, mode: 0o700 });
-      await fs.chmod(paths.profileDir, 0o700).catch(() => {});
-      log(`Starting Equinox Local ${release.version}${managedSource ? " managed-source" : ""} through the OpenAI tunnel transport.`);
-      const result = await runMcpHttpTunnel({nodePath:nodeBinary,serverPath,tunnelPath:tunnelBinary,
-        profile:PROFILE_NAME,profileDir:paths.profileDir,tunnelId:transport.tunnelId,keyPath:paths.runtimeKeyPath,cwd:sourceRoot,env:tunnelEnv});
-      if (result.terminatingSignal) return Object.freeze({ mode: "tunnel", ...result });
-      log(`Tunnel transport exited (${result.signal || result.code || "unknown"}); falling back to local-only Control Center.`);
-    } catch (error) {
-      log(`Tunnel transport could not start; falling back to local-only Control Center: ${error instanceof Error ? error.message : error}`);
-    }
-  } else {
-    log(`No tunnel transport is configured; starting Equinox Local ${release.version}${managedSource ? " managed-source" : ""} in local-only onboarding mode.`);
-  }
-
-  const result = await runChildImpl(nodeBinary, [serverPath], {
-    cwd: sourceRoot,
-    env: localOnlyEnv,
-    stdio: ["pipe", "inherit", "inherit"],
+  const localOnly=(reconnect?:ManagedChildOptions["reconnect"])=>runChildImpl(nodeBinary,[serverPath],{
+    cwd:sourceRoot,env:localOnlyEnv,stdio:["pipe","inherit","inherit"],...(reconnect?{reconnect}:{}),
   });
-  return Object.freeze({ mode: "local-only", ...result });
+  if(!transport){
+    log("No valid tunnel transport is configured; starting local-only Control Center.");
+    return Object.freeze({mode:"local-only",...await localOnly()});
+  }
+  const initializeTunnel=async()=>{
+    await fs.mkdir(paths.profileDir,{recursive:true,mode:0o700});
+    await fs.chmod(paths.profileDir,0o700);
+    await execFileImpl(tunnelBinary,["--version"],{cwd:sourceRoot,env:tunnelEnv,timeout:15000,maxBuffer:2*1024*1024});
+  };
+  let failures=0;
+  while(true){
+    try{
+      await initializeTunnel();
+      const started=Date.now();
+      const result=await runMcpHttpTunnel({nodePath:nodeBinary,serverPath,tunnelPath:tunnelBinary,
+        profile:PROFILE_NAME,profileDir:paths.profileDir,tunnelId:transport.tunnelId,keyPath:paths.runtimeKeyPath,cwd:sourceRoot,env:tunnelEnv});
+      if(result.terminatingSignal)return Object.freeze({mode:"tunnel",...result});
+      if(Date.now()-started>=5*60_000)failures=0;
+    }catch{/* Keep local Control Center available between retry attempts. */}
+    failures++;
+    log("Tunnel unavailable; temporarily starting local-only Control Center.");
+    const retry=await localOnly({delayMs:Math.min(600_000,30_000*2**Math.min(failures-1,8)),preflight:initializeTunnel});
+    if(retry.terminatingSignal||!retry.retryRequested)return Object.freeze({mode:"local-only",...retry});
+    log("Tunnel retry preflight passed; reconnecting.");
+  }
 }
 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : null;

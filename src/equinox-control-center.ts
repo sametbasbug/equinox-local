@@ -569,8 +569,9 @@ function bindAssistantTabs(){
   const bridge=window.equinoxShell;
   if(!bridge?.assistantTabs)return;
   const host=$("assistant-tabs"),add=document.getElementById("assistant-tab-new") as HTMLButtonElement;
-  let pending=false;
+  let pending=false,disposed=false;
   function render(snapshot:AssistantTabSnapshot){
+    if(disposed)return;
     if(!snapshot||!Array.isArray(snapshot.tabs))return;
     const existing=new Map([...host.children].map(child=>[(child as HTMLElement).dataset.tabId,child]));
     const wanted=new Set(snapshot.tabs.map(tab=>tab.id));
@@ -606,8 +607,10 @@ function bindAssistantTabs(){
     catch{/* The selected native conversation remains intact. */}
     finally{pending=false;}
   }
-  bridge.onAssistantTabs(render);
-  add.addEventListener("click",()=>void action("new"));
+  const unsubscribe=bridge.onAssistantTabs(render);
+  const onNew=()=>void action("new");
+  add.addEventListener("click",onNew);
+  window.addEventListener("pagehide",()=>{disposed=true;unsubscribe?.();add.removeEventListener("click",onNew);},{once:true});
   void bridge.assistantTabs({action:"list"}).then(render).catch(()=>{});
 }
 function bindEmbeddedChatLayout() {
@@ -1595,13 +1598,13 @@ function renderUninstall() {
   if (confirmation) confirmation.disabled = state.uninstallBusy;
   if (button) {
     button.disabled = state.uninstallBusy || !confirmed;
-    button.textContent = state.uninstallScheduled
+    button.textContent = localizeUiText(state.uninstallScheduled
       ? "Uninstall scheduled"
       : state.uninstallBusy
         ? "Scheduling uninstall…"
         : destructive
           ? "Uninstall & delete local data"
-          : "Uninstall Equinox Local";
+          : "Uninstall Equinox Local");
   }
   if (status) status.hidden = !state.uninstallScheduled;
 }

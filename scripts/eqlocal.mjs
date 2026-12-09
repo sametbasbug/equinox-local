@@ -94,16 +94,30 @@ function operationName(value) {
   return {domain: name.slice(0, index), operation: name.slice(index + 1)};
 }
 async function readJsonOption(value) {
-  const raw = value === '-' ? await new Promise((resolve, reject) => {
-    let text = '';
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => {text += chunk; if (text.length > 128 * 1024) reject(new Error('stdin too large.'));});
-    process.stdin.on('end', () => resolve(text));
-    process.stdin.on('error', reject);
-  }) : await fs.readFile(value, 'utf8');
-  if (raw.length > 128 * 1024) throw new Error('Input is too large.');
-  return raw;
+  const limit=128*1024;
+  if(value==='-'){
+    const chunks=[];let bytes=0;
+    for await(const chunk of process.stdin){
+      const data=Buffer.from(chunk);bytes+=data.length;
+      if(bytes>limit){process.stdin.destroy();throw new Error('stdin too large.');}
+      chunks.push(data);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+  const file=await fs.open(value,'r');
+  try{
+    const stat=await file.stat();
+    if(!stat.isFile()||stat.size>limit)throw new Error('Input must be a bounded regular file.');
+    const bytes=Buffer.alloc(limit+1);let offset=0;
+    while(offset<bytes.length){
+      const {bytesRead}=await file.read(bytes,offset,bytes.length-offset,offset);
+      if(!bytesRead)break;offset+=bytesRead;
+    }
+    if(offset>limit)throw new Error('Input is too large.');
+    return bytes.subarray(0,offset).toString('utf8');
+  }finally{await file.close();}
 }
+
 const stateRoot = process.platform === 'win32'
   ? path.join(required(process.env.LOCALAPPDATA, 'LOCALAPPDATA'), 'Equinox Local', 'state')
   : path.join(os.homedir(), 'Library', 'Application Support', 'Equinox Local');
@@ -161,13 +175,13 @@ async function request(payload) {
   });
 }
 
-async function poll(task, receipt, seconds = 120) {
+async function poll(task, receipt, seconds = 120, sharedDeadline = null) {
   if (!receipt || typeof receipt !== 'object' || typeof receipt.userEpoch !== 'string') throw new Error('Receipt must include userEpoch.');
   const previousAssistantTurnKey = receipt.previousAssistantTurnKey;
   if (previousAssistantTurnKey !== null && typeof previousAssistantTurnKey !== 'string') throw new Error('Receipt must include previousAssistantTurnKey (string or null).');
   const max = Number(seconds);
   if (!Number.isFinite(max) || max < 1 || max > 600) throw new Error('Timeout must be between 1 and 600 seconds.');
-  const deadline = Date.now() + max * 1000;
+  const deadline = sharedDeadline??Date.now() + max * 1000;
   while (Date.now() < deadline) {
     const result = await request({action: 'chat.read', task, userEpoch: receipt.userEpoch, previousAssistantTurnKey});
     if (result.status === 'ready') return {status: 'ready', receipt, response: result};
@@ -176,13 +190,13 @@ async function poll(task, receipt, seconds = 120) {
   return {status: 'waiting', receipt, note: 'No automatic re-send. Run chat wait with this receipt to continue waiting.'};
 }
 
-async function initialReceipt(task, candidate, timeoutSeconds = 120) {
+async function initialReceipt(task, candidate, timeoutSeconds = 120, sharedDeadline=null) {
   if (candidate?.userEpoch) return candidate;
-  const deadline = Date.now() + Number(timeoutSeconds) * 1000;
+  const deadline = sharedDeadline??Date.now() + Number(timeoutSeconds) * 1000;
   while (Date.now() < deadline) {
     const current = await request({action: 'chat.initial', task});
     if (current?.userEpoch) return current;
-    await sleep(1200);
+    await sleep(Math.min(1200,Math.max(0,deadline-Date.now())));
   }
   return candidate;
 }
@@ -197,6 +211,7 @@ async function main() {
   const [group, command, third, fourth] = pos;
   if (fourth !== undefined) throw new Error('Too many positional arguments. Run eqlocal --help.');
   if (!group || group === 'help' || opt.help) {const topic = group === 'help' ? [command, third].filter(Boolean).join(' ') : [group, command].filter(Boolean).join(' '); process.stdout.write(HELP_TOPICS[topic] || HELP); return;}
+  if(opt.limit!==undefined&&(!/^[0-9]+$/.test(opt.limit)||!Number.isSafeInteger(Number(opt.limit))||Number(opt.limit)<1))throw new Error('Limit must be a positive integer.');
   let result;
   if (group === 'status' && !command) result = await request({action: 'status'});
   else if (group === 'tools' && command === 'list') result = await request({action: 'tools.list', ...(third ? {domain: third} : {})});
@@ -214,8 +229,9 @@ async function main() {
     const task = required(opt.task, '--task');
     const started = await request({action: 'chat.start', task, runTask: opt.runTask === true});
     if (opt.wait) {
-      const receipt = await initialReceipt(task, started.initialTurn, opt.timeout || 120);
-      result = receipt?.userEpoch ? await poll(task, receipt, opt.timeout || 120) : {status: 'waiting', task, receipt};
+      const deadline=Date.now()+Number(opt.timeout||120)*1000;
+      const receipt = await initialReceipt(task, started.initialTurn, opt.timeout || 120,deadline);
+      result = receipt?.userEpoch ? await poll(task, receipt, opt.timeout || 120,deadline) : {status: 'waiting', task, receipt};
     } else result = started;
   }
   else if (group === 'chat' && command === 'send') {
@@ -228,6 +244,7 @@ async function main() {
     result = opt.wait && receipt?.confirmed ? await poll(opt.task, receipt, opt.timeout || 120) : receipt;
   } else if (group === 'chat' && ['read', 'wait'].includes(command)) {
     const receipt = opt.receipt ? JSON.parse(opt.receipt) : {userEpoch: required(opt.userEpoch, '--user-epoch'), previousAssistantTurnKey: opt.previousTurn === 'null' ? null : required(opt.previousTurn, '--previous-turn')};
+    if(!receipt||typeof receipt!=='object'||typeof receipt.userEpoch!=='string'||receipt.previousAssistantTurnKey!==null&&typeof receipt.previousAssistantTurnKey!=='string')throw new Error('Receipt must include userEpoch and previousAssistantTurnKey (string or null).');
     result = command === 'wait' ? await poll(required(opt.task, '--task'), receipt, opt.timeout || 120)
       : await request({action: 'chat.read', task: required(opt.task, '--task'), userEpoch: receipt.userEpoch, previousAssistantTurnKey: receipt.previousAssistantTurnKey});
   } else throw new Error('Unknown command. Run eqlocal --help.');

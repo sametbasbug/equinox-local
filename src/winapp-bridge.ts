@@ -536,6 +536,7 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
         await fsImpl.mkdir(directory, { recursive: true });
         screenshotOutput = path.win32.join(directory, `capture-${Date.now()}-${randomUUID()}.png`);
       }
+      try {
       const timeoutMs = toolName === "wait_for" ? Math.min(MAX_WAIT_MS + 5_000, (args.timeout_ms ?? 10_000) + 5_000) : DEFAULT_TIMEOUT_MS;
       const result = await run(commandArgs(toolName, args, { screenshotOutput }), { timeoutMs, workflowId: args.workflow_id ?? null });
       const raw = String(result.stdout ?? "").trim();
@@ -546,19 +547,18 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
         // become image content. Explicit saves keep their path AND return the
         // same bounded PNG preview instead of requiring a second image_view.
         const imagePath = screenshotOutput ?? args.output;
-        try {
+        {
           const metadata = await fsImpl.lstat(imagePath!);
           if (!metadata.isFile() || metadata.isSymbolicLink()) {
             throw new Error("Microsoft winapp screenshot output must be a regular PNG file.");
           }
           return await managedScreenshotResult(imagePath!, parsed, fsImpl);
-        } finally {
-          // Auto-generated captures only transport image content; explicitly
-          // requested saved files remain available at their chosen path.
-          if (screenshotOutput) await fsImpl.unlink(screenshotOutput).catch(() => {});
         }
       }
       return { content: [{ type: "text", text: JSON.stringify(parsed, null, 2) }] };
+      }finally{
+        if(screenshotOutput)await fsImpl.unlink(screenshotOutput).catch(()=>{});
+      }
     },
     get readOnlyTools(): Set<string> { return new Set(WINAPP_READ_ONLY_TOOLS); },
   });

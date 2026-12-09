@@ -35,6 +35,15 @@ function providerProbe(action, expected) {
     const composers = nodes('#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],form[data-chatgpt-composer] .ProseMirror[contenteditable="true"][role="textbox"]').filter(visible);
     const composer = composers.length === 1 ? composers[0] : null;
     const attachments = Boolean(composer?.closest("form")?.querySelector('span[class*="group/composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="image-preview"]'));
+    const composerForm = composer?.closest("form") ?? composer?.closest("[data-composer-body]");
+    const namedStop = Boolean(composerForm && [...composerForm.querySelectorAll("button")].some(button => {
+        if (!visible(button))
+            return false;
+        const labelledBy = (button.getAttribute("aria-labelledby") || "").split(/\s+/u).filter(Boolean)
+            .map(value => document.getElementById(value)?.textContent || "").join(" ");
+        const label = (button.getAttribute("aria-label") || labelledBy || button.getAttribute("title") || button.textContent || "").trim();
+        return /^(?:Stop|Durdur|Stop generating|Stop streaming|Yanıtı durdur|Oluşturmayı durdur)$/iu.test(label);
+    }));
     const modernStop = nodes('[data-composer-body] button.bg-composer-primary').filter(visible).some(button => {
         const path = button.querySelector('svg[viewBox="0 0 20 20"] path');
         if (!path)
@@ -48,7 +57,7 @@ function providerProbe(action, expected) {
         }
     });
     const semanticStop = nodes('button[data-testid="stop-button"],button[data-testid="stop-generating-button"],button[aria-label="Stop generating" i],button[aria-label="Stop streaming" i],button[aria-label="Yanıtı durdur" i],button[aria-label="Oluşturmayı durdur" i]').some(visible);
-    const generationActive = semanticStop || modernStop;
+    const generationActive = semanticStop || namedStop || modernStop;
     const draft = composer?.textContent || "";
     const canonicalUrl = route && !url.search && !url.hash ? url.origin + url.pathname.replace(/\/$/u, "") : null;
     // Confirm only the latest turn, never a matching prompt in old history.

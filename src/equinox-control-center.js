@@ -551,8 +551,10 @@ function bindAssistantTabs() {
     if (!bridge?.assistantTabs)
         return;
     const host = $("assistant-tabs"), add = document.getElementById("assistant-tab-new");
-    let pending = false;
+    let pending = false, disposed = false;
     function render(snapshot) {
+        if (disposed)
+            return;
         if (!snapshot || !Array.isArray(snapshot.tabs))
             return;
         const existing = new Map([...host.children].map(child => [child.dataset.tabId, child]));
@@ -623,8 +625,10 @@ function bindAssistantTabs() {
             pending = false;
         }
     }
-    bridge.onAssistantTabs(render);
-    add.addEventListener("click", () => void action("new"));
+    const unsubscribe = bridge.onAssistantTabs(render);
+    const onNew = () => void action("new");
+    add.addEventListener("click", onNew);
+    window.addEventListener("pagehide", () => { disposed = true; unsubscribe?.(); add.removeEventListener("click", onNew); }, { once: true });
     void bridge.assistantTabs({ action: "list" }).then(render).catch(() => { });
 }
 function bindEmbeddedChatLayout() {
@@ -1631,13 +1635,13 @@ function renderUninstall() {
         confirmation.disabled = state.uninstallBusy;
     if (button) {
         button.disabled = state.uninstallBusy || !confirmed;
-        button.textContent = state.uninstallScheduled
+        button.textContent = localizeUiText(state.uninstallScheduled
             ? "Uninstall scheduled"
             : state.uninstallBusy
                 ? "Scheduling uninstall…"
                 : destructive
                     ? "Uninstall & delete local data"
-                    : "Uninstall Equinox Local";
+                    : "Uninstall Equinox Local");
     }
     if (status)
         status.hidden = !state.uninstallScheduled;

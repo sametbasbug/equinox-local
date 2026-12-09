@@ -151,9 +151,12 @@ prepare_verified_main() {
   [ -d "$candidate" ] && [ ! -L "$candidate" ] &&
     [ -f "$inspector" ] && [ ! -L "$inspector" ] ||
     fail "verified Main candidate lacks a normal native release/inspector"
-  /usr/bin/env -i HOME="$HOME_DIR" PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$node" "$inspector" --inspect-signed-main     --staged-release "$candidate" --source-sha "$signed_sha"     --version "$signed_version" --target "$TARGET" \
-    --signed-pointer-file "$TEMP_ROOT/main-signed-pointer.json" --desktop-lifecycle electron-v1 >/dev/null ||
+  local inspection
+  inspection="$(/usr/bin/env -i HOME="$HOME_DIR" PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$node" "$inspector" --inspect-signed-main     --staged-release "$candidate" --source-sha "$signed_sha"     --version "$signed_version" --target "$TARGET" \
+    --signed-pointer-file "$TEMP_ROOT/main-signed-pointer.json" --desktop-lifecycle electron-v1 )" ||
     fail "Main native release metadata does not match the signed full SHA"
+  RETIREMENT_RECOVERY="$(printf '%s' "$inspection" | "$node" -e 'const r=JSON.parse(require("node:fs").readFileSync(0,"utf8"));process.stdout.write(r.retirementRecovery==="v1"?"true":"false")')" ||
+    fail "Main native inspection receipt is invalid"
   VERIFIED_MAIN_SHA="$signed_sha"
   VERIFIED_MAIN_VERSION="$signed_version"
   info "Verified version $signed_version ($TARGET)"
@@ -264,6 +267,10 @@ require_private_directory "$INSTALL_ROOT"
 # Native executable roots are retained by same-volume rename. If the new
 # signed installer or its health receipt fails, the EXIT handler restores A.
 REINSTALL_BACKUP_ROOT="$INSTALL_ROOT/.equinox-main-reinstall-preserved"
+if [ "${RETIREMENT_RECOVERY:-false}" = true ]; then
+  /usr/bin/env -i HOME="$HOME_DIR" USER="$CURRENT_USER" LOGNAME="$CURRENT_USER" TMPDIR="/private/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$MAIN_NODE" "$MAIN_INSTALLER" --retire-completed-reinstall recover ||
+    fail "previous preserved executable retirement was not verified"
+fi
 if [ -e "$REINSTALL_BACKUP_ROOT" ] || [ -L "$REINSTALL_BACKUP_ROOT" ]; then
   fail "previous interrupted installation may be recoverable; refusing to replace $REINSTALL_BACKUP_ROOT"
 fi
@@ -329,8 +336,13 @@ printf '%s' "$fresh_completion" | /usr/bin/env -i HOME="$HOME_DIR" PATH="/usr/bi
   fail "signed Main completion receipt missing or differs from the admitted release; restoring previous executables"
 REINSTALL_COMMITTED=true
 # Cleanup failures never invalidate a healthy exact-SHA signed installation.
-/bin/rm -rf "$REINSTALL_BACKUP_ROOT" ||
-  printf '[WARNING] Old executable cleanup deferred: %s\n' "$REINSTALL_BACKUP_ROOT" >&2
+if [ "${RETIREMENT_RECOVERY:-false}" = true ]; then
+  /usr/bin/env -i HOME="$HOME_DIR" USER="$CURRENT_USER" LOGNAME="$CURRENT_USER" TMPDIR="/private/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$MAIN_NODE" "$MAIN_INSTALLER" --retire-completed-reinstall commit "$VERIFIED_MAIN_SHA" ||
+    printf '[WARNING] Old executable cleanup deferred: %s\n' "$REINSTALL_BACKUP_ROOT" >&2
+else
+  /bin/rm -rf "$REINSTALL_BACKUP_ROOT" ||
+    printf '[WARNING] Old executable cleanup deferred: %s\n' "$REINSTALL_BACKUP_ROOT" >&2
+fi
 if [ -d "$CONTROL_CENTER_APP" ] && [ ! -L "$CONTROL_CENTER_APP" ]; then
   /usr/bin/open "$CONTROL_CENTER_APP" >/dev/null 2>&1 || true
 fi

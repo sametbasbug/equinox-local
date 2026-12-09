@@ -1,3 +1,4 @@
+import { isCanonicalNormalPath } from "./equinox-local-safe-file.js";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -84,7 +85,7 @@ async function ensureCanonicalDirectory(directory: string, { fsImpl, create = fa
   const resolved = path.resolve(directory);
   if (create) await fsImpl.mkdir(resolved, { recursive: true, mode: 0o700 });
   const [stat, real] = await Promise.all([fsImpl.lstat(resolved), fsImpl.realpath(resolved)]);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || real !== resolved) throw new Error("Main native state directory is unsafe.");
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !(await isCanonicalNormalPath(resolved,real,fsImpl))) throw new Error("Main native state directory is unsafe.");
   return resolved;
 }
 async function writeAtomicPrivateJson(filePath: string, value: NativeManifest | NativePointer, { fsImpl, randomBytesImpl = randomBytes }: {fsImpl: NativeFs; randomBytesImpl?: typeof randomBytes}) {

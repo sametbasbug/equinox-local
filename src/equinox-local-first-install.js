@@ -1,3 +1,4 @@
+import { isCanonicalNormalPath } from "./equinox-local-safe-file.js";
 import { execFile as execFileCallback } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -343,7 +344,7 @@ export async function stageSignedMainInstallerNativeArchive({ signedPointer, sou
             const directories = freshInPlace ? [bootstrapRoot, pathApi.join(root, "native-store"), pathApi.dirname(pathApi.dirname(placedRelease)), pathApi.dirname(placedRelease), placedRelease] : [bootstrapRoot, extractedRoot, extractedRelease];
             for (const directory of directories) {
                 await assertOwnedNormalDirectory(directory, { uid, platform, fsImpl });
-                if (pathApi.relative(directory, await fsImpl.realpath(directory)) !== "")
+                if (!(await isCanonicalNormalPath(directory, await fsImpl.realpath(directory), fsImpl, platform)))
                     throw new Error("Verified installer staging directory is not canonical.");
             }
             const source = await fsImpl.lstat(sourceArchivePath);
@@ -550,9 +551,82 @@ function parseSignedMainStageCli(argv) {
     }
     return { signedPointerFile: argv[2], sourceArchivePath: argv[4] };
 }
+// Preserve an authenticated completion marker outside the old executable
+// tree. A partially failed recursive removal must not erase the evidence
+// that the old tree was retired after a healthy signed installation.
+async function retireCompletedReinstall(mode, expectedSha) {
+    if (!["commit", "recover"].includes(mode) || mode === "commit" && !/^[a-f0-9]{40}$/u.test(expectedSha ?? "") || mode === "recover" && expectedSha !== undefined)
+        throw new Error("Invalid reinstall retirement operation.");
+    const paths = equinoxLocalManagedSourcePaths({ homeDir: os.homedir(), platform: process.platform, arch: process.arch, env: process.env });
+    const root = paths.mainTransactionRoot;
+    const installRoot = managedSupervisorPaths(os.homedir()).installRoot;
+    const backup = path.join(installRoot, ".equinox-main-reinstall-preserved");
+    const marker = backup + ".completed.json";
+    const stat = await fs.lstat(backup).catch(error => { if (error.code === "ENOENT")
+        return null; throw error; });
+    if (!stat) {
+        const existing = await fs.lstat(marker).catch(error => { if (error.code === "ENOENT")
+            return null; throw error; });
+        if (existing) {
+            if (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1)
+                throw new Error("Unsafe reinstall retirement marker.");
+            await fs.unlink(marker);
+        }
+        return;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0 ||
+        process.platform === "darwin" && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0))
+        throw new Error("Unsafe preserved executable directory.");
+    const pointerPath = path.join(root, "current-native.json");
+    const { data } = await readBoundedNormalFile(pointerPath, { minBytes: 1, maxBytes: 16 * 1024, encoding: "utf8", label: "Current native Main identity" });
+    const pointer = JSON.parse(data);
+    const target = equinoxLocalUpdateTarget({ platform: process.platform, arch: process.arch });
+    if (pointer.channel !== "main" || pointer.target !== target || !/^[a-f0-9]{40}$/u.test(pointer.sourceSha))
+        throw new Error("Current Main identity is invalid.");
+    const selectorFile = path.join(root, "native-store", target, pointer.sourceSha, "signed-selector.json");
+    const signedFile = await readBoundedNormalFile(selectorFile, { minBytes: 200, maxBytes: 16 * 1024, encoding: "utf8", label: "Installed signed selector" });
+    const signed = validateTrustedMainInstallPointer(JSON.parse(signedFile.data), { expectedSourceSha: pointer.sourceSha });
+    const row = signed.targets.find(value => value.target === target);
+    if (!row || row.runtimeContractSha256 !== pointer.runtimeContractSha256)
+        throw new Error("Current Main signed identity differs.");
+    const identity = { sourceSha: pointer.sourceSha, target, version: signed.version, dev: stat.dev, ino: stat.ino };
+    if (mode === "commit") {
+        if (expectedSha !== identity.sourceSha)
+            throw new Error("Retirement does not match the verified installation receipt.");
+        const { readEquinoxLocalPrivateStatus } = await import("./equinox-local-ipc-status.js");
+        const result = await readEquinoxLocalPrivateStatus();
+        const installed = result?.status?.installation;
+        if (result?.status?.health?.state !== "HEALTHY" || installed?.mainNativeSha !== identity.sourceSha || installed?.target !== target || result?.status?.server?.version !== identity.version)
+            throw new Error("Preserved executable retirement requires the exact healthy runtime.");
+        await fs.writeFile(marker, JSON.stringify(identity) + "\n", { flag: "wx", mode: 0o600 });
+        if (process.platform === "win32")
+            await protectWindowsPrivateStatePath({ target: marker, type: "file" });
+    }
+    else {
+        const saved = await readBoundedNormalFile(marker, { minBytes: 1, maxBytes: 4096, encoding: "utf8", requireSingleLink: true, label: "Completed reinstall marker" });
+        const recorded = JSON.parse(saved.data);
+        if (Object.entries(identity).some(([key, value]) => recorded[key] !== value))
+            throw new Error("Preserved executable identity differs from its completed receipt.");
+        const { waitForExactNativeMainHealth } = await import("./equinox-local-main-health.js");
+        await waitForExactNativeMainHealth({ transactionRoot: root, sourceSha: identity.sourceSha, target, version: identity.version, runtimeContractSha256: row.runtimeContractSha256, attempts: 3 });
+    }
+    const current = await fs.lstat(backup);
+    if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== stat.dev || current.ino !== stat.ino)
+        throw new Error("Preserved executable directory changed during retirement.");
+    await fs.rm(backup, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    await fs.unlink(marker);
+}
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : null;
 if (invokedPath && path.basename(invokedPath) === path.basename(fileURLToPath(import.meta.url))) {
-    if (process.argv[2] === "--mac-installer") {
+    if (process.argv[2] === "--retire-completed-reinstall") {
+        const [mode, sha, ...extra] = process.argv.slice(3);
+        Promise.resolve().then(() => {
+            if (!mode || extra.length)
+                throw new Error("Invalid retirement arguments.");
+            return retireCompletedReinstall(mode, sha);
+        }).catch(error => { process.stderr.write("Previous executable retirement failed: " + boundedDiagnostic(error instanceof Error ? error.message : error, 300) + "\n"); process.exitCode = 1; });
+    }
+    else if (process.argv[2] === "--mac-installer") {
         Promise.resolve().then(async () => {
             const [action, contextFile, ...extra] = process.argv.slice(3);
             if (process.platform !== "darwin" || !action || !contextFile || !path.isAbsolute(contextFile) || extra.length ||
@@ -660,6 +734,7 @@ if (invokedPath && path.basename(invokedPath) === path.basename(fileURLToPath(im
                     runtimeContractSha256: signedTarget.runtimeContractSha256,
                     artifactSha256: signedTarget.artifact.sha256,
                     artifactBytes: signedTarget.artifact.bytes,
+                    retirementRecovery: "v1",
                     ...(process.platform === "win32" && input.desktopLifecycle === "electron-v1" ? { freshPlacement: "native-store-v1" } : {}),
                 } : {}),
             }) + "\n");

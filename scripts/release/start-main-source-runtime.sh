@@ -19,6 +19,13 @@ export EQUINOX_LOCAL_DEV_RUNTIME_CONFIG="$DEV_CONFIG"
 [[ -f "$NODE_BIN" && -x "$NODE_BIN" ]] || { print -u2 -- "Developer Node runtime is unavailable."; exit 1; }
 # Factory is a live development checkout: never pin it to a past published SHA.
 # Public managed-source installations still use the authenticated SHA pointer.
+[[ -f "$DEV_CONFIG" && ! -L "$DEV_CONFIG" && -O "$DEV_CONFIG" ]] || {
+  print -u2 -- "Source runtime config must be a normal user-owned file."; exit 1
+}
+CONFIG_MODE="$(/usr/bin/stat -f %Lp "$DEV_CONFIG")"
+(( (8#$CONFIG_MODE & 8#022) == 0 )) || {
+  print -u2 -- "Source runtime config must not be group/world writable."; exit 1
+}
 FACTORY_COMPOSITION="$(/usr/bin/awk -F= '$1 == "privateCompositionModule" { print substr($0, index($0, "=") + 1); exit }' "$DEV_CONFIG")"
 CONFIGURED_LAUNCHER="$(/usr/bin/awk -F= '$1 == "sourceLauncher" { print substr($0, index($0, "=") + 1); exit }' "$DEV_CONFIG")"
 if [[ -n "$FACTORY_COMPOSITION" && "$CONFIGURED_LAUNCHER" == "$SCRIPT_DIR/start-main-source-runtime.sh" ]]; then

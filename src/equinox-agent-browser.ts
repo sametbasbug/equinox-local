@@ -473,7 +473,7 @@ export function createEquinoxAgentBrowser({
 
   async function listMainProcessPids(): Promise<number[]> {
     if (platform === "darwin") {
-      const { stdout = "" } = await execFileAsync(DARWIN_PS_BINARY, ["-axo", "pid=,command="], {
+      const { stdout = "" } = await execFileAsync(DARWIN_PS_BINARY, ["-ww", "-axo", "pid=,command="], {
         timeout: 5_000, maxBuffer: 512 * 1024,
         env: { HOME: homeDir, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
       });

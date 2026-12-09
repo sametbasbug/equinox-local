@@ -1,3 +1,4 @@
+import { isCanonicalNormalPath } from "./equinox-local-safe-file.js";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
@@ -127,7 +128,7 @@ async function assertCanonicalExistingDirectory(directory: unknown, label: strin
   if (typeof directory !== "string" || !path.isAbsolute(directory)) throw new Error(`${label} must be an absolute path.`);
   const resolved = path.resolve(directory);
   const [stat, real] = await Promise.all([fsImpl.lstat(resolved), fsImpl.realpath(resolved)]);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || real !== resolved) throw new Error(`${label} must be a canonical normal directory.`);
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !(await isCanonicalNormalPath(resolved,real,fsImpl))) throw new Error(`${label} must be a canonical normal directory.`);
   return resolved;
 }
 
@@ -391,7 +392,7 @@ export async function stageEquinoxLocalMainSnapshotArtifact({
     }
     originalNativeDirectory = { dev: nativeStat.dev, ino: nativeStat.ino };
     const nativeReal = await fsImpl.realpath(nativeDir);
-    if (nativeReal !== nativeDir) throw new Error("Main snapshot native staging directory is not canonical.");
+    if (!(await isCanonicalNormalPath(nativeDir,nativeReal,fsImpl))) throw new Error("Main snapshot native staging directory is not canonical.");
 
     const response = await fetchImpl(snapshot.artifactUrl, {
       method: "GET",

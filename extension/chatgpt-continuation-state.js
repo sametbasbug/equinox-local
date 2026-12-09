@@ -64,7 +64,16 @@
         // currently visible voice/Send control after a response is complete.
         const modernPrimaryActions = [...document.querySelectorAll('[data-composer-body] button.bg-composer-primary')]
             .filter(isVisibleComposerAction);
-        const modernGenerationActive = modernPrimaryActions.some(looksLikeModernStopAction);
+        const composerForm = composer?.closest("form") ?? composer?.closest("[data-composer-body]");
+        const namedStop = Boolean(composerForm && [...composerForm.querySelectorAll("button")].some(button => {
+            if (!isVisibleComposerAction(button))
+                return false;
+            const labelledBy = (button.getAttribute("aria-labelledby") || "").split(/\s+/u).filter(Boolean)
+                .map(value => document.getElementById(value)?.textContent || "").join(" ");
+            const label = (button.getAttribute("aria-label") || labelledBy || button.getAttribute("title") || button.textContent || "").trim();
+            return /^(?:Stop|Durdur|Stop generating|Stop streaming|Yanıtı durdur|Oluşturmayı durdur)$/iu.test(label);
+        }));
+        const modernGenerationActive = namedStop || modernPrimaryActions.some(looksLikeModernStopAction);
         const modernTurn = last(modernTurns);
         const modernTurnKey = firstMessageId(modernTurn?.getAttribute('data-turn-key'));
         const modernUserEpoch = modernTurnKey
@@ -74,7 +83,7 @@
             : [];
         const modernAssistantTurnKey = firstMessageId(last(modernAssistantUnits)?.getAttribute('data-chatgpt-search-message-ids'));
         const result = {
-            generationActive: [...document.querySelectorAll('button[data-testid="stop-button"]')].some(isVisibleComposerAction) || modernGenerationActive,
+            generationActive: [...document.querySelectorAll('button[data-testid="stop-button"],button[data-testid="stop-generating-button"],button[aria-label="Stop generating" i],button[aria-label="Stop streaming" i]')].some(isVisibleComposerAction) || modernGenerationActive,
             userEpoch: modernTurnKey
                 || last(userMessages)?.getAttribute('data-message-id')
                 || last(userTurns)?.getAttribute('data-testid')

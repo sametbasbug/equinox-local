@@ -1,3 +1,4 @@
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { getDocument, VerbosityLevel } from "pdfjs-dist/legacy/build/pdf.mjs";
 const PDF_SIGNATURE = Buffer.from("%PDF-", "ascii");
 export const MAX_BROWSER_PDF_BYTES = 16 * 1024 * 1024;
@@ -44,7 +45,7 @@ function boundedPageText(items, maxChars) {
     }
     return Object.freeze({ text: output, truncated });
 }
-export async function extractBrowserPdfText(buffer, { maxBytes = MAX_BROWSER_PDF_BYTES, maxPages = MAX_BROWSER_PDF_TEXT_PAGES, maxChars = MAX_BROWSER_PDF_TEXT_CHARS, maxPageChars = MAX_BROWSER_PDF_PAGE_CHARS, getDocumentImpl = getDocument, } = {}) {
+async function parsePdfText(buffer, { maxBytes = MAX_BROWSER_PDF_BYTES, maxPages = MAX_BROWSER_PDF_TEXT_PAGES, maxChars = MAX_BROWSER_PDF_TEXT_CHARS, maxPageChars = MAX_BROWSER_PDF_PAGE_CHARS, getDocumentImpl = getDocument, } = {}) {
     const byteLimit = boundedInteger(maxBytes, MAX_BROWSER_PDF_BYTES, 1, MAX_BROWSER_PDF_BYTES);
     const pageLimit = boundedInteger(maxPages, MAX_BROWSER_PDF_TEXT_PAGES, 1, 250);
     const charLimit = boundedInteger(maxChars, MAX_BROWSER_PDF_TEXT_CHARS, 1, 1_000_000);
@@ -101,5 +102,45 @@ export async function extractBrowserPdfText(buffer, { maxBytes = MAX_BROWSER_PDF
     finally {
         await loadingTask.destroy().catch(() => { });
     }
+}
+const PDF_PARSE_TIMEOUT_MS = 30_000;
+export async function extractBrowserPdfText(buffer, options = {}) {
+    if (options.getDocumentImpl)
+        return parsePdfText(buffer, options);
+    const maxBytes = boundedInteger(options.maxBytes, MAX_BROWSER_PDF_BYTES, 1, MAX_BROWSER_PDF_BYTES);
+    assertPdfBuffer(buffer, maxBytes);
+    const bytes = new Uint8Array(buffer);
+    const { maxPages, maxChars, maxPageChars } = options;
+    return new Promise((resolve, reject) => {
+        const worker = new Worker(new URL(import.meta.url), {
+            workerData: { kind: "equinox-pdf-text", bytes, options: { maxBytes, maxPages, maxChars, maxPageChars } },
+            transferList: [bytes.buffer], execArgv: [],
+            resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 32 },
+        });
+        let settled = false;
+        const finish = (error, result) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timer);
+            void worker.terminate().catch(() => { });
+            if (error)
+                reject(error);
+            else
+                resolve(result);
+        };
+        const timer = setTimeout(() => finish(new Error("Browser PDF parsing exceeded its time budget.")), PDF_PARSE_TIMEOUT_MS);
+        worker.once("message", (message) => {
+            if (message?.ok && message.result)
+                finish(null, message.result);
+            else
+                finish(new Error(message?.error || "Browser PDF parsing failed."));
+        });
+        worker.once("error", error => finish(error instanceof Error ? error : new Error(String(error))));
+        worker.once("exit", code => finish(new Error("Browser PDF parser exited before returning a result (" + code + ").")));
+    });
+}
+if (!isMainThread && workerData?.kind === "equinox-pdf-text") {
+    void parsePdfText(Buffer.from(workerData.bytes), workerData.options).then(result => parentPort?.postMessage({ ok: true, result }), error => parentPort?.postMessage({ ok: false, error: error instanceof Error ? error.message.slice(0, 1000) : "PDF parser failed." }));
 }
 export const __test = Object.freeze({ assertPdfBuffer, boundedPageText });
