@@ -201,6 +201,15 @@ export async function openLifecycleControl(options: LifecycleControlOptions): Pr
     const stale = await fs.lstat(socketPath);
     if (!stale.isSocket() || stale.uid !== uid || stale.dev !== previous.dev || stale.ino !== previous.ino) throw new Error("Lifecycle endpoint changed during stale-owner inspection.");
     await fs.unlink(socketPath);
+    // A crashed owner may leave the hidden bind name as another hard link.
+    // Only remove links to the exact stale socket already probed above.
+    for(const entry of await fs.readdir(directory,{withFileTypes:true})){
+      if(!/^\.[a-f0-9]{16}$/u.test(entry.name)||!entry.isSocket())continue;
+      const hidden=path.join(directory,entry.name);
+      const stat=await fs.lstat(hidden).catch(()=>null);
+      if(stat?.isSocket()&&stat.uid===uid&&stat.dev===stale.dev&&stat.ino===stale.ino)
+        await fs.unlink(hidden).catch(()=>{});
+    }
   }
   // libuv unlinks its bind name on close. Publish a hard link so that it never
   // automatically unlinks the canonical endpoint (which might have been replaced).

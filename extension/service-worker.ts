@@ -8871,7 +8871,7 @@ function redactTabUrl(raw:string):string;
 function redactTabUrl(raw:string|undefined):string|undefined;
 function redactTabUrl(raw:string|undefined):string|undefined{
   if(raw===undefined)return raw;
-  const secretKey=(key:string)=>/(?:token|secret|password|passwd|api[_-]?key|session[_-]?(?:id|key)|auth[_-]?(?:code|key)|^code$)/iu.test(key);
+  const secretKey=(key:string)=>/(?:token|secret|password|passwd|api[_-]?key|session[_-]?(?:id|key)|auth[_-]?(?:code|key)|^(?:code|session|key|auth|credential|signature|sig)$)/iu.test(key);
   try{
     const url=new URL(raw);
     let changed=Boolean(url.username||url.password);
@@ -8898,7 +8898,7 @@ function publicTab(tab: WorkerTab, { windowTypes = new Map<number, string | null
     active: tab.active,
     pinned: tab.pinned,
     title: tab.title,
-    url: redactTabUrl(tab.url) ? redactTabUrl(tab.url) : tab.url,
+    url: redactTabUrl(tab.url),
     pendingUrl: tab.pendingUrl ? redactTabUrl(tab.pendingUrl) : null,
     status: tab.status,
     pageKind: policy.kind,

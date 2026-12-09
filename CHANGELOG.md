@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+- Repair native Assistant and Browser generation detection for the current ChatGPT Stop control, restoring conversation-scoped Turn Budget and Auto Continue.
+- Resolve third-audit uninstall/installer ownership, bounded PNG/PDF and archive processing, terminal access checks, batch receipts, config persistence, onboarding, Brain cache, macOS tunnel reconnect and platform compatibility issues.
+- Equinox Browser 1.3.5: repair CDP lifecycle, URL credential masking, scrolled drag checks, popup ordering and long bookmark path handling without changing permissions or extension identity.
+- Keep distributed installer/archive helper sources synchronized; preserve diagnostics while retiring completed installer handoff files and verified stale lifecycle socket links.
+
 ## [8.0.0] - 2026-12-06
 
 - Make Assistant tab loading and Retry resilient to detached-view and presentation readiness races without reloading a live document on presentation failure. Collapse the empty task panel activity summary, label common Assistant toolbar actions, and distinguish the installed Brain vault version from the verified engine update.

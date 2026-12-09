@@ -100,3 +100,5 @@ Generated ZIP files are release artifacts and are intentionally not committed to
 **Equinox Browser 1.3.2:** Preserve paragraph boundaries when checking multiline Auto Continue and Fresh Chat Resume prompts. The extension ID and permissions are unchanged. Chrome Web Store review and distribution remain separate from Equinox Local publication.
 
 **Equinox Browser 1.3.3:** Tightens top-frame continuation sender validation and handles missing Chrome API values and incomplete browser geometry safely. Extension ID, permissions and Native Messaging protocol remain unchanged.
+
+**Source maintenance candidate 1.3.5:** recognizes the current visible ChatGPT Stop control, preserves exact continuation identity, masks credential-bearing public URLs, repairs CDP object and network-wait lifecycles and popup refresh ordering, and fixes scrolled drag target checks. The extension retains its existing ID, permissions and protocol; Store submission and approval remain separate maintainer actions.
