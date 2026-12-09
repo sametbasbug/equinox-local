@@ -4668,7 +4668,9 @@ type ViewportBounds = { x: number; y: number; width: number; height: number };
 type PageBounds = { left: number; top: number; right: number; bottom: number };
 async function frameViewport(tabId: number, frame: CdpFrameContext): Promise<ViewportBounds | null> {
   const metrics = await send(tabId, "Page.getLayoutMetrics", {}, frame.sessionId);
-  return checkedCdpViewportMetrics(metrics);
+  const viewport = checkedCdpViewportMetrics(metrics);
+  // DOM.getBoxModel quads use viewport CSS coordinates, not document offsets.
+  return viewport ? { ...viewport, x: 0, y: 0 } : null;
 }
 
 async function backendNodeBounds(tabId: number, frame: Pick<CdpFrameContext, "sessionId"> & Partial<Pick<CdpFrameContext, "id">>, backendNodeId: number | null | undefined): Promise<PageBounds | null> {
@@ -5865,7 +5867,15 @@ function placeScreenshotAnnotation(ref: string, anchorX: number, anchorY: number
   return null;
 }
 
-async function buildScreenshotAnnotations(tabId: number, captureClip: ScreenshotClip): Promise<ScreenshotAnnotationData> {
+function toPageBounds(bounds: PageBounds | null, viewport: ViewportBounds | null): PageBounds | null {
+  if (!bounds || !viewport) return null;
+  return {
+    left: bounds.left + viewport.x, top: bounds.top + viewport.y,
+    right: bounds.right + viewport.x, bottom: bounds.bottom + viewport.y,
+  };
+}
+
+async function buildScreenshotAnnotations(tabId: number, captureClip: ScreenshotClip, rootViewport: ViewportBounds | null): Promise<ScreenshotAnnotationData> {
   const state = refStates.get(tabId);
   if (!state) throw new Error("annotateRefs requires a current snapshot. Take a new snapshot first.");
   const generation = currentDocumentGeneration(tabId);
@@ -5890,11 +5900,11 @@ async function buildScreenshotAnnotations(tabId: number, captureClip: Screenshot
   for (const [ref, target] of state.refs.entries()) {
     const bounds = target.sessionId
       ? await rootPageBoundsForTarget(tabId, target, frameContexts)
-      : await backendNodeBounds(
+      : toPageBounds(await backendNodeBounds(
           tabId,
           { id: target.frameId, sessionId: null },
           target.backendNodeId,
-        );
+        ), rootViewport);
     if (target.sessionId) {
       if (!bounds) {
         skippedOopifRefs.push(ref);
@@ -6009,6 +6019,7 @@ async function browserScreenshot({
   const captureScale = pixelDensity === "device" ? 1 : 1 / devicePixelRatio;
   const viewport = metrics?.cssLayoutViewport || metrics?.layoutViewport;
   const content = metrics?.cssContentSize || metrics?.contentSize;
+  const rootViewport = checkedCdpViewportMetrics(metrics);
 
   let sourceKind = fullPage ? "full_page" : "viewport";
   let sourceRef = null;
@@ -6017,11 +6028,11 @@ async function browserScreenshot({
     const target = lookupScopeRef(tab.id, String(ref));
     const bounds = target.sessionId
       ? await rootPageBoundsForTarget(tab.id, target)
-      : await backendNodeBounds(
+      : toPageBounds(await backendNodeBounds(
           tab.id,
           { id: target.frameId, sessionId: null },
           target.backendNodeId,
-        );
+        ), rootViewport);
     if (!bounds) throw new Error(`Element has no safely mappable capturable box: ${String(ref)}`);
     sourceKind = "ref";
     sourceRef = String(ref);
@@ -6070,7 +6081,7 @@ async function browserScreenshot({
   };
   let annotationData = null;
   if (annotateRefs) {
-    annotationData = await buildScreenshotAnnotations(tab.id, captureClip);
+    annotationData = await buildScreenshotAnnotations(tab.id, captureClip, rootViewport);
     await injectScreenshotAnnotations(tab.id, annotationData);
   }
   let captured;

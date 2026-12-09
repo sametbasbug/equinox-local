@@ -3,10 +3,10 @@
 ## Existing Store item
 
 - Item: **Equinox Browser**, Unlisted, extension ID `npdneefcobilfkjlihghjgjnknenhfoj` (do not create a new listing).
-- Current source review candidate: **`1.3.5`**. Confirm the actual approved live version and review status in the authorized Store dashboard; source version is not evidence of Store approval.
+- Current source review candidate: **`1.3.6`**. Confirm the actual approved live version and review status in the authorized Store dashboard; source version is not evidence of Store approval.
 - Source: canonical public `extension/`; reproducible ZIP: `npm run browser:package` after review-branch merge, from the exact reviewed commit.
 - Retain manifest public `key` (same permanent ID), current seven permissions and limited `https://chatgpt.com/*` passive content script, and Native Messaging protocol v1. No new host permissions or remote code.
-- Final package contains only allowlisted runtime files, no test credentials, transcripts or fixture data. Verify manifest version `1.3.5` and pinned extension ID with the packaging command. This maintenance candidate repairs ChatGPT generation detection, URL credential masking, CDP dialog and remote-object cleanup, concurrent network-idle waits, popup refresh ordering and scrolled drag actionability. Permissions and the Native Messaging protocol are unchanged.
+- Final package contains only allowlisted runtime files, no test credentials, transcripts or fixture data. Verify manifest version `1.3.6` and pinned extension ID with the packaging command. This maintenance candidate repairs ChatGPT generation detection, URL credential masking, CDP dialog and remote-object cleanup, concurrent network-idle waits, popup refresh ordering and scrolled drag actionability, viewport snapshot filtering and screenshot clipping/annotations. Permissions and the Native Messaging protocol are unchanged.
 
 ## Reviewer instructions
 

@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Equinox Browser 1.3.6: align viewport filtering with CDP element geometry and convert screenshot ref/annotation bounds to document coordinates, restoring scrolled snapshots and captures.
+
 - Repair native Assistant and Browser generation detection for the current ChatGPT Stop control, restoring conversation-scoped Turn Budget and Auto Continue.
 - Resolve third-audit uninstall/installer ownership, bounded PNG/PDF and archive processing, terminal access checks, batch receipts, config persistence, onboarding, Brain cache, macOS tunnel reconnect and platform compatibility issues.
 - Equinox Browser 1.3.5: repair CDP lifecycle, URL credential masking, scrolled drag checks, popup ordering and long bookmark path handling without changing permissions or extension identity.
