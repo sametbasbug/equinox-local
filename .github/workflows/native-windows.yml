@@ -1,12 +1,9 @@
-name: Native Windows checks
+name: Native Windows CodeQL
 
 on:
-  pull_request:
-    paths:
-      - 'native/windows/**'
-      - '**/*.ps1'
-      - 'scripts/release/package-managed-release-windows.*'
-      - '.github/workflows/native-windows.yml'
+  schedule:
+    - cron: "47 4 * * 2"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,17 +33,6 @@ jobs:
           languages: c-cpp,csharp
           build-mode: manual
           queries: security-extended
-      - name: Parse PowerShell sources
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($file in (git ls-files '*.ps1')) {
-            $tokens = $null
-            $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile(
-              (Join-Path $PWD $file), [ref]$tokens, [ref]$errors)
-            if ($errors.Count) { throw "$file : $($errors -join '; ')" }
-          }
       - name: Compile Windows native helpers
         shell: cmd
         run: |

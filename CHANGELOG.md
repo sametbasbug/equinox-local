@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Schedule native CodeQL weekly and on manual dispatch, move PowerShell syntax checks into the existing CI job, and retain the four-target Main publication build gates.
+
 - Align the redesigned ChatGPT sidebar track and mode switch with the native Assistant layout, restore the provider composer action accent and recognize the updated account avatar control.
 - Launch detached helpers without shell interpretation and use the running Node executable for Factory updates.
 - Refresh Electron 46.0.0-beta.2, Node 26.15.0, tar 8.1.6, Wrangler 4.172.1 and CodeQL Action 4.39.6; synchronize lockfiles and verified installer archive pins.

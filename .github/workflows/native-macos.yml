@@ -1,12 +1,9 @@
-name: Native macOS checks
+name: Native macOS CodeQL
 
 on:
-  pull_request:
-    paths:
-      - 'native/macos/**'
-      - 'src/equinox-local-native-app.*'
-      - 'scripts/release/package-macos-desktop.*'
-      - '.github/workflows/native-macos.yml'
+  schedule:
+    - cron: "37 4 * * 2"
+  workflow_dispatch:
 
 permissions:
   contents: read
