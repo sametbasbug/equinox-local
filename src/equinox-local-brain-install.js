@@ -93,7 +93,11 @@ async function pythonCandidates() {
             candidates.push({ command: path.join(managed, entry.name, "python.exe"), prefix: [] });
         const root = path.join(local, "Programs", "Python");
         candidates.push({ command: path.join(root, "Launcher", "py.exe"), prefix: ["-3"] });
-        for (const entry of (await fs.readdir(root, { withFileTypes: true }).catch(() => [])).filter(e => e.isDirectory() && /^Python3\d{2}$/u.test(e.name)).sort((a, b) => b.name.localeCompare(a.name)).slice(0, 12))
+        for (const entry of (await fs.readdir(root, { withFileTypes: true }).catch(() => [])).filter(e => e.isDirectory() && /^Python3\d{2}(?:-arm64|-32|-64)?$/iu.test(e.name)).sort((a, b) => b.name.localeCompare(a.name)).slice(0, 12))
+            candidates.push({ command: path.join(root, entry.name, "python.exe"), prefix: [] });
+    }
+    for (const root of new Set([process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.ProgramW6432].filter((value) => typeof value === "string" && path.isAbsolute(value)))) {
+        for (const entry of (await fs.readdir(root, { withFileTypes: true }).catch(() => [])).filter(e => e.isDirectory() && /^Python3\d{2}(?:-arm64|-32|-64)?$/iu.test(e.name)).sort((a, b) => b.name.localeCompare(a.name)).slice(0, 12))
             candidates.push({ command: path.join(root, entry.name, "python.exe"), prefix: [] });
     }
     return candidates;
@@ -207,11 +211,19 @@ export async function installBrainVault(vault, stateRoot) {
         throw invalid("Brain installation could not finish. Any created vault files have been preserved; inspect the folder before retrying.");
     }
     finally {
-        await fs.rm(staging, { recursive: true, force: true });
+        await removeBrainStaging(staging);
     }
 }
 // Use the reviewed source archive instead of importing executable code from
 // a user-selected existing vault. The cache is data, verified on every use.
+async function removeBrainStaging(staging) {
+    try {
+        await fs.rm(staging, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+    catch (error) {
+        console.warn("Brain temporary staging cleanup deferred:", error.code ?? "unknown");
+    }
+}
 function releaseCache(stateRoot) { return path.join(stateRoot, `brain-${BRAIN_RELEASE.version}.zip`); }
 async function cachedRelease(stateRoot) {
     const { data } = await readBoundedNormalFile(releaseCache(stateRoot), { minBytes: BRAIN_RELEASE.bytes, maxBytes: BRAIN_RELEASE.bytes, requireSingleLink: true });
@@ -471,7 +483,7 @@ export async function runBrainMemory(stateRoot, request) {
         throw invalid("Brain operation could not finish. Check the vault, Python installation and local index in Control Center.");
     }
     finally {
-        await fs.rm(staging, { recursive: true, force: true });
+        await removeBrainStaging(staging);
     }
 }
 const UPDATE = `import json, pathlib, sys
@@ -516,7 +528,7 @@ export async function runBrainUpdate(stateRoot, connection, preview) {
         throw invalid(preview ? "Brain update could not be planned. Check the upstream doctor for pending recovery, managed-file conflicts or an unsupported package. No update was requested." : "Brain update could not be confirmed. Check the vault version and upstream doctor; use recover if needed. Do not repeat the update until its state is known.");
     }
     finally {
-        await fs.rm(staging, { recursive: true, force: true });
+        await removeBrainStaging(staging);
     }
 }
 // The optional upstream web view is a separate, read-only, loopback-only

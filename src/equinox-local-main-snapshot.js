@@ -388,7 +388,7 @@ export async function stageEquinoxLocalMainSnapshotArtifact({ sourceSha, target,
             if (bytes > expectedBytes)
                 throw new Error("Main snapshot artifact exceeded the manifest byte size.");
             digest.update(chunk);
-            await handle.write(chunk);
+            await handle.writeFile(chunk);
         }
         await handle.sync();
         await handle.close();

@@ -86,6 +86,16 @@ async function readOnboardingState(paths) {
         throw new Error("Existing onboarding state is invalid.");
     }
 }
+const onboardingStateWrites = new Map();
+function withOnboardingStateWrite(paths, operation) {
+    const key = paths.onboardingStatePath;
+    const work = (onboardingStateWrites.get(key) ?? Promise.resolve()).then(operation);
+    const tail = work.catch(() => { });
+    onboardingStateWrites.set(key, tail);
+    void tail.finally(() => { if (onboardingStateWrites.get(key) === tail)
+        onboardingStateWrites.delete(key); });
+    return work;
+}
 async function writeOnboardingState(paths, state, options = {}) {
     const normalized = normalizeOnboardingState(state);
     await atomicWrite(paths.onboardingStatePath, `${JSON.stringify(normalized, null, 2)}\n`, 0o600, options);
@@ -97,17 +107,19 @@ export async function initializeManagedOnboardingState({ installation, homeDir =
     if (path.resolve(paths.installRoot) !== path.resolve(installation.installRoot)) {
         throw new Error("Managed onboarding root does not match the active installation.");
     }
-    const existing = await readOnboardingState(paths);
-    if (existing.exists)
-        return Object.freeze({ created: false, state: existing.state });
-    // First-install loads the onboarding module from staging, which has been
-    // renamed into the admitted release by the time credentials are persisted.
-    // Pass the promoted native helper path instead of a now-missing staging path.
-    const windowsHelperPath = process.platform === "win32"
-        ? path.win32.join(installation.releaseDir, "equinox-local-windows-private-state.ps1")
-        : undefined;
-    const state = await writeOnboardingState(paths, defaultOnboardingState(), { windowsHelperPath });
-    return Object.freeze({ created: true, state });
+    return withOnboardingStateWrite(paths, async () => {
+        const existing = await readOnboardingState(paths);
+        if (existing.exists)
+            return Object.freeze({ created: false, state: existing.state });
+        // First-install loads the onboarding module from staging, which has been
+        // renamed into the admitted release by the time credentials are persisted.
+        // Pass the promoted native helper path instead of a now-missing staging path.
+        const windowsHelperPath = process.platform === "win32"
+            ? path.win32.join(installation.releaseDir, "equinox-local-windows-private-state.ps1")
+            : undefined;
+        const state = await writeOnboardingState(paths, defaultOnboardingState(), { windowsHelperPath });
+        return Object.freeze({ created: true, state });
+    });
 }
 async function atomicWrite(filePath, contents, mode = 0o600, { windowsHelperPath } = {}) {
     const parent = path.dirname(filePath);
@@ -196,9 +208,11 @@ export async function getManagedOnboardingStatus({ installation, homeDir = proce
         browserControlEnabled &&
         state.firstAgentCommandAt);
     if (reconcileCompletion && !state.completedAt && canComplete) {
-        state = await writeOnboardingState(paths, {
-            ...state,
-            completedAt: new Date(now()).toISOString(),
+        state = await withOnboardingStateWrite(paths, async () => {
+            const latest = (await readOnboardingState(paths)).state;
+            if (latest.completedAt || !latest.firstAgentCommandAt)
+                return latest;
+            return writeOnboardingState(paths, { ...latest, completedAt: new Date(now()).toISOString() });
         });
     }
     return Object.freeze({
@@ -232,16 +246,18 @@ export async function recordManagedAgentCommand({ installation, homeDir = proces
     const transport = await readSupervisorTransport(paths);
     if (!transport)
         return Object.freeze({ recorded: false, reason: "transport-not-configured" });
-    const stored = await readOnboardingState(paths);
-    if (!stored.exists)
-        return Object.freeze({ recorded: false, reason: "legacy-complete" });
-    const state = stored.state;
-    if (state.firstAgentCommandAt) {
-        return Object.freeze({ recorded: false, reason: "already-recorded", firstAgentCommandAt: state.firstAgentCommandAt });
-    }
-    const firstAgentCommandAt = new Date(now()).toISOString();
-    await writeOnboardingState(paths, { ...state, firstAgentCommandAt });
-    return Object.freeze({ recorded: true, firstAgentCommandAt });
+    return withOnboardingStateWrite(paths, async () => {
+        const stored = await readOnboardingState(paths);
+        if (!stored.exists)
+            return Object.freeze({ recorded: false, reason: "legacy-complete" });
+        const state = stored.state;
+        if (state.firstAgentCommandAt) {
+            return Object.freeze({ recorded: false, reason: "already-recorded", firstAgentCommandAt: state.firstAgentCommandAt });
+        }
+        const firstAgentCommandAt = new Date(now()).toISOString();
+        await writeOnboardingState(paths, { ...state, firstAgentCommandAt });
+        return Object.freeze({ recorded: true, firstAgentCommandAt });
+    });
 }
 export async function configureManagedTunnel({ installation, homeDir = process.env.HOME, tunnelId, runtimeKey, } = {}) {
     assertManagedInstallation(installation);
@@ -252,6 +268,8 @@ export async function configureManagedTunnel({ installation, homeDir = process.e
     }
     await ensurePrivateDirectory(paths.installRoot);
     await ensurePrivateDirectory(path.dirname(paths.runtimeKeyPath));
+    if (process.platform === "win32")
+        await protectWindowsPrivateStatePath({ target: path.dirname(paths.runtimeKeyPath), type: "directory" });
     const previousKey = await readOptionalNormalFile(paths.runtimeKeyPath);
     const previousConfig = await readOptionalNormalFile(paths.transportConfigPath, { maxBytes: 16 * 1024 });
     const transport = `${JSON.stringify({

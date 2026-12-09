@@ -88,7 +88,7 @@ export async function extractBrowserPdfText(buffer, { maxBytes = MAX_BROWSER_PDF
             if (typeof page.cleanup === "function")
                 page.cleanup();
         }
-        if (pages.length < count || remaining <= 0)
+        if (pages.length < count)
             truncated = true;
         return {
             parser: "pdfjs-dist",

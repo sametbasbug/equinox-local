@@ -311,7 +311,7 @@ async function downloadPinnedNodeArchive(target: DarwinTarget, destination: stri
       bytes += chunk.length;
       if (bytes > MAX_NODE_ARCHIVE_BYTES) throw new Error("Pinned Node distribution exceeded the download size limit.");
       digest.update(chunk);
-      await handle.write(chunk);
+      await handle.writeFile(chunk);
     }
     await handle.sync();
   } finally {
@@ -373,7 +373,7 @@ async function downloadPinnedTunnelArchive(target: DarwinTarget, destination: st
       bytes += chunk.length;
       if (bytes > MAX_TUNNEL_ARCHIVE_BYTES) throw new Error("Pinned tunnel-client distribution exceeded the download size limit.");
       digest.update(chunk);
-      await handle.write(chunk);
+      await handle.writeFile(chunk);
     }
     await handle.sync();
   } finally {
@@ -455,7 +455,7 @@ async function downloadPinnedPeekabooArchive(destination: string, { fetchImpl = 
       bytes += chunk.length;
       if (bytes > MAX_PEEKABOO_ARCHIVE_BYTES) throw new Error("Pinned Peekaboo distribution exceeded the download size limit.");
       digest.update(chunk);
-      await handle.write(chunk);
+      await handle.writeFile(chunk);
     }
     await handle.sync();
   } finally {

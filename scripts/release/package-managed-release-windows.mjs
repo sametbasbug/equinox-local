@@ -133,7 +133,7 @@ export async function downloadVerifiedPinnedWindowsDependency(url, destination, 
             if (bytes > MAX_DEPENDENCY_ARCHIVE_BYTES)
                 throw new Error("Pinned dependency archive exceeded the size limit.");
             digest.update(chunk);
-            await handle.write(chunk);
+            await handle.writeFile(chunk);
         }
         await handle.sync();
     }

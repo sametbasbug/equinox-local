@@ -290,7 +290,7 @@ async function downloadPinnedNodeArchive(target, destination, { fetchImpl = glob
             if (bytes > MAX_NODE_ARCHIVE_BYTES)
                 throw new Error("Pinned Node distribution exceeded the download size limit.");
             digest.update(chunk);
-            await handle.write(chunk);
+            await handle.writeFile(chunk);
         }
         await handle.sync();
     }
@@ -355,7 +355,7 @@ async function downloadPinnedTunnelArchive(target, destination, { fetchImpl = gl
             if (bytes > MAX_TUNNEL_ARCHIVE_BYTES)
                 throw new Error("Pinned tunnel-client distribution exceeded the download size limit.");
             digest.update(chunk);
-            await handle.write(chunk);
+            await handle.writeFile(chunk);
         }
         await handle.sync();
     }
@@ -440,7 +440,7 @@ async function downloadPinnedPeekabooArchive(destination, { fetchImpl = globalTh
             if (bytes > MAX_PEEKABOO_ARCHIVE_BYTES)
                 throw new Error("Pinned Peekaboo distribution exceeded the download size limit.");
             digest.update(chunk);
-            await handle.write(chunk);
+            await handle.writeFile(chunk);
         }
         await handle.sync();
     }
