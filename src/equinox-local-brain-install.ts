@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
@@ -82,7 +82,11 @@ async function pythonCandidates(): Promise<{command:string;prefix:string[]}[]> {
     for(const entry of (await fs.readdir(managed,{withFileTypes:true}).catch(()=>[])).filter(e=>e.isDirectory()&&/^pythoncore-3\.\d{2}-(?:32|64|arm64)$/iu.test(e.name)).sort((a,b)=>b.name.localeCompare(a.name)).slice(0,12)) candidates.push({command:path.join(managed,entry.name,"python.exe"),prefix:[]});
     const root=path.join(local,"Programs","Python");
     candidates.push({command:path.join(root,"Launcher","py.exe"),prefix:["-3"]});
-    for (const entry of (await fs.readdir(root,{withFileTypes:true}).catch(()=>[])).filter(e=>e.isDirectory()&&/^Python3\d{2}$/u.test(e.name)).sort((a,b)=>b.name.localeCompare(a.name)).slice(0,12)) candidates.push({command:path.join(root,entry.name,"python.exe"),prefix:[]});
+    for (const entry of (await fs.readdir(root,{withFileTypes:true}).catch(()=>[])).filter(e=>e.isDirectory()&&/^Python3\d{2}(?:-arm64|-32|-64)?$/iu.test(e.name)).sort((a,b)=>b.name.localeCompare(a.name)).slice(0,12)) candidates.push({command:path.join(root,entry.name,"python.exe"),prefix:[]});
+  }
+  for(const root of new Set([process.env.ProgramFiles,process.env["ProgramFiles(x86)"],process.env.ProgramW6432].filter((value):value is string=>typeof value==="string"&&path.isAbsolute(value)))){
+    for(const entry of (await fs.readdir(root,{withFileTypes:true}).catch(()=>[])).filter(e=>e.isDirectory()&&/^Python3\d{2}(?:-arm64|-32|-64)?$/iu.test(e.name)).sort((a,b)=>b.name.localeCompare(a.name)).slice(0,12))
+      candidates.push({command:path.join(root,entry.name,"python.exe"),prefix:[]});
   }
   return candidates;
 }
@@ -166,11 +170,16 @@ export async function installBrainVault(vault:string,stateRoot:string): Promise<
   } catch(error) {
     if((error as {statusCode?:number})?.statusCode===400)throw error;
     throw invalid("Brain installation could not finish. Any created vault files have been preserved; inspect the folder before retrying.");
-  } finally { await fs.rm(staging,{recursive:true,force:true}); }
+  } finally { await removeBrainStaging(staging); }
 }
 
 // Use the reviewed source archive instead of importing executable code from
 // a user-selected existing vault. The cache is data, verified on every use.
+async function removeBrainStaging(staging:string){
+  try{await fs.rm(staging,{recursive:true,force:true,maxRetries:3,retryDelay:100});}
+  catch(error){console.warn("Brain temporary staging cleanup deferred:",(error as NodeJS.ErrnoException).code??"unknown");}
+}
+
 function releaseCache(stateRoot:string) { return path.join(stateRoot, `brain-${BRAIN_RELEASE.version}.zip`); }
 async function cachedRelease(stateRoot:string):Promise<Buffer> {
   const {data}=await readBoundedNormalFile(releaseCache(stateRoot),{minBytes:BRAIN_RELEASE.bytes,maxBytes:BRAIN_RELEASE.bytes,requireSingleLink:true});
@@ -191,8 +200,13 @@ export async function prepareBrainEngine(stateRoot:string):Promise<void> {
   catch(error) { if((error as NodeJS.ErrnoException).code!=="ENOENT")throw invalid("The cached Brain engine is invalid."); }
   const data=await downloadRelease();
   const file=releaseCache(stateRoot);
-  await fs.writeFile(file,data,{flag:"wx",mode:0o600});
-  if(process.platform==="win32")await protectWindowsPrivateStatePath({target:file,type:"file"});
+  const temporary=file+"."+randomUUID()+".tmp";
+  try{
+    const handle=await fs.open(temporary,"wx",0o600);
+    try{await handle.writeFile(data);await handle.sync();}finally{await handle.close();}
+    if(process.platform==="win32")await protectWindowsPrivateStatePath({target:temporary,type:"file"});
+    await fs.rename(temporary,file);
+  }finally{await fs.rm(temporary,{force:true}).catch(()=>{});}
 }
 const MEMORY = `import json, pathlib, sys
 sys.dont_write_bytecode = True
@@ -401,7 +415,7 @@ export async function runBrainMemory(stateRoot:string,request: {action:"sync"|"s
     });
     return JSON.parse(stdout);
   } catch { throw invalid("Brain operation could not finish. Check the vault, Python installation and local index in Control Center."); }
-  finally { await fs.rm(staging,{recursive:true,force:true}); }
+  finally { await removeBrainStaging(staging); }
 }
 
 const UPDATE = `import json, pathlib, sys
@@ -441,7 +455,7 @@ export async function runBrainUpdate(stateRoot:string,connection:{vault:string;s
     return report;
   }catch{
     throw invalid(preview?"Brain update could not be planned. Check the upstream doctor for pending recovery, managed-file conflicts or an unsupported package. No update was requested.":"Brain update could not be confirmed. Check the vault version and upstream doctor; use recover if needed. Do not repeat the update until its state is known.");
-  }finally{await fs.rm(staging,{recursive:true,force:true});}
+  }finally{await removeBrainStaging(staging);}
 }
 
 // The optional upstream web view is a separate, read-only, loopback-only
@@ -524,8 +538,17 @@ export async function startBrainWebView(stateRoot:string,connection:{vault:strin
       });
     }
     async function stop(){
-      if(running){child.stdin.end();const timer=setTimeout(()=>child.kill(),3000);try{await closed;}finally{clearTimeout(timer);}}
-      else await closed;
+      const waitClosed=async(ms:number)=>{
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        try{return await Promise.race([closed.then(()=>true),new Promise<boolean>(resolve=>{timer=setTimeout(()=>resolve(false),ms);})]);}
+        finally{clearTimeout(timer);}
+      };
+      if(running)child.stdin.end();
+      if(await waitClosed(3000))return;
+      child.kill("SIGTERM");
+      if(await waitClosed(2000))return;
+      child.kill("SIGKILL");
+      if(!await waitClosed(2000))throw invalid("Brain web view did not close within its shutdown budget.");
     }
     try {
       const url=await request(JSON.stringify(connection));

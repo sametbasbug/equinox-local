@@ -186,8 +186,10 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
     # Windows ships native bsdtar; avoid slow PowerShell ZIP expansion and PATH discovery.
     $nativeTar = Join-Path $env:WINDIR 'System32\tar.exe'
     Assert-NormalFile $nativeTar 1 5000000 | Out-Null
-    $tarOutput = @(& $nativeTar '-xf' $nodeZip '-C' $nodeStage 2>&1)
-    if ($LASTEXITCODE -ne 0) { Fail 'verified pinned Node ZIP extraction failed' }
+    $previousPreference = $ErrorActionPreference
+    try { $ErrorActionPreference = 'Continue'; $tarOutput = @(& $nativeTar '-xf' $nodeZip '-C' $nodeStage 2>&1); $tarExit = $LASTEXITCODE }
+    finally { $ErrorActionPreference = $previousPreference }
+    if ($tarExit -ne 0) { Fail 'verified pinned Node ZIP extraction failed' }
     Assert-NormalFile $node 1 200000000 | Out-Null
     if ((Get-Sha256 $node) -cne $nodeExeSha) { Fail 'pinned Node executable digest is invalid' }
   }
@@ -209,8 +211,10 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
   Write-Info 'Signed archive download and SHA-256 verified'
   $mainExtracted = Join-Path $PrivateTemp 'main-extracted'
   [IO.Directory]::CreateDirectory($mainExtracted) | Out-Null
-  $nativeOutput = @(& $nativeTar '-xf' $verifiedArchive '-C' $mainExtracted 2>&1)
-  if ($LASTEXITCODE -ne 0) { Fail 'verified Main ZIP candidate could not be unpacked' }
+  $previousPreference = $ErrorActionPreference
+    try { $ErrorActionPreference = 'Continue'; $nativeOutput = @(& $nativeTar '-xf' $verifiedArchive '-C' $mainExtracted 2>&1); $tarExit = $LASTEXITCODE }
+    finally { $ErrorActionPreference = $previousPreference }
+  if ($tarExit -ne 0) { Fail 'verified Main ZIP candidate could not be unpacked' }
   Write-Info 'Signed archive unpacked'
   $candidate = Join-Path $mainExtracted 'release'
   Assert-NormalDirectory $candidate $false | Out-Null
@@ -227,6 +231,7 @@ function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
       [long]$matched.artifactBytes -ne [long]$parsed.artifactBytes) {
     Fail 'Main native candidate admission changed the signed identity'
   }
+  $script:CanRecoverRetirement = ($null -ne $matched.PSObject.Properties['retirementRecovery'] -and $matched.retirementRecovery -ceq 'v1')
   $script:CanPlaceMainReleaseInStore = ($null -ne $matched.PSObject.Properties['freshPlacement'] -and $matched.freshPlacement -ceq 'native-store-v1')
   Write-Info "Verified version $($parsed.version) ($Target)"
   Write-Output $receipt[0]
@@ -340,6 +345,8 @@ function Get-VerifiedLiveEquinoxProcess($Snapshot) {
     # Vanished processes are normal. An inaccessible surviving process must
     # not be mistaken for a stopped or verified owner.
     try { if ($process.HasExited) { return $null } } catch {}
+    $current = Get-CimInstance Win32_Process -Filter ("ProcessId = " + [int]$Snapshot.ProcessId) -ErrorAction Stop
+    if ($null -eq $current -or $current.CreationDate -ne $Snapshot.CreationDate) { return $null }
     throw
   } finally {
     if (-not $admitted) { $process.Dispose() }
@@ -553,6 +560,9 @@ function Invoke-EquinoxLocalInstall {
       $_.Name -eq 'EquinoxLocal.exe' -and [string]::Equals([string]$_.ExecutablePath, $priorShellPath, [StringComparison]::OrdinalIgnoreCase)
     }).Count -gt 0
     Write-Info 'Previous executable inventory captured'
+    if ($script:CanRecoverRetirement) {
+      Invoke-PinnedMainNode $mainNode @($mainInstaller,'--retire-completed-reinstall','recover') | Out-Null
+    }
     $suspendedHost = Suspend-OldEquinoxChromeHost $installRoot
     Write-Info 'Previous browser host registration checked'
     $savedRoot = $null
@@ -608,7 +618,11 @@ function Invoke-EquinoxLocalInstall {
     # Healthy, signed exact-SHA receipt is the sole commit point. A cleanup
     # failure must never undo a running healthy installation.
     if ($null -ne $savedRoot) {
-      try { Remove-Item -LiteralPath $savedRoot -Recurse -Force -ErrorAction Stop }
+      try {
+        if ($script:CanRecoverRetirement) {
+          Invoke-PinnedMainNode $mainNode @($mainInstaller,'--retire-completed-reinstall','commit',([string]$main.sourceSha)) | Out-Null
+        } else { Remove-Item -LiteralPath $savedRoot -Recurse -Force -ErrorAction Stop }
+      }
       catch { Write-Warning "Old executable cleanup was deferred at $savedRoot" }
     }
     Write-Info 'Previous executable cleanup complete or deferred'

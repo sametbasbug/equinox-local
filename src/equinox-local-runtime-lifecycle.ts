@@ -91,7 +91,7 @@ export async function startRuntimeLifecycle({
 
   const signalHandlers = new Map(signals.map((signal) => [signal, () => onSignal(signal)]));
   stdin.once("end", onStdinEnd);
-  // Only a supervised Windows local-only child expects a deliberate EOF to
+  // Only a supervised local-only child expects a deliberate EOF to
   // hand off its port to a recovered tunnel. Other runtimes must not acquire
   // a new stdin reader or keep the process alive after explicit shutdown.
   if (consumeOwnedStdin && typeof stdin.resume === "function") {

@@ -1,3 +1,4 @@
+import path from "node:path";
 import type * as zod from "zod/v4";
 
 type ToolInput = {
@@ -146,6 +147,19 @@ export function createLocalPortInspector({
           lsofError = error instanceof Error ? error.message : String(error);
         }
       }
+    }else{
+      try{
+        if(typeof execFileImpl!=="function")throw new Error("Local port listener inspection requires execFileImpl.");
+        const root=process.env.SystemRoot??process.env.WINDIR;
+        if(!root||!path.win32.isAbsolute(root))throw new Error("Windows system directory unavailable.");
+        if(!Number.isInteger(port)||port<1||port>65535)throw new Error("Invalid TCP port.");
+        const script="$ErrorActionPreference='Stop'; @($rows=Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue; $rows | ForEach-Object { $p=Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; [pscustomobject]@{pid=$_.OwningProcess;command=[string]$p.ProcessName;endpoint=([string]$_.LocalAddress+':'+[string]$_.LocalPort)} }) | ConvertTo-Json -Compress";
+        const {stdout=""}=await execFileImpl(path.win32.join(root,"System32","WindowsPowerShell","v1.0","powershell.exe"),["-NoLogo","-NoProfile","-NonInteractive","-Command",script],{timeout:5000,maxBuffer:1024*1024,env:{SystemRoot:root,WINDIR:root,PATH:path.win32.join(root,"System32")}});
+        if(stdout.trim()){
+          const rows=JSON.parse(stdout);
+          listeners=Array.isArray(rows)?rows:[rows];
+        }
+      }catch(error){lsofError=error instanceof Error?error.message:String(error);}
     }
 
     return {
@@ -295,6 +309,7 @@ export function registerProcessTools({
       },
     },
     async ({ state }) => {
+      if (!agentAccess.terminal) return errorResult(new Error("Terminal ve süreç erişimi Control Center’da kapalı."));
       const processes = processManager.list().filter(
         (item) => state === "all" || (state === "running" ? item.running : !item.running),
       );
@@ -411,6 +426,7 @@ export function registerProcessTools({
     },
     async ({ process_id, force, remove }) => {
       try {
+        if (!agentAccess.terminal) throw new Error("Terminal ve süreç erişimi Control Center’da kapalı.");
         return processJsonResult({
           ok: true,
           process: await processManager.stop({

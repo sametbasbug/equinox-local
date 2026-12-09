@@ -84,6 +84,7 @@ export function createAuthenticatedHttpResponseReferenceStore({ ttlMs = AUTHENTI
         if (!entry)
             return false;
         entries.delete(responseId);
+        clearTimeout(entry.expiry);
         totalBytes -= entry.bytes;
         return true;
     }
@@ -120,7 +121,9 @@ export function createAuthenticatedHttpResponseReferenceStore({ ttlMs = AUTHENTI
             if (bytes > maxBytes)
                 throw referenceError("Authenticated HTTP response is too large for the response reference cache.");
             const responseId = nextResponseId();
-            entries.set(responseId, { profileId, trustIdentity, body, bytes, expiresAt: now() + ttlMs });
+            const expiry = setTimeout(() => remove(responseId), ttlMs);
+            expiry.unref();
+            entries.set(responseId, { profileId, trustIdentity, body, bytes, expiresAt: now() + ttlMs, expiry });
             totalBytes += bytes;
             evictToBounds();
             return responseId;
@@ -198,10 +201,7 @@ export function resolveAuthenticatedHttpResponseReferences(value, { profileId, t
                 state.redactions.add(resolved);
                 return resolved;
             }
-            const output = {};
-            for (const [key, item] of Object.entries(current))
-                output[key] = visit(item, depth + 1);
-            return output;
+            return Object.fromEntries(Object.entries(current).map(([key, item]) => [key, visit(item, depth + 1)]));
         }
         return current;
     }
@@ -230,7 +230,7 @@ function assertJsonObjectBody(value) {
     }
 }
 export function applyAuthenticatedHttpResponseBindings(value, bindings, { profileId, trustIdentity, responseStore, } = {}) {
-    if (bindings === undefined || bindings === null || bindings.length === 0) {
+    if (bindings === undefined || bindings === null || (Array.isArray(bindings) && bindings.length === 0)) {
         return Object.freeze({
             value,
             redactions: Object.freeze([]),

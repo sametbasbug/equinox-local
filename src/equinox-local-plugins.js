@@ -222,7 +222,7 @@ export function createPluginCatalog(stateRoot) {
                 lastLifecycle.user = null;
                 return status();
             }
-            await save(await prepareSearch(brain));
+            await save({ ...brain, ...await prepareSearch(brain) });
             return status();
         }, async setWriteEnabled(enabled) {
             if (typeof enabled !== "boolean")

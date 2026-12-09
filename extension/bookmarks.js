@@ -92,7 +92,10 @@
                 const node = await bookmarkNodeById(currentId, cache);
                 if (!node)
                     break;
-                const title = normalizeBookmarkTitle(node.title);
+                const rawTitle = String(node.title ?? "").trim();
+                if (rawTitle.length > 500)
+                    truncated = true;
+                const title = rawTitle.slice(0, 500);
                 if (title)
                     segments.unshift(title);
                 currentId = node.parentId == null ? null : String(node.parentId);

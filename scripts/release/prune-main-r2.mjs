@@ -92,10 +92,17 @@ function cmd(args, { maxBuffer = 12 * 1024 * 1024 } = {}) {
 }
 
 function remoteSha(ref) {
-  const text = cmd(["git", "ls-remote", PUBLIC_REPO, ref]).trim();
-  const match = /^([a-f0-9]{40})\trefs\/(heads\/main|tags\/main-snapshot)$/u.exec(text);
-  if (!match) throw new Error("Canonical Main reference unavailable: " + ref);
-  return match[1];
+  const peeled=ref.startsWith("refs/tags/")?ref+"^{}":null;
+  const text=cmd(["git","ls-remote",PUBLIC_REPO,ref,...(peeled?[peeled]:[])]).trim();
+  const rows=new Map();
+  for(const line of text.split("\n")){
+    const [sha,name,...rest]=line.split("\t");
+    if(!/^[a-f0-9]{40}$/u.test(sha)||rest.length||![ref,peeled].includes(name)||rows.has(name))
+      throw new Error("Canonical Main reference unavailable: "+ref);
+    rows.set(name,sha);
+  }
+  if(!rows.has(ref))throw new Error("Canonical Main reference unavailable: "+ref);
+  return rows.get(peeled)??rows.get(ref);
 }
 
 function inventory() {

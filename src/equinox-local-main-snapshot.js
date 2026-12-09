@@ -1,3 +1,4 @@
+import { isCanonicalNormalPath } from "./equinox-local-safe-file.js";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
@@ -101,7 +102,7 @@ async function assertCanonicalExistingDirectory(directory, label, fsImpl) {
         throw new Error(`${label} must be an absolute path.`);
     const resolved = path.resolve(directory);
     const [stat, real] = await Promise.all([fsImpl.lstat(resolved), fsImpl.realpath(resolved)]);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || real !== resolved)
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !(await isCanonicalNormalPath(resolved, real, fsImpl)))
         throw new Error(`${label} must be a canonical normal directory.`);
     return resolved;
 }
@@ -355,7 +356,7 @@ export async function stageEquinoxLocalMainSnapshotArtifact({ sourceSha, target,
         }
         originalNativeDirectory = { dev: nativeStat.dev, ino: nativeStat.ino };
         const nativeReal = await fsImpl.realpath(nativeDir);
-        if (nativeReal !== nativeDir)
+        if (!(await isCanonicalNormalPath(nativeDir, nativeReal, fsImpl)))
             throw new Error("Main snapshot native staging directory is not canonical.");
         const response = await fetchImpl(snapshot.artifactUrl, {
             method: "GET",
@@ -388,7 +389,7 @@ export async function stageEquinoxLocalMainSnapshotArtifact({ sourceSha, target,
             if (bytes > expectedBytes)
                 throw new Error("Main snapshot artifact exceeded the manifest byte size.");
             digest.update(chunk);
-            await handle.write(chunk);
+            await handle.writeFile(chunk);
         }
         await handle.sync();
         await handle.close();

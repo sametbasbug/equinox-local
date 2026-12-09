@@ -218,6 +218,9 @@ std::wstring ResolveGateCommand(const std::wstring& input) {
   const bool explicitPath = input.find_first_of(L"\\/:") != std::wstring::npos;
   std::wstring searchPath;
   auto appendDirectory = [&](std::wstring directory) {
+    const auto first = directory.find_first_not_of(L" \t");
+    if (first == std::wstring::npos) return;
+    directory = directory.substr(first, directory.find_last_not_of(L" \t") - first + 1);
     if (directory.size() >= 2 && directory.front() == L'"' && directory.back() == L'"')
       directory = directory.substr(1, directory.size() - 2);
     if (!AbsoluteGateDirectory(directory) || directory.find_first_of(L"\"\r\n;") != std::wstring::npos) return;
@@ -243,7 +246,16 @@ std::wstring ResolveGateCommand(const std::wstring& input) {
     }
     if (searchPath.empty()) return {};
   }
-  for (const wchar_t* ext : { L"", L".exe", L".cmd", L".bat", L".com" }) {
+  // Prefer Windows executable/script suffixes for bare names. Node ships
+  // both a POSIX npm shim and npm.cmd; the former is not a Windows image.
+  const auto dot = input.find_last_of(L'.');
+  const auto slash = input.find_last_of(L"\\/");
+  std::wstring suffix = dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash) ? input.substr(dot) : L"";
+  for (auto& ch : suffix) ch = static_cast<wchar_t>(towlower(ch));
+  const bool knownSuffix = suffix == L".exe" || suffix == L".cmd" || suffix == L".bat" || suffix == L".com";
+  const std::vector<std::wstring> extensions = knownSuffix ? std::vector<std::wstring>{L""}
+    : std::vector<std::wstring>{L".exe", L".cmd", L".bat", L".com", L""};
+  for (const auto& ext : extensions) {
     std::wstring result(32768, L'\0');
     DWORD length = 0;
     if (explicitPath) {
@@ -253,7 +265,8 @@ std::wstring ResolveGateCommand(const std::wstring& input) {
       const std::wstring candidate = input + ext;
       length = GetFullPathNameW(candidate.c_str(), static_cast<DWORD>(result.size()), result.data(), nullptr);
     } else {
-      length = SearchPathW(searchPath.c_str(), input.c_str(), *ext ? ext : nullptr,
+      const std::wstring candidate = input + ext;
+      length = SearchPathW(searchPath.c_str(), candidate.c_str(), nullptr,
                            static_cast<DWORD>(result.size()), result.data(), nullptr);
     }
     if (length && length < result.size()) {
@@ -328,7 +341,7 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
   auto dot = command.find_last_of(L'.');
   std::wstring extension = dot == std::wstring::npos ? L"" : command.substr(dot);
   for (auto& ch : extension) ch = static_cast<wchar_t>(towlower(ch));
-  if (stdioGate && extension != L".exe") return 127;
+  if (stdioGate && (extension != L".exe" || !AbsoluteGateDirectory(command))) return 127;
   const bool batch = extension == L".cmd" || extension == L".bat";
   std::wstring line;
   std::wstring application = command;

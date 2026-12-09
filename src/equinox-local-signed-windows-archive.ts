@@ -1,3 +1,4 @@
+import { isCanonicalNormalPath } from "./equinox-local-safe-file.js";
 import {createHash,randomBytes} from "node:crypto";
 import {constants as fsConstants} from "node:fs";
 import fs from "node:fs/promises";
@@ -71,7 +72,7 @@ export async function preserveOriginalSignedWindowsArchive({
   "equinox-local-main-"+sourceSha+"-"+target+".zip");
  const stat=await fsImpl.lstat(stored);
  if(!stat.isDirectory()||stat.isSymbolicLink()||
-    await fsImpl.realpath(stored)!==stored){
+    !(await isCanonicalNormalPath(stored,await fsImpl.realpath(stored),fsImpl,"win32"))){
   throw new Error("Original Windows signed archive has no canonical native-store B.");
  }
  // Fresh direct placement has already protected this directory; do not

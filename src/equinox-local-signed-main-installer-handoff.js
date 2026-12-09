@@ -1,3 +1,4 @@
+import { isCanonicalNormalPath } from "./equinox-local-safe-file.js";
 import { randomBytes } from "node:crypto";
 import { spawn, execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -162,7 +163,7 @@ export async function scheduleEquinoxLocalSignedNativeWindowsInstaller({ install
         fsImpl, platform: "win32", minBytes: 1, maxBytes: 128 * 1024, requireSingleLink: true,
         label: "Original signed Windows installer",
     });
-    if (await fsImpl.realpath(installer) !== installer) {
+    if (!(await isCanonicalNormalPath(installer, await fsImpl.realpath(installer), fsImpl, "win32"))) {
         throw new Error("Original Windows Main PowerShell installer is not a normal product file.");
     }
     const powershell = path.win32.join(sourceEnv.SystemRoot ?? sourceEnv.WINDIR ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -235,7 +236,7 @@ $ProgressPreference='SilentlyContinue'
 ` +
         `$principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
 ` +
-        `Register-ScheduledTask -TaskName ${psQuote(taskName)} -Action $action -Trigger $trigger -Principal $principal -ErrorAction Stop | Out-Null
+        `Register-ScheduledTask -TaskName ${psQuote(taskName)} -Action $action -Trigger $trigger -Principal $principal -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -ErrorAction Stop | Out-Null
 ` +
         `try { Start-ScheduledTask -TaskName ${psQuote(taskName)} -ErrorAction Stop } catch { Unregister-ScheduledTask -TaskName ${psQuote(taskName)} -Confirm:$false -ErrorAction SilentlyContinue; throw }
 `;

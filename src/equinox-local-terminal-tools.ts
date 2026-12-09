@@ -441,7 +441,10 @@ export function registerTerminalTools({
         openWorldHint: false,
       },
     },
-    async () => terminalJsonResult({ sessions: terminalManager.list() }),
+    async () => {
+      if (!agentAccess.terminal) return errorResult(new Error("Terminal erişimi Control Center’da kapalı."));
+      return terminalJsonResult({ sessions: terminalManager.list() });
+    },
     { projectAware: false },
   );
 
@@ -467,6 +470,7 @@ export function registerTerminalTools({
     },
     async ({ session_id, cursor, max_chars, strip_ansi, wait_ms }) => {
       try {
+        if (!agentAccess.terminal) throw new Error("Terminal erişimi Control Center’da kapalı.");
         return terminalJsonResult(
           await terminalManager.read({
             sessionId: session_id,
@@ -536,6 +540,7 @@ export function registerTerminalTools({
     },
     async ({ session_id, cols, rows }) => {
       try {
+        if (!agentAccess.terminal) throw new Error("Terminal erişimi Control Center’da kapalı.");
         return terminalJsonResult({
           ok: true,
           session: terminalManager.resize({ sessionId: session_id, cols, rows }),
@@ -567,6 +572,7 @@ export function registerTerminalTools({
     },
     async ({ session_id, force, remove }) => {
       try {
+        if (!agentAccess.terminal) throw new Error("Terminal erişimi Control Center’da kapalı.");
         return terminalJsonResult({
           ok: true,
           session: await terminalManager.stop({ sessionId: session_id, force, remove }),

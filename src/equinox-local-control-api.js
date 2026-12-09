@@ -388,7 +388,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
                 return;
             }
             if (method === "GET" && pathname === "/api/v1/config") {
-                const configSnapshot = configManager.snapshot();
+                const configSnapshot = configManager.persistedSnapshot();
                 send(200, {
                     ok: true,
                     revision: configSnapshot.revision,

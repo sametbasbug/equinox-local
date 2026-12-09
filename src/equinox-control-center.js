@@ -551,8 +551,10 @@ function bindAssistantTabs() {
     if (!bridge?.assistantTabs)
         return;
     const host = $("assistant-tabs"), add = document.getElementById("assistant-tab-new");
-    let pending = false;
+    let pending = false, disposed = false;
     function render(snapshot) {
+        if (disposed)
+            return;
         if (!snapshot || !Array.isArray(snapshot.tabs))
             return;
         const existing = new Map([...host.children].map(child => [child.dataset.tabId, child]));
@@ -623,8 +625,10 @@ function bindAssistantTabs() {
             pending = false;
         }
     }
-    bridge.onAssistantTabs(render);
-    add.addEventListener("click", () => void action("new"));
+    const unsubscribe = bridge.onAssistantTabs(render);
+    const onNew = () => void action("new");
+    add.addEventListener("click", onNew);
+    window.addEventListener("pagehide", () => { disposed = true; unsubscribe?.(); add.removeEventListener("click", onNew); }, { once: true });
     void bridge.assistantTabs({ action: "list" }).then(render).catch(() => { });
 }
 function bindEmbeddedChatLayout() {
@@ -1631,13 +1635,13 @@ function renderUninstall() {
         confirmation.disabled = state.uninstallBusy;
     if (button) {
         button.disabled = state.uninstallBusy || !confirmed;
-        button.textContent = state.uninstallScheduled
+        button.textContent = localizeUiText(state.uninstallScheduled
             ? "Uninstall scheduled"
             : state.uninstallBusy
                 ? "Scheduling uninstall…"
                 : destructive
                     ? "Uninstall & delete local data"
-                    : "Uninstall Equinox Local";
+                    : "Uninstall Equinox Local");
     }
     if (status)
         status.hidden = !state.uninstallScheduled;
@@ -1949,6 +1953,7 @@ function createAuthenticatedHttpProfileForm() {
     credential.autocomplete = "new-password";
     credential.spellcheck = false;
     credential.placeholder = draft.existing ? "••••••••" : "";
+    credential.value = draft.enteredCredential || "";
     credential.disabled = state.httpProfileBusy;
     grid.append(createHttpProfileField("Credential", credential, "Leave blank to keep the saved credential. Saved credentials are write-only and are never loaded back into this page."));
     const methods = document.createElement("fieldset");
@@ -2422,12 +2427,14 @@ function renderTurnBudget() {
         cutoff.disabled = draft.enabled === false || state.turnBudgetBusy;
     }
     if (fallbackReset) {
-        fallbackReset.value = String(draft.fallbackResetMinutes || 2);
+        if (document.activeElement !== fallbackReset)
+            fallbackReset.value = String(draft.fallbackResetMinutes || 2);
         fallbackReset.max = String(draft.cutoffMinutes || 22);
         fallbackReset.disabled = draft.enabled === false || state.turnBudgetBusy;
     }
     if (autoContinueMaxHops) {
-        autoContinueMaxHops.value = String(draft.autoContinueMaxHops || 20);
+        if (document.activeElement !== autoContinueMaxHops)
+            autoContinueMaxHops.value = String(draft.autoContinueMaxHops || 20);
         autoContinueMaxHops.disabled = state.turnBudgetBusy;
     }
     const managedLimit = $("managed-chat-limit");
@@ -3589,12 +3596,12 @@ function renderTasks() {
         $("task-title-input").readOnly = true;
         $("task-objective-input").readOnly = true;
     }
-    const deletable = task.status === "completed" || task.status === "cancelled";
+    const deletable = saved.status === "completed" || saved.status === "cancelled";
     $("task-delete-button").hidden = !deletable;
     $("task-delete-button").disabled = state.taskBusy || state.taskDraftDirty || !deletable;
-    $("task-cancel-continuation-button").disabled = !editable || task.continuation?.status !== "armed";
-    $("task-cancel-fresh-resume-button").disabled = state.taskBusy || task.status !== "active" || task.freshResume?.status !== "prepared";
-    $("task-abandon-fresh-resume-button").disabled = state.taskBusy || task.status !== "active" || task.freshResume?.status !== "ambiguous";
+    $("task-cancel-continuation-button").disabled = !editable || saved.continuation?.status !== "armed";
+    $("task-cancel-fresh-resume-button").disabled = state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "prepared";
+    $("task-abandon-fresh-resume-button").disabled = state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "ambiguous";
     $("task-readonly-note").hidden = task.status === "active";
 }
 async function selectTask(taskId) {
@@ -5664,7 +5671,7 @@ async function refreshMediumState() {
             state.webFileTransfer = webFileTransfer.webFileTransfer;
         if (httpProfiles?.httpProfiles && !state.httpProfileDraft)
             state.httpProfiles = httpProfiles.httpProfiles;
-        if (state.activeSection === "integrations" && !state.httpProfileDraft)
+        if (state.activeSection === "integrations" && !state.httpProfileDraft && !state.telegramBotToken && !state.integrationBusy && !state.httpProfileBusy)
             renderIntegrations();
         if (state.activeSection === "browser")
             renderBrowserPage();
@@ -6362,6 +6369,10 @@ async function saveHttpProfile(form) {
         allowedAgentHeaders,
         timeoutMs,
     };
+    // Preserve the user's draft across the request and a failed save.
+    // Only a credential entered in this form is held in transient renderer
+    // memory; stored credentials are never read or repopulated.
+    state.httpProfileDraft = { ...state.httpProfileDraft, id, label, origin, basePath, authType, authHeader, allowedMethods, allowedPathPrefixes, allowedAgentHeaders, timeoutMs, enteredCredential: credential };
     state.httpProfileBusy = true;
     renderIntegrations();
     try {
@@ -7375,6 +7386,7 @@ function bindEvents() {
     $("agent-terminal-access").addEventListener("change", updateAgentAccess);
     $("agent-desktop-access").addEventListener("change", updateAgentAccess);
     $("agent-web-access").addEventListener("change", updateAgentAccess);
+    $("root-dialog").addEventListener("cancel", event => { event.preventDefault(); closeRootDialog(); });
     $("root-dialog").addEventListener("click", (event) => {
         if (event.target === $("root-dialog"))
             closeRootDialog();

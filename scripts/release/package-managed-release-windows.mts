@@ -160,7 +160,7 @@ export async function downloadVerifiedPinnedWindowsDependency(url: string, desti
       bytes += chunk.length;
       if (bytes > MAX_DEPENDENCY_ARCHIVE_BYTES) throw new Error("Pinned dependency archive exceeded the size limit.");
       digest.update(chunk);
-      await handle.write(chunk);
+      await handle.writeFile(chunk);
     }
     await handle.sync();
   } catch (error) {
@@ -473,6 +473,7 @@ async function compileBrowserLauncher(rootDir: string, releaseDir: string, contr
     });
   } finally {
     await fs.rm(compileScript, { force: true });
+    await fs.rm(path.join(browserDir,"equinox-browser-native-host-launcher.obj"), { force: true });
   }
   const launcherPath = path.join(browserDir, "equinox-browser-native-host.exe");
   const machine = await portableExecutableMachine(launcherPath);

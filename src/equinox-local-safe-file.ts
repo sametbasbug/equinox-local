@@ -32,6 +32,28 @@ function hasErrorCode(error: unknown, code: string): boolean {
 }
 
 
+// Windows realpath expands 8.3 aliases and canonical casing. Accept those
+// only when every component is normal and the final filesystem identity is
+// identical. Never turn a junction or symlink into an accepted alias.
+export async function isCanonicalNormalPath(input:string,real:string,fsImpl:Pick<typeof fs,"lstat">=fs,platform:string=process.platform):Promise<boolean>{
+  if(input===real)return true;
+  if(platform!=="win32")return false;
+  const a=path.win32.resolve(input),b=path.win32.resolve(real);
+  const root=path.win32.parse(a).root;
+  if(root.toLowerCase()!==path.win32.parse(b).root.toLowerCase()||root.startsWith("\\\\"))return false;
+  const parts=a.slice(root.length).split("\\").filter(Boolean);
+  let current=root;
+  for(const [index,part] of parts.entries()){
+    current=path.win32.join(current,part);
+    const st=await fsImpl.lstat(current);
+    if(st.isSymbolicLink()||(index<parts.length-1&&!st.isDirectory()))return false;
+  }
+  const [named,canonical]=await Promise.all([fsImpl.lstat(a),fsImpl.lstat(b)]);
+  return !named.isSymbolicLink()&&!canonical.isSymbolicLink()&&
+    named.isDirectory()===canonical.isDirectory()&&named.isFile()===canonical.isFile()&&
+    named.ino!==0&&named.ino===canonical.ino&&named.dev===canonical.dev;
+}
+
 export const SAFE_FILE_ERROR_CODES = Object.freeze({
   notNormal: "EQUINOX_SAFE_FILE_NOT_NORMAL",
   tooSmall: "EQUINOX_SAFE_FILE_TOO_SMALL",

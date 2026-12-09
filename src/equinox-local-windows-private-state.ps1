@@ -7,9 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Write-Result([bool]$Safe, [string]$Reason) {
-  $safeText = if ($Safe) { 'true' } else { 'false' }
-  $reasonText = if ([string]::IsNullOrEmpty($Reason)) { 'null' } else { '"' + $Reason.Replace('\\', '\\\\').Replace('"', '\\"') + '"' }
-  [Console]::Out.WriteLine('{"safe":' + $safeText + ',"reason":' + $reasonText + '}')
+  $reasonValue = if ([string]::IsNullOrEmpty($Reason)) { $null } else { $Reason }
+  [Console]::Out.WriteLine((@{safe=$Safe;reason=$reasonValue} | ConvertTo-Json -Compress))
 }
 
 function Get-CurrentSid {

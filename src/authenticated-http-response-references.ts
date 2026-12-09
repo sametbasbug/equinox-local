@@ -4,6 +4,7 @@ type ReferenceEntry = {
   body: unknown;
   bytes: number;
   expiresAt: number;
+  expiry: ReturnType<typeof setTimeout>;
 };
 type CaptureInput = {
   profileId?: unknown;
@@ -133,6 +134,7 @@ export function createAuthenticatedHttpResponseReferenceStore({
     const entry = entries.get(responseId);
     if (!entry) return false;
     entries.delete(responseId);
+    clearTimeout(entry.expiry);
     totalBytes -= entry.bytes;
     return true;
   }
@@ -163,7 +165,9 @@ export function createAuthenticatedHttpResponseReferenceStore({
       const bytes = jsonBytes(body);
       if (bytes > maxBytes) throw referenceError("Authenticated HTTP response is too large for the response reference cache.");
       const responseId = nextResponseId();
-      entries.set(responseId, { profileId, trustIdentity, body, bytes, expiresAt: now() + ttlMs });
+      const expiry=setTimeout(()=>remove(responseId),ttlMs);
+      expiry.unref();
+      entries.set(responseId, { profileId, trustIdentity, body, bytes, expiresAt: now() + ttlMs, expiry });
       totalBytes += bytes;
       evictToBounds();
       return responseId;
@@ -234,9 +238,7 @@ export function resolveAuthenticatedHttpResponseReferences(value: unknown, { pro
         state.redactions.add(resolved);
         return resolved;
       }
-      const output: Record<string, unknown> = {};
-      for (const [key, item] of Object.entries(current)) output[key] = visit(item, depth + 1);
-      return output;
+      return Object.fromEntries(Object.entries(current).map(([key,item])=>[key,visit(item,depth+1)]));
     }
     return current;
   }
@@ -275,7 +277,7 @@ export function applyAuthenticatedHttpResponseBindings(value: unknown, bindings:
   trustIdentity,
   responseStore,
 }: ResponseContext = {}) {
-  if (bindings === undefined || bindings === null || (bindings as {length?: unknown}).length === 0) {
+  if (bindings === undefined || bindings === null || (Array.isArray(bindings) && bindings.length === 0)) {
     return Object.freeze({
       value,
       redactions: Object.freeze([]),
