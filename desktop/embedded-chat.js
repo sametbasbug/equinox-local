@@ -370,7 +370,7 @@ html:root[data-equinox-sign-in-required] body {
 }
 
 /* Keep the real search, account, projects, history, and feature actions.
-   The provider's own collapse and mobile layout still decide visibility. */
+   The provider's own collapse and narrow-window layout still decide visibility. */
 ${WORKSPACE_ROOT} aside[data-app-shell-left-panel-appearance] {
   background: var(--eq-sidebar) !important;
   border-inline-end: 0 !important;
@@ -394,7 +394,7 @@ ${WORKSPACE_ROOT} #app-shell-sidebar :is(button,a)[data-selected] {
 ${WORKSPACE_ROOT} #app-shell-sidebar :is(button,a) { border-radius: 7px; }
 /* Accounts with the provider's feature rail get the same single Equinox rail
    beside a conversation sidebar. Reflow the genuine feature buttons and the
-   account controls inside the expanded sidebar. Collapsed/mobile layouts and
+   account controls inside the expanded sidebar. Collapsed and narrow-window layouts and
    any unrecognized provider structure keep the original provider layout. */
 @media (min-width: 769px) {
   ${WORKSPACE_ROOT} [data-app-shell-frame][data-app-shell-sidebar-open="true"][data-app-shell-feature-navigation="true"]:has(#app-shell-sidebar > div > nav[data-app-navigation-rail]):has(#app-shell-sidebar > div > .sidebar-navigation) {
@@ -992,6 +992,12 @@ const SHELL_SCOPE = `${WORKSPACE_ROOT} [data-app-shell-frame]:has(#app-shell-sid
 // The updated provider shell reserves its own sidebar track, even when the
 // inner navigation already uses our width. Keep both dimensions consistent.
 const OPEN_SHELL = `${SHELL_SCOPE}[data-app-shell-sidebar-open="true"]`;
+// The provider's newer flat navigation puts the genuine mode menu, history
+// and account footer inside a semantic navigation root instead of a home link.
+const FLAT_SIDEBAR = `${OPEN_SHELL} #app-shell-sidebar [data-sidebar-navigation-root][data-sidebar-flat]`;
+const FLAT_HEADER = `${FLAT_SIDEBAR} > .contents > div:has(> button[data-optically-align="start"][aria-haspopup="menu"]):has([data-initial-home-action="search"])`;
+const FLAT_MODE = `${FLAT_HEADER} > button[data-optically-align="start"][aria-haspopup="menu"]`;
+const FLAT_ROWS = ':is(.sidebar-item,[data-sidebar-archive-chatgpt-id],[data-app-action-sidebar-project-row])';
 const SHELL_MAIN = ':is([data-app-shell-main-surface],main:has(form[data-chatgpt-composer],[data-equinox-role]),[role="main"]:has(form[data-chatgpt-composer],[data-equinox-role]))';
 const SHELL_LAYER = ':is(div,section):has([data-app-shell-main-surface],main form[data-chatgpt-composer],[role="main"] form[data-chatgpt-composer]):not(:has(#app-shell-sidebar))';
 const HOME_SCOPE = 'html:root[data-equinox-surface="home"] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover],[data-composer-expanded])):has(form[data-chatgpt-composer][data-composer-placement="home"])';
@@ -1026,6 +1032,102 @@ const LAYOUT_STYLE = String.raw `
   ${OPEN_SHELL} [aria-label="Composer mode"] {
     inset-inline-start: calc(var(--eq-sidebar-width) + 16px) !important;
   }
+  /* The collapsed rail is 52px wide; the provider may retain its expanded
+     panel width in the inherited custom property. */
+  ${WORKSPACE_ROOT} [data-app-shell-frame][data-app-shell-sidebar-open="false"] [aria-label="Composer mode"] {
+    inset-inline-start: 68px !important;
+  }
+}
+/* Keep the expanded flat navigation in the same visual language as the
+   native Control Center. Do not replace controls or move React-owned nodes. */
+${FLAT_SIDEBAR} {
+  background: var(--eq-sidebar) !important;
+  --height-token-row: 30px !important;
+  --height-token-nav-row: 30px !important;
+  --radius-token-row: 7px !important;
+  --sidebar-section-gap: 12px !important;
+  --sidebar-navigation-header-gap: 4px !important;
+}
+${FLAT_HEADER} {
+  padding-inline: 12px 8px !important;
+  gap: 4px !important;
+}
+${FLAT_MODE} {
+  min-width: 0 !important;
+  margin: 0 !important;
+  padding-inline: 6px !important;
+  color: var(--eq-text) !important;
+}
+${FLAT_MODE} > span {
+  gap: 5px !important;
+}
+${FLAT_MODE} > span > span:has(svg[role="img"]) {
+  display: inline-flex !important;
+  align-items: center !important;
+  width: auto !important;
+  min-width: 0 !important;
+  font-size: 0 !important;
+}
+${FLAT_MODE} > span > span:has(svg[role="img"]) svg[role="img"] {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  overflow: hidden !important;
+  clip-path: inset(50%) !important;
+}
+${FLAT_MODE} > span > span:has(svg[role="img"])::after {
+  content: "Conversations";
+  font-size: 14px;
+  font-weight: 670;
+  letter-spacing: -.02em;
+}
+${FLAT_MODE.replace("html:root", "html:root:lang(tr)")} > span > span:has(svg[role="img"])::after {
+  content: "Sohbetler";
+}
+${FLAT_SIDEBAR} :is([data-sidebar-nav-list],[data-app-action-sidebar-scroll]) {
+  --height-token-row: 30px !important;
+  --height-token-nav-row: 30px !important;
+  --radius-token-row: 7px !important;
+  --sidebar-section-gap: 12px !important;
+}
+${FLAT_SIDEBAR} [data-sidebar-nav-list] {
+  --nav-item-height: 30px !important;
+  gap: 2px !important;
+}
+${FLAT_SIDEBAR} ${FLAT_ROWS} {
+  border-radius: 7px !important;
+  font-size: 14px !important;
+  line-height: 20px !important;
+  color: var(--eq-secondary) !important;
+}
+${FLAT_SIDEBAR} :is([data-sidebar-archive-chatgpt-id],[data-app-action-sidebar-project-row]) {
+  min-height: 30px !important;
+}
+${FLAT_SIDEBAR} ${FLAT_ROWS}:is(:hover,:focus-visible) {
+  background-color: color-mix(in srgb, var(--eq-text) 5%, var(--eq-sidebar)) !important;
+  color: var(--eq-text) !important;
+}
+${FLAT_SIDEBAR} ${FLAT_ROWS}:is([aria-current="page"],[aria-current="true"],[data-selected="true"],[data-selected=""]):not([aria-disabled="true"]),
+${FLAT_SIDEBAR} [data-sidebar-archive-chatgpt-id]:has([data-thread-title-trigger] a:is([aria-current="page"],[aria-current="true"],[data-selected="true"],[data-selected=""])) {
+  background-color: var(--eq-active) !important;
+  color: var(--eq-accent) !important;
+  font-weight: 650 !important;
+}
+${FLAT_SIDEBAR} [data-app-action-sidebar-section-toggle] {
+  height: 28px !important;
+  min-height: 28px !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: var(--eq-muted) !important;
+}
+${FLAT_SIDEBAR} :is([data-thread-title-trigger],[data-app-action-sidebar-project-row]) [class~="text-base"] {
+  font-size: 14px !important;
+}
+${FLAT_SIDEBAR} :is([data-thread-title-trigger] a,[data-interactive-row-link]) {
+  color: inherit !important;
+}
+${FLAT_SIDEBAR} button[aria-haspopup="menu"].absolute + div.pointer-events-none {
+  color: var(--eq-secondary) !important;
 }
 /* The provider titlebar now spans the sidebar as well as the reader.
    Let the underlying themed surfaces show instead of painting over them. */
@@ -1842,6 +1944,7 @@ function decorateProviderIdentity(update, generation) {
         if (!profile)
             return; // The sidebar can unmount while the account is still signed in.
         const image = profile?.querySelector('nav[data-app-navigation-rail] button[aria-haspopup="menu"] img')
+            ?? profile?.querySelector('[data-sidebar-flat] button[aria-haspopup="menu"].absolute + div.pointer-events-none img.rounded-full')
             ?? profile?.querySelector('button[aria-label="Open profile menu" i] img')
             ?? profile?.querySelector('button[aria-haspopup="menu"] img[class~="rounded-full"]');
         const src = image?.currentSrc || image?.getAttribute("src") || "";
