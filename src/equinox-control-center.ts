@@ -2457,12 +2457,12 @@ function renderTurnBudget() {
     cutoff.disabled = draft.enabled === false || state.turnBudgetBusy;
   }
   if (fallbackReset) {
-    fallbackReset.value = String(draft.fallbackResetMinutes || 2);
+    if(document.activeElement!==fallbackReset)fallbackReset.value = String(draft.fallbackResetMinutes || 2);
     fallbackReset.max = String(draft.cutoffMinutes || 22);
     fallbackReset.disabled = draft.enabled === false || state.turnBudgetBusy;
   }
   if (autoContinueMaxHops) {
-    autoContinueMaxHops.value = String(draft.autoContinueMaxHops || 20);
+    if(document.activeElement!==autoContinueMaxHops)autoContinueMaxHops.value = String(draft.autoContinueMaxHops || 20);
     autoContinueMaxHops.disabled = state.turnBudgetBusy;
   }
   const managedLimit=$("managed-chat-limit");
@@ -3407,12 +3407,12 @@ function renderTasks() {
   $("task-complete-button").disabled = !editable || state.taskDraftDirty;
   $("task-cancel-button").disabled = !editable || state.taskDraftDirty;
   if(current?.worker){$("task-title-input").readOnly=true;$("task-objective-input").readOnly=true;}
-  const deletable = task.status === "completed" || task.status === "cancelled";
+  const deletable = saved.status === "completed" || saved.status === "cancelled";
   $("task-delete-button").hidden = !deletable;
   $("task-delete-button").disabled = state.taskBusy || state.taskDraftDirty || !deletable;
-  $("task-cancel-continuation-button").disabled = !editable || task.continuation?.status !== "armed";
-  $("task-cancel-fresh-resume-button").disabled = state.taskBusy || task.status !== "active" || task.freshResume?.status !== "prepared";
-  $("task-abandon-fresh-resume-button").disabled = state.taskBusy || task.status !== "active" || task.freshResume?.status !== "ambiguous";
+  $("task-cancel-continuation-button").disabled = !editable || saved.continuation?.status !== "armed";
+  $("task-cancel-fresh-resume-button").disabled = state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "prepared";
+  $("task-abandon-fresh-resume-button").disabled = state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "ambiguous";
   $("task-readonly-note").hidden = task.status === "active";
 }
 
@@ -6300,6 +6300,7 @@ function bindEvents() {
   $("agent-desktop-access").addEventListener("change", updateAgentAccess);
   $("agent-web-access").addEventListener("change", updateAgentAccess);
 
+  $("root-dialog").addEventListener("cancel",event=>{event.preventDefault();closeRootDialog();});
   $("root-dialog").addEventListener("click", (event) => {
     if (event.target === $("root-dialog")) closeRootDialog();
   });

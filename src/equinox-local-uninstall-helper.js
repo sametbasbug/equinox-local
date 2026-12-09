@@ -1,4 +1,5 @@
-import { execFile as execFileCallback } from "node:child_process";
+import { execFile as execFileCallback, spawn } from "node:child_process";
+import os from "node:os";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,10 +9,14 @@ import { resolveEquinoxLocalInstallation } from "./equinox-local-installation.js
 import { validateManagedSourceInstallStamp } from "./equinox-local-main-update.js";
 import { equinoxLocalManagedSourcePaths } from "./equinox-local-managed-source-installation.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
+import { inspectPrivateStatePath, protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
 import { assertWindowsNativeMessagingHostOwnership, unregisterWindowsNativeMessagingHost, windowsNativeMessagingLauncherPath, } from "./equinox-browser-windows-native-messaging.js";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
 import { removeEquinoxLocalCli } from "./equinox-local-cli-installation.js";
 import { readManagedCurrentRelease } from "./equinox-local-update-activation.js";
+import { readEquinoxLocalMainNativePointer } from "./equinox-local-main-native-state.js";
+import { validateTrustedMainInstallPointer } from "./equinox-local-main-install-pointer.js";
+import { equinoxLocalUpdateTarget } from "./equinox-local-updater.js";
 import { assertWindowsStableShellOwnedByRelease } from "./equinox-local-windows-stable-shell.js";
 import { requestDesktopUninstallShutdown } from "./equinox-local-desktop-control.js";
 const execFile = promisify(execFileCallback);
@@ -156,6 +161,57 @@ const OWNED_MAIN_ENTRIES = new Set([
     "receipts", "staging", "handoff", "current-native.json", "native-store",
 ]);
 const MAIN_SOURCE_SHA = /^[a-f0-9]{40}$/u;
+async function readNativeUninstallRelease(root, platform, arch, fsImpl) {
+    const api = platform === "win32" ? path.win32 : path.posix;
+    const pointer = api.join(root, "current-native.json");
+    try {
+        const stat = await fsImpl.lstat(pointer);
+        if (!stat.isFile() || stat.isSymbolicLink())
+            throw new Error("Unsafe native Main uninstall pointer.");
+    }
+    catch (error) {
+        if (error?.code === "ENOENT")
+            return null;
+        throw error;
+    }
+    const native = await readEquinoxLocalMainNativePointer(pointer, { transactionRoot: root, fsImpl });
+    const { data } = await readBoundedNormalFile(api.join(api.dirname(native.releaseDir), "signed-selector.json"), {
+        platform, fsImpl, minBytes: 200, maxBytes: 16 * 1024, encoding: "utf8", label: "Signed Main uninstall selector",
+    });
+    const signed = validateTrustedMainInstallPointer(JSON.parse(data), { expectedSourceSha: native.sourceSha });
+    const target = equinoxLocalUpdateTarget({ platform, arch });
+    const row = signed.targets.find(value => value.target === target);
+    if (!row || native.target !== target || native.runtimeContractSha256 !== row.runtimeContractSha256 || native.payloadVersion !== signed.version)
+        throw new Error("Native Main uninstall identity differs from its signed selector.");
+    return Object.freeze({ version: signed.version, releaseDir: native.releaseDir, sourceSha: native.sourceSha });
+}
+async function assertOwnedMainUninstallEntries(root, api, fsImpl) {
+    for (const name of await fsImpl.readdir(root)) {
+        if (!OWNED_MAIN_ENTRIES.has(name))
+            throw new Error("Main uninstall state contains a foreign entry; refusing cleanup.");
+        if (name === "active.json")
+            throw new Error("Main update is active or interrupted; refusing concurrent uninstall.");
+        const stat = await fsImpl.lstat(api.join(root, name));
+        if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory()))
+            throw new Error("Main uninstall contains an unsafe entry.");
+    }
+}
+async function assertOwnedNativeUninstallStore(root, api, fsImpl) {
+    await assertOwnedMainUninstallEntries(root, api, fsImpl);
+    const store = api.join(root, "native-store");
+    await verifyUninstallDirectoryIfPresent(store, { fsImpl });
+    for (const target of await fsImpl.readdir(store)) {
+        if (!/^(?:darwin|win32)-(?:arm64|x64)$/u.test(target))
+            throw new Error("Foreign native Main store target.");
+        const targetRoot = api.join(store, target);
+        await verifyUninstallDirectoryIfPresent(targetRoot, { fsImpl });
+        for (const sha of await fsImpl.readdir(targetRoot)) {
+            if (!MAIN_SOURCE_SHA.test(sha))
+                throw new Error("Foreign native Main store entry.");
+            await verifyUninstallDirectoryIfPresent(api.join(targetRoot, sha), { fsImpl });
+        }
+    }
+}
 export async function inspectOwnedMainUninstallState({ platform, arch, homeDir, env, fsImpl = fs } = {}) {
     const paths = equinoxLocalManagedSourcePaths({ platform: platform, arch: arch, homeDir: homeDir, env: env });
     const root = paths.mainTransactionRoot;
@@ -177,6 +233,13 @@ export async function inspectOwnedMainUninstallState({ platform, arch, homeDir, 
     if ((platform === "win32" ? pathApi.normalize(realRoot).toLowerCase() : realRoot)
         !== (platform === "win32" ? pathApi.normalize(expectedRealRoot).toLowerCase() : expectedRealRoot)) {
         throw new Error("Main uninstall state root has an unsafe path identity.");
+    }
+    // Signed native Main has no Git enrollment stamp. Validate its exact
+    // current release and original production selector before claiming state.
+    const native = await readNativeUninstallRelease(root, platform, arch, fsImpl);
+    if (native) {
+        await assertOwnedNativeUninstallStore(root, pathApi, fsImpl);
+        return root;
     }
     // Legacy Stable installations carry no managed-source stamp. In that case
     // leave any unclaimed update state alone instead of adopting it as ours.
@@ -256,7 +319,7 @@ async function removeOwnedNativeHostManifest({ homeDir, installRoot, fsImpl = fs
     catch (error) {
         if (error?.code === "ENOENT")
             return false;
-        return false;
+        throw error;
     }
 }
 async function removeOwnedEquinoxLocalAppHost({ homeDir, fsImpl = fs, execFileImpl = execFile }) {
@@ -359,9 +422,13 @@ export async function runWindowsEquinoxLocalUninstall({ installation, removeUser
     if (typeof removeUserData !== "boolean")
         throw new Error("Windows uninstall requires an explicit data policy.");
     await waitForProcessExit(shellPid, { processAliveImpl, sleepImpl });
-    const current = await readCurrentImpl(installation);
+    const transactionRoot = equinoxLocalManagedSourcePaths({ platform: "win32", arch: installation.arch, homeDir: homeDir, env }).mainTransactionRoot;
+    const native = await readNativeUninstallRelease(transactionRoot, "win32", installation.arch, fsImpl);
+    if (installation.mainNativeSha && native?.sourceSha !== installation.mainNativeSha)
+        throw new Error("Signed Main uninstall source changed.");
+    const current = native ?? await readCurrentImpl(installation);
     if (!sameWindowsPath(current.releaseDir, installation.releaseDir))
-        throw new Error("Windows uninstall release does not match the exact current-version pointer.");
+        throw new Error("Windows uninstall release does not match the exact current pointer.");
     await assertStableShellImpl({ releaseDir: current.releaseDir, programRoot: installation.programRoot, fsImpl });
     const expectedStartupCommand = env.EQUINOX_LOCAL_EXPECTED_STARTUP_COMMAND;
     await readStartupImpl({ expectedCommand: expectedStartupCommand, execFileImpl, env });
@@ -375,7 +442,9 @@ export async function runWindowsEquinoxLocalUninstall({ installation, removeUser
         || !sameWindowsPath(layout.nativeMessagingManifestRoot, installation.nativeMessagingManifestRoot)) {
         throw new Error("Windows uninstall managed layout changed unexpectedly.");
     }
-    const mainRoot = removeUserData ? null : await inspectOwnedMainStateImpl({
+    if (native)
+        await assertOwnedNativeUninstallStore(transactionRoot, path.win32, fsImpl);
+    const mainRoot = removeUserData ? null : native ? transactionRoot : await inspectOwnedMainStateImpl({
         platform: "win32", arch: installation.arch, homeDir: homeDir, env, fsImpl,
     });
     if (!removeUserData)
@@ -469,6 +538,39 @@ export async function runEquinoxLocalUninstallHelper({ argv = process.argv.slice
 }
 // This gate exists only on the direct desktop-uninstall entry, not on the
 // exported uninstall implementation or any generic execution protocol.
+// The staged Node cannot unlink its own Windows executable. Give the OS
+// PowerShell a finite wait on this exact process, then remove only the
+// private one-file stage. Never schedule deletion of the installation root.
+async function retireUninstallStage() {
+    const stage = process.env.EQUINOX_LOCAL_UNINSTALL_STAGE;
+    if (!stage)
+        return;
+    const root = await fs.realpath(os.tmpdir());
+    if (!sameWindowsPath(path.dirname(stage), root) || !/^equinox-uninstall-[A-Za-z0-9]+$/u.test(path.basename(stage)) ||
+        !sameWindowsPath(process.execPath, path.join(stage, "node.exe")))
+        throw new Error("Uninstall stage identity is invalid.");
+    const stat = await fs.lstat(stage);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !sameWindowsPath(await fs.realpath(stage), stage))
+        throw new Error("Uninstall stage directory is unsafe.");
+    const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
+    const script = [
+        "$ErrorActionPreference='Stop'",
+        "$stage=" + quote(stage),
+        "$image=Join-Path $stage 'node.exe'",
+        "$owner=Get-Process -Id " + process.pid + " -ErrorAction SilentlyContinue",
+        "if ($null -ne $owner) { try { if ($owner.Path -eq $image -and -not $owner.WaitForExit(30000)) { exit 1 } } finally { $owner.Dispose() } }",
+        "if (-not (Test-Path -LiteralPath $stage)) { exit 0 }",
+        "if ((Get-Item -LiteralPath $stage -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 1 }",
+        "for ($attempt=0; $attempt -lt 10; $attempt++) { try { if (Test-Path -LiteralPath $image) { Remove-Item -LiteralPath $image -Force }; [IO.Directory]::Delete($stage); exit 0 } catch { Start-Sleep -Milliseconds 300 } }",
+        "exit 1",
+    ].join("\r\n");
+    const windows = process.env.SystemRoot ?? process.env.WINDIR;
+    if (!windows || !path.win32.isAbsolute(windows))
+        throw new Error("Windows system directory unavailable.");
+    const child = spawn(path.join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { cwd: root, windowsHide: true, detached: true, stdio: "ignore" });
+    await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
+    child.unref();
+}
 async function runDirectUninstallEntry() {
     const argv = process.argv.slice(2);
     if (!argv.includes("--wait-for-desktop-release")) {
@@ -537,7 +639,30 @@ async function runDirectUninstallEntry() {
             finish(error); });
     });
     process.stdout.destroy();
-    await runEquinoxLocalUninstallHelper({ argv: uninstallArgv });
+    try {
+        try {
+            await runEquinoxLocalUninstallHelper({ argv: uninstallArgv });
+        }
+        finally {
+            await retireUninstallStage();
+        }
+    }
+    catch (error) {
+        // The desktop has released the handoff and may already be gone. Keep
+        // a local failure receipt if the owned logs directory still exists.
+        try {
+            const layout = equinoxLocalPlatformPaths({ platform: "win32", arch: process.arch, homeDir: process.env.USERPROFILE, env: process.env });
+            const security = await inspectPrivateStatePath(layout.logsRoot, { platform: "win32", type: "directory", mode: "700" });
+            if (security.exists && security.safe) {
+                const file = path.join(layout.logsRoot, "uninstall-failure-" + Date.now() + ".log");
+                const message = (error instanceof Error ? error.message : String(error)).replace(/[\r\n\0]/gu, " ").slice(0, 1024);
+                await fs.writeFile(file, new Date().toISOString() + " " + message + "\n", { flag: "wx", mode: 0o600 });
+                await protectWindowsPrivateStatePath({ target: file, type: "file" });
+            }
+        }
+        catch { /* Never overwrite or recreate an unverified log location. */ }
+        throw error;
+    }
 }
 const invokedPath = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : null;
 if (invokedPath && import.meta.url === invokedPath) {

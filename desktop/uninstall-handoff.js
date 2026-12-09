@@ -1,4 +1,9 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import { constants } from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { pathToFileURL } from "node:url";
 const READY = Buffer.from("EQUINOX_UNINSTALL_READY\n");
 const GO = "EQUINOX_UNINSTALL_GO\n";
 // The existing native uninstall acknowledgement window is three seconds.
@@ -28,10 +33,27 @@ export async function prepareWindowsUninstallHandoff(launch, options) {
     env.EQUINOX_LOCAL_EXPECTED_STARTUP_COMMAND = options.expectedStartupCommand;
     if (!launch.windowsMaintenance)
         throw new Error("Admitted Windows uninstall helper is unavailable.");
-    const child = spawn(launch.windowsMaintenance.node, [launch.windowsMaintenance.helper,
+    // Only the admitted Node executable needs a temporary copy. All JS
+    // modules load from the already admitted immutable release, but neither
+    // the running image nor its CWD may pin a directory being uninstalled.
+    const temporaryRoot = await fs.realpath(os.tmpdir());
+    const stage = await fs.mkdtemp(path.join(temporaryRoot, "equinox-uninstall-"));
+    const stagedNode = path.join(stage, "node.exe");
+    try {
+        const { protectWindowsPrivateStatePath } = await import(pathToFileURL(path.join(path.dirname(launch.windowsMaintenance.helper), "equinox-local-private-state.js")).href);
+        await protectWindowsPrivateStatePath({ target: stage, type: "directory", env });
+        await fs.copyFile(launch.windowsMaintenance.node, stagedNode, constants.COPYFILE_EXCL);
+        await protectWindowsPrivateStatePath({ target: stagedNode, type: "file", env });
+    }
+    catch (error) {
+        await fs.rm(stage, { recursive: true, force: true }).catch(() => { });
+        throw error;
+    }
+    env.EQUINOX_LOCAL_UNINSTALL_STAGE = stage;
+    const child = spawn(stagedNode, [launch.windowsMaintenance.helper,
         "--uninstall", options.removeUserData ? "--remove-user-data" : "--preserve-user-data",
         "--wait-for-desktop-release"], {
-        cwd: launch.cwd, env, shell: false, windowsHide: true, detached: true,
+        cwd: stage, env, shell: false, windowsHide: true, detached: true,
         stdio: ["pipe", "pipe", "ignore"],
     });
     let closed = false;
@@ -65,12 +87,13 @@ export async function prepareWindowsUninstallHandoff(launch, options) {
         try {
             child.stdin.destroy();
             child.stdout.destroy();
-            if (await waitClose())
-                return;
-            // ChildProcess.kill targets only this owned child, never a PID/tree lookup.
-            child.kill("SIGKILL");
-            if (!await waitClose())
-                throw new Error("Owned uninstall helper did not close.");
+            if (!await waitClose()) {
+                // ChildProcess.kill targets only this owned child, never a PID/tree lookup.
+                child.kill("SIGKILL");
+                if (!await waitClose())
+                    throw new Error("Owned uninstall helper did not close.");
+            }
+            await fs.rm(stage, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
         }
         catch (error) {
             throw new UninstallCleanupError(error);

@@ -167,7 +167,7 @@ export function createPluginCatalog(stateRoot: string) {
     if(typeof enabled!=="boolean")throw invalid("Choose whether agent memory search is enabled.");
     const brain=await read(); if(!brain)throw invalid("Connect a memory vault first.");
     if(!enabled) { await save({vault:brain.vault,version:brain.version,searchEnabled:false}); lastLifecycle.native=null;lastLifecycle.user=null;return status(); }
-    await save(await prepareSearch(brain));
+    await save({...brain,...await prepareSearch(brain)});
     return status();
   }, async setWriteEnabled(enabled:unknown) {
     if(typeof enabled!=="boolean")throw invalid("Choose whether agent memory writing is enabled.");

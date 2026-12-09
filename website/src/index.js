@@ -3,6 +3,7 @@ const SECURITY_HEADERS = Object.freeze({
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=()",
   "X-Content-Type-Options": "nosniff",
+  "Strict-Transport-Security": "max-age=31536000",
   "X-Frame-Options": "DENY",
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Resource-Policy": "same-origin",
@@ -28,7 +29,7 @@ export function releaseAssetOriginForPath(pathname) {
 function withSecurityHeaders(response, { immutable = false, privacy = false, noStore = false } = {}) {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
-  if (noStore) {
+  if (noStore || response.status >= 400) {
     // Installer bootstrap scripts must never be served stale after a repair.
     headers.set("Cache-Control", "no-store");
   } else if (immutable) {
@@ -57,15 +58,29 @@ async function fetchReleaseAsset(request, upstreamUrl) {
   const range = request.headers.get("Range");
   if (range) headers.set("Range", range);
 
-  const upstream = await fetch(upstreamUrl, {
-    method: request.method,
-    headers,
-    redirect: "follow",
-  });
-  if (!upstream.ok && upstream.status !== 206) {
-    return withSecurityHeaders(new Response("Release asset unavailable", { status: 502 }));
-  }
-  return withSecurityHeaders(upstream, { immutable: true });
+  try {
+    let url = new URL(upstreamUrl);
+    for(let redirects=0;redirects<=4;redirects++){
+      if(url.protocol!=="https:"||url.username||url.password||url.port||
+         !["github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"].includes(url.hostname))
+        throw new Error("Unexpected release asset origin");
+      const upstream=await fetch(url,{method:request.method,headers,redirect:"manual"});
+      if([301,302,303,307,308].includes(upstream.status)){
+        const location=upstream.headers.get("location");
+        await upstream.body?.cancel();
+        if(!location)throw new Error("Missing release redirect");
+        url=new URL(location,url);
+        continue;
+      }
+      if(!upstream.ok){await upstream.body?.cancel();break;}
+      const assetHeaders=new Headers();
+      for(const key of ["content-type","content-length","content-disposition","content-range","accept-ranges","etag","last-modified"]){
+        const value=upstream.headers.get(key);if(value!==null)assetHeaders.set(key,value);
+      }
+      return withSecurityHeaders(new Response(upstream.body,{status:upstream.status,statusText:upstream.statusText,headers:assetHeaders}),{immutable:true});
+    }
+  }catch{/* A failed upstream request must not become a cached failure. */}
+  return withSecurityHeaders(new Response("Release asset unavailable",{status:502}));
 }
 
 export default {
@@ -77,7 +92,7 @@ export default {
     const response = await env.ASSETS.fetch(request);
     return withSecurityHeaders(response, {
       privacy: url.pathname.startsWith("/privacy"),
-      noStore: INSTALLER_PATHS.has(url.pathname),
+      noStore: INSTALLER_PATHS.has(url.pathname) || /^\/downloads\/updates\/(?:install-main-verify(?:-v\d+)?\.mjs|bootstrap-[a-z0-9-]+\.txt|equinox-local-windows-release-zip\.ps1)$/u.test(url.pathname),
     });
   },
 };

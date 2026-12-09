@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
@@ -240,9 +240,23 @@ export async function prepareBrainEngine(stateRoot) {
     }
     const data = await downloadRelease();
     const file = releaseCache(stateRoot);
-    await fs.writeFile(file, data, { flag: "wx", mode: 0o600 });
-    if (process.platform === "win32")
-        await protectWindowsPrivateStatePath({ target: file, type: "file" });
+    const temporary = file + "." + randomUUID() + ".tmp";
+    try {
+        const handle = await fs.open(temporary, "wx", 0o600);
+        try {
+            await handle.writeFile(data);
+            await handle.sync();
+        }
+        finally {
+            await handle.close();
+        }
+        if (process.platform === "win32")
+            await protectWindowsPrivateStatePath({ target: temporary, type: "file" });
+        await fs.rename(temporary, file);
+    }
+    finally {
+        await fs.rm(temporary, { force: true }).catch(() => { });
+    }
 }
 const MEMORY = `import json, pathlib, sys
 sys.dont_write_bytecode = True
@@ -616,18 +630,25 @@ export async function startBrainWebView(stateRoot, connection) {
             });
         }
         async function stop() {
-            if (running) {
-                child.stdin.end();
-                const timer = setTimeout(() => child.kill(), 3000);
+            const waitClosed = async (ms) => {
+                let timer;
                 try {
-                    await closed;
+                    return await Promise.race([closed.then(() => true), new Promise(resolve => { timer = setTimeout(() => resolve(false), ms); })]);
                 }
                 finally {
                     clearTimeout(timer);
                 }
-            }
-            else
-                await closed;
+            };
+            if (running)
+                child.stdin.end();
+            if (await waitClosed(3000))
+                return;
+            child.kill("SIGTERM");
+            if (await waitClosed(2000))
+                return;
+            child.kill("SIGKILL");
+            if (!await waitClosed(2000))
+                throw invalid("Brain web view did not close within its shutdown budget.");
         }
         try {
             const url = await request(JSON.stringify(connection));
