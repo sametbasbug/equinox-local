@@ -151,7 +151,7 @@ npm run verify:typed-tooling
 
 ### Electron shell development
 
-The shell migration in this development tree uses **Electron 46** (pinned to 46.0.0-beta.1) to display the existing Control Center. It retains the existing backend and packaged Control Center. The [embedded Chat workspace](docs/plans/native-chat-codex-replacement.md) mounts the real signed-in ChatGPT provider alongside the Control Center, retaining real message history, model controls and inline tool results. See the [7.0.0 completion plan](docs/plans/electron7-completion.md) for historical migration evidence (the original [migration plan](docs/plans/electron46-shell-migration.md) is historical); managed Main installation and source Factory installs retain separate admitted identities.
+The shell migration in this development tree uses **Electron 46** (pinned to 46.0.0-beta.2) to display the existing Control Center. It retains the existing backend and packaged Control Center. The [embedded Chat workspace](docs/plans/native-chat-codex-replacement.md) mounts the real signed-in ChatGPT provider alongside the Control Center, retaining real message history, model controls and inline tool results. See the [7.0.0 completion plan](docs/plans/electron7-completion.md) for historical migration evidence (the original [migration plan](docs/plans/electron46-shell-migration.md) is historical); managed Main installation and source Factory installs retain separate admitted identities.
 
 ```bash
 npm run build:typed-desktop

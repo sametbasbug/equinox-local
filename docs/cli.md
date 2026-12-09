@@ -2,7 +2,7 @@
 
 `eqlocal` is a JSON-first command-line client for the **existing running** Equinox Local runtime. On macOS Factory/source checkouts, startup installs `~/.local/bin/eqlocal` as a user-owned launcher bound to the running source checkout and the running Node executable; no signed managed-release layout or ambient PATH Node is required. You can also invoke `node scripts/eqlocal.mjs` from the checkout. It does not launch a second agent or provide a new ChatGPT API. Managed signed releases use their own pinned Node and managed launchers. This CLI shares the existing local authenticated bridge; it is not a second server or independent agent.
 
-The current managed runtime pins Node.js 26.14.0; see the historical acceptance notes below for older checkpoints.
+The current managed runtime pins Node.js 26.15.0; see the historical acceptance notes below for older checkpoints.
 
 ## First conversation
 

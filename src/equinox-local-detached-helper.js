@@ -11,7 +11,8 @@ export async function launchDetachedHelper({ spawnImpl, command, args = [], opti
     }
     let child;
     try {
-        child = spawnImpl(command, args, options);
+        // Detached helpers always execute an explicit program with argv, never a shell.
+        child = spawnImpl(command, args, { ...options, shell: false });
     }
     catch (error) {
         throw new Error(`${label} failed to start: ${error instanceof Error ? error.message : String(error)}`);

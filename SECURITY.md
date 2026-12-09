@@ -44,7 +44,7 @@ The following are generally not vulnerabilities by themselves:
 
 ## Automated security scanning
 
-The public repository runs a GitHub CodeQL workflow for JavaScript/TypeScript using the `security-extended` query suite, with path-targeted native C/C++, Swift and C# compilation and security analysis on relevant pull requests, alongside four-target macOS and Windows ARM64/x64 native package validation. Private factory/release infrastructure is kept outside the public source boundary rather than relying on a private-publication staging mode for security coverage.
+The public repository runs a GitHub CodeQL workflow for JavaScript/TypeScript using the `security-extended` query suite, on pull requests, Main pushes, a weekly schedule and manual dispatch. Separate weekly and manually dispatched native CodeQL workflows cover C/C++, Swift and C#. The existing CI job checks PowerShell syntax, and exact-SHA Main builds retain four-target macOS and Windows ARM64/x64 native package validation. Private factory/release infrastructure is kept outside the public source boundary rather than relying on a private-publication staging mode for security coverage.
 
 CodeQL supplements the explicit product security checks, signature verification, and static/type/native-build gates; it cannot by itself prove runtime security.
 
