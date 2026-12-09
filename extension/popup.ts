@@ -53,6 +53,8 @@ const tabState = $("#tab-state");
 const offNote = $("#off-note");
 
 let busy = false;
+let openingAgentBrowser = false;
+let refreshSequence = 0;
 let lastState: PopupStatus | null = null;
 let pollTimer: number | null = null;
 let agentNameSaveTimer: number | null = null;
@@ -103,7 +105,7 @@ function renderAgentBrowserAction(state: PopupStatus) {
   agentBrowserDescription.textContent = inAgentBrowser
     ? "This Chrome profile is your agent's isolated browser."
     : "Open your agent's isolated Chrome profile without sending it a message.";
-  openAgentBrowserButton.textContent = inAgentBrowser ? "Current" : busy ? "Opening…" : "Open";
+  openAgentBrowserButton.textContent = inAgentBrowser ? "Current" : openingAgentBrowser ? "Opening…" : "Open";
 
   if (inAgentBrowser) {
     agentBrowserFeedbackElement.textContent = "You are already in Agent Browser.";
@@ -121,6 +123,7 @@ function renderAgentBrowserAction(state: PopupStatus) {
 }
 
 function renderAutoContinueTarget(state: PopupStatus) {
+  if(document.activeElement===autoContinueTargetSelect&&!busy)return;
   const autoContinue = state.autoContinue || { target: { mode: "task-tab" }, tabs: [] };
   const target = autoContinue.target || { mode: "task-tab" };
   const tabs = Array.isArray(autoContinue.tabs) ? autoContinue.tabs : [];
@@ -235,17 +238,20 @@ function renderError(error: unknown) {
 }
 
 async function refresh({ quiet = false }: { quiet?: boolean } = {}) {
+  if(busy)return;
+  const sequence=++refreshSequence;
   try {
     const state = await send({ type: "equinox.popup.status" });
-    render(state);
+    if(!busy&&sequence===refreshSequence)render(state);
   } catch (error) {
-    if (!quiet || !lastState) renderError(error);
+    if (!busy&&sequence===refreshSequence&&(!quiet || !lastState)) renderError(error);
   }
 }
 
 async function acceptBrowserControlConsent() {
   if (busy) return;
   busy = true;
+  refreshSequence++;
   syncInteractiveDisabled();
   try {
     const state = await send({ type: "equinox.popup.acceptBrowserControlConsent" });
@@ -261,6 +267,7 @@ async function acceptBrowserControlConsent() {
 async function setEnabled(enabled: boolean) {
   if (busy) return;
   busy = true;
+  refreshSequence++;
   syncInteractiveDisabled();
   try {
     const state = await send({ type: "equinox.popup.setEnabled", enabled });
@@ -277,6 +284,7 @@ async function setEnabled(enabled: boolean) {
 async function setAgentCursorEnabled(enabled: boolean) {
   if (busy) return;
   busy = true;
+  refreshSequence++;
   syncInteractiveDisabled();
   try {
     const state = await send({ type: "equinox.popup.setAgentCursorEnabled", enabled });
@@ -293,6 +301,7 @@ async function setAgentCursorEnabled(enabled: boolean) {
 async function setAutoContinueTarget(value: string) {
   if (busy) return;
   busy = true;
+  refreshSequence++;
   syncInteractiveDisabled();
   try {
     const match = /^pinned:(\d+)$/u.exec(String(value || ""));
@@ -312,6 +321,8 @@ async function setAutoContinueTarget(value: string) {
 async function openAgentBrowser() {
   if (busy || lastState?.browserContext === "agent") return;
   busy = true;
+  refreshSequence++;
+  openingAgentBrowser=true;
   setAgentBrowserFeedback("Opening Agent Browser…");
   if (lastState) renderAgentBrowserAction(lastState);
   syncInteractiveDisabled();
@@ -324,6 +335,7 @@ async function openAgentBrowser() {
     setAgentBrowserFeedback(popupErrorMessage(error) || "Could not open Agent Browser.", { error: true });
   } finally {
     busy = false;
+    openingAgentBrowser=false;
     if (lastState) renderAgentBrowserAction(lastState);
     syncInteractiveDisabled();
     void refresh({ quiet: true });
@@ -336,6 +348,7 @@ async function persistAgentCursorName() {
     agentNameSaveTimer = null;
   }
   const sequence = ++agentNameSaveSequence;
+  refreshSequence++;
   try {
     const state = await send({
       type: "equinox.popup.setAgentCursorName",
@@ -371,6 +384,7 @@ cursorToggle.addEventListener("change", () => {
   void setAgentCursorEnabled(cursorToggle.checked);
 });
 
+autoContinueTargetSelect.addEventListener("blur",()=>{if(!busy&&lastState)renderAutoContinueTarget(lastState);});
 autoContinueTargetSelect.addEventListener("change", () => {
   void setAutoContinueTarget(autoContinueTargetSelect.value);
 });

@@ -462,6 +462,7 @@ async function compileBrowserLauncher(rootDir, releaseDir, contract) {
     }
     finally {
         await fs.rm(compileScript, { force: true });
+        await fs.rm(path.join(browserDir, "equinox-browser-native-host-launcher.obj"), { force: true });
     }
     const launcherPath = path.join(browserDir, "equinox-browser-native-host.exe");
     const machine = await portableExecutableMachine(launcherPath);

@@ -58,7 +58,7 @@ function normalizeAbsoluteRoot(value, label) {
     if (normalized === path.parse(normalized).root) {
         throw new Error(`${label} doğrudan dosya sistemi kökü olamaz.`);
     }
-    return normalized;
+    return normalized.endsWith(path.sep) ? normalized.slice(0, -1) : normalized;
 }
 function sortedObject(entries) {
     return Object.fromEntries([...entries].sort(([left], [right]) => left.localeCompare(right)));
@@ -122,7 +122,7 @@ function assertUniqueConfiguredRoots(projects, fileRoots) {
     const seen = new Map();
     for (const [kind, definitions] of [["project", projects], ["fileRoot", fileRoots]]) {
         for (const [id, definition] of Object.entries(definitions)) {
-            const key = process.platform === "darwin" ? definition.root.toLowerCase() : definition.root;
+            const key = process.platform === "darwin" || process.platform === "win32" ? definition.root.toLowerCase() : definition.root;
             const existing = seen.get(key);
             if (existing) {
                 throw new Error(`Aynı klasör iki kez tanımlanamaz: ${existing.kind}.${existing.id} ve ${kind}.${id}`);
@@ -271,6 +271,8 @@ export function createEquinoxLocalConfigManager({ platform = process.platform, a
         configPath: pathApi.normalize(configPath),
         config: null,
         revision: null,
+        persistedConfig: null,
+        persistedRevision: null,
         loadedAt: null,
     };
     let replaceTail = Promise.resolve();
@@ -278,6 +280,8 @@ export function createEquinoxLocalConfigManager({ platform = process.platform, a
         const config = await readConfigFile(state.configPath);
         state.config = config;
         state.revision = equinoxLocalConfigRevision(config);
+        state.persistedConfig = config;
+        state.persistedRevision = state.revision;
         state.loadedAt = new Date().toISOString();
         return snapshot();
     };
@@ -303,7 +307,7 @@ export function createEquinoxLocalConfigManager({ platform = process.platform, a
         }
         const currentOnDisk = await readConfigFile(state.configPath);
         const currentRevision = equinoxLocalConfigRevision(currentOnDisk);
-        if (currentRevision !== expectedRevision || currentRevision !== state.revision) {
+        if (currentRevision !== expectedRevision || currentRevision !== state.persistedRevision) {
             throw Object.assign(new Error("Config revision guard eşleşmedi; config başka bir işlem tarafından değiştirilmiş olabilir."), { code: EQUINOX_LOCAL_CONFIG_ERROR_CODES.revisionConflict });
         }
         const parent = path.dirname(state.configPath);
@@ -325,9 +329,12 @@ export function createEquinoxLocalConfigManager({ platform = process.platform, a
             throw error;
         }
         const persistedRevision = equinoxLocalConfigRevision(normalized);
+        const previousRevision = state.persistedRevision;
+        state.persistedConfig = normalized;
+        state.persistedRevision = persistedRevision;
         return Object.freeze({
             configPath: state.configPath,
-            previousRevision: state.revision,
+            previousRevision,
             persistedRevision,
             restartRequired: true,
             config: normalized,
@@ -342,6 +349,7 @@ export function createEquinoxLocalConfigManager({ platform = process.platform, a
     return Object.freeze({
         initialize,
         snapshot,
+        persistedSnapshot: () => { requireConfig(); return Object.freeze({ configPath: state.configPath, revision: state.persistedRevision, loadedAt: state.loadedAt, config: state.persistedConfig }); },
         replacePersisted,
         get configPath() { return state.configPath; },
         get config() { return requireConfig(); },

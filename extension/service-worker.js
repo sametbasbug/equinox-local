@@ -3035,7 +3035,7 @@ async function popupStatus() {
             ? {
                 id: tab.id,
                 title: tab.title || "",
-                url: tab.url || "",
+                url: redactTabUrl(tab.url) || "",
                 pageKind: policy?.kind || "unknown",
                 debuggerSupported: Boolean(policy?.debuggerSupported),
             }
@@ -4975,7 +4975,7 @@ function publicFrameContext(frame, mainFrameId) {
         id: frame.id,
         parentId: frame.parentId,
         name: frame.name,
-        url: frame.url,
+        url: redactTabUrl(frame.url),
         securityOrigin: frame.securityOrigin,
         mimeType: frame.mimeType,
         kind: frame.id === mainFrameId ? "main" : "iframe",
@@ -5168,7 +5168,7 @@ function projectSnapshotOutput(response, output) {
 }
 function restrictedSnapshot(tab, policy, output = "both") {
     const response = {
-        tab: { id: tab.id, windowId: tab.windowId, title: tab.title, url: tab.url, active: tab.active },
+        tab: { id: tab.id, windowId: tab.windowId, title: tab.title, url: redactTabUrl(tab.url), active: tab.active },
         restricted: true,
         snapshotVersion: SNAPSHOT_VERSION,
         deltaVersion: DELTA_SNAPSHOT_VERSION,
@@ -5463,7 +5463,7 @@ async function browserSnapshot({ tabId, includeReadable = true, mode, scope = "d
             ].join("\n"))
         : publicElements.map(formatSnapshotLine).join("\n");
     const response = {
-        tab: { id: tab.id, windowId: tab.windowId, title: tab.title, url: tab.url, active: tab.active },
+        tab: { id: tab.id, windowId: tab.windowId, title: tab.title, url: redactTabUrl(tab.url), active: tab.active },
         snapshotVersion: SNAPSHOT_VERSION,
         ...(rootRef
             ? refOperationMetadata(tab.id, sourceContext, {
@@ -5753,7 +5753,7 @@ async function browserScreenshot({ tabId, fullPage = false, pixelDensity = "css-
     }
     scheduleDetach(tab.id);
     return {
-        tab: { id: tab.id, windowId: tab.windowId, title: tab.title, url: tab.url, active: tab.active },
+        tab: { id: tab.id, windowId: tab.windowId, title: tab.title, url: redactTabUrl(tab.url), active: tab.active },
         screenshotVersion: SCREENSHOT_VERSION,
         source: sourceKind,
         ref: sourceRef,
@@ -7000,8 +7000,8 @@ async function browserDrag({ tabId, sourceRef, targetRef, mode = "pointer", step
     const rawViewport = metrics?.cssLayoutViewport || metrics?.layoutViewport;
     const viewport = rawViewport
         ? {
-            x: Number(rawViewport.pageX || 0),
-            y: Number(rawViewport.pageY || 0),
+            x: 0,
+            y: 0,
             width: Number(rawViewport.clientWidth || rawViewport.width || 0),
             height: Number(rawViewport.clientHeight || rawViewport.height || 0),
         }
@@ -7147,7 +7147,7 @@ async function refPoint(tabId, ref) {
     if (!Array.isArray(quad) || quad.length < 8 || !quad.slice(0, 8).every((coordinate) => typeof coordinate === "number" && Number.isFinite(coordinate))) {
         throw new Error(`Element has no visible box: ${ref}`);
     }
-    return { point: quadCenter(quad), sessionId: target.sessionId || null, frameId: target.frameId };
+    return { point: await verifiedClickablePoint(tabId, target, quad, ref), sessionId: target.sessionId || null, frameId: target.frameId };
 }
 async function browserHover({ tabId, ref, agentName }) {
     const tab = await chooseTab(tabId);
@@ -7372,9 +7372,10 @@ async function browserSelect({ tabId, ref, option, agentName, after }) {
     const objectId = resolved?.object?.objectId;
     if (!objectId)
         throw new Error(`Unable to resolve element: ${ref}`);
-    const result = await send(tab.id, "Runtime.callFunctionOn", {
-        objectId,
-        functionDeclaration: `function(wanted) {
+    try {
+        const result = await send(tab.id, "Runtime.callFunctionOn", {
+            objectId,
+            functionDeclaration: `function(wanted) {
       const options = Array.from(this.options || []);
       const match = options.find((item) => item.value === wanted)
         || options.find((item) => (item.label || item.textContent || '').trim() === wanted);
@@ -7385,32 +7386,36 @@ async function browserSelect({ tabId, ref, option, agentName, after }) {
       const selected = Array.from(this.selectedOptions || []).some((item) => item === match || item.value === match.value);
       return { value: this.value, label: (match.label || match.textContent || '').trim(), selected };
     }`,
-        arguments: [{ value: String(option) }],
-        returnByValue: true,
-    }, target.sessionId);
-    if (result?.exceptionDetails)
-        throw new Error(result.exceptionDetails?.text || `Unable to select option: ${option}`);
-    const outcome = cdpObject(result?.result?.value) || {};
-    if (outcome.selected !== true)
-        throw new Error(`Select postcondition failed for ${ref}`);
-    refStates.delete(tab.id);
-    const afterResult = await runActionAfter(tab.id, afterConfig);
-    scheduleActionDetach(tab.id, { afterResult });
-    const refContext = refOperationMetadata(tab.id, sourceContext, {
-        validReason: "compound_snapshot_created",
-        invalidReason: "action_invalidated_snapshot",
-    });
-    return {
-        tabId: tab.id,
-        ref,
-        point,
-        frameId,
-        sessionScope: sessionId ? "child" : "root",
-        ...outcome,
-        compoundActionVersion: COMPOUND_ACTION_VERSION,
-        after: afterResult,
-        ...refContext,
-    };
+            arguments: [{ value: String(option) }],
+            returnByValue: true,
+        }, target.sessionId);
+        if (result?.exceptionDetails)
+            throw new Error(result.exceptionDetails?.text || `Unable to select option: ${option}`);
+        const outcome = cdpObject(result?.result?.value) || {};
+        if (outcome.selected !== true)
+            throw new Error(`Select postcondition failed for ${ref}`);
+        refStates.delete(tab.id);
+        const afterResult = await runActionAfter(tab.id, afterConfig);
+        scheduleActionDetach(tab.id, { afterResult });
+        const refContext = refOperationMetadata(tab.id, sourceContext, {
+            validReason: "compound_snapshot_created",
+            invalidReason: "action_invalidated_snapshot",
+        });
+        return {
+            tabId: tab.id,
+            ref,
+            point,
+            frameId,
+            sessionScope: sessionId ? "child" : "root",
+            ...outcome,
+            compoundActionVersion: COMPOUND_ACTION_VERSION,
+            after: afterResult,
+            ...refContext,
+        };
+    }
+    finally {
+        await send(tab.id, "Runtime.releaseObject", { objectId }, target.sessionId).catch(() => { });
+    }
 }
 function normalizeRangeRequest(value, percent) {
     const hasValue = value != null;
@@ -7429,14 +7434,16 @@ function normalizeRangeRequest(value, percent) {
     }
     return { mode: "percent", requestedValue: null, requestedPercent };
 }
-async function readRangeState(tabId, target) {
+async function readRangeState(tabId, target, retainObject = false) {
     const resolved = await send(tabId, "DOM.resolveNode", { backendNodeId: target.backendNodeId }, target.sessionId);
     const objectId = resolved?.object?.objectId;
     if (!objectId)
         throw new Error("Unable to resolve range control");
-    const result = await send(tabId, "Runtime.callFunctionOn", {
-        objectId,
-        functionDeclaration: `function() {
+    let retained = false;
+    try {
+        const result = await send(tabId, "Runtime.callFunctionOn", {
+            objectId,
+            functionDeclaration: `function() {
       const __equinoxRangeState = true;
       const tag = String(this.tagName || '').toUpperCase();
       const type = String(this.type || '').toLowerCase();
@@ -7464,25 +7471,31 @@ async function readRangeState(tabId, target) {
         orientation: orientation === 'vertical' ? 'vertical' : 'horizontal',
       };
     }`,
-        returnByValue: true,
-    }, target.sessionId);
-    if (result?.exceptionDetails)
-        throw new Error(result.exceptionDetails?.text || "Unable to inspect range control");
-    const observed = result?.result?.value;
-    if (observed != null && (typeof observed !== "object" || Array.isArray(observed))) {
-        throw new Error("Range control returned invalid state");
+            returnByValue: true,
+        }, target.sessionId);
+        if (result?.exceptionDetails)
+            throw new Error(result.exceptionDetails?.text || "Unable to inspect range control");
+        const observed = result?.result?.value;
+        if (observed != null && (typeof observed !== "object" || Array.isArray(observed))) {
+            throw new Error("Range control returned invalid state");
+        }
+        const state = observed;
+        retained = retainObject;
+        return {
+            objectId,
+            supported: state?.supported === true,
+            kind: state?.kind === "native" || state?.kind === "aria" ? state.kind : null,
+            min: state?.min,
+            max: state?.max,
+            current: state?.current,
+            step: state?.step,
+            orientation: state?.orientation === "vertical" ? "vertical" : "horizontal",
+        };
     }
-    const state = observed;
-    return {
-        objectId,
-        supported: state?.supported === true,
-        kind: state?.kind === "native" || state?.kind === "aria" ? state.kind : null,
-        min: state?.min,
-        max: state?.max,
-        current: state?.current,
-        step: state?.step,
-        orientation: state?.orientation === "vertical" ? "vertical" : "horizontal",
-    };
+    finally {
+        if (!retained)
+            await send(tabId, "Runtime.releaseObject", { objectId }, target.sessionId).catch(() => { });
+    }
 }
 function rangeTargetFromRequest(request, state) {
     const min = Number(state?.min);
@@ -7533,7 +7546,7 @@ async function browserRangeSet({ tabId, ref, value, percent, agentName, after } 
     const target = moved.target;
     let state;
     try {
-        state = await readRangeState(tab.id, target);
+        state = await readRangeState(tab.id, target, true);
     }
     catch (error) {
         if (!isTransientRefActionabilityError(error))
@@ -7551,15 +7564,16 @@ async function browserRangeSet({ tabId, ref, value, percent, agentName, after } 
             after: afterConfig ? { ok: false, skipped: true, reason: "primary_action_not_dispatched" } : null,
         };
     }
-    const normalized = rangeTargetFromRequest(request, state);
-    let dispatchStarted = false;
-    let dispatchFailure = null;
     try {
-        if (state.kind === "native") {
-            dispatchStarted = true;
-            const result = await send(tab.id, "Runtime.callFunctionOn", {
-                objectId: state.objectId,
-                functionDeclaration: `function(wanted) {
+        const normalized = rangeTargetFromRequest(request, state);
+        let dispatchStarted = false;
+        let dispatchFailure = null;
+        try {
+            if (state.kind === "native") {
+                dispatchStarted = true;
+                const result = await send(tab.id, "Runtime.callFunctionOn", {
+                    objectId: state.objectId,
+                    functionDeclaration: `function(wanted) {
           const __equinoxNativeRangeSet = true;
           const target = Number(wanted);
           if (!Number.isFinite(target) || String(this.tagName || '').toUpperCase() !== 'INPUT' || String(this.type || '').toLowerCase() !== 'range') {
@@ -7577,118 +7591,122 @@ async function browserRangeSet({ tabId, ref, value, percent, agentName, after } 
           this.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
           return { value: Number(this.value) };
         }`,
-                arguments: [{ value: normalized.target }],
-                returnByValue: true,
-            }, target.sessionId);
-            if (result?.exceptionDetails)
-                throw new Error(result.exceptionDetails?.text || "Native range_set failed");
-        }
-        else if (state.kind === "aria") {
-            const box = await send(tab.id, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId);
-            const quad = box?.model?.border || box?.model?.content;
-            if (!Array.isArray(quad) || quad.length < 8)
-                throw new Error("ARIA slider has no visible box");
-            const xs = [quad[0], quad[2], quad[4], quad[6]].map(Number);
-            const ys = [quad[1], quad[3], quad[5], quad[7]].map(Number);
-            const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
-            if (!(right > left) || !(bottom > top))
-                throw new Error("ARIA slider has an invalid box");
-            const point = state.orientation === "vertical"
-                ? { x: (left + right) / 2, y: bottom - normalized.percent * (bottom - top) }
-                : { x: left + normalized.percent * (right - left), y: (top + bottom) / 2 };
-            // Custom ARIA sliders can derive the mutation from their latest hover/pointer
-            // position rather than the coordinates carried only by mousePressed. Move the
-            // real pointer to the semantic target first so center-point actionability
-            // probing cannot leak into the range mutation.
-            await showAgentCursor(tab.id, point, target.sessionId, { agentName });
-            await send(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, target.sessionId);
-            await sleep(32);
-            dispatchStarted = true;
-            await send(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", buttons: 1, clickCount: 1 }, target.sessionId);
-            await send(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", buttons: 0, clickCount: 1 }, target.sessionId);
-        }
-        else {
-            throw new Error("Target is not a supported range control");
-        }
-    }
-    catch (error) {
-        dispatchFailure = error;
-    }
-    if (dispatchFailure) {
-        refStates.delete(tab.id);
-        scheduleDetach(tab.id);
-        return {
-            rangeVersion: RANGE_VERSION, actionabilityVersion: ACTIONABILITY_VERSION,
-            tabId: tab.id, ref, actionDispatched: dispatchStarted, primaryActionSucceeded: false,
-            outcomeUncertain: dispatchStarted, actionabilityRecovered: moved.actionabilityRecovered,
-            actionabilityReason: dispatchStarted ? "post_dispatch_outcome_uncertain" : "range_not_actionable",
-            revalidationAttempted: moved.revalidationAttempted, revalidatedSnapshotId: moved.revalidatedSnapshotId,
-            revalidatedRef: moved.revalidatedRef || null, revalidationStatus: moved.revalidationStatus || null,
-            retryableStale: false, freshSnapshotRequired: true, refContextValid: false,
-            refContextReason: dispatchStarted ? "post_dispatch_outcome_uncertain" : "range_not_actionable",
-            currentDocumentGeneration: currentDocumentGeneration(tab.id), compoundActionVersion: COMPOUND_ACTION_VERSION,
-            after: afterConfig ? { ok: false, skipped: true, reason: dispatchStarted ? "primary_action_outcome_uncertain" : "primary_action_not_dispatched" } : null,
-        };
-    }
-    const tolerance = rangeVerificationTolerance(state, normalized.min, normalized.max);
-    let finalState = null;
-    let actualValue = null;
-    let verified = false;
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-        if (attempt > 0)
-            await sleep(50);
-        try {
-            finalState = await readRangeState(tab.id, target);
-            const candidateValue = Number(finalState?.current);
-            actualValue = Number.isFinite(candidateValue) ? candidateValue : null;
-            verified = actualValue != null && Math.abs(actualValue - normalized.target) <= tolerance;
-            if (verified)
-                break;
+                    arguments: [{ value: normalized.target }],
+                    returnByValue: true,
+                }, target.sessionId);
+                if (result?.exceptionDetails)
+                    throw new Error(result.exceptionDetails?.text || "Native range_set failed");
+            }
+            else if (state.kind === "aria") {
+                const box = await send(tab.id, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId);
+                const quad = box?.model?.border || box?.model?.content;
+                if (!Array.isArray(quad) || quad.length < 8)
+                    throw new Error("ARIA slider has no visible box");
+                const xs = [quad[0], quad[2], quad[4], quad[6]].map(Number);
+                const ys = [quad[1], quad[3], quad[5], quad[7]].map(Number);
+                const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+                if (!(right > left) || !(bottom > top))
+                    throw new Error("ARIA slider has an invalid box");
+                const point = state.orientation === "vertical"
+                    ? { x: (left + right) / 2, y: bottom - normalized.percent * (bottom - top) }
+                    : { x: left + normalized.percent * (right - left), y: (top + bottom) / 2 };
+                // Custom ARIA sliders can derive the mutation from their latest hover/pointer
+                // position rather than the coordinates carried only by mousePressed. Move the
+                // real pointer to the semantic target first so center-point actionability
+                // probing cannot leak into the range mutation.
+                await showAgentCursor(tab.id, point, target.sessionId, { agentName });
+                await send(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, target.sessionId);
+                await sleep(32);
+                dispatchStarted = true;
+                await send(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", buttons: 1, clickCount: 1 }, target.sessionId);
+                await send(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", buttons: 0, clickCount: 1 }, target.sessionId);
+            }
+            else {
+                throw new Error("Target is not a supported range control");
+            }
         }
         catch (error) {
-            finalState = null;
-            actualValue = null;
-            if (isDetachedNodeError(error))
-                break;
+            dispatchFailure = error;
         }
-    }
-    if (!verified) {
-        const verificationUnavailable = actualValue == null;
-        const failureReason = verificationUnavailable ? "range_postcondition_unavailable" : "range_postcondition_failed";
+        if (dispatchFailure) {
+            refStates.delete(tab.id);
+            scheduleDetach(tab.id);
+            return {
+                rangeVersion: RANGE_VERSION, actionabilityVersion: ACTIONABILITY_VERSION,
+                tabId: tab.id, ref, actionDispatched: dispatchStarted, primaryActionSucceeded: false,
+                outcomeUncertain: dispatchStarted, actionabilityRecovered: moved.actionabilityRecovered,
+                actionabilityReason: dispatchStarted ? "post_dispatch_outcome_uncertain" : "range_not_actionable",
+                revalidationAttempted: moved.revalidationAttempted, revalidatedSnapshotId: moved.revalidatedSnapshotId,
+                revalidatedRef: moved.revalidatedRef || null, revalidationStatus: moved.revalidationStatus || null,
+                retryableStale: false, freshSnapshotRequired: true, refContextValid: false,
+                refContextReason: dispatchStarted ? "post_dispatch_outcome_uncertain" : "range_not_actionable",
+                currentDocumentGeneration: currentDocumentGeneration(tab.id), compoundActionVersion: COMPOUND_ACTION_VERSION,
+                after: afterConfig ? { ok: false, skipped: true, reason: dispatchStarted ? "primary_action_outcome_uncertain" : "primary_action_not_dispatched" } : null,
+            };
+        }
+        const tolerance = rangeVerificationTolerance(state, normalized.min, normalized.max);
+        let finalState = null;
+        let actualValue = null;
+        let verified = false;
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+            if (attempt > 0)
+                await sleep(50);
+            try {
+                finalState = await readRangeState(tab.id, target);
+                const candidateValue = Number(finalState?.current);
+                actualValue = Number.isFinite(candidateValue) ? candidateValue : null;
+                verified = actualValue != null && Math.abs(actualValue - normalized.target) <= tolerance;
+                if (verified)
+                    break;
+            }
+            catch (error) {
+                finalState = null;
+                actualValue = null;
+                if (isDetachedNodeError(error))
+                    break;
+            }
+        }
+        if (!verified) {
+            const verificationUnavailable = actualValue == null;
+            const failureReason = verificationUnavailable ? "range_postcondition_unavailable" : "range_postcondition_failed";
+            refStates.delete(tab.id);
+            scheduleDetach(tab.id);
+            return {
+                rangeVersion: RANGE_VERSION, actionabilityVersion: ACTIONABILITY_VERSION,
+                tabId: tab.id, ref, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: verificationUnavailable,
+                actionabilityRecovered: moved.actionabilityRecovered, actionabilityReason: failureReason,
+                requestedValue: normalized.target, actualValue,
+                min: normalized.min, max: normalized.max, percent: normalized.percent, kind: state.kind,
+                revalidationAttempted: moved.revalidationAttempted, revalidatedSnapshotId: moved.revalidatedSnapshotId,
+                revalidatedRef: moved.revalidatedRef || null, revalidationStatus: moved.revalidationStatus || null,
+                retryableStale: false, freshSnapshotRequired: true, refContextValid: false,
+                refContextReason: failureReason, currentDocumentGeneration: currentDocumentGeneration(tab.id),
+                compoundActionVersion: COMPOUND_ACTION_VERSION,
+                after: afterConfig ? { ok: false, skipped: true, reason: verificationUnavailable ? "primary_action_outcome_uncertain" : "primary_action_postcondition_failed" } : null,
+            };
+        }
         refStates.delete(tab.id);
-        scheduleDetach(tab.id);
+        const afterResult = await runActionAfter(tab.id, afterConfig);
+        scheduleActionDetach(tab.id, { afterResult });
+        const refContext = refOperationMetadata(tab.id, sourceContext, {
+            validReason: "compound_snapshot_created",
+            invalidReason: "action_invalidated_snapshot",
+        });
         return {
             rangeVersion: RANGE_VERSION, actionabilityVersion: ACTIONABILITY_VERSION,
-            tabId: tab.id, ref, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: verificationUnavailable,
-            actionabilityRecovered: moved.actionabilityRecovered, actionabilityReason: failureReason,
-            requestedValue: normalized.target, actualValue,
-            min: normalized.min, max: normalized.max, percent: normalized.percent, kind: state.kind,
+            tabId: tab.id, ref, actionDispatched: true, primaryActionSucceeded: true, outcomeUncertain: false,
+            actionabilityRecovered: moved.actionabilityRecovered, actionabilityReason: moved.actionabilityReason,
             revalidationAttempted: moved.revalidationAttempted, revalidatedSnapshotId: moved.revalidatedSnapshotId,
             revalidatedRef: moved.revalidatedRef || null, revalidationStatus: moved.revalidationStatus || null,
-            retryableStale: false, freshSnapshotRequired: true, refContextValid: false,
-            refContextReason: failureReason, currentDocumentGeneration: currentDocumentGeneration(tab.id),
-            compoundActionVersion: COMPOUND_ACTION_VERSION,
-            after: afterConfig ? { ok: false, skipped: true, reason: verificationUnavailable ? "primary_action_outcome_uncertain" : "primary_action_postcondition_failed" } : null,
+            retryableStale: false, requestedValue: normalized.target, actualValue,
+            min: normalized.min, max: normalized.max, percent: normalized.percent, kind: state.kind,
+            orientation: state.orientation, compoundActionVersion: COMPOUND_ACTION_VERSION, after: afterResult,
+            ...refContext,
         };
     }
-    refStates.delete(tab.id);
-    const afterResult = await runActionAfter(tab.id, afterConfig);
-    scheduleActionDetach(tab.id, { afterResult });
-    const refContext = refOperationMetadata(tab.id, sourceContext, {
-        validReason: "compound_snapshot_created",
-        invalidReason: "action_invalidated_snapshot",
-    });
-    return {
-        rangeVersion: RANGE_VERSION, actionabilityVersion: ACTIONABILITY_VERSION,
-        tabId: tab.id, ref, actionDispatched: true, primaryActionSucceeded: true, outcomeUncertain: false,
-        actionabilityRecovered: moved.actionabilityRecovered, actionabilityReason: moved.actionabilityReason,
-        revalidationAttempted: moved.revalidationAttempted, revalidatedSnapshotId: moved.revalidatedSnapshotId,
-        revalidatedRef: moved.revalidatedRef || null, revalidationStatus: moved.revalidationStatus || null,
-        retryableStale: false, requestedValue: normalized.target, actualValue,
-        min: normalized.min, max: normalized.max, percent: normalized.percent, kind: state.kind,
-        orientation: state.orientation, compoundActionVersion: COMPOUND_ACTION_VERSION, after: afterResult,
-        ...refContext,
-    };
+    finally {
+        await send(tab.id, "Runtime.releaseObject", { objectId: state.objectId }, target.sessionId).catch(() => { });
+    }
 }
 async function browserCheck({ tabId, ref, checked = true, agentName, after }) {
     const tab = await chooseTab(tabId);
@@ -7798,6 +7816,9 @@ async function browserCheck({ tabId, ref, checked = true, agentName, after }) {
         if (!isDetachedNodeError(error))
             throw error;
         result = { exceptionDetails: { text: errorMessage(error) } };
+    }
+    finally {
+        await send(tab.id, "Runtime.releaseObject", { objectId }, moved.target.sessionId).catch(() => { });
     }
     const dispatchErrorText = result?.exceptionDetails?.text || result?.exceptionDetails?.exception?.description || "";
     if (dispatchErrorText && isDetachedNodeError(dispatchErrorText)) {
@@ -7913,44 +7934,49 @@ async function browserWait({ tabId, milliseconds, text, urlContains, refVisible,
     let semanticSince = Date.now();
     let semanticGeneration = currentDocumentGeneration(tab.id);
     let baseSnapshot = null;
-    if (networkIdle) {
-        networkState = {
-            inflight: new Set(),
-            lastActivityAt: Date.now(),
-        };
-        networkWaitStates.set(tab.id, networkState);
-        await send(tab.id, "Network.enable");
-    }
-    if (networkResponse) {
-        networkResponseState = {
-            filters: normalizeNetworkFilters(networkResponse),
-            requests: new Map(),
-            matched: null,
-        };
-        addNetworkResponseWaitState(tab.id, networkResponseState);
-        await send(tab.id, "Network.enable");
-    }
-    if (domStable) {
-        stableCounter = await domMutationCounter(tab.id);
-        stableSince = Date.now();
-    }
-    if (semanticReady) {
-        semanticState = await semanticProjectionState(tab.id, semanticReady === true ? {} : semanticReady);
-        semanticSince = Date.now();
-    }
-    if (snapshotChanged) {
-        baseSnapshot = snapshotStateById(tab.id, String(snapshotChanged));
-        if (!baseSnapshot) {
-            scheduleDetach(tab.id);
-            throw new Error(`Snapshot id is unavailable or outside the bounded history: ${String(snapshotChanged)}`);
-        }
-    }
-    const deadline = Date.now() + timeout;
     try {
+        if (networkIdle) {
+            networkState = {
+                inflight: new Set(),
+                lastActivityAt: Date.now(),
+            };
+            let waiters = networkWaitStates.get(tab.id);
+            if (!waiters) {
+                waiters = new Set();
+                networkWaitStates.set(tab.id, waiters);
+            }
+            waiters.add(networkState);
+            await send(tab.id, "Network.enable");
+        }
+        if (networkResponse) {
+            networkResponseState = {
+                filters: normalizeNetworkFilters(networkResponse),
+                requests: new Map(),
+                matched: null,
+            };
+            addNetworkResponseWaitState(tab.id, networkResponseState);
+            await send(tab.id, "Network.enable");
+        }
+        if (domStable) {
+            stableCounter = await domMutationCounter(tab.id);
+            stableSince = Date.now();
+        }
+        if (semanticReady) {
+            semanticState = await semanticProjectionState(tab.id, semanticReady === true ? {} : semanticReady);
+            semanticSince = Date.now();
+        }
+        if (snapshotChanged) {
+            baseSnapshot = snapshotStateById(tab.id, String(snapshotChanged));
+            if (!baseSnapshot) {
+                scheduleDetach(tab.id);
+                throw new Error(`Snapshot id is unavailable or outside the bounded history: ${String(snapshotChanged)}`);
+            }
+        }
+        const deadline = Date.now() + timeout;
         while (Date.now() < deadline) {
             const current = await workerTabs().get(tab.id);
             if (urlContains && String(current.url || "").includes(String(urlContains))) {
-                return { waitVersion: WAIT_VERSION, tabId: tab.id, matched: "url", url: current.url };
+                return { waitVersion: WAIT_VERSION, tabId: tab.id, matched: "url", url: redactTabUrl(current.url) };
             }
             if (text) {
                 const evaluated = await send(tab.id, "Runtime.evaluate", {
@@ -8078,7 +8104,7 @@ async function browserWait({ tabId, milliseconds, text, urlContains, refVisible,
                         matched: "snapshot_changed",
                         snapshotId: baseSnapshot.id,
                         reason: "url",
-                        url: current.url,
+                        url: redactTabUrl(current.url),
                     };
                 }
             }
@@ -8087,8 +8113,11 @@ async function browserWait({ tabId, milliseconds, text, urlContains, refVisible,
         throw new Error(`Timed out waiting in tab ${tab.id}`);
     }
     finally {
-        if (networkState && networkWaitStates.get(tab.id) === networkState) {
-            networkWaitStates.delete(tab.id);
+        if (networkState) {
+            const waiters = networkWaitStates.get(tab.id);
+            waiters?.delete(networkState);
+            if (waiters?.size === 0)
+                networkWaitStates.delete(tab.id);
         }
         if (networkResponseState) {
             removeNetworkResponseWaitState(tab.id, networkResponseState);
@@ -8202,9 +8231,11 @@ async function focusRefForInput(tabId, ref, { agentName, requireEditable = false
     const objectId = resolved?.object?.objectId;
     if (!objectId)
         throw new Error(`Unable to resolve element: ${ref}`);
-    const focused = await send(tabId, "Runtime.callFunctionOn", {
-        objectId,
-        functionDeclaration: `function(requireEditable) {
+    let retained = false;
+    try {
+        const focused = await send(tabId, "Runtime.callFunctionOn", {
+            objectId,
+            functionDeclaration: `function(requireEditable) {
       const tag = String(this.tagName || '').toUpperCase();
       const inputType = String(this.type || '').toLowerCase();
       const blockedInputTypes = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
@@ -8216,15 +8247,21 @@ async function focusRefForInput(tabId, ref, { agentName, requireEditable = false
       const hasFocus = active === this || Boolean(this.contains?.(active));
       return { focused: hasFocus, editable, tagName: tag.toLowerCase() || null };
     }`,
-        arguments: [{ value: Boolean(requireEditable) }],
-        returnByValue: true,
-    }, target.sessionId);
-    if (focused?.exceptionDetails)
-        throw new Error(focused.exceptionDetails?.text || `Unable to focus element: ${ref}`);
-    const state = cdpObject(focused?.result?.value) || {};
-    if (state.focused !== true)
-        throw new Error(`Keyboard focus postcondition failed for ${ref}`);
-    return { ...moved, objectId, editable: Boolean(state.editable), tagName: state.tagName || null };
+            arguments: [{ value: Boolean(requireEditable) }],
+            returnByValue: true,
+        }, target.sessionId);
+        if (focused?.exceptionDetails)
+            throw new Error(focused.exceptionDetails?.text || `Unable to focus element: ${ref}`);
+        const state = cdpObject(focused?.result?.value) || {};
+        if (state.focused !== true)
+            throw new Error(`Keyboard focus postcondition failed for ${ref}`);
+        retained = true;
+        return { ...moved, objectId, editable: Boolean(state.editable), tagName: state.tagName || null };
+    }
+    finally {
+        if (!retained)
+            await send(tabId, "Runtime.releaseObject", { objectId }, target.sessionId).catch(() => { });
+    }
 }
 async function readFocusedEditableValue(tabId, objectId, sessionId) {
     if (!objectId)
@@ -8281,6 +8318,8 @@ async function browserPress({ tabId, key, ref, agentName, after }) {
     await attachTab(tab.id);
     await send(tab.id, "Page.bringToFront");
     const focused = ref ? await focusRefForInput(tab.id, ref, { agentName }) : null;
+    if (focused)
+        await send(tab.id, "Runtime.releaseObject", { objectId: focused.objectId }, focused.sessionId).catch(() => { });
     const sessionId = focused?.sessionId || null;
     const chord = await dispatchKeyChord(tab.id, key, sessionId);
     const afterResult = await runActionAfter(tab.id, afterConfig);
@@ -8321,54 +8360,59 @@ async function browserTypeText({ tabId, ref, text, delayMs = 0, submit, agentNam
     await send(tab.id, "Page.bringToFront");
     const focused = await focusRefForInput(tab.id, ref, { agentName, requireEditable: true });
     const sessionId = focused.sessionId || null;
-    const sequential = value.length <= 2_000 && /^[\x20-\x7E]*$/.test(value);
-    if (sequential) {
-        for (let index = 0; index < value.length; index += 1) {
-            const character = value[index];
-            await send(tab.id, "Input.dispatchKeyEvent", {
-                type: "keyDown",
-                key: character,
-                text: character,
-                modifiers: 0,
-            }, sessionId);
-            await send(tab.id, "Input.dispatchKeyEvent", {
-                type: "keyUp",
-                key: character,
-                modifiers: 0,
-            }, sessionId);
-            if (boundedDelayMs > 0 && index < value.length - 1)
-                await sleep(boundedDelayMs);
+    try {
+        const sequential = value.length <= 2_000 && /^[\x20-\x7E]*$/.test(value);
+        if (sequential) {
+            for (let index = 0; index < value.length; index += 1) {
+                const character = value[index];
+                await send(tab.id, "Input.dispatchKeyEvent", {
+                    type: "keyDown",
+                    key: character,
+                    text: character,
+                    modifiers: 0,
+                }, sessionId);
+                await send(tab.id, "Input.dispatchKeyEvent", {
+                    type: "keyUp",
+                    key: character,
+                    modifiers: 0,
+                }, sessionId);
+                if (boundedDelayMs > 0 && index < value.length - 1)
+                    await sleep(boundedDelayMs);
+            }
         }
+        else if (value) {
+            await send(tab.id, "Input.insertText", { text: value }, sessionId);
+        }
+        const actualValue = await readFocusedEditableValue(tab.id, focused.objectId, sessionId);
+        if (submitKey) {
+            await dispatchKeyChord(tab.id, submitKey, sessionId);
+            refStates.delete(tab.id);
+        }
+        const afterResult = await runActionAfter(tab.id, afterConfig);
+        scheduleActionDetach(tab.id, { afterResult, preserveRefContext: true });
+        const refContext = refOperationMetadata(tab.id, sourceContext, {
+            validReason: afterResult?.snapshot ? "compound_snapshot_created" : "input_target_retained",
+            invalidReason: submitKey ? "atomic_submit_invalidated_snapshot" : "no_active_snapshot",
+        });
+        return {
+            inputVersion: INPUT_VERSION,
+            tabId: tab.id,
+            ref,
+            mode: sequential ? "key_events" : "insert_text",
+            characters: [...value].length,
+            delayMs: boundedDelayMs,
+            value: actualValue,
+            submit: submitKey ? { key: submitKey, dispatched: true } : null,
+            frameId: focused.frameId,
+            sessionScope: sessionId ? "child" : "root",
+            compoundActionVersion: COMPOUND_ACTION_VERSION,
+            after: afterResult,
+            ...refContext,
+        };
     }
-    else if (value) {
-        await send(tab.id, "Input.insertText", { text: value }, sessionId);
+    finally {
+        await send(tab.id, "Runtime.releaseObject", { objectId: focused.objectId }, sessionId).catch(() => { });
     }
-    const actualValue = await readFocusedEditableValue(tab.id, focused.objectId, sessionId);
-    if (submitKey) {
-        await dispatchKeyChord(tab.id, submitKey, sessionId);
-        refStates.delete(tab.id);
-    }
-    const afterResult = await runActionAfter(tab.id, afterConfig);
-    scheduleActionDetach(tab.id, { afterResult, preserveRefContext: true });
-    const refContext = refOperationMetadata(tab.id, sourceContext, {
-        validReason: afterResult?.snapshot ? "compound_snapshot_created" : "input_target_retained",
-        invalidReason: submitKey ? "atomic_submit_invalidated_snapshot" : "no_active_snapshot",
-    });
-    return {
-        inputVersion: INPUT_VERSION,
-        tabId: tab.id,
-        ref,
-        mode: sequential ? "key_events" : "insert_text",
-        characters: [...value].length,
-        delayMs: boundedDelayMs,
-        value: actualValue,
-        submit: submitKey ? { key: submitKey, dispatched: true } : null,
-        frameId: focused.frameId,
-        sessionScope: sessionId ? "child" : "root",
-        compoundActionVersion: COMPOUND_ACTION_VERSION,
-        after: afterResult,
-        ...refContext,
-    };
 }
 async function browserEval({ tabId, expression }) {
     const tab = await chooseTab(tabId);
@@ -8423,18 +8467,25 @@ async function browserWindowTypes() {
     }
 }
 function redactTabUrl(raw) {
+    if (raw === undefined)
+        return raw;
+    const secretKey = (key) => /(?:token|secret|password|passwd|api[_-]?key|session[_-]?(?:id|key)|auth[_-]?(?:code|key)|^code$)/iu.test(key);
     try {
         const url = new URL(raw);
         let changed = Boolean(url.username || url.password);
         url.username = "";
         url.password = "";
         for (const key of [...new Set(url.searchParams.keys())]) {
-            if (/(?:^|[_-])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|code|api[_-]?key)(?:$|[_-])/iu.test(key)) {
+            if (secretKey(key)) {
                 url.searchParams.set(key, "[REDACTED]");
                 changed = true;
             }
         }
-        if (/(?:^|[?#&])(?:access_token|refresh_token|id_token|token|code|password|secret)=/iu.test(url.hash)) {
+        // OAuth fragments and hash-router query parameters both carry secrets.
+        const fragment = url.hash.slice(1);
+        const query = fragment.includes("?") ? fragment.slice(fragment.indexOf("?") + 1) : fragment;
+        const params = new URLSearchParams(query);
+        if ([...params.keys()].some(secretKey)) {
             url.hash = "[REDACTED]";
             changed = true;
         }
@@ -8454,7 +8505,7 @@ function publicTab(tab, { windowTypes = new Map(), creation = null } = {}) {
         active: tab.active,
         pinned: tab.pinned,
         title: tab.title,
-        url: tab.url ? redactTabUrl(tab.url) : tab.url,
+        url: redactTabUrl(tab.url) ? redactTabUrl(tab.url) : tab.url,
         pendingUrl: tab.pendingUrl ? redactTabUrl(tab.pendingUrl) : null,
         status: tab.status,
         pageKind: policy.kind,
@@ -8655,7 +8706,7 @@ async function browserCreateTab({ url = "chrome://newtab/", active = false } = {
         id: updated.id,
         windowId: updated.windowId,
         title: updated.title,
-        url: updated.url,
+        url: redactTabUrl(updated.url),
         active: updated.active,
         pageKind: policy.kind,
         debuggerSupported: policy.debuggerSupported,
@@ -8737,7 +8788,7 @@ async function browserHistoryNavigate({ tabId, direction } = {}) {
         id: updated.id,
         windowId: updated.windowId,
         title: updated.title,
-        url: updated.url,
+        url: redactTabUrl(updated.url),
         active: updated.active,
         pageKind: policy.kind,
         debuggerSupported: policy.debuggerSupported,
@@ -8764,7 +8815,7 @@ async function browserReload({ tabId, ignoreCache = false } = {}) {
             id: updated.id,
             windowId: updated.windowId,
             title: updated.title,
-            url: updated.url,
+            url: redactTabUrl(updated.url),
             active: updated.active,
             pageKind: policy.kind,
             debuggerSupported: policy.debuggerSupported,
@@ -8798,7 +8849,7 @@ async function browserNavigate({ tabId, url, ignoreCache = false }) {
             id: updated.id,
             windowId: updated.windowId,
             title: updated.title,
-            url: updated.url,
+            url: redactTabUrl(updated.url),
             active: updated.active,
             pageKind: policy.kind,
             debuggerSupported: policy.debuggerSupported,
@@ -9041,7 +9092,7 @@ async function browserOpen({ tabId, url }) {
         id: updated.id,
         windowId: updated.windowId,
         title: updated.title,
-        url: updated.url,
+        url: redactTabUrl(updated.url),
         active: updated.active,
         pageKind: policy.kind,
         debuggerSupported: policy.debuggerSupported,
@@ -9078,7 +9129,7 @@ async function browserClose({ tabId }) {
     await detachTab(tab.id);
     if (allTabs.length <= 1) {
         const reset = await tabsApi.update(tab.id, { url: "chrome://newtab/", active: true });
-        return { id: reset.id, emulatedLastTabClose: true, url: reset.url, unchangedTabId: reset.id === tab.id };
+        return { id: reset.id, emulatedLastTabClose: true, url: redactTabUrl(reset.url), unchangedTabId: reset.id === tab.id };
     }
     await tabsApi.remove(tab.id);
     return { id: tab.id, closed: true, emulatedLastTabClose: false };
@@ -9211,7 +9262,8 @@ async function browserDialog({ tabId, action = "status", promptText } = {}) {
         accept: action === "accept",
         ...(promptText != null ? { promptText: String(promptText) } : {}),
     }, record.sessionId);
-    clearDialogState(tab.id);
+    if (currentDialogRecord(tab.id)?.sequence === record.sequence)
+        clearDialogState(tab.id);
     scheduleDetach(tab.id);
     return { tabId: tab.id, action, handled };
 }
@@ -9624,8 +9676,7 @@ workerDebuggerEvents().onEvent.addListener((source, method, params = {}) => {
             }
         }
     }
-    const networkWaitState = networkWaitStates.get(tabId);
-    if (networkWaitState) {
+    for (const networkWaitState of networkWaitStates.get(tabId) ?? []) {
         if (method === "Network.requestWillBeSent") {
             if (!NETWORK_IDLE_IGNORED_TYPES.has(String(params.type || ""))) {
                 if (params.requestId)

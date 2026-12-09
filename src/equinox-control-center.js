@@ -1949,6 +1949,7 @@ function createAuthenticatedHttpProfileForm() {
     credential.autocomplete = "new-password";
     credential.spellcheck = false;
     credential.placeholder = draft.existing ? "••••••••" : "";
+    credential.value = draft.enteredCredential || "";
     credential.disabled = state.httpProfileBusy;
     grid.append(createHttpProfileField("Credential", credential, "Leave blank to keep the saved credential. Saved credentials are write-only and are never loaded back into this page."));
     const methods = document.createElement("fieldset");
@@ -5666,7 +5667,7 @@ async function refreshMediumState() {
             state.webFileTransfer = webFileTransfer.webFileTransfer;
         if (httpProfiles?.httpProfiles && !state.httpProfileDraft)
             state.httpProfiles = httpProfiles.httpProfiles;
-        if (state.activeSection === "integrations" && !state.httpProfileDraft)
+        if (state.activeSection === "integrations" && !state.httpProfileDraft && !state.telegramBotToken && !state.integrationBusy && !state.httpProfileBusy)
             renderIntegrations();
         if (state.activeSection === "browser")
             renderBrowserPage();
@@ -6364,6 +6365,10 @@ async function saveHttpProfile(form) {
         allowedAgentHeaders,
         timeoutMs,
     };
+    // Preserve the user's draft across the request and a failed save.
+    // Only a credential entered in this form is held in transient renderer
+    // memory; stored credentials are never read or repopulated.
+    state.httpProfileDraft = { ...state.httpProfileDraft, id, label, origin, basePath, authType, authHeader, allowedMethods, allowedPathPrefixes, allowedAgentHeaders, timeoutMs, enteredCredential: credential };
     state.httpProfileBusy = true;
     renderIntegrations();
     try {

@@ -570,7 +570,7 @@ export async function installFreshSignedMainRelease({
     readNativePointerImpl:(pointerPath,options)=>readEquinoxLocalMainNativePointer(pointerPath,{...options,admittedStore:staged.admittedStore}),
     // Windows WPF + Node supervisor can need longer than the default 20s.
     // Keep the bound: 180 polls x 500ms = at most 90s for fresh installs.
-    attempts:platform === "win32" ? 180 : 40,
+    attempts:platform === "win32" ? 180 : 120,
   });
   report?.("Exact signed runtime healthy");
   const cliInstalled = await installEquinoxLocalCli({homeDir,platform,installRoot:paths.installRoot,releaseDir:staged.releaseDir,env})

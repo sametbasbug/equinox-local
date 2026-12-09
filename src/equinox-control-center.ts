@@ -1939,6 +1939,7 @@ function createAuthenticatedHttpProfileForm() {
   credential.autocomplete = "new-password";
   credential.spellcheck = false;
   credential.placeholder = draft.existing ? "••••••••" : "";
+  credential.value = draft.enteredCredential || "";
   credential.disabled = state.httpProfileBusy;
   grid.append(createHttpProfileField(
     "Credential",
@@ -4825,7 +4826,7 @@ async function refreshMediumState() {
     if (telegram?.telegram) state.telegram = telegram.telegram;
     if (webFileTransfer?.webFileTransfer) state.webFileTransfer = webFileTransfer.webFileTransfer;
     if (httpProfiles?.httpProfiles && !state.httpProfileDraft) state.httpProfiles = httpProfiles.httpProfiles;
-    if (state.activeSection === "integrations" && !state.httpProfileDraft) renderIntegrations();
+    if (state.activeSection === "integrations" && !state.httpProfileDraft && !state.telegramBotToken && !state.integrationBusy && !state.httpProfileBusy) renderIntegrations();
     if (state.activeSection === "browser") renderBrowserPage();
     if (state.activeSection === "dashboard") renderDashboard();
   } catch {
@@ -5421,6 +5422,10 @@ async function saveHttpProfile(form: UiRemoteData) {
     timeoutMs,
   };
 
+  // Preserve the user's draft across the request and a failed save.
+  // Only a credential entered in this form is held in transient renderer
+  // memory; stored credentials are never read or repopulated.
+  state.httpProfileDraft={...state.httpProfileDraft,id,label,origin,basePath,authType,authHeader,allowedMethods,allowedPathPrefixes,allowedAgentHeaders,timeoutMs,enteredCredential:credential};
   state.httpProfileBusy = true;
   renderIntegrations();
   try {

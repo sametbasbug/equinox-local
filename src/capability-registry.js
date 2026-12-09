@@ -552,6 +552,20 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             return { output: preview.value, resultHash, ...(preview.omittedChars ? { truncated: true, omittedChars: preview.omittedChars } : {}) };
         };
         const mediaByIndex = new Map();
+        // Bound the combined transport, not the supported media of a single tool.
+        const mediaBudget = 16 * 1024 * 1024;
+        let mediaBytes = 0;
+        const budgetContexts = new Map();
+        const prepare = async (gateway, input) => {
+            const prepared = await (turnBudgetController?.prepareInvocation?.(gateway, input) ?? Promise.resolve({ input }));
+            if ("budgetKey" in prepared && typeof prepared.budgetKey === "string") {
+                const old = budgetContexts.get(prepared.budgetKey);
+                budgetContexts.set(prepared.budgetKey, { ...prepared, firstNotice: Boolean(old?.firstNotice || prepared.firstNotice), waitClamped: Boolean(old?.waitClamped || prepared.waitClamped) });
+            }
+            return prepared;
+        };
+        await prepare("runtime_call", { operation: "parallel_batch", arguments: {} });
+        const nestedNotices = new Set();
         let next = 0;
         async function worker() {
             for (;;) {
@@ -573,8 +587,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
                         continue;
                     }
                     const gateway = domain === "desktop" ? "desktop_call" : stableDomainDefinitions[domain].callTool;
-                    const prepared = domain === "desktop" ? { input: { operation, arguments: item.arguments } } :
-                        await (turnBudgetController?.prepareInvocation?.(gateway, { operation, arguments: item.arguments }) ?? Promise.resolve({ input: { operation, arguments: item.arguments } }));
+                    const prepared = domain === "desktop" ? { input: { operation, arguments: item.arguments } } : await prepare(gateway, { operation, arguments: item.arguments });
                     const args = { ...(prepared.input.arguments ?? item.arguments) };
                     if (domain === "runtime" && operation === "terminal_exec") {
                         // Batch previews can be shortened by the shared transport
@@ -600,7 +613,15 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
                         catch { /* existing recovery storage is best effort */ }
                     }
                     const blocks = Array.isArray(result?.content) ? result.content : [];
-                    const raw = blocks.filter(block => block.type === "text" && typeof block.text === "string").map(block => block.text).join("\n");
+                    let raw = blocks.filter(block => block.type === "text" && typeof block.text === "string").map(block => block.text).join("\n");
+                    if (domain === "desktop") {
+                        const marker = "\n\n[Equinox Local · Turn Budget]";
+                        const noticeAt = raw.indexOf(marker);
+                        if (noticeAt >= 0) {
+                            nestedNotices.add(raw.slice(noticeAt));
+                            raw = raw.slice(0, noticeAt);
+                        }
+                    }
                     const value = raw || (result?.structuredContent !== undefined ? JSON.stringify(result.structuredContent) : "");
                     let payload = null;
                     try {
@@ -615,8 +636,16 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
                     const cursor = payload?.nextCursor ?? outputRef?.nextCursor;
                     const exitCode = payload?.exitCode ?? process?.exitCode;
                     const media = blocks.filter(block => block.type !== "text");
-                    if (media.length)
-                        mediaByIndex.set(index, media);
+                    const retainedMedia = [];
+                    for (const block of media) {
+                        const bytes = Buffer.byteLength(JSON.stringify(block));
+                        if (mediaBytes + bytes <= mediaBudget) {
+                            retainedMedia.push(block);
+                            mediaBytes += bytes;
+                        }
+                    }
+                    if (retainedMedia.length)
+                        mediaByIndex.set(index, retainedMedia);
                     const ok = Boolean(result) && result.isError !== true && payload?.ok !== false && payload?.primaryActionSucceeded !== false && normalized.outcome !== "uncertain" && normalized.outcome !== "reported_failure";
                     const hash = domain === "runtime" && operation === "terminal_exec" && payload?.completed === true && typeof payload.outputHash === "string" ? payload.outputHash : undefined;
                     const projected = ok && !media.length && normalized.outcome !== "in_progress" ? projectResult(index, value, hash) : (() => {
@@ -630,7 +659,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
                         ...(typeof cursor === "number" && Number.isSafeInteger(cursor) ? { nextCursor: cursor } : {}),
                         ...(typeof payload?.completed === "boolean" ? { completed: payload.completed } : {}),
                         ...(typeof exitCode === "number" && Number.isSafeInteger(exitCode) ? { exitCode } : {}),
-                        ...(media.length ? { mediaCount: media.length } : {}) };
+                        ...(media.length ? { mediaCount: retainedMedia.length, ...(media.length > retainedMedia.length ? { mediaOmitted: media.length - retainedMedia.length } : {}) } : {}) };
                 }
                 catch (error) {
                     const value = error instanceof Error ? error.message : String(error);
@@ -641,20 +670,11 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             }
         }
         await Promise.all(Array.from({ length: Math.min(concurrency, calls.length) }, () => worker()));
-        const payload = { results: rows, requestedTotalChars: totalCap, note: "Results follow input order. Independent operations may overlap; sequence dependent or conflicting work. Existing per-operation permissions, resource locks and process limits apply." };
-        const attachRef = (row) => {
-            if (row.truncated && !row.resultRef && originals.has(row.index)) {
-                const ref = keepBatchReceipt(originals.get(row.index), scope);
-                if (ref)
-                    row.resultRef = ref;
-            }
-        };
-        for (const row of rows)
-            attachRef(row);
+        const payload = { results: rows, requestedTotalChars: totalCap, note: "Results follow input order. Independent operations may overlap; sequence dependent or conflicting work. Existing per-operation permissions, resource locks and process limits apply. A mediaOmitted count means the combined media transport budget was reached; use an individual read/capture if needed." };
         let encoded = JSON.stringify(payload);
         // Keep the actual MCP transport receipt valid; preserve process IDs and
         // cursors even if a large text preview is shortened.
-        while (encoded.length > totalCap) {
+        while (encoded.length + rows.filter(row => row.truncated).length * 180 > totalCap) {
             const longest = rows.reduce((a, b) => a.output.length >= b.output.length ? a : b);
             if (!longest.output.length)
                 break; // mandatory identity/outcome metadata is never silently removed
@@ -664,14 +684,30 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             longest.output = p.value;
             longest.truncated = true;
             longest.omittedChars = p.omittedChars;
-            attachRef(longest);
             encoded = JSON.stringify(payload);
         }
-        const content = [{ type: "text", text: encoded }];
+        // Allocate references only after preview reduction, and never evict an
+        // earlier reference in the same response to retain a later one.
+        let retainedChars = 0;
+        for (const row of rows) {
+            const value = originals.get(row.index);
+            if (!row.truncated || value === undefined || retainedChars + value.length > batchReceiptBudget)
+                continue;
+            const ref = keepBatchReceipt(value, scope);
+            if (ref) {
+                row.resultRef = ref;
+                retainedChars += value.length;
+            }
+        }
+        encoded = JSON.stringify(payload);
+        const content = [{ type: "text", text: encoded + [...nestedNotices].join("") }];
         for (const [index, media] of [...mediaByIndex].sort(([a], [b]) => a - b)) {
             content.push({ type: "text", text: "Media for batch item " + index + " (" + calls[index].domain + "." + calls[index].operation + ")." }, ...media);
         }
-        return { content };
+        let response = { content };
+        for (const prepared of budgetContexts.values())
+            response = turnBudgetController?.decorateResult?.(response, prepared) ?? response;
+        return response;
     }
     const batchAnnotations = { title: "Parallel operations", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
     registerTextTool("parallel_batch", {

@@ -147,7 +147,7 @@ export async function installEquinoxLocalCli({ platform = process.platform, home
             // native arguments; PowerShell 7+ already preserves them via @args.
             '$nativeArgs = @($args)',
             'if ($PSVersionTable.PSVersion.Major -lt 7) {',
-            `  $nativeArgs = @($args | ForEach-Object { $_.Replace('"', '\\"') })`,
+            `  $nativeArgs = @($args | ForEach-Object { ([string]$_) -replace '(\\\\*)"','$1$1\\"'  })`,
             '}',
             `& "${scriptNode}" "${scriptCli}" @nativeArgs`,
             'exit $LASTEXITCODE',

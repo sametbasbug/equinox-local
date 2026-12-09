@@ -21,6 +21,7 @@ type ControlError=Error&{statusCode?:number;code?:string};
 type Callback=(...args:any[])=>any;
 type ConfigManagerBoundary={
   snapshot:()=>{revision:string;loadedAt?:string;config:JsonRecord;[key:string]:any};
+  persistedSnapshot:()=>{revision:string;loadedAt?:string;config:JsonRecord;[key:string]:any};
   replacePersisted:(config:JsonRecord,options?:JsonBoundary)=>Promise<JsonBoundary>;
 };
 type ControlApiOptions={
@@ -487,7 +488,7 @@ export function createEquinoxLocalControlApi({
 
 
       if (method === "GET" && pathname === "/api/v1/config") {
-        const configSnapshot = configManager.snapshot();
+        const configSnapshot = configManager.persistedSnapshot();
         send(200, {
           ok: true,
           revision: configSnapshot.revision,

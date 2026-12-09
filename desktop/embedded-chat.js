@@ -1458,6 +1458,7 @@ function renderAssistantSignInGate(language, accent) {
     const selector = 'form[data-mobile-composer][data-logged-out],form[data-chatgpt-composer][data-logged-out]';
     let gate = null;
     let queued = false;
+    let disposed = false;
     const clear = () => {
         root.removeAttribute("data-equinox-sign-in-required");
         root.style.removeProperty("--eq-sign-in-accent");
@@ -1473,7 +1474,7 @@ function renderAssistantSignInGate(language, accent) {
     };
     function sync() {
         queued = false;
-        if (!root.isConnected || !document.body)
+        if (disposed || !root.isConnected || !document.body)
             return;
         // Never infer logged-out state merely from a missing sidebar or a slow
         // initial render. Auth routes and signed-in/Work surfaces stay genuine.
@@ -1531,7 +1532,7 @@ function renderAssistantSignInGate(language, accent) {
     }
     const containsGuest = (node) => node instanceof Element && (node.matches(selector) || !!node.querySelector(selector));
     const observer = new MutationObserver(records => {
-        if (queued)
+        if (disposed || queued)
             return;
         // Ignore ordinary transcript text/streaming updates. Only changes to
         // the positively identified guest form or its host can change admission.
@@ -1542,7 +1543,7 @@ function renderAssistantSignInGate(language, accent) {
         queueMicrotask(sync);
     });
     observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-logged-out", "data-mobile-composer", "data-chatgpt-composer"] });
-    world.__equinoxSignInGate = { dispose: () => { observer.disconnect(); clear(); } };
+    world.__equinoxSignInGate = { dispose: () => { disposed = true; observer.disconnect(); clear(); } };
     sync();
 }
 function decorateProviderIdentity(update, generation) {
@@ -1901,7 +1902,9 @@ function decorateProviderIdentity(update, generation) {
         frame = 0;
         if (world.__equinoxDecoration?.generation !== generation)
             return;
-        if (!root.isConnected || location.pathname !== pathname) {
+        if (!root.isConnected)
+            return;
+        if (location.pathname !== pathname) {
             // A same-document navigation can reach the renderer before Electron
             // reports it. Reconcile from this document rather than dropping styling.
             decorateProviderIdentity({ ...options, pathname: location.pathname }, generation);
