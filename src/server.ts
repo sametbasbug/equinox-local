@@ -937,6 +937,9 @@ const toolRegistrar:RuntimeBoundary = createEquinoxLocalToolRegistrar({
     return capabilityRegistry.metricOperation(operation,domains[name])??name;
   },
   resolveReplayReadOnly: (name:string,input:RuntimeBoundary) => {
+    // Only the catalog status operation is declared read-only. Do not infer
+    // that arbitrary desktop bridge tools are safe to replay.
+    if(name==="desktop_call")return input?.operation==="status";
     const domains:Record<string,string>={runtime_call:"runtime",files_call:"files",browser_call:"browser",integrations_call:"integrations"};
     if(!Object.hasOwn(domains,name)||typeof input?.operation!=="string")return false;
     try{return capabilityRegistry.directDefinition(domains[name],input.operation).annotations?.readOnlyHint===true;}

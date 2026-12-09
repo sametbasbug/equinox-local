@@ -136,15 +136,18 @@ async function request(payload) {
   if (Buffer.byteLength(message) > 128 * 1024) throw new Error('CLI request exceeds 128 KiB.');
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(discovery.endpoint);
+    socket.setEncoding('utf8');
     let buffer = '';
+    let receivedBytes = 0;
     let settled = false;
     const fail = (error) => {if (!settled) {settled = true; socket.destroy(); reject(error);}};
     socket.setTimeout(150_000, () => fail(new Error('CLI bridge request timed out. Outcome may be ambiguous for mutations.')));
     socket.once('connect', () => socket.write(message + '\n'));
     socket.on('data', (data) => {
       if (settled) return;
-      buffer += data.toString('utf8');
-      if (buffer.length > 8 * 1024 * 1024) {fail(new Error('CLI response exceeds 8 MiB.')); return;}
+      buffer += data;
+      receivedBytes += Buffer.byteLength(data,'utf8');
+      if (receivedBytes > 8 * 1024 * 1024) {fail(new Error('CLI response exceeds 8 MiB.')); return;}
       const newline = buffer.indexOf('\n');
       if (newline < 0) return;
       try {

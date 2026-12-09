@@ -1,5 +1,5 @@
-// @ts-expect-error Preserve the legacy omitted-gitPath self-reference failure; Main always provides the pinned Git binary.
-export function registerProjectDiscoveryTools({ registerTextTool, projectIds, projectDefinitions, fileRootIds, fileRootDefinitions, fullFileAccess, defaultProject, resolveProjectContext, resolveFileRootContext, execFileImpl, fsImpl, gitEnv, gitPath = gitPath, textResult } = {}) {
+import { buildGenericExecutionEnvironment } from "./equinox-local-generic-execution.js";
+export function registerProjectDiscoveryTools({ registerTextTool, projectIds, projectDefinitions, fileRootIds, fileRootDefinitions, fullFileAccess, defaultProject, resolveProjectContext, resolveFileRootContext, execFileImpl, fsImpl, gitEnv, gitPath, textResult } = {}) {
     registerTextTool("list_projects", {
         description: "Equinox Local için yapılandırılmış proje/kök kısayollarını ve etkin Agent Access dosya modunu listeler. Full modda home veya erişilebilir mutlak klasör yolu ayrıca doğrudan kullanılabilir.",
         inputSchema: {},
@@ -16,55 +16,21 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
             const definition = projectDefinitions[projectId];
             try {
                 const context = await resolveProjectContext(projectId);
-                const gitResult = await execFileImpl(gitPath, ["rev-parse", "--show-toplevel"], {
-                    cwd: context.rootRealPath,
-                    timeout: 15_000,
-                    maxBuffer: 1024 * 1024,
-                    env: {
-                        ...gitEnv,
-                        GIT_OPTIONAL_LOCKS: "0",
-                        GIT_TERMINAL_PROMPT: "0",
-                        LC_ALL: "C",
-                    },
-                });
+                const env = buildGenericExecutionEnvironment({ runtimeEnv: gitEnv, projectId, projectRoot: context.rootRealPath });
+                for (const key of Object.keys(env))
+                    if (/^GIT_/iu.test(key))
+                        delete env[key];
+                Object.assign(env, { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", LC_ALL: "C" });
+                const runGit = (args, maxBuffer = 1024 * 1024) => execFileImpl(gitPath, ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "submodule.recurse=false", ...args], { cwd: context.rootRealPath, timeout: 15000, maxBuffer, windowsHide: true, env });
+                const gitResult = await runGit(["rev-parse", "--show-toplevel"]);
                 const gitRoot = await fsImpl.realpath(gitResult.stdout.trim());
                 if (gitRoot !== context.rootRealPath) {
                     throw new Error("İzinli yol bağımsız Git repo kökü değil.");
                 }
                 const [branchResult, statusResult, originResult] = await Promise.all([
-                    execFileImpl(gitPath, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
-                        cwd: context.rootRealPath,
-                        timeout: 15_000,
-                        maxBuffer: 1024 * 1024,
-                        env: {
-                            ...gitEnv,
-                            GIT_OPTIONAL_LOCKS: "0",
-                            GIT_TERMINAL_PROMPT: "0",
-                            LC_ALL: "C",
-                        },
-                    }).catch(() => ({ stdout: "DETACHED" })),
-                    execFileImpl(gitPath, ["status", "--porcelain=v1", "--untracked-files=all"], {
-                        cwd: context.rootRealPath,
-                        timeout: 15_000,
-                        maxBuffer: 2 * 1024 * 1024,
-                        env: {
-                            ...gitEnv,
-                            GIT_OPTIONAL_LOCKS: "0",
-                            GIT_TERMINAL_PROMPT: "0",
-                            LC_ALL: "C",
-                        },
-                    }),
-                    execFileImpl(gitPath, ["remote", "get-url", "origin"], {
-                        cwd: context.rootRealPath,
-                        timeout: 15_000,
-                        maxBuffer: 1024 * 1024,
-                        env: {
-                            ...gitEnv,
-                            GIT_OPTIONAL_LOCKS: "0",
-                            GIT_TERMINAL_PROMPT: "0",
-                            LC_ALL: "C",
-                        },
-                    }).catch(() => ({ stdout: "" })),
+                    runGit(["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => ({ stdout: "DETACHED" })),
+                    runGit(["status", "--porcelain=v1", "--untracked-files=all"], 2 * 1024 * 1024),
+                    runGit(["remote", "get-url", "origin"]).catch(() => ({ stdout: "" })),
                 ]);
                 const changeCount = statusResult.stdout
                     .split("\n")

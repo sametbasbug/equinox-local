@@ -1,6 +1,9 @@
 import fs from "node:fs/promises";
 import { constants as fileConstants } from "node:fs";
 import path from "node:path";
+import { createInflate } from "node:zlib";
+import { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 // @ts-expect-error: pngjs v7 has no bundled declarations; use the existing runtime dependency.
 import { PNG } from "pngjs";
 import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName, } from "./equinox-local-agent-path-policy.js";
@@ -29,9 +32,9 @@ function assertSafePathParts(absolutePath) {
     }
 }
 function inspectPng(buffer) {
-    if (buffer.length < 24 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE))
+    if (!buffer.subarray(0, 8).equals(PNG_SIGNATURE))
         return null;
-    if (buffer.subarray(12, 16).toString("ascii") !== "IHDR") {
+    if (buffer.length < 33 || buffer.readUInt32BE(8) !== 13 || buffer.subarray(12, 16).toString("ascii") !== "IHDR" || buffer[28] > 1) {
         throw new Error("PNG image is missing a valid IHDR header.");
     }
     return {
@@ -39,6 +42,42 @@ function inspectPng(buffer) {
         width: buffer.readUInt32BE(16),
         height: buffer.readUInt32BE(20),
     };
+}
+// pngjs bounds ordinary scanline inflation but not Adam7. Validate the
+// same IDAT stream against its maximum raw scanline size before decoding.
+// Keep valid interlaced PNGs supported without holding an extra raw bitmap.
+async function validatePngDecode(buffer, width, height) {
+    const parts = [];
+    let ended = false;
+    for (let offset = 8; offset + 12 <= buffer.length;) {
+        const size = buffer.readUInt32BE(offset), end = offset + 12 + size;
+        if (end > buffer.length)
+            throw new Error("PNG chunk exceeds the image file.");
+        const kind = buffer.toString("ascii", offset + 4, offset + 8);
+        if (kind === "IHDR" && offset !== 8)
+            throw new Error("PNG contains a repeated IHDR.");
+        if (kind === "IDAT" && buffer[28] === 1)
+            parts.push(buffer.subarray(offset + 8, end - 4));
+        if (kind === "IEND") {
+            ended = true;
+            break;
+        }
+        offset = end;
+    }
+    if (!ended)
+        throw new Error("PNG is missing IEND.");
+    if (buffer[28] !== 1)
+        return;
+    // At most eight bytes per pixel (16-bit RGBA), plus filter/packing
+    // overhead for seven passes. Dimensions are already pixel-budget checked.
+    const maximum = width * height * 8 + height * 14;
+    let received = 0;
+    await pipeline(Readable.from(parts), createInflate(), new Writable({
+        write(chunk, _encoding, callback) {
+            received += chunk.length;
+            callback(received > maximum ? new Error("PNG exceeds the bounded interlaced decode size.") : undefined);
+        },
+    }));
 }
 function inspectJpeg(buffer) {
     if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8)
@@ -287,6 +326,7 @@ export function registerImageViewTools({ registerRawTool, z, fullFileAccess, fil
             // Bound decoded source and enlarged output separately, before allocating.
             if (metadata.width * metadata.height > 32_000_000 || outWidth * outHeight > 8_000_000 || outWidth > 8192 || outHeight > 8192)
                 throw new Error("PNG region exceeds the decode or output pixel budget; select a smaller region.");
+            await validatePngDecode(buffer, metadata.width, metadata.height);
             const source = PNG.sync.read(buffer, { checkCRC: true });
             const output = new PNG({ width: outWidth, height: outHeight });
             for (let row = 0; row < height; row++) {

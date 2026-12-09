@@ -235,7 +235,7 @@ $ProgressPreference='SilentlyContinue'
 ` +
         `$principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
 ` +
-        `Register-ScheduledTask -TaskName ${psQuote(taskName)} -Action $action -Trigger $trigger -Principal $principal -ErrorAction Stop | Out-Null
+        `Register-ScheduledTask -TaskName ${psQuote(taskName)} -Action $action -Trigger $trigger -Principal $principal -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -ErrorAction Stop | Out-Null
 ` +
         `try { Start-ScheduledTask -TaskName ${psQuote(taskName)} -ErrorAction Stop } catch { Unregister-ScheduledTask -TaskName ${psQuote(taskName)} -Confirm:$false -ErrorAction SilentlyContinue; throw }
 `;

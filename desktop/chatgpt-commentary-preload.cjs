@@ -551,7 +551,7 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
                 }
             }
         }
-        return changed ? frame.replace(data[0], "data: " + JSON.stringify(payload)) : frame;
+        return changed ? frame.replace(data[0], () => "data: " + JSON.stringify(payload)) : frame;
     }
     function wrap(response, body) {
         const headers = new Headers(response.headers);

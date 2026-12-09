@@ -158,16 +158,23 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             throw new Error("Invalid desktop file path.");
         const expanded = target === "~" ? os.homedir() : target.startsWith("~/") || target.startsWith("~\\") ? path.join(os.homedir(), target.slice(2)) : target;
         const resolved = path.resolve(expanded);
+        if (!isPeekaboo && path.win32.parse(resolved).root.startsWith("\\\\"))
+            throw new Error("Remote Windows share paths are not supported by desktop dispatch.");
+        // Check lexical authority before probing an untrusted filesystem path.
+        await authorizeFilePath(resolved, resolved);
         const canonical = await resolveOutputLocation(resolved);
         if (output && (isWithin(desktopScreenshotRoot, resolved) || isWithin(desktopScreenshotRoot, canonical))) {
             throw new Error("desktop-screenshots is reserved for automatic temporary captures. Omit the output path, or choose a durable location outside this directory.");
         }
-        await authorizeFilePath(resolved, canonical);
+        if (canonical !== resolved)
+            await authorizeFilePath(resolved, canonical);
         return canonical;
     }
     async function assertExplicitOutput(target) {
-        if (typeof target !== "string" || !target.trim())
+        if (target === undefined || target === "")
             return undefined;
+        if (typeof target !== "string" || !target.trim())
+            throw new Error("Invalid desktop output path.");
         return authorizeExplicitPath(target, { output: true });
     }
     async function authorizeDesktopFileArguments(operation, args) {
@@ -189,11 +196,14 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             }
         }
         if (!isPeekaboo && operation === "app" && typeof args.name === "string" && ["open", "launch", "relaunch"].includes(String(args.action))) {
-            const name = args.name;
+            const name = args.name.trim();
+            if (!name)
+                throw new Error("Windows app target is empty.");
+            args.name = name;
             // Preserve ordinary desktop app launch and explicitly supported protocol
             // targets, but never let file URIs bypass the explicit path policy.
-            if (/^search(?:-ms)?:/iu.test(name))
-                throw new Error("Windows search protocol targets are not supported by desktop app dispatch.");
+            if (/^(?:search(?:-ms)?|shell):/iu.test(name))
+                throw new Error("Windows shell namespace and search targets must use an explicit authorized file path.");
             if (/^file:/iu.test(name))
                 args.name = await authorizeExplicitPath(fileURLToPath(name));
             else if (/^\\\\/u.test(name) || (path.isAbsolute(name) || /^[a-z]:/iu.test(name) || name.startsWith("~") || /[\\/]/u.test(name) && !/^https?:/iu.test(name) && !/^[a-z][a-z0-9+.-]*:/iu.test(name))) {

@@ -65,7 +65,8 @@ function Get-TargetProcesses {
     return @($process)
   }
   if ([string]::IsNullOrWhiteSpace($Name)) { throw 'App name or PID is required.' }
-  $needle = [System.IO.Path]::GetFileNameWithoutExtension($Name.Trim())
+  $needle = $Name.Trim()
+  try { $needle = [System.IO.Path]::GetFileNameWithoutExtension($needle) } catch [ArgumentException] { }
   $all = @(Get-Process -ErrorAction SilentlyContinue)
   $exact = @($all | Where-Object { $_.ProcessName -ieq $needle })
   if ($exact.Count -gt 0) { return $exact }

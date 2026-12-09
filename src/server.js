@@ -712,6 +712,10 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             return capabilityRegistry.metricOperation(operation, domains[name]) ?? name;
         },
         resolveReplayReadOnly: (name, input) => {
+            // Only the catalog status operation is declared read-only. Do not infer
+            // that arbitrary desktop bridge tools are safe to replay.
+            if (name === "desktop_call")
+                return input?.operation === "status";
             const domains = { runtime_call: "runtime", files_call: "files", browser_call: "browser", integrations_call: "integrations" };
             if (!Object.hasOwn(domains, name) || typeof input?.operation !== "string")
                 return false;

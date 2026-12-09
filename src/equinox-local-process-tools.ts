@@ -295,6 +295,7 @@ export function registerProcessTools({
       },
     },
     async ({ state }) => {
+      if (!agentAccess.terminal) return errorResult(new Error("Terminal ve süreç erişimi Control Center’da kapalı."));
       const processes = processManager.list().filter(
         (item) => state === "all" || (state === "running" ? item.running : !item.running),
       );
@@ -411,6 +412,7 @@ export function registerProcessTools({
     },
     async ({ process_id, force, remove }) => {
       try {
+        if (!agentAccess.terminal) throw new Error("Terminal ve süreç erişimi Control Center’da kapalı.");
         return processJsonResult({
           ok: true,
           process: await processManager.stop({

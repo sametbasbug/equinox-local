@@ -324,7 +324,7 @@
         }
       }
     }
-    return changed ? frame.replace(data[0]!, "data: " + JSON.stringify(payload)) : frame;
+    return changed ? frame.replace(data[0]!, () => "data: " + JSON.stringify(payload)) : frame;
   }
 
   function wrap(response: Response, body: BodyInit): Response {

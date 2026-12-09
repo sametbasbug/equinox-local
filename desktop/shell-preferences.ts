@@ -14,7 +14,7 @@ export function validCompanionOrigin(value: unknown): value is { x: number; y: n
 
 /** Role-local only. Never reads or writes legacy AppKit/Factory defaults. */
 export function openShellPreferences(directory: string) {
-  let values: ShellPreferences = {};
+  let values: ShellPreferences = { companionId: "nyx" };
   let writable = false;
   const file = path.join(directory, "shell-preferences.json");
   const noFollow = fs.constants.O_NOFOLLOW || 0;

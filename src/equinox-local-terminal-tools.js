@@ -298,7 +298,11 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             idempotentHint: true,
             openWorldHint: false,
         },
-    }, async () => terminalJsonResult({ sessions: terminalManager.list() }), { projectAware: false });
+    }, async () => {
+        if (!agentAccess.terminal)
+            return errorResult(new Error("Terminal erişimi Control Center’da kapalı."));
+        return terminalJsonResult({ sessions: terminalManager.list() });
+    }, { projectAware: false });
     registerTextTool("terminal_read", {
         description: "Bir PTY terminal oturumunun yeni çıktısını kararlı cursor değeriyle okur. İsteğe bağlı olarak kısa süre yeni çıktı bekler ve ANSI kontrol kodlarını temizler.",
         inputSchema: {
@@ -317,6 +321,8 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         },
     }, async ({ session_id, cursor, max_chars, strip_ansi, wait_ms }) => {
         try {
+            if (!agentAccess.terminal)
+                throw new Error("Terminal erişimi Control Center’da kapalı.");
             return terminalJsonResult(await terminalManager.read({
                 sessionId: session_id,
                 cursor,
@@ -373,6 +379,8 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         },
     }, async ({ session_id, cols, rows }) => {
         try {
+            if (!agentAccess.terminal)
+                throw new Error("Terminal erişimi Control Center’da kapalı.");
             return terminalJsonResult({
                 ok: true,
                 session: terminalManager.resize({ sessionId: session_id, cols, rows }),
@@ -398,6 +406,8 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         },
     }, async ({ session_id, force, remove }) => {
         try {
+            if (!agentAccess.terminal)
+                throw new Error("Terminal erişimi Control Center’da kapalı.");
             return terminalJsonResult({
                 ok: true,
                 session: await terminalManager.stop({ sessionId: session_id, force, remove }),

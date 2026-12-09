@@ -22,7 +22,7 @@ try {
     # Legacy .cmd/.bat entrypoints (including npm.cmd) are interpreted by
     # PowerShell's native command dispatcher. ProcessStartInfo with
     # UseShellExecute=false cannot launch a batch file directly.
-    $resolvedCommand = Get-Command -Name $command -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $resolvedCommand = Get-Command -Name ([WildcardPattern]::Escape($command)) -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -ne $resolvedCommand -and -not [string]::IsNullOrWhiteSpace($resolvedCommand.Source)) {
         $command = [string]$resolvedCommand.Source
     }
