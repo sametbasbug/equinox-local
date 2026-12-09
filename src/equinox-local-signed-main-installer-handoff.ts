@@ -111,7 +111,7 @@ export async function scheduleEquinoxLocalSignedNativeMacInstaller({
     fsConstants.O_EXCL|(fsConstants.O_NOFOLLOW??0),0o600);
   try{
     await launchHelperImpl({
-      spawnImpl,command:"/bin/bash",args:[detachedScript],
+      spawnImpl,command:"/bin/bash",args:["-c",'trap \'/bin/rm -f -- "$1"\' EXIT; /bin/bash "$1"',"equinox-installer",detachedScript],
       options:{
         cwd:handoffRoot,detached:true,
         stdio:["ignore",fd.fd,fd.fd],
@@ -229,6 +229,8 @@ try {
  try { Stop-Transcript | Out-Null } catch {}
 `+
     ` try { Unregister-ScheduledTask -TaskName ${psQuote(taskName)} -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+`+
+    ` try { Remove-Item -LiteralPath ${psQuote(runner)},${psQuote(wrapper)} -Force -ErrorAction Stop } catch {}
 }
 `;
   const wrapperHandle=await fsImpl.open(wrapper,fsConstants.O_WRONLY|fsConstants.O_CREAT|

@@ -1555,7 +1555,7 @@ export function translateUiText(value, language = "en") {
     match = source.match(/^Target SHA ([a-f0-9]{7})$/u);
     if (match)
         return `Hedef SHA ${match[1]}`;
-    match = source.match(/^Distance ↓(\d+) ↑(\d+)$/u);
+    match = source.match(/^Distance\s+↓\s*(\d+)\s+↑\s*(\d+)$/u);
     if (match)
         return `Mesafe ↓${match[1]} ↑${match[2]}`;
     match = source.match(/^(\d+) commits? available in Main snapshot$/u);

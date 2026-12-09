@@ -133,6 +133,8 @@ public static class EquinoxWindowsReleaseZip
             using (ZipArchive zip = new ZipArchive(stream, ZipArchiveMode.Read, false)) {
                 long expectedBytes;
                 List<Item> items = ValidateArchive(zip, expectedRoot, out expectedBytes);
+                long writtenBytes = 0;
+                byte[] buffer = new byte[128 * 1024];
                 foreach (Item item in items) {
                     string[] parts = item.Name.Split('/');
                     string target = destination;
@@ -147,7 +149,18 @@ public static class EquinoxWindowsReleaseZip
                         Directory.CreateDirectory(parent);
                         AssertNormalDirectory(parent);
                         using (Stream input = item.Entry.Open())
-                        using (FileStream output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None)) input.CopyTo(output);
+                        using (FileStream output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                            long entryBytes = 0;
+                            int count;
+                            while ((count = input.Read(buffer, 0, buffer.Length)) != 0) {
+                                if (count > item.Entry.Length - entryBytes || count > MaxBytes - writtenBytes)
+                                    throw new InvalidDataException("ZIP entry exceeds its declared or allowed extracted size.");
+                                output.Write(buffer, 0, count);
+                                entryBytes += count;
+                                writtenBytes += count;
+                            }
+                            if (entryBytes != item.Entry.Length) throw new InvalidDataException("ZIP entry byte count mismatch.");
+                        }
                     }
                 }
                 int actualCount = 0;
