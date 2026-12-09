@@ -669,11 +669,13 @@ async function scheduleFactorySourceUpdate() {
     throw Object.assign(new Error("Factory update requires a newer clean local main checkout and the original Source application."),{statusCode:409});
   }
   const script=path.join(factoryCheckout,"scripts","release","prepare-source-app-host.mjs");
-  const nodePath=runtimeEnv.EQUINOX_LOCAL_DEV_NODE || process.execPath;
+  // The running pinned Node executable is already admitted by the Source owner.
+  // Do not let an environment override select the detached executable.
+  const nodePath=process.execPath;
   const env=projectDarwinDetachedHelperEnvironment({sourceEnv:runtimeEnv,includeDeveloperRuntimeConfig:true});
   await launchDetachedHelper({spawnImpl:spawn,command:nodePath,
     args:[script,"--electron-source-refresh",status.targetSha!,status.currentSha!],
-    options:{cwd:factoryCheckout,detached:true,stdio:"ignore",env:{...env,EQUINOX_LOCAL_DEV_NODE:nodePath}},
+    options:{cwd:factoryCheckout,detached:true,stdio:"ignore",env:{...env,EQUINOX_LOCAL_DEV_NODE:runtimeEnv.EQUINOX_LOCAL_DEV_NODE || nodePath}},
     label:"Factory Source Electron update"});
   factoryUpdatePending=status.targetSha!;
   factoryUpdateRequestedAt=Date.now();

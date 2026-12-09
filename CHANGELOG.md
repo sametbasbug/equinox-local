@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+- Align the redesigned ChatGPT sidebar track and mode switch with the native Assistant layout, restore the provider composer action accent and recognize the updated account avatar control.
+- Launch detached helpers without shell interpretation and use the running Node executable for Factory updates.
+- Refresh Electron 46.0.0-beta.2, Node 26.15.0, tar 8.1.6, Wrangler 4.172.1 and CodeQL Action 4.39.6; synchronize lockfiles and verified installer archive pins.
+
 - Equinox Browser 1.3.6: align viewport filtering with CDP element geometry and convert screenshot ref/annotation bounds to document coordinates, restoring scrolled snapshots and captures.
 
 - Repair native Assistant and Browser generation detection for the current ChatGPT Stop control, restoring conversation-scoped Turn Budget and Auto Continue.

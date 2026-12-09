@@ -61,7 +61,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: npm
       - name: Install analysis dependencies without native postinstall
         run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
@@ -101,7 +101,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
 
       - name: Plan exact-SHA native artifacts
         id: plan
@@ -174,7 +174,7 @@ jobs:
       - name: Set up native Node.js
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           architecture: ${{ matrix.arch }}
           cache: npm
 
@@ -315,7 +315,7 @@ jobs:
       - name: Install exact Node runtime
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
 
       - name: Download four native CI artifacts
         uses: actions/download-artifact@v8.0.2

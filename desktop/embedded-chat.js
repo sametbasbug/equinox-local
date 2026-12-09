@@ -989,6 +989,9 @@ ${WORKSPACE_ROOT} #app-shell-sidebar .sidebar-navigation nav :is(a,button):focus
 // CSS and rename CSS modules independently of our releases. Anchor to observed
 // shell/composer semantics and bounded home groups rather than generated names.
 const SHELL_SCOPE = `${WORKSPACE_ROOT} [data-app-shell-frame]:has(#app-shell-sidebar)`;
+// The updated provider shell reserves its own sidebar track, even when the
+// inner navigation already uses our width. Keep both dimensions consistent.
+const OPEN_SHELL = `${SHELL_SCOPE}[data-app-shell-sidebar-open="true"]`;
 const SHELL_MAIN = ':is([data-app-shell-main-surface],main:has(form[data-chatgpt-composer],[data-equinox-role]),[role="main"]:has(form[data-chatgpt-composer],[data-equinox-role]))';
 const SHELL_LAYER = ':is(div,section):has([data-app-shell-main-surface],main form[data-chatgpt-composer],[role="main"] form[data-chatgpt-composer]):not(:has(#app-shell-sidebar))';
 const HOME_SCOPE = 'html:root[data-equinox-surface="home"] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover],[data-composer-expanded])):has(form[data-chatgpt-composer][data-composer-placement="home"])';
@@ -1008,6 +1011,36 @@ const HOME_ACTION = ':is(button,a[href],[role="button"])';
 const HOME_DIRECT_GROUP = `:is(div,ul,[role="list"]):has(> ${HOME_ACTION}):not(:has(> :not(${HOME_ACTION}))):not(:has(> :nth-child(5)))${HOME_SIMPLE_GROUP_GUARD}`;
 const HOME_WRAPPED_GROUP = `:is(div,ul,[role="list"]):has(> :is(div,li,[role="listitem"]) > ${HOME_ACTION}):not(:has(> :not(:is(div,li,[role="listitem"])))):not(:has(> :nth-child(5))):not(:has(> :is(div,li,[role="listitem"]) > :not(${HOME_ACTION}))):not(:has(> :is(div,li,[role="listitem"]) > :nth-child(2)))${HOME_SIMPLE_GROUP_GUARD}`;
 const LAYOUT_STYLE = String.raw `
+@media (min-width: 769px) {
+  ${OPEN_SHELL},
+  ${OPEN_SHELL} :is([data-app-shell-workspace],[data-app-shell-workspace-row]) {
+    --app-shell-left-panel-width: var(--eq-sidebar-width) !important;
+  }
+  ${OPEN_SHELL} aside[data-app-shell-left-panel-appearance]:has(#app-shell-sidebar),
+  ${OPEN_SHELL} [data-app-shell-workspace-row] > :has(#app-shell-sidebar):not(:has([data-app-shell-main-surface])) {
+    inline-size: var(--eq-sidebar-width) !important;
+    min-inline-size: var(--eq-sidebar-width) !important;
+    max-inline-size: var(--eq-sidebar-width) !important;
+    flex-basis: var(--eq-sidebar-width) !important;
+  }
+  ${OPEN_SHELL} [aria-label="Composer mode"] {
+    inset-inline-start: calc(var(--eq-sidebar-width) + 16px) !important;
+  }
+}
+/* The provider titlebar now spans the sidebar as well as the reader.
+   Let the underlying themed surfaces show instead of painting over them. */
+${SHELL_SCOPE} [data-app-shell-titlebar] {
+  background: transparent !important;
+}
+${WORKSPACE_ROOT} form[data-chatgpt-composer] button:is(
+  .bg-composer-primary,[data-testid="send-button"],[data-testid="stop-button"],
+  [data-testid="stop-generating-button"],#composer-submit-button,
+  [aria-label="Stop" i],[aria-label="Stop generating" i],[aria-label="Stop streaming" i],
+  [aria-label="Durdur" i],[aria-label="Yanıtı durdur" i]
+) {
+  background-color: var(--eq-send) !important;
+  color: white !important;
+}
 /* Never let the provisional provider iframe height expand a recognized
    loading slot. The real frame remains mounted for the authenticated reply. */
 [data-response-body]:has(> [data-equinox-run-loading]) {
@@ -1430,6 +1463,16 @@ function inspectAssistantLayout(rowSelector) {
     for (let e = shell; e && e !== document.body && layers.length < 10; e = e.parentElement) {
         layers.push({ self: shape(e), before: shape(e, "::before"), after: shape(e, "::after") });
     }
+    const sidebarLayers = [];
+    for (let e = document.querySelector("#app-shell-sidebar"); e && e !== document.body && sidebarLayers.length < 8; e = e.parentElement) {
+        const r = e.getBoundingClientRect();
+        const css = getComputedStyle(e);
+        sidebarLayers.push({ tag: e.tagName, rect: [r.x, r.y, r.width, r.height].map(Math.round),
+            sidebarOpen: e.getAttribute("data-app-shell-sidebar-open") === "true",
+            leftPanel: e.hasAttribute("data-app-shell-left-panel-appearance"),
+            workspaceRow: e.hasAttribute("data-app-shell-workspace-row"),
+            sidebarWidth: parseFloat(css.getPropertyValue("--app-shell-left-panel-width")) || 0 });
+    }
     const below = document.querySelector('[data-home-below-composer],[class*="BelowComposer-"]');
     const actions = below ? [...below.querySelectorAll('button,a[href],[role="button"]')].filter(visible).slice(0, 6).map(e => {
         const parents = [];
@@ -1447,7 +1490,7 @@ function inspectAssistantLayout(rowSelector) {
             leftInset: Math.round(rect.left - frame.left), rightInset: Math.round(frame.right - rect.right) };
     }) : [];
     const pickers = composer ? [...composer.querySelectorAll('[data-equinox-model-picker],[data-equinox-effort-picker]')].filter(visible).map(shapePicker => shape(shapePicker)) : [];
-    return { surface, layers, composer: composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')) : null, pickers, below: below ? shape(below) : null, rows, actions, ...(surface === "thread" ? { tables } : {}) };
+    return { surface, sidebarLayers, layers, composer: composer?.querySelector('[data-composer-body]') ? shape(composer.querySelector('[data-composer-body]')) : null, pickers, below: below ? shape(below) : null, rows, actions, ...(surface === "thread" ? { tables } : {}) };
 }
 // The isolated world owns only the gate's presentation. No credentials,
 // account data, provider requests or app IPC are read or intercepted.
@@ -1799,6 +1842,7 @@ function decorateProviderIdentity(update, generation) {
         if (!profile)
             return; // The sidebar can unmount while the account is still signed in.
         const image = profile?.querySelector('nav[data-app-navigation-rail] button[aria-haspopup="menu"] img')
+            ?? profile?.querySelector('button[aria-label="Open profile menu" i] img')
             ?? profile?.querySelector('button[aria-haspopup="menu"] img[class~="rounded-full"]');
         const src = image?.currentSrc || image?.getAttribute("src") || "";
         const valid = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/u.test(src) || /^(?:blob:)?https:\/\//u.test(src);
