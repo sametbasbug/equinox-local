@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Invoke the Factory update helper through a fixed relative script path in the verified checkout.
+
 - Restore the Assistant navigation heading, compact project and conversation rows, theme-aware states and account avatar compatibility on the updated flat sidebar; align Chat/Work with the collapsed rail.
 
 - Schedule native CodeQL weekly and on manual dispatch, move PowerShell syntax checks into the existing CI job, and retain the four-target Main publication build gates.
