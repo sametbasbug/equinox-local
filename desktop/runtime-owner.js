@@ -185,6 +185,8 @@ export function createRuntimeOwner(resolveLaunch, onState) {
                 onState("attention");
                 if (!desired)
                     return;
+                if (entry.startedAt !== undefined && Date.now() - entry.startedAt >= 5 * 60_000)
+                    recoveries = 0;
                 if (recoveries >= 3) {
                     desired = false;
                     return;
@@ -201,6 +203,7 @@ export function createRuntimeOwner(resolveLaunch, onState) {
             if (entry.exited || entry.stopping || entry.generation !== generation || !desired)
                 throw new Error("Runtime launch was retired.");
             entry.started = true;
+            entry.startedAt = Date.now();
             onState("running");
         }
         catch (error) {

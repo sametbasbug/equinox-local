@@ -1,7 +1,7 @@
 import net from "node:net";
 export const EQUINOX_LOCAL_WINDOWS_SHELL_PIPE = String.raw `\\.\pipe\EquinoxLocal.WindowsShell.Reopen`;
 const DEFAULT_TIMEOUT_MS = 3_000;
-const DEFAULT_ACK_TIMEOUT_MS = 5_000;
+const DEFAULT_ACK_TIMEOUT_MS = 140_000;
 function requestOneWayShellCommand({ platform, connectImpl, timeoutMs, command, platformError, timeoutBoundsError, timeoutError, connectionError, result, }) {
     if (platform !== "win32")
         throw new Error(platformError);
@@ -37,6 +37,8 @@ function requestAcknowledgedShellCommand({ connectImpl, timeoutMs, command, time
     return new Promise((resolve, reject) => {
         let settled = false;
         let response = "";
+        let receiptSent = false;
+        let replyError;
         const socket = connectImpl({ path: EQUINOX_LOCAL_WINDOWS_SHELL_PIPE });
         const finish = (error) => {
             if (settled)
@@ -44,6 +46,7 @@ function requestAcknowledgedShellCommand({ connectImpl, timeoutMs, command, time
             settled = true;
             clearTimeout(timer);
             socket.removeAllListeners();
+            socket.on("error", () => { });
             socket.destroy?.();
             if (error)
                 reject(error);
@@ -55,21 +58,31 @@ function requestAcknowledgedShellCommand({ connectImpl, timeoutMs, command, time
         socket.once("error", (error) => finish(new Error(`${connectionError}${error.message}`)));
         socket.on("data", (chunk) => {
             response += String(chunk);
-            const newline = response.indexOf("\n");
-            if (newline < 0) {
-                if (response.length > 512)
-                    finish(new Error(replyBoundError));
+            if (response.length > 512) {
+                finish(new Error(replyBoundError));
                 return;
             }
-            const line = response.slice(0, newline).trim();
-            if (line === "ok")
-                finish();
-            else if (line.startsWith("error:")) {
-                finish(new Error(`${refusalPrefix}${line.slice(6, 306)}`));
+            let newline;
+            while ((newline = response.indexOf("\n")) >= 0) {
+                const line = response.slice(0, newline).trim();
+                response = response.slice(newline + 1);
+                if (receiptSent) {
+                    finish(line === "confirmed" ? replyError : new Error(invalidReplyError));
+                    return;
+                }
+                if (line.startsWith("error:"))
+                    replyError = new Error(`${refusalPrefix}${line.slice(6, 306)}`);
+                else if (line !== "ok") {
+                    finish(new Error(invalidReplyError));
+                    return;
+                }
+                receiptSent = true;
+                socket.write("received\n", error => { if (error)
+                    finish(error); });
             }
-            else
-                finish(new Error(invalidReplyError));
         });
+        socket.once("end", () => finish(new Error(invalidReplyError)));
+        socket.once("close", () => finish(new Error(invalidReplyError)));
         socket.once("connect", () => socket.write(command));
     });
 }
@@ -104,7 +117,7 @@ export async function requestWindowsShellManagedUninstall(removeUserData, { plat
         throw new Error("Windows managed uninstall handoff is available only on Windows.");
     if (typeof removeUserData !== "boolean")
         throw new Error("Windows managed uninstall requires an explicit data policy.");
-    if (!Number.isInteger(timeoutMs) || timeoutMs < 250 || timeoutMs > 15_000)
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 250 || timeoutMs > 145_000)
         throw new Error("Windows managed uninstall handoff timeout is out of bounds.");
     const mode = removeUserData ? "remove-user-data" : "preserve-user-data";
     return await requestAcknowledgedShellCommand({

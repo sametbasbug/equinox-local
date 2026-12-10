@@ -10,7 +10,7 @@ import { resolveEquinoxLocalManagedSourceInstallation } from "./equinox-local-ma
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { verifyWindowsPrivateStateAcl } from "./equinox-local-private-state.js";
 import { equinoxLocalUpdateTarget, parseEquinoxVersion } from "./equinox-local-updater.js";
-import { runMcpHttpTunnel } from "./equinox-local-http-tunnel.js";
+import { probeMcpTunnelControlPlane, runMcpHttpTunnel } from "./equinox-local-http-tunnel.js";
 
 import type { SpawnOptions } from "node:child_process";
 
@@ -273,6 +273,7 @@ async function runChild(command:string,args:string[],options:ManagedChildOptions
   return new Promise((resolve,reject)=>{
     const {reconnect,...spawnOptions}=options;
     const child=spawnChild(command,args,spawnOptions as SpawnOptions);
+    child.stdin?.on("error", () => { /* Child close is handled by the owned exit receipt. */ });
     let terminatingSignal:NodeJS.Signals|null=null;
     let closed=false,retryRequested=false,failedProbes=0;
     let timer:ReturnType<typeof setTimeout>|undefined;
@@ -385,7 +386,10 @@ export async function runManagedSupervisor({
     }catch{/* Keep local Control Center available between retry attempts. */}
     failures++;
     log("Tunnel unavailable; temporarily starting local-only Control Center.");
-    const retry=await localOnly({delayMs:Math.min(600_000,30_000*2**Math.min(failures-1,8)),preflight:initializeTunnel});
+    const retry=await localOnly({delayMs:Math.min(600_000,30_000*2**Math.min(failures-1,8)),preflight:async()=>{
+      await initializeTunnel();
+      await probeMcpTunnelControlPlane({tunnelPath:tunnelBinary,tunnelId:transport!.tunnelId,keyPath:paths.runtimeKeyPath,cwd:sourceRoot,env:tunnelEnv});
+    }});
     if(retry.terminatingSignal||!retry.retryRequested)return Object.freeze({mode:"local-only",...retry});
     log("Tunnel retry preflight passed; reconnecting.");
   }

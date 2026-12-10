@@ -6,8 +6,8 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 const READY = Buffer.from("EQUINOX_UNINSTALL_READY\n");
 const GO = "EQUINOX_UNINSTALL_GO\n";
-// The existing native uninstall acknowledgement window is three seconds.
-const START_TIMEOUT_MS = 2_000;
+// Allow cold Node startup and antivirus scanning inside the native preparation window.
+const START_TIMEOUT_MS = 10_000;
 const CLOSE_TIMEOUT_MS = 2_000;
 export class UninstallCleanupError extends Error {
     constructor(cause) {
@@ -37,6 +37,8 @@ export async function prepareWindowsUninstallHandoff(launch, options) {
     // modules load from the already admitted immutable release, but neither
     // the running image nor its CWD may pin a directory being uninstalled.
     const temporaryRoot = await fs.realpath(os.tmpdir());
+    env.TEMP = temporaryRoot;
+    env.TMP = temporaryRoot;
     const stage = await fs.mkdtemp(path.join(temporaryRoot, "equinox-uninstall-"));
     const stagedNode = path.join(stage, "node.exe");
     try {
@@ -46,16 +48,34 @@ export async function prepareWindowsUninstallHandoff(launch, options) {
         await protectWindowsPrivateStatePath({ target: stagedNode, type: "file", env });
     }
     catch (error) {
-        await fs.rm(stage, { recursive: true, force: true }).catch(() => { });
+        try {
+            await fs.rm(stage, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        }
+        catch (cleanupError) {
+            throw new UninstallCleanupError(new AggregateError([error, cleanupError]));
+        }
         throw error;
     }
     env.EQUINOX_LOCAL_UNINSTALL_STAGE = stage;
-    const child = spawn(stagedNode, [launch.windowsMaintenance.helper,
+    const spawnPrepared = () => spawn(stagedNode, [launch.windowsMaintenance.helper,
         "--uninstall", options.removeUserData ? "--remove-user-data" : "--preserve-user-data",
         "--wait-for-desktop-release"], {
         cwd: stage, env, shell: false, windowsHide: true, detached: true,
         stdio: ["pipe", "pipe", "ignore"],
     });
+    let child;
+    try {
+        child = spawnPrepared();
+    }
+    catch (error) {
+        try {
+            await fs.rm(stage, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        }
+        catch (cleanupError) {
+            throw new UninstallCleanupError(new AggregateError([error, cleanupError]));
+        }
+        throw error;
+    }
     let closed = false;
     let spawned = false;
     let failure;

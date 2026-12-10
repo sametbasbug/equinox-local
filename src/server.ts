@@ -961,6 +961,22 @@ const { registerTextTool, registerRawTool } = toolRegistrar;
 
 const RUNTIME_RESTART_GUARD_MS = 30_000;
 let runtimeRestartPendingUntil = 0;
+let continuityQuiesced = false;
+let continuityRestartTimer: ReturnType<typeof setTimeout> | undefined;
+function markContinuityRestartPending() {
+  runtimeRestartPendingUntil = Date.now() + RUNTIME_RESTART_GUARD_MS;
+  clearTimeout(continuityRestartTimer);
+  if (continuityQuiesced) {
+    // An accepted detached handoff can still fail. A surviving runtime must
+    // restore its controllers after the finite restart guard expires.
+    continuityRestartTimer = setTimeout(() => {
+      continuityRestartTimer = undefined;
+      if (!localShutdownPromise) void resumeContinuityAfterFailedRestart().catch(error =>
+        console.error("[Equinox Local] Continuity recovery failed:", error instanceof Error ? error.message : String(error)));
+    }, RUNTIME_RESTART_GUARD_MS);
+    continuityRestartTimer.unref?.();
+  }
+}
 
 function runtimeRestartGuardError(toolName:RuntimeBoundary) {
   const remainingMs = runtimeRestartPendingUntil - Date.now();
@@ -2325,6 +2341,8 @@ registerTaskCapsuleTools({
 });
 
 async function quiesceContinuityForRestart() {
+  if (continuityQuiesced) return;
+  continuityQuiesced = true;
   await connectorRefresh.shutdown();
   await taskScheduleController.shutdown();
   await telegramTaskInboxController.shutdown();
@@ -2335,6 +2353,11 @@ async function quiesceContinuityForRestart() {
 }
 
 async function resumeContinuityAfterFailedRestart() {
+  clearTimeout(continuityRestartTimer);
+  continuityRestartTimer = undefined;
+  if (!continuityQuiesced || localShutdownPromise) return;
+  continuityQuiesced = false;
+  runtimeRestartPendingUntil = 0;
   connectorRefresh.start();
   await autoContinueController.start();
   taskScheduleController.start();
@@ -2361,14 +2384,14 @@ async function restartLocalRuntime() {
       await quiesceContinuityForRestart();
       if (equinoxLocalInstallation.managed && equinoxLocalInstallation.selfUpdateSupported) {
         const result = await scheduleEquinoxLocalRestart({ installation: equinoxLocalInstallation });
-        runtimeRestartPendingUntil = Date.now() + RUNTIME_RESTART_GUARD_MS;
+        markContinuityRestartPending();
         return { ...result, installationKind: "managed" };
       }
 
       await scheduleSourceCheckoutRestart({
         moduleUrl: import.meta.url,
       });
-      runtimeRestartPendingUntil = Date.now() + RUNTIME_RESTART_GUARD_MS;
+      markContinuityRestartPending();
       return { scheduled: true, installationKind: "source" };
     } catch (error:RuntimeBoundary) {
       await resumeContinuityAfterFailedRestart();
@@ -2378,7 +2401,7 @@ async function restartLocalRuntime() {
 }
 
 async function requestTelegramRuntimeRestart() {
-  const timer = setTimeout(() => {
+  scheduleRuntimeDeferred(() => {
     void restartLocalRuntime().catch(async (error) => {
       recordRuntimeEvent({
         component: "telegram-task-inbox",
@@ -2393,7 +2416,6 @@ async function requestTelegramRuntimeRestart() {
       }).catch(() => {});
     });
   }, 1_500);
-  timer.unref?.();
   return { scheduled: true };
 }
 
@@ -3051,7 +3073,11 @@ const checkUpdateForControlCenter = async () => {
     return getCombinedUpdateStatus();
 };
 const applyUpdateForControlCenter = async () => withMutationLocks(["local-update"], async () => {
-    if (factorySourceUpdate) return scheduleFactorySourceUpdate();
+    if (factorySourceUpdate) {
+      const result = await scheduleFactorySourceUpdate();
+      markContinuityRestartPending();
+      return result;
+    }
     if (equinoxLocalInstallation.kind === "managed-main") {
       if(signedMainInstallerPending()){
         throw Object.assign(new Error("The original signed Main installer is already scheduled."),{statusCode:409});
@@ -3075,6 +3101,7 @@ const applyUpdateForControlCenter = async () => withMutationLocks(["local-update
         // before it can reinstall the verified Main program files.
         signedMainInstallerRequestedSha=checked.targetSha;
         signedMainInstallerRequestedAt=Date.now();
+        markContinuityRestartPending();
         return Object.freeze({...handoff,targetSha:checked.targetSha});
       }catch{
         signedMainInstallerError="The original signed Main installer could not be launched. No update was started.";
@@ -3490,7 +3517,15 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
       tunnelId: body?.tunnelId,
       runtimeKey: body?.runtimeKey,
     });
-    const restart = await scheduleEquinoxLocalRestart({ installation: equinoxLocalInstallation });
+    let restart;
+    try {
+      await quiesceContinuityForRestart();
+      restart = await scheduleEquinoxLocalRestart({ installation: equinoxLocalInstallation });
+      markContinuityRestartPending();
+    } catch (error) {
+      await resumeContinuityAfterFailedRestart();
+      throw error;
+    }
     return {
       configured: configured.configured,
       tunnelId: configured.tunnelId,
@@ -3757,15 +3792,10 @@ registerTextTool("update_runtime", {
       if(update.main.state==="up_to_date"&&update.main.currentSha===update.main.targetSha)return textResult("Equinox Local zaten doğrulanmış Main commit'iyle güncel. Güncelleme başlatılmadı.");
       if(update.main.state!=="behind"||update.main.applyAvailable!==true)return errorResult(new Error(update.main.applyError||update.main.reason||"A verified Main update is not available."));
     }else return errorResult(new Error("This installation has no authorized update path. Use the current signed Main installer."));
-    let scheduled:RuntimeBoundary;
-    try {
-      await quiesceContinuityForRestart();
-      scheduled=await applyUpdateForControlCenter();
-    } catch(error) {
-      await resumeContinuityAfterFailedRestart();
-      throw error;
-    }
-    runtimeRestartPendingUntil=Date.now()+RUNTIME_RESTART_GUARD_MS;
+    // The detached installer may prepare for minutes while this runtime is
+    // healthy. Both UI and MCP use the same handoff; controllers stop only
+    // when this process actually begins shutdown.
+    const scheduled:RuntimeBoundary=await applyUpdateForControlCenter();
     return textResult([
       `Equinox Local ${mode === "factory" ? "Factory Source" : "public"} güncellemesi zamanlandı.`,
       "Control Center'daki Update düğmesiyle aynı kurulum mekanizması kullanıldı.",
@@ -3783,10 +3813,7 @@ registerRestartRuntimeTool({
   fsImpl: fs,
   pathImpl: path,
   processImpl: process,
-  markRestartPending: () => {
-    runtimeRestartPendingUntil =
-      Date.now() + RUNTIME_RESTART_GUARD_MS;
-  },
+  markRestartPending: markContinuityRestartPending,
   beforeRestart: quiesceContinuityForRestart,
   restartFailed: resumeContinuityAfterFailedRestart,
   textResult,
@@ -3997,6 +4024,16 @@ const cliBridge = createEquinoxLocalCliBridge({
 });
 
 let localShutdownPromise:Promise<void>|null=null;
+const runtimeDeferredTimers = new Set<ReturnType<typeof setTimeout>>();
+function scheduleRuntimeDeferred(action: () => void, delayMs: number) {
+  if (localShutdownPromise) return;
+  const timer = setTimeout(() => {
+    runtimeDeferredTimers.delete(timer);
+    if (!localShutdownPromise) action();
+  }, delayMs);
+  runtimeDeferredTimers.add(timer);
+  timer.unref?.();
+}
 
 function shutdownLocalResources({ reason = "api" } = {}):Promise<void> {
   // IPC disconnect, stdin EOF and signals can converge on shutdown. Every
@@ -4006,9 +4043,12 @@ function shutdownLocalResources({ reason = "api" } = {}):Promise<void> {
 
 async function closeLocalResources(reason:string) {
   clearTimeout(initialUpdateTimer);clearInterval(automaticUpdateTimer);clearInterval(turnBudgetObservationTimer);
-  await httpIngress?.close();
-  nativeChatChannel.close();
-  await withMutationLocks(["plugins"],()=>pluginCatalog.shutdown()).catch(()=>{});
+  clearTimeout(continuityRestartTimer);
+  for (const timer of runtimeDeferredTimers) clearTimeout(timer);
+  runtimeDeferredTimers.clear();
+  // Retire ingress before its consumers; keep the native/browser channels
+  // alive until continuity and recovery work has settled.
+  await Promise.all([httpIngress?.close(), cliBridge.close(), equinoxLocalControlApi?.close()]);
 
   await recordRuntimeEvent({
     component: "runtime",
@@ -4031,9 +4071,9 @@ async function closeLocalResources(reason:string) {
   await freshChatResumeController.shutdown();
   await autoContinueController.shutdown();
 
+  nativeChatChannel.close();
+  await withMutationLocks(["plugins"],()=>pluginCatalog.shutdown()).catch(()=>{});
   await Promise.all([
-    cliBridge.close(),
-    equinoxLocalControlApi?.close() ?? Promise.resolve(),
     equinoxBrowserBridge.close(),
     peekabooBridge.close(),
     terminalManager.shutdown(),
@@ -4086,7 +4126,7 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
     telegramTaskInboxController.start(),
     (async () => { await repairEngine.initialize(); await recoveryPolicyController.initialize(); await runtimeJanitor.initialize(); })(),
   ]);
-  setTimeout(() => { void syncTelegramCommandMenuSafely("runtime_start"); }, 250).unref?.();
+  scheduleRuntimeDeferred(() => { void syncTelegramCommandMenuSafely("runtime_start"); }, 250);
   // Reclaim all superseded big Main/Stable payloads only from the installed,
   // genuinely healthy B runtime after the detached handoff has RELEASED its
   // active marker. Do not let the old A worker, first-install Stable or a
@@ -4127,12 +4167,12 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
         // identity, unauthorized paths and locked files. Never force-delete.
       }
       if (!complete && attempts < maxCleanupAttempts) {
-        setTimeout(() => { void tryCleanup(); }, 45_000).unref?.();
+        scheduleRuntimeDeferred(() => { void tryCleanup(); }, 45_000);
       } else if (!complete) {
         console.error("[Equinox Local] Safe obsolete Main storage cleanup remains pending until next runtime startup.");
       }
     };
-    setTimeout(() => { void tryCleanup(); }, 12_000).unref?.();
+    scheduleRuntimeDeferred(() => { void tryCleanup(); }, 12_000);
   }
   // Control Center runs behind the existing authenticated user-owned CLI IPC
   // listener. Mark its management surface active only when that listener is
@@ -4198,27 +4238,27 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
         });
       } catch (error) {
         if (attempt < 5) {
-          setTimeout(() => { void refreshManagedCli(attempt + 1); }, 45_000).unref?.();
+          scheduleRuntimeDeferred(() => { void refreshManagedCli(attempt + 1); }, 45_000);
         } else {
           console.error("[Equinox Local] Optional CLI launcher reconciliation could not verify the active signed Main release: " +
             (error instanceof Error ? error.message : String(error)));
         }
       }
     };
-    setTimeout(() => { void refreshManagedCli(); }, 15_000).unref?.();
+    scheduleRuntimeDeferred(() => { void refreshManagedCli(); }, 15_000);
   }
   if (process.platform === "win32" && process.env.EQUINOX_LOCAL_SUPERVISOR_MODE === "local-only") {
     process.stderr.write("[Equinox Windows supervisor] state=local-only-control-" +
       (EQUINOX_LOCAL_CONFIG.controlCenter.enabled ? "ready" : "disabled") + ".\n");
   }
 
-  setTimeout(() => {
+  scheduleRuntimeDeferred(() => {
     void recoveryPolicyController?.reconcile().catch((error:RuntimeBoundary) => {
       console.error(
         `[Equinox Local] Startup automatic recovery reconciliation başarısız: ${error instanceof Error ? error.message : String(error)}`,
       );
     });
-  }, 500).unref?.();
+  }, 500);
 
   return startRuntimeLifecycle({
     connect: async () => {

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
+import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import type { ChildProcess } from "node:child_process";
 
 type Options = {
@@ -12,6 +13,19 @@ type Options = {
 type ChildResult = {code:number|null;signal:NodeJS.Signals|null;terminatingSignal:NodeJS.Signals|null};
 const TOKEN_ENV = "EQUINOX_LOCAL_MCP_HTTP_TOKEN";
 const exec = promisify(execFile);
+
+export async function probeMcpTunnelControlPlane({tunnelPath,tunnelId,keyPath,cwd,env}:Pick<Options,"tunnelPath"|"tunnelId"|"keyPath"|"cwd"|"env">){
+  // The shipped CLI supports a read-only metadata lookup with the runtime
+  // key. This is a real authenticated network probe, not a binary version test.
+  if(!/^tunnel_[a-f0-9]{32}$/u.test(tunnelId))throw new Error("Invalid tunnel identifier.");
+  const {data}=await readBoundedNormalFile(keyPath,{minBytes:1,maxBytes:4096,encoding:"utf8",requireSingleLink:true,label:"Tunnel runtime key"});
+  const key=data.trim();
+  if(!key)throw new Error("Tunnel runtime key is empty.");
+  try {
+    await exec(tunnelPath,["admin","tunnels","get",tunnelId],
+      {cwd,env:{...env,CONTROL_PLANE_API_KEY:key},timeout:15_000,maxBuffer:256*1024,windowsHide:true});
+  } catch { throw new Error("Tunnel control-plane probe failed."); }
+}
 
 function childDone(child:ChildProcess):Promise<{code:number|null;signal:NodeJS.Signals|null}>{
   return new Promise(resolve=>{
@@ -72,10 +86,12 @@ export async function runMcpHttpTunnel(options:Options):Promise<ChildResult>{
       void runtimeDone.then(failed);
     });
     if(stopped)throw new Error("Private MCP startup stopped.");
+    const initEnv: NodeJS.ProcessEnv={...env};
+    delete initEnv[TOKEN_ENV];
     await exec(tunnelPath,["init","--force","--sample","sample_mcp_remote_no_auth","--profile",profile,
       "--profile-dir",profileDir,"--tunnel-id",tunnelId,"--control-plane-api-key-ref","file:"+keyPath,
       "--mcp-server-url","http://127.0.0.1:"+port+"/mcp","--health-listen-addr","127.0.0.1:0"],
-      {cwd,env,timeout:15_000,maxBuffer:2*1024*1024,windowsHide:true,signal:abort.signal});
+      {cwd,env:initEnv,timeout:15_000,maxBuffer:2*1024*1024,windowsHide:true,signal:abort.signal});
     if(stopped||runtime.exitCode!==null||runtime.signalCode!==null)throw new Error("Private MCP runtime exited.");
     tunnel=spawn(tunnelPath,["run","--profile",profile,"--profile-dir",profileDir,
       "--forward-request-id","mcp","--mcp.oauth-discovery","disabled",
