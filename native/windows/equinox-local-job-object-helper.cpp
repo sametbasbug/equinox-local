@@ -450,6 +450,26 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
     std::cerr << ErrorText("MSIX PowerShell descendant ownership policy", error) << "\n";
     return 127;
   }
+  // MSIX activation may put the shell in its package job instead of the
+  // gate's inherited job. Do not add the shared package container to our
+  // job with PROC_THREAD_ATTRIBUTE_JOB_LIST: other package processes could
+  // then be terminated too. Admit the suspended shell to a fresh, private
+  // kill-on-close job after activation, before executing its command.
+  HANDLE packageJob = nullptr;
+  if (packagedPowerShell) {
+    packageJob = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = kKillOnJobClose;
+    if (!packageJob || !SetInformationJobObject(packageJob, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+      const DWORD error = GetLastError();
+      if (packageJob) CloseHandle(packageJob);
+      DeleteProcThreadAttributeList(attributes);
+      CloseHandle(input);
+      for (HANDLE handle : streams) CloseHandle(handle);
+      std::cerr << ErrorText("MSIX PowerShell private job", error) << "\n";
+      return 127;
+    }
+  }
   STARTUPINFOEXW startup{};
   startup.StartupInfo.cb = sizeof(startup);
   startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
@@ -461,7 +481,8 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
   // A child of the new windowless console inherits its console session.
   // CREATE_NO_WINDOW would explicitly detach it and break native PS5 calls.
   // Unsupported Windows builds retain the previous no-window fallback.
-  const DWORD creationFlags = EnsureInheritedWindowlessConsole() ? 0 : CREATE_NO_WINDOW;
+  const DWORD creationFlags = (EnsureInheritedWindowlessConsole() ? 0 : CREATE_NO_WINDOW) |
+                              (packageJob ? CREATE_SUSPENDED : 0);
   PROCESS_INFORMATION child{};
   const BOOL created = CreateProcessW(application.c_str(), line.data(), nullptr, nullptr, TRUE,
                                       creationFlags | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startup.StartupInfo, &child);
@@ -470,8 +491,23 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
   CloseHandle(input);
   for (HANDLE handle : streams) CloseHandle(handle);
   if (!created) {
+    if (packageJob) CloseHandle(packageJob);
     std::cerr << ErrorText("CreateProcessW", createError) << "\n";
     return 127;
+  }
+  if (packageJob) {
+    const BOOL assigned = AssignProcessToJobObject(packageJob, child.hProcess);
+    if (!assigned || ResumeThread(child.hThread) == static_cast<DWORD>(-1)) {
+      const DWORD error = GetLastError();
+      // A failed admission never executes the requested command.
+      TerminateProcess(child.hProcess, 127);
+      CloseHandle(packageJob);
+      WaitForSingleObject(child.hProcess, 5000);
+      CloseHandle(child.hThread);
+      CloseHandle(child.hProcess);
+      std::cerr << ErrorText("MSIX PowerShell private job admission", error) << "\n";
+      return 127;
+    }
   }
   CloseHandle(child.hThread);
   // The desktop owner waits for this exact marker after assigning the gate
@@ -484,6 +520,23 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
     exitCode = 127;
   }
   CloseHandle(child.hProcess);
+  if (packageJob) {
+    // Keep the gate and its exclusive job handle alive for descendants
+    // that outlive the shell, just as for ordinary managed processes.
+    // Terminating the outer gate closes this non-inherited handle.
+    for (;;) {
+      DWORD active = 0;
+      std::string error;
+      if (!QueryActiveProcesses(packageJob, &active, &error)) {
+        std::cerr << error << "\n";
+        exitCode = 127;
+        break;
+      }
+      if (!active) break;
+      Sleep(250);
+    }
+    CloseHandle(packageJob);
+  }
   return static_cast<int>(exitCode);
 }
 
