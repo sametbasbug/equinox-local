@@ -153,10 +153,11 @@ function Get-VerifiedInstalledMainNode([string]$ExpectedDigest) {
 function Invoke-VerifiedMainPreparation([string]$PrivateTemp) {
   $nodeBytes = [long]0
   $nodeSha = ''
+  # Hash node.exe from the pinned ZIP; the standalone win-*/node.exe can differ.
   $nodeExeSha = ''
   switch ($Target) {
     'win32-arm64' { $nodeBytes = 36840146; $nodeSha = 'bc314197252db356d936f0e3d9c5e6f7fe3440769d1e34360994dae99cbdf32b'; $nodeExeSha = 'f685d121a87ce4effdea6380a064e50f209f315d31894e32d65a425e9e52a971' }
-    'win32-x64' { $nodeBytes = 41178511; $nodeSha = '879421a4c4fc4c77a55c8e12ac1e1dadb3c4d4a52292d89d86a853468ba97f53'; $nodeExeSha = '833569f1bb586ea2e7547383f02b5f1fc3fb70fd9204399c40625603c3794588' }
+    'win32-x64' { $nodeBytes = 41178511; $nodeSha = '879421a4c4fc4c77a55c8e12ac1e1dadb3c4d4a52292d89d86a853468ba97f53'; $nodeExeSha = '0f5adbd4ce3862a1e2105a32f0eeef8343ce57292547ca2e41b2f82ffb86dc73' }
     default { Fail 'unsupported Main verification architecture' }
   }
   $architecture = if ($Target -ceq 'win32-arm64') { 'arm64' } else { 'x64' }
