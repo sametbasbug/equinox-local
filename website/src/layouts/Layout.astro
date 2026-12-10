@@ -38,7 +38,7 @@ const nav = [{label: t.product, href: `${home}#capabilities`}, {label: t.browser
         <div class="header-actions">
           <a class="language-link" href={pathFor(lang === 'en' ? 'tr' : 'en', page === '404' ? '' : page)} lang={lang === 'en' ? 'tr' : 'en'} aria-label={lang === 'en' ? 'Türkçe' : 'English'}>{lang === 'en' ? 'TR' : 'EN'}</a>
           <a class="button button-small" href={pathFor(lang, 'install')}>{t.install}<Icon size={16} /></a>
-          <details class="mobile-menu"><summary>{t.menu}<Icon name="plus" size={17} /></summary><nav aria-label={t.nav}>{nav.map(item => <a href={item.href}>{item.label}</a>)}</nav></details>
+          <details class="mobile-menu"><summary>{t.menu}<Icon name="plus" size={17} /></summary><nav aria-label={t.nav}>{nav.map(item => <a href={item.href}>{item.label}</a>)}<a href={pathFor(lang, 'install')}>{t.install}</a></nav></details>
         </div>
       </div>
     </header>

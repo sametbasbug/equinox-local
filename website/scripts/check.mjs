@@ -196,6 +196,9 @@ for (const filename of ['install-equinox-local.sh','install-equinox-local.ps1','
   const published = await fs.readFile(path.join(root,'downloads','updates',filename));
   if (!source.equals(published)) throw new Error(`public Main installer/verifier differs from canonical scripts/${filename}`);
 }
+const zipSource = await fs.readFile(path.join('..','src','equinox-local-windows-release-zip.ps1'));
+const zipPublished = await fs.readFile(path.join(root,'downloads','updates','equinox-local-windows-release-zip.ps1'));
+if (!zipSource.equals(zipPublished)) throw new Error('public Windows release ZIP helper differs from canonical source');
 const verifySource = await fs.readFile(path.join(root,'downloads','updates','install-main-verify.mjs'));
 if (verifySource.length !== 9728 || crypto.createHash('sha256').update(verifySource).digest('hex') !==
     '7a34d70e65c5b641c63baba1b5bd00f6b64ab9237d47f01fabce67702c4f99a5') {

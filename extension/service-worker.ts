@@ -6380,8 +6380,28 @@ async function verifiedClickablePoint(tabId: number, target: { backendNodeId: nu
           }
           return false;
         };
+        const frames = [];
+        let doc = this.ownerDocument || document;
+        // CDP box coordinates are relative to the target session viewport.
+        // Same-origin frames share that session; OOPIFs start a new viewport.
+        while (doc.defaultView) {
+          const frame = doc.defaultView.frameElement;
+          if (!frame) break;
+          frames.unshift(frame);
+          doc = frame.ownerDocument;
+        }
         for (const point of candidates) {
-          const hit = document.elementFromPoint(point.x, point.y);
+          let x = point.x, y = point.y, unobscured = true;
+          for (const frame of frames) {
+            const hit = frame.ownerDocument.elementFromPoint(x, y);
+            const rect = frame.getBoundingClientRect();
+            const sx = rect.width / frame.offsetWidth, sy = rect.height / frame.offsetHeight;
+            if (hit !== frame || !(sx > 0 && sy > 0)) { unobscured = false; break; }
+            x = (x - rect.left) / sx - frame.clientLeft;
+            y = (y - rect.top) / sy - frame.clientTop;
+          }
+          if (!unobscured) continue;
+          const hit = this.ownerDocument.elementFromPoint(x, y);
           if (hit && (composedContains(this, hit) || composedContains(hit, this))) return point;
         }
         return null;

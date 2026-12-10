@@ -163,6 +163,7 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
     let sequence = 0, scanPending = false, flushTimer = 0;
     const pending = new Map();
     const revoked = new Set();
+    let revocationDirty = false;
     const keyOf = (r) => JSON.stringify([r.owner, r.id]);
     function validSaved(r) {
         if (!r || typeof r !== "object")
@@ -189,7 +190,7 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
             if (!raw || raw.length > MAX_SAVED_BYTES)
                 return [];
             const list = JSON.parse(raw);
-            return Array.isArray(list) ? list.filter(validSaved).slice(-MAX_SAVED_ITEMS) : [];
+            return Array.isArray(list) ? list.filter(validSaved).filter(r => !r.providerId || !revoked.has(r.providerId)).slice(-MAX_SAVED_ITEMS) : [];
         }
         catch {
             return [];
@@ -201,7 +202,7 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
             window.clearTimeout(flushTimer);
             flushTimer = 0;
         }
-        if (!pending.size && !revoked.size)
+        if (!pending.size && !revocationDirty)
             return;
         const merged = new Map(readSaved().map(r => [keyOf(r), r]));
         for (const [k, v] of pending)
@@ -217,7 +218,7 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
             localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
             saved = new Map(list.map(r => [keyOf(r), r]));
             pending.clear();
-            revoked.clear();
+            revocationDirty = false;
         }
         catch { /* keep the verified, bounded in-memory presentation */ }
     }
@@ -242,11 +243,13 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
         if (!publicIds.delete(id) && ![...saved.values()].some(r => r.providerId === id))
             return;
         revoked.add(id);
+        revocationDirty = true;
         for (const [key, r] of saved)
-            if (r.providerId === id) {
+            if (r.providerId === id)
                 saved.delete(key);
+        for (const [key, r] of pending)
+            if (r.providerId === id)
                 pending.delete(key);
-            }
         queueFlush();
         scheduleProgress();
     }
@@ -445,7 +448,18 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
                 document.documentElement?.setAttribute("data-equinox-progress-counts", counts);
         });
     }
-    const progressObserver = new MutationObserver(scheduleProgress);
+    const progressObserver = new MutationObserver(records => {
+        const selector = '[data-chatgpt-conversation-selection-target],[data-content-search-turn-key],[data-talvt-turn-state],[data-spacing="activity"]';
+        if (records.some(record => {
+            const target = record.target instanceof Element ? record.target : record.target.parentElement;
+            if (target?.closest('[contenteditable="true"],textarea,input'))
+                return false;
+            if (target?.closest(selector))
+                return true;
+            return record.type === "childList" && [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element && (node.matches(selector) || node.querySelector(selector)));
+        }))
+            scheduleProgress();
+    });
     progressObserver.observe(document, { subtree: true, childList: true, characterData: true, attributes: true,
         attributeFilter: ["data-chatgpt-search-message-ids", "data-turn-key", "data-content-search-turn-key", "data-chatgpt-conversation-selection-target", "data-chatgpt-selection-conversation-id", "data-chatgpt-selection-message-id", "data-talvt-turn-state", "data-spacing", "data-markdown-text-style", "aria-expanded", "aria-hidden", "hidden"] });
     window.addEventListener("pagehide", flush);
@@ -454,7 +468,8 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
             return;
         saved = new Map(readSaved().map(r => [keyOf(r), r]));
         for (const [key, r] of pending)
-            saved.set(key, r);
+            if (!r.providerId || !revoked.has(r.providerId))
+                saved.set(key, r);
         scheduleProgress();
     });
     scheduleProgress();
@@ -534,7 +549,7 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
                     state.currentPublicProgress = false;
                 }
                 if ((op.o === "add" || op.o === "replace") && (op.p === "/message" || op.p === "")) {
-                    reveal(op.v);
+                    reveal(op.p === "" ? op.v?.message : op.v);
                 }
                 else if (state.currentPublicProgress && (op.o === "append" || op.o === "add" || op.o === "replace")
                     && op.p === "/message/metadata" && op.v && typeof op.v === "object"
@@ -615,7 +630,11 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
                     changed = true;
                 }
             }
-            return changed ? wrap(response, JSON.stringify(payload)) : response;
+            if (!changed)
+                return response;
+            const rewritten = wrap(response, JSON.stringify(payload));
+            void response.body.cancel().catch(() => { });
+            return rewritten;
         }
         catch {
             return response;
@@ -668,7 +687,7 @@ if(process.isMainFrame&&location.origin==="https://chatgpt.com"){
             const method = (init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
             if (url.origin !== location.origin)
                 return result;
-            if (url.pathname === "/backend-api/f/conversation" && method === "POST")
+            if ((url.pathname === "/backend-api/f/conversation" || url.pathname === "/backend-api/f/conversation/resume") && method === "POST")
                 return result.then(rewrite);
             const history = /^\/backend-api\/conversations\/([a-f0-9-]{36})$/iu.exec(url.pathname);
             if (method === "GET" && history?.[1])
