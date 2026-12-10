@@ -4,14 +4,14 @@
 
 The bilingual product, installation, security and privacy website for **Equinox Local**, with a dedicated **Equinox Browser** page and preserved Chrome Web Store reviewer documentation.
 
-Equinox Local’s primary purpose is to connect the agent a user already works with **in ChatGPT on the web** to tools on their Mac. The website leads with that specific use case, not a generic AI harness or a separate local chat application.
+Equinox Local’s primary purpose is to connect the agent a user already works with **in ChatGPT on the web** to tools on their Mac or Windows PC. The website leads with that specific use case, not a generic AI harness or a separate local chat application.
 
 Production: https://local.sametbasbug.dev
 
 ## Stack
 
-- Astro **7.3.2**, statically generated.
-- Tailwind CSS **4.3.3** through the official Vite integration.
+- Astro **7.4.14**, statically generated.
+- Tailwind CSS **4.3.5** through the official Vite integration.
 - Cloudflare Worker + static assets; existing security headers and download proxy preserved.
 - English at `/`, Turkish at `/tr/`, with equivalent localized routes.
 - No shipped client-side JavaScript, analytics, trackers, ads, remote fonts or third-party scripts. The mobile menu, FAQ disclosures and illustrative product-preview selector use native HTML/CSS and keyboard-accessible controls.

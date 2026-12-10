@@ -83,7 +83,7 @@
             : [];
         const modernAssistantTurnKey = firstMessageId(last(modernAssistantUnits)?.getAttribute('data-chatgpt-search-message-ids'));
         const result = {
-            generationActive: [...document.querySelectorAll('button[data-testid="stop-button"],button[data-testid="stop-generating-button"],button[aria-label="Stop generating" i],button[aria-label="Stop streaming" i]')].some(isVisibleComposerAction) || modernGenerationActive,
+            generationActive: [...document.querySelectorAll('button[data-testid="stop-button"],button[data-testid="stop-generating-button"],button[aria-label="Stop generating" i],button[aria-label="Stop streaming" i],button[aria-label="Yanıtı durdur" i],button[aria-label="Oluşturmayı durdur" i]')].some(isVisibleComposerAction) || modernGenerationActive,
             userEpoch: modernTurnKey
                 || last(userMessages)?.getAttribute('data-message-id')
                 || last(userTurns)?.getAttribute('data-testid')
