@@ -1142,17 +1142,14 @@ ${FLAT_SIDEBAR} button[aria-haspopup="menu"].absolute + div.pointer-events-none 
     max-inline-size: 100% !important;
     min-inline-size: 0 !important;
   }
-  /* Keep the provider's history scroller, pagination and native buttons.
-     The first group's non-scrolling header reserves the strip; both groups
-     share one row even though the second lives in the scroller. */
-  ${FLAT_SHORTCUT_NAV} {
-    anchor-scope: --eq-first-shortcuts !important;
-  }
+  /* The second group reserves the row in the provider's scroll flow. Place
+     the first group in its left gutter without moving provider-owned nodes. */
   ${FLAT_SHORTCUT_NAV} > div:has(> [data-sidebar-nav-list] > div > [data-initial-home-action="new-chat"]) {
     position: relative !important;
     z-index: 2 !important;
-    block-size: 42px !important;
-    min-block-size: 42px !important;
+    block-size: 8px !important;
+    min-block-size: 8px !important;
+    flex-shrink: 0 !important;
     padding: 0 !important;
     overflow: visible !important;
   }
@@ -1167,19 +1164,18 @@ ${FLAT_SIDEBAR} button[aria-haspopup="menu"].absolute + div.pointer-events-none 
     box-sizing: border-box !important;
   }
   ${FLAT_SHORTCUT_NAV} ${FLAT_FIRST_LIST} {
-    anchor-name: --eq-first-shortcuts !important;
     position: absolute !important;
     inset-inline-start: 8px !important;
     inset-block-start: 8px !important;
     inline-size: max-content !important;
   }
   ${FLAT_SHORTCUT_NAV} ${FLAT_SECOND_LIST} {
-    position: fixed !important;
-    position-anchor: --eq-first-shortcuts !important;
-    inset-inline-start: calc(anchor(end) + 4px) !important;
-    inset-block-start: anchor(start) !important;
-    inline-size: max-content !important;
-    z-index: 3 !important;
+    position: sticky !important;
+    inset-block-start: 0 !important;
+    z-index: 1 !important;
+    padding-block-end: 4px !important;
+    padding-inline-start: 68px !important;
+    background: var(--eq-sidebar) !important;
   }
   ${FLAT_GROUP} :is([role="list"],[role="listitem"]) {
     display: flex !important;
