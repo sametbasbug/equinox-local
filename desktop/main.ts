@@ -21,6 +21,7 @@ import type { CompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
 import { openAssistantSession, restorableAssistantUrl, type SavedAssistantTab } from "./assistant-session.js";
 import { createEmbeddedChat, type EmbeddedChatLoadState } from "./embedded-chat.js";
+import { installContextMenu } from "./context-menu.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
 import type { NativeActivityHistory } from "./native-activity-history.js";
@@ -841,6 +842,7 @@ function createWindow(): void {
   });
   // Session is supplied explicitly; no external page or subframe may become a privileged host.
   const contents = window.webContents;
+  installContextMenu(window, contents, () => language === "tr" ? "tr" : "en");
   contents.setWindowOpenHandler(({ url }) => {
     void openExternal(url).catch(() => {});
     return { action: "deny" };

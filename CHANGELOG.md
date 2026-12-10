@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Restore native right-click edit menus in the desktop Control Center, Assistant tabs and provider sign-in fields, with localized cut, copy, paste, undo, redo, select-all and link-copy actions.
+
 - Preserve managed Job Object ownership for MSIX PowerShell 7 descendants using the Windows desktop-app process creation policy. Admit the suspended packaged shell to an exclusive kill-on-close job after package activation, rather than relying on inherited job membership.
 
 - Avoid slow Windows CIM port enumeration: inspect numeric TCP listeners directly, and resolve process names only for matching PIDs. Preserve the Windows Program Files roots across managed runtime startup so optional installed Git discovery works.
