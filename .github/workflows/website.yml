@@ -4,11 +4,19 @@ on:
   pull_request:
     paths:
       - "website/**"
+      - "!website/AGENTS.md"
+      - "!website/**/AGENTS.md"
+      - "!website/README.md"
+      - "!website/docs/**"
       - ".github/workflows/website.yml"
   push:
     branches: [main]
     paths:
       - "website/**"
+      - "!website/AGENTS.md"
+      - "!website/**/AGENTS.md"
+      - "!website/README.md"
+      - "!website/docs/**"
       - ".github/workflows/website.yml"
 
 permissions:
