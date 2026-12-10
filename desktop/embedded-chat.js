@@ -211,7 +211,7 @@ function permittedExternalLink(value) {
 // semantic class names; no provider action is replaced or programmatically invoked.
 // The genuine Work landing can deliberately omit the Chat transcript/home
 // markers. Its recognized app shell and Composer mode still share our chrome.
-const WORKSPACE_ROOT = 'html:root:is([data-equinox-sign-in-required],[data-equinox-surface],[data-equinox-workspace]:where(:has([data-app-shell-frame] #app-shell-sidebar):has([aria-label="Composer mode"])))';
+const WORKSPACE_ROOT = 'html:root:is([data-equinox-sign-in-required],[data-equinox-surface],[data-equinox-workspace]:where(:has([data-app-shell-frame] #app-shell-sidebar [data-sidebar-navigation-root])))';
 const STYLE = String.raw `
 ${WORKSPACE_ROOT} {
   --eq-canvas: #f8faff;
