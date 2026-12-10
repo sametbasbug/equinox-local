@@ -1,4 +1,4 @@
-import { buildGenericExecutionEnvironment } from "./equinox-local-generic-execution.js";
+import { prepareReadOnlyGit } from "./workspace-review.js";
 
 type RootDefinition = {name: string; root: string};
 type RootContext = {rootRealPath: string};
@@ -69,12 +69,8 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
 
         try {
           const context = await resolveProjectContext(projectId);
-          const env=buildGenericExecutionEnvironment({runtimeEnv:gitEnv,projectId,projectRoot:context.rootRealPath});
-          for(const key of Object.keys(env))if(/^GIT_/iu.test(key))delete env[key];
-          Object.assign(env,{GIT_OPTIONAL_LOCKS:"0",GIT_TERMINAL_PROMPT:"0",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:process.platform==="win32"?"NUL":"/dev/null",LC_ALL:"C"});
-          const runGit=(args:string[],maxBuffer=1024*1024)=>execFileImpl(gitPath,
-            ["--no-optional-locks","-c","core.fsmonitor=false","-c","core.untrackedCache=false","-c","submodule.recurse=false",...args],
-            {cwd:context.rootRealPath,timeout:15000,maxBuffer,windowsHide:true,env});
+          const run=await prepareReadOnlyGit({git:gitPath,root:context.rootRealPath,projectId,runtimeEnv:gitEnv,exec:execFileImpl,timeout:15000,defaultMaxBuffer:1024*1024});
+          const runGit=async(args:string[],maxBuffer=1024*1024)=>({stdout:await run(args,maxBuffer)});
           const gitResult = await runGit(["rev-parse","--show-toplevel"]);
           const gitRoot = await fsImpl.realpath(gitResult.stdout.trim());
 
@@ -84,7 +80,7 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
 
           const [branchResult, statusResult, originResult] = await Promise.all([
             runGit(["symbolic-ref","--quiet","--short","HEAD"]).catch(()=>({stdout:"DETACHED"})),
-            runGit(["status","--porcelain=v1","--untracked-files=all"],2*1024*1024),
+            runGit(["status","--porcelain=v1","--untracked-files=all","--ignore-submodules=all"],2*1024*1024),
             runGit(["remote","get-url","origin"]).catch(()=>({stdout:""})),
           ]);
 
