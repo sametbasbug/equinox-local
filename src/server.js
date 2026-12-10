@@ -1861,6 +1861,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         autoContinueController,
         freshChatResumeController,
         recoverySummary: async (task) => getTaskWorkRecovery(task),
+        getGoalTurnLimit: () => turnBudgetController.snapshot().autoContinueMaxHops,
         readWorkerResult: async (input) => {
             const task = await taskCapsuleStore.readInternal(input.task_id);
             if (!task.worker || task.status !== "active" || task.worker.revision !== input.expected_worker_revision ||
@@ -2375,7 +2376,11 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         return value;
     }
     async function getAssistantTaskSnapshot() {
-        const view = nativeChatChannel.current();
+        const visibleView = () => {
+            const views = nativeChatChannel.views().filter(view => view.viewVisible);
+            return views.length === 1 ? views[0] : null;
+        };
+        const view = visibleView();
         const identity = view?.viewVisible ? { browserContext: "native", browserInstanceId: view.instanceId,
             tabId: view.state.tabId, conversationId: view.state.conversationId, canonicalUrl: view.state.canonicalUrl } : null;
         const [matches, analytics] = await Promise.all([
@@ -2389,7 +2394,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             assistantTaskAnalytics(candidate.taskId).catch(() => null),
             assistantRecoveryHistory(candidate.taskId).catch(() => null),
         ]) : [null, null];
-        const current = nativeChatChannel.current();
+        const current = visibleView();
         // Recheck after asynchronous reads. Electron main also compares the
         // observed identity with the actual live provider route before rendering.
         const same = Boolean(identity && current?.viewVisible && current.instanceId === identity.browserInstanceId &&
@@ -2753,8 +2758,11 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 const child = await taskCapsuleStore.readInternal(childId);
                 if (child.status === "active")
                     await taskCapsuleStore.cancel(childId);
+                return true;
             }
-            catch { /* existing reservation owns the receipt */ }
+            catch {
+                return false;
+            }
         }
         async function unavailable(task, review, reason) {
             await save(task, { ...review, status: "unavailable", findings: reason });
@@ -2776,10 +2784,10 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 return "ready";
             if (same && review.status === "reserved")
                 return await unavailable(task, review, "Review was interrupted before a confirmed receipt; it will not be replayed.");
+            if (same && (review.status === "waiting" || review.status === "queued") && (Date.now() - Date.parse(review.startedAt) >= 10 * 60_000 || Date.parse(arm.expiresAt) <= Date.now() + 5000 || goal.deadline && Date.parse(goal.deadline) <= Date.now()))
+                return await unavailable(task, review, "Review timed out; no approval was recorded.");
             if (same && review.status === "waiting") {
                 childId = review.workerTaskId;
-                if (Date.now() - Date.parse(review.startedAt) >= 10 * 60_000 || Date.parse(arm.expiresAt) <= Date.now() + 5000 || goal.deadline && Date.parse(goal.deadline) <= Date.now())
-                    return await unavailable(task, review, "Review timed out; no approval was recorded.");
                 const child = await taskCapsuleStore.readInternal(childId);
                 if (child.status !== "active" || !child.worker?.reviewer || child.worker.parentTaskId !== taskId || child.chatBinding?.browserContext !== "native")
                     return await unavailable(task, review, "The saved reviewer is unavailable.");
@@ -2808,10 +2816,8 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 catch { /* findings remain valid */ }
                 return "wait";
             }
-            if (prior?.status === "waiting" || prior?.status === "reserved") {
-                if (prior.workerTaskId)
-                    await retire(prior.workerTaskId);
-            }
+            if (!same && prior && ["queued", "waiting", "reserved"].includes(prior.status) && prior.workerTaskId && !await retire(prior.workerTaskId))
+                return "wait";
             // Review the saved step evidence, not arbitrary chat history. If there is
             // a single explicitly referenced project, provide the existing safe Git
             // review's project-wide file inventory (never assert task attribution).
@@ -2823,7 +2829,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 return "wait";
             }
             let inventory = "";
-            if (projects.length === 1) {
+            if (projects.length === 1 && !(same && review.status === "queued")) {
                 try {
                     const diff = await workspaceReview.review({ projectId: projects[0] });
                     inventory = "\nProject-wide Git evidence (not task-attributed): " + projects[0] + "; base " + diff.base + "; HEAD " + diff.head + ".\n" + diff.files.slice(0, 12).map(row => row.path + " (" + row.status + ")").join("\n");
@@ -2839,14 +2845,15 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 return "wait";
             // Reservation precedes creation, wake or Send. A crash cannot trigger a
             // second review on the same saved turn.
-            task = await save(task, review);
             let children = (await taskCapsuleStore.listWorkers(taskId)).filter((item) => item.status === "active" && item.worker?.reviewer);
             let child = children[0] ? await taskCapsuleStore.readInternal(children[0].taskId) : null;
             if (child && (Boolean(child.admission?.lastUncertainBridge) || child.admission?.bridge?.status === "reserved" || child.worker.modelChoice !== task.goal.reviewerModel)) {
-                await retire(child.taskId);
+                if (!await retire(child.taskId))
+                    return "wait";
                 child = null;
             }
             const brief = ("Review this saved Goal step. Findings only: correctness, regressions, validation gaps, and recommended corrections. Do not change files or delegate. Return the review in your final reply, without finishing the Task Capsule; the parent makes changes. Start with BLOCKING: only when Goal must pause for a blocking finding.\nGoal: " + String(task.goal.objective).slice(0, 550) + "\nReported step evidence:\n" + evidence.slice(0, 850) + "\nReferences:\n" + refs.slice(0, 420) + inventory.slice(0, 500)).slice(0, 2400);
+            task = await save(task, { ...review, status: "reserved" });
             if (!child) {
                 const created = await taskCapsuleStore.requestWorker({ parentTaskId: taskId, expectedRevision: task.checkpointRevision, requestId: "goal-review-" + crypto.randomUUID().replace(/-/g, ""), title: "Goal Reviewer", brief, reviewer: true, ...(task.goal.reviewerModel ? { modelChoice: task.goal.reviewerModel } : {}) });
                 child = await taskCapsuleStore.readInternal(created.taskId);
@@ -2857,7 +2864,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 await retire(childId);
                 return "wait";
             }
-            await save(task, { ...review, workerTaskId: childId });
+            await save(task, { ...review, status: "reserved", workerTaskId: childId });
             if (child.chatBinding) {
                 // Only the retained sleeping/idle reviewer receives another step.
                 if (child.chatBinding.browserContext !== "native")
@@ -2885,6 +2892,15 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             return "wait";
         }
         catch (error) {
+            // Capacity errors are raised before a native send is reserved. They are
+            // safe to retry on the same saved child, unlike ambiguous delivery.
+            if (error?.code === "TASK_ADMISSION_QUEUED" && childId) {
+                const task = await live();
+                if (task && task.goal.review?.status === "reserved") {
+                    await save(task, { ...task.goal.review, status: "queued", workerTaskId: childId });
+                    return "wait";
+                }
+            }
             // Failure is not approval. Preserve only the known native preflight
             // phase, never raw provider data or arbitrary error text in the Goal.
             const message = error instanceof Error ? error.message : "";

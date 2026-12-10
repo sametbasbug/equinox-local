@@ -2716,7 +2716,7 @@ function renderGoal(prefix, task, editable = false) {
     if (detail) {
         const node = $("task-goal-review-status"), review = goal.review;
         node.hidden = !goal.reviewer;
-        node.textContent = goal.reviewer ? localizeUiText("Goal Reviewer") + " · " + localizeUiText({ reserved: "Starting review", waiting: "Review in progress", ready: "Review findings", unavailable: "Review unavailable", skipped: "Review skipped" }[review?.status] ?? "Enabled") + (review?.findings ? "\n" + review.findings : "") : "";
+        node.textContent = goal.reviewer ? localizeUiText("Goal Reviewer") + " · " + localizeUiText({ queued: "Waiting for a free chat slot", reserved: "Starting review", waiting: "Review in progress", ready: "Review findings", unavailable: "Review unavailable", skipped: "Review skipped" }[review?.status] ?? "Enabled") + (review?.findings ? "\n" + review.findings : "") : "";
     }
     const budget = $(prefix + "-budget");
     const metrics = [[String(goal.turns) + (goal.maxTurns ? " / " + goal.maxTurns : ""), "Additional turns"]];

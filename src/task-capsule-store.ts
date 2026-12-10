@@ -468,7 +468,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
   };
   const interruptGoalReview=(record:Capsule)=>{
     const goal=record.goal,review=goal?.review;
-    if(goal&&review&&["reserved","waiting"].includes(review.status))
+    if(goal&&review&&["queued","reserved","waiting"].includes(review.status))
       record.goal=normalizeGoal({...goal,revision:goal.revision+1,review:{...review,status:"unavailable",findings:"Review interrupted; no approval was recorded."}})!;
   };
   const clearContinuation = (record:Capsule,reason:string):boolean => {
@@ -538,10 +538,19 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(!parent||parent.worker||parent.status!=="active")
       throw admissionError("Worker requires an active parent task.","TASK_ADMISSION_BLOCKED");
   };
-  const queued=()=>activeRecords().filter(record=>record.admission?.status==="queued"&&(
+  // Only controllers actively attempting admission participate in FIFO. A
+  // hidden view or abandoned prepared handoff retains its saved intent, not
+  // an indefinite claim on the next slot. Polling renews this in-memory lease.
+  const admissionAttempts=new Map<string,number>();
+  const ADMISSION_LEASE_MS=10_000;
+  const queued=()=>{
+    const at=now();
+    for(const [id,attempt] of admissionAttempts)if(at-attempt>ADMISSION_LEASE_MS||records.get(id)?.admission?.status!=="queued")admissionAttempts.delete(id);
+    return activeRecords().filter(record=>admissionAttempts.has(record.taskId)&&record.admission?.status==="queued"&&(
     record.admission.queueReason==="continuation"&&record.continuation?.status==="armed"&&Date.parse(record.continuation.expiresAt)>now()||
     record.admission.queueReason==="fresh_resume"&&record.freshResume?.status==="prepared"))
     .sort((a,b)=>Date.parse(a.admission!.requestedAt)-Date.parse(b.admission!.requestedAt)||a.taskId.localeCompare(b.taskId));
+  };
   const chatKey=(binding:Binding)=>JSON.stringify([binding.browserContext,binding.browserInstanceId,binding.conversationId]);
   const slotKey=(record:Capsule)=>record.chatBinding&&record.freshResume?.status!=="creating"?chatKey(record.chatBinding):record.taskId;
   const checkConversationOwner=(record:Capsule,binding:Binding|null|undefined)=>{
@@ -578,7 +587,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     const occupied=occupiedChats(working);
     if(record.worker){
       const workers=activeRecords().filter(other=>other.worker&&other.taskId!==record.taskId&&occupied.has(slotKey(other)));
-      if(workers.length>=workerLimit())throw admissionError("Other workers are still working.","TASK_ADMISSION_BLOCKED");
+      if(workers.length>=workerLimit())throw admissionError("Other workers are still working.","TASK_ADMISSION_QUEUED");
     }
     if(!maximum)return;
     const sameChat=queueReason!=="fresh_resume"&&record.chatBinding&&working.has(chatKey(record.chatBinding));
@@ -589,10 +598,11 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(queueReason&&position<0){
       const admission=nextAdmission(record,"queued",undefined,queueReason);
       const last=line.at(-1)?.admission?.requestedAt;
-      if(last&&admission.requestedAt<=last)admission.requestedAt=iso(Date.parse(last)+1);
+      admission.requestedAt=iso(Math.max(now(),last?Date.parse(last)+1:0));
       const updated:Capsule={...record,admission,updatedAt:admission.updatedAt};
       await persist(updated);
     }
+    if(queueReason)admissionAttempts.set(record.taskId,now());
     throw admissionError("Waiting for a free chat slot.","TASK_ADMISSION_QUEUED");
   };
   const load = async () => {
@@ -756,7 +766,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
     if(goal.revision!==expectedGoalRevision)throw admissionError("Goal changed. Refresh first.",TASK_CAPSULE_ERROR_CODES.revisionConflict);
     assertDeliveryNotCommitted(record,"report goal");
-    const updated:Capsule={...record,goal:recordGoalReport(goal,record.checkpointRevision,{decision,next},now()),updatedAt:iso(now())};
+    const updated:Capsule={...record,goal:recordGoalReport(goal,record.checkpointRevision,{decision,next},now(),getGoalTurnLimit()),updatedAt:iso(now())};
     const cancelled=decision!=="continue"&&updated.continuation?.goalDirected&&clearContinuation(updated,"goal_report_changed");
     await persist(updated);if(cancelled)emitContinuationState(updated);
     return publicTask(updated);
@@ -1137,13 +1147,17 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if (record.status !== "active") throw new Error("Only active Task Capsules can arm Auto Continue.");
     target=normalizeContinuationTarget(target);
     assertWorkerParent(record);
+    const priorArm=record.continuation;
+    const mergeSteering=Boolean(goalDirected&&priorArm?.status==="armed"&&priorArm.steeringOnly&&!record.schedule?.last?.armId&&
+      priorArm.checkpointRevision===record.checkpointRevision&&exactTarget(record,target)&&
+      priorArm.target?.userEpoch===target?.userEpoch&&priorArm.target?.assistantTurnKey===target?.assistantTurnKey);
     if(expectedRevision!==undefined){
       if(record.checkpointRevision!==expectedRevision)throw revisionConflict(expectedRevision,record.checkpointRevision);
       const binding=record.chatBinding;
       if(!binding||!target||binding.browserContext!==target.browserContext||binding.browserInstanceId!==target.browserInstanceId||
           binding.tabId!==target.tabId||binding.conversationId!==target.conversationId||binding.canonicalUrl!==target.canonicalUrl)
         throw new Error("The saved task conversation binding changed before continuation was armed.");
-      if(record.continuation?.status==="armed")throw new Error("A continuation is already armed for this checkpoint.");
+      if(record.continuation?.status==="armed"&&!mergeSteering)throw new Error("A continuation is already armed for this checkpoint.");
     }
     if(record.humanInput||record.humanStep?.status==="open")throw new Error("Continuation is waiting for human input.");
     assertDeliveryNotCommitted(record,"arm Auto Continue");
@@ -1162,7 +1176,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     if(target&&record.chatBinding&&!exactTarget(record,target))throw new Error("Auto Continue target differs from the saved conversation.");
     if(record.worker)throw new Error("Worker messages require explicit local review; use the saved worker conversation.");
     if(goalDirected){
-      if(steeringOnly||!exactTarget(record,target)||record.continuation?.status==="armed")throw new Error("Goal continuation requires the exact saved conversation and an available continuation.");
+      if(steeringOnly||!exactTarget(record,target)||record.continuation?.status==="armed"&&!mergeSteering)throw new Error("Goal continuation requires the exact saved conversation and an available continuation.");
       assertGoalContinuation(record.goal,now(),getGoalTurnLimit());
     }
     checkConversationOwner(record,target);

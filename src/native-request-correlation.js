@@ -16,8 +16,11 @@ export function createNativeRequestCorrelation(now = Date.now) {
         for (const [id, entry] of entries)
             if (entry.expiresAt <= at)
                 entries.delete(id);
-        while (entries.size > MAX)
-            entries.delete(entries.keys().next().value);
+        while (entries.size > MAX) {
+            // Routine Assistant requests must not evict known reviewer evidence.
+            const ordinary = [...entries].find(([, entry]) => !entry.restricted);
+            entries.delete(ordinary?.[0] ?? entries.keys().next().value);
+        }
     }
     function observe(owner, input) {
         if (!Array.isArray(input) || input.length > 64)
@@ -47,7 +50,7 @@ export function createNativeRequestCorrelation(now = Date.now) {
                         && prior.worker === owner.worker && prior.reviewer === owner.reviewer;
                     const priorHasTurn = typeof prior.userEpoch === "string" && Boolean(prior.userEpoch)
                         && typeof prior.assistantTurnKey === "string" && Boolean(prior.assistantTurnKey)
-                        && Number.isSafeInteger(prior.generationStartedAtMs);
+                        && Number.isSafeInteger(prior.generationStartedAtMs) && Number(prior.generationStartedAtMs) > 0;
                     const sameTurn = !priorHasTurn || !hasTurnIdentity || (prior.userEpoch === owner.userEpoch
                         && prior.assistantTurnKey === owner.assistantTurnKey
                         && prior.generationStartedAtMs === owner.generationStartedAtMs);

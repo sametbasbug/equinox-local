@@ -3,7 +3,7 @@
 export type GoalDecision="continue"|"met"|"blocked"|"uncertain";
 export type GoalReview={
   checkpointRevision:number;turnKey:string;startedAt:string;
-  status:"reserved"|"waiting"|"ready"|"unavailable"|"skipped";
+  status:"queued"|"reserved"|"waiting"|"ready"|"unavailable"|"skipped";
   workerTaskId?:string;userEpoch?:string;findings?:string;
 };
 export type GoalState={
@@ -42,7 +42,7 @@ export function normalizeGoal(value:unknown):GoalState|undefined{
   if(g.review!==undefined){
     const r=g.review;
     if(g.reviewer!==true||!r||!integer(r.checkpointRevision,1,Number.MAX_SAFE_INTEGER)||!date(r.startedAt)||
-      !["reserved","waiting","ready","unavailable","skipped"].includes(r.status)||typeof r.turnKey!=="string"||!r.turnKey||r.turnKey.length>200||
+      !["queued","reserved","waiting","ready","unavailable","skipped"].includes(r.status)||typeof r.turnKey!=="string"||!r.turnKey||r.turnKey.length>200||
       r.workerTaskId!==undefined&&!/^task-[a-z0-9-]{6,80}$/u.test(r.workerTaskId)||
       r.userEpoch!==undefined&&(typeof r.userEpoch!=="string"||!r.userEpoch||r.userEpoch.length>200)||
       r.status==="waiting"&&(!r.workerTaskId||!r.userEpoch))throw new Error("Invalid goal review.");
@@ -79,9 +79,9 @@ export function createGoal(input:{objective:unknown;reviewer?:boolean;reviewerMo
 export function goalExhausted(g:GoalState,now:number,turnLimit=Infinity){
   return (g.deadline!==undefined&&now>=Date.parse(g.deadline))||g.turns>=Math.min(g.maxTurns??Infinity,turnLimit);
 }
-export function recordGoalReport(g:GoalState,checkpointRevision:number,input:{decision:GoalDecision;next:unknown},now:number):GoalState{
+export function recordGoalReport(g:GoalState,checkpointRevision:number,input:{decision:GoalDecision;next:unknown},now:number,turnLimit=Infinity):GoalState{
   if(g.pendingDelivery||!["running","paused","exhausted"].includes(g.status))throw new Error("Goal cannot accept a report in its current state.");
-  const status=input.decision==="continue"?(goalExhausted(g,now)?"exhausted":g.status==="running"?"running":"paused"):input.decision==="met"?"reached":"paused";
+  const status=input.decision==="continue"?(goalExhausted(g,now,turnLimit)?"exhausted":g.status==="running"?"running":"paused"):input.decision==="met"?"reached":"paused";
   return normalizeGoal({...g,revision:bump(g),status,report:{checkpointRevision,...input,savedAt:new Date(now).toISOString()}})!;
 }
 export function goalAction(g:GoalState,action:"pause"|"resume"|"stop",now:number,turnLimit=Infinity):GoalState{
