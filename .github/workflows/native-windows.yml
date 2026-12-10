@@ -21,13 +21,13 @@ jobs:
       security-events: write
       actions: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6.1.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-      - uses: github/codeql-action/init@v4.39.6
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: github.event.repository.private == false
         with:
           languages: c-cpp,csharp
@@ -50,5 +50,5 @@ jobs:
       - name: Compile Windows Guardian
         shell: pwsh
         run: dotnet build native/windows/EquinoxLocal.Guardian/EquinoxLocal.Guardian.csproj -c Release -r win-x64 -p:Platform=x64
-      - uses: github/codeql-action/analyze@v4.39.6
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: github.event.repository.private == false
