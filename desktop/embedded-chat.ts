@@ -1145,9 +1145,17 @@ ${FLAT_SIDEBAR} button[aria-haspopup="menu"].absolute + div.pointer-events-none 
     position: sticky !important;
     inset-block-start: 0 !important;
     z-index: 1 !important;
+    flex-wrap: wrap !important;
     padding-block-end: 4px !important;
-    padding-inline-start: 68px !important;
+    padding-inline: 2px !important;
     background: var(--eq-sidebar) !important;
+  }
+  /* Reserve two slots for the native header controls on the first line
+     only. Later lines start at the same edge as the header controls. */
+  ${FLAT_SHORTCUT_NAV} ${FLAT_SECOND_LIST}::before {
+    content: "" !important;
+    flex: 0 0 60px !important;
+    block-size: 30px !important;
   }
   ${FLAT_GROUP} :is([role="list"],[role="listitem"]) {
     display: flex !important;
