@@ -58,7 +58,8 @@ const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const TX = /^main-[a-f0-9]{32}$/u;
 const RETRYABLE = new Set(["EACCES", "EBUSY", "EPERM", "ENOTEMPTY"]);
 
-function normal(api: typeof path.win32, a: string, b: string, platform: string): boolean {
+function normal(api: typeof path.win32, a: unknown, b: unknown, platform: string): boolean {
+  if(typeof a!=="string"||typeof b!=="string"||!api.isAbsolute(a)||!api.isAbsolute(b))return false;
   const first = api.normalize(a);
   const second = api.normalize(b);
   return platform === "win32" ? first.toLowerCase() === second.toLowerCase() : first === second;
@@ -175,8 +176,8 @@ export async function pruneVerifiedMainLargeStorage({
   // arbitrary ambient runtimes, the active pinned versions or other apps.
   if (installation.gitPath &&
       normal(api, installation.gitPath, contract.gitPath, platform) &&
-      normal(api, installation.nodePath!, contract.nodePath, platform) &&
-      normal(api, installation.npmPath!, contract.npmPath, platform)) {
+      normal(api, installation.nodePath, contract.nodePath, platform) &&
+      normal(api, installation.npmPath, contract.npmPath, platform)) {
     for (const component of [contract.git, contract.node]) {
       await prune(api.join(contract.toolchainRoot, component.component), "toolchains",
         (name) => /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/u.test(name),
@@ -230,7 +231,10 @@ export async function pruneDisenrolledWindowsMainLargeStorage({
       catch (error) { if ((error as NodeJS.ErrnoException)?.code === "ENOENT") continue; throw error; }
       throw new Error("Main install or repair remains active; native retirement is not safe.");
     }
-    try { await fsImpl.lstat(api.join(install, ".stable-repair-backup")); }
+    try {
+      await fsImpl.lstat(api.join(install, ".stable-repair-backup"));
+      throw new Error("Stable repair remains active; native retirement is not safe.");
+    }
     catch (error) { if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error; }
     // An explicit source of truth on every delete prevents pruning after a
     // concurrent updater switches the current stable release.

@@ -47,22 +47,22 @@ function updated(value:SteeringState|undefined,items:SteeringItem[]):SteeringSta
   return {revision,items};
 }
 export function enqueueSteering(value:SteeringState|undefined,text:unknown,id:string,at:string):SteeringState{
-  if(!validText(text))throw new Error("Steering text must contain 1–1200 characters.");
+  if(!validText(text))throw Object.assign(new Error("Steering text must contain 1–1200 characters."),{statusCode:400});
   const items=value?.items.map(item=>({...item}))??[];
-  if(items.filter(i=>i.status==="queued").length>=8||pendingChars(items)+text.length>MAX_PENDING_CHARS)throw new Error("The steering queue is full. Deliver or cancel pending instructions first.");
+  if(items.filter(i=>i.status==="queued").length>=8||pendingChars(items)+text.length>MAX_PENDING_CHARS)throw Object.assign(new Error("The steering queue is full. Deliver or cancel pending instructions first."),{statusCode:409});
   // Keep bounded terminal history without evicting queued or reserved items.
   while(items.length>=MAX_ITEMS){
-    const index=items.findIndex(i=>i.status==="sent"||i.status==="cancelled"||i.status==="ambiguous");
-    if(index<0)throw new Error("The steering queue is full.");
+    const index=items.findIndex(i=>i.status==="sent"||i.status==="cancelled"||(i.status==="ambiguous"&&i.acknowledgedAt!==undefined));
+    if(index<0)throw Object.assign(new Error("The steering queue is full."),{statusCode:409});
     items.splice(index,1);
   }
   items.push({id,text,status:"queued",queuedAt:at});
   return updated(value,items);
 }
 export function cancelSteering(value:SteeringState|undefined,id:string,at:string):SteeringState{
-  if(!value)throw new Error("No steering queue exists.");
+  if(!value)throw Object.assign(new Error("No steering queue exists."),{statusCode:409});
   const item=value.items.find(i=>i.id===id);
-  if(item?.status!=="queued")throw new Error("The steering item changed; refresh before responding.");
+  if(item?.status!=="queued")throw Object.assign(new Error("The steering item changed; refresh before responding."),{statusCode:409});
   return updated(value,value.items.map(i=>i.id===id?{...i,status:"cancelled",settledAt:at}:{...i}));
 }
 export function reserveSteering(value:SteeringState|undefined,id:string):SteeringState|undefined{

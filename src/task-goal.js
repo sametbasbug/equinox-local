@@ -27,7 +27,7 @@ export function normalizeGoal(value) {
     if (g.review !== undefined) {
         const r = g.review;
         if (g.reviewer !== true || !r || !integer(r.checkpointRevision, 1, Number.MAX_SAFE_INTEGER) || !date(r.startedAt) ||
-            !["reserved", "waiting", "ready", "unavailable", "skipped"].includes(r.status) || typeof r.turnKey !== "string" || !r.turnKey || r.turnKey.length > 200 ||
+            !["queued", "reserved", "waiting", "ready", "unavailable", "skipped"].includes(r.status) || typeof r.turnKey !== "string" || !r.turnKey || r.turnKey.length > 200 ||
             r.workerTaskId !== undefined && !/^task-[a-z0-9-]{6,80}$/u.test(r.workerTaskId) ||
             r.userEpoch !== undefined && (typeof r.userEpoch !== "string" || !r.userEpoch || r.userEpoch.length > 200) ||
             r.status === "waiting" && (!r.workerTaskId || !r.userEpoch))
@@ -43,7 +43,7 @@ export function normalizeGoal(value) {
             !date(r.savedAt) || (r.consumed !== undefined && typeof r.consumed !== "boolean"))
             throw new Error("Goal report is invalid.");
         const next = text(r.next, 800, "Goal next work", r.decision !== "continue");
-        report = { ...r, next };
+        report = { checkpointRevision: r.checkpointRevision, decision: r.decision, next, savedAt: r.savedAt, ...(r.consumed !== undefined ? { consumed: r.consumed } : {}) };
     }
     if (g.pendingDelivery !== undefined && (!/^cont-[a-z0-9-]{6,80}$/u.test(g.pendingDelivery) || status !== "running"))
         throw new Error("Goal delivery reservation is invalid.");
@@ -68,17 +68,17 @@ export function createGoal(input, now, revision = 1) {
 export function goalExhausted(g, now, turnLimit = Infinity) {
     return (g.deadline !== undefined && now >= Date.parse(g.deadline)) || g.turns >= Math.min(g.maxTurns ?? Infinity, turnLimit);
 }
-export function recordGoalReport(g, checkpointRevision, input, now) {
+export function recordGoalReport(g, checkpointRevision, input, now, turnLimit = Infinity) {
     if (g.pendingDelivery || !["running", "paused", "exhausted"].includes(g.status))
-        throw new Error("Goal cannot accept a report in its current state.");
-    const status = input.decision === "continue" ? (goalExhausted(g, now) ? "exhausted" : g.status === "running" ? "running" : "paused") : input.decision === "met" ? "reached" : "paused";
+        throw Object.assign(new Error("Goal cannot accept a report in its current state."), { statusCode: 409 });
+    const status = input.decision === "continue" ? (goalExhausted(g, now, turnLimit) ? "exhausted" : g.status === "running" ? "running" : "paused") : input.decision === "met" ? "reached" : "paused";
     return normalizeGoal({ ...g, revision: bump(g), status, report: { checkpointRevision, ...input, savedAt: new Date(now).toISOString() } });
 }
 export function goalAction(g, action, now, turnLimit = Infinity) {
     if (g.pendingDelivery)
-        throw new Error("A goal delivery is still in progress.");
+        throw Object.assign(new Error("A goal delivery is still in progress."), { statusCode: 409 });
     if (["reached", "stopped"].includes(g.status))
-        throw new Error("Goal is terminal.");
+        throw Object.assign(new Error("Goal is terminal."), { statusCode: 409 });
     let status;
     if (action === "stop")
         status = "stopped";
@@ -86,7 +86,7 @@ export function goalAction(g, action, now, turnLimit = Infinity) {
         status = "paused";
     else if (action === "resume") {
         if (goalExhausted(g, now, turnLimit))
-            throw new Error("Goal budget is exhausted.");
+            throw Object.assign(new Error("Goal budget is exhausted."), { statusCode: 409 });
         status = "running";
     }
     else
@@ -95,7 +95,7 @@ export function goalAction(g, action, now, turnLimit = Infinity) {
 }
 export function assertGoalContinuation(g, now, turnLimit) {
     if (!g || g.status !== "running" || goalExhausted(g, now, turnLimit) || g.pendingDelivery)
-        throw new Error("Goal continuation is paused, stopped or out of budget.");
+        throw Object.assign(new Error("Goal continuation is paused, stopped or out of budget."), { statusCode: 409 });
 }
 export function reserveGoalContinuation(g, continuationId, now, turnLimit) {
     assertGoalContinuation(g, now, turnLimit);

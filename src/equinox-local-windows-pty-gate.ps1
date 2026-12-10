@@ -1,3 +1,5 @@
+$previousErrorActionPreference = $ErrorActionPreference
+$previousProgressPreference = $ProgressPreference
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -40,6 +42,9 @@ try {
     if ($arguments.Count -ne 2 -or $arguments[0] -ne '-NoLogo' -or $arguments[1] -ne '-NoProfile') {
         throw 'Unsupported Windows PTY shell flags.'
     }
+    Remove-Item Env:EQUINOX_LOCAL_OWNED_PTY_SPEC, Env:EQUINOX_LOCAL_PTY_READY_MARKER -ErrorAction SilentlyContinue
+    $ErrorActionPreference = $previousErrorActionPreference
+    $ProgressPreference = $previousProgressPreference
     [Console]::Out.WriteLine($readyMarker)
     [Console]::Out.Flush()
 } catch {

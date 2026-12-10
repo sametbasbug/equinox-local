@@ -608,11 +608,13 @@ export function decorateNativeToolActivity(update, generation) {
                     }
                 reconcileGroups();
             }
-        }, take() {
+        }, take(expectedPath) {
+            if (disposed || !sameRoute() || normalizePath(expectedPath) !== normalizePath(location.pathname))
+                return null;
             const items = [...pending.entries()].slice(0, 32);
             for (const [key] of items)
                 pending.delete(key);
-            return JSON.stringify({ pathname: location.pathname, items: items.map(([, item]) => item), recording,
+            return JSON.stringify({ pathname: normalizePath(location.pathname), items: items.map(([, item]) => item), recording,
                 observed: accepted, owned: [...entries.values()].filter(e => e.owner && e.signature).length,
                 retained: retained.size });
         }, refresh(pathname, nextLanguage, nextGeneration, nextRecording) {

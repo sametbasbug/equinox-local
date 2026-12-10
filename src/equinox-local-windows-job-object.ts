@@ -33,6 +33,7 @@ type NativeGateOptions = {fileExists?: typeof existsSync};
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const MAX_STDERR_CHARS = 16_384;
+const MAX_RESPONSE_CHARS = 64 * 1024;
 function defaultHelperLaunchSpec() {
   const override = String(process.env.EQUINOX_WINDOWS_JOB_OBJECT_HELPER_PATH ?? "").trim();
   if (override) return Object.freeze({ command: override, args: Object.freeze([]) });
@@ -147,16 +148,31 @@ export async function createWindowsJobObjectLease({
   });
 
   const waitReady = new Promise<JobHelperResponse>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Windows Job Object helper readiness timed out. ${stderr}`.trim())), timeoutMs);
+    const timer = setTimeout(() => {
+      pending.delete("__ready__");
+      reject(new Error(`Windows Job Object helper readiness timed out. ${stderr}`.trim()));
+    }, timeoutMs);
     timer.unref?.();
     pending.set("__ready__", { resolve, reject, timer });
   });
 
+  child.stdout?.setEncoding("utf8");
+  const failOutput = () => {
+    closed = true;
+    stdoutBuffer = "";
+    failAll(new Error("Windows Job Object helper response exceeds the protocol limit."));
+    try { child.kill(); } catch { /* close() still verifies ownership cleanup. */ }
+  };
   child.stdout?.on("data", (chunk) => {
+    if (closed && !closing) return;
     stdoutBuffer += String(chunk ?? "");
     while (true) {
       const newline = stdoutBuffer.indexOf("\n");
-      if (newline < 0) break;
+      if (newline < 0) {
+        if (stdoutBuffer.length > MAX_RESPONSE_CHARS) failOutput();
+        break;
+      }
+      if (newline > MAX_RESPONSE_CHARS) { failOutput(); break; }
       const line = stdoutBuffer.slice(0, newline).trim();
       stdoutBuffer = stdoutBuffer.slice(newline + 1);
       if (!line) continue;

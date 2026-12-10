@@ -10,7 +10,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     refresh: (pathname: string, language: "en" | "tr", generation: number, recording: boolean) => boolean;
     restore: (input: unknown) => void;
     updateProcessStatus:(input:unknown)=>void;
-    take: () => string;
+    take: (expectedPath: string) => string | null;
     discardPending: (clearRestored?:boolean) => void;
     inspect: () => {frames: number; candidates: number; requests: number; replies: number; accepted: number}}};
   if (world.__equinoxRunTimeline && world.__equinoxRunTimeline.generation > generation) return;
@@ -440,10 +440,11 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       for(const [key,e] of retained)if(e.fromDisk){detach(e);retained.delete(key);}
       reconcileGroups();
     }
-  },take(){
+  },take(expectedPath:string){
+    if(disposed||!sameRoute()||normalizePath(expectedPath)!==normalizePath(location.pathname))return null;
     const items=[...pending.entries()].slice(0,32);
     for(const [key] of items)pending.delete(key);
-    return JSON.stringify({pathname:location.pathname,items:items.map(([,item])=>item),recording,
+    return JSON.stringify({pathname:normalizePath(location.pathname),items:items.map(([,item])=>item),recording,
       observed:accepted,owned:[...entries.values()].filter(e=>e.owner&&e.signature).length,
       retained:retained.size});
   },refresh(pathname,nextLanguage,nextGeneration,nextRecording) {

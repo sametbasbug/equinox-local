@@ -12,6 +12,8 @@ const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const TX = /^main-[a-f0-9]{32}$/u;
 const RETRYABLE = new Set(["EACCES", "EBUSY", "EPERM", "ENOTEMPTY"]);
 function normal(api, a, b, platform) {
+    if (typeof a !== "string" || typeof b !== "string" || !api.isAbsolute(a) || !api.isAbsolute(b))
+        return false;
     const first = api.normalize(a);
     const second = api.normalize(b);
     return platform === "win32" ? first.toLowerCase() === second.toLowerCase() : first === second;
@@ -185,6 +187,7 @@ export async function pruneDisenrolledWindowsMainLargeStorage({ installation, ru
         }
         try {
             await fsImpl.lstat(api.join(install, ".stable-repair-backup"));
+            throw new Error("Stable repair remains active; native retirement is not safe.");
         }
         catch (error) {
             if (error?.code !== "ENOENT")

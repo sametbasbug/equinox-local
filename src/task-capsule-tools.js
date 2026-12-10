@@ -1,5 +1,5 @@
 import { goalExhausted } from "./task-goal.js";
-export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep, controlWorker, readWorkerResult, recoverySummary } = {}) {
+export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep, controlWorker, readWorkerResult, recoverySummary, getGoalTurnLimit = () => Infinity } = {}) {
     if (typeof registerRawTool !== "function" || !z || !store || !autoContinueController || !freshChatResumeController)
         throw new Error("Task Capsule tool registration dependencies are missing.");
     const referenceSchema = z.object({
@@ -94,12 +94,13 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         annotations: { title: "Save task checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     }, async (input) => {
         const { auto_continue, view, ...snapshot } = input;
-        if (auto_continue && !snapshot.next?.length)
+        const effectiveNext = snapshot.next ?? (snapshot.mode === "delta" && snapshot.task_id ? (await store.read(snapshot.task_id)).next : undefined);
+        if (auto_continue && !effectiveNext?.length)
             throw new Error("Auto Continue requires remaining work in next.");
         const task = await store.checkpoint({ ...snapshot, taskId: snapshot.task_id });
         const bound = await autoContinueController.captureBinding(task.taskId, snapshot.chat_context);
         const goalTask = bound;
-        const goalDirected = Boolean(goalTask.goal?.status === "running" && !goalExhausted(goalTask.goal, Date.now()) && snapshot.next?.length);
+        const goalDirected = Boolean(goalTask.goal?.status === "running" && !goalExhausted(goalTask.goal, Date.now(), getGoalTurnLimit()) && goalTask.next?.length);
         if (!auto_continue && !goalDirected)
             return jsonResult(projectView(bound, view));
         try {

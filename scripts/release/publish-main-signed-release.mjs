@@ -36,7 +36,8 @@ async function hashFile(file,max=1024*1024*1024){
 
 export async function inspectMainSignedRelease({sourceSha,archiveDir,signedDir}){
  if(!SHA.test(sourceSha)||!path.isAbsolute(archiveDir)||!path.isAbsolute(signedDir))throw Error('Exact signed Main SHA and absolute paths required.');
- const names=expected(sourceSha);
+ const names=expected(sourceSha).sort();
+ if(JSON.stringify((await fs.readdir(archiveDir)).sort())!==JSON.stringify(names))throw Error('Native Main set must contain exactly eight expected artifacts.');
  const pointerName=`equinox-local-main-${sourceSha}.install-pointer.json`;
  const signedFiles=(await fs.readdir(signedDir)).sort();
  const expectedSigned=[pointerName];

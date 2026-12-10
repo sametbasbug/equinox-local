@@ -367,7 +367,8 @@ export function createEquinoxBrowserBridge({
   }
 
   function armPartialLineTimer(state:Connection|null):void {
-    if (!state || state.closed || state.partialLineTimer || state.lineBytes === 0) return;
+    if (!state || state.closed || state.lineBytes === 0) return;
+    clearPartialLineTimer(state);
     state.partialLineTimer = setTimeout(() => {
       state.partialLineTimer = null;
       clearConnection(state, "native host partial line timed out");

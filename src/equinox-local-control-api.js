@@ -16,7 +16,7 @@ const REPAIR_RECIPE_ID_SET = new Set(REPAIR_RECIPE_IDS);
 // counters, but it does not grant a broader action to the renderer.
 const CONTROL_CENTER_BACKGROUND_REFRESH_PATHS = new Set([
     "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/connector-refresh",
-    "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
+    "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs", "/api/v1/turn-budget", "/api/v1/plugins",
     "/api/v1/integrations/peekaboo", "/api/v1/integrations/telegram",
     "/api/v1/files/import-settings", "/api/v1/integrations/telegram/pair",
     "/api/v1/integrations/http-profiles", "/api/v1/config", "/api/v1/update",
@@ -1170,7 +1170,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
             (method === "GET" ? body !== undefined : typeof body !== "string" || Buffer.byteLength(body, "utf8") > MAX_REQUEST_BYTES)) {
             throw badRequest("Invalid desktop operation arguments.");
         }
-        if (!(backgroundRefresh && CONTROL_CENTER_BACKGROUND_REFRESH_PATHS.has(route)))
+        if (!(backgroundRefresh && (CONTROL_CENTER_BACKGROUND_REFRESH_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))))
             state.requestCount += 1;
         let response;
         const readBody = async () => {

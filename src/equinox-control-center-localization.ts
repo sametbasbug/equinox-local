@@ -280,6 +280,7 @@ const TR_UI = Object.freeze({
   "Reviewer model (optional)": "Denetçi modeli (isteğe bağlı)",
   "Enter the exact model name shown in ChatGPT.": "ChatGPT menüsünde görünen model adını girin.",
   "Review step evidence in a separate Assistant tab. The reviewer may run commands and tests, but does not author changes.": "Adımın kanıtlarını ayrı Asistan sekmesinde incele. Denetçi komut ve test çalıştırabilir, ancak değişiklik yazmaz.",
+  "Waiting for a free chat slot": "Boş sohbet slotu bekleniyor",
   "Starting review": "İnceleme başlatılıyor",
   "Review in progress": "İnceleme sürüyor",
   "Review findings": "İnceleme bulguları",

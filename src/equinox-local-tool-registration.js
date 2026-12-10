@@ -18,7 +18,17 @@ function createGuardedInvocation({ name, config, handler, options, exposeToMcp, 
             }
         }
         if (exposeToMcp) {
-            await noteManagedAgentCommand();
+            try {
+                await noteManagedAgentCommand();
+                // Recording the first-use milestone yields to the event loop.
+                // Recheck Emergency Stop before dispatching a mutation.
+                if (options.pauseGuard !== false && config.annotations?.readOnlyHint !== true) {
+                    agentControl.assertMutationAllowed(name);
+                }
+            }
+            catch (error) {
+                return errorResult(error);
+            }
         }
         return beforeHandler(args, handler);
     };
@@ -43,7 +53,7 @@ export function normalizeInvocationOutcome(result, operation, input) {
     const suffix = split < 0 ? "" : original.slice(split);
     let info = null;
     let payload = null;
-    if (body.length <= 115_000) {
+    if (body.length < 980_000) {
         try {
             const v = JSON.parse(body);
             if (v && typeof v === "object" && !Array.isArray(v))

@@ -1,6 +1,7 @@
 import { execFile as execFileCallback } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isCanonicalNormalPath } from "./equinox-local-safe-file.js";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { equinoxLocalGitExecutionEnvironment } from "./equinox-local-toolchain-contract.js";
@@ -157,7 +158,7 @@ async function fetchGithubJson(url:string,{fetchImpl=globalThis.fetch}:FetchOpti
 export async function inspectCanonicalMainCheckout(sourceRoot:string,{fsImpl=fs,execFileImpl=execFile,gitPath="git"}:CheckoutOptions = {}):Promise<CheckoutResult> {
   const resolvedRoot = path.resolve(sourceRoot);
   const [stat, realRoot] = await Promise.all([fsImpl.lstat(resolvedRoot), fsImpl.realpath(resolvedRoot)]);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || realRoot !== resolvedRoot) {
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !await isCanonicalNormalPath(resolvedRoot,realRoot,fsImpl)) {
     return { eligible: false, state: "unsupported", reason: "The source checkout root is not a canonical normal directory." };
   }
 
@@ -167,7 +168,7 @@ export async function inspectCanonicalMainCheckout(sourceRoot:string,{fsImpl=fs,
   } catch {
     return { eligible: false, state: "unsupported", reason: "The active source directory is not a Git checkout." };
   }
-  if (path.resolve(topLevel) !== resolvedRoot) {
+  if (!await isCanonicalNormalPath(path.resolve(topLevel),realRoot,fsImpl)) {
     return { eligible: false, state: "unsupported", reason: "The active source directory is not the checkout root." };
   }
 
@@ -199,7 +200,7 @@ export async function inspectCanonicalMainCheckout(sourceRoot:string,{fsImpl=fs,
     return { eligible: false, state: "dirty", currentSha, branch, remoteCanonical: true, dirty: true, reason: "The source checkout has uncommitted changes." };
   }
 
-  return { eligible: true, state: "ready", sourceRoot: resolvedRoot, currentSha, branch, remoteCanonical: true, dirty: false, reason: null };
+  return { eligible: true, state: "ready", sourceRoot: realRoot, currentSha, branch, remoteCanonical: true, dirty: false, reason: null };
 }
 
 function summarizeCompareCommit(commit:unknown):Summary|null {
@@ -282,7 +283,7 @@ export function createEquinoxLocalMainUpdateDiscovery({
     try {
       local = await inspectCanonicalMainCheckout(sourceRoot, { fsImpl, execFileImpl, gitPath });
     } catch (error) {
-      state = Object.freeze({ ...state, checkedAt: currentTime.toISOString(), cacheExpiresAt: null, state: "unsupported", lastError: null, reason: boundedMessage(error instanceof Error ? error.message : error) });
+      state = Object.freeze({ ...state, checkedAt: currentTime.toISOString(), cacheExpiresAt: null, state: "unsupported", currentSha: null, targetSha: null, behindBy: null, aheadBy: null, dirty: null, remoteCanonical: null, summaries: Object.freeze([]), lastError: null, reason: boundedMessage(error instanceof Error ? error.message : error) });
       return state;
     }
 

@@ -30,6 +30,16 @@ const WINDOWS_TARGETS = Object.freeze(["win32-arm64", "win32-x64"]);
 const ALL_TARGETS = Object.freeze([...EQUINOX_LOCAL_SUPPORTED_RELEASE_TARGETS]);
 
 const SHARED_NATIVE_PATHS = Object.freeze([
+  "app/",
+  "desktop/",
+  "package.json",
+  "package-lock.json",
+  "THIRD_PARTY_NOTICES.md",
+  "licenses/chat-on-steroids.txt",
+  "scripts/release/package-desktop-shell.mjs",
+  "scripts/release/production-node-modules.mjs",
+  "src/equinox-local-control-routes.mjs",
+  "src/equinox-local-desktop-bundle.js",
   "scripts/release/package-managed-release.mjs",
   "src/equinox-local-platform.js",
   "src/equinox-local-release-runtime-contract.js",
@@ -43,7 +53,7 @@ const SHARED_NATIVE_ADMISSION_PATHS = Object.freeze([
   "src/equinox-local-main-native-admission.js",
 ]);
 const DARWIN_NATIVE_PATHS = Object.freeze([
-  "app/",
+  "scripts/release/package-macos-desktop.mjs",
   "native/macos/",
   "src/equinox-local-native-app.js",
   "src/equinox-local-native-app-host.js",
@@ -51,6 +61,14 @@ const DARWIN_NATIVE_PATHS = Object.freeze([
 ]);
 const WINDOWS_NATIVE_PATHS = Object.freeze([
   "native/windows/",
+  "src/equinox-local-windows-clipboard.ps1",
+  "src/equinox-local-windows-desktop.ps1",
+  "src/equinox-local-windows-private-state.ps1",
+  "src/equinox-local-windows-process-gate.ps1",
+  "src/equinox-local-windows-pty-gate.ps1",
+  "src/equinox-local-windows-runtime-gate.mjs",
+  "src/equinox-local-windows-runtime-supervisor.js",
+  "src/equinox-local-windows-release-zip.ps1",
   "scripts/release/package-managed-release-windows.mjs",
   "scripts/release/windows-managed-zip.ps1",
   "src/equinox-local-windows-stable-shell.js",

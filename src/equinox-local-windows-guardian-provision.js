@@ -31,15 +31,25 @@ async function normalFile(file, fsImpl) {
 }
 async function digestFile(file, fsImpl) {
     // Use the opened handle rather than reopening a path for each read.
-    const handle = await fsImpl.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const before = await normalFile(file, fsImpl);
+    const handle = await fsImpl.open(file, process.platform === "win32" ? fsConstants.O_RDONLY : fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
     try {
         const opened = await handle.stat();
-        if (!opened.isFile() || opened.size < 1024 || opened.size > MAX_GUARDIAN_SIZE) {
+        if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size || opened.size < 1024 || opened.size > MAX_GUARDIAN_SIZE) {
             throw new Error("Windows Guardian changed during integrity inspection.");
         }
         const hash = createHash("sha256");
-        for await (const chunk of handle.createReadStream())
-            hash.update(chunk);
+        const buffer = Buffer.allocUnsafe(Math.min(1024 * 1024, opened.size));
+        let offset = 0;
+        while (offset < opened.size) {
+            const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, opened.size - offset), offset);
+            if (!bytesRead)
+                throw new Error("Windows Guardian ended during hashing.");
+            hash.update(buffer.subarray(0, bytesRead));
+            offset += bytesRead;
+        }
+        if ((await handle.stat()).size !== opened.size)
+            throw new Error("Windows Guardian changed size during hashing.");
         return Object.freeze({ sha256: hash.digest("hex"), size: opened.size });
     }
     finally {

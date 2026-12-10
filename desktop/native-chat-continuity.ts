@@ -329,7 +329,7 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
           // identical data on every existing continuity tick.
           if(safe.length&&(!lastPromotedDelivery||lastPromotedDelivery.signature!==signature||Date.now()-lastPromotedDelivery.at>=5000)){
             const applied=await contents.executeJavaScriptInIsolatedWorld(1002,[{code:
-              "Boolean(location.origin==='https://chatgpt.com'&&location.pathname==="+JSON.stringify(new URL(state.canonicalUrl).pathname)+
+              "Boolean(location.origin==='https://chatgpt.com'&&location.pathname.replace(/\\/+$/u,'')==="+JSON.stringify(new URL(state.canonicalUrl).pathname)+
               "&&window.__equinoxRunTimeline&&(window.__equinoxRunTimeline.updateProcessStatus("+JSON.stringify(safe)+"),true))"}]).catch(()=>false);
             if(applied===true)lastPromotedDelivery={signature,at:Date.now()};
           }

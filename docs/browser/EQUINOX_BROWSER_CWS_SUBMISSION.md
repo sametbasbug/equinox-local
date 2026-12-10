@@ -3,10 +3,10 @@
 ## Existing Store item
 
 - Item: **Equinox Browser**, Unlisted, extension ID `npdneefcobilfkjlihghjgjnknenhfoj` (do not create a new listing).
-- Current source review candidate: **`1.3.7`**. Confirm the actual approved live version and review status in the authorized Store dashboard; source version is not evidence of Store approval.
+- Current source review candidate: **`1.3.8`**. Confirm the actual approved live version and review status in the authorized Store dashboard; source version is not evidence of Store approval.
 - Source: canonical public `extension/`; reproducible ZIP: `npm run browser:package` after review-branch merge, from the exact reviewed commit.
 - Retain manifest public `key` (same permanent ID), current seven permissions and limited `https://chatgpt.com/*` passive content script, and Native Messaging protocol v1. No new host permissions or remote code.
-- Final package contains only allowlisted runtime files, no test credentials, transcripts or fixture data. Verify manifest version `1.3.7` and pinned extension ID with the packaging command. This maintenance candidate repairs native-message framing, same-origin frame hit testing, Turkish generation-stop detection and local public-progress retention. Permissions and extension identity are unchanged. Native Messaging v1 negotiates optional fragmentation with updated hosts; older peers remain compatible within Chrome’s frame limit.
+- Final package contains only allowlisted runtime files, no test credentials, transcripts or fixture data. Verify manifest version `1.3.8` and pinned extension ID with the packaging command. This maintenance candidate repairs explicit native-port disconnect recovery and aligns full-page screenshot limits with the host. It retains the preceding framing, same-origin frame hit testing, Turkish generation-stop detection and public-progress fixes. Permissions and extension identity are unchanged. Native Messaging v1 negotiates optional fragmentation with updated hosts; older peers remain compatible within Chrome’s frame limit.
 
 ## Reviewer instructions
 
@@ -18,7 +18,7 @@ The ChatGPT continuity content script on `chatgpt.com` observes bounded generati
 
 1. Review source and package identity; automated tests have been retired. Keep security analysis and Chrome Web Store publication requirements.
 2. From exact public `main`, run `npm run browser:package`. Check the ZIP SHA-256, manifest version, runtime-file allowlist, unchanged permissions and stable extension ID.
-3. The maintainer opens the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole), selects the existing item, uploads `equinox-browser-1.3.7.zip` and checks the warnings, privacy declarations and reviewer instructions.
+3. The maintainer opens the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole), selects the existing item, uploads `equinox-browser-1.3.8.zip` and checks the warnings, privacy declarations and reviewer instructions.
 4. The maintainer explicitly submits for review and confirms the submitted/in-review status. Preserve Unlisted visibility.
 5. After approval, verify the published version and its Native Messaging bridge with the current signed Main host. Store submission, approval and signed Local publication are distinct steps.
 

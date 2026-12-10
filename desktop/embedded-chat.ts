@@ -2574,7 +2574,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     if (update) {
       const recording=history?.status().enabled===true&&history.status().available;
       const activityCode = "(" + decorateNativeToolActivity.toString() + ")(" + JSON.stringify({pathname:update.pathname,language:update.language,recording}) + "," + revision + ");"
-        + (recording ? "if(location.pathname===" + JSON.stringify(update.pathname) + "){window.__equinoxRunTimeline?.restore(" + JSON.stringify(history!.read(update.pathname)) + ");}" : "");
+        + (recording ? "if(location.pathname.replace(/\\/+$/u,'')===" + JSON.stringify(update.pathname.replace(/\/+$/u,"")) + "){window.__equinoxRunTimeline?.restore(" + JSON.stringify(history!.read(update.pathname)) + ");}" : "");
       activityReady = providerContents.executeJavaScriptInIsolatedWorld(1002, [{code:activityCode}]).then(() => true, () => false);
     }
     if (diagnoseActivity && update) {
@@ -2804,15 +2804,14 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   let historyBusy=false;
   let historyDiagnostic={polls:0,observed:0,owned:0,retained:0,queued:0,recording:false,errors:0,progressHook:0,progressPublic:0,progressSaved:0,progressRestored:0};
   const historyTimer=setInterval(async()=>{
-    if(historyBusy||!chatVisible||disposed||!history?.status().enabled||!history.status().available||
+    if(historyBusy||disposed||!history?.status().enabled||!history.status().available||
        providerContents.isDestroyed()||!isChatGPTOrigin(providerContents.getURL()))return;
     historyBusy=true;
-    const pathname=new URL(providerContents.getURL()).pathname;
+    const pathname=new URL(providerContents.getURL()).pathname.replace(/\/+$/u,"")||"/";
     const epoch=history.epoch();
     try{
-      const reply=await providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:"window.__equinoxRunTimeline?.take() ?? null"}]) as unknown;
-      if(disposed || providerContents.isDestroyed())return;
-      if(diagnoseActivity)try{
+      const reply=await providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:"window.__equinoxRunTimeline?.take("+JSON.stringify(pathname)+") ?? null"}]) as unknown;
+      if(diagnoseActivity&&!disposed&&!providerContents.isDestroyed())try{
         const raw=await providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:'document.documentElement?.getAttribute("data-equinox-progress-counts") ?? null'}]) as unknown;
         if(typeof raw==="string"&&raw.length<=40){
           const values=JSON.parse(raw);
@@ -2823,7 +2822,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       }catch{/* optional counters only */}
       if(typeof reply!=="string"||reply.length>10_000_000)return;
       const value=JSON.parse(reply) as {pathname?:unknown;items?:unknown;recording?:unknown;observed?:unknown;owned?:unknown;retained?:unknown};
-      if(!disposed&&!providerContents.isDestroyed()&&value?.pathname===pathname&&isChatGPTOrigin(providerContents.getURL())&&new URL(providerContents.getURL()).pathname===pathname){
+      if(value?.pathname===pathname){
         if(diagnoseActivity){
           const count=(n:unknown)=>Number.isSafeInteger(n)&&Number(n)>=0&&Number(n)<=10000?Number(n):0;
           historyDiagnostic={...historyDiagnostic,polls:Math.min(10000,historyDiagnostic.polls+1),observed:count(value.observed),

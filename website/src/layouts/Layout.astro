@@ -45,7 +45,7 @@ const nav = [{label: t.product, href: `${home}#capabilities`}, {label: t.browser
     <main id="main"><slot /></main>
     <footer class="site-footer">
       <div class="shell footer-main">
-        <div><a href={home} class="brand"><img src="/assets/equinox-browser.png" width="38" height="38" alt="" /><span>equinox<span class="brand-local">local</span></span></a><p>{t.footer}</p><a class="ecosystem-link" href="https://equinox.sametbasbug.dev/">{t.ecosystem}<Icon name="external" size={15} /></a></div>
+        <div><a href={home} class="brand" aria-label="Equinox Local"><img src="/assets/equinox-browser.png" width="38" height="38" alt="" /><span>equinox<span class="brand-local">local</span></span></a><p>{t.footer}</p><a class="ecosystem-link" href="https://equinox.sametbasbug.dev/">{t.ecosystem}<Icon name="external" size={15} /></a></div>
         <div class="footer-column"><span>Equinox Local</span><a href={pathFor(lang, 'install')}>{t.install}</a><a href={pathFor(lang, 'browser')}>Equinox Browser</a><a href={github}>{t.source}<Icon name="external" size={13} /></a></div>
         <div class="footer-column"><span>{t.docs}</span><a href={pathFor(lang, 'security')}>{t.security}</a><a href={pathFor(lang, 'privacy')}>{t.privacy}</a><a href={pathFor(lang, 'contact')}>{t.contact}</a></div>
       </div>

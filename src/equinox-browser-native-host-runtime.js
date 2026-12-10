@@ -2,7 +2,7 @@ import net from "node:net";
 import { browserPipeNonce, browserPipeProof, matchesBrowserPipeProof, isBrowserPipeNonce, readBrowserPipeSession } from "./equinox-browser-ipc-auth.js";
 export const MAX_NATIVE_MESSAGE_BYTES = 64 * 1024 * 1024;
 export const MAX_BRIDGE_LINE_BYTES = 72 * 1024 * 1024;
-export const MAX_OUTBOUND_QUEUE_MESSAGES = 100;
+export const MAX_OUTBOUND_QUEUE_MESSAGES = 256;
 export const MAX_OUTBOUND_QUEUE_BYTES = 72 * 1024 * 1024;
 // Chrome permits at most 1 MiB per host-to-extension frame. The logical
 // message budget remains unchanged; base64 fragments need 4/3 wire overhead.
@@ -148,14 +148,9 @@ export function createEquinoxBrowserNativeHostRuntime({ bridgeEndpoint = null, s
             failClosed("bridge-message-too-large", { length: bytes });
             return false;
         }
-        while (outboundQueue.length >= maxOutboundQueueMessages ||
-            outboundQueueBytes + bytes > maxOutboundQueueBytes) {
-            const dropped = front ? outboundQueue.pop() : outboundQueue.shift();
-            if (!dropped)
-                break;
-            outboundQueueBytes -= dropped.bytes;
-        }
-        if (outboundQueueBytes + bytes > maxOutboundQueueBytes) {
+        if (outboundQueue.length >= maxOutboundQueueMessages || outboundQueueBytes + bytes > maxOutboundQueueBytes) {
+            // Never discard an earlier frame: partial responses cannot be recovered
+            // by the receiving bridge. Close explicitly on bounded queue overflow.
             failClosed("bridge-queue-overflow", { queuedBytes: outboundQueueBytes, lineBytes: bytes });
             return false;
         }
@@ -174,8 +169,10 @@ export function createEquinoxBrowserNativeHostRuntime({ bridgeEndpoint = null, s
         }
         if (!connected || !socket || socket.destroyed || socketBackpressured)
             return false;
-        if (!socket.write(line))
+        if (!socket.write(line)) {
             socketBackpressured = true;
+            input.pause?.();
+        }
         return true;
     }
     function sendSocket(message) {
@@ -192,6 +189,7 @@ export function createEquinoxBrowserNativeHostRuntime({ bridgeEndpoint = null, s
             outboundQueueBytes -= queued.bytes;
             if (!socket.write(queued.line)) {
                 socketBackpressured = true;
+                input.pause?.();
                 break;
             }
         }
@@ -272,6 +270,8 @@ export function createEquinoxBrowserNativeHostRuntime({ bridgeEndpoint = null, s
                 queueSocketLine(line, { front: true });
         }
         flushQueue();
+        if (!closing && !socketBackpressured)
+            input.resume?.();
     }
     async function connectBridge() {
         if (closing || connecting || connected || (socket && !socket.destroyed))
@@ -314,6 +314,8 @@ export function createEquinoxBrowserNativeHostRuntime({ bridgeEndpoint = null, s
                 return;
             socketBackpressured = false;
             flushQueue();
+            if (!closing && !socketBackpressured)
+                input.resume?.();
         });
         nextSocket.on("error", (error) => {
             if (!closing)
@@ -333,6 +335,8 @@ export function createEquinoxBrowserNativeHostRuntime({ bridgeEndpoint = null, s
                 socketLineChunks = [];
                 socketLineBytes = 0;
                 publishConnection(false);
+                if (!closing)
+                    input.resume?.();
             }
             scheduleBridgeReconnect();
         });

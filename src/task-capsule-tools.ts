@@ -85,6 +85,7 @@ type RegistrationOptions = {
   controlWorker: (input:ToolInputs["task_worker_control"])=>Promise<unknown>;
   readWorkerResult:(input:ToolInputs["task_worker_result"])=>Promise<unknown>;
   recoverySummary?:(task:unknown)=>Promise<unknown>;
+  getGoalTurnLimit?:()=>number;
   registerRawTool?: RegisterRawTool | undefined;
   z?: typeof zod | undefined;
   store?: Store | undefined;
@@ -92,7 +93,7 @@ type RegistrationOptions = {
   freshChatResumeController?: FreshChatResumeController | undefined;
 };
 
-export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep, controlWorker, readWorkerResult,recoverySummary }:RegistrationOptions = {} as RegistrationOptions):void {
+export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContinueController, freshChatResumeController, requestHumanStep, controlWorker, readWorkerResult,recoverySummary,getGoalTurnLimit=()=>Infinity }:RegistrationOptions = {} as RegistrationOptions):void {
   if (typeof registerRawTool !== "function" || !z || !store || !autoContinueController || !freshChatResumeController) throw new Error("Task Capsule tool registration dependencies are missing.");
   const referenceSchema = z.object({
     type: z.enum(["project", "branch", "commit", "file", "url", "note"]),
@@ -178,11 +179,12 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
     annotations: { title: "Save task checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async (input) => {
     const {auto_continue,view, ...snapshot} = input;
-    if (auto_continue && !snapshot.next?.length) throw new Error("Auto Continue requires remaining work in next.");
+    const effectiveNext=snapshot.next??(snapshot.mode==="delta"&&snapshot.task_id?(await store.read(snapshot.task_id) as {next?:string[]}).next:undefined);
+    if (auto_continue && !effectiveNext?.length) throw new Error("Auto Continue requires remaining work in next.");
     const task = await store.checkpoint({ ...snapshot, taskId: snapshot.task_id });
     const bound = await autoContinueController.captureBinding(task.taskId, snapshot.chat_context);
-    const goalTask=bound as {goal?:GoalState;checkpointRevision:number};
-    const goalDirected=Boolean(goalTask.goal?.status==="running"&&!goalExhausted(goalTask.goal,Date.now())&&snapshot.next?.length);
+    const goalTask=bound as {goal?:GoalState;checkpointRevision:number;next?:string[]};
+    const goalDirected=Boolean(goalTask.goal?.status==="running"&&!goalExhausted(goalTask.goal,Date.now(),getGoalTurnLimit())&&goalTask.next?.length);
     if(!auto_continue&&!goalDirected)return jsonResult(projectView(bound,view));
     try {
       return jsonResult(continuationFirst(projectView(await autoContinueController.armBound({taskId:task.taskId,ttlMinutes:15,...(goalDirected?{goalDirected,expectedRevision:goalTask.checkpointRevision}:{}),...(snapshot.chat_context ? {preferredContext:snapshot.chat_context} : {})}),view)));

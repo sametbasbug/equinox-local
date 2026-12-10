@@ -2709,7 +2709,7 @@ function renderGoal(prefix:string,task:UiRemoteData,editable=false){
   if(detail){
     const node=$("task-goal-review-status"),review=goal.review;
     node.hidden=!goal.reviewer;
-    node.textContent=goal.reviewer?localizeUiText("Goal Reviewer")+" · "+localizeUiText(({reserved:"Starting review",waiting:"Review in progress",ready:"Review findings",unavailable:"Review unavailable",skipped:"Review skipped"} as Record<string,string>)[review?.status]??"Enabled")+(review?.findings?"\n"+review.findings:""):"";
+    node.textContent=goal.reviewer?localizeUiText("Goal Reviewer")+" · "+localizeUiText(({queued:"Waiting for a free chat slot",reserved:"Starting review",waiting:"Review in progress",ready:"Review findings",unavailable:"Review unavailable",skipped:"Review skipped"} as Record<string,string>)[review?.status]??"Enabled")+(review?.findings?"\n"+review.findings:""):"";
   }
   const budget=$(prefix+"-budget");
   const metrics=[[String(goal.turns)+(goal.maxTurns?" / "+goal.maxTurns:""),"Additional turns"]];
@@ -3239,7 +3239,7 @@ function replaceTaskInState(task: UiRemoteData) {
 }
 
 function currentTaskRecord() {
-  return state.tasks.find((task: UiRemoteData) => task.taskId === state.selectedTaskId);
+  return state.tasks.find((task: UiRemoteData) => task.taskId === state.selectedTaskId && Array.isArray(task.completed));
 }
 
 function showTaskDetail(open: boolean) {
@@ -3373,7 +3373,9 @@ function renderTasks() {
   $("task-draft-panel").hidden = !state.taskDraftDirty;
   $("task-discard-draft").disabled = state.taskBusy;
   setText("task-draft-note", !current
-    ? "This task is no longer in the list. You can copy your draft or switch to another task."
+    ? state.tasks.some((entry:UiRemoteData)=>entry.taskId===task.taskId)
+      ? "The selected task could not be loaded."
+      : "This task is no longer in the list. You can copy your draft or switch to another task."
     : revisionChanged
       ? "A newer checkpoint is available. Copy any edits you want to keep, then discard the draft to load the latest checkpoint."
       : current.status !== "active"
@@ -3405,7 +3407,7 @@ function renderTasks() {
     $("task-references-input").value = formatTaskReferences(task.references);
   }
 
-  const editable = current?.status === "active" && !state.taskBusy && !recovery?.blocking && saved.admission?.bridge?.status!=="reserved" && saved.continuation?.status!=="delivering";
+  const editable = current?.status === "active" && Array.isArray(current.completed) && !state.taskBusy && !recovery?.blocking && saved.admission?.bridge?.status!=="reserved" && saved.continuation?.status!=="delivering";
   for (const id of ["task-title-input", "task-objective-input", "task-completed-input", "task-next-input", "task-references-input"]) $(id).readOnly = !editable;
   $("task-save-button").disabled = !editable || revisionChanged;
   $("task-complete-button").disabled = !editable || state.taskDraftDirty;
@@ -3413,16 +3415,16 @@ function renderTasks() {
   if(current?.worker){$("task-title-input").readOnly=true;$("task-objective-input").readOnly=true;}
   const deletable = saved.status === "completed" || saved.status === "cancelled";
   $("task-delete-button").hidden = !deletable;
-  $("task-delete-button").disabled = state.taskBusy || state.taskDraftDirty || !deletable;
+  $("task-delete-button").disabled = !current || state.taskBusy || state.taskDraftDirty || !deletable;
   $("task-cancel-continuation-button").disabled = !editable || saved.continuation?.status !== "armed";
-  $("task-cancel-fresh-resume-button").disabled = state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "prepared";
-  $("task-abandon-fresh-resume-button").disabled = state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "ambiguous";
+  $("task-cancel-fresh-resume-button").disabled = !current || state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "prepared";
+  $("task-abandon-fresh-resume-button").disabled = !current || state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "ambiguous";
   $("task-readonly-note").hidden = task.status === "active";
 }
 
 async function selectTask(taskId: UiRemoteData) {
   if (state.taskBusy || !/^task-[a-z0-9-]{6,80}$/u.test(String(taskId || ""))) return;
-  if (state.selectedTaskId === taskId) { showTaskDetail(true); return; }
+  if (state.selectedTaskId === taskId && currentTaskRecord()) { showTaskDetail(true); return; }
   if (state.taskDraftDirty) {
     const choice = await chooseDraftAction("Save edits to this task before opening another task?", "Save and switch",
       !$("task-save-button").disabled);
@@ -4661,7 +4663,7 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
       state.revision = config.revision;
     }
     state.activity = Array.isArray(activity.events) ? activity.events : [];
-    reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
+    await reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
     state.onboarding = onboarding || null;
     if (initialTelegramRead) state.telegram = (await initialTelegramRead)?.telegram || null;
     if (!state.browserSettingsDirty) state.browserDraft = null;
@@ -4744,14 +4746,29 @@ function autoRefreshAllowed(live = false) {
     && (!state.refreshAllBusy || (live && (startupDetailsPending || startupUpdatePending)));
 }
 
-function reconcileLiveTasks(nextTasks: UiRemoteData, readGeneration: number) {
+async function reconcileLiveTasks(nextTasks: UiRemoteData, readGeneration: number) {
   if (state.taskBusy || readGeneration !== state.taskReadGeneration || !Array.isArray(nextTasks)) return;
-  state.tasks = clone(nextTasks);
-  if (state.taskDraftDirty) return;
-  if (!currentTaskRecord()) {
-    state.selectedTaskId = state.tasks.find((task: UiRemoteData) => task.status === "active")?.taskId || state.tasks[0]?.taskId || null;
+  const previous=currentTaskRecord();
+  const selected=nextTasks.find((task:UiRemoteData)=>task.taskId===state.selectedTaskId)
+    ??(state.taskDraftDirty?null:nextTasks.find((task:UiRemoteData)=>task.status==="active")??nextTasks[0]??null);
+  let detail:UiRemoteData=null;
+  if(selected){
+    // Only the selected capsule carries editable text. Never treat a summary
+    // as an editable checkpoint or overwrite a dirty human draft.
+    if(previous?.taskId===selected.taskId&&Array.isArray(previous.completed)&&previous.updatedAt===selected.updatedAt&&previous.checkpointRevision===selected.checkpointRevision)detail=previous;
+    else {
+      const result=await requestJson(`/api/v1/tasks/${encodeURIComponent(selected.taskId)}`,{backgroundRefresh:true}).catch(()=>null);
+      if(result?.task?.taskId===selected.taskId)detail=result.task;
+    }
   }
-  state.taskDraft = state.selectedTaskId ? clone(currentTaskRecord()) : null;
+  if(state.taskBusy||readGeneration!==state.taskReadGeneration)return;
+  state.tasks=clone(nextTasks);
+  if(detail){const index=state.tasks.findIndex((task:UiRemoteData)=>task.taskId===detail.taskId);if(index>=0)state.tasks[index]=clone(detail);}
+  if(state.taskDraftDirty)return;
+  state.selectedTaskId=selected?.taskId??null;
+  // A failed detail refresh is not a deletion. Keep the displayed draft
+  // read-only until its full current record can be fetched again.
+  state.taskDraft=detail?clone(detail):state.taskDraft?.taskId===selected?.taskId?state.taskDraft:null;
 }
 
 async function refreshLiveState() {
@@ -4792,7 +4809,7 @@ async function refreshLiveState() {
       };
     }
     if (activity?.events) state.activity = activity.events;
-    if (tasks?.tasks) reconcileLiveTasks(tasks.tasks, taskReadGeneration);
+    if (tasks?.tasks) await reconcileLiveTasks(tasks.tasks, taskReadGeneration);
     if (onboarding) state.onboarding = onboarding;
     renderDashboard();
     if (state.activeSection === "setup" || state.activeSection === "dashboard") renderOnboarding();
@@ -5776,7 +5793,7 @@ async function toggleAgentControl() {
     if (activity?.events) state.activity = activity.events;
     const taskReadGeneration = state.taskReadGeneration;
     const tasks = await requestJson("/api/v1/tasks").catch(() => null);
-    reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
+    await reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
   } catch (error) {
     showError(error);
   } finally {

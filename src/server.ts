@@ -606,7 +606,7 @@ async function factoryUpdateStatus() {
   const current = factoryUpdatePending && Date.now()-factoryUpdateRequestedAt < 5*60_000;
   try {
     const git = async (...args:string[]) => (await execFile("/usr/bin/git",["-C",factoryCheckout,...args],{timeout:6000,maxBuffer:1024*1024})).stdout.trim();
-    const plist = async (key:string) => (await execFile("/usr/bin/plutil",["-extract",key,"raw",path.join(factoryApp,"Contents","Info.plist")],{timeout:5000,maxBuffer:16384})).stdout.trim();
+    const plist = async (key:string) => (await execFile("/usr/bin/plutil",["-extract",key,"raw","-o","-",path.join(factoryApp,"Contents","Info.plist")],{timeout:5000,maxBuffer:16384})).stdout.trim();
     const [targetSha,branch,dirty,repositoryRoot,role,installedSha] = await Promise.all([
       git("rev-parse","HEAD"),git("branch","--show-current"),git("status","--porcelain=v1","--untracked-files=all"),
       git("rev-parse","--show-toplevel"),plist("EquinoxLocalRuntimeRole"),plist("EquinoxLocalSourceSha"),
@@ -2185,11 +2185,11 @@ async function updateManagedTaskAdmission(taskId:string,body:RuntimeBoundary){
     if(task.checkpointRevision!==body.expectedRevision||(task.admission?.revision??0)!==body.expectedAdmissionRevision)
       throw Object.assign(new Error("The saved task or admission changed. Refresh first."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
     if(body.action==="start"){
-      if(!task.worker||task.chatBinding)throw new Error("Only an unbound worker can start from Tasks.");
+      if(!task.worker||task.chatBinding)throw Object.assign(new Error("Only an unbound worker can start from Tasks."),{statusCode:409});
       const result=await startManagedTaskChat({taskId,checkpointRevision:task.checkpointRevision,expectedAdmissionRevision:body.expectedAdmissionRevision},true);
       return {task:await taskCapsuleStore.read(taskId),started:result.confirmed===true};
     }
-    if(!task.worker||!task.chatBinding)throw new Error("Only a bound worker can sleep.");
+    if(!task.worker||!task.chatBinding)throw Object.assign(new Error("Only a bound worker can sleep."),{statusCode:409});
     if(body.action==="sleep"&&task.admission?.status!=="sleeping"){
       const binding=task.chatBinding;
       if(binding.browserContext==="native"){
@@ -2197,10 +2197,10 @@ async function updateManagedTaskAdmission(taskId:string,body:RuntimeBoundary){
       }else{
         const context=continuityBridge.snapshot()?.contexts?.[binding.browserContext];
         if(!context?.ready||(context.extension?.instanceId||context.host?.instanceId)!==binding.browserInstanceId)
-          throw new Error("The worker conversation must be available before it can sleep.");
+          throw Object.assign(new Error("The worker conversation must be available before it can sleep."),{statusCode:409});
         const observed=await continuityBridge.call("continuation.inspect",{tabId:binding.tabId},{context:binding.browserContext,timeoutMs:3000}) as RuntimeBoundary;
         if(observed?.generationActive!==false||observed.tabId!==binding.tabId||observed.conversationId!==binding.conversationId||observed.canonicalUrl!==binding.canonicalUrl)
-          throw new Error("The worker conversation is working or its identity changed.");
+          throw Object.assign(new Error("The worker conversation is working or its identity changed."),{statusCode:409});
       }
     }
     const updated=await taskCapsuleStore.sleepWorker({taskId,expectedRevision:body.expectedRevision,expectedAdmissionRevision:body.expectedAdmissionRevision,
@@ -2290,6 +2290,7 @@ registerTaskCapsuleTools({
   autoContinueController,
   freshChatResumeController,
   recoverySummary:async task=>getTaskWorkRecovery(task),
+  getGoalTurnLimit:()=>turnBudgetController.snapshot().autoContinueMaxHops,
   readWorkerResult:async (input:RuntimeBoundary)=>{
     const task=await taskCapsuleStore.readInternal(input.task_id);
     if(!task.worker||task.status!=="active"||task.worker.revision!==input.expected_worker_revision||
@@ -2803,7 +2804,11 @@ async function assistantRecoveryHistory(taskId:string){
   return value;
 }
 async function getAssistantTaskSnapshot(){
-  const view=nativeChatChannel.current();
+  const visibleView=()=>{
+    const views=nativeChatChannel.views().filter(view=>view.viewVisible);
+    return views.length===1?views[0]:null;
+  };
+  const view=visibleView();
   const identity=view?.viewVisible?{browserContext:"native",browserInstanceId:view.instanceId,
     tabId:view.state.tabId,conversationId:view.state.conversationId,canonicalUrl:view.state.canonicalUrl}:null;
   const [matches,analytics]=await Promise.all([
@@ -2817,7 +2822,7 @@ async function getAssistantTaskSnapshot(){
     assistantTaskAnalytics(candidate.taskId).catch(()=>null),
     assistantRecoveryHistory(candidate.taskId).catch(()=>null),
   ]):[null,null];
-  const current=nativeChatChannel.current();
+  const current=visibleView();
   // Recheck after asynchronous reads. Electron main also compares the
   // observed identity with the actual live provider route before rendering.
   const same=Boolean(identity&&current?.viewVisible&&current.instanceId===identity.browserInstanceId&&
@@ -3129,8 +3134,19 @@ const applyUpdateForControlCenter = async () => withMutationLocks(["local-update
 });
 
 async function workspaceReviewGitPath():Promise<string|null>{
-  if(equinoxLocalInstallation.gitPath)return equinoxLocalInstallation.gitPath;
-  if(platform==="darwin")return "/usr/bin/git";
+  const installedGit=equinoxLocalInstallation.gitPath;
+  if(installedGit&&(platform!=="darwin"||installedGit!=="/usr/bin/git"))return installedGit;
+  if(platform==="darwin"){
+    // The system git shim prompts to install CLT when no developer tools exist.
+    // Resolve the selected developer directory without invoking that shim.
+    try{
+      const selected=(await execFile("/usr/bin/xcode-select",["-p"],{timeout:3000,maxBuffer:8192})).stdout.trim();
+      if(!path.isAbsolute(selected))return null;
+      const git=path.join(selected,"usr","bin","git");
+      await fs.access(git,fsConstants.X_OK);
+      return git;
+    }catch{return null;}
+  }
   if(platform!=="win32")return null;
   const candidates=new Set<string>();
   for(const root of [process.env.ProgramW6432,process.env.ProgramFiles,process.env["ProgramFiles(x86)"],process.env.LOCALAPPDATA]){
@@ -3174,7 +3190,7 @@ async function prepareGoalReview(taskId:string,continuationId:string):Promise<"w
     return taskCapsuleStore.updateGoalReview({taskId,expectedRevision:task.checkpointRevision,expectedGoalRevision:task.goal.revision,continuationId,review});
   }
   async function retire(childId:string){
-    try{const child=await taskCapsuleStore.readInternal(childId);if(child.status==="active")await taskCapsuleStore.cancel(childId);}catch{/* existing reservation owns the receipt */}
+    try{const child=await taskCapsuleStore.readInternal(childId);if(child.status==="active")await taskCapsuleStore.cancel(childId);return true;}catch{return false;}
   }
   async function unavailable(task:RuntimeBoundary,review:RuntimeBoundary,reason:string){
     await save(task,{...review,status:"unavailable",findings:reason});
@@ -3190,10 +3206,10 @@ async function prepareGoalReview(taskId:string,continuationId:string):Promise<"w
     const review=same?prior:{checkpointRevision:task.checkpointRevision,turnKey,startedAt:new Date().toISOString(),status:"reserved"};
     if(same&&["ready","skipped","unavailable"].includes(review.status))return "ready";
     if(same&&review.status==="reserved")return await unavailable(task,review,"Review was interrupted before a confirmed receipt; it will not be replayed.");
+    if(same&&(review.status==="waiting"||review.status==="queued")&&(Date.now()-Date.parse(review.startedAt)>=10*60_000||Date.parse(arm.expiresAt)<=Date.now()+5000||goal.deadline&&Date.parse(goal.deadline)<=Date.now()))
+      return await unavailable(task,review,"Review timed out; no approval was recorded.");
     if(same&&review.status==="waiting"){
       childId=review.workerTaskId;
-      if(Date.now()-Date.parse(review.startedAt)>=10*60_000||Date.parse(arm.expiresAt)<=Date.now()+5000||goal.deadline&&Date.parse(goal.deadline)<=Date.now())
-        return await unavailable(task,review,"Review timed out; no approval was recorded.");
       const child=await taskCapsuleStore.readInternal(childId!);
       if(child.status!=="active"||!child.worker?.reviewer||child.worker.parentTaskId!==taskId||child.chatBinding?.browserContext!=="native")return await unavailable(task,review,"The saved reviewer is unavailable.");
       let result:RuntimeBoundary;
@@ -3207,9 +3223,7 @@ async function prepareGoalReview(taskId:string,continuationId:string):Promise<"w
       try{await updateManagedTaskAdmission(childId!,{action:"sleep",expectedRevision:child.checkpointRevision,expectedAdmissionRevision:child.admission?.revision??0});}catch{/* findings remain valid */}
       return "wait";
     }
-    if(prior?.status==="waiting"||prior?.status==="reserved"){
-      if(prior.workerTaskId)await retire(prior.workerTaskId);
-    }
+    if(!same&&prior&&["queued","waiting","reserved"].includes(prior.status)&&prior.workerTaskId&&!await retire(prior.workerTaskId))return "wait";
     // Review the saved step evidence, not arbitrary chat history. If there is
     // a single explicitly referenced project, provide the existing safe Git
     // review's project-wide file inventory (never assert task attribution).
@@ -3228,20 +3242,21 @@ async function prepareGoalReview(taskId:string,continuationId:string):Promise<"w
     task=await live();if(!task)return "wait";
     // Reservation precedes creation, wake or Send. A crash cannot trigger a
     // second review on the same saved turn.
-    task=await save(task,review);
     let children=(await taskCapsuleStore.listWorkers(taskId)).filter((item:RuntimeBoundary)=>item.status==="active"&&item.worker?.reviewer);
     let child=children[0]?await taskCapsuleStore.readInternal(children[0].taskId):null;
     if(child&&(Boolean(child.admission?.lastUncertainBridge)||child.admission?.bridge?.status==="reserved"||child.worker.modelChoice!==task.goal.reviewerModel)){
-      await retire(child.taskId);child=null;
+      if(!await retire(child.taskId))return "wait";
+      child=null;
     }
     const brief=("Review this saved Goal step. Findings only: correctness, regressions, validation gaps, and recommended corrections. Do not change files or delegate. Return the review in your final reply, without finishing the Task Capsule; the parent makes changes. Start with BLOCKING: only when Goal must pause for a blocking finding.\nGoal: "+String(task.goal.objective).slice(0,550)+"\nReported step evidence:\n"+evidence.slice(0,850)+"\nReferences:\n"+refs.slice(0,420)+inventory.slice(0,500)).slice(0,2400);
+    task=await save(task,{...review,status:"reserved"});
     if(!child){
       const created=await taskCapsuleStore.requestWorker({parentTaskId:taskId,expectedRevision:task.checkpointRevision,requestId:"goal-review-"+crypto.randomUUID().replace(/-/g,""),title:"Goal Reviewer",brief,reviewer:true,...(task.goal.reviewerModel?{modelChoice:task.goal.reviewerModel}:{})});
       child=await taskCapsuleStore.readInternal(created.taskId);
     }
     childId=child.taskId;
     task=await live();if(!task){await retire(childId!);return "wait";}
-    await save(task,{...review,workerTaskId:childId});
+    await save(task,{...review,status:"reserved",workerTaskId:childId});
     if(child.chatBinding){
       // Only the retained sleeping/idle reviewer receives another step.
       if(child.chatBinding.browserContext!=="native")throw new Error("Reviewer binding unavailable.");
@@ -3259,6 +3274,15 @@ async function prepareGoalReview(taskId:string,continuationId:string):Promise<"w
     await save(task,{...review,status:"waiting",workerTaskId:childId,userEpoch});
     return "wait";
   }catch(error){
+    // Capacity errors are raised before a native send is reserved. They are
+    // safe to retry on the same saved child, unlike ambiguous delivery.
+    if((error as {code?:string})?.code==="TASK_ADMISSION_QUEUED"&&childId){
+      const task=await live();
+      if(task&&task.goal.review?.status==="reserved"){
+        await save(task,{...task.goal.review,status:"queued",workerTaskId:childId});
+        return "wait";
+      }
+    }
     // Failure is not approval. Preserve only the known native preflight
     // phase, never raw provider data or arbitrary error text in the Goal.
     const message=error instanceof Error?error.message:"";
@@ -3466,7 +3490,12 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
   },
   getUpdateStatus: async () => getCombinedUpdateStatus(),
   getOnboardingStatus: getControlCenterOnboardingStatus,
-  getTasks: async () => taskCapsuleStore.list({ limit: 50 }),
+  // The list is a bounded index; the selected capsule is fetched separately.
+  getTasks: async () => (await taskCapsuleStore.list({ limit: 50 })).map((task:RuntimeBoundary)=>({
+    taskId:task.taskId,title:task.title,status:task.status,checkpointRevision:task.checkpointRevision,updatedAt:task.updatedAt,
+    continuation:task.continuation,freshResume:task.freshResume,admission:task.admission,chatBinding:task.chatBinding,
+    ...(task.worker?{worker:{parentTaskId:task.worker.parentTaskId,title:task.worker.title,reviewer:task.worker.reviewer}}:{})
+  })),
   getTask: async (taskId) => {
     const task=await taskCapsuleStore.read(taskId);
     return {...task,recoveryHistory:await taskRecoveryHistory(task,options=>runtimeObservability.query(options)).catch(()=>null)};

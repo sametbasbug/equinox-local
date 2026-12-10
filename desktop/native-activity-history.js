@@ -137,7 +137,7 @@ export function createNativeActivityHistory(directory, initialEnabled) {
                 throw new Error("Invalid command history.");
             records = parsed.flatMap((x) => {
                 const item = typeof x?.pathname === "string" ? validated(x.pathname, x) : null;
-                return item && Number.isSafeInteger(x.at) ? [{ ...item, pathname: x.pathname, at: x.at }] : [];
+                return item && Number.isSafeInteger(x.at) ? [{ ...item, pathname: x.pathname.replace(/\/+$/u, ""), at: x.at }] : [];
             });
             const before = parsed.length;
             prune();
@@ -179,11 +179,13 @@ export function createNativeActivityHistory(directory, initialEnabled) {
             return enqueue(async () => clearFile());
         },
         read(pathname) {
+            pathname = pathname.replace(/\/+$/u, "");
             if (!enabled || failed || !routePattern.test(pathname))
                 return [];
             return currentRecords().filter(x => x.pathname === pathname).map(({ owner, id, signature }) => ({ owner, id, signature }));
         },
         merge(pathname, input, expectedEpoch) {
+            pathname = pathname.replace(/\/+$/u, "");
             if (!enabled || failed || expectedEpoch !== epoch || !Array.isArray(input) || input.length > 32 ||
                 (!input.length && Date.now() < nextPruneAt))
                 return Promise.resolve();

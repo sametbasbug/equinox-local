@@ -21,6 +21,7 @@ import {
   WINAPP_DISTRIBUTIONS,
 } from "../../src/equinox-local-runtime-versions.js";
 import { EQUINOX_LOCAL_VERSION } from "../../src/equinox-local-version.js";
+import { equinoxLocalWindowsPowerShellPath } from "../../src/equinox-local-platform.js";
 import { validateFirstInstallRelease } from "../../src/equinox-local-first-install.js";
 
 const execFile = promisify(execFileCallback);
@@ -180,7 +181,7 @@ export async function downloadVerifiedPinnedWindowsDependency(url: string, desti
 
 async function expandTrustedPinnedZip(archive: string, destination: string): Promise<void> {
   await fs.mkdir(destination, { recursive: true });
-  await execFile("tar.exe", ["-xf", archive, "-C", destination], {
+  await execFile(path.win32.resolve(equinoxLocalWindowsPowerShellPath(), "..", "..", "..", "tar.exe"), ["-xf", archive, "-C", destination], {
     timeout: 60_000,
     maxBuffer: 4 * 1024 * 1024,
     windowsHide: true,
@@ -559,7 +560,7 @@ async function createManagedZip(rootDir: string, releaseDir: string, artifactPat
   const helper = path.join(path.dirname(fileURLToPath(import.meta.url)), "windows-managed-zip.ps1");
   await fs.rm(artifactPath, { force: true });
   try {
-    const result = await execFile("powershell.exe", [
+    const result = await execFile(equinoxLocalWindowsPowerShellPath(), [
       "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper,
       "-SourceDirectory", releaseDir, "-DestinationZip", artifactPath,
     ], { timeout: WINDOWS_ZIP_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true });

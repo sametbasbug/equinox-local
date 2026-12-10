@@ -129,7 +129,16 @@ function createGuardedInvocation({
     }
 
     if (exposeToMcp) {
-      await noteManagedAgentCommand();
+      try {
+        await noteManagedAgentCommand();
+        // Recording the first-use milestone yields to the event loop.
+        // Recheck Emergency Stop before dispatching a mutation.
+        if (options.pauseGuard !== false && config.annotations?.readOnlyHint !== true) {
+          agentControl.assertMutationAllowed(name);
+        }
+      } catch (error) {
+        return errorResult(error);
+      }
     }
 
     return beforeHandler(args, handler);
@@ -157,7 +166,7 @@ export function normalizeInvocationOutcome(result:unknown,operation:string,input
   const suffix=split<0?"":original.slice(split);
   let info:OutcomeInfo|null=null;
   let payload:Record<string,any>|null=null;
-  if(body.length<=115_000){try{const v=JSON.parse(body);if(v&&typeof v==="object"&&!Array.isArray(v))payload=v;}catch{}}
+  if(body.length<980_000){try{const v=JSON.parse(body);if(v&&typeof v==="object"&&!Array.isArray(v))payload=v;}catch{}}
   const browser=operation.startsWith("browser.");
   const terminal=operation==="runtime.terminal_exec"||operation==="runtime.process_wait";
   if(operation==="desktop_call"&&/^\[postcondition satisfied; action receipt ambiguous\]/u.test(body)){

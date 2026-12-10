@@ -22,6 +22,7 @@ jobs:
   prune:
     if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success') }}
     name: Retain safe Main snapshots
+    environment: main-production
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -32,8 +33,10 @@ jobs:
       AWS_RETRY_MODE: standard
       AWS_MAX_ATTEMPTS: '8'
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
       - name: Plan, revalidate protected references and prune obsolete snapshots

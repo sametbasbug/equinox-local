@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { equinoxLocalWindowsPowerShellPath } from "./equinox-local-platform.js";
 
 
 const execFile = promisify(execFileCallback);
@@ -71,7 +72,7 @@ async function runWindowsZipHelper(mode:string,archivePath:string,destinationPat
     "-File", WINDOWS_ZIP_HELPER_PATH, "-Mode", mode, "-ArchivePath", archivePath,
   ];
   if (destinationPath) args.push("-DestinationPath", destinationPath);
-  const { stdout } = await execFileImpl("powershell.exe", args, {
+  const { stdout } = await execFileImpl(equinoxLocalWindowsPowerShellPath(), args, {
     timeout: mode === "Extract" ? 180_000 : 60_000,
     maxBuffer: 4 * 1024 * 1024,
     windowsHide: true,

@@ -49,7 +49,7 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
    const txt=contentText(result), p=decoded(txt);
    const done=Boolean(result&&("isError" in result||Array.isArray(result.content)||result.structuredContent!=null||typeof result.text==="string"));
    const exit=Number.isInteger(p?.exitCode)?p.exitCode:null;
-   const failed=Boolean(result?.isError||p?.ok===false||p?.timedOut===true||(exit!==null&&exit!==0));
+   const failed=Boolean(result?.isError||p?.ok===false||p?.timedOut===true||Boolean(p?.signal)||(exit!==null&&exit!==0));
    const background=p?.promoted===true&&p?.completed===false;
    const args=terminal?(input.arguments??input):null;
    const limit=24000;

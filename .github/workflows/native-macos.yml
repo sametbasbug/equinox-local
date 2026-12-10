@@ -29,7 +29,7 @@ jobs:
       security-events: write
       actions: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Resolve native toolchain
@@ -49,7 +49,7 @@ jobs:
           "$NATIVE_SWIFTC" -swift-version 5 -parse-as-library -O -sdk "$NATIVE_SDK" \
             -module-cache-path "$RUNNER_TEMP/swift-sdk-modules" -target "$(uname -m)-apple-macos13.0" \
             native/macos/equinox-local-window-capture.swift -o "$RUNNER_TEMP/equinox-local-window-capture"
-      - uses: github/codeql-action/init@v4.39.6
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: github.event.repository.private == false
         with:
           languages: ${{ matrix.language }}
@@ -73,7 +73,7 @@ jobs:
           "$NATIVE_SWIFTC" -v -c -swift-version 5 -parse-as-library -Onone -sdk "$NATIVE_SDK" \
             -module-cache-path "$RUNNER_TEMP/swift-sdk-modules" -target "$(uname -m)-apple-macos13.0" \
             native/macos/equinox-local-window-capture.swift -o "$RUNNER_TEMP/equinox-local-window-capture-analysis.o"
-      - uses: github/codeql-action/analyze@v4.39.6
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: github.event.repository.private == false
         with:
           category: /language:${{ matrix.language }}/platform:macos
