@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Preserve managed Job Object ownership for MSIX PowerShell 7 descendants using the Windows desktop-app process creation policy.
+
 - Avoid slow Windows CIM port enumeration: inspect numeric TCP listeners directly, and resolve process names only for matching PIDs. Preserve the Windows Program Files roots across managed runtime startup so optional installed Git discovery works.
 
 - Address fourth-audit runtime lifecycle, Windows native process ownership, Git inspection, filesystem identity, history, diagnostics and presentation reliability findings.

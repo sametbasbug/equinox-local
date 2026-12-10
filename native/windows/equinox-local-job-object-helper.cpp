@@ -331,8 +331,28 @@ bool ReadStdioGateSignal() {
   return byte == '\n';
 }
 
+// Store/MSIX PowerShell launches descendants outside its package by default,
+// which also discards the inherited Job Object. Keep the policy specific to
+// the standard execution alias and the Microsoft.PowerShell package path;
+// ordinary unpackaged PowerShell and other native tools retain their semantics.
+bool IsPackagedPowerShell(const std::wstring& executable) {
+  std::wstring normalized = executable;
+  for (auto& ch : normalized) {
+    ch = ch == L'/' ? L'\\' : static_cast<wchar_t>(towlower(ch));
+  }
+  const std::wstring marker = L"\\windowsapps\\";
+  const auto position = normalized.rfind(marker);
+  if (position == std::wstring::npos) return false;
+  const std::wstring relative = normalized.substr(position + marker.size());
+  if (relative == L"pwsh.exe") return true;
+  const auto separator = relative.find(L'\\');
+  return separator != std::wstring::npos &&
+    relative.rfind(L"microsoft.powershell_", 0) == 0 &&
+    relative.substr(separator + 1) == L"pwsh.exe";
+}
+
 // The GUI-subsystem helper is assigned to the Job Object before it receives GO.
-// A child created here cannot escape the owned job and needs no console window.
+// Preserve the inherited job across the launch without a visible console.
 int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, bool stdioGate = false) {
   if (argc < 3) return 127;
   if (stdioGate) {
@@ -402,11 +422,14 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
     return 127;
   }
   HANDLE allowedHandles[] = { input, streams[0], streams[1] };
+  const bool packagedPowerShell = IsPackagedPowerShell(application);
+  const DWORD attributeCount = packagedPowerShell ? 2 : 1;
+  DWORD desktopPolicy = PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE;
   SIZE_T attributeBytes = 0;
-  InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
+  InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &attributeBytes);
   std::vector<std::uint8_t> storage(attributeBytes);
   auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-  const bool initialized = attributeBytes && InitializeProcThreadAttributeList(attributes, 1, 0, &attributeBytes);
+  const bool initialized = attributeBytes && InitializeProcThreadAttributeList(attributes, attributeCount, 0, &attributeBytes);
   if (!initialized || !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
       allowedHandles, sizeof(allowedHandles), nullptr, nullptr)) {
     const DWORD error = GetLastError();
@@ -414,6 +437,17 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
     CloseHandle(input);
     for (HANDLE handle : streams) CloseHandle(handle);
     std::cerr << ErrorText("Native gate handle allowlist", error) << "\n";
+    return 127;
+  }
+  // The documented policy retains the package environment in descendants,
+  // preserving their job inheritance. Never fall back to an unowned launch.
+  if (packagedPowerShell && !UpdateProcThreadAttribute(attributes, 0,
+      PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, &desktopPolicy, sizeof(desktopPolicy), nullptr, nullptr)) {
+    const DWORD error = GetLastError();
+    DeleteProcThreadAttributeList(attributes);
+    CloseHandle(input);
+    for (HANDLE handle : streams) CloseHandle(handle);
+    std::cerr << ErrorText("MSIX PowerShell descendant ownership policy", error) << "\n";
     return 127;
   }
   STARTUPINFOEXW startup{};
