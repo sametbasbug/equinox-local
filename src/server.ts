@@ -3479,7 +3479,12 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
   },
   getUpdateStatus: async () => getCombinedUpdateStatus(),
   getOnboardingStatus: getControlCenterOnboardingStatus,
-  getTasks: async () => taskCapsuleStore.list({ limit: 50 }),
+  // The list is a bounded index; the selected capsule is fetched separately.
+  getTasks: async () => (await taskCapsuleStore.list({ limit: 50 })).map((task:RuntimeBoundary)=>({
+    taskId:task.taskId,title:task.title,status:task.status,checkpointRevision:task.checkpointRevision,updatedAt:task.updatedAt,
+    continuation:task.continuation,freshResume:task.freshResume,admission:task.admission,chatBinding:task.chatBinding,
+    ...(task.worker?{worker:{parentTaskId:task.worker.parentTaskId,title:task.worker.title,reviewer:task.worker.reviewer}}:{})
+  })),
   getTask: async (taskId) => {
     const task=await taskCapsuleStore.read(taskId);
     return {...task,recoveryHistory:await taskRecoveryHistory(task,options=>runtimeObservability.query(options)).catch(()=>null)};

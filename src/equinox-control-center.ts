@@ -3239,7 +3239,7 @@ function replaceTaskInState(task: UiRemoteData) {
 }
 
 function currentTaskRecord() {
-  return state.tasks.find((task: UiRemoteData) => task.taskId === state.selectedTaskId);
+  return state.tasks.find((task: UiRemoteData) => task.taskId === state.selectedTaskId && Array.isArray(task.completed));
 }
 
 function showTaskDetail(open: boolean) {
@@ -3405,7 +3405,7 @@ function renderTasks() {
     $("task-references-input").value = formatTaskReferences(task.references);
   }
 
-  const editable = current?.status === "active" && !state.taskBusy && !recovery?.blocking && saved.admission?.bridge?.status!=="reserved" && saved.continuation?.status!=="delivering";
+  const editable = current?.status === "active" && Array.isArray(current.completed) && !state.taskBusy && !recovery?.blocking && saved.admission?.bridge?.status!=="reserved" && saved.continuation?.status!=="delivering";
   for (const id of ["task-title-input", "task-objective-input", "task-completed-input", "task-next-input", "task-references-input"]) $(id).readOnly = !editable;
   $("task-save-button").disabled = !editable || revisionChanged;
   $("task-complete-button").disabled = !editable || state.taskDraftDirty;
@@ -4661,7 +4661,7 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
       state.revision = config.revision;
     }
     state.activity = Array.isArray(activity.events) ? activity.events : [];
-    reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
+    await reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
     state.onboarding = onboarding || null;
     if (initialTelegramRead) state.telegram = (await initialTelegramRead)?.telegram || null;
     if (!state.browserSettingsDirty) state.browserDraft = null;
@@ -4744,14 +4744,27 @@ function autoRefreshAllowed(live = false) {
     && (!state.refreshAllBusy || (live && (startupDetailsPending || startupUpdatePending)));
 }
 
-function reconcileLiveTasks(nextTasks: UiRemoteData, readGeneration: number) {
+async function reconcileLiveTasks(nextTasks: UiRemoteData, readGeneration: number) {
   if (state.taskBusy || readGeneration !== state.taskReadGeneration || !Array.isArray(nextTasks)) return;
-  state.tasks = clone(nextTasks);
-  if (state.taskDraftDirty) return;
-  if (!currentTaskRecord()) {
-    state.selectedTaskId = state.tasks.find((task: UiRemoteData) => task.status === "active")?.taskId || state.tasks[0]?.taskId || null;
+  const previous=currentTaskRecord();
+  const selected=nextTasks.find((task:UiRemoteData)=>task.taskId===state.selectedTaskId)
+    ??(state.taskDraftDirty?null:nextTasks.find((task:UiRemoteData)=>task.status==="active")??nextTasks[0]??null);
+  let detail:UiRemoteData=null;
+  if(selected){
+    // Only the selected capsule carries editable text. Never treat a summary
+    // as an editable checkpoint or overwrite a dirty human draft.
+    if(previous?.taskId===selected.taskId&&Array.isArray(previous.completed)&&previous.updatedAt===selected.updatedAt&&previous.checkpointRevision===selected.checkpointRevision)detail=previous;
+    else {
+      const result=await requestJson(`/api/v1/tasks/${encodeURIComponent(selected.taskId)}`,{backgroundRefresh:true}).catch(()=>null);
+      if(result?.task?.taskId===selected.taskId)detail=result.task;
+    }
   }
-  state.taskDraft = state.selectedTaskId ? clone(currentTaskRecord()) : null;
+  if(state.taskBusy||readGeneration!==state.taskReadGeneration)return;
+  state.tasks=clone(nextTasks);
+  if(detail){const index=state.tasks.findIndex((task:UiRemoteData)=>task.taskId===detail.taskId);if(index>=0)state.tasks[index]=clone(detail);}
+  if(state.taskDraftDirty)return;
+  state.selectedTaskId=detail?.taskId??null;
+  state.taskDraft=detail?clone(detail):null;
 }
 
 async function refreshLiveState() {
@@ -4792,7 +4805,7 @@ async function refreshLiveState() {
       };
     }
     if (activity?.events) state.activity = activity.events;
-    if (tasks?.tasks) reconcileLiveTasks(tasks.tasks, taskReadGeneration);
+    if (tasks?.tasks) await reconcileLiveTasks(tasks.tasks, taskReadGeneration);
     if (onboarding) state.onboarding = onboarding;
     renderDashboard();
     if (state.activeSection === "setup" || state.activeSection === "dashboard") renderOnboarding();
@@ -5776,7 +5789,7 @@ async function toggleAgentControl() {
     if (activity?.events) state.activity = activity.events;
     const taskReadGeneration = state.taskReadGeneration;
     const tasks = await requestJson("/api/v1/tasks").catch(() => null);
-    reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
+    await reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
   } catch (error) {
     showError(error);
   } finally {

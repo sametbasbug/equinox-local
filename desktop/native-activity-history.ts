@@ -109,7 +109,7 @@ export function createNativeActivityHistory(directory: string, initialEnabled: b
       if(!Array.isArray(parsed)||parsed.length>MAX_ITEMS)throw new Error("Invalid command history.");
       records=parsed.flatMap((x:Saved)=>{
         const item=typeof x?.pathname==="string"?validated(x.pathname,x):null;
-        return item&&Number.isSafeInteger(x.at)?[{...item,pathname:x.pathname,at:x.at}]:[];
+        return item&&Number.isSafeInteger(x.at)?[{...item,pathname:x.pathname.replace(/\/+$/u,""),at:x.at}]:[];
       });
       const before=parsed.length;prune();if(records.length!==before)await persist();
     }
@@ -134,10 +134,12 @@ export function createNativeActivityHistory(directory: string, initialEnabled: b
       return enqueue(async()=>clearFile());
     },
     read(pathname:string):ActivityHistoryItem[] {
+      pathname=pathname.replace(/\/+$/u,"");
       if(!enabled||failed||!routePattern.test(pathname))return [];
       return currentRecords().filter(x=>x.pathname===pathname).map(({owner,id,signature})=>({owner,id,signature}));
     },
     merge(pathname:string,input:unknown,expectedEpoch:number) {
+      pathname=pathname.replace(/\/+$/u,"");
       if(!enabled||failed||expectedEpoch!==epoch||!Array.isArray(input)||input.length>32||
         (!input.length&&Date.now()<nextPruneAt))return Promise.resolve();
       return enqueue(async()=>{
