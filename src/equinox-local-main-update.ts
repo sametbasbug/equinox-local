@@ -283,7 +283,7 @@ export function createEquinoxLocalMainUpdateDiscovery({
     try {
       local = await inspectCanonicalMainCheckout(sourceRoot, { fsImpl, execFileImpl, gitPath });
     } catch (error) {
-      state = Object.freeze({ ...state, checkedAt: currentTime.toISOString(), cacheExpiresAt: null, state: "unsupported", lastError: null, reason: boundedMessage(error instanceof Error ? error.message : error) });
+      state = Object.freeze({ ...state, checkedAt: currentTime.toISOString(), cacheExpiresAt: null, state: "unsupported", currentSha: null, targetSha: null, behindBy: null, aheadBy: null, dirty: null, remoteCanonical: null, summaries: Object.freeze([]), lastError: null, reason: boundedMessage(error instanceof Error ? error.message : error) });
       return state;
     }
 

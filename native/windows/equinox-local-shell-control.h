@@ -42,7 +42,7 @@ inline void Emit(const std::string& line) {
     ULARGE_INTEGER ticks{};
     ticks.QuadPart = static_cast<ULONGLONG>(-40000000LL);
     FILETIME due{ticks.LowPart, ticks.HighPart};
-    SetThreadpoolTimer(outputWatchdog, &due, 0, 0);
+    SetThreadpoolTimer(outputWatchdog, &due, 500, 0);
   }
   std::cout << line << '\n' << std::flush;
   if (!std::cout) ExitProcess(21);

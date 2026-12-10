@@ -337,6 +337,15 @@ bool ReadStdioGateSignal() {
 // ordinary unpackaged PowerShell and other native tools retain their semantics.
 bool IsPackagedPowerShell(const std::wstring& executable) {
   std::wstring normalized = executable;
+  const DWORD required = GetLongPathNameW(executable.c_str(), nullptr, 0);
+  if (required > 0 && required <= 32768) {
+    std::wstring expanded(required, L'\0');
+    const DWORD written = GetLongPathNameW(executable.c_str(), expanded.data(), required);
+    if (written > 0 && written < required) {
+      expanded.resize(written);
+      normalized.swap(expanded);
+    }
+  }
   for (auto& ch : normalized) {
     ch = ch == L'/' ? L'\\' : static_cast<wchar_t>(towlower(ch));
   }
