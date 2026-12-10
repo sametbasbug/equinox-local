@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
-import {constants} from "node:fs";
+import {readBoundedNormalFile, SAFE_FILE_ERROR_CODES} from "./equinox-local-safe-file.js";
+import {resolveGitCommonDirectory} from "./equinox-local-mutation-lock.js";
 import path from "node:path";
 
 // This reserved namespace is shared by the desktop gateway and Janitor.
@@ -20,20 +21,12 @@ export async function isOwnedDesktopCapture(directory:string):Promise<boolean>{
   try{
     const parent=await fs.lstat(directory);
     if(!parent.isDirectory()||parent.isSymbolicLink())return false;
-    const handle=await fs.open(marker,constants.O_RDONLY|(process.platform==="win32"?0:constants.O_NOFOLLOW));
-    try{
-      const before=await handle.stat();
-      const expected=Buffer.from(DESKTOP_CAPTURE_MARKER_CONTENT);
-      if(!before.isFile()||before.size!==expected.length)return false;
-      const actual=Buffer.alloc(expected.length);
-      const {bytesRead}=await handle.read(actual,0,actual.length,0);
-      const after=await handle.stat();
-      // The marker is read on the same open handle; Janitor independently
-      // rejects symlinks anywhere in the capture tree before deletion.
-      return bytesRead===expected.length&&after.size===before.size&&after.mtimeMs===before.mtimeMs&&actual.equals(expected);
-    }finally{await handle.close();}
+    const expected=Buffer.from(DESKTOP_CAPTURE_MARKER_CONTENT);
+    const {data,stat}=await readBoundedNormalFile(marker,{minBytes:expected.length,maxBytes:expected.length,requireSingleLink:true});
+    const current=await fs.lstat(marker);
+    return current.isFile()&&!current.isSymbolicLink()&&current.dev===stat.dev&&current.ino===stat.ino&&current.mtimeMs===stat.mtimeMs&&data.equals(expected);
   }catch(error){
-    if(["ENOENT","ELOOP"].includes((error as NodeJS.ErrnoException).code??""))return false;
+    if(["ENOENT","ELOOP",...Object.values(SAFE_FILE_ERROR_CODES)].includes((error as NodeJS.ErrnoException).code??""))return false;
     throw error;
   }
 }
@@ -79,7 +72,7 @@ const WORKSPACE_DIRECTORY_DESCRIPTORS: readonly WorkspaceDirectoryDescriptor[] =
     mode: 0o700,
     enforceMode: true,
   }),
-  Object.freeze({ key: "desktopScreenshotRoot", directory: "desktop-screenshots", mode: 0o700 }),
+  Object.freeze({ key: "desktopScreenshotRoot", directory: "desktop-screenshots", mode: 0o700, enforceMode: true }),
   Object.freeze({ key: "workflowRoot", directory: "workflows", mode: 0o700, enforceMode: true }),
   Object.freeze({ key: "taskRoot", directory: "tasks", mode: 0o700, enforceMode: true }),
   Object.freeze({ key: "releaseGateRoot", directory: "release-gates", mode: 0o700, enforceMode: true }),
@@ -93,6 +86,7 @@ const GIT_EXCLUDE_ENTRIES = Object.freeze([
   "/worktrees/",
   "/visual-regression/",
   "/desktop-screenshots/",
+  "/browser-screenshots/",
   "/workflows/",
   "/tasks/",
   "/release-gates/",
@@ -123,40 +117,43 @@ export function createEquinoxLocalWorkspaceRuntime({
   const ensureWorkspaceRuntimeDirectories = async () => {
     const runtimePaths = await resolveWorkspaceRuntimePaths();
     const { workspace } = runtimePaths;
-    const gitExcludePath = pathImpl.join(
-      workspace.rootRealPath,
-      ".git",
-      "info",
-      "exclude",
-    );
+    // A plain folder must not acquire a fake .git directory. Linked worktrees
+    // share the real common Git directory for local excludes.
+    const commonDir = await resolveGitCommonDirectory(workspace.rootRealPath).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    if (commonDir) {
+      const gitExcludePath = pathImpl.join(commonDir, "info", "exclude");
 
-    let existing = "";
-    try {
-      existing = await fsImpl.readFile(gitExcludePath, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException | null | undefined)?.code !== "ENOENT") {
-        throw error;
+      let existing = "";
+      try {
+        existing = await fsImpl.readFile(gitExcludePath, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null | undefined)?.code !== "ENOENT") {
+          throw error;
+        }
       }
-    }
 
-    const existingLines = new Set(
-      existing
-        .split(/\r?\n/u)
-        .map((line) => line.trim()),
-    );
-    const missing = GIT_EXCLUDE_ENTRIES.filter((entry) => !existingLines.has(entry));
-
-    if (missing.length > 0) {
-      await fsImpl.mkdir(pathImpl.dirname(gitExcludePath), {
-        recursive: true,
-        mode: 0o755,
-      });
-      const prefix = existing && !existing.endsWith("\n") ? "\n" : "";
-      await fsImpl.appendFile(
-        gitExcludePath,
-        `${prefix}${missing.join("\n")}\n`,
-        { mode: 0o644 },
+      const existingLines = new Set(
+        existing
+          .split(/\r?\n/u)
+          .map((line) => line.trim()),
       );
+      const missing = GIT_EXCLUDE_ENTRIES.filter((entry) => !existingLines.has(entry));
+
+      if (missing.length > 0) {
+        await fsImpl.mkdir(pathImpl.dirname(gitExcludePath), {
+          recursive: true,
+          mode: 0o755,
+        });
+        const prefix = existing && !existing.endsWith("\n") ? "\n" : "";
+        await fsImpl.appendFile(
+          gitExcludePath,
+          `${prefix}${missing.join("\n")}\n`,
+          { mode: 0o644 },
+        );
+      }
     }
 
     await Promise.all(WORKSPACE_DIRECTORY_DESCRIPTORS.map(({ key, mode }) =>

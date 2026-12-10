@@ -12,13 +12,38 @@
   // turn is the ownership boundary. Local row IDs are not provider IDs.
   // Never read hidden analysis or tool contents into the cache.
   type SavedProgress={id:string;owner:string;text:string;order:number;at:number;providerId?:string};
-  const STORAGE_KEY="equinox.public-progress.v1";
+  const STORAGE_KEY="equinox.public-progress.v1", REVOKED_KEY="equinox.public-progress-revoked.v1";
   const MAX_SAVED_BYTES=512*1024, MAX_SAVED_ITEMS=240, MAX_AGE=30*24*60*60*1000;
   const messageId=/^[a-f0-9-]{36}$/iu;
   const publicIds=new Map<string,number>();
   let sequence=0, scanPending=false, flushTimer=0;
   const pending=new Map<string,SavedProgress>();
-  const revoked=new Set<string>();
+  const revoked=new Map<string,number>();
+  function mergeRevocations(){
+    try{
+      const raw=localStorage.getItem(REVOKED_KEY);
+      if(!raw||raw.length>128*1024)return;
+      const rows:unknown=JSON.parse(raw);
+      if(!Array.isArray(rows))return;
+      const now=Date.now();
+      for(const [id,at] of revoked)if(at<now-MAX_AGE)revoked.delete(id);
+      for(const row of rows.slice(-MAX_SAVED_ITEMS*4)){
+        if(Array.isArray(row)&&typeof row[0]==="string"&&messageId.test(row[0])&&
+          Number.isSafeInteger(row[1])&&row[1]>=now-MAX_AGE&&row[1]<=now+60000)
+          revoked.set(row[0],Math.max(revoked.get(row[0])??0,row[1]));
+      }
+    }catch{}
+  }
+  function persistRevocations(){
+    mergeRevocations();
+    const now=Date.now();
+    const rows=[...revoked].filter(([,at])=>at>=now-MAX_AGE)
+      .sort((a,b)=>a[1]-b[1]).slice(-MAX_SAVED_ITEMS*4);
+    // Only IDs previously observed as public, not text or hidden records.
+    try{localStorage.setItem(REVOKED_KEY,JSON.stringify(rows));}catch{}
+  }
+  mergeRevocations();
+  let revocationDirty=false;
   const keyOf=(r:SavedProgress)=>JSON.stringify([r.owner,r.id]);
   function validSaved(r:unknown):r is SavedProgress {
     if(!r||typeof r!=="object")return false;
@@ -37,13 +62,14 @@
       const raw=localStorage.getItem(STORAGE_KEY);
       if(!raw||raw.length>MAX_SAVED_BYTES)return [];
       const list:unknown=JSON.parse(raw);
-      return Array.isArray(list)?list.filter(validSaved).slice(-MAX_SAVED_ITEMS):[];
+      return Array.isArray(list)?list.filter(validSaved).filter(r=>!r.providerId||!revoked.has(r.providerId)).slice(-MAX_SAVED_ITEMS):[];
     }catch{return [];}
   }
   let saved=new Map(readSaved().map(r=>[keyOf(r),r]));
   function flush() {
     if(flushTimer){window.clearTimeout(flushTimer);flushTimer=0;}
-    if(!pending.size&&!revoked.size)return;
+    if(!pending.size&&!revocationDirty)return;
+    mergeRevocations();
     const merged=new Map(readSaved().map(r=>[keyOf(r),r]));
     for(const [k,v] of pending)merged.set(k,v);
     for(const [k,v] of merged)if(v.providerId&&revoked.has(v.providerId))merged.delete(k);
@@ -52,7 +78,7 @@
     while(list.length&&bytes>MAX_SAVED_BYTES)bytes-=encoder.encode(JSON.stringify(list.shift())).byteLength+1;
     try{
       localStorage.setItem(STORAGE_KEY,JSON.stringify(list));
-      saved=new Map(list.map(r=>[keyOf(r),r]));pending.clear();revoked.clear();
+      saved=new Map(list.map(r=>[keyOf(r),r]));pending.clear();revocationDirty=false;
     }catch{/* keep the verified, bounded in-memory presentation */}
   }
   function queueFlush(){
@@ -66,8 +92,9 @@
   }
   function revokePublicId(id:string){
     if(!publicIds.delete(id)&&![...saved.values()].some(r=>r.providerId===id))return;
-    revoked.add(id);
-    for(const [key,r] of saved)if(r.providerId===id){saved.delete(key);pending.delete(key);}
+    revoked.set(id,Date.now());persistRevocations();revocationDirty=true;
+    for(const [key,r] of saved)if(r.providerId===id)saved.delete(key);
+    for(const [key,r] of pending)if(r.providerId===id)pending.delete(key);
     queueFlush();scheduleProgress();
   }
   const proseSelector='[data-markdown-text-style="assistant-message"]';
@@ -235,14 +262,26 @@
         document.documentElement?.setAttribute("data-equinox-progress-counts",counts);
     });
   }
-  const progressObserver=new MutationObserver(scheduleProgress);
+  const progressObserver=new MutationObserver(records=>{
+    const selector='[data-chatgpt-conversation-selection-target],[data-content-search-turn-key],[data-talvt-turn-state],[data-spacing="activity"]';
+    if(records.some(record=>{
+      const target=record.target instanceof Element?record.target:record.target.parentElement;
+      if(target?.closest('[contenteditable="true"],textarea,input'))return false;
+      if(target?.closest(selector))return true;
+      return record.type==="childList"&&[...record.addedNodes,...record.removedNodes].some(node=>
+        node instanceof Element&&(node.matches(selector)||node.querySelector(selector)));
+    }))scheduleProgress();
+  });
   progressObserver.observe(document,{subtree:true,childList:true,characterData:true,attributes:true,
     attributeFilter:["data-chatgpt-search-message-ids","data-turn-key","data-content-search-turn-key","data-chatgpt-conversation-selection-target","data-chatgpt-selection-conversation-id","data-chatgpt-selection-message-id","data-talvt-turn-state","data-spacing","data-markdown-text-style","aria-expanded","aria-hidden","hidden"]});
   window.addEventListener("pagehide",flush);
   window.addEventListener("storage",event=>{
-    if(event.key!==STORAGE_KEY&&event.key!==null)return;
+    if(event.key!==STORAGE_KEY&&event.key!==REVOKED_KEY&&event.key!==null)return;
+    mergeRevocations();
+    for(const id of revoked.keys())publicIds.delete(id);
+    for(const [key,row] of pending)if(row.providerId&&revoked.has(row.providerId))pending.delete(key);
     saved=new Map(readSaved().map(r=>[keyOf(r),r]));
-    for(const [key,r] of pending)saved.set(key,r);
+    for(const [key,r] of pending)if(!r.providerId||!revoked.has(r.providerId))saved.set(key,r);
     scheduleProgress();
   });
   scheduleProgress();
@@ -309,7 +348,7 @@
           revokePublicId(state.currentPublicId);state.currentPublicId=null;state.currentPublicProgress=false;
         }
         if ((op.o === "add" || op.o === "replace") && (op.p === "/message" || op.p === "")) {
-          reveal(op.v);
+          reveal(op.p===""?(op.v?.message??(op.v?.author?op.v:undefined)):op.v);
         } else if (state.currentPublicProgress && (op.o === "append" || op.o === "add" || op.o === "replace")
           && op.p === "/message/metadata" && op.v && typeof op.v === "object"
           && op.v.is_visually_hidden_from_conversation === true) {
@@ -378,7 +417,10 @@
           changed=true;
         }
       }
-      return changed?wrap(response,JSON.stringify(payload)):response;
+      if(!changed)return response;
+      const rewritten=wrap(response,JSON.stringify(payload));
+      void response.body.cancel().catch(()=>{});
+      return rewritten;
     }catch{return response;}
   }
 
@@ -423,7 +465,7 @@
       const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, location.href);
       const method = (init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
       if(url.origin!==location.origin)return result;
-      if(url.pathname==="/backend-api/f/conversation"&&method==="POST")return result.then(rewrite);
+      if((url.pathname==="/backend-api/f/conversation"||url.pathname==="/backend-api/f/conversation/resume")&&method==="POST")return result.then(rewrite);
       const history=/^\/backend-api\/conversations\/([a-f0-9-]{36})$/iu.exec(url.pathname);
       if(method==="GET"&&history?.[1])return result.then(response=>rewriteHistory(response,history[1]!));
     } catch { /* Unknown requests are untouched. */ }

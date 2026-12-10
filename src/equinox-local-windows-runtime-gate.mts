@@ -65,7 +65,7 @@ const exitCode = await new Promise<number>((resolve) => {
   let spawned = false;
   const child = spawn(spec.command as string, spec.args as string[], {
     cwd: process.cwd(),
-    env: process.env,
+    env: Object.fromEntries(Object.entries(process.env).filter(([key])=>key!==READY_ENV&&key!==SPEC_ENV)),
     stdio: ["inherit", "inherit", "inherit"] as const,
     windowsHide: true,
     shell: false,

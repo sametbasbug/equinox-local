@@ -67,6 +67,7 @@ static int list_session_pids(pid_t session_id)
     qsort(pids, count, sizeof(*pids), compare_pids);
     for (size_t index = 0; index < count; ++index) {
         pid_t pid = pids[index];
+        if (index > 0 && pids[index - 1] == pid) continue;
         /* Process exits and inaccessible entries are skipped, as in Swift. */
         if (pid > 0 && getsid(pid) == session_id) {
             if (printf("%" PRId32 "\n", (int32_t)pid) < 0) {
@@ -86,6 +87,7 @@ int main(int argc, char *argv[])
         return invalid_arguments();
     }
     if (strcmp(argv[1], "--internal-process-session-id") == 0) {
+        errno = 0;
         pid_t session_id = getsid(requested);
         if (session_id <= 0) {
             return errno == ESRCH ? 3 : 70;

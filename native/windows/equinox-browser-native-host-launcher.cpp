@@ -17,7 +17,7 @@ std::wstring parentPath(const std::wstring& value) {
 
 bool isNormalFile(const std::wstring& value) {
   const DWORD attributes = GetFileAttributesW(value.c_str());
-  return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+  return attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
 }
 
 std::wstring quoteArgument(const std::wstring& value) {
@@ -97,6 +97,10 @@ int wmain(int argc, wchar_t** argv) {
   if (!isNormalFile(nodePath)) return fail(L"release-local node.exe is missing");
   if (!isNormalFile(hostScript)) return fail(L"release-local native host script is missing");
 
+  wchar_t systemDir[MAX_PATH]{};
+  const UINT systemLength = GetSystemDirectoryW(systemDir, MAX_PATH);
+  if (!systemLength || systemLength >= MAX_PATH) return fail(L"Windows system directory is unavailable");
+
   std::wstring commandLine = buildCommandLine(nodePath, hostScript, argc, argv);
   if (commandLine.empty()) return fail(L"child command line is too long");
   std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
@@ -154,7 +158,7 @@ int wmain(int argc, wchar_t** argv) {
     TRUE,
     EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
     nullptr,
-    releaseDir.c_str(),
+    systemDir,
     &startup.StartupInfo,
     &process);
   const DWORD startError = started ? ERROR_SUCCESS : GetLastError();

@@ -91,7 +91,7 @@ export default {
 
     const response = await env.ASSETS.fetch(request);
     return withSecurityHeaders(response, {
-      privacy: url.pathname.startsWith("/privacy"),
+      privacy: /^\/(?:tr\/)?privacy(?:\/|$)/.test(url.pathname),
       noStore: INSTALLER_PATHS.has(url.pathname) || /^\/downloads\/updates\/(?:install-main-verify(?:-v\d+)?\.mjs|bootstrap-[a-z0-9-]+\.txt|equinox-local-windows-release-zip\.ps1)$/u.test(url.pathname),
     });
   },

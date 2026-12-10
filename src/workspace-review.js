@@ -22,6 +22,46 @@ function patchSafe(value) {
 function numeric(value) {
     return /^\d+$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
 }
+// Shared inspection runner only; explicit terminal Git commands retain their normal semantics.
+export async function prepareReadOnlyGit({ git, root, projectId, runtimeEnv = process.env, exec = execFile, timeout = 5000, defaultMaxBuffer = 512 * 1024 }) {
+    if (!path.isAbsolute(git))
+        throw new Error("Read-only Git inspection requires an absolute executable path.");
+    let env = buildGenericExecutionEnvironment({ runtimeEnv, projectId, projectRoot: root });
+    for (const key of Object.keys(env))
+        if (/^GIT_/iu.test(key))
+            delete env[key];
+    const nullFile = process.platform === "win32" ? "NUL" : "/dev/null";
+    Object.assign(env, { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nullFile, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", LC_ALL: "C" });
+    env = Object.fromEntries(Object.entries(equinoxLocalGitExecutionEnvironment(git, env)).filter((entry) => typeof entry[1] === "string"));
+    const config = ["--no-pager", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=" + nullFile, "-c", "core.attributesFile=" + nullFile, "-c", "core.quotePath=false", "-c", "diff.renames=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=never", "-c", "submodule.recurse=false"];
+    const run = async (args, maxBuffer = defaultMaxBuffer) => {
+        const result = await exec(git, [...config, ...args], { cwd: root, env, timeout, maxBuffer, windowsHide: true });
+        return result.stdout;
+    };
+    // Disable repository-defined clean/smudge/process filters before any
+    // operation that reads the worktree. No custom command may be invoked.
+    let filterNames = "";
+    try {
+        filterNames = await run(["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"], 64 * 1024);
+    }
+    catch (error) {
+        if (error.code !== 1)
+            throw new Error("Git filter configuration could not be inspected.");
+    }
+    const filters = new Set();
+    for (const entry of filterNames.split("\0").filter(Boolean)) {
+        const match = /^filter\.([a-zA-Z0-9._-]{1,80})\.(?:clean|smudge|process|required)$/u.exec(entry);
+        if (!match)
+            throw new Error("Git filter configuration is unsupported for safe review.");
+        filters.add(match[1]);
+    }
+    if (filters.size > 32)
+        throw new Error("Git filter configuration exceeds the review limit.");
+    for (const name of filters)
+        for (const property of ["clean", "smudge", "process", "required"])
+            config.push("-c", "filter." + name + "." + property + "=" + (property === "required" ? "false" : ""));
+    return run;
+}
 export function createWorkspaceReview({ resolveProject, gitPath, isProtectedPath }) {
     let busy = false;
     async function review(input) {
@@ -32,43 +72,10 @@ export function createWorkspaceReview({ resolveProject, gitPath, isProtectedPath
             const project = await resolveProject(input.projectId);
             if (!project.configured || project.kind !== "git" || isProtectedPath(project.rootRealPath))
                 throw new Error("Review requires a configured Git project.");
-            const root = project.rootRealPath, git = gitPath();
+            const root = project.rootRealPath, git = await gitPath();
             if (!git || !path.isAbsolute(git))
                 throw new Error("Git review is unavailable on this installation.");
-            let env = buildGenericExecutionEnvironment({ runtimeEnv: process.env, projectId: project.id, projectRoot: root });
-            for (const key of Object.keys(env))
-                if (/^GIT_/iu.test(key))
-                    delete env[key];
-            const nullFile = process.platform === "win32" ? "NUL" : "/dev/null";
-            Object.assign(env, { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nullFile, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", LC_ALL: "C" });
-            env = Object.fromEntries(Object.entries(equinoxLocalGitExecutionEnvironment(git, env)).filter((entry) => typeof entry[1] === "string"));
-            const config = ["--no-pager", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=" + nullFile, "-c", "core.attributesFile=" + nullFile, "-c", "core.quotePath=false", "-c", "diff.renames=false", "-c", "protocol.allow=never", "-c", "protocol.file.allow=never", "-c", "submodule.recurse=false"];
-            const run = async (args, maxBuffer = 512 * 1024) => {
-                const result = await execFile(git, [...config, ...args], { cwd: root, env, timeout: 5000, maxBuffer, windowsHide: true, encoding: "utf8" });
-                return result.stdout;
-            };
-            // Disable repository-defined clean/smudge/process filters before any
-            // operation that reads the worktree. No custom command may be invoked.
-            let filterNames = "";
-            try {
-                filterNames = await run(["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"], 64 * 1024);
-            }
-            catch (error) {
-                if (error.code !== 1)
-                    throw new Error("Git filter configuration could not be inspected.");
-            }
-            const filters = new Set();
-            for (const entry of filterNames.split("\0").filter(Boolean)) {
-                const match = /^filter\.([a-zA-Z0-9._-]{1,80})\.(?:clean|smudge|process|required)$/u.exec(entry);
-                if (!match)
-                    throw new Error("Git filter configuration is unsupported for safe review.");
-                filters.add(match[1]);
-            }
-            if (filters.size > 32)
-                throw new Error("Git filter configuration exceeds the review limit.");
-            for (const name of filters)
-                for (const property of ["clean", "smudge", "process", "required"])
-                    config.push("-c", "filter." + name + "." + property + "=" + (property === "required" ? "false" : ""));
+            const run = await prepareReadOnlyGit({ git, root, projectId: project.id });
             const top = await fs.realpath((await run(["rev-parse", "--show-toplevel"], 4096)).trim());
             const relative = path.relative(top, root);
             if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative))

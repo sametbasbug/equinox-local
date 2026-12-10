@@ -65,6 +65,7 @@ private final class Sampler: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     private var filtered = 0
     private var omitted = 0
     private var failure: String?
+    private var streamStopped = false
     init(directory: URL, cap: Int, threshold: Double) {
         self.directory = directory; self.cap = cap; self.threshold = threshold
     }
@@ -76,46 +77,52 @@ private final class Sampler: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         return Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: 64 * 64 * 4))
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, CMSampleBufferIsValid(buffer), failure == nil else { return }
-        delivered += 1
-        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-              let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
-              let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
-        complete += 1
-        let time = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
-        let source = CIImage(cvPixelBuffer: pixels)
-        guard let image = ci.createCGImage(source, from: source.extent),
-              image.width > 0, image.height > 0, image.width <= 1440, image.height <= 1440,
-              let current = thumb(image) else { failure = "Invalid captured frame geometry."; return }
-        var difference = 100.0
-        if let old = previous {
-            var changed = 0
-            for index in stride(from: 0, to: current.count, by: 4) {
-                if abs(Int(old[index]) - Int(current[index])) + abs(Int(old[index+1]) - Int(current[index+1])) +
-                    abs(Int(old[index+2]) - Int(current[index+2])) > 30 { changed += 1 }
+        autoreleasepool {
+            guard type == .screen, CMSampleBufferIsValid(buffer), failure == nil else { return }
+            delivered += 1
+            guard let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+                  let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
+                  let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
+            complete += 1
+            let time = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            let source = CIImage(cvPixelBuffer: pixels)
+            guard let image = ci.createCGImage(source, from: source.extent),
+                  image.width > 0, image.height > 0, image.width <= 1440, image.height <= 1440,
+                  let current = thumb(image) else { failure = "Invalid captured frame geometry."; return }
+            var difference = 100.0
+            if let old = previous {
+                var changed = 0
+                for index in stride(from: 0, to: current.count, by: 4) {
+                    if abs(Int(old[index]) - Int(current[index])) + abs(Int(old[index+1]) - Int(current[index+1])) +
+                        abs(Int(old[index+2]) - Int(current[index+2])) > 30 { changed += 1 }
+                }
+                difference = 100 * Double(changed) / 4096
             }
-            difference = 100 * Double(changed) / 4096
+            if previous != nil && threshold > 0 && difference < threshold { filtered += 1; return }
+            if frames.count >= cap { omitted += 1; return }
+            let file = String(format: "keep-%04d.png", frames.count + 1)
+            do {
+                try png(image, to: directory.appendingPathComponent(file))
+                frames.append(Frame(file: file, timestampMs: time, changePercent: difference,
+                                    width: image.width, height: image.height))
+                previous = current
+            } catch { failure = "Could not retain the captured PNG frame." }
         }
-        if previous != nil && threshold > 0 && difference < threshold { filtered += 1; return }
-        if frames.count >= cap { omitted += 1; return }
-        let file = String(format: "keep-%04d.png", frames.count + 1)
-        do {
-            try png(image, to: directory.appendingPathComponent(file))
-            frames.append(Frame(file: file, timestampMs: time, changePercent: difference,
-                                width: image.width, height: image.height))
-            previous = current
-        } catch { failure = "Could not retain the captured PNG frame." }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        queue.async { self.failure = "The exact-window stream stopped before completion." }
+        queue.async {
+            self.streamStopped = true
+            self.failure = "The exact-window stream stopped before completion."
+        }
     }
+    func hasStopped() -> Bool { queue.sync { streamStopped } }
     func finish(pid: Int32, windowId: UInt32, fps: Int, durationMs: Int) throws -> Metadata {
         try queue.sync {
             if let failure { throw fail(failure) }
             guard !frames.isEmpty else { throw fail("No complete window frame was delivered.") }
             let columns = min(4, frames.count), rows = (frames.count + columns - 1) / columns
             guard let sheet = canvas(columns * 240, rows * 170) else { throw fail("Contact sheet unavailable.") }
-            sheet.setFillColor(NSColor.white.cgColor)
+            sheet.setFillColor(CGColor(gray: 1, alpha: 1))
             sheet.fill(CGRect(x: 0, y: 0, width: columns * 240, height: rows * 170))
             for (index, frame) in frames.enumerated() {
                 let url = directory.appendingPathComponent(frame.file)
@@ -177,7 +184,13 @@ private struct WindowCapture {
             try stream.addStreamOutput(sampler, type: .screen, sampleHandlerQueue: sampler.queue)
             let start = DispatchTime.now().uptimeNanoseconds
             try await stream.startCapture()
-            try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
+            let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(seconds) * 1_000_000_000
+            while !sampler.hasStopped() {
+                let now = DispatchTime.now().uptimeNanoseconds
+                if now >= deadline { break }
+                try await Task.sleep(nanoseconds: min(deadline - now, 100_000_000))
+            }
+            guard !sampler.hasStopped() else { throw fail("The exact-window stream stopped before completion.") }
             try await stream.stopCapture()
             let elapsed = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
             guard NSRunningApplication(processIdentifier: pid)?.launchDate == launch else { throw fail("Capture process identity changed.") }

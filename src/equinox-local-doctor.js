@@ -54,6 +54,10 @@ function windowsDoctorProbeEnvironment(env = process.env) {
     return Object.freeze({
         SystemRoot: systemRoot,
         WINDIR: windir,
+        ...Object.fromEntries(["TEMP", "TMP", "LOCALAPPDATA", "USERPROFILE"].flatMap(key => {
+            const value = Object.entries(env).find(([name]) => name.toUpperCase() === key)?.[1];
+            return typeof value === "string" && path.win32.isAbsolute(value) ? [[key, value]] : [];
+        })),
         PATH: [
             path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0"),
             path.win32.join(systemRoot, "System32"),
@@ -107,7 +111,7 @@ export async function getEquinoxLocalDoctorStatus({ installation, config, runtim
             ? "The managed workspace directory is available."
             : "The configured workspace directory is unavailable or unsafe."));
     }
-    if (installation?.managed && installation?.selfUpdateSupported) {
+    if (installation?.managed) {
         checks.push(check("installation", "Managed installation", "pass", "Equinox Local is running from the per-user managed release layout."));
         try {
             if (installation.kind === "managed-main") {
@@ -373,7 +377,7 @@ export async function getEquinoxLocalDoctorStatus({ installation, config, runtim
             : "Your Browser is connected in this development runtime."));
     }
     if (browserAgent?.ready) {
-        const agentNeedsConsent = browserAgent.consentAccepted === false;
+        const agentNeedsConsent = browserAgent.consentAccepted !== true;
         const agentControlOff = browserAgent.controlEnabled === false;
         checks.push(check("agent-browser", "Equinox Browser · Agent Browser", agentNeedsConsent || agentControlOff ? "attention" : "pass", agentNeedsConsent
             ? "Agent Browser is connected, but its browser-data disclosure has not been accepted yet."

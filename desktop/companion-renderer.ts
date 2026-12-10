@@ -131,7 +131,7 @@ const unsubscribe = bridge.subscribe(snapshot => {
   const tr = snapshot.language === "tr";
   document.getElementById("new-chat-label")!.textContent = tr ? "Yeni Sohbet" : "New Chat";
   document.getElementById("control-center-label")!.textContent = tr ? "Kontrol Merkezi" : "Control Center";
-  document.getElementById("hide-label")!.textContent = tr ? `${name}'i Gizle` : `Hide ${name}`;
+  document.getElementById("hide-label")!.textContent = tr ? `${name}'${companionId === "nyx" ? "i" : companionId === "selene" ? "yi" : "yı"} Gizle` : `Hide ${name}`;
   document.getElementById("actions")!.setAttribute("aria-label", tr ? `${name} Hızlı Eylemler` : `${name} Quick Actions`);
   if (surface === "speech") {
     const label = document.getElementById("speech-text")!;

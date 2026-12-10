@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { readBoundedNormalFile, SAFE_FILE_ERROR_CODES } from "./equinox-local-safe-file.js";
-import { buildGenericExecutionEnvironment } from "./equinox-local-generic-execution.js";
+import { prepareReadOnlyGit } from "./workspace-review.js";
 const MANIFESTS = ["package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb", "tsconfig.json", "pyproject.toml", "requirements.txt", "Cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Gemfile", "CMakeLists.txt"];
 const STACK_DEPENDENCIES = ["typescript", "electron", "astro", "next", "react", "vue", "svelte", "vite", "express", "hono", "fastify", "@modelcontextprotocol/sdk", "wrangler"];
 function shortString(value, limit = 160) {
@@ -98,13 +98,10 @@ export async function inspectProjectContext({ project, cwd, instructionBudget, s
     const git = async () => {
         if (project.kind !== "git")
             return { status: "not_git" };
-        const env = buildGenericExecutionEnvironment({ runtimeEnv: process.env, projectId: project.id, projectRoot: root });
-        for (const key of Object.keys(env))
-            if (/^GIT_/iu.test(key))
-                delete env[key];
-        Object.assign(env, { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", LC_ALL: "C" });
-        const run = async (args) => (await execFile(gitPath, ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", ...args], { cwd: root, timeout: 5000, maxBuffer: 128 * 1024, windowsHide: true, env })).stdout;
         try {
+            if (!gitPath)
+                return { status: "unavailable", reason: "No installed Git executable was found." };
+            const run = await prepareReadOnlyGit({ git: gitPath, root, projectId: project.id, exec: execFile, defaultMaxBuffer: 128 * 1024 });
             const top = (await run(["rev-parse", "--show-toplevel"])).trim();
             if (path.relative(root, await fs.realpath(top)) !== "")
                 return { status: "root_mismatch" };

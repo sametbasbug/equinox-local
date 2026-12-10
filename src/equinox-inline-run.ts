@@ -36,6 +36,7 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
 (function(){
  const $=id=>document.getElementById(id);
  let input=null,result=null,initialized=false,lastHeight=0,hostTheme=null,locale=null;
+ let protocolInput=false,protocolResult=false;
  // The native desktop owns the timeline. This resource still provides the
  // host-delivered, invocation-scoped data and ordinary Web fallback.
  let nativeNonce=null;
@@ -82,6 +83,7 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
  function contentText(x){
    if(!x)return "";
    if(typeof x.text==="string")return x.text;
+   if(typeof x.structuredContent==="string")return x.structuredContent;
    if(typeof x.structuredContent?.text==="string")return x.structuredContent.text;
    if(Array.isArray(x.content)){const texts=x.content.filter(a=>a?.type==="text"&&typeof a.text==="string").map(a=>a.text);if(texts.length)return texts.join("\n")}
    if(x.structuredContent!==undefined&&x.structuredContent!==null)return stringify(x.structuredContent);
@@ -101,7 +103,9 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
    if(value===undefined||value===null||value==="")return;
    const el=document.createElement("div");el.className="field";
    const title=document.createElement("span");title.className="field-label";title.textContent=label;
-   const pre=document.createElement("pre");pre.textContent=typeof value==="string"?value:stringify(value);
+   const pre=document.createElement("pre");const displayed=typeof value==="string"?value:stringify(value);
+   const limit=96000;
+   pre.textContent=displayed.length>limit?displayed.slice(0,limit)+"\n… "+tr("Display shortened; original tool result is unchanged.","Görünüm kısaltıldı; asıl araç sonucu değişmedi."):displayed;
    el.append(title,pre);$("body").append(el);
  }
  function fact(box,label,value){if(value===undefined||value===null||value==="")return;const el=document.createElement("span");const strong=document.createElement("strong");strong.textContent=String(value);el.append(document.createTextNode(label+" "),strong);box.append(el)}
@@ -118,12 +122,12 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
    const payload=decoded(txt);
    const hasResult=Boolean(result&&("isError" in result||Array.isArray(result.content)||result.structuredContent!=null||typeof result.text==="string"));
    const cancelled=result?.cancelled===true;
-   const failed=Boolean(result?.isError||payload?.ok===false||payload?.timedOut===true||(Number.isInteger(payload?.exitCode)&&payload.exitCode!==0));
+   const failed=Boolean(result?.isError||payload?.ok===false||payload?.timedOut===true||payload?.signal||(Number.isInteger(payload?.exitCode)&&payload.exitCode!==0));
    const background=payload?.promoted===true&&payload?.completed===false;
    $("operation").textContent="EQUINOX LOCAL · "+(terminal?tr("Terminal","Terminal"):op?op.replace(/_/g," "):tr("Tool call","Araç çağrısı"));
    $("command").textContent=terminal&&typeof args.command==="string"?args.command:op||tr("Waiting for tool input…","Araç girdisi bekleniyor…");
-   $("status").textContent=cancelled?tr("Cancelled","İptal edildi"):!hasResult?tr("Awaiting result","Sonuç bekleniyor"):Number.isInteger(payload?.exitCode)?tr("Exit","Çıkış")+" "+payload.exitCode:failed?tr("Failed","Başarısız"):background?tr("Background","Arka planda"):tr("Completed","Tamamlandı");
-   $("status").dataset.kind=!hasResult?"pending":failed?"bad":background?"neutral":"ok";
+   $("status").textContent=cancelled?tr("Cancelled","İptal edildi"):!hasResult?tr("Awaiting result","Sonuç bekleniyor"):failed?tr("Failed","Başarısız"):Number.isInteger(payload?.exitCode)?tr("Exit","Çıkış")+" "+payload.exitCode:background?tr("Background","Arka planda"):tr("Completed","Tamamlandı");
+   $("status").dataset.kind=cancelled?"neutral":!hasResult?"pending":failed?"bad":background?"neutral":"ok";
    $("body").replaceChildren();
    if(terminal){
      const facts=document.createElement("div");facts.className="facts";
@@ -136,7 +140,11 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
      if(payload&&typeof payload==="object"&&!Array.isArray(payload)){
        field("stdout",payload.stdout);field("stderr",payload.stderr);
        if(payload.spawnError)field(tr("Launch error","Başlatma hatası"),payload.spawnError);
-       if(!payload.stdout&&!payload.stderr&&!payload.spawnError&&hasResult){const e=document.createElement("div");e.className="empty";e.textContent=tr("No terminal output.","Terminal çıktısı yok.");$("body").append(e)}
+       if(payload.unchanged===true)field(tr("Output","Çıktı"),tr("Unchanged from the prior run.","Önceki çalıştırmayla aynı."));
+       if(payload.comparison)field(tr("Comparison","Karşılaştırma"),payload.comparison);
+       if(payload.signal)field(tr("Signal","Sinyal"),payload.signal);
+       if(Number.isInteger(payload.exitCode)&&failed)field(tr("Exit code","Çıkış kodu"),payload.exitCode);
+       if(!payload.stdout&&!payload.stderr&&!payload.spawnError&&!payload.unchanged&&!payload.comparison&&!payload.signal&&hasResult){const e=document.createElement("div");e.className="empty";e.textContent=tr("No terminal output.","Terminal çıktısı yok.");$("body").append(e)}
        if(payload.stdoutTruncated||payload.stderrTruncated||payload.combinedOutputTruncated){const e=document.createElement("div");e.className="empty";e.textContent=tr("Local returned a truncated result.","Local çıktıyı kısalttı.");$("body").append(e)}
      }else if(hasResult)field(tr("Result","Sonuç"),txt||result?.structuredContent);
    }else{
@@ -149,9 +157,11 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
  function legacy(){
    const o=window.openai;if(!o)return;
    context({theme:o.theme,locale:o.locale});
-   if(o.toolInput&&typeof o.toolInput==="object")input=o.toolInput;
-   if(o.toolOutput!==undefined&&o.toolOutput!==null)result={structuredContent:o.toolOutput};
-   if(o.toolResponseMetadata?.mcp_tool_result)result=o.toolResponseMetadata.mcp_tool_result;
+   if(!protocolInput&&o.toolInput&&typeof o.toolInput==="object")input=o.toolInput;
+   if(!protocolResult){
+     if(o.toolOutput!==undefined&&o.toolOutput!==null)result={structuredContent:o.toolOutput};
+     if(o.toolResponseMetadata?.mcp_tool_result)result=o.toolResponseMetadata.mcp_tool_result;
+   }
    render();
  }
  window.addEventListener("message",event=>{
@@ -165,10 +175,10 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
    }
    if(event.source!==parent||!m||m.jsonrpc!=="2.0")return;
    if(m.id===1&&m.result){context(m.result.hostContext);initialized=true;send("ui/notifications/initialized",{});render();return}
-   if(m.method==="ui/notifications/tool-input"){input=m.params?.arguments||null;render()}
-   if(m.method==="ui/notifications/tool-result"){const value=m.params?.result||m.params;result=value&&typeof value==="object"?value:null;render()}
+   if(m.method==="ui/notifications/tool-input"){protocolInput=true;input=m.params?.arguments||null;render()}
+   if(m.method==="ui/notifications/tool-result"){protocolResult=true;const value=m.params?.result||m.params;result=value&&typeof value==="object"?value:null;render()}
    if(m.method==="ui/notifications/host-context-changed"){context(m.params);render()}
-   if(m.method==="ui/notifications/tool-cancelled"){result={isError:true,cancelled:true,content:[{type:"text",text:tr("Tool call cancelled.","Araç çağrısı iptal edildi.")}]};render()}
+   if(m.method==="ui/notifications/tool-cancelled"){protocolResult=true;result={isError:true,cancelled:true,content:[{type:"text",text:tr("Tool call cancelled.","Araç çağrısı iptal edildi.")}]};render()}
    if(m.method==="ping"&&m.id!==undefined)parent.postMessage({jsonrpc:"2.0",id:m.id,result:{}},"*");
    if(m.method==="ui/resource-teardown"&&m.id!==undefined)parent.postMessage({jsonrpc:"2.0",id:m.id,result:{}},"*");
  });
@@ -184,7 +194,7 @@ export function registerInlineRunResource(server: McpServer): void {
   // A new URI invalidates hosts that cache the presentation by resource URI.
   // Keep older conversation resource references valid without changing tools.
   for (const [uri, name] of [[INLINE_RUN_URI, "Equinox Local activity"], [PREVIOUS_INLINE_RUN_URI, "Equinox Local activity (v2)"], [LEGACY_INLINE_RUN_URI, "Equinox Local run (legacy)"]] as const) {
-    server.registerResource(name, uri, {}, async () => ({
+    server.registerResource(name, uri, {mimeType:"text/html;profile=mcp-app"}, async () => ({
       contents: [{
         uri,
         mimeType: "text/html;profile=mcp-app",

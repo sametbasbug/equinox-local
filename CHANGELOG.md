@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- Address fourth-audit runtime lifecycle, Windows native process ownership, Git inspection, filesystem identity, history, diagnostics and presentation reliability findings.
+- Equinox Browser 1.3.7: negotiate large native-message fragments, repair same-origin iframe hit testing and public-progress revocation, and recognize localized generation-stop controls. Existing extension permissions and identity remain unchanged.
+
 - Invoke the Factory update helper through a fixed relative script path in the verified checkout.
 
 - Restore the Assistant navigation heading, compact project and conversation rows, theme-aware states and account avatar compatibility on the updated flat sidebar; align Chat/Work with the collapsed rail.

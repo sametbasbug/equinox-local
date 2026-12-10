@@ -96,19 +96,23 @@ export function createAgentControlController({
     if (paused) throw pausedError(operationName);
   };
 
-  const pause = async ({ reason = "user_emergency_stop" }:{reason?:string} = {}) => {
-    transition = transition.then(async () => {
-      if (paused) return snapshot();
+  const emit = async (event: AgentEvent) => {
+    try { await onEvent(event); } catch { /* Observation cannot prevent agent control. */ }
+  };
 
-      paused = true;
-      pausedAt = new Date(now()).toISOString();
-      pauseCount += 1;
+  const pause = async ({ reason = "user_emergency_stop" }:{reason?:string} = {}) => {
+    const next = transition.then(async () => {
+      if (!paused) {
+        paused = true;
+        pausedAt = new Date(now()).toISOString();
+        pauseCount += 1;
+      } else if (activeWork().total === 0) return snapshot();
 
       const terminals = terminalManager.list().filter((item) => item.running);
       const processes = processManager.list().filter((item) => item.running);
       const failures:string[] = [];
 
-      await onEvent({
+      const pausedEvent = emit({
         component: "agent-control",
         type: "agent.paused_by_user",
         severity: "warn",
@@ -132,14 +136,17 @@ export function createAgentControlController({
       // Stop already visible jobs immediately while admitted native starts
       // settle. A new agent start cannot pass the paused dispatch gate.
       const first=stopWork(terminals,processes);
-      await Promise.all([terminalManager.waitForPendingStarts?.(),processManager.waitForPendingStarts?.()]);
+      const admissions = await Promise.allSettled([
+        Promise.resolve().then(() => terminalManager.waitForPendingStarts?.()),
+        Promise.resolve().then(() => processManager.waitForPendingStarts?.()),
+      ]);
       const knownTerminals=new Set(terminals.map(item=>item.sessionId));
       const knownProcesses=new Set(processes.map(item=>item.processId));
       const lateTerminals=terminalManager.list().filter(item=>item.running&&!knownTerminals.has(item.sessionId));
       const lateProcesses=processManager.list().filter(item=>item.running&&!knownProcesses.has(item.processId));
       const results=[...await first,...await stopWork(lateTerminals,lateProcesses)];
 
-      for (const result of results) {
+      for (const result of [...admissions, ...results]) {
         if (result.status === "rejected") {
           failures.push(result.reason instanceof Error ? result.reason.message : String(result.reason));
         }
@@ -153,7 +160,8 @@ export function createAgentControlController({
         failureCount: failures.length,
       });
 
-      await onEvent({
+      await pausedEvent;
+      await emit({
         component: "agent-control",
         type: "agent.emergency_stop_completed",
         severity: failures.length > 0 ? "warn" : "info",
@@ -166,15 +174,16 @@ export function createAgentControlController({
 
       return snapshot();
     });
-    return transition;
+    transition = next.catch(() => {});
+    return next;
   };
 
   const resume = async () => {
-    transition = transition.then(async () => {
+    const next = transition.then(async () => {
       if (!paused) return snapshot();
       paused = false;
       resumedAt = new Date(now()).toISOString();
-      await onEvent({
+      await emit({
         component: "agent-control",
         type: "agent.resumed_by_user",
         severity: "info",
@@ -184,7 +193,8 @@ export function createAgentControlController({
       });
       return snapshot();
     });
-    return transition;
+    transition = next.catch(() => {});
+    return next;
   };
 
   return Object.freeze({

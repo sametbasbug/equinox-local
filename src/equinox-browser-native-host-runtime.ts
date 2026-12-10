@@ -47,7 +47,11 @@ export const MAX_NATIVE_MESSAGE_BYTES = 64 * 1024 * 1024;
 export const MAX_BRIDGE_LINE_BYTES = 72 * 1024 * 1024;
 export const MAX_OUTBOUND_QUEUE_MESSAGES = 100;
 export const MAX_OUTBOUND_QUEUE_BYTES = 72 * 1024 * 1024;
-export const MAX_NATIVE_OUTPUT_QUEUE_BYTES = 72 * 1024 * 1024;
+// Chrome permits at most 1 MiB per host-to-extension frame. The logical
+// message budget remains unchanged; base64 fragments need 4/3 wire overhead.
+const MAX_NATIVE_OUTPUT_FRAME_BYTES = 1024 * 1024;
+const NATIVE_CHUNK_BYTES = 700 * 1024;
+export const MAX_NATIVE_OUTPUT_QUEUE_BYTES = 90 * 1024 * 1024;
 
 export function createEquinoxBrowserNativeHostRuntime({
   bridgeEndpoint = null,
@@ -94,12 +98,15 @@ export function createEquinoxBrowserNativeHostRuntime({
   let nativeOutputQueueBytes = 0;
   let nativeOutputBackpressured = false;
   let lastExtensionHello: Record<string, unknown> | null = null;
+  let nativeTransferId = 0;
+  let reportedConnection: boolean | null = null;
 
   function log(message: string): void {
     errorOutput.write(`[Equinox Browser Host] ${message}\n`);
   }
 
   function failClosed(reason: string, details: Record<string, unknown> = {}): void {
+    if (closing) return;
     log(reason);
     try {
       onFatal({ code: 2, reason, ...details });
@@ -135,20 +142,59 @@ export function createEquinoxBrowserNativeHostRuntime({
     }
   }
 
-  function writeNative(message: unknown): void {
-    const payload = Buffer.from(JSON.stringify(message), "utf8");
-    if (payload.length > MAX_NATIVE_MESSAGE_BYTES) {
-      failClosed("native-output-message-too-large", { length: payload.length });
-      return;
+  function writeFrame(payload: Buffer): boolean {
+    if (closing) return false;
+    if (payload.length > MAX_NATIVE_OUTPUT_FRAME_BYTES) {
+      failClosed("native-output-frame-too-large", { length: payload.length });
+      return false;
     }
     const header = Buffer.allocUnsafe(4);
     header.writeUInt32LE(payload.length, 0);
     const frame = Buffer.concat([header, payload]);
-    if (nativeOutputBackpressured || nativeOutputQueue.length > 0) {
-      enqueueNativeFrame(frame);
+    if (nativeOutputBackpressured || nativeOutputQueue.length > 0) return enqueueNativeFrame(frame);
+    if (!output.write(frame)) nativeOutputBackpressured = true;
+    return true;
+  }
+
+  function writeNative(message: unknown): void {
+    if (closing) return;
+    const payload = Buffer.from(JSON.stringify(message), "utf8");
+    if (payload.length <= MAX_NATIVE_OUTPUT_FRAME_BYTES) {
+      writeFrame(payload);
       return;
     }
-    if (!output.write(frame)) nativeOutputBackpressured = true;
+    const envelope = message as {type?:unknown;id?:unknown};
+    if (payload.length > MAX_NATIVE_MESSAGE_BYTES || lastExtensionHello?.nativeChunks !== 1) {
+      const reason = payload.length > MAX_NATIVE_MESSAGE_BYTES
+        ? "Native Messaging logical message exceeds its existing limit."
+        : "Update Equinox Browser to transfer this large message.";
+      // Older extensions must never receive an oversized Chrome frame. Return
+      // a definitive failure to the original caller without replaying its work.
+      if (typeof envelope.id === "string" || typeof envelope.id === "number") {
+        if (envelope.type === "command") {
+          sendSocket({type:"extension.message",message:{type:"response",id:envelope.id,ok:false,error:{message:reason}}});
+          return;
+        }
+        if (envelope.type === "extension.response") {
+          writeNative({type:"extension.response",id:envelope.id,ok:false,error:{message:reason}});
+          return;
+        }
+      }
+      failClosed("unsupported-large-native-message", { length: payload.length });
+      return;
+    }
+    const transfer = String(++nativeTransferId);
+    const total = Math.ceil(payload.length / NATIVE_CHUNK_BYTES);
+    for (let index=0; index<total; index++) {
+      const data=payload.subarray(index*NATIVE_CHUNK_BYTES,(index+1)*NATIVE_CHUNK_BYTES).toString("base64");
+      if(!writeFrame(Buffer.from(JSON.stringify({type:"host.chunk",transfer,index,total,bytes:payload.length,data}),"utf8")))return;
+    }
+  }
+
+  function publishConnection(value:boolean,force=false):void {
+    if(!force&&reportedConnection===value)return;
+    reportedConnection=value;
+    writeNative({type:"host.status",localConnected:value});
   }
 
   function queueSocketLine(line: string, { front = false }: {front?: boolean} = {}): boolean {
@@ -226,7 +272,7 @@ export function createEquinoxBrowserNativeHostRuntime({
 
   function handleSocketChunk(chunk: Buffer, nextSocket: net.Socket): void {
     let offset = 0;
-    while (offset < chunk.length) {
+    while (offset < chunk.length && !closing && socket === nextSocket && !nextSocket.destroyed) {
       const newline = chunk.indexOf(0x0a, offset);
       const end = newline < 0 ? chunk.length : newline;
       const piece = chunk.subarray(offset, end);
@@ -261,7 +307,7 @@ export function createEquinoxBrowserNativeHostRuntime({
   function finishConnection(){
     if(authTimer)clearTimeout(authTimer);authTimer=null;
     connected=true;socketBackpressured=false;
-    writeNative({type:"host.status",localConnected:true});
+    publishConnection(true);
     if(!pipeSession)writeSocketLineDirect(JSON.stringify({type:"host.hello",origin,pid:process.pid,version:1})+"\n");
     if(lastExtensionHello){const line=JSON.stringify({type:"extension.message",message:lastExtensionHello})+"\n";if(!writeSocketLineDirect(line))queueSocketLine(line,{front:true});}
     flushQueue();
@@ -302,7 +348,7 @@ export function createEquinoxBrowserNativeHostRuntime({
         socketBackpressured = false;
         socketLineChunks = [];
         socketLineBytes = 0;
-        writeNative({ type: "host.status", localConnected: false });
+        publishConnection(false);
       }
       scheduleBridgeReconnect();
     });
@@ -318,7 +364,7 @@ export function createEquinoxBrowserNativeHostRuntime({
     }
     if (message?.type === "extension.hello") {
       lastExtensionHello = message;
-      writeNative({ type: "host.status", localConnected: connected });
+      publishConnection(connected,true);
       if (connected) sendSocket({ type: "extension.message", message });
       return;
     }
@@ -368,13 +414,18 @@ export function createEquinoxBrowserNativeHostRuntime({
   function start(): RuntimeSnapshot {
     if (started) return snapshot();
     started = true;
+    // Keep stream errors handled even after teardown: a pending write can
+    // report EPIPE after a disconnect.
+    input.on("error",()=>failClosed("native-input-error"));
+    output.on("error",()=>failClosed("native-output-error"));
+    errorOutput.on("error",()=>{});
     input.on("data", onInputData);
     input.on("end", close);
     output.on?.("drain", () => {
       nativeOutputBackpressured = false;
       flushNativeOutputQueue();
     });
-    writeNative({ type: "host.status", localConnected: false });
+    publishConnection(false);
     connectBridge();
     return snapshot();
   }
@@ -387,6 +438,16 @@ export function createEquinoxBrowserNativeHostRuntime({
     reconnectTimer = null;
     input.off?.("data", onInputData);
     input.off?.("end", close);
+    input.pause?.();
+    nativePayload=null;
+    nativePayloadBytes=0;
+    nativeHeaderBytes=0;
+    nativeOutputQueue.length=0;
+    nativeOutputQueueBytes=0;
+    outboundQueue.length=0;
+    outboundQueueBytes=0;
+    socketLineChunks=[];
+    socketLineBytes=0;
     socket?.destroy();
     socket = null;
     connected = false;

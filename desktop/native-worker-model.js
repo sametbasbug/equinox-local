@@ -306,7 +306,7 @@ export async function selectNativeWorkerModel(modelChoice, effortLevel, expiresA
             if (!current || effortLevel < current.min || effortLevel > current.max)
                 return "effort";
             for (let i = 0; current.value !== effortLevel && i < 12 && ready(); i++) {
-                const slider = menu()?.querySelector('[data-reasoning-slider]');
+                const slider = menu()?.querySelector('[role="slider"][aria-valuenow]');
                 if (!slider)
                     return "effort";
                 slider.focus();

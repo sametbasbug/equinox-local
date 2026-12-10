@@ -202,7 +202,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             args.name = name;
             // Preserve ordinary desktop app launch and explicitly supported protocol
             // targets, but never let file URIs bypass the explicit path policy.
-            if (/^(?:search(?:-ms)?|shell):/iu.test(name))
+            if (/^(?:(?:search(?:-ms)?|shell):|::)/iu.test(name))
                 throw new Error("Windows shell namespace and search targets must use an explicit authorized file path.");
             if (/^file:/iu.test(name))
                 args.name = await authorizeExplicitPath(fileURLToPath(name));

@@ -78,12 +78,22 @@ async function writeContext(file:string,value:Context,create=false) {
   const body=JSON.stringify(value)+"\n";
   if(create) {
     const handle=await fs.open(file,"wx",0o600);
-    try { await handle.writeFile(body); await handle.sync(); } finally { await handle.close(); }
+    try {
+      try { await handle.writeFile(body); await handle.sync(); } finally { await handle.close(); }
+    } catch (error) {
+      await fs.rm(file, {force:true}).catch(()=>{});
+      throw error;
+    }
   } else {
     const temporary=path.join(path.dirname(file),`.installer-context-${randomBytes(8).toString("hex")}`);
     const handle=await fs.open(temporary,"wx",0o600);
-    try { await handle.writeFile(body); await handle.sync(); } finally { await handle.close(); }
-    await fs.rename(temporary,file);
+    try {
+      try { await handle.writeFile(body); await handle.sync(); } finally { await handle.close(); }
+      await fs.rename(temporary,file);
+    } catch (error) {
+      await fs.rm(temporary, {force:true}).catch(()=>{});
+      throw error;
+    }
   }
 }
 function validLegacyShell(value:unknown):value is LegacyShell {

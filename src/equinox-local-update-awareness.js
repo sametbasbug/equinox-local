@@ -1,8 +1,9 @@
 import { validateTrustedMainInstallPointer } from "./equinox-local-main-install-pointer.js";
 const SHA = /^[a-f0-9]{40}$/u;
 const TIMEOUT_MS = 5_000;
-const MAX_BYTES = 8_192;
+const MAX_BYTES = 16 * 1024;
 const CACHE_MS = 6 * 60 * 60_000;
+const RETRY_MS = 60_000;
 // The managed-main Control Center reads ONLY the production Ed25519-signed
 // source-SHA selector. GitHub snapshot/semantic versions are NEVER trusted as
 // evidence that a native Main build is downloadable or up to date.
@@ -21,7 +22,7 @@ export function createEquinoxLocalSignedMainNativeNotice({ installedSha, target,
         const timestamp = now();
         if (pending)
             return pending;
-        if (!force && timestamp.getTime() - lastAttempt < CACHE_MS)
+        if (!force && timestamp.getTime() - lastAttempt < (current.status === "unavailable" ? RETRY_MS : CACHE_MS))
             return Promise.resolve(current);
         lastAttempt = timestamp.getTime();
         pending = (async () => {
@@ -40,7 +41,7 @@ export function createEquinoxLocalSignedMainNativeNotice({ installedSha, target,
                 const chunks = [];
                 for await (const chunk of response.body) {
                     bytes += chunk.byteLength;
-                    if (bytes > 16 * 1024)
+                    if (bytes > MAX_BYTES)
                         throw new Error("Signed Main pointer exceeds its bounded size.");
                     chunks.push(Buffer.from(chunk));
                 }

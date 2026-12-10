@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { protectWindowsPrivateStatePath, verifyWindowsPrivateStateAcl } from "./equinox-local-private-state.js";
 import { repairWindowsPathext } from "./equinox-local-generic-execution.js";
 import { managedSupervisorPaths, readSupervisorTransport } from "./equinox-local-supervisor.js";
-import { runMcpHttpTunnel } from "./equinox-local-http-tunnel.js";
+import { probeMcpTunnelControlPlane, runMcpHttpTunnel } from "./equinox-local-http-tunnel.js";
 
 type ShellEnvironment = NodeJS.ProcessEnv;
 type SupervisorPaths = ReturnType<typeof managedSupervisorPaths>;
@@ -79,6 +79,7 @@ export async function runWindowsSupervisorChild(command: string, args: string[],
     const reconnect = options.reconnect ?? null;
     const child = spawnImpl(command, args, { cwd: options.cwd, env: options.env, shell: false, windowsHide: true,
       stdio: [reconnect ? "pipe" : options.stdin, "inherit", "inherit"] });
+    child.stdin?.on("error", () => { /* Child exit is handled by the owned exit receipt. */ });
     let terminatingSignal: string | null = null;
     let retryRequested = false;
     let closed = false;
@@ -211,7 +212,10 @@ export async function runWindowsShellRuntimeSupervisor({
     failedAttempts++;
     const retry = await localOnly({
       delayMs: windowsTunnelReconnectDelay(failedAttempts),
-      preflight: initializeTunnel,
+      preflight: async () => {
+        await initializeTunnel();
+        await probeMcpTunnelControlPlane({tunnelPath:tunnel,tunnelId:transport!.tunnelId,keyPath:paths.runtimeKeyPath,cwd,env:childEnv(env,"tunnel")});
+      },
     });
     if (retry.terminatingSignal || !retry.retryRequested) return { mode: "local-only", ...retry };
     // The owned local-only server has completed its graceful shutdown after
@@ -221,7 +225,7 @@ export async function runWindowsShellRuntimeSupervisor({
 }
 
 const invoked = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : null;
-if (invoked === import.meta.url) {
+if (invoked && invoked.toLowerCase() === import.meta.url.toLowerCase()) {
   runWindowsShellRuntimeSupervisor().then(({ code, signal }) => {
     // The WPF gate must see the actual child failure, not a clean 0 from
     // the supervisor's fulfilled Promise.

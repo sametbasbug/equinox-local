@@ -12,6 +12,7 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
     let modelButton = null, trigger = null, pickerPair = null;
     let focusRing = null;
     let modelFrame = 0, scrollFrame = 0, modelTimer = 0, modelOpening = 0;
+    let catalogWasOpen = false;
     let scroller = null, transcript = null;
     let following = null, lastSend = 0, manualUntil = 0, touchY = null;
     let lastModelRead = 0;
@@ -27,6 +28,7 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
     const triggerSelector = 'button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]';
     const removeModel = () => {
         modelOpening++;
+        catalogWasOpen = false;
         modelButton?.remove();
         modelButton = null;
         trigger?.removeAttribute("data-equinox-effort-picker");
@@ -49,6 +51,15 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
         if (!event.isTrusted || !permitted() || !trigger || !modelButton || trigger.disabled || trigger.getAttribute("aria-disabled") === "true")
             return;
         const target = trigger, button = modelButton, request = ++modelOpening;
+        const closeOnly = (event.detail > 0 && catalogWasOpen) || target.getAttribute("aria-expanded") === "true";
+        catalogWasOpen = false;
+        if (closeOnly) {
+            // An outside pointerdown may already have dismissed the native popup.
+            // Never reopen it during the click from that same pointer gesture.
+            if (target.getAttribute("aria-expanded") === "true")
+                target.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+            return;
+        }
         if (target.getAttribute("aria-expanded") !== "true") {
             // Radix's native trigger opens on pointerdown. Do not change any model
             // ourselves; only open its account-provided catalog view.
@@ -405,6 +416,10 @@ export function decorateNativeComposerEnhancements(update, generation, readSelec
     document.addEventListener("wheel", onWheel, { capture: true, passive: true });
     document.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
     document.addEventListener("touchmove", onTouchMove, { capture: true, passive: true });
+    window.addEventListener("pointerdown", event => {
+        catalogWasOpen = Boolean(event.isTrusted && permitted() && modelButton && event.target instanceof Node &&
+            modelButton.contains(event.target) && trigger?.getAttribute("aria-expanded") === "true");
+    }, true);
     document.addEventListener("pointerdown", onPointer, true);
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("keydown", onSend, true);

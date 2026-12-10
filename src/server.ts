@@ -961,6 +961,22 @@ const { registerTextTool, registerRawTool } = toolRegistrar;
 
 const RUNTIME_RESTART_GUARD_MS = 30_000;
 let runtimeRestartPendingUntil = 0;
+let continuityQuiesced = false;
+let continuityRestartTimer: ReturnType<typeof setTimeout> | undefined;
+function markContinuityRestartPending() {
+  runtimeRestartPendingUntil = Date.now() + RUNTIME_RESTART_GUARD_MS;
+  clearTimeout(continuityRestartTimer);
+  if (continuityQuiesced) {
+    // An accepted detached handoff can still fail. A surviving runtime must
+    // restore its controllers after the finite restart guard expires.
+    continuityRestartTimer = setTimeout(() => {
+      continuityRestartTimer = undefined;
+      if (!localShutdownPromise) void resumeContinuityAfterFailedRestart().catch(error =>
+        console.error("[Equinox Local] Continuity recovery failed:", error instanceof Error ? error.message : String(error)));
+    }, RUNTIME_RESTART_GUARD_MS);
+    continuityRestartTimer.unref?.();
+  }
+}
 
 function runtimeRestartGuardError(toolName:RuntimeBoundary) {
   const remainingMs = runtimeRestartPendingUntil - Date.now();
@@ -1096,7 +1112,7 @@ function getMutationLockPlan(
       continue;
     }
 
-    if(scope==="authenticated-http-profiles"||scope==="telegram-send"){
+    if(scope==="authenticated-http-profiles"||scope==="telegram-send"||scope==="local-restart"){
       keys.push(scope);
       continue;
     }
@@ -1259,7 +1275,7 @@ registerProjectDiscoveryTools({
   execFileImpl: execFile,
   fsImpl: fs,
   gitEnv: process.env,
-  gitPath: platform === "win32" ? equinoxLocalInstallation.gitPath ?? "git" : "/usr/bin/git",
+  gitPath: workspaceReviewGitPath,
   textResult,
 });
 
@@ -1415,6 +1431,7 @@ async function runGhWithCode(
     let stderr = "";
     let settled = false;
     let outputTooLarge = false;
+    let outputBytes = 0;
     let timer:ReturnType<typeof setTimeout>|undefined;
 
     const finishWithError = (error:RuntimeBoundary) => {
@@ -1431,22 +1448,14 @@ async function runGhWithCode(
       current:RuntimeBoundary,
       chunk:RuntimeBoundary,
     ) => {
-      const updated =
-        current +
-        chunk.toString("utf8");
-
-      if (
-        Buffer.byteLength(
-          stdout + stderr + updated,
-          "utf8",
-        ) >
-        2 * 1024 * 1024
-      ) {
+      if (outputTooLarge) return current;
+      outputBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), "utf8");
+      if (outputBytes > 2 * 1024 * 1024) {
         outputTooLarge = true;
         child.kill("SIGKILL");
+        return current;
       }
-
-      return updated;
+      return current + chunk.toString("utf8");
     };
 
     child.stdout.on(
@@ -2324,22 +2333,53 @@ registerTaskCapsuleTools({
   },
 });
 
-async function quiesceContinuityForRestart() {
-  await connectorRefresh.shutdown();
-  await taskScheduleController.shutdown();
-  await telegramTaskInboxController.shutdown();
-  await Promise.all([
-    freshChatResumeController.shutdown(),
-    autoContinueController.shutdown(),
-  ]);
+// Continuity owns a single transition; a shutdown must not race an earlier
+// restart-failure recovery and leave a controller running after its close.
+let continuityTransition: Promise<void> = Promise.resolve();
+function transitionContinuity(action: () => Promise<void>): Promise<void> {
+  const next = continuityTransition.then(action);
+  continuityTransition = next.catch(() => {});
+  return next;
 }
-
-async function resumeContinuityAfterFailedRestart() {
-  connectorRefresh.start();
-  await autoContinueController.start();
-  taskScheduleController.start();
-  await freshChatResumeController.start();
-  await telegramTaskInboxController.start();
+async function attemptLifecycleSteps(steps: Array<() => unknown | Promise<unknown>>): Promise<void> {
+  const errors: unknown[] = [];
+  for (const step of steps) {
+    try { await step(); } catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw new AggregateError(errors, "One or more lifecycle operations failed.");
+}
+function quiesceContinuityForRestart() {
+  return transitionContinuity(async () => {
+    if (localShutdownPromise) throw new Error("Runtime is shutting down.");
+    if (continuityQuiesced) return;
+    continuityQuiesced = true;
+    await attemptLifecycleSteps([
+      () => connectorRefresh.shutdown(),
+      () => taskScheduleController.shutdown(),
+      () => telegramTaskInboxController.shutdown(),
+      async () => {
+        const settled = await Promise.allSettled([freshChatResumeController.shutdown(), autoContinueController.shutdown()]);
+        const failed = settled.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+        if (failed.length) throw new AggregateError(failed.map(result=>result.reason), "Chat continuity shutdown failed.");
+      },
+    ]);
+  });
+}
+function resumeContinuityAfterFailedRestart() {
+  clearTimeout(continuityRestartTimer);
+  continuityRestartTimer = undefined;
+  return transitionContinuity(async () => {
+    if (!continuityQuiesced || localShutdownPromise) return;
+    continuityQuiesced = false;
+    runtimeRestartPendingUntil = 0;
+    await attemptLifecycleSteps([
+      () => !localShutdownPromise && connectorRefresh.start(),
+      () => !localShutdownPromise && autoContinueController.start(),
+      () => !localShutdownPromise && taskScheduleController.start(),
+      () => !localShutdownPromise && freshChatResumeController.start(),
+      () => !localShutdownPromise && telegramTaskInboxController.start(),
+    ]);
+  });
 }
 
 async function pauseAgentForHuman(reason = "human_emergency_stop") {
@@ -2361,14 +2401,14 @@ async function restartLocalRuntime() {
       await quiesceContinuityForRestart();
       if (equinoxLocalInstallation.managed && equinoxLocalInstallation.selfUpdateSupported) {
         const result = await scheduleEquinoxLocalRestart({ installation: equinoxLocalInstallation });
-        runtimeRestartPendingUntil = Date.now() + RUNTIME_RESTART_GUARD_MS;
+        markContinuityRestartPending();
         return { ...result, installationKind: "managed" };
       }
 
       await scheduleSourceCheckoutRestart({
         moduleUrl: import.meta.url,
       });
-      runtimeRestartPendingUntil = Date.now() + RUNTIME_RESTART_GUARD_MS;
+      markContinuityRestartPending();
       return { scheduled: true, installationKind: "source" };
     } catch (error:RuntimeBoundary) {
       await resumeContinuityAfterFailedRestart();
@@ -2378,7 +2418,7 @@ async function restartLocalRuntime() {
 }
 
 async function requestTelegramRuntimeRestart() {
-  const timer = setTimeout(() => {
+  scheduleRuntimeDeferred(() => {
     void restartLocalRuntime().catch(async (error) => {
       recordRuntimeEvent({
         component: "telegram-task-inbox",
@@ -2393,7 +2433,6 @@ async function requestTelegramRuntimeRestart() {
       }).catch(() => {});
     });
   }, 1_500);
-  timer.unref?.();
   return { scheduled: true };
 }
 
@@ -3051,7 +3090,11 @@ const checkUpdateForControlCenter = async () => {
     return getCombinedUpdateStatus();
 };
 const applyUpdateForControlCenter = async () => withMutationLocks(["local-update"], async () => {
-    if (factorySourceUpdate) return scheduleFactorySourceUpdate();
+    if (factorySourceUpdate) {
+      const result = await scheduleFactorySourceUpdate();
+      markContinuityRestartPending();
+      return result;
+    }
     if (equinoxLocalInstallation.kind === "managed-main") {
       if(signedMainInstallerPending()){
         throw Object.assign(new Error("The original signed Main installer is already scheduled."),{statusCode:409});
@@ -3075,6 +3118,7 @@ const applyUpdateForControlCenter = async () => withMutationLocks(["local-update
         // before it can reinstall the verified Main program files.
         signedMainInstallerRequestedSha=checked.targetSha;
         signedMainInstallerRequestedAt=Date.now();
+        markContinuityRestartPending();
         return Object.freeze({...handoff,targetSha:checked.targetSha});
       }catch{
         signedMainInstallerError="The original signed Main installer could not be launched. No update was started.";
@@ -3084,6 +3128,26 @@ const applyUpdateForControlCenter = async () => withMutationLocks(["local-update
     throw Object.assign(new Error("This installation uses the retired update layout. Run the current signed Main installer to migrate it."),{statusCode:409});
 });
 
+async function workspaceReviewGitPath():Promise<string|null>{
+  if(equinoxLocalInstallation.gitPath)return equinoxLocalInstallation.gitPath;
+  if(platform==="darwin")return "/usr/bin/git";
+  if(platform!=="win32")return null;
+  const candidates=new Set<string>();
+  for(const root of [process.env.ProgramFiles,process.env["ProgramFiles(x86)"],process.env.LOCALAPPDATA]){
+    if(root&&path.win32.isAbsolute(root)){
+      candidates.add(path.win32.join(root,"Git","cmd","git.exe"));
+      candidates.add(path.win32.join(root,"Programs","Git","cmd","git.exe"));
+    }
+  }
+  // Do not search cwd or project-controlled PATH entries for read-only inspection.
+  for(const candidate of candidates){
+    try{
+      const stat=await fs.stat(candidate);
+      if(stat.isFile())return await fs.realpath(candidate);
+    }catch{/* The optional Git installation may be absent. */}
+  }
+  return null;
+}
 const workspaceReview=createWorkspaceReview({
   resolveProject:async id=>{
     const saved=equinoxLocalConfigManager.snapshot().config.projects[id];
@@ -3091,7 +3155,7 @@ const workspaceReview=createWorkspaceReview({
       throw new Error("Review project configuration changed. Restart the runtime first.");
     return resolveProjectContext(id);
   },
-  gitPath:()=>equinoxLocalInstallation.gitPath??(equinoxLocalInstallation.kind==="source"&&platform==="darwin"?"/usr/bin/git":null),
+  gitPath:workspaceReviewGitPath,
   isProtectedPath:isProtectedAgentPath,
 });
 // An opt-in Goal reviewer uses the existing worker slot, exact native tab,
@@ -3463,14 +3527,22 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
     freshChatResumeController.abandon(taskId, "human_recovered")
   )),
   restartRuntime: restartLocalRuntime,
-  configureTunnel: async (body) => withMutationLocks(["local-onboarding"], async () => {
+  configureTunnel: async (body) => withMutationLocks(["local-onboarding","local-restart"], async () => {
     const configured = await configureManagedTunnel({
       installation: equinoxLocalInstallation,
       homeDir: runtimeHomeDir,
       tunnelId: body?.tunnelId,
       runtimeKey: body?.runtimeKey,
     });
-    const restart = await scheduleEquinoxLocalRestart({ installation: equinoxLocalInstallation });
+    let restart;
+    try {
+      await quiesceContinuityForRestart();
+      restart = await scheduleEquinoxLocalRestart({ installation: equinoxLocalInstallation });
+      markContinuityRestartPending();
+    } catch (error) {
+      await resumeContinuityAfterFailedRestart();
+      throw error;
+    }
     return {
       configured: configured.configured,
       tunnelId: configured.tunnelId,
@@ -3683,7 +3755,7 @@ registerTextTool("project_context", {
   annotations:{title:"Inspect project context",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
 }, async (input:RuntimeBoundary)=>textResult(JSON.stringify(await inspectProjectContext({
   project:getActiveProjectContext(),cwd:input.cwd,instructionBudget:input.instruction_budget,
-  safeResolve,gitPath:platform==="win32"?equinoxLocalInstallation.gitPath??"git":"/usr/bin/git",execFile,
+  safeResolve,gitPath:await workspaceReviewGitPath(),execFile,
   relatedFolders:()=>{
     const saved=equinoxLocalConfigManager.snapshot().config;
     return inspectRelatedFolders({project:getActiveProjectContext(),activeProjects:PROJECT_DEFINITIONS,savedProjects:saved.projects,
@@ -3737,15 +3809,10 @@ registerTextTool("update_runtime", {
       if(update.main.state==="up_to_date"&&update.main.currentSha===update.main.targetSha)return textResult("Equinox Local zaten doğrulanmış Main commit'iyle güncel. Güncelleme başlatılmadı.");
       if(update.main.state!=="behind"||update.main.applyAvailable!==true)return errorResult(new Error(update.main.applyError||update.main.reason||"A verified Main update is not available."));
     }else return errorResult(new Error("This installation has no authorized update path. Use the current signed Main installer."));
-    let scheduled:RuntimeBoundary;
-    try {
-      await quiesceContinuityForRestart();
-      scheduled=await applyUpdateForControlCenter();
-    } catch(error) {
-      await resumeContinuityAfterFailedRestart();
-      throw error;
-    }
-    runtimeRestartPendingUntil=Date.now()+RUNTIME_RESTART_GUARD_MS;
+    // The detached installer may prepare for minutes while this runtime is
+    // healthy. Both UI and MCP use the same handoff; controllers stop only
+    // when this process actually begins shutdown.
+    const scheduled:RuntimeBoundary=await applyUpdateForControlCenter();
     return textResult([
       `Equinox Local ${mode === "factory" ? "Factory Source" : "public"} güncellemesi zamanlandı.`,
       "Control Center'daki Update düğmesiyle aynı kurulum mekanizması kullanıldı.",
@@ -3763,10 +3830,7 @@ registerRestartRuntimeTool({
   fsImpl: fs,
   pathImpl: path,
   processImpl: process,
-  markRestartPending: () => {
-    runtimeRestartPendingUntil =
-      Date.now() + RUNTIME_RESTART_GUARD_MS;
-  },
+  markRestartPending: markContinuityRestartPending,
   beforeRestart: quiesceContinuityForRestart,
   restartFailed: resumeContinuityAfterFailedRestart,
   textResult,
@@ -3977,6 +4041,16 @@ const cliBridge = createEquinoxLocalCliBridge({
 });
 
 let localShutdownPromise:Promise<void>|null=null;
+const runtimeDeferredTimers = new Set<ReturnType<typeof setTimeout>>();
+function scheduleRuntimeDeferred(action: () => void, delayMs: number) {
+  if (localShutdownPromise) return;
+  const timer = setTimeout(() => {
+    runtimeDeferredTimers.delete(timer);
+    if (!localShutdownPromise) action();
+  }, delayMs);
+  runtimeDeferredTimers.add(timer);
+  timer.unref?.();
+}
 
 function shutdownLocalResources({ reason = "api" } = {}):Promise<void> {
   // IPC disconnect, stdin EOF and signals can converge on shutdown. Every
@@ -3986,51 +4060,48 @@ function shutdownLocalResources({ reason = "api" } = {}):Promise<void> {
 
 async function closeLocalResources(reason:string) {
   clearTimeout(initialUpdateTimer);clearInterval(automaticUpdateTimer);clearInterval(turnBudgetObservationTimer);
-  await httpIngress?.close();
-  nativeChatChannel.close();
-  await withMutationLocks(["plugins"],()=>pluginCatalog.shutdown()).catch(()=>{});
-
-  await recordRuntimeEvent({
-    component: "runtime",
-    type: "runtime.shutdown_requested",
-    severity: "info",
-    status: "stopping",
-    message: "Equinox Local runtime shutdown started.",
-    details: {
-      pid: process.pid,
-      uptimeSeconds: Math.round(process.uptime()),
-      reason,
-    },
-  });
-
-  runtimeJanitor?.stopMaintenance();
-  await connectorRefresh.shutdown();
-  await recoveryPolicyController?.shutdown();
-  await taskScheduleController.shutdown();
-  await telegramTaskInboxController.shutdown();
-  await freshChatResumeController.shutdown();
-  await autoContinueController.shutdown();
-
+  clearTimeout(continuityRestartTimer);
+  for (const timer of runtimeDeferredTimers) clearTimeout(timer);
+  runtimeDeferredTimers.clear();
+  const failures: string[] = [];
+  const close = async (name: string, action: () => unknown | Promise<unknown>) => {
+    try { await action(); } catch { failures.push(name); }
+  };
+  // Retire ingress before its consumers; keep native/browser channels alive
+  // until all continuity and recovery work settles, even on partial failure.
   await Promise.all([
-    cliBridge.close(),
-    equinoxLocalControlApi?.close() ?? Promise.resolve(),
-    equinoxBrowserBridge.close(),
-    peekabooBridge.close(),
-    terminalManager.shutdown(),
-    processManager.shutdown(),
+    close("HTTP ingress", () => httpIngress?.close()),
+    close("CLI bridge", () => cliBridge.close()),
+    close("Control Center", () => equinoxLocalControlApi?.close()),
   ]);
-
-  await recordRuntimeEvent({
-    component: "runtime",
-    type: "runtime.stopped",
-    severity: "info",
-    status: "completed",
-    message: "Equinox Local runtime resources shut down cleanly.",
-    details: {
-      pid: process.pid,
-    },
-  });
-  await runtimeObservability.flush();
+  await close("shutdown event", () => recordRuntimeEvent({
+    component: "runtime", type: "runtime.shutdown_requested", severity: "info", status: "stopping",
+    message: "Equinox Local runtime shutdown started.",
+    details: { pid: process.pid, uptimeSeconds: Math.round(process.uptime()), reason },
+  }));
+  await close("continuity transition", () => continuityTransition);
+  await close("janitor", () => runtimeJanitor?.stopMaintenance());
+  await close("connector refresh", () => connectorRefresh.shutdown());
+  await close("recovery policy", () => recoveryPolicyController?.shutdown());
+  await close("task scheduler", () => taskScheduleController.shutdown());
+  await close("Telegram inbox", () => telegramTaskInboxController.shutdown());
+  await Promise.all([close("fresh chat resume", () => freshChatResumeController.shutdown()), close("auto continue", () => autoContinueController.shutdown())]);
+  await close("native chat", () => nativeChatChannel.close());
+  await close("plugin catalog", () => withMutationLocks(["plugins"],()=>pluginCatalog.shutdown()));
+  await Promise.all([
+    close("Browser bridge", () => equinoxBrowserBridge.close()),
+    close("Peekaboo bridge", () => peekabooBridge.close()),
+    close("terminal manager", () => terminalManager.shutdown()),
+    close("process manager", () => processManager.shutdown()),
+  ]);
+  await close("shutdown receipt", () => recordRuntimeEvent({
+    component: "runtime", type: failures.length ? "runtime.shutdown_failed" : "runtime.stopped",
+    severity: failures.length ? "error" : "info", status: failures.length ? "failed" : "completed",
+    message: failures.length ? "Equinox Local runtime shutdown completed with cleanup failures." : "Equinox Local runtime resources shut down cleanly.",
+    details: { pid: process.pid, ...(failures.length ? { failedStages: failures.slice() } : {}) },
+  }));
+  await close("observability flush", () => runtimeObservability.flush());
+  if (failures.length) throw new Error("Runtime shutdown failed: "+failures.join(", "));
 }
 
 let runtimeStarted = false;
@@ -4066,7 +4137,7 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
     telegramTaskInboxController.start(),
     (async () => { await repairEngine.initialize(); await recoveryPolicyController.initialize(); await runtimeJanitor.initialize(); })(),
   ]);
-  setTimeout(() => { void syncTelegramCommandMenuSafely("runtime_start"); }, 250).unref?.();
+  scheduleRuntimeDeferred(() => { void syncTelegramCommandMenuSafely("runtime_start"); }, 250);
   // Reclaim all superseded big Main/Stable payloads only from the installed,
   // genuinely healthy B runtime after the detached handoff has RELEASED its
   // active marker. Do not let the old A worker, first-install Stable or a
@@ -4107,12 +4178,12 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
         // identity, unauthorized paths and locked files. Never force-delete.
       }
       if (!complete && attempts < maxCleanupAttempts) {
-        setTimeout(() => { void tryCleanup(); }, 45_000).unref?.();
+        scheduleRuntimeDeferred(() => { void tryCleanup(); }, 45_000);
       } else if (!complete) {
         console.error("[Equinox Local] Safe obsolete Main storage cleanup remains pending until next runtime startup.");
       }
     };
-    setTimeout(() => { void tryCleanup(); }, 12_000).unref?.();
+    scheduleRuntimeDeferred(() => { void tryCleanup(); }, 12_000);
   }
   // Control Center runs behind the existing authenticated user-owned CLI IPC
   // listener. Mark its management surface active only when that listener is
@@ -4178,27 +4249,27 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
         });
       } catch (error) {
         if (attempt < 5) {
-          setTimeout(() => { void refreshManagedCli(attempt + 1); }, 45_000).unref?.();
+          scheduleRuntimeDeferred(() => { void refreshManagedCli(attempt + 1); }, 45_000);
         } else {
           console.error("[Equinox Local] Optional CLI launcher reconciliation could not verify the active signed Main release: " +
             (error instanceof Error ? error.message : String(error)));
         }
       }
     };
-    setTimeout(() => { void refreshManagedCli(); }, 15_000).unref?.();
+    scheduleRuntimeDeferred(() => { void refreshManagedCli(); }, 15_000);
   }
   if (process.platform === "win32" && process.env.EQUINOX_LOCAL_SUPERVISOR_MODE === "local-only") {
     process.stderr.write("[Equinox Windows supervisor] state=local-only-control-" +
       (EQUINOX_LOCAL_CONFIG.controlCenter.enabled ? "ready" : "disabled") + ".\n");
   }
 
-  setTimeout(() => {
+  scheduleRuntimeDeferred(() => {
     void recoveryPolicyController?.reconcile().catch((error:RuntimeBoundary) => {
       console.error(
         `[Equinox Local] Startup automatic recovery reconciliation başarısız: ${error instanceof Error ? error.message : String(error)}`,
       );
     });
-  }, 500).unref?.();
+  }, 500);
 
   return startRuntimeLifecycle({
     connect: async () => {

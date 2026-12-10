@@ -23,6 +23,7 @@ type OwnedRuntime = {
   exit: Promise<void>;
   exited: boolean;
   started: boolean;
+  startedAt?: number;
   stopping: boolean;
   assigned: boolean;
   job?: RuntimeJobLease;
@@ -163,6 +164,7 @@ export function createRuntimeOwner(
         await retire(entry);
         onState("attention");
         if (!desired) return;
+        if (entry.startedAt !== undefined && Date.now()-entry.startedAt >= 5*60_000) recoveries=0;
         if (recoveries >= 3) { desired = false; return; }
         const delay = [250, 1_000, 2_000][recoveries++]!;
         recoveryTimer = setTimeout(() => {
@@ -175,6 +177,7 @@ export function createRuntimeOwner(
       await ready;
       if (entry.exited || entry.stopping || entry.generation !== generation || !desired) throw new Error("Runtime launch was retired.");
       entry.started = true;
+      entry.startedAt = Date.now();
       onState("running");
     } catch (error) {
       desired = false;

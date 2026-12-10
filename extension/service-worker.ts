@@ -6380,8 +6380,28 @@ async function verifiedClickablePoint(tabId: number, target: { backendNodeId: nu
           }
           return false;
         };
+        const frames = [];
+        let doc = this.ownerDocument || document;
+        // CDP box coordinates are relative to the target session viewport.
+        // Same-origin frames share that session; OOPIFs start a new viewport.
+        while (doc.defaultView) {
+          const frame = doc.defaultView.frameElement;
+          if (!frame) break;
+          frames.unshift(frame);
+          doc = frame.ownerDocument;
+        }
         for (const point of candidates) {
-          const hit = document.elementFromPoint(point.x, point.y);
+          let x = point.x, y = point.y, unobscured = true;
+          for (const frame of frames) {
+            const hit = frame.ownerDocument.elementFromPoint(x, y);
+            const rect = frame.getBoundingClientRect();
+            const sx = rect.width / frame.offsetWidth, sy = rect.height / frame.offsetHeight;
+            if (hit !== frame || !(sx > 0 && sy > 0)) { unobscured = false; break; }
+            x = (x - rect.left) / sx - frame.clientLeft;
+            y = (y - rect.top) / sy - frame.clientTop;
+          }
+          if (!unobscured) continue;
+          const hit = this.ownerDocument.elementFromPoint(x, y);
           if (hit && (composedContains(this, hit) || composedContains(hit, this))) return point;
         }
         return null;
@@ -9983,8 +10003,42 @@ function connectNativeHost() {
     return;
   }
 
+  // Host fragments are ordered on this exact native port. Retain only one
+  // logical message at a time, bounded by the existing 64 MiB limit.
+  let incoming: {transfer:string;total:number;bytes:number;next:number;offset:number;buffer:Uint8Array}|null=null;
   port.onMessage.addListener((message) => {
     if (nativePort !== port) return;
+    if(message?.type==="host.chunk"){
+      try{
+        const part=message as NativeWorkerMessage & {transfer?:unknown;index?:unknown;total?:unknown;bytes?:unknown;data?:unknown};
+        const {transfer,index,total,bytes,data}=part;
+        const size=700*1024, max=64*1024*1024;
+        if(typeof transfer!=="string"||transfer.length>32||!Number.isSafeInteger(index)||!Number.isSafeInteger(total)||!Number.isSafeInteger(bytes)||
+           typeof bytes!=="number"||bytes<=1024*1024||bytes>max||total!==Math.ceil(bytes/size)||
+           typeof index!=="number"||index<0||index>=Number(total)||typeof data!=="string"||data.length>Math.ceil(size/3)*4)
+          throw new Error("Invalid native message fragment.");
+        if(!incoming){
+          if(index!==0)throw new Error("Unexpected native fragment sequence.");
+          incoming={transfer,total:Number(total),bytes,next:0,offset:0,buffer:new Uint8Array(bytes)};
+        }
+        if(incoming.transfer!==transfer||incoming.total!==total||incoming.bytes!==bytes||incoming.next!==index)
+          throw new Error("Native fragment identity changed.");
+        const binary=atob(data);
+        if(binary.length!==Math.min(size,bytes-incoming.offset))throw new Error("Native fragment size mismatch.");
+        for(let i=0;i<binary.length;i++)incoming.buffer[incoming.offset+i]=binary.charCodeAt(i);
+        incoming.offset+=binary.length;incoming.next++;
+        if(incoming.next<incoming.total)return;
+        const complete=incoming.buffer;incoming=null;
+        message=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(complete)) as NativeWorkerMessage;
+        if(message?.type!=="command"&&message?.type!=="extension.response")throw new Error("Unexpected fragmented message type.");
+      }catch{
+        incoming=null;
+        port.disconnect();
+        return;
+      }
+    }else if(incoming){
+      incoming=null;port.disconnect();return;
+    }
     immediateReconnectUsed = false;
     reconnectDelayMs = 500;
     void workerAlarms().clear(NATIVE_RECONNECT_ALARM);
@@ -9996,6 +10050,7 @@ function connectNativeHost() {
     void handleCommand(message, port);
   });
   port.onDisconnect.addListener(() => {
+    incoming=null;
     if (nativePort !== port) {
       intentionallyDisconnectedPorts.delete(port);
       return;
@@ -10023,6 +10078,7 @@ function connectNativeHost() {
     if (nativePort !== port) return;
     port.postMessage({
       type: "extension.hello",
+      nativeChunks: 1,
       extensionId: workerRuntime().id,
       extensionVersion: workerRuntime().getManifest().version,
       protocolVersion: BRIDGE_PROTOCOL_VERSION,

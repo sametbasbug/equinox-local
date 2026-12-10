@@ -147,7 +147,7 @@ export async function openLifecycleControl(options) {
                     if (message.command === "uninstall:preserve-user-data" || message.command === "uninstall:remove-user-data") {
                         let finish;
                         const done = new Promise((resolve) => { finish = resolve; });
-                        const deadline = setTimeout(broken, 7_000);
+                        const deadline = setTimeout(broken, 137_000);
                         const request = { id: message.id, replySent: false, done,
                             finish: () => { clearTimeout(deadline); finish(); } };
                         pending = request;
@@ -355,8 +355,12 @@ export async function openLifecycleControl(options) {
         closing = true;
         for (const client of clients)
             client.destroy();
-        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-        await unlinkOwned();
+        try {
+            await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        }
+        finally {
+            await unlinkOwned();
+        }
     })();
     try {
         owned = await fs.lstat(bindPath);

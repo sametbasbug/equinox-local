@@ -10,10 +10,11 @@ const runtime = createEquinoxBrowserNativeHostRuntime({
     origin,
     onFatal: ({ code }) => {
         process.exitCode = code;
+        process.stdin.destroy();
     },
 });
 runtime.start();
-process.stdin.on("end", () => process.exit(0));
+process.stdin.on("end", () => { runtime.close(); });
 process.on("SIGTERM", () => {
     runtime.close();
     process.exit(0);

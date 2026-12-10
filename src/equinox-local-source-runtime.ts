@@ -149,13 +149,13 @@ export async function updateSourceRuntimeTunnelClient(configPath: string, tunnel
   const temporary = path.join(parent, `.equinox-local-dev-runtime-${randomBytes(8).toString("hex")}.tmp`);
   const handle = await fsImpl.open(temporary, "wx", 0o600);
   try {
-    await handle.writeFile(next, "utf8");
-    await handle.sync();
-    await handle.chmod(mode);
-  } finally {
-    await handle.close();
-  }
-  try {
+    try {
+      await handle.writeFile(next, "utf8");
+      await handle.sync();
+      await handle.chmod(mode);
+    } finally {
+      await handle.close();
+    }
     await fsImpl.rename(temporary, configPath);
   } catch (error) {
     await fsImpl.rm(temporary, { force: true }).catch(() => {});
@@ -202,13 +202,13 @@ export async function updateSourceRuntimePeekabooPath(configPath: string, peekab
   const temporary = path.join(parent, `.equinox-local-dev-runtime-${randomBytes(8).toString("hex")}.tmp`);
   const handle = await fsImpl.open(temporary, "wx", 0o600);
   try {
-    await handle.writeFile(next, "utf8");
-    await handle.sync();
-    await handle.chmod(mode);
-  } finally {
-    await handle.close();
-  }
-  try {
+    try {
+      await handle.writeFile(next, "utf8");
+      await handle.sync();
+      await handle.chmod(mode);
+    } finally {
+      await handle.close();
+    }
     await fsImpl.rename(temporary, configPath);
   } catch (error) {
     await fsImpl.rm(temporary, { force: true }).catch(() => {});

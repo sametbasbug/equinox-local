@@ -8,11 +8,11 @@ namespace EquinoxLocal.Guardian;
 internal static partial class Program
 {
     private static readonly StringComparer Compare = StringComparer.OrdinalIgnoreCase;
-    private static readonly Regex SourceShaPattern = new("^[a-f0-9]{40}$", RegexOptions.CultureInvariant);
-    private static readonly Regex DigestPattern = new("^[a-f0-9]{64}$", RegexOptions.CultureInvariant);
+    private static readonly Regex SourceShaPattern = new(@"\A[a-f0-9]{40}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex DigestPattern = new(@"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant);
     private static string InspectionPhase = "entry";
 
-    [GeneratedRegex(@"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z", RegexOptions.CultureInvariant)]
     private static partial Regex VersionRegex();
 
     private static int Main(string[] args)

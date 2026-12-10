@@ -342,15 +342,16 @@ async function removeOwnedNativeHostManifest({ homeDir, installRoot, fsImpl = fs
 async function removeOwnedEquinoxLocalAppHost({ homeDir, fsImpl = fs, execFileImpl = execFile }) {
     const appPath = equinoxLocalAppPath(homeDir);
     try {
-        await validateEquinoxLocalAppHost(appPath, { fsImpl, execFileImpl: execFileImpl });
-        await fsImpl.rm(appPath, { recursive: true, force: false });
-        return true;
+        await fsImpl.lstat(appPath);
     }
     catch (error) {
         if (error?.code === "ENOENT")
             return false;
-        return false;
+        throw error;
     }
+    await validateEquinoxLocalAppHost(appPath, { fsImpl, execFileImpl: execFileImpl });
+    await fsImpl.rm(appPath, { recursive: true, force: false });
+    return true;
 }
 export async function readWindowsStartupRegistrationOwnership({ expectedCommand, execFileImpl = execFile, env = process.env, } = {}) {
     if (typeof expectedCommand !== "string" || !expectedCommand)
@@ -594,74 +595,75 @@ async function runDirectUninstallEntry() {
         await runEquinoxLocalUninstallHelper();
         return;
     }
-    if (process.platform !== "win32" || argv.length !== 3 || argv[2] !== "--wait-for-desktop-release") {
-        throw new Error("Invalid desktop uninstall gate arguments.");
-    }
-    const uninstallArgv = argv.slice(0, 2);
-    parseMode(uninstallArgv);
-    const owner = process.env.EQUINOX_LOCAL_UNINSTALL_SHELL_PID;
-    if (!owner || !/^[1-9][0-9]*$/u.test(owner) || !Number.isSafeInteger(Number(owner))
-        || Number(owner) === process.pid)
-        throw new Error("Invalid desktop uninstall owner pid.");
-    const command = process.env.EQUINOX_LOCAL_EXPECTED_STARTUP_COMMAND;
-    if (!command || /[\r\n\0]/u.test(command))
-        throw new Error("Invalid desktop uninstall startup command.");
-    const installation = resolveEquinoxLocalInstallation({
-        platform: process.platform, arch: process.arch, homeDir: process.env.USERPROFILE, env: process.env,
-    });
-    if (!installation.managed || !installation.selfUpdateSupported) {
-        throw new Error("Desktop uninstall gate requires a managed installation.");
-    }
-    await new Promise((resolve, reject) => {
-        const expected = Buffer.from("EQUINOX_UNINSTALL_GO\n");
-        let received = Buffer.alloc(0);
-        let settled = false;
-        const timer = setTimeout(() => finish(new Error("Desktop uninstall release timed out.")), 30_000);
-        const finish = (error) => {
-            if (settled)
-                return;
-            settled = true;
-            clearTimeout(timer);
-            process.stdin.off("data", onData);
-            process.stdin.off("end", onEnd);
-            process.stdin.off("close", onEnd);
-            process.stdin.pause();
-            process.stdin.destroy();
-            // Keep stream errors handled even if teardown races a pending write.
-            if (error)
-                reject(error);
-            else
-                resolve();
-        };
-        const onEnd = () => finish(new Error("Desktop uninstall release transport closed."));
-        const onData = (chunk) => {
-            if (received.length + chunk.length > expected.length) {
-                finish(new Error("Invalid desktop uninstall release."));
-                return;
-            }
-            received = Buffer.concat([received, chunk]);
-            if (!expected.subarray(0, received.length).equals(received)) {
-                finish(new Error("Invalid desktop uninstall release."));
-                return;
-            }
-            if (received.length === expected.length)
-                finish();
-        };
-        process.stdin.on("error", finish);
-        process.stdout.on("error", finish);
-        process.stdin.on("data", onData);
-        process.stdin.once("end", onEnd);
-        process.stdin.once("close", onEnd);
-        process.stdout.write("EQUINOX_UNINSTALL_READY\n", (error) => { if (error)
-            finish(error); });
-    });
-    process.stdout.destroy();
     try {
         try {
+            if (process.platform !== "win32" || argv.length !== 3 || argv[2] !== "--wait-for-desktop-release") {
+                throw new Error("Invalid desktop uninstall gate arguments.");
+            }
+            const uninstallArgv = argv.slice(0, 2);
+            parseMode(uninstallArgv);
+            const owner = process.env.EQUINOX_LOCAL_UNINSTALL_SHELL_PID;
+            if (!owner || !/^[1-9][0-9]*$/u.test(owner) || !Number.isSafeInteger(Number(owner))
+                || Number(owner) === process.pid)
+                throw new Error("Invalid desktop uninstall owner pid.");
+            const command = process.env.EQUINOX_LOCAL_EXPECTED_STARTUP_COMMAND;
+            if (!command || /[\r\n\0]/u.test(command))
+                throw new Error("Invalid desktop uninstall startup command.");
+            const installation = resolveEquinoxLocalInstallation({
+                platform: process.platform, arch: process.arch, homeDir: process.env.USERPROFILE, env: process.env,
+            });
+            if (!installation.managed || !installation.selfUpdateSupported) {
+                throw new Error("Desktop uninstall gate requires a managed installation.");
+            }
+            await new Promise((resolve, reject) => {
+                const expected = Buffer.from("EQUINOX_UNINSTALL_GO\n");
+                let received = Buffer.alloc(0);
+                let settled = false;
+                const timer = setTimeout(() => finish(new Error("Desktop uninstall release timed out.")), 30_000);
+                const finish = (error) => {
+                    if (settled)
+                        return;
+                    settled = true;
+                    clearTimeout(timer);
+                    process.stdin.off("data", onData);
+                    process.stdin.off("end", onEnd);
+                    process.stdin.off("close", onEnd);
+                    process.stdin.pause();
+                    process.stdin.destroy();
+                    // Keep stream errors handled even if teardown races a pending write.
+                    if (error)
+                        reject(error);
+                    else
+                        resolve();
+                };
+                const onEnd = () => finish(new Error("Desktop uninstall release transport closed."));
+                const onData = (chunk) => {
+                    if (received.length + chunk.length > expected.length) {
+                        finish(new Error("Invalid desktop uninstall release."));
+                        return;
+                    }
+                    received = Buffer.concat([received, chunk]);
+                    if (!expected.subarray(0, received.length).equals(received)) {
+                        finish(new Error("Invalid desktop uninstall release."));
+                        return;
+                    }
+                    if (received.length === expected.length)
+                        finish();
+                };
+                process.stdin.on("error", finish);
+                process.stdout.on("error", finish);
+                process.stdin.on("data", onData);
+                process.stdin.once("end", onEnd);
+                process.stdin.once("close", onEnd);
+                process.stdout.write("EQUINOX_UNINSTALL_READY\n", (error) => { if (error)
+                    finish(error); });
+            });
+            process.stdout.destroy();
             await runEquinoxLocalUninstallHelper({ argv: uninstallArgv });
         }
         finally {
-            await retireUninstallStage();
+            if (process.platform === "win32")
+                await retireUninstallStage();
         }
     }
     catch (error) {

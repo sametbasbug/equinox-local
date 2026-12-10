@@ -162,6 +162,6 @@ export function registerRestartRuntimeTool({ registerTextTool, installation, sch
         }
     }, {
         projectAware: false,
-        mutationScopes: ["global"],
+        mutationScopes: ["local-restart"],
     });
 }

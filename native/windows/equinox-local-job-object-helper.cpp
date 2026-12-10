@@ -316,14 +316,19 @@ bool EnsureInheritedWindowlessConsole() {
 // Read exactly the gate token. Buffered console/CRT reads could consume
 // protocol bytes from the pipe inherited by the child.
 bool ReadStdioGateSignal() {
-  const char token[] = "EQUINOX_GO\n";
+  const char token[] = "EQUINOX_GO";
   HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-  for (size_t i = 0; i < sizeof(token) - 1; ++i) {
-    char byte{};
+  auto readByte = [&](char& byte) {
     DWORD read{};
-    if (!ReadFile(input, &byte, 1, &read, nullptr) || read != 1 || byte != token[i]) return false;
+    return ReadFile(input, &byte, 1, &read, nullptr) && read == 1;
+  };
+  char byte{};
+  for (size_t i = 0; i < sizeof(token) - 1; ++i) {
+    if (!readByte(byte) || byte != token[i]) return false;
   }
-  return true;
+  if (!readByte(byte)) return false;
+  if (byte == '\r' && !readByte(byte)) return false;
+  return byte == '\n';
 }
 
 // The GUI-subsystem helper is assigned to the Job Object before it receives GO.
@@ -334,7 +339,9 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
     if (!ReadStdioGateSignal()) return 125;
   } else {
     std::string signal;
-    if (!std::getline(std::cin, signal) || signal != "EQUINOX_GO") return 125;
+    if (!std::getline(std::cin, signal)) return 125;
+    if (!signal.empty() && signal.back() == '\r') signal.pop_back();
+    if (signal != "EQUINOX_GO") return 125;
   }
   std::wstring command = stdioGate ? argv[2] : ResolveGateCommand(argv[2]);
   if (command.empty()) { std::cerr << "Native gate executable not found.\n"; return 127; }
@@ -394,21 +401,38 @@ int RunOwnedProcessGate(int argc, wchar_t* argv[], bool runtimeGate = false, boo
     for (HANDLE handle : streams) if (handle) CloseHandle(handle);
     return 127;
   }
-  STARTUPINFOW startup{};
-  startup.cb = sizeof(startup);
-  startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-  startup.wShowWindow = SW_HIDE;
-  startup.hStdInput = input;
-  startup.hStdOutput = streams[0];
-  startup.hStdError = streams[1];
+  HANDLE allowedHandles[] = { input, streams[0], streams[1] };
+  SIZE_T attributeBytes = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
+  std::vector<std::uint8_t> storage(attributeBytes);
+  auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+  const bool initialized = attributeBytes && InitializeProcThreadAttributeList(attributes, 1, 0, &attributeBytes);
+  if (!initialized || !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+      allowedHandles, sizeof(allowedHandles), nullptr, nullptr)) {
+    const DWORD error = GetLastError();
+    if (initialized) DeleteProcThreadAttributeList(attributes);
+    CloseHandle(input);
+    for (HANDLE handle : streams) CloseHandle(handle);
+    std::cerr << ErrorText("Native gate handle allowlist", error) << "\n";
+    return 127;
+  }
+  STARTUPINFOEXW startup{};
+  startup.StartupInfo.cb = sizeof(startup);
+  startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  startup.StartupInfo.wShowWindow = SW_HIDE;
+  startup.StartupInfo.hStdInput = input;
+  startup.StartupInfo.hStdOutput = streams[0];
+  startup.StartupInfo.hStdError = streams[1];
+  startup.lpAttributeList = attributes;
   // A child of the new windowless console inherits its console session.
   // CREATE_NO_WINDOW would explicitly detach it and break native PS5 calls.
   // Unsupported Windows builds retain the previous no-window fallback.
   const DWORD creationFlags = EnsureInheritedWindowlessConsole() ? 0 : CREATE_NO_WINDOW;
   PROCESS_INFORMATION child{};
   const BOOL created = CreateProcessW(application.c_str(), line.data(), nullptr, nullptr, TRUE,
-                                      creationFlags, nullptr, nullptr, &startup, &child);
+                                      creationFlags | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startup.StartupInfo, &child);
   DWORD createError = created ? ERROR_SUCCESS : GetLastError();
+  DeleteProcThreadAttributeList(attributes);
   CloseHandle(input);
   for (HANDLE handle : streams) CloseHandle(handle);
   if (!created) {
