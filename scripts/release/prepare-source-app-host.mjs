@@ -360,7 +360,7 @@ async function refreshInstalledSourceElectron(expectedSha, installedSha, reportP
     const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
     const git = async (...args) => (await execFile("/usr/bin/git", ["-C", repo, ...args], { timeout: 10_000, maxBuffer: 1024 * 1024 })).stdout.trim();
     const appPath = path.join(os.homedir(), "Applications", "Equinox Local.app");
-    const plist = async (key) => (await execFile("/usr/bin/plutil", ["-extract", key, "raw", path.join(appPath, "Contents", "Info.plist")], { timeout: 5000, maxBuffer: 16384 })).stdout.trim();
+    const plist = async (key) => (await execFile("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", path.join(appPath, "Contents", "Info.plist")], { timeout: 5000, maxBuffer: 16384 })).stdout.trim();
     const [sha, branch, dirty, root, role] = await Promise.all([
         git("rev-parse", "HEAD"), git("branch", "--show-current"), git("status", "--porcelain=v1", "--untracked-files=all"),
         git("rev-parse", "--show-toplevel"), plist("EquinoxLocalRuntimeRole"),

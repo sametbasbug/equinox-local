@@ -52,7 +52,7 @@ export function enqueueSteering(value:SteeringState|undefined,text:unknown,id:st
   if(items.filter(i=>i.status==="queued").length>=8||pendingChars(items)+text.length>MAX_PENDING_CHARS)throw new Error("The steering queue is full. Deliver or cancel pending instructions first.");
   // Keep bounded terminal history without evicting queued or reserved items.
   while(items.length>=MAX_ITEMS){
-    const index=items.findIndex(i=>i.status==="sent"||i.status==="cancelled"||i.status==="ambiguous");
+    const index=items.findIndex(i=>i.status==="sent"||i.status==="cancelled"||(i.status==="ambiguous"&&i.acknowledgedAt!==undefined));
     if(index<0)throw new Error("The steering queue is full.");
     items.splice(index,1);
   }

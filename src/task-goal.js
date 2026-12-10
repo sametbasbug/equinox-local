@@ -43,7 +43,7 @@ export function normalizeGoal(value) {
             !date(r.savedAt) || (r.consumed !== undefined && typeof r.consumed !== "boolean"))
             throw new Error("Goal report is invalid.");
         const next = text(r.next, 800, "Goal next work", r.decision !== "continue");
-        report = { ...r, next };
+        report = { checkpointRevision: r.checkpointRevision, decision: r.decision, next, savedAt: r.savedAt, ...(r.consumed !== undefined ? { consumed: r.consumed } : {}) };
     }
     if (g.pendingDelivery !== undefined && (!/^cont-[a-z0-9-]{6,80}$/u.test(g.pendingDelivery) || status !== "running"))
         throw new Error("Goal delivery reservation is invalid.");

@@ -38,8 +38,17 @@ export async function revealLocalPath({ targetPath, kind = "file", platform = pr
         return normalized;
     }
     if (platform === "win32") {
-        const args = kind === "file" ? ["/select,", normalized] : [normalized];
-        await execFileAsync("explorer.exe", args, { timeout: 10_000, maxBuffer: 8 * 1024, windowsHide: true });
+        const args = kind === "file" ? [`/select,${normalized}`] : [normalized];
+        try {
+            await execFileAsync("explorer.exe", args, { timeout: 10_000, maxBuffer: 8 * 1024, windowsHide: true });
+        }
+        catch (error) {
+            // Explorer hands off to the running shell and can exit 1 even after
+            // opening the requested path. Keep spawn, timeout and other failures.
+            const outcome = error;
+            if (outcome.code !== 1 || outcome.killed || outcome.signal)
+                throw error;
+        }
         return normalized;
     }
     const error = new Error(`Revealing paths is unsupported on ${platform}.`);

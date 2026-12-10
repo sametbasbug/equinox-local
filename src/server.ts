@@ -606,7 +606,7 @@ async function factoryUpdateStatus() {
   const current = factoryUpdatePending && Date.now()-factoryUpdateRequestedAt < 5*60_000;
   try {
     const git = async (...args:string[]) => (await execFile("/usr/bin/git",["-C",factoryCheckout,...args],{timeout:6000,maxBuffer:1024*1024})).stdout.trim();
-    const plist = async (key:string) => (await execFile("/usr/bin/plutil",["-extract",key,"raw",path.join(factoryApp,"Contents","Info.plist")],{timeout:5000,maxBuffer:16384})).stdout.trim();
+    const plist = async (key:string) => (await execFile("/usr/bin/plutil",["-extract",key,"raw","-o","-",path.join(factoryApp,"Contents","Info.plist")],{timeout:5000,maxBuffer:16384})).stdout.trim();
     const [targetSha,branch,dirty,repositoryRoot,role,installedSha] = await Promise.all([
       git("rev-parse","HEAD"),git("branch","--show-current"),git("status","--porcelain=v1","--untracked-files=all"),
       git("rev-parse","--show-toplevel"),plist("EquinoxLocalRuntimeRole"),plist("EquinoxLocalSourceSha"),
@@ -3134,8 +3134,19 @@ const applyUpdateForControlCenter = async () => withMutationLocks(["local-update
 });
 
 async function workspaceReviewGitPath():Promise<string|null>{
-  if(equinoxLocalInstallation.gitPath)return equinoxLocalInstallation.gitPath;
-  if(platform==="darwin")return "/usr/bin/git";
+  const installedGit=equinoxLocalInstallation.gitPath;
+  if(installedGit&&(platform!=="darwin"||installedGit!=="/usr/bin/git"))return installedGit;
+  if(platform==="darwin"){
+    // The system git shim prompts to install CLT when no developer tools exist.
+    // Resolve the selected developer directory without invoking that shim.
+    try{
+      const selected=(await execFile("/usr/bin/xcode-select",["-p"],{timeout:3000,maxBuffer:8192})).stdout.trim();
+      if(!path.isAbsolute(selected))return null;
+      const git=path.join(selected,"usr","bin","git");
+      await fs.access(git,fsConstants.X_OK);
+      return git;
+    }catch{return null;}
+  }
   if(platform!=="win32")return null;
   const candidates=new Set<string>();
   for(const root of [process.env.ProgramW6432,process.env.ProgramFiles,process.env["ProgramFiles(x86)"],process.env.LOCALAPPDATA]){

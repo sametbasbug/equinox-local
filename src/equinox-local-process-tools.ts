@@ -161,9 +161,9 @@ export function createLocalPortInspector({
         const {stdout=""}=await execFileImpl(path.win32.join(system32,"netstat.exe"),["-ano"],options);
         const rows:{pid:number;command:string;endpoint:string}[]=[];
         for(const line of stdout.split(/\r?\n/u)){
-          const match=line.match(/^\s*TCP\s+(\S+)\s+(?:0\.0\.0\.0:0|\[::\]:0)\s+\S+\s+(\d+)\s*$/iu);
-          if(match&&match[1]!.endsWith(`:${port}`)){
-            rows.push({pid:Number(match[2]),command:"",endpoint:match[1]!});
+          const match=line.match(/^\s*TCP\s+(\S+)\s+(?:0\.0\.0\.0:0|\[::\]:0)\s+(.+?)\s+(\d+)\s*$/iu);
+          if(match&&match[1]!.endsWith(`:${port}`)&&!/^BOUND$/iu.test(match[2]!.trim())){
+            rows.push({pid:Number(match[3]),command:"",endpoint:match[1]!});
           }
         }
         listeners=rows;
