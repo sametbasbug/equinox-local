@@ -33,12 +33,10 @@ async function hashFile(filePath: string, admitted: Stats, fsImpl: NativeTreeFs)
   const expectedBytes = admitted.size;
   const digest = createHash("sha256");
   const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  const current = await fsImpl.lstat(filePath);
-  if (!sameEntry(admitted, current)) throw new Error("Native state file changed before opening.");
   const handle = await fsImpl.open(filePath, flags);
   try {
     const before = await handle.stat();
-    if (!before.isFile() || !sameEntry(admitted, before)) throw new Error("Native state file changed before hashing.");
+    if (!before.isFile() || !sameEntry(admitted, before) || !sameEntry(before, await fsImpl.lstat(filePath))) throw new Error("Native state file changed before hashing.");
     const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(expectedBytes, HASH_BUFFER_BYTES)));
     let offset = 0;
     while (offset < expectedBytes) {

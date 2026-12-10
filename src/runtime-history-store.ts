@@ -42,14 +42,16 @@ export function createRuntimeHistoryStore({
     if (initialized) return Promise.resolve();
     initialization ??= (async () => {
       await fsImpl.mkdir(rootDir!, { recursive: true, mode: rootMode });
-      const rootStat = await fsImpl.lstat(rootDir!);
-      if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error("History directory is not a normal directory.");
-      if (process.platform !== "win32" && (rootStat.mode & 0o777) !== rootMode) {
+      if (process.platform === "win32") {
+        const rootStat = await fsImpl.lstat(rootDir!);
+        if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error("History directory is not a normal directory.");
+      } else {
         const rootHandle = await fsImpl.open(rootDir!, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
         try {
           const opened = await rootHandle.stat();
-          if (!opened.isDirectory() || opened.dev !== rootStat.dev || opened.ino !== rootStat.ino) throw new Error("History directory changed.");
-          await rootHandle.chmod(rootMode);
+          const named = await fsImpl.lstat(rootDir!);
+          if (!opened.isDirectory() || !named.isDirectory() || named.isSymbolicLink() || opened.dev !== named.dev || opened.ino !== named.ino) throw new Error("History directory changed.");
+          if ((opened.mode & 0o777) !== rootMode) await rootHandle.chmod(rootMode);
         } finally { await rootHandle.close(); }
       }
       try {
@@ -58,12 +60,11 @@ export function createRuntimeHistoryStore({
       } catch (error) {
         if (!hasErrorCode(error, "EEXIST")) throw error;
       }
-      const named = await fsImpl.lstat(historyPath);
-      if (!named.isFile() || named.isSymbolicLink() || named.nlink !== 1) throw new Error("History file is not a normal, exclusive file.");
       const handle = await fsImpl.open(historyPath, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));
       try {
         const opened = await handle.stat();
-        if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== named.dev || opened.ino !== named.ino) throw new Error("History file changed.");
+        const named = await fsImpl.lstat(historyPath);
+        if (!named.isFile() || named.isSymbolicLink() || named.nlink !== 1 || !opened.isFile() || opened.nlink !== 1 || opened.dev !== named.dev || opened.ino !== named.ino) throw new Error("History file changed.");
         if (process.platform !== "win32" && (opened.mode & 0o777) !== fileMode) await handle.chmod(fileMode);
       } finally { await handle.close(); }
       initialized = true;
