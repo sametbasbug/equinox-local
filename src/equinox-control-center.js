@@ -3556,7 +3556,9 @@ function renderTasks() {
     $("task-draft-panel").hidden = !state.taskDraftDirty;
     $("task-discard-draft").disabled = state.taskBusy;
     setText("task-draft-note", !current
-        ? "This task is no longer in the list. You can copy your draft or switch to another task."
+        ? state.tasks.some((entry) => entry.taskId === task.taskId)
+            ? "The selected task could not be loaded."
+            : "This task is no longer in the list. You can copy your draft or switch to another task."
         : revisionChanged
             ? "A newer checkpoint is available. Copy any edits you want to keep, then discard the draft to load the latest checkpoint."
             : current.status !== "active"
@@ -3598,16 +3600,16 @@ function renderTasks() {
     }
     const deletable = saved.status === "completed" || saved.status === "cancelled";
     $("task-delete-button").hidden = !deletable;
-    $("task-delete-button").disabled = state.taskBusy || state.taskDraftDirty || !deletable;
+    $("task-delete-button").disabled = !current || state.taskBusy || state.taskDraftDirty || !deletable;
     $("task-cancel-continuation-button").disabled = !editable || saved.continuation?.status !== "armed";
-    $("task-cancel-fresh-resume-button").disabled = state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "prepared";
-    $("task-abandon-fresh-resume-button").disabled = state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "ambiguous";
+    $("task-cancel-fresh-resume-button").disabled = !current || state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "prepared";
+    $("task-abandon-fresh-resume-button").disabled = !current || state.taskBusy || saved.status !== "active" || saved.freshResume?.status !== "ambiguous";
     $("task-readonly-note").hidden = task.status === "active";
 }
 async function selectTask(taskId) {
     if (state.taskBusy || !/^task-[a-z0-9-]{6,80}$/u.test(String(taskId || "")))
         return;
-    if (state.selectedTaskId === taskId) {
+    if (state.selectedTaskId === taskId && currentTaskRecord()) {
         showTaskDetail(true);
         return;
     }
@@ -5599,8 +5601,10 @@ async function reconcileLiveTasks(nextTasks, readGeneration) {
     }
     if (state.taskDraftDirty)
         return;
-    state.selectedTaskId = detail?.taskId ?? null;
-    state.taskDraft = detail ? clone(detail) : null;
+    state.selectedTaskId = selected?.taskId ?? null;
+    // A failed detail refresh is not a deletion. Keep the displayed draft
+    // read-only until its full current record can be fetched again.
+    state.taskDraft = detail ? clone(detail) : state.taskDraft?.taskId === selected?.taskId ? state.taskDraft : null;
 }
 async function refreshLiveState() {
     if (!autoRefreshAllowed(true) || state.autoRefreshLiveBusy || state.onboardingBusy)
