@@ -626,6 +626,24 @@ function Invoke-EquinoxLocalInstall {
       catch { Write-Warning "Old executable cleanup was deferred at $savedRoot" }
     }
     Write-Info 'Previous executable cleanup complete or deferred'
+    # Use the current user's shell folders, including redirected desktops.
+    # Keep each shortcut independent and never replace an existing link.
+    foreach ($folder in @('Programs', 'DesktopDirectory')) {
+      try {
+        $directory = [Environment]::GetFolderPath([Environment+SpecialFolder]$folder)
+        if (-not [IO.Path]::IsPathRooted($directory) -or -not [IO.Directory]::Exists($directory)) { continue }
+        $shortcutPath = Join-Path $directory 'Equinox Local.lnk'
+        if (Test-Path -LiteralPath $shortcutPath) { continue }
+        $shell = New-Object -ComObject WScript.Shell
+        try {
+          $link = $shell.CreateShortcut($shortcutPath)
+          $link.TargetPath = $priorShellPath
+          $link.WorkingDirectory = $programRoot
+          $link.Description = 'Equinox Local'
+          $link.Save()
+        } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+      } catch { Write-Warning ("Shortcut could not be created in ${folder}: " + $_.Exception.Message) }
+    }
     Write-Host ''
     Write-InstallerAccent "[OK] Equinox Local $($main.version) is installed and ready." Green
     Write-Host ''
