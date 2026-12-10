@@ -1,3 +1,4 @@
+import { sanitizeWorkflowOutput } from "./workflow-security.js";
 const MAX_DIAGNOSIS_EVENTS = 10_000;
 const COMPONENTS = Object.freeze([
     "runtime",
@@ -17,7 +18,7 @@ const SEVERITY_RANK = Object.freeze({
     critical: 3,
 });
 function cleanText(value, max = 8_000) {
-    const text = String(value ?? "")
+    const text = sanitizeWorkflowOutput(value)
         .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/giu, "Bearer [REDACTED]")
         .replace(/(authorization\s*[:=]\s*)[^\s,;]+/giu, "$1[REDACTED]")
         .replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*[^\s,;]+/giu, "$1=[REDACTED]");
@@ -70,8 +71,11 @@ function sortIncidents(incidents) {
 }
 function buildIncident({ code, title, summary, state, confidence = "HIGH", severity = "warn", anchorEvent, firstSeenEvent = null, evidence = [], recommendation, details = {}, }) {
     const evidenceEvents = evidence.length > 0 ? evidence : [anchorEvent];
-    const timestamps = evidenceEvents.map((event) => event.timestampMs).filter(Number.isFinite);
-    const firstSeenMs = Number.isFinite(firstSeenEvent?.timestampMs)
+    const validDate = (value) => typeof value === "number" && Number.isFinite(new Date(value).getTime());
+    const timestamps = evidenceEvents.map(event => event.timestampMs).filter(validDate);
+    if (timestamps.length === 0)
+        timestamps.push(validDate(anchorEvent.timestampMs) ? anchorEvent.timestampMs : 0);
+    const firstSeenMs = validDate(firstSeenEvent?.timestampMs)
         ? firstSeenEvent.timestampMs
         : Math.min(...timestamps);
     return {
@@ -362,7 +366,7 @@ export function createDiagnosisEngine({ observability, workflowManager, processM
             {
                 component: "agent-browser",
                 failureTypes: new Set(["launch_failed"]),
-                recoveryTypes: new Set(["launch_requested"]),
+                recoveryTypes: new Set(["ready"]),
                 code: "AGENT_BROWSER_LAUNCH_FAILURE",
                 title: "Agent Browser başlatılamadı",
                 summary: "İzole Agent Browser başlatılırken Chrome keşfi veya profil açılışı başarısız oldu.",

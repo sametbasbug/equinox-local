@@ -7,7 +7,7 @@ type Project = {id:string;name:string;rootRealPath:string;kind:string};
 type Options = {
   project:Project;cwd:string;instructionBudget:number;
   safeResolve:(relative:string)=>Promise<string>;
-  gitPath:string;
+  gitPath:string|null;
   execFile:(file:string,args:string[],options:{cwd:string;timeout:number;maxBuffer:number;windowsHide:boolean;env:Record<string,string>})=>Promise<{stdout:string}>;
   brain?:()=>Promise<unknown>;
   relatedFolders?:()=>Promise<unknown>;
@@ -94,6 +94,7 @@ export async function inspectProjectContext({project,cwd,instructionBudget,safeR
   const git=async()=>{
     if(project.kind!=="git")return {status:"not_git"};
     try{
+      if(!gitPath)return {status:"unavailable",reason:"No installed Git executable was found."};
       const run=await prepareReadOnlyGit({git:gitPath,root,projectId:project.id,exec:execFile,defaultMaxBuffer:128*1024});
       const top=(await run(["rev-parse","--show-toplevel"])).trim();
       if(path.relative(root,await fs.realpath(top))!=="")return {status:"root_mismatch"};

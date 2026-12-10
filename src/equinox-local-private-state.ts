@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Stats } from "node:fs";
-import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
+import { isCanonicalNormalPath, readBoundedNormalFile } from "./equinox-local-safe-file.js";
 
 type PrivateType = "file" | "directory";
 type PrivateFs = Pick<typeof fs, "lstat">;
@@ -71,20 +71,22 @@ async function nativePrivateStateVerifier(): Promise<string | null> {
   const folder = path.join(path.dirname(WINDOWS_PRIVATE_STATE_HELPER), "runtime", "job");
   const marker = path.join(folder, "desktop-runtime-v1.marker");
   const helper = path.join(folder, "equinox-local-job-object-helper.exe");
-  try {
+  try { await fs.lstat(marker); }
+  catch (error) {
+    if (hasErrorCode(error, "ENOENT")) return null;
+    throw error;
+  }
+  {
     const expected = "equinox-desktop-runtime-v1\n";
     const bytes = Buffer.byteLength(expected);
     const {data,stat} = await readBoundedNormalFile(marker,{minBytes:bytes,maxBytes:bytes,encoding:"utf8",requireSingleLink:true});
     const canonical=await fs.realpath(marker);
     const current=await fs.lstat(marker);
-    if(data!==expected||canonical.toLowerCase()!==marker.toLowerCase()||!current.isFile()||current.isSymbolicLink()||current.nlink!==1||current.dev!==stat.dev||current.ino!==stat.ino)throw new Error("Native ACL verifier ABI is invalid.");
-  } catch (error) {
-    if (hasErrorCode(error, "ENOENT")) return null;
-    throw error;
+    if(data!==expected||!(await isCanonicalNormalPath(marker,canonical))||!current.isFile()||current.isSymbolicLink()||current.nlink!==1||current.dev!==stat.dev||current.ino!==stat.ino)throw new Error("Native ACL verifier ABI is invalid.");
   }
   const stat = await fs.lstat(helper);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
-      (await fs.realpath(helper)).toLowerCase() !== helper.toLowerCase()) throw new Error("Native ACL verifier path is invalid.");
+      !(await isCanonicalNormalPath(helper,await fs.realpath(helper)))) throw new Error("Native ACL verifier path is invalid.");
   return helper;
 }
 

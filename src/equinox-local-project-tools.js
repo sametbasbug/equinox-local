@@ -12,11 +12,14 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
         },
     }, async () => {
         const sections = [];
+        const executable = await gitPath();
         for (const projectId of projectIds) {
             const definition = projectDefinitions[projectId];
             try {
                 const context = await resolveProjectContext(projectId);
-                const run = await prepareReadOnlyGit({ git: gitPath, root: context.rootRealPath, projectId, runtimeEnv: gitEnv, exec: execFileImpl, timeout: 15000, defaultMaxBuffer: 1024 * 1024 });
+                if (!executable)
+                    throw new Error("Git inspection is unavailable on this installation.");
+                const run = await prepareReadOnlyGit({ git: executable, root: context.rootRealPath, projectId, runtimeEnv: gitEnv, exec: execFileImpl, timeout: 15000, defaultMaxBuffer: 1024 * 1024 });
                 const runGit = async (args, maxBuffer = 1024 * 1024) => ({ stdout: await run(args, maxBuffer) });
                 const gitResult = await runGit(["rev-parse", "--show-toplevel"]);
                 const gitRoot = await fsImpl.realpath(gitResult.stdout.trim());

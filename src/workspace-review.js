@@ -24,6 +24,8 @@ function numeric(value) {
 }
 // Shared inspection runner only; explicit terminal Git commands retain their normal semantics.
 export async function prepareReadOnlyGit({ git, root, projectId, runtimeEnv = process.env, exec = execFile, timeout = 5000, defaultMaxBuffer = 512 * 1024 }) {
+    if (!path.isAbsolute(git))
+        throw new Error("Read-only Git inspection requires an absolute executable path.");
     let env = buildGenericExecutionEnvironment({ runtimeEnv, projectId, projectRoot: root });
     for (const key of Object.keys(env))
         if (/^GIT_/iu.test(key))

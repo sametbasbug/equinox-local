@@ -1,3 +1,4 @@
+import { sanitizeWorkflowOutput } from "./workflow-security.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createRuntimeHistoryStore } from "./runtime-history-store.js";
@@ -45,7 +46,7 @@ function iso(value) {
     return new Date(value).toISOString();
 }
 function clip(value, max = 4_000) {
-    const text = String(value ?? "")
+    const text = sanitizeWorkflowOutput(value)
         .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/giu, "Bearer [REDACTED]")
         .replace(/(authorization\s*[:=]\s*)[^\s,;]+/giu, "$1[REDACTED]")
         .replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*[^\s,;]+/giu, "$1=[REDACTED]");
@@ -468,26 +469,29 @@ export function createRepairEngine({ rootDir, diagnosisEngine, observability, pr
             details: { repairId: base.repairId, recipeId: base.recipeId, incidentId: base.incidentId, workflowId, processCount: targets.length },
         });
         const stopped = [];
+        const stopFailures = [];
         for (const target of targets) {
-            stopped.push(await processManager.stop({
-                processId: target.processId,
-                force: false,
-                timeoutMs: 2_000,
-                remove: true,
-            }));
+            try {
+                stopped.push(await processManager.stop({
+                    processId: target.processId, force: false, timeoutMs: 2_000, remove: true,
+                }));
+            }
+            catch (error) {
+                stopFailures.push({ processId: target.processId, error: clip(error instanceof Error ? error.message : error) });
+            }
         }
         const remaining = processManager.list().filter((record) => record.running === true &&
             record.projectId === workflow.projectId &&
             typeof record.label === "string" &&
             record.label.startsWith(prefix));
-        if (remaining.length > 0) {
+        if (remaining.length > 0 || stopFailures.length > 0) {
             return finishRecord({
                 base,
                 outcome: "FAILED",
-                actionStatus: "ORPHAN_PROCESS_REMAINS",
-                summary: "Some workflow child processes are still running after cleanup.",
+                actionStatus: remaining.length ? "ORPHAN_PROCESS_REMAINS" : "ORPHAN_PROCESS_STOP_FAILED",
+                summary: "One or more workflow child process cleanup operations failed or processes remain running.",
                 before: { workflow: compactWorkflow(workflow), targets: targets.map(compactProcess) },
-                after: { stopped: stopped.map(compactProcess), remaining: remaining.map(compactProcess) },
+                after: { stopped: stopped.map(compactProcess), remaining: remaining.map(compactProcess), stopFailures },
             });
         }
         return finishRecord({

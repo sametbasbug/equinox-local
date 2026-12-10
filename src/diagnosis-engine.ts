@@ -1,3 +1,4 @@
+import { sanitizeWorkflowOutput } from "./workflow-security.js";
 type Severity = "info" | "warn" | "error" | "critical";
 type IncidentState = "ATTENTION REQUIRED" | "ACTIVE" | "RECOVERING" | "RESOLVED";
 type EventDetails = Record<string, unknown> & {
@@ -100,7 +101,7 @@ const SEVERITY_RANK = Object.freeze({
 });
 
 function cleanText(value:unknown,max=8_000):string {
-  const text = String(value ?? "")
+  const text = sanitizeWorkflowOutput(value)
     .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/giu, "Bearer [REDACTED]")
     .replace(/(authorization\s*[:=]\s*)[^\s,;]+/giu, "$1[REDACTED]")
     .replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*[^\s,;]+/giu, "$1=[REDACTED]");
@@ -168,8 +169,10 @@ function buildIncident({
   details = {},
 }:IncidentInput):Incident {
   const evidenceEvents = evidence.length > 0 ? evidence : [anchorEvent];
-  const timestamps = evidenceEvents.map((event) => event.timestampMs).filter(Number.isFinite);
-  const firstSeenMs = Number.isFinite(firstSeenEvent?.timestampMs)
+  const validDate = (value: number | undefined): value is number => typeof value === "number" && Number.isFinite(new Date(value).getTime());
+  const timestamps = evidenceEvents.map(event => event.timestampMs).filter(validDate);
+  if (timestamps.length === 0) timestamps.push(validDate(anchorEvent.timestampMs) ? anchorEvent.timestampMs : 0);
+  const firstSeenMs = validDate(firstSeenEvent?.timestampMs)
     ? firstSeenEvent!.timestampMs
     : Math.min(...timestamps);
   return {
@@ -490,7 +493,7 @@ export function createDiagnosisEngine({
       {
         component: "agent-browser",
         failureTypes: new Set(["launch_failed"]),
-        recoveryTypes: new Set(["launch_requested"]),
+        recoveryTypes: new Set(["ready"]),
         code: "AGENT_BROWSER_LAUNCH_FAILURE",
         title: "Agent Browser başlatılamadı",
         summary: "İzole Agent Browser başlatılırken Chrome keşfi veya profil açılışı başarısız oldu.",

@@ -99,6 +99,8 @@ export async function inspectProjectContext({ project, cwd, instructionBudget, s
         if (project.kind !== "git")
             return { status: "not_git" };
         try {
+            if (!gitPath)
+                return { status: "unavailable", reason: "No installed Git executable was found." };
             const run = await prepareReadOnlyGit({ git: gitPath, root, projectId: project.id, exec: execFile, defaultMaxBuffer: 128 * 1024 });
             const top = (await run(["rev-parse", "--show-toplevel"])).trim();
             if (path.relative(root, await fs.realpath(top)) !== "")

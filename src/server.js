@@ -950,7 +950,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         execFileImpl: execFile,
         fsImpl: fs,
         gitEnv: process.env,
-        gitPath: equinoxLocalInstallation.gitPath ?? (platform === "win32" ? "git" : "/usr/bin/git"),
+        gitPath: workspaceReviewGitPath,
         textResult,
     });
     registerImageViewTools({
@@ -2647,12 +2647,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 candidates.add(path.win32.join(root, "Programs", "Git", "cmd", "git.exe"));
             }
         }
-        const envPath = Object.entries(process.env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
-        for (const dir of envPath.split(";")) {
-            const clean = dir.trim().replace(/^"|"$/gu, "");
-            if (path.win32.isAbsolute(clean))
-                candidates.add(path.win32.join(clean, "git.exe"));
-        }
+        // Do not search cwd or project-controlled PATH entries for read-only inspection.
         for (const candidate of candidates) {
             try {
                 const stat = await fs.stat(candidate);
@@ -3313,7 +3308,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         annotations: { title: "Inspect project context", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async (input) => textResult(JSON.stringify(await inspectProjectContext({
         project: getActiveProjectContext(), cwd: input.cwd, instructionBudget: input.instruction_budget,
-        safeResolve, gitPath: equinoxLocalInstallation.gitPath ?? (platform === "win32" ? "git" : "/usr/bin/git"), execFile,
+        safeResolve, gitPath: await workspaceReviewGitPath(), execFile,
         relatedFolders: () => {
             const saved = equinoxLocalConfigManager.snapshot().config;
             return inspectRelatedFolders({ project: getActiveProjectContext(), activeProjects: PROJECT_DEFINITIONS, savedProjects: saved.projects,

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
 import path from "node:path";
 
 type NativeTreeFs = Pick<typeof fs, "open" | "lstat" | "readdir">;
@@ -24,12 +25,20 @@ const DOMAIN = "equinox-local-native-state-v1\0";
 const FILE_BATCH = 4;
 const METADATA_BATCH = 16;
 const HASH_BUFFER_BYTES = 1024 * 1024;
-async function hashFile(filePath: string, expectedBytes: number, fsImpl: NativeTreeFs): Promise<string> {
+function sameEntry(a: Stats, b: Stats): boolean {
+  return !b.isSymbolicLink() && a.dev === b.dev && a.ino === b.ino &&
+    a.mode === b.mode && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+async function hashFile(filePath: string, admitted: Stats, fsImpl: NativeTreeFs): Promise<string> {
+  const expectedBytes = admitted.size;
   const digest = createHash("sha256");
-  const handle = await fsImpl.open(filePath, "r");
+  const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const current = await fsImpl.lstat(filePath);
+  if (!sameEntry(admitted, current)) throw new Error("Native state file changed before opening.");
+  const handle = await fsImpl.open(filePath, flags);
   try {
     const before = await handle.stat();
-    if (!before.isFile() || before.size !== expectedBytes) throw new Error("Native state file changed before hashing.");
+    if (!before.isFile() || !sameEntry(admitted, before)) throw new Error("Native state file changed before hashing.");
     const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(expectedBytes, HASH_BUFFER_BYTES)));
     let offset = 0;
     while (offset < expectedBytes) {
@@ -39,7 +48,7 @@ async function hashFile(filePath: string, expectedBytes: number, fsImpl: NativeT
       offset += bytesRead;
     }
     const after = await handle.stat();
-    if (after.size !== expectedBytes || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs)
+    if (!sameEntry(before, after) || !sameEntry(after, await fsImpl.lstat(filePath)))
       throw new Error("Native state file changed during hashing.");
   } finally {
     await handle.close();
@@ -52,13 +61,14 @@ export async function fingerprintEquinoxLocalNativeState(root: unknown, { fsImpl
   const rootStat = await fsImpl.lstat(root);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error("Native state fingerprint root must be a normal directory.");
   const rows: FingerprintRow[] = [];
-  const files: { absolute: string; relative: string; mode: number; bytes: number; row: number }[] = [];
-  const stack: { absolute: string; relative: string }[] = [{ absolute: root, relative: "" }];
+  const files: { absolute: string; relative: string; mode: number; bytes: number; stat: Stats; row: number }[] = [];
+  const stack: { absolute: string; relative: string; stat: Stats }[] = [{ absolute: root, relative: "", stat: rootStat }];
   let entries = 0;
   let bytes = 0;
   while (stack.length) {
     const current = stack.pop();
     if (!current) break;
+    if (!sameEntry(current.stat, await fsImpl.lstat(current.absolute))) throw new Error("Native state directory changed before traversal.");
     const children = await fsImpl.readdir(current.absolute, { withFileTypes: true });
     children.sort((a, b) => a.name.localeCompare(b.name, "en"));
     // Preserve the original deterministic traversal/order while overlapping
@@ -88,9 +98,9 @@ export async function fingerprintEquinoxLocalNativeState(root: unknown, { fsImpl
         const mode = stat.mode & 0o777;
         if (stat.isDirectory()) {
           rows.push(Object.freeze({ type: "dir", relative, mode }));
-          stack.push({ absolute, relative });
+          stack.push({ absolute, relative, stat });
         } else {
-          files.push({ absolute, relative, mode, bytes: stat.size, row: rows.length });
+          files.push({ absolute, relative, mode, bytes: stat.size, stat, row: rows.length });
           rows.push(Object.freeze({ type: "file", relative, mode, bytes: stat.size, sha256: "" }));
         }
       }
@@ -102,7 +112,7 @@ export async function fingerprintEquinoxLocalNativeState(root: unknown, { fsImpl
     try {
       while (!failed && cursor < files.length) {
         const item = files[cursor++]!;
-        const sha256 = await hashFile(item.absolute, item.bytes, fsImpl);
+        const sha256 = await hashFile(item.absolute, item.stat, fsImpl);
         rows[item.row] = Object.freeze({ type: "file", relative: item.relative, mode: item.mode, bytes: item.bytes, sha256 });
       }
     } catch (error) {

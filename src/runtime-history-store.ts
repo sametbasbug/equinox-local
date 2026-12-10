@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import { constants } from "node:fs";
+import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import path from "node:path";
 
-type HistoryFs = Pick<typeof fs, "mkdir" | "chmod" | "access" | "writeFile" | "readFile" | "rename" | "rm">;
+type HistoryFs = Pick<typeof fs, "mkdir" | "open" | "lstat" | "rename" | "rm">;
 type HistoryRecord = Record<string, unknown>;
 type HistoryStoreOptions = {
   rootDir?: string;
@@ -32,26 +34,47 @@ export function createRuntimeHistoryStore({
 }: HistoryStoreOptions = {}) {
   const historyPath = path.join(rootDir!, fileName!);
   let initialized = false;
+  let initialization: Promise<void> | undefined;
+  const maxHistoryBytes = 64 * 1024 * 1024;
   let appendTail: Promise<void> = Promise.resolve();
 
-  const initialize = async (): Promise<void> => {
-    if (initialized) return;
-    await fsImpl.mkdir(rootDir!, { recursive: true, mode: rootMode });
-    await fsImpl.chmod(rootDir!, rootMode).catch(() => {});
-    try {
-      await fsImpl.access(historyPath);
-    } catch (error) {
-      if (!hasErrorCode(error, "ENOENT")) throw error;
-      await fsImpl.writeFile(historyPath, "", { mode: fileMode, flag: "wx" });
-    }
-    await fsImpl.chmod(historyPath, fileMode).catch(() => {});
-    initialized = true;
+  const initialize = (): Promise<void> => {
+    if (initialized) return Promise.resolve();
+    initialization ??= (async () => {
+      await fsImpl.mkdir(rootDir!, { recursive: true, mode: rootMode });
+      const rootStat = await fsImpl.lstat(rootDir!);
+      if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error("History directory is not a normal directory.");
+      if (process.platform !== "win32" && (rootStat.mode & 0o777) !== rootMode) {
+        const rootHandle = await fsImpl.open(rootDir!, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+        try {
+          const opened = await rootHandle.stat();
+          if (!opened.isDirectory() || opened.dev !== rootStat.dev || opened.ino !== rootStat.ino) throw new Error("History directory changed.");
+          await rootHandle.chmod(rootMode);
+        } finally { await rootHandle.close(); }
+      }
+      try {
+        const created = await fsImpl.open(historyPath, "wx", fileMode);
+        try { await created.sync(); } finally { await created.close(); }
+      } catch (error) {
+        if (!hasErrorCode(error, "EEXIST")) throw error;
+      }
+      const named = await fsImpl.lstat(historyPath);
+      if (!named.isFile() || named.isSymbolicLink() || named.nlink !== 1) throw new Error("History file is not a normal, exclusive file.");
+      const handle = await fsImpl.open(historyPath, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));
+      try {
+        const opened = await handle.stat();
+        if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== named.dev || opened.ino !== named.ino) throw new Error("History file changed.");
+        if (process.platform !== "win32" && (opened.mode & 0o777) !== fileMode) await handle.chmod(fileMode);
+      } finally { await handle.close(); }
+      initialized = true;
+    })().finally(() => { initialization = undefined; });
+    return initialization;
   };
 
   const read = async (): Promise<HistoryRecord[]> => {
     let text = "";
     try {
-      text = await fsImpl.readFile(historyPath, "utf8");
+      text = (await readBoundedNormalFile(historyPath, { fsImpl, maxBytes: maxHistoryBytes, encoding: "utf8", requireSingleLink: true, label: "Runtime history" })).data;
     } catch (error) {
       if (hasErrorCode(error, "ENOENT")) return [];
       throw error;
@@ -78,13 +101,23 @@ export function createRuntimeHistoryStore({
     const next = [...existing, record].slice(-maxRecords!);
     const temporaryPath = `${historyPath}.${process.pid}.${randomId()}.tmp`;
     const serialized = next.map((item) => JSON.stringify(item)).join("\n") + (next.length ? "\n" : "");
-    await fsImpl.writeFile(temporaryPath, serialized, { mode: fileMode, flag: "wx" });
+    if (Buffer.byteLength(serialized) > maxHistoryBytes) throw new Error("Runtime history exceeds its storage limit.");
+    const handle = await fsImpl.open(temporaryPath, "wx", fileMode);
+    let identity;
     try {
+      try {
+        identity = await handle.stat();
+        await handle.writeFile(serialized, "utf8");
+        await handle.sync();
+      } finally { await handle.close(); }
+      const named = await fsImpl.lstat(temporaryPath);
+      if (!named.isFile() || named.isSymbolicLink() || named.nlink !== 1 || named.dev !== identity.dev || named.ino !== identity.ino) throw new Error("History temporary file changed.");
       await fsImpl.rename(temporaryPath, historyPath);
-      await fsImpl.chmod(historyPath, fileMode).catch(() => {});
-    } catch (error) {
-      if (typeof fsImpl.rm === "function") await fsImpl.rm(temporaryPath, { force: true }).catch(() => {});
-      throw error;
+    } finally {
+      const remaining = await fsImpl.lstat(temporaryPath).catch(() => null);
+      if (identity && remaining?.isFile() && !remaining.isSymbolicLink() && remaining.nlink === 1 && remaining.dev === identity.dev && remaining.ino === identity.ino) {
+        await fsImpl.rm(temporaryPath, { force: true }).catch(() => {});
+      }
     }
   };
 

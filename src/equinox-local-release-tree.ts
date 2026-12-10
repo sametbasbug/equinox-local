@@ -30,6 +30,9 @@ export async function walkBoundedReleaseTree(root: string, {
   while (stack.length > 0) {
     const directory = stack.pop();
     if (directory === undefined) break;
+    const current = await fsImpl.lstat(directory);
+    if (current.isSymbolicLink()) throw new Error(errors.symlink ?? DEFAULT_ERRORS.symlink);
+    if (!current.isDirectory()) throw new Error(errors.unsupportedEntry ?? DEFAULT_ERRORS.unsupportedEntry);
     const entries = await fsImpl.readdir(directory, { withFileTypes: true });
     // Bound parallel metadata lookups; count and validate every entry before
     // traversing any admitted directory. No symlink or byte-limit shortcuts.

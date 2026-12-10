@@ -127,6 +127,10 @@ function windowsDoctorProbeEnvironment(env:NodeJS.ProcessEnv = process.env) {
   return Object.freeze({
     SystemRoot: systemRoot,
     WINDIR: windir,
+    ...Object.fromEntries(["TEMP","TMP","LOCALAPPDATA","USERPROFILE"].flatMap(key => {
+      const value = Object.entries(env).find(([name]) => name.toUpperCase() === key)?.[1];
+      return typeof value === "string" && path.win32.isAbsolute(value) ? [[key, value]] : [];
+    })),
     PATH: [
       path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0"),
       path.win32.join(systemRoot, "System32"),
@@ -232,7 +236,7 @@ export async function getEquinoxLocalDoctorStatus({
     ));
   }
 
-  if (installation?.managed && installation?.selfUpdateSupported) {
+  if (installation?.managed) {
     checks.push(check(
       "installation",
       "Managed installation",
@@ -621,7 +625,7 @@ export async function getEquinoxLocalDoctorStatus({
   }
 
   if (browserAgent?.ready) {
-    const agentNeedsConsent = browserAgent.consentAccepted === false;
+    const agentNeedsConsent = browserAgent.consentAccepted !== true;
     const agentControlOff = browserAgent.controlEnabled === false;
     checks.push(check(
       "agent-browser",

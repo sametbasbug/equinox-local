@@ -31,6 +31,7 @@ type ReadOnlyGitExec = (file:string,args:string[],options:{cwd:string;env:Record
 export async function prepareReadOnlyGit({git,root,projectId,runtimeEnv=process.env,exec=execFile,timeout=5000,defaultMaxBuffer=512*1024}:{
   git:string;root:string;projectId:string;runtimeEnv?:NodeJS.ProcessEnv;exec?:ReadOnlyGitExec;timeout?:number;defaultMaxBuffer?:number;
 }){
+  if(!path.isAbsolute(git))throw new Error("Read-only Git inspection requires an absolute executable path.");
   let env=buildGenericExecutionEnvironment({runtimeEnv,projectId,projectRoot:root});
   for(const key of Object.keys(env))if(/^GIT_/iu.test(key))delete env[key];
   const nullFile=process.platform==="win32"?"NUL":"/dev/null";
