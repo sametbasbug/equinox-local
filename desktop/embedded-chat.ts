@@ -969,6 +969,13 @@ const FLAT_HEADER = `${FLAT_SIDEBAR} > .contents > div:has(> button[data-optical
 const FLAT_MODE = `${FLAT_HEADER} > button[data-optically-align="start"][aria-haspopup="menu"]`;
 const FLAT_ROWS = ':is(.sidebar-item,[data-sidebar-archive-chatgpt-id],[data-app-action-sidebar-project-row])';
 
+// The provider owns two separate native groups. Only compact them when both
+// groups are identifiable; chat/project lists use the same list attribute.
+const FLAT_SHORTCUT_NAV = `${FLAT_SIDEBAR} nav:has(> div > [data-sidebar-nav-list] > div > [data-initial-home-action="new-chat"]):has([data-sidebar-nav-list] [data-sidebar-destination="builtin:images"])`;
+const FLAT_FIRST_LIST = '[data-sidebar-nav-list]:has([data-initial-home-action="new-chat"])';
+const FLAT_SECOND_LIST = '[data-sidebar-nav-list]:has([data-sidebar-destination="builtin:images"])';
+const FLAT_GROUP = `${FLAT_SHORTCUT_NAV} :is(${FLAT_FIRST_LIST},${FLAT_SECOND_LIST})`;
+
 const SHELL_MAIN = ':is([data-app-shell-main-surface],main:has(form[data-chatgpt-composer],[data-equinox-role]),[role="main"]:has(form[data-chatgpt-composer],[data-equinox-role]))';
 const SHELL_LAYER = ':is(div,section):has([data-app-shell-main-surface],main form[data-chatgpt-composer],[role="main"] form[data-chatgpt-composer]):not(:has(#app-shell-sidebar))';
 const HOME_SCOPE = 'html:root[data-equinox-surface="home"] [class~="group/home-composer-layout"]:not(:has([data-homepage-takeover],[data-composer-expanded])):has(form[data-chatgpt-composer][data-composer-placement="home"])';
@@ -1099,6 +1106,131 @@ ${FLAT_SIDEBAR} :is([data-thread-title-trigger] a,[data-interactive-row-link]) {
 }
 ${FLAT_SIDEBAR} button[aria-haspopup="menu"].absolute + div.pointer-events-none {
   color: var(--eq-secondary) !important;
+}
+@media (min-width: 769px) {
+  /* Size the clipping wrapper too; leave the actual divider and resize handle intact. */
+  ${OPEN_SHELL} aside[data-app-shell-left-panel-appearance] > div:has(> #app-shell-sidebar):has([data-sidebar-navigation-root][data-sidebar-flat]) {
+    inline-size: 100% !important;
+    max-inline-size: 100% !important;
+    min-inline-size: 0 !important;
+  }
+  /* Keep the provider's history scroller, pagination and native buttons.
+     The first group's non-scrolling header reserves the strip; both groups
+     share one row even though the second lives in the scroller. */
+  ${FLAT_SHORTCUT_NAV} {
+    anchor-scope: --eq-first-shortcuts !important;
+  }
+  ${FLAT_SHORTCUT_NAV} > div:has(> [data-sidebar-nav-list] > div > [data-initial-home-action="new-chat"]) {
+    position: relative !important;
+    z-index: 2 !important;
+    block-size: 42px !important;
+    min-block-size: 42px !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  ${FLAT_GROUP} {
+    display: flex !important;
+    flex-flow: row nowrap !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    gap: 4px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-sizing: border-box !important;
+  }
+  ${FLAT_SHORTCUT_NAV} ${FLAT_FIRST_LIST} {
+    anchor-name: --eq-first-shortcuts !important;
+    position: absolute !important;
+    inset-inline-start: 8px !important;
+    inset-block-start: 8px !important;
+    inline-size: max-content !important;
+  }
+  ${FLAT_SHORTCUT_NAV} ${FLAT_SECOND_LIST} {
+    position: fixed !important;
+    position-anchor: --eq-first-shortcuts !important;
+    inset-inline-start: calc(anchor(end) + 4px) !important;
+    inset-block-start: anchor(start) !important;
+    inline-size: max-content !important;
+    z-index: 3 !important;
+  }
+  ${FLAT_GROUP} :is([role="list"],[role="listitem"]) {
+    display: flex !important;
+    flex-flow: row nowrap !important;
+    gap: 4px !important;
+  }
+  ${FLAT_GROUP} > *,
+  ${FLAT_GROUP} .sidebar-item {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    margin: 0 !important;
+  }
+  ${FLAT_GROUP} :is(.sidebar-item,button,a[data-sidebar-destination]) {
+    display: inline-flex !important;
+    position: relative !important;
+    align-items: center !important;
+    justify-content: center !important;
+    box-sizing: border-box !important;
+    inline-size: 28px !important;
+    block-size: 30px !important;
+    padding: 0 !important;
+    gap: 0 !important;
+  }
+  ${FLAT_GROUP} :is(button,a[data-sidebar-destination]) > div:first-child {
+    display: inline-flex !important;
+    justify-content: center !important;
+    align-items: center !important;
+    gap: 0 !important;
+    min-width: 0 !important;
+  }
+  /* Keep native link/button names available to assistive technology. */
+  ${FLAT_GROUP} :is(button,a[data-sidebar-destination]) > div:first-child > span:not([class*="icon-leading-slot"]):not(:has(svg,img)) {
+    position: absolute !important;
+    inline-size: 1px !important;
+    block-size: 1px !important;
+    overflow: hidden !important;
+    clip-path: inset(50%) !important;
+    white-space: nowrap !important;
+  }
+  ${FLAT_GROUP} button[data-sidebar-destination] > span:not(:empty) {
+    position: absolute !important;
+    inset-block-start: 0 !important;
+    inset-inline-end: 0 !important;
+    display: inline-grid !important;
+    place-items: center !important;
+    min-inline-size: 11px !important;
+    min-block-size: 11px !important;
+    pointer-events: none !important;
+    font-size: 8px !important;
+    line-height: 11px !important;
+  }
+  ${FLAT_GROUP} button[data-sidebar-destination] > span > span:not(.sr-only):not(:empty) {
+    display: inline-grid !important;
+    place-items: center !important;
+    box-sizing: border-box !important;
+    inline-size: auto !important;
+    min-inline-size: 11px !important;
+    block-size: 11px !important;
+    min-block-size: 11px !important;
+    padding: 0 2px !important;
+    border-radius: 999px !important;
+    font: 650 8px/11px system-ui !important;
+  }
+  /* Space exposes a second, genuine action. Expand its slot on hover or
+     keyboard focus, rather than obscuring the link or dropping a tab stop. */
+  ${FLAT_GROUP} .sidebar-item:has(> a[data-sidebar-destination="builtin:space"]) > div:has(button) {
+    position: static !important;
+    overflow: hidden !important;
+    width: 0 !important;
+  }
+  ${FLAT_GROUP} .sidebar-item:has(> a[data-sidebar-destination="builtin:space"]):is(:hover,:focus-within) {
+    inline-size: auto !important;
+  }
+  ${FLAT_GROUP} .sidebar-item:has(> a[data-sidebar-destination="builtin:space"]):is(:hover,:focus-within) > div:has(button) {
+    width: 28px !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
 }
 /* The provider titlebar now spans the sidebar as well as the reader.
    Let the underlying themed surfaces show instead of painting over them. */
