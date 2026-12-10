@@ -10,20 +10,20 @@ const onTimeMs = 2 * 60000;
 const validText = (value) => typeof value === "string" && !!value.trim() && value.length <= 1200 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value);
 function parseWall(value) {
     if (!VALID_DATE.test(value))
-        throw scheduleError("Choose a valid local date and time.");
+        throw Object.assign(scheduleError("Choose a valid local date and time."), { statusCode: 400 });
     const ms = Date.parse(value + ":00.000Z");
     if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 16) !== value || ms < Date.UTC(2020, 0, 1) || ms > lastWall)
-        throw scheduleError("Choose a local date between 2020 and 2099.");
+        throw Object.assign(scheduleError("Choose a local date between 2020 and 2099."), { statusCode: 400 });
     return ms;
 }
 function formatter(zone) {
     if (typeof zone !== "string" || zone.length > 100 || !(/^[A-Za-z][A-Za-z0-9_+/-]*$/u.test(zone)))
-        throw scheduleError("Choose a valid IANA time zone.");
+        throw Object.assign(scheduleError("Choose a valid IANA time zone."), { statusCode: 400 });
     try {
         return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
     }
     catch {
-        throw scheduleError("Choose a valid IANA time zone.");
+        throw Object.assign(scheduleError("Choose a valid IANA time zone."), { statusCode: 400 });
     }
 }
 function wallAt(ms, format) {
@@ -43,14 +43,14 @@ function resolveWall(wall, format) {
 }
 function firstAndFormat(input) {
     if (!["once", "hours", "daily", "weekdays", "weekly"].includes(input.repeat) || !["skip", "run-once"].includes(input.missed) || !validText(input.text))
-        throw scheduleError("Invalid schedule recurrence or instruction.");
+        throw Object.assign(scheduleError("Invalid schedule recurrence or instruction."), { statusCode: 400 });
     if (input.repeat === "hours" && (!Number.isInteger(input.intervalHours) || input.intervalHours < 1 || input.intervalHours > 24))
-        throw scheduleError("Choose an hourly interval between 1 and 24.");
+        throw Object.assign(scheduleError("Choose an hourly interval between 1 and 24."), { statusCode: 400 });
     if (input.repeat !== "hours" && input.intervalHours !== undefined)
-        throw scheduleError("Only hourly schedules use an hourly interval.");
+        throw Object.assign(scheduleError("Only hourly schedules use an hourly interval."), { statusCode: 400 });
     const wall = parseWall(input.localStart), format = formatter(input.timeZone), first = resolveWall(wall, format);
     if (first === null)
-        throw scheduleError("This local time does not exist in the selected time zone.");
+        throw Object.assign(scheduleError("This local time does not exist in the selected time zone."), { statusCode: 400 });
     return { wall, format, first };
 }
 function calendarOccurrence(input, at, direction) {

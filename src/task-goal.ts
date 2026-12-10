@@ -80,25 +80,25 @@ export function goalExhausted(g:GoalState,now:number,turnLimit=Infinity){
   return (g.deadline!==undefined&&now>=Date.parse(g.deadline))||g.turns>=Math.min(g.maxTurns??Infinity,turnLimit);
 }
 export function recordGoalReport(g:GoalState,checkpointRevision:number,input:{decision:GoalDecision;next:unknown},now:number,turnLimit=Infinity):GoalState{
-  if(g.pendingDelivery||!["running","paused","exhausted"].includes(g.status))throw new Error("Goal cannot accept a report in its current state.");
+  if(g.pendingDelivery||!["running","paused","exhausted"].includes(g.status))throw Object.assign(new Error("Goal cannot accept a report in its current state."),{statusCode:409});
   const status=input.decision==="continue"?(goalExhausted(g,now,turnLimit)?"exhausted":g.status==="running"?"running":"paused"):input.decision==="met"?"reached":"paused";
   return normalizeGoal({...g,revision:bump(g),status,report:{checkpointRevision,...input,savedAt:new Date(now).toISOString()}})!;
 }
 export function goalAction(g:GoalState,action:"pause"|"resume"|"stop",now:number,turnLimit=Infinity):GoalState{
-  if(g.pendingDelivery)throw new Error("A goal delivery is still in progress.");
-  if(["reached","stopped"].includes(g.status))throw new Error("Goal is terminal.");
+  if(g.pendingDelivery)throw Object.assign(new Error("A goal delivery is still in progress."),{statusCode:409});
+  if(["reached","stopped"].includes(g.status))throw Object.assign(new Error("Goal is terminal."),{statusCode:409});
   let status:GoalState["status"];
   if(action==="stop")status="stopped";
   else if(action==="pause")status="paused";
   else if(action==="resume"){
-    if(goalExhausted(g,now,turnLimit))throw new Error("Goal budget is exhausted.");
+    if(goalExhausted(g,now,turnLimit))throw Object.assign(new Error("Goal budget is exhausted."),{statusCode:409});
     status="running";
   }else throw new Error("Invalid goal action.");
   return normalizeGoal({...g,revision:bump(g),status})!;
 }
 export function assertGoalContinuation(g:GoalState|undefined,now:number,turnLimit:number){
   if(!g||g.status!=="running"||goalExhausted(g,now,turnLimit)||g.pendingDelivery)
-    throw new Error("Goal continuation is paused, stopped or out of budget.");
+    throw Object.assign(new Error("Goal continuation is paused, stopped or out of budget."),{statusCode:409});
 }
 export function reserveGoalContinuation(g:GoalState,continuationId:string,now:number,turnLimit:number):GoalState{
   assertGoalContinuation(g,now,turnLimit);

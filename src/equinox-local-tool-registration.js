@@ -18,7 +18,17 @@ function createGuardedInvocation({ name, config, handler, options, exposeToMcp, 
             }
         }
         if (exposeToMcp) {
-            await noteManagedAgentCommand();
+            try {
+                await noteManagedAgentCommand();
+                // Recording the first-use milestone yields to the event loop.
+                // Recheck Emergency Stop before dispatching a mutation.
+                if (options.pauseGuard !== false && config.annotations?.readOnlyHint !== true) {
+                    agentControl.assertMutationAllowed(name);
+                }
+            }
+            catch (error) {
+                return errorResult(error);
+            }
         }
         return beforeHandler(args, handler);
     };

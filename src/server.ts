@@ -2185,11 +2185,11 @@ async function updateManagedTaskAdmission(taskId:string,body:RuntimeBoundary){
     if(task.checkpointRevision!==body.expectedRevision||(task.admission?.revision??0)!==body.expectedAdmissionRevision)
       throw Object.assign(new Error("The saved task or admission changed. Refresh first."),{code:TASK_CAPSULE_ERROR_CODES.revisionConflict});
     if(body.action==="start"){
-      if(!task.worker||task.chatBinding)throw new Error("Only an unbound worker can start from Tasks.");
+      if(!task.worker||task.chatBinding)throw Object.assign(new Error("Only an unbound worker can start from Tasks."),{statusCode:409});
       const result=await startManagedTaskChat({taskId,checkpointRevision:task.checkpointRevision,expectedAdmissionRevision:body.expectedAdmissionRevision},true);
       return {task:await taskCapsuleStore.read(taskId),started:result.confirmed===true};
     }
-    if(!task.worker||!task.chatBinding)throw new Error("Only a bound worker can sleep.");
+    if(!task.worker||!task.chatBinding)throw Object.assign(new Error("Only a bound worker can sleep."),{statusCode:409});
     if(body.action==="sleep"&&task.admission?.status!=="sleeping"){
       const binding=task.chatBinding;
       if(binding.browserContext==="native"){
@@ -2197,10 +2197,10 @@ async function updateManagedTaskAdmission(taskId:string,body:RuntimeBoundary){
       }else{
         const context=continuityBridge.snapshot()?.contexts?.[binding.browserContext];
         if(!context?.ready||(context.extension?.instanceId||context.host?.instanceId)!==binding.browserInstanceId)
-          throw new Error("The worker conversation must be available before it can sleep.");
+          throw Object.assign(new Error("The worker conversation must be available before it can sleep."),{statusCode:409});
         const observed=await continuityBridge.call("continuation.inspect",{tabId:binding.tabId},{context:binding.browserContext,timeoutMs:3000}) as RuntimeBoundary;
         if(observed?.generationActive!==false||observed.tabId!==binding.tabId||observed.conversationId!==binding.conversationId||observed.canonicalUrl!==binding.canonicalUrl)
-          throw new Error("The worker conversation is working or its identity changed.");
+          throw Object.assign(new Error("The worker conversation is working or its identity changed."),{statusCode:409});
       }
     }
     const updated=await taskCapsuleStore.sleepWorker({taskId,expectedRevision:body.expectedRevision,expectedAdmissionRevision:body.expectedAdmissionRevision,
