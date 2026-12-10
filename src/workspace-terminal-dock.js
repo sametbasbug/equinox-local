@@ -14,7 +14,7 @@ export function createWorkspaceTerminalDock({ processManager, terminalManager })
             createdAt: p.createdAt, startedAt: p.startedAt, exitedAt: p.exitedAt, running: p.running, exitCode: p.exitCode, baseCursor: p.baseCursor, cursor: p.cursor, droppedChars: p.droppedChars, cleanupVerified: null })),
         ...terminalManager.list().map(p => ({ kind: "terminal", id: p.sessionId, label: label(p.label), projectId: p.projectId, projectName: label(p.projectName),
             createdAt: p.createdAt, startedAt: p.createdAt, exitedAt: p.exitedAt, running: p.running, exitCode: p.exitCode, baseCursor: p.baseCursor, cursor: p.cursor, droppedChars: p.droppedChars, cleanupVerified: p.cleanupVerified })),
-    ].sort((a, b) => Number(b.running) - Number(a.running) || String(b.createdAt).localeCompare(String(a.createdAt)));
+    ].sort((a, b) => Number(b.running) - Number(a.running) || String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
     function get(input) {
         const row = rows().find(row => row.kind === input.kind && row.id === input.id && row.createdAt === input.createdAt);
         if (!row)

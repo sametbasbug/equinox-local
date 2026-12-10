@@ -17,4 +17,13 @@ Correct verified failures with existing ownership, transport and access contract
 
 ## Current implementation
 
-No fixes claimed at plan creation. Record completed groups and explicit conditional/deferred findings here as implementation and verification progress. Keep detailed operational receipts in the Task Capsule rather than this document.
+Local implementation, pending consolidated review and installed validation:
+
+- H1, H3, H7, M1, M4, H13: core runtime/agent control, task ownership, turn budgets, uninstall failure propagation and inline MCP protocol result authority (`8494741`).
+- H4–H6 and M7 native-message transport: optional installed Git, shared read-only inspection, negotiated chunking with legacy fallback and host authentication/status handling (`4314c03`). Git lookup now uses trusted known installation locations rather than arbitrary PATH entries; nonstandard Git installs outside those locations may not be discovered. Recheck native-message limits, reassembly and deployed-extension compatibility before merge.
+- H10, M5, M6: file identity/short paths, workspace Git exclusion and screenshot directories, Doctor/diagnosis/repair/history (`ad48bbc`).
+- H2, H8, H9, H11, M3 and lifecycle portions of M8: uninstall cleanup and coordinated matched-version Windows pipe protocol, shutdown/restart recovery, authenticated tunnel metadata probe before reconnect, stream errors and recovery counter (`12cfd7b`). The probe establishes reachability and read authorization, not full tunnel readiness. Native Windows compilation and live verification remain required.
+- H12, M2 iframe hit testing, M8 presentation/site: retained-commentary revocations and SSE wrapping, frame-local hit testing, inline receipts/render bounds, model picker dismissal, mobile install navigation and ZIP helper parity (`89b8fc9`). Preserve `port_status` as the deliberately separate, read-only loopback capability; do not introduce a terminal permission prerequisite.
+- M7 native capture/launcher plus selected low-priority items: capture error exit, autorelease pool, background-safe color, process PID deduplication, Windows host reparse-file rejection and non-release working directory, Turkish stop selector, localized privacy caching and site documentation (`2e86c1d`). Native Windows job helper and remaining low-priority findings still need review. Additional path, CLI timeout, Guardian regex, dock sorting and Task Capsule retry corrections are in this checkpoint.
+
+Existing TypeScript builds/parity, typecheck, static checks, website integrity and macOS Swift/C syntax/type checks passed for the respective groups. These are not live verification. No new automated tests, pushes, PRs, signed releases, Factory update or Windows deployment have been performed yet. Finish remaining findings and consolidate checks before publication.

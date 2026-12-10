@@ -188,7 +188,7 @@ export async function assertWindowsNativeMessagingHostOwnership({
     throw new Error("Windows Native Messaging ownership check requires one or two accepted launchers.");
   }
   const accepted = acceptedLauncherPaths.map((value) => requireAbsolute(value, "Accepted Windows Native Messaging launcher"));
-  const manifestPath = path.join(manifestRoot!, `${EQUINOX_BROWSER_HOST_NAME}.json`);
+  const manifestPath = path.win32.join(manifestRoot!, `${EQUINOX_BROWSER_HOST_NAME}.json`);
   const registered = await readWindowsNativeMessagingRegistryValue({ execFileAsync, env });
   if (registered === null) throw new Error("Windows Native Messaging registry ownership is missing during managed update.");
   if (!sameWindowsPath(registered, manifestPath)) {
@@ -227,7 +227,7 @@ export async function registerWindowsNativeMessagingHost({
   if (verifyLauncher) await assertNormalFile(executable, "Windows Native Messaging launcher", fsImpl);
   await ensureNormalDirectory(manifestRoot!, fsImpl);
 
-  const manifestPath = path.join(manifestRoot!, `${EQUINOX_BROWSER_HOST_NAME}.json`);
+  const manifestPath = path.win32.join(manifestRoot!, `${EQUINOX_BROWSER_HOST_NAME}.json`);
   const registered = await readWindowsNativeMessagingRegistryValue({ execFileAsync, env });
   if (registered !== null && !sameWindowsPath(registered, manifestPath)) {
     throw new Error(`Windows Native Messaging registry is owned by another manifest: ${registered}`);

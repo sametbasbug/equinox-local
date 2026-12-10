@@ -293,7 +293,7 @@ export function registerDesktopGatewayTools({
       args.name=name;
       // Preserve ordinary desktop app launch and explicitly supported protocol
       // targets, but never let file URIs bypass the explicit path policy.
-      if(/^(?:search(?:-ms)?|shell):/iu.test(name))throw new Error("Windows shell namespace and search targets must use an explicit authorized file path.");
+      if(/^(?:(?:search(?:-ms)?|shell):|::)/iu.test(name))throw new Error("Windows shell namespace and search targets must use an explicit authorized file path.");
       if(/^file:/iu.test(name))args.name=await authorizeExplicitPath(fileURLToPath(name));
       else if(/^\\\\/u.test(name)||(path.isAbsolute(name)||/^[a-z]:/iu.test(name)||name.startsWith("~")||/[\\/]/u.test(name)&&!/^https?:/iu.test(name)&&!/^[a-z][a-z0-9+.-]*:/iu.test(name))){
         args.name=await authorizeExplicitPath(name);

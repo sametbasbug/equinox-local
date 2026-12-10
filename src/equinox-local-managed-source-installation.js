@@ -166,11 +166,13 @@ export async function resolveEquinoxLocalManagedSourceInstallation({ baseInstall
         const native = await readNativePointerImpl((platform === "win32" ? path.win32 : path.posix).join(paths.mainTransactionRoot, "current-native.json"), {
             transactionRoot: paths.mainTransactionRoot, fsImpl,
         });
-        const pathApi = path.win32;
+        const pathApi = platform === "win32" ? path.win32 : path.posix;
+        const normalizeReleasePath = (value) => platform === "win32"
+            ? pathApi.normalize(value).toLowerCase() : pathApi.normalize(value);
         if (typeof baseInstallation.releaseDir !== "string" ||
             native.sourceSha !== baseInstallation.mainNativeSha ||
             native.target !== baseInstallation.target ||
-            pathApi.normalize(native.releaseDir).toLowerCase() !== pathApi.normalize(baseInstallation.releaseDir).toLowerCase()) {
+            normalizeReleasePath(native.releaseDir) !== normalizeReleasePath(baseInstallation.releaseDir)) {
             throw new Error("Main bootstrap native runtime does not match the authenticated native-store pointer.");
         }
     }

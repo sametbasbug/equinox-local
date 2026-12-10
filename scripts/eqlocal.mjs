@@ -227,11 +227,13 @@ async function main() {
   else if (group === 'tasks' && ['finish', 'cancel'].includes(command)) result = await request({action: 'tools.call', domain: 'runtime', operation: command === 'finish' ? 'task_finish' : 'task_cancel', args: {task_id: required(third, 'task id')}});
   else if (group === 'chat' && command === 'start') {
     const task = required(opt.task, '--task');
+    const timeout = Number(opt.timeout ?? 120);
+    if (opt.wait && (!Number.isFinite(timeout) || timeout < 1 || timeout > 600)) throw new Error('Timeout must be between 1 and 600 seconds.');
     const started = await request({action: 'chat.start', task, runTask: opt.runTask === true});
     if (opt.wait) {
-      const deadline=Date.now()+Number(opt.timeout||120)*1000;
-      const receipt = await initialReceipt(task, started.initialTurn, opt.timeout || 120,deadline);
-      result = receipt?.userEpoch ? await poll(task, receipt, opt.timeout || 120,deadline) : {status: 'waiting', task, receipt};
+      const deadline=Date.now()+timeout*1000;
+      const receipt = await initialReceipt(task, started.initialTurn, timeout,deadline);
+      result = receipt?.userEpoch ? await poll(task, receipt, timeout,deadline) : {status: 'waiting', task, receipt};
     } else result = started;
   }
   else if (group === 'chat' && command === 'send') {

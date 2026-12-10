@@ -703,6 +703,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     const load = async () => {
         if (initialized)
             return { loaded: records.size, errors: [...loadErrors] };
+        loadErrors.length = 0;
         await fs.mkdir(rootDir, { recursive: true, mode: 0o700 });
         const stat = await fs.lstat(rootDir);
         if (stat.isSymbolicLink() || !stat.isDirectory())
