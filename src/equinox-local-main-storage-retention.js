@@ -185,6 +185,7 @@ export async function pruneDisenrolledWindowsMainLargeStorage({ installation, ru
         }
         try {
             await fsImpl.lstat(api.join(install, ".stable-repair-backup"));
+            throw new Error("Stable repair remains active; native retirement is not safe.");
         }
         catch (error) {
             if (error?.code !== "ENOENT")

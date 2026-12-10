@@ -230,7 +230,10 @@ export async function pruneDisenrolledWindowsMainLargeStorage({
       catch (error) { if ((error as NodeJS.ErrnoException)?.code === "ENOENT") continue; throw error; }
       throw new Error("Main install or repair remains active; native retirement is not safe.");
     }
-    try { await fsImpl.lstat(api.join(install, ".stable-repair-backup")); }
+    try {
+      await fsImpl.lstat(api.join(install, ".stable-repair-backup"));
+      throw new Error("Stable repair remains active; native retirement is not safe.");
+    }
     catch (error) { if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error; }
     // An explicit source of truth on every delete prevents pruning after a
     // concurrent updater switches the current stable release.

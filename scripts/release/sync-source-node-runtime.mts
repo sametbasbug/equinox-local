@@ -83,7 +83,7 @@ export async function syncSourceNodeRuntime({ homeDir = os.homedir() }: { homeDi
           size += bytes.length;
           if (size > distribution.bytes) throw new Error("Pinned Source Node archive size exceeded its verified limit.");
           hash.update(bytes);
-          await handle.write(bytes);
+          await handle.writeFile(bytes);
         }
         await handle.sync();
       } finally { await handle.close(); }

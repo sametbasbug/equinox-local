@@ -70,8 +70,8 @@ const NETWORK_RESOURCE_TYPE_FILTERS = new Set([
     "fedcm",
     "other",
 ]);
-const MAX_SCREENSHOT_DIMENSION = 32_000;
-const MAX_SCREENSHOT_AREA = 80_000_000;
+const MAX_SCREENSHOT_DIMENSION = 20_000;
+const MAX_SCREENSHOT_AREA = 20_000_000;
 const MAX_SCREENSHOT_PNG_BYTES = 32 * 1024 * 1024;
 const RESPONSE_CHUNK_CHARS = 512 * 1024;
 const MAX_TAB_CREATION_EVENTS = 200;
@@ -6042,12 +6042,22 @@ async function verifiedClickablePoint(tabId, target, quad, ref) {
         for (const point of candidates) {
           let x = point.x, y = point.y, unobscured = true;
           for (const frame of frames) {
-            const hit = frame.ownerDocument.elementFromPoint(x, y);
+            let hit = frame.ownerDocument.elementFromPoint(x, y);
+            // Follow the frame's actual shadow ancestry (including closed roots)
+            // rather than accepting a retargeted host as proof of a hit.
+            const roots = [];
+            let root = frame.getRootNode();
+            while (root && root.host) { roots.unshift(root); root = root.host.getRootNode(); }
+            for (const shadow of roots) {
+              if (hit !== shadow.host) break;
+              hit = shadow.elementFromPoint(x, y);
+            }
             const rect = frame.getBoundingClientRect();
             const sx = rect.width / frame.offsetWidth, sy = rect.height / frame.offsetHeight;
             if (hit !== frame || !(sx > 0 && sy > 0)) { unobscured = false; break; }
-            x = (x - rect.left) / sx - frame.clientLeft;
-            y = (y - rect.top) / sy - frame.clientTop;
+            const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+            x = (x - rect.left) / sx - frame.clientLeft - (parseFloat(style.paddingLeft) || 0);
+            y = (y - rect.top) / sy - frame.clientTop - (parseFloat(style.paddingTop) || 0);
           }
           if (!unobscured) continue;
           const hit = this.ownerDocument.elementFromPoint(x, y);
@@ -9566,6 +9576,22 @@ function connectNativeHost() {
     // Host fragments are ordered on this exact native port. Retain only one
     // logical message at a time, bounded by the existing 64 MiB limit.
     let incoming = null;
+    // Calling disconnect() does not dispatch onDisconnect on this endpoint.
+    const rejectProtocol = () => {
+        incoming = null;
+        if (nativePort !== port)
+            return;
+        nativePort = null;
+        localBridgeConnected = false;
+        lastNativeDisconnectError = "Invalid Native Messaging fragment";
+        rejectPendingLocalRequests("Equinox Local Native Messaging bağlantısı kesildi.");
+        try {
+            port.disconnect();
+        }
+        finally {
+            scheduleReconnect();
+        }
+    };
     port.onMessage.addListener((message) => {
         if (nativePort !== port)
             return;
@@ -9601,14 +9627,12 @@ function connectNativeHost() {
                     throw new Error("Unexpected fragmented message type.");
             }
             catch {
-                incoming = null;
-                port.disconnect();
+                rejectProtocol();
                 return;
             }
         }
         else if (incoming) {
-            incoming = null;
-            port.disconnect();
+            rejectProtocol();
             return;
         }
         immediateReconnectUsed = false;

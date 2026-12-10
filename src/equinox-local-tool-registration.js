@@ -43,7 +43,7 @@ export function normalizeInvocationOutcome(result, operation, input) {
     const suffix = split < 0 ? "" : original.slice(split);
     let info = null;
     let payload = null;
-    if (body.length <= 115_000) {
+    if (body.length < 980_000) {
         try {
             const v = JSON.parse(body);
             if (v && typeof v === "object" && !Array.isArray(v))
