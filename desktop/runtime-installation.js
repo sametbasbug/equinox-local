@@ -121,7 +121,7 @@ export async function resolveInstalledRuntime(identity, resourcesPath) {
     if (selected.sourceSha !== identity.sourceSha)
         throw new Error("Installed application and native runtime SHA differ.");
     const env = {};
-    for (const key of ["SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC", "USERNAME", "USERDOMAIN"]) {
+    for (const key of ["SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC", "USERNAME", "USERDOMAIN"]) {
         if (process.env[key])
             env[key] = process.env[key];
     }

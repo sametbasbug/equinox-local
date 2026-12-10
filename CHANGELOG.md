@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Avoid slow Windows CIM port enumeration: inspect numeric TCP listeners directly, and resolve process names only for matching PIDs. Preserve the Windows Program Files roots across managed runtime startup so optional installed Git discovery works.
+
 - Address fourth-audit runtime lifecycle, Windows native process ownership, Git inspection, filesystem identity, history, diagnostics and presentation reliability findings.
 - Equinox Browser 1.3.7: negotiate large native-message fragments, repair same-origin iframe hit testing and public-progress revocation, and recognize localized generation-stop controls. Existing extension permissions and identity remain unchanged.
 

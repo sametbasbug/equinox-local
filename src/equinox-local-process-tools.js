@@ -34,11 +34,29 @@ export function createLocalPortInspector({ processManager, platform = process.pl
                     throw new Error("Windows system directory unavailable.");
                 if (!Number.isInteger(port) || port < 1 || port > 65535)
                     throw new Error("Invalid TCP port.");
-                const script = "$ErrorActionPreference='Stop'; @(Get-NetTCPConnection -State Listen -LocalPort " + port + " -ErrorAction SilentlyContinue | ForEach-Object { $p=Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; [pscustomobject]@{pid=$_.OwningProcess;command=[string]$p.ProcessName;endpoint=([string]$_.LocalAddress+':'+[string]$_.LocalPort)} }) | ConvertTo-Json -Compress";
-                const { stdout = "" } = await execFileImpl(path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], { timeout: 5000, maxBuffer: 1024 * 1024, windowsHide: true, env: { SystemRoot: root, WINDIR: root, PATH: path.win32.join(root, "System32") } });
-                if (stdout.trim()) {
-                    const rows = JSON.parse(stdout);
-                    listeners = Array.isArray(rows) ? rows : [rows];
+                const system32 = path.win32.join(root, "System32");
+                const options = { timeout: 5000, maxBuffer: 1024 * 1024, windowsHide: true, env: { SystemRoot: root, WINDIR: root, PATH: system32 } };
+                // Numeric netstat is much faster than a cold NetTCPIP CIM query.
+                // Match the listener's unspecified remote endpoint, not a localized state label.
+                const { stdout = "" } = await execFileImpl(path.win32.join(system32, "netstat.exe"), ["-ano"], options);
+                const rows = [];
+                for (const line of stdout.split(/\r?\n/u)) {
+                    const match = line.match(/^\s*TCP\s+(\S+)\s+(?:0\.0\.0\.0:0|\[::\]:0)\s+\S+\s+(\d+)\s*$/iu);
+                    if (match && match[1].endsWith(`:${port}`)) {
+                        rows.push({ pid: Number(match[2]), command: "", endpoint: match[1] });
+                    }
+                }
+                listeners = rows;
+                // Only resolve process names if the requested port actually has listeners.
+                // Preserve the PID/endpoint evidence if a process exits or name lookup fails.
+                if (rows.length) {
+                    const ids = [...new Set(rows.map(row => row.pid))];
+                    const script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; Get-Process -Id " + ids.join(",") + " -ErrorAction SilentlyContinue | Select-Object Id,ProcessName | ConvertTo-Json -Compress";
+                    const { stdout: names = "" } = await execFileImpl(path.win32.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], { ...options, timeout: 8000 });
+                    const parsed = names.trim() ? JSON.parse(names) : [];
+                    const byPid = new Map((Array.isArray(parsed) ? parsed : [parsed]).map((row) => [row.Id, row.ProcessName]));
+                    for (const row of rows)
+                        row.command = byPid.get(row.pid) ?? "";
                 }
             }
             catch (error) {

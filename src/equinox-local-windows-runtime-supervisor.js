@@ -18,7 +18,7 @@ export function windowsTunnelReconnectDelay(attempt) {
     return Math.min(RECONNECT_MAX_DELAY_MS, RECONNECT_BASE_DELAY_MS * 2 ** Math.min(attempt - 1, 8));
 }
 function childEnv(parent, mode) {
-    const keys = ["SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC", "USERNAME", "USERDOMAIN", "EQUINOX_LOCAL_RELEASE_DIR", "EQUINOX_LOCAL_INSTALL_ROOT", "EQUINOX_LOCAL_BROWSER_SOCKET_NAMESPACE"];
+    const keys = ["SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC", "USERNAME", "USERDOMAIN", "EQUINOX_LOCAL_RELEASE_DIR", "EQUINOX_LOCAL_INSTALL_ROOT", "EQUINOX_LOCAL_BROWSER_SOCKET_NAMESPACE"];
     const env = Object.fromEntries(keys.filter((key) => typeof parent[key] === "string" && parent[key]).map((key) => [key, parent[key]]));
     env.PATHEXT = repairWindowsPathext(env.PATHEXT);
     env.EQUINOX_LOCAL_SUPERVISOR_MODE = mode;
