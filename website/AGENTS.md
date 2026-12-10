@@ -1,29 +1,28 @@
-# local.sametbasbug.dev
+# Website agent guidance
 
-Public product and policy site for Equinox Local and Equinox Browser.
+The public Equinox Local and Equinox Browser site lives in this directory. Follow the [root AGENTS.md](../AGENTS.md) as well.
 
-## Product rules
+## Content and design
 
-- Public-facing copy is English unless a specific localization is added deliberately.
-- Privacy/security text must match the real Equinox Local and Equinox Browser behavior; never promise stronger guarantees than the code provides.
-- No analytics, trackers, remote fonts, ad scripts, or third-party JavaScript.
-- Keep the site dependency-light. Astro generates static HTML/CSS with Tailwind CSS; do not ship unnecessary client JavaScript.
-- Production is a Cloudflare Worker with static assets on `local.sametbasbug.dev`. The Worker is the origin via a Wrangler Custom Domain, so Cloudflare owns the DNS record and certificate lifecycle.
-- This site source now belongs to the canonical public `sametbasbug/equinox-local` repository under `website/`. Cloudflare Workers Builds production and previews now use this public repo’s `main` branch with `website/` as the root directory; verified with a real new-repository build/deployment and live SHA-256 installer/manifest parity on 2026-10-27. The previous GitHub source repository `sametbasbug/equinox-local-site` was deleted on 2026-10-29 after independent Cloudflare build-source and live-site verification. Its complete Git history (including PR refs) is retained only in a locally permission-restricted, ignored recovery bundle. The existing Cloudflare Worker **named** `equinox-local-site` is NOT deleted or replaced; preserve its custom domain. Keep exactly one production Worker and custom domain.
-- `src/content/en/privacy.html` generates `/privacy/`, the canonical public Chrome Web Store privacy policy. Keep that public URL stable.
-- `site/reviewer/index.html` is reviewer-facing documentation, not a place for secrets or private credentials.
-- Security headers are added in `src/index.js`.
-- Astro pages live in `src/pages/`, shared UI in `src/components/` and `src/layouts/`, and English/Turkish policy copy in `src/content/`. `site/` holds pass-through release/reviewer assets; `dist/` is generated deployment output. Keep `site/downloads/updates/` and the `release:set-version` command compatible with the Local release factory.
-- Cloudflare zone Configuration Rule `Disable Web Analytics on Equinox Local` must remain active for hostname `local.sametbasbug.dev`; it sets **Disable RUM** so Cloudflare does not inject Web Analytics into this no-tracking site.
+- Keep English and Turkish routes, shared labels and policy translations consistent. Public copy must accurately describe the current product and its security/privacy boundaries.
+- Preserve the existing design system and accessible, responsive HTML/CSS. Astro generates static pages using Tailwind CSS; do not ship client JavaScript, analytics, trackers, remote fonts, ad scripts or third-party scripts.
+- Keep the canonical Chrome Web Store privacy policy at `https://local.sametbasbug.dev/privacy/`, sourced from `src/content/en/privacy.html`. Reviewer assets under `site/reviewer/` are public; never include private credentials or machine data.
 
-## Verify
+## Source and distribution
 
-```bash
-npm run check
-npm run deploy:dry
-npm run deploy
-```
+- Astro routes are in `src/pages/`, shared UI in `src/components/` and `src/layouts/`, localized copy in `src/content/`, shared metadata in `src/data/` and styles in `src/styles/`. `site/` contains pass-through assets; never edit or commit generated `dist/`.
+- Preserve Worker `equinox-local-site` and its Custom Domain `local.sametbasbug.dev` in `wrangler.jsonc`. Cloudflare production builds canonical `main` from `website/`; do not create a second Worker or source repository. Keep the no-tracking site's Disable RUM configuration active.
+- Preserve Worker security headers, restricted release-asset proxy and non-cacheable bootstrap responses in `src/index.js`.
+- Public installation uses the signed Main delivery model in [updates.md](../docs/updates.md). Keep installer/verifier mirrors in `site/downloads/updates/` byte-identical to canonical scripts, and preserve older pinned verifiers and archival Stable manifests. Do not replace historical files to match current version labels.
+- Update visible version labels through `npm run release:set-version -- <semver>` only when appropriate for the product version; the signed Main selector is independent of numbered releases.
 
-## Migration owner
+## Development and verification
 
-See [`../docs/plans/one-main-one-installer-one-repo.md`](../docs/plans/one-main-one-installer-one-repo.md) for the approved, staged migration and its no-private-material rule. Root public `AGENTS.md` also applies.
+Use Node pinned in `.node-version` and npm pinned in `package.json`. From `website/`:
+
+- `npm ci` and `npm run dev` for local development.
+- `npm run check` for the existing build and integrity checks.
+- `npm run deploy:dry` for Worker packaging without deployment.
+- Production normally follows Cloudflare Workers Builds; `npm run deploy` actually publishes and is not a verification command. Deploy manually only with maintainer authorization.
+
+Keep changes focused and clean up temporary build output. For instruction-only edits, validate the text and references; no local build or deployment is necessary.
