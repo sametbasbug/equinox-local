@@ -229,8 +229,9 @@ function validateTaskUpdateRequest(body) {
     if (typeof body.objective !== "string" || body.objective.trim().length < 1 || Buffer.byteLength(body.objective.trim(), "utf8") > 12 * 1024)
         throw badRequest("Task objective is invalid or too large.");
     for (const field of ["completed", "next"]) {
-        if (!Array.isArray(body[field]) || body[field].length > 64)
-            throw badRequest(`${field} must be an array with at most 64 items.`);
+        const limit = field === "completed" ? 128 : 64;
+        if (!Array.isArray(body[field]) || body[field].length > limit)
+            throw badRequest(`${field} must be an array with at most ${limit} items.`);
         if (body[field].some((item) => typeof item !== "string" || !item.trim() || Buffer.byteLength(item.trim(), "utf8") > 1024))
             throw badRequest(`${field} contains an invalid item.`);
     }

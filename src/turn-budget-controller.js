@@ -148,23 +148,28 @@ export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSet
     const completedRetentionMs = 2 * 60 * 60_000;
     const maxTurnAgeMs = 2 * 60 * 60_000;
     async function initialize() { settings = await readSettingsFile(settingsPath, fsImpl); return snapshot(); }
-    async function updateSettings(next) {
+    let settingsWrite = Promise.resolve();
+    function updateSettings(next) {
         const normalized = normalizeTurnBudgetSettings(next);
-        const parent = path.dirname(settingsPath);
-        await fsImpl.mkdir(parent, { recursive: true, mode: 0o700 });
-        await fsImpl.chmod(parent, 0o700).catch(() => { });
-        const tempPath = `${settingsPath}.${randomBytes(8).toString("hex")}.tmp`;
-        try {
-            await fsImpl.writeFile(tempPath, `${JSON.stringify(normalized, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-            await fsImpl.rename(tempPath, settingsPath);
-        }
-        finally {
-            await fsImpl.unlink(tempPath).catch(() => { });
-        }
-        settings = normalized;
-        if (!settings.enabled)
-            budgets.clear();
-        return snapshot();
+        const write = settingsWrite.then(async () => {
+            const parent = path.dirname(settingsPath);
+            await fsImpl.mkdir(parent, { recursive: true, mode: 0o700 });
+            await fsImpl.chmod(parent, 0o700).catch(() => { });
+            const tempPath = `${settingsPath}.${randomBytes(8).toString("hex")}.tmp`;
+            try {
+                await fsImpl.writeFile(tempPath, `${JSON.stringify(normalized, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+                await fsImpl.rename(tempPath, settingsPath);
+            }
+            finally {
+                await fsImpl.unlink(tempPath).catch(() => { });
+            }
+            settings = normalized;
+            if (!settings.enabled)
+                budgets.clear();
+            return snapshot();
+        });
+        settingsWrite = write.catch(() => { });
+        return write;
     }
     function pruneBudgets(timestamp = now()) {
         for (const [key, budget] of budgets) {
@@ -407,11 +412,16 @@ export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSet
             }
             return null;
         }
-        const budget = ensureBudget(identity, timestamp);
-        budget.active = observation.generationActive === true;
-        budget.lastObservedAtMs = timestamp;
-        if (!budget.active)
+        if (observation.generationActive !== true) {
+            for (const budget of budgets.values()) {
+                if (budget.nativeInstanceId === identity.nativeInstanceId && budget.nativeTabId === identity.nativeTabId)
+                    budget.active = false;
+            }
             return null;
+        }
+        const budget = ensureBudget(identity, timestamp);
+        budget.active = true;
+        budget.lastObservedAtMs = timestamp;
         return Math.max(0, settings.cutoffMinutes * 60_000 - Math.max(0, timestamp - budget.startedAtMs));
     }
     return Object.freeze({ initialize, updateSettings, prepareInvocation, decorateResult, refreshSnapshot, snapshot, nativeRemainingMs });

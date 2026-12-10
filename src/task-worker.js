@@ -20,5 +20,8 @@ export function normalizeWorker(value) {
     const modelChoice = w.modelChoice === undefined ? undefined : workerText(w.modelChoice, 80, "Provider model");
     if (w.effortLevel !== undefined && (!modelChoice || !Number.isInteger(w.effortLevel) || w.effortLevel < 0 || w.effortLevel > 12))
         throw new Error("Worker effort is invalid.");
-    return { ...w, title, brief };
+    return { parentTaskId: w.parentTaskId, requestId: w.requestId, revision: w.revision, title, brief,
+        ...(modelChoice !== undefined ? { modelChoice } : {}),
+        ...(w.effortLevel !== undefined ? { effortLevel: w.effortLevel } : {}),
+        ...(w.reviewer === true ? { reviewer: true } : {}) };
 }

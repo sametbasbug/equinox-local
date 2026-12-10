@@ -131,6 +131,8 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
         return { request: null };
     }
     function workerCall(input) {
+        if (closed)
+            throw new Error("Native Chat channel is closed.");
         const refusal = input.method === "start" ? "CHAT_BRIDGE_CREATE_NOT_STARTED" : "CHAT_BRIDGE_NOT_READY";
         if (input.method !== "read")
             assertMutationAllowed();
@@ -164,6 +166,8 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
         for (const [id, view] of observed)
             if (Date.now() - view.at > MAX_AGE)
                 observed.delete(id);
+        if (primaryId && !observed.has(primaryId))
+            primaryId = null;
     }
     function finish(instanceId, error, result) {
         const entry = pendingByView.get(instanceId);
@@ -193,7 +197,7 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
             throw new Error("Native view role cannot change.");
         // Keep every live tab independently addressable. Background polls
         // cannot replace the foreground conversation or erase its ownership.
-        if (input.viewVisible || !primaryId && !worker)
+        if (!worker && (input.viewVisible || !primaryId))
             primaryId = input.instanceId;
         if (observed.size >= 64 && !observed.has(input.instanceId))
             throw new Error("Native view capacity reached.");
@@ -243,6 +247,8 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
         return { request: pending.request };
     }
     async function call(method, args, timeoutMs) {
+        if (closed)
+            throw new Error("Native Chat channel is closed.");
         const requestedInstance = typeof args?.browserInstanceId === "string" ? args.browserInstanceId : null;
         const requestedTab = args?.tabId ?? args?.sourceTabId;
         const matches = Number.isSafeInteger(requestedTab) ? views().filter(view => view.state.tabId === requestedTab) : [];
@@ -330,7 +336,7 @@ export function createNativeChatChannel({ assertMutationAllowed = () => { } } = 
     const hasLiveReviewer = () => [...observed.values()].some(view => view.reviewer && view.state?.generationActive && Date.now() - view.at <= MAX_AGE) ||
         [...workerPending.values()].some(entry => entry.command.reviewer === true && (entry.command.method === "start" || entry.command.method === "send"));
     return { exchange, workerExchange, workerCall, current, views, hasFreshObservation, status, adapt, requestOwner, requestRole, hasLiveReviewer,
-        close: () => { closed = true; observed.clear(); primaryId = null; requestCorrelation.clear(); for (const entry of workerPending.values())
+        close: () => { closed = true; workerController = null; observed.clear(); primaryId = null; requestCorrelation.clear(); for (const entry of workerPending.values())
             finishWorker(entry, new Error("Native channel closed.")); for (const id of pendingByView.keys())
             finish(id, new Error("Native channel closed.")); } };
 }

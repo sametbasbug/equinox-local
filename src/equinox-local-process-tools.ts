@@ -81,6 +81,7 @@ type PortInspectorOptions = {
   execFileImpl?: (file: string, args: string[], options: {
     timeout: number;
     maxBuffer: number;
+    windowsHide?: boolean;
     env: Record<string, string>;
   }) => Promise<{stdout?: string}>;
 };
@@ -153,8 +154,8 @@ export function createLocalPortInspector({
         const root=process.env.SystemRoot??process.env.WINDIR;
         if(!root||!path.win32.isAbsolute(root))throw new Error("Windows system directory unavailable.");
         if(!Number.isInteger(port)||port<1||port>65535)throw new Error("Invalid TCP port.");
-        const script="$ErrorActionPreference='Stop'; @($rows=Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue; $rows | ForEach-Object { $p=Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; [pscustomobject]@{pid=$_.OwningProcess;command=[string]$p.ProcessName;endpoint=([string]$_.LocalAddress+':'+[string]$_.LocalPort)} }) | ConvertTo-Json -Compress";
-        const {stdout=""}=await execFileImpl(path.win32.join(root,"System32","WindowsPowerShell","v1.0","powershell.exe"),["-NoLogo","-NoProfile","-NonInteractive","-Command",script],{timeout:5000,maxBuffer:1024*1024,env:{SystemRoot:root,WINDIR:root,PATH:path.win32.join(root,"System32")}});
+        const script="$ErrorActionPreference='Stop'; @(Get-NetTCPConnection -State Listen -LocalPort "+port+" -ErrorAction SilentlyContinue | ForEach-Object { $p=Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; [pscustomobject]@{pid=$_.OwningProcess;command=[string]$p.ProcessName;endpoint=([string]$_.LocalAddress+':'+[string]$_.LocalPort)} }) | ConvertTo-Json -Compress";
+        const {stdout=""}=await execFileImpl(path.win32.join(root,"System32","WindowsPowerShell","v1.0","powershell.exe"),["-NoLogo","-NoProfile","-NonInteractive","-Command",script],{timeout:5000,maxBuffer:1024*1024,windowsHide:true,env:{SystemRoot:root,WINDIR:root,PATH:path.win32.join(root,"System32")}});
         if(stdout.trim()){
           const rows=JSON.parse(stdout);
           listeners=Array.isArray(rows)?rows:[rows];

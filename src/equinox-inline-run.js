@@ -33,6 +33,7 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
 (function(){
  const $=id=>document.getElementById(id);
  let input=null,result=null,initialized=false,lastHeight=0,hostTheme=null,locale=null;
+ let protocolInput=false,protocolResult=false;
  // The native desktop owns the timeline. This resource still provides the
  // host-delivered, invocation-scoped data and ordinary Web fallback.
  let nativeNonce=null;
@@ -79,6 +80,7 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
  function contentText(x){
    if(!x)return "";
    if(typeof x.text==="string")return x.text;
+   if(typeof x.structuredContent==="string")return x.structuredContent;
    if(typeof x.structuredContent?.text==="string")return x.structuredContent.text;
    if(Array.isArray(x.content)){const texts=x.content.filter(a=>a?.type==="text"&&typeof a.text==="string").map(a=>a.text);if(texts.length)return texts.join("\n")}
    if(x.structuredContent!==undefined&&x.structuredContent!==null)return stringify(x.structuredContent);
@@ -146,9 +148,11 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
  function legacy(){
    const o=window.openai;if(!o)return;
    context({theme:o.theme,locale:o.locale});
-   if(o.toolInput&&typeof o.toolInput==="object")input=o.toolInput;
-   if(o.toolOutput!==undefined&&o.toolOutput!==null)result={structuredContent:o.toolOutput};
-   if(o.toolResponseMetadata?.mcp_tool_result)result=o.toolResponseMetadata.mcp_tool_result;
+   if(!protocolInput&&o.toolInput&&typeof o.toolInput==="object")input=o.toolInput;
+   if(!protocolResult){
+     if(o.toolOutput!==undefined&&o.toolOutput!==null)result={structuredContent:o.toolOutput};
+     if(o.toolResponseMetadata?.mcp_tool_result)result=o.toolResponseMetadata.mcp_tool_result;
+   }
    render();
  }
  window.addEventListener("message",event=>{
@@ -162,10 +166,10 @@ pre{margin:0;padding:9px 10px;background:var(--code);border:1px solid var(--line
    }
    if(event.source!==parent||!m||m.jsonrpc!=="2.0")return;
    if(m.id===1&&m.result){context(m.result.hostContext);initialized=true;send("ui/notifications/initialized",{});render();return}
-   if(m.method==="ui/notifications/tool-input"){input=m.params?.arguments||null;render()}
-   if(m.method==="ui/notifications/tool-result"){const value=m.params?.result||m.params;result=value&&typeof value==="object"?value:null;render()}
+   if(m.method==="ui/notifications/tool-input"){protocolInput=true;input=m.params?.arguments||null;render()}
+   if(m.method==="ui/notifications/tool-result"){protocolResult=true;const value=m.params?.result||m.params;result=value&&typeof value==="object"?value:null;render()}
    if(m.method==="ui/notifications/host-context-changed"){context(m.params);render()}
-   if(m.method==="ui/notifications/tool-cancelled"){result={isError:true,cancelled:true,content:[{type:"text",text:tr("Tool call cancelled.","Araç çağrısı iptal edildi.")}]};render()}
+   if(m.method==="ui/notifications/tool-cancelled"){protocolResult=true;result={isError:true,cancelled:true,content:[{type:"text",text:tr("Tool call cancelled.","Araç çağrısı iptal edildi.")}]};render()}
    if(m.method==="ping"&&m.id!==undefined)parent.postMessage({jsonrpc:"2.0",id:m.id,result:{}},"*");
    if(m.method==="ui/resource-teardown"&&m.id!==undefined)parent.postMessage({jsonrpc:"2.0",id:m.id,result:{}},"*");
  });

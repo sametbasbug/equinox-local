@@ -342,15 +342,16 @@ async function removeOwnedNativeHostManifest({ homeDir, installRoot, fsImpl = fs
 async function removeOwnedEquinoxLocalAppHost({ homeDir, fsImpl = fs, execFileImpl = execFile }) {
     const appPath = equinoxLocalAppPath(homeDir);
     try {
-        await validateEquinoxLocalAppHost(appPath, { fsImpl, execFileImpl: execFileImpl });
-        await fsImpl.rm(appPath, { recursive: true, force: false });
-        return true;
+        await fsImpl.lstat(appPath);
     }
     catch (error) {
         if (error?.code === "ENOENT")
             return false;
-        return false;
+        throw error;
     }
+    await validateEquinoxLocalAppHost(appPath, { fsImpl, execFileImpl: execFileImpl });
+    await fsImpl.rm(appPath, { recursive: true, force: false });
+    return true;
 }
 export async function readWindowsStartupRegistrationOwnership({ expectedCommand, execFileImpl = execFile, env = process.env, } = {}) {
     if (typeof expectedCommand !== "string" || !expectedCommand)

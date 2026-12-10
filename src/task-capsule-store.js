@@ -654,8 +654,12 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     // button. Bridge that short observation gap without counting the chat twice.
     const startingChats = new Map();
     const noteConfirmedSend = (binding) => {
+        const timestamp = now();
+        for (const [key, until] of startingChats)
+            if (until <= timestamp)
+                startingChats.delete(key);
         if (binding)
-            startingChats.set(chatKey(binding), now() + 3_000);
+            startingChats.set(chatKey(binding), timestamp + 3_000);
     };
     const occupiedChats = (working) => {
         for (const [key, until] of startingChats)
@@ -1291,16 +1295,16 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (record.status !== "active")
             throw new Error("Only active Task Capsules can be rebound to a conversation.");
         assertDeliveryNotCommitted(record, "rebind task chat");
-        if (record.worker && (!record.chatBinding || record.chatBinding.conversationId !== binding.conversationId || record.chatBinding.browserContext !== binding.browserContext))
+        const normalized = normalizeChatBinding(binding);
+        if (!normalized)
+            throw new Error("Task chat binding is required.");
+        if (record.worker && (!record.chatBinding || record.chatBinding.conversationId !== normalized.conversationId || record.chatBinding.browserContext !== normalized.browserContext))
             throw new Error("Worker cannot transfer to another conversation or browser context.");
-        checkConversationOwner(record, binding);
+        checkConversationOwner(record, normalized);
         if (steeringBlocked(record.steering))
             throw new Error("Resolve steering before rebinding this task.");
         assertNoLiveFreshResume(record, "rebind task chat");
-        const normalized = normalizeChatBinding(binding);
         const expected = normalizeChatBinding(expectedBinding);
-        if (!normalized)
-            throw new Error("Task chat binding is required.");
         const current = record.chatBinding;
         if (JSON.stringify(current) !== JSON.stringify(expected))
             throw new Error("Task chat binding changed during rebind; read the current Task Capsule before retrying.");
@@ -1366,6 +1370,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const record = requireTask(taskId);
         if (record.status !== "active")
             throw new Error("Only active Task Capsules can arm Auto Continue.");
+        target = normalizeContinuationTarget(target);
         assertWorkerParent(record);
         if (expectedRevision !== undefined) {
             if (record.checkpointRevision !== expectedRevision)
@@ -1410,9 +1415,9 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             throw new Error(`Auto Continue TTL must be between 1 and ${MAX_TTL_MINUTES} minutes.`);
         if (!Number.isInteger(hop) || hop < 1 || hop > 100)
             throw new Error("Auto Continue hop must be between 1 and 100.");
-        const normalizedTarget = normalizeContinuationTarget(target);
         if (steeringOnly && !scheduledOccurrenceId && !canArmQueuedSteering(record))
             throw new Error("Queued steering is waiting for the saved task.");
+        const normalizedTarget = target;
         const armedAtMs = now();
         if (normalizedTarget && !record.chatBinding)
             record.chatBinding = normalizeChatBinding(normalizedTarget);
@@ -1695,6 +1700,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (Date.parse(continuation.expiresAt) <= now()) {
             continuation.status = "expired";
             continuation.reason = "ttl_expired";
+            if (continuation.goalDirected)
+                interruptGoalReview(record);
             record.updatedAt = iso(now());
             await persist(record);
             emitContinuationState(record);
@@ -1705,6 +1712,8 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             ((steeringPending(record.steering) || continuation.steeringOnly) && !exactTarget(record, continuation.target)) ||
             (continuation.steeringOnly && !steeringPending(record.steering))) {
             const updated = { ...record, continuation: { ...continuation, status: "cancelled", reason: "steering_binding_changed" }, updatedAt: iso(now()) };
+            if (continuation.goalDirected)
+                interruptGoalReview(updated);
             await persist(updated);
             emitContinuationState(updated);
             throw new Error("Continuation reservation no longer matches the saved task.");
