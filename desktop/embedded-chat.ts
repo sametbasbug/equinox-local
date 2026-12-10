@@ -1,4 +1,5 @@
 import { createNativeChatContinuity } from "./native-chat-continuity.js";
+import { installContextMenu } from "./context-menu.js";
 import { decorateNativeToolActivity } from "./native-tool-activity.js";
 import { decorateNativeComposerEnhancements } from "./native-composer-enhancements.js";
 import { readNativeModelSelection } from "./native-worker-model.js";
@@ -41,6 +42,7 @@ function openProviderAuthentication(parent: BrowserWindow, isolated: Session, la
   const provider = new WebContentsView({webPreferences:{session:isolated,sandbox:true,contextIsolation:true,nodeIntegration:false,
     nodeIntegrationInWorker:false,nodeIntegrationInSubFrames:false,webviewTag:false,webSecurity:true,allowRunningInsecureContent:false,devTools:false}});
   const authContents = provider.webContents;
+  installContextMenu(popup, authContents, () => language);
   const header = 90;
   let closed = false;
   let busy = false;
@@ -2321,6 +2323,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     },
   });
   const providerContents = view.webContents;
+  installContextMenu(win, providerContents, () => language);
   let disposed = false;
   const diagnosticTimers = new Set<ReturnType<typeof setTimeout>>();
   function scheduleDiagnostic(callback: () => void, delay: number) {
