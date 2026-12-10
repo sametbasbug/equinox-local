@@ -9,13 +9,45 @@
     const nativeFetch = window.fetch;
     const encoder = new TextEncoder();
     const MAX_FRAME = 1024 * 1024;
-    const STORAGE_KEY = "equinox.public-progress.v1";
+    const STORAGE_KEY = "equinox.public-progress.v1", REVOKED_KEY = "equinox.public-progress-revoked.v1";
     const MAX_SAVED_BYTES = 512 * 1024, MAX_SAVED_ITEMS = 240, MAX_AGE = 30 * 24 * 60 * 60 * 1000;
     const messageId = /^[a-f0-9-]{36}$/iu;
     const publicIds = new Map();
     let sequence = 0, scanPending = false, flushTimer = 0;
     const pending = new Map();
-    const revoked = new Set();
+    const revoked = new Map();
+    function mergeRevocations() {
+        try {
+            const raw = localStorage.getItem(REVOKED_KEY);
+            if (!raw || raw.length > 128 * 1024)
+                return;
+            const rows = JSON.parse(raw);
+            if (!Array.isArray(rows))
+                return;
+            const now = Date.now();
+            for (const [id, at] of revoked)
+                if (at < now - MAX_AGE)
+                    revoked.delete(id);
+            for (const row of rows.slice(-MAX_SAVED_ITEMS * 4)) {
+                if (Array.isArray(row) && typeof row[0] === "string" && messageId.test(row[0]) &&
+                    Number.isSafeInteger(row[1]) && row[1] >= now - MAX_AGE && row[1] <= now + 60000)
+                    revoked.set(row[0], Math.max(revoked.get(row[0]) ?? 0, row[1]));
+            }
+        }
+        catch { }
+    }
+    function persistRevocations() {
+        mergeRevocations();
+        const now = Date.now();
+        const rows = [...revoked].filter(([, at]) => at >= now - MAX_AGE)
+            .sort((a, b) => a[1] - b[1]).slice(-MAX_SAVED_ITEMS * 4);
+        // Only IDs previously observed as public, not text or hidden records.
+        try {
+            localStorage.setItem(REVOKED_KEY, JSON.stringify(rows));
+        }
+        catch { }
+    }
+    mergeRevocations();
     let revocationDirty = false;
     const keyOf = (r) => JSON.stringify([r.owner, r.id]);
     function validSaved(r) {
@@ -57,6 +89,7 @@
         }
         if (!pending.size && !revocationDirty)
             return;
+        mergeRevocations();
         const merged = new Map(readSaved().map(r => [keyOf(r), r]));
         for (const [k, v] of pending)
             merged.set(k, v);
@@ -95,7 +128,8 @@
     function revokePublicId(id) {
         if (!publicIds.delete(id) && ![...saved.values()].some(r => r.providerId === id))
             return;
-        revoked.add(id);
+        revoked.set(id, Date.now());
+        persistRevocations();
         revocationDirty = true;
         for (const [key, r] of saved)
             if (r.providerId === id)
@@ -317,8 +351,14 @@
         attributeFilter: ["data-chatgpt-search-message-ids", "data-turn-key", "data-content-search-turn-key", "data-chatgpt-conversation-selection-target", "data-chatgpt-selection-conversation-id", "data-chatgpt-selection-message-id", "data-talvt-turn-state", "data-spacing", "data-markdown-text-style", "aria-expanded", "aria-hidden", "hidden"] });
     window.addEventListener("pagehide", flush);
     window.addEventListener("storage", event => {
-        if (event.key !== STORAGE_KEY && event.key !== null)
+        if (event.key !== STORAGE_KEY && event.key !== REVOKED_KEY && event.key !== null)
             return;
+        mergeRevocations();
+        for (const id of revoked.keys())
+            publicIds.delete(id);
+        for (const [key, row] of pending)
+            if (row.providerId && revoked.has(row.providerId))
+                pending.delete(key);
         saved = new Map(readSaved().map(r => [keyOf(r), r]));
         for (const [key, r] of pending)
             if (!r.providerId || !revoked.has(r.providerId))
@@ -402,7 +442,7 @@
                     state.currentPublicProgress = false;
                 }
                 if ((op.o === "add" || op.o === "replace") && (op.p === "/message" || op.p === "")) {
-                    reveal(op.p === "" ? op.v?.message : op.v);
+                    reveal(op.p === "" ? (op.v?.message ?? (op.v?.author ? op.v : undefined)) : op.v);
                 }
                 else if (state.currentPublicProgress && (op.o === "append" || op.o === "add" || op.o === "replace")
                     && op.p === "/message/metadata" && op.v && typeof op.v === "object"

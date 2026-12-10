@@ -608,10 +608,16 @@ export function createRecoveryPolicyController({ rootDir, diagnosisEngine, repai
     const shutdown = async ({ timeoutMs = 5_000 } = {}) => {
         stopping = true;
         const jobs = [...activeJobs.values()].map((entry) => entry.promise);
-        await Promise.race([
-            Promise.allSettled(jobs).then(() => writeTail),
-            delay(timeoutMs),
-        ]).catch(() => { });
+        let deadline;
+        try {
+            await Promise.race([
+                Promise.allSettled(jobs).then(() => writeTail),
+                new Promise(resolve => { deadline = setTimeout(resolve, timeoutMs); deadline.unref?.(); }),
+            ]).catch(() => { });
+        }
+        finally {
+            clearTimeout(deadline);
+        }
     };
     return Object.freeze({
         initialize,

@@ -255,7 +255,7 @@ export function registerRestartRuntimeTool({
     },
     {
       projectAware: false,
-      mutationScopes: ["global"],
+      mutationScopes: ["local-restart"],
     },
   );
 }

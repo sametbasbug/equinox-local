@@ -10,7 +10,30 @@ const SHA = /^[a-f0-9]{40}$/u;
 async function normalFile(file, { privateFile = false } = {}) {
     const stat = await fs.lstat(file);
     const real = await fs.realpath(file);
-    const canonical = process.platform === "win32" ? real.toLowerCase() === file.toLowerCase() : real === file;
+    let canonical = process.platform === "win32" ? real.toLowerCase() === file.toLowerCase() : real === file;
+    if (!canonical && process.platform === "win32") {
+        // Windows may expand a legitimate 8.3 path without traversing a junction.
+        // Admit that alias only when every named ancestor is a normal directory
+        // and the canonical target has the same filesystem identity.
+        const named = path.win32.resolve(file), resolved = path.win32.resolve(real);
+        const root = path.win32.parse(named).root;
+        if (root.toLowerCase() === path.win32.parse(resolved).root.toLowerCase() && !root.startsWith("\\\\")) {
+            const parts = named.slice(root.length).split("\\").filter(Boolean);
+            let current = root;
+            canonical = true;
+            for (const [index, part] of parts.entries()) {
+                current = path.win32.join(current, part);
+                const entry = await fs.lstat(current);
+                if (entry.isSymbolicLink() || (index < parts.length - 1 && !entry.isDirectory())) {
+                    canonical = false;
+                    break;
+                }
+            }
+            const target = await fs.lstat(resolved);
+            canonical = canonical && target.isFile() && !target.isSymbolicLink() && target.nlink === 1 &&
+                stat.ino !== 0 && stat.ino === target.ino && stat.dev === target.dev;
+        }
+    }
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || !canonical) {
         throw new Error("Runtime launch input is not a canonical normal file.");
     }
@@ -19,6 +42,7 @@ async function normalFile(file, { privateFile = false } = {}) {
             throw new Error("Runtime launch input ownership or permissions are invalid.");
         }
     }
+    return real;
 }
 async function pointer(file) {
     const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -85,8 +109,9 @@ export async function resolveInstalledRuntime(identity, resourcesPath) {
     }
     if (process.platform !== "win32" || identity.role !== "managed")
         throw new Error("Unsupported installed runtime owner.");
-    const programRoot = path.dirname(process.execPath);
-    if (path.basename(process.execPath).toLowerCase() !== "equinoxlocal.exe"
+    const ownerExecutable = await normalFile(process.execPath);
+    const programRoot = path.dirname(ownerExecutable);
+    if (path.basename(ownerExecutable).toLowerCase() !== "equinoxlocal.exe"
         || path.basename(programRoot).toLowerCase() !== "equinox local"
         || path.basename(path.dirname(programRoot)).toLowerCase() !== "programs")
         throw new Error("Runtime owner is not in the installed Windows application layout.");

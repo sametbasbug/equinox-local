@@ -11,10 +11,10 @@ function timeMs(value) {
     const parsed = Date.parse(String(value ?? ""));
     return Number.isFinite(parsed) ? parsed : 0;
 }
-function newest(tasks, predicate) {
+function newest(tasks, predicate, timestamp = "updatedAt") {
     return tasks
         .filter(predicate)
-        .sort((left, right) => timeMs(right.updatedAt) - timeMs(left.updatedAt))[0] ?? null;
+        .sort((left, right) => timeMs(right[timestamp]) - timeMs(left[timestamp]))[0] ?? null;
 }
 function taskSummary(task) {
     if (!task)
@@ -51,7 +51,7 @@ function notificationFor({ tasks, healthState, nowMs }) {
             taskId: null,
         });
     }
-    const completedTask = newest(tasks, (task) => task.status === "completed" && Boolean(task.completedAt));
+    const completedTask = newest(tasks, (task) => task.status === "completed" && Boolean(task.completedAt), "completedAt");
     const settledSchedules = tasks.filter(task => {
         const last = task.schedule?.last;
         return Boolean(last?.id && ["sent", "skipped", "ambiguous"].includes(last.status ?? "") && last.settledAt &&
@@ -94,7 +94,7 @@ export function deriveEquinoxLocalPresentationState({ status, tasks = [], onboar
     const attentionTask = newest(safeTasks, (task) => task.status === "active" && task.freshResume?.status === "ambiguous");
     const waitingTask = newest(safeTasks, (task) => task.status === "active" && (["prepared", "creating"].includes(task.freshResume?.status)
         || ["armed", "delivering"].includes(task.continuation?.status)));
-    const latestCompletedTask = newest(safeTasks, (task) => task.status === "completed" && Boolean(task.completedAt));
+    const latestCompletedTask = newest(safeTasks, (task) => task.status === "completed" && Boolean(task.completedAt), "completedAt");
     const completedAtMs = latestCompletedTask ? timeMs(latestCompletedTask.completedAt) : 0;
     const recentlyCompleted = latestCompletedTask
         && nowMs >= completedAtMs
@@ -103,7 +103,7 @@ export function deriveEquinoxLocalPresentationState({ status, tasks = [], onboar
     const setupAvailable = safeOnboarding.available === true;
     const setupComplete = !setupAvailable || safeOnboarding.setupComplete === true;
     const setupRequired = setupAvailable && !setupComplete;
-    const setupNeedsAttention = setupRequired && safeOnboarding.needsAttention === true;
+    const setupNeedsAttention = setupAvailable && safeOnboarding.needsAttention === true;
     let state = "idle";
     let label = "Idle";
     let detail = "Ready for agent work";

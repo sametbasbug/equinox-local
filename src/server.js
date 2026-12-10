@@ -865,7 +865,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 keys.push(scope + ":" + id);
                 continue;
             }
-            if (scope === "authenticated-http-profiles" || scope === "telegram-send") {
+            if (scope === "authenticated-http-profiles" || scope === "telegram-send" || scope === "local-restart") {
                 keys.push(scope);
                 continue;
             }
@@ -1082,6 +1082,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             let stderr = "";
             let settled = false;
             let outputTooLarge = false;
+            let outputBytes = 0;
             let timer;
             const finishWithError = (error) => {
                 if (settled) {
@@ -1092,14 +1093,15 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 reject(error);
             };
             const appendOutput = (current, chunk) => {
-                const updated = current +
-                    chunk.toString("utf8");
-                if (Buffer.byteLength(stdout + stderr + updated, "utf8") >
-                    2 * 1024 * 1024) {
+                if (outputTooLarge)
+                    return current;
+                outputBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), "utf8");
+                if (outputBytes > 2 * 1024 * 1024) {
                     outputTooLarge = true;
                     child.kill("SIGKILL");
+                    return current;
                 }
-                return updated;
+                return current + chunk.toString("utf8");
             };
             child.stdout.on("data", (chunk) => {
                 stdout = appendOutput(stdout, chunk);
@@ -1908,30 +1910,63 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             });
         },
     });
-    async function quiesceContinuityForRestart() {
-        if (continuityQuiesced)
-            return;
-        continuityQuiesced = true;
-        await connectorRefresh.shutdown();
-        await taskScheduleController.shutdown();
-        await telegramTaskInboxController.shutdown();
-        await Promise.all([
-            freshChatResumeController.shutdown(),
-            autoContinueController.shutdown(),
-        ]);
+    // Continuity owns a single transition; a shutdown must not race an earlier
+    // restart-failure recovery and leave a controller running after its close.
+    let continuityTransition = Promise.resolve();
+    function transitionContinuity(action) {
+        const next = continuityTransition.then(action);
+        continuityTransition = next.catch(() => { });
+        return next;
     }
-    async function resumeContinuityAfterFailedRestart() {
+    async function attemptLifecycleSteps(steps) {
+        const errors = [];
+        for (const step of steps) {
+            try {
+                await step();
+            }
+            catch (error) {
+                errors.push(error);
+            }
+        }
+        if (errors.length)
+            throw new AggregateError(errors, "One or more lifecycle operations failed.");
+    }
+    function quiesceContinuityForRestart() {
+        return transitionContinuity(async () => {
+            if (localShutdownPromise)
+                throw new Error("Runtime is shutting down.");
+            if (continuityQuiesced)
+                return;
+            continuityQuiesced = true;
+            await attemptLifecycleSteps([
+                () => connectorRefresh.shutdown(),
+                () => taskScheduleController.shutdown(),
+                () => telegramTaskInboxController.shutdown(),
+                async () => {
+                    const settled = await Promise.allSettled([freshChatResumeController.shutdown(), autoContinueController.shutdown()]);
+                    const failed = settled.filter((result) => result.status === "rejected");
+                    if (failed.length)
+                        throw new AggregateError(failed.map(result => result.reason), "Chat continuity shutdown failed.");
+                },
+            ]);
+        });
+    }
+    function resumeContinuityAfterFailedRestart() {
         clearTimeout(continuityRestartTimer);
         continuityRestartTimer = undefined;
-        if (!continuityQuiesced || localShutdownPromise)
-            return;
-        continuityQuiesced = false;
-        runtimeRestartPendingUntil = 0;
-        connectorRefresh.start();
-        await autoContinueController.start();
-        taskScheduleController.start();
-        await freshChatResumeController.start();
-        await telegramTaskInboxController.start();
+        return transitionContinuity(async () => {
+            if (!continuityQuiesced || localShutdownPromise)
+                return;
+            continuityQuiesced = false;
+            runtimeRestartPendingUntil = 0;
+            await attemptLifecycleSteps([
+                () => !localShutdownPromise && connectorRefresh.start(),
+                () => !localShutdownPromise && autoContinueController.start(),
+                () => !localShutdownPromise && taskScheduleController.start(),
+                () => !localShutdownPromise && freshChatResumeController.start(),
+                () => !localShutdownPromise && telegramTaskInboxController.start(),
+            ]);
+        });
     }
     async function pauseAgentForHuman(reason = "human_emergency_stop") {
         return withMutationLocks(["agent-control"], async () => {
@@ -3129,7 +3164,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         cancelTaskFreshResume: async (taskId) => withMutationLocks([`task:${taskId}`], async () => (freshChatResumeController.cancel(taskId, "human_cancelled"))),
         abandonTaskFreshResume: async (taskId) => withMutationLocks([`task:${taskId}`], async () => (freshChatResumeController.abandon(taskId, "human_recovered"))),
         restartRuntime: restartLocalRuntime,
-        configureTunnel: async (body) => withMutationLocks(["local-onboarding"], async () => {
+        configureTunnel: async (body) => withMutationLocks(["local-onboarding", "local-restart"], async () => {
             const configured = await configureManagedTunnel({
                 installation: equinoxLocalInstallation,
                 homeDir: runtimeHomeDir,
@@ -3685,47 +3720,51 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         for (const timer of runtimeDeferredTimers)
             clearTimeout(timer);
         runtimeDeferredTimers.clear();
-        // Retire ingress before its consumers; keep the native/browser channels
-        // alive until continuity and recovery work has settled.
-        await Promise.all([httpIngress?.close(), cliBridge.close(), equinoxLocalControlApi?.close()]);
-        await recordRuntimeEvent({
-            component: "runtime",
-            type: "runtime.shutdown_requested",
-            severity: "info",
-            status: "stopping",
-            message: "Equinox Local runtime shutdown started.",
-            details: {
-                pid: process.pid,
-                uptimeSeconds: Math.round(process.uptime()),
-                reason,
-            },
-        });
-        runtimeJanitor?.stopMaintenance();
-        await connectorRefresh.shutdown();
-        await recoveryPolicyController?.shutdown();
-        await taskScheduleController.shutdown();
-        await telegramTaskInboxController.shutdown();
-        await freshChatResumeController.shutdown();
-        await autoContinueController.shutdown();
-        nativeChatChannel.close();
-        await withMutationLocks(["plugins"], () => pluginCatalog.shutdown()).catch(() => { });
+        const failures = [];
+        const close = async (name, action) => {
+            try {
+                await action();
+            }
+            catch {
+                failures.push(name);
+            }
+        };
+        // Retire ingress before its consumers; keep native/browser channels alive
+        // until all continuity and recovery work settles, even on partial failure.
         await Promise.all([
-            equinoxBrowserBridge.close(),
-            peekabooBridge.close(),
-            terminalManager.shutdown(),
-            processManager.shutdown(),
+            close("HTTP ingress", () => httpIngress?.close()),
+            close("CLI bridge", () => cliBridge.close()),
+            close("Control Center", () => equinoxLocalControlApi?.close()),
         ]);
-        await recordRuntimeEvent({
-            component: "runtime",
-            type: "runtime.stopped",
-            severity: "info",
-            status: "completed",
-            message: "Equinox Local runtime resources shut down cleanly.",
-            details: {
-                pid: process.pid,
-            },
-        });
-        await runtimeObservability.flush();
+        await close("shutdown event", () => recordRuntimeEvent({
+            component: "runtime", type: "runtime.shutdown_requested", severity: "info", status: "stopping",
+            message: "Equinox Local runtime shutdown started.",
+            details: { pid: process.pid, uptimeSeconds: Math.round(process.uptime()), reason },
+        }));
+        await close("continuity transition", () => continuityTransition);
+        await close("janitor", () => runtimeJanitor?.stopMaintenance());
+        await close("connector refresh", () => connectorRefresh.shutdown());
+        await close("recovery policy", () => recoveryPolicyController?.shutdown());
+        await close("task scheduler", () => taskScheduleController.shutdown());
+        await close("Telegram inbox", () => telegramTaskInboxController.shutdown());
+        await Promise.all([close("fresh chat resume", () => freshChatResumeController.shutdown()), close("auto continue", () => autoContinueController.shutdown())]);
+        await close("native chat", () => nativeChatChannel.close());
+        await close("plugin catalog", () => withMutationLocks(["plugins"], () => pluginCatalog.shutdown()));
+        await Promise.all([
+            close("Browser bridge", () => equinoxBrowserBridge.close()),
+            close("Peekaboo bridge", () => peekabooBridge.close()),
+            close("terminal manager", () => terminalManager.shutdown()),
+            close("process manager", () => processManager.shutdown()),
+        ]);
+        await close("shutdown receipt", () => recordRuntimeEvent({
+            component: "runtime", type: failures.length ? "runtime.shutdown_failed" : "runtime.stopped",
+            severity: failures.length ? "error" : "info", status: failures.length ? "failed" : "completed",
+            message: failures.length ? "Equinox Local runtime shutdown completed with cleanup failures." : "Equinox Local runtime resources shut down cleanly.",
+            details: { pid: process.pid, ...(failures.length ? { failedStages: failures.slice() } : {}) },
+        }));
+        await close("observability flush", () => runtimeObservability.flush());
+        if (failures.length)
+            throw new Error("Runtime shutdown failed: " + failures.join(", "));
     }
     let runtimeStarted = false;
     async function start({ transport = new StdioServerTransport(), httpToken } = {}) {

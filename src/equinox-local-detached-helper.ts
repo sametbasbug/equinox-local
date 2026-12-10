@@ -45,32 +45,31 @@ export async function launchDetachedHelper({
     throw new Error(`${label} failed to start.`);
   }
 
-  await new Promise<void>((resolve, reject) => {
-    let spawnConfirmed = false;
-    let settled = false;
-    const finish = <T>(fn: (value: T) => void, value: T) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn(value);
-    };
-    const timer = setTimeout(() => {
-      finish(reject, new Error(`${label} spawn acknowledgement timed out.`));
-    }, spawnTimeoutMs);
-
-    child.on("error", (error) => {
-      if (spawnConfirmed) return;
-      finish(
-        reject,
-        new Error(`${label} failed to start: ${error instanceof Error ? error.message : String(error)}`),
-      );
+  // Keep late process errors handled after the acknowledgement listeners are
+  // retired. A timed-out spawn is ambiguous; never replay it automatically.
+  child.on("error", () => {});
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = <T>(fn: (value: T) => void, value: T) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.off("error", onError);
+        child.off("spawn", onSpawn);
+        fn(value);
+      };
+      const onError = (error: Error) => finish(reject,
+        new Error(`${label} failed to start: ${error instanceof Error ? error.message : String(error)}`));
+      const onSpawn = () => finish(resolve, undefined);
+      const timer = setTimeout(() => {
+        finish(reject, new Error(`${label} spawn acknowledgement timed out; outcome is unknown.`));
+      }, spawnTimeoutMs);
+      child.once("error", onError);
+      child.once("spawn", onSpawn);
     });
-    child.once("spawn", () => {
-      spawnConfirmed = true;
-      finish(resolve, undefined);
-    });
-  });
-
-  child.unref();
+  } finally {
+    child.unref();
+  }
   return child;
 }
