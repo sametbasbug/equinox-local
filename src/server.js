@@ -2829,7 +2829,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                 return "wait";
             }
             let inventory = "";
-            if (projects.length === 1 && !(same && review.status === "queued")) {
+            if (projects.length === 1) {
                 try {
                     const diff = await workspaceReview.review({ projectId: projects[0] });
                     inventory = "\nProject-wide Git evidence (not task-attributed): " + projects[0] + "; base " + diff.base + "; HEAD " + diff.head + ".\n" + diff.files.slice(0, 12).map(row => row.path + " (" + row.status + ")").join("\n");

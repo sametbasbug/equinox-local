@@ -3221,7 +3221,7 @@ async function prepareGoalReview(taskId:string,continuationId:string):Promise<"w
     const refs=(task.references??[]).filter((ref:RuntimeBoundary)=>ref.type==="file"||ref.type==="commit").slice(-6).map((ref:RuntimeBoundary)=>String(ref.type)+": "+String(ref.value).slice(0,160)).join("\n");
     if(!evidence&&!refs){await save(task,{...review,status:"skipped",findings:"No saved step evidence to review."});return "wait";}
     let inventory="";
-    if(projects.length===1&&!(same&&review.status==="queued")){
+    if(projects.length===1){
       try{
         const diff=await workspaceReview.review({projectId:projects[0]!});
         inventory="\nProject-wide Git evidence (not task-attributed): "+projects[0]+"; base "+diff.base+"; HEAD "+diff.head+".\n"+diff.files.slice(0,12).map(row=>row.path+" ("+row.status+")").join("\n");

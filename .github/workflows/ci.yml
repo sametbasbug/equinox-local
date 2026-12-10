@@ -245,9 +245,14 @@ jobs:
           NATIVE_IMPACT: ${{ needs.main-native-plan.outputs.native-impact }}
           GITHUB_COUNT: ${{ needs.main-native-plan.outputs.github-count }}
           GITHUB_RESULT: ${{ needs.main-native-build.result }}
+          PLAN_RESULT: ${{ needs.main-native-plan.result }}
           STATIC_RESULT: ${{ needs.static-checks.result }}
         shell: bash
         run: |
+          if [ "$PLAN_RESULT" != "success" ]; then
+            echo "Main native plan failed; result=$PLAN_RESULT" >&2
+            exit 1
+          fi
           if [ "$STATIC_RESULT" != "success" ]; then
             echo "Static and generated source checks must pass; result=$STATIC_RESULT" >&2
             exit 1

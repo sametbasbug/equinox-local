@@ -197,6 +197,8 @@ async function hashExactNormalFile(filePath, expectedBytes, fsImpl) {
             digest.update(buffer.subarray(0, bytesRead));
             bytes += bytesRead;
         }
+        if ((await handle.stat()).size !== expectedBytes)
+            throw new Error("Main snapshot staged artifact changed size during hashing.");
         return Object.freeze({ bytes, sha256: digest.digest("hex") });
     }
     finally {

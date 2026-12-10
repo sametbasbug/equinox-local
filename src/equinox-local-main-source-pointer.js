@@ -1,4 +1,4 @@
-import { constants as fsConstants } from "node:fs";
+import { isCanonicalNormalPath, readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -51,31 +51,26 @@ function parsePointer(text) {
         sha: assertSha(values.get("sha")),
     });
 }
-export async function readEquinoxLocalMainSourcePointer(pointerPath, { fsImpl = fs, execFileImpl, gitPath = "git" } = {}) {
+export async function readEquinoxLocalMainSourcePointer(pointerPath, { fsImpl = fs, execFileImpl, gitPath = "git", platform = process.platform, verifyWindowsAcl = verifyWindowsPrivateStateAcl } = {}) {
     const resolvedPath = assertAbsoluteNormalPath(pointerPath, "Main source pointer path");
-    let handle;
-    try {
-        handle = await fsImpl.open(resolvedPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
-        const stat = await handle.stat();
-        if (!stat.isFile() || stat.size > MAX_BYTES)
-            throw new Error("Main source pointer must be a bounded regular file.");
-        if (process.platform !== "win32" && (stat.mode & 0o077) !== 0)
-            throw new Error("Main source pointer permissions must be private.");
-        const body = await handle.readFile("utf8");
-        if (Buffer.byteLength(body) > MAX_BYTES)
-            throw new Error("Main source pointer exceeds the size limit.");
-        const value = parsePointer(body);
-        const checkout = await inspectCanonicalMainCheckout(value.sourceRoot, { fsImpl, execFileImpl, gitPath });
-        if (!checkout.eligible)
-            throw new Error(`Main source pointer target is not update-eligible: ${checkout.reason}`);
-        if (checkout.currentSha !== value.sha)
-            throw new Error("Main source pointer SHA does not match its checkout.");
-        return Object.freeze({ ...value, sourceRoot: checkout.sourceRoot ?? value.sourceRoot });
+    const { data: body, stat } = await readBoundedNormalFile(resolvedPath, { fsImpl, platform, maxBytes: MAX_BYTES, encoding: "utf8", requireSingleLink: true, label: "Main source pointer" });
+    if (platform === "win32") {
+        const security = await inspectPrivateStatePath(resolvedPath, { platform, type: "file", fsImpl, verifyWindowsAcl });
+        if (!security.safe)
+            throw new Error("Main source pointer must be private.");
+        const current = await fsImpl.lstat(resolvedPath);
+        if (current.dev !== stat.dev || current.ino !== stat.ino || !current.isFile() || current.isSymbolicLink())
+            throw new Error("Main source pointer changed during inspection.");
     }
-    finally {
-        if (handle)
-            await handle.close().catch(() => { });
-    }
+    else if ((stat.mode & 0o077) !== 0)
+        throw new Error("Main source pointer permissions must be private.");
+    const value = parsePointer(body);
+    const checkout = await inspectCanonicalMainCheckout(value.sourceRoot, { fsImpl, execFileImpl, gitPath });
+    if (!checkout.eligible)
+        throw new Error(`Main source pointer target is not update-eligible: ${checkout.reason}`);
+    if (checkout.currentSha !== value.sha)
+        throw new Error("Main source pointer SHA does not match its checkout.");
+    return Object.freeze({ ...value, sourceRoot: checkout.sourceRoot ?? value.sourceRoot });
 }
 export async function writeEquinoxLocalMainSourcePointer(pointerPath, { sourceRoot, sha }, { fsImpl = fs, execFileImpl, gitPath = "git", randomBytesImpl = randomBytes, platform = process.platform, env = process.env, protectWindowsAcl = protectWindowsPrivateStatePath, verifyWindowsAcl = verifyWindowsPrivateStateAcl, } = {}) {
     const resolvedPath = assertAbsoluteNormalPath(pointerPath, "Main source pointer path");
@@ -89,7 +84,7 @@ export async function writeEquinoxLocalMainSourcePointer(pointerPath, { sourceRo
     const parent = path.dirname(resolvedPath);
     await fsImpl.mkdir(parent, { recursive: true, mode: 0o700 });
     const [parentStat, parentReal] = await Promise.all([fsImpl.lstat(parent), fsImpl.realpath(parent)]);
-    if (!parentStat.isDirectory() || parentStat.isSymbolicLink() || parentReal !== parent)
+    if (!parentStat.isDirectory() || parentStat.isSymbolicLink() || !await isCanonicalNormalPath(parent, parentReal, fsImpl, platform))
         throw new Error("Main source pointer parent is unsafe.");
     if (platform === "win32") {
         const parentSecurity = await inspectPrivateStatePath(parent, { platform, type: "directory", fsImpl, verifyWindowsAcl });
@@ -128,5 +123,5 @@ export async function writeEquinoxLocalMainSourcePointer(pointerPath, { sourceRo
         await fsImpl.rm(tempPath, { force: true }).catch(() => { });
         throw error;
     }
-    return await readEquinoxLocalMainSourcePointer(resolvedPath, { fsImpl, execFileImpl, gitPath });
+    return await readEquinoxLocalMainSourcePointer(resolvedPath, { fsImpl, execFileImpl, gitPath, platform, verifyWindowsAcl });
 }

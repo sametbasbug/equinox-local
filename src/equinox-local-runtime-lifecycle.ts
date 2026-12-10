@@ -77,16 +77,13 @@ export async function startRuntimeLifecycle({
     if (consumeOwnedStdin && process.platform === "win32") {
       process.stderr.write("[Equinox Windows supervisor] state=local-only-stdin-eof.\n");
     }
-    void beginShutdown("stdin_end").finally(detach);
+    void beginShutdown("stdin_end").catch(error=>{process.stderr.write("Runtime shutdown failed: "+String(error)+"\n");}).finally(detach);
   };
 
   const onSignal = (signal:string) => {
     if (signalExitScheduled) return;
     signalExitScheduled = true;
-    void beginShutdown(signal).finally(() => {
-      detach();
-      exit(0);
-    });
+    void beginShutdown(signal).then(()=>{detach();exit(0);},error=>{process.stderr.write("Runtime shutdown failed: "+String(error)+"\n");detach();exit(1);});
   };
 
   const signalHandlers = new Map(signals.map((signal) => [signal, () => onSignal(signal)]));

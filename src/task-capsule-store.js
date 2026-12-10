@@ -1386,7 +1386,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         target = normalizeContinuationTarget(target);
         assertWorkerParent(record);
         const priorArm = record.continuation;
-        const mergeSteering = Boolean(goalDirected && priorArm?.status === "armed" && priorArm.steeringOnly && !record.schedule?.last?.armId &&
+        const mergeSteering = Boolean(goalDirected && priorArm?.status === "armed" && priorArm.steeringOnly && record.schedule?.last?.status !== "queued" &&
             priorArm.checkpointRevision === record.checkpointRevision && exactTarget(record, target) &&
             priorArm.target?.userEpoch === target?.userEpoch && priorArm.target?.assistantTurnKey === target?.assistantTurnKey);
         if (expectedRevision !== undefined) {
