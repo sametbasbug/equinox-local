@@ -114,7 +114,7 @@ export async function resolveInstalledRuntime(
   const selected = await pointer(pointerPath);
   if (selected.sourceSha !== identity.sourceSha) throw new Error("Installed application and native runtime SHA differ.");
   const env: NodeJS.ProcessEnv = {};
-  for (const key of ["SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC", "USERNAME", "USERDOMAIN"]) {
+  for (const key of ["SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC", "USERNAME", "USERDOMAIN"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
   const guardian = path.join(installRoot, "runtime", "guardian", "EquinoxLocalGuardian.exe");

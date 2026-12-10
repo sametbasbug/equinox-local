@@ -2704,7 +2704,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         if (platform !== "win32")
             return null;
         const candidates = new Set();
-        for (const root of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA]) {
+        for (const root of [process.env.ProgramW6432, process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA]) {
             if (root && path.win32.isAbsolute(root)) {
                 candidates.add(path.win32.join(root, "Git", "cmd", "git.exe"));
                 candidates.add(path.win32.join(root, "Programs", "Git", "cmd", "git.exe"));
