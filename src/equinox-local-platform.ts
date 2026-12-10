@@ -224,7 +224,9 @@ export function equinoxLocalFiniteShell({ platform = process.platform, arch = pr
       // ambiguity and keeps an unrequested console window off the desktop.
       // WinPS writes serialized CLIXML progress to stderr when commands
       // auto-load modules, even for successful noninteractive execution.
-      const encoded = Buffer.from(`$ProgressPreference = 'SilentlyContinue'; ${commandText}`, "utf16le").toString("base64");
+      // Initialize the encoding before the first write: redirected PowerShell
+      // output may otherwise retain the original OEM code page for the session.
+      const encoded = Buffer.from(`[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; $ProgressPreference = 'SilentlyContinue'; ${commandText}`, "utf16le").toString("base64");
       return ["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded];
     },
     pathPrefix: "",
