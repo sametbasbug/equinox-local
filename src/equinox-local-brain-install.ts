@@ -7,11 +7,11 @@ import { protectWindowsPrivateStatePath } from "./equinox-local-private-state.js
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 
 // Reviewed upstream release; never resolve `latest` or execute an unpinned URL.
-export const BRAIN_RELEASE = Object.freeze({version:"3.23.0",bytes:1073796,
-  sha256:"30130be6381012f693565f530dcee8f888ee50c1fd4ae4b4dd3e3541ca44eeaf",
-  url:"https://github.com/avenoxai/avenoxbeyin/releases/download/v3.23.0/beyin-v3-3.23.0.zip"});
+export const BRAIN_RELEASE = Object.freeze({version:"3.25.1",bytes:1144464,
+  sha256:"2a2d4101d81a7a3e1f800ee74c2835b09ac7a434710a309c807b37e5f6bab939",
+  url:"https://github.com/avenoxai/avenoxbeyin/releases/download/v3.25.1/beyin-v3-3.25.1.zip"});
 // These official manifests share runtime schema 1 with no package migrations.
-export const BRAIN_COMPATIBLE_VERSIONS = Object.freeze(["3.17.0","3.18.0","3.19.0","3.20.0","3.21.0","3.21.1","3.21.2","3.22.0","3.23.0"]);
+export const BRAIN_COMPATIBLE_VERSIONS = Object.freeze(["3.17.0","3.18.0","3.19.0","3.20.0","3.21.0","3.21.1","3.21.2","3.22.0","3.23.0","3.24.0","3.25.0","3.25.1"]);
 export function brainVersionCompatible(version:string):boolean {return BRAIN_COMPATIBLE_VERSIONS.includes(version);}
 export function brainUpdateAvailable(version:string):boolean {
   if(!/^3\.\d+\.\d+$/u.test(version))return false;

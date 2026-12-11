@@ -1,5 +1,15 @@
 ## [Unreleased]
 
+## [8.1.0] - 2026-12-12
+
+- Improve natural-language capability discovery in English and Turkish: route document and local filesystem work to the existing terminal, expose platform-specific live schemas and scoped fallbacks, and distinguish attachment transfer from document editing. Clarify invalid operations, shell arguments, file-as-directory errors and completed command failures.
+- Replace the ten-minute signed archive download deadline with a 120-second idle watchdog while preserving signature and SHA-256 verification, old verifier pins and safe cleanup. Stream verified downloads with live progress and reduce repeated archive scans and installation overhead.
+- Improve per-tab Turn Budget, restart tab restoration, Auto Continue, Goal Mode, worker/reviewer ownership and recovery. Allow independent operations to run concurrently and retain larger process outputs with flexible previews.
+- Repair Assistant styling for the updated ChatGPT navigation, conversation tables/cards, composer, suggestions, model and effort controls, scrolling and native right-click editing. Add a compact square application icon and Windows desktop/Start menu shortcuts.
+- Strengthen browser geometry, scrolling, drag and screenshot handling, reconnect and task delivery across the third through fifth audit remediation passes. Preserve browser permissions and identity. Browser distribution remains independently managed through Chrome Web Store.
+- Improve Windows PowerShell UTF-8 output, packaged PowerShell Job Object ownership, port inspection and installed Git discovery; harden macOS recovery and native installer identity. Streamline four-target CI and retain protected signed Main publication.
+- Refresh Electron 46.0.0-beta.3, OpenAI tunnel-client 0.0.23, Avenox Beyin 3.25.1, tar 8.1.7, Node types 26.6.12, Astro 7.5.1 and Wrangler 4.173.1. Keep Node 26.15.0, existing Actions and native toolchain pins on their current reviewed versions; synchronize npm lockfiles and update public website release metadata.
+
 - Address fifth-audit Browser transport, task admission and Goal/Reviewer lifecycle, tool receipts, native package input tracking, platform recovery, CI integrity and website accessibility findings. Equinox Browser 1.3.8 repairs explicit disconnect recovery and aligns full-page screenshot limits.
 
 - Restore native right-click edit menus in the desktop Control Center, Assistant tabs and provider sign-in fields, with localized cut, copy, paste, undo, redo, select-all and link-copy actions.

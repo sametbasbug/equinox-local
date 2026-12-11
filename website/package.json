@@ -14,9 +14,9 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
-    "astro": "^7.4.14",
+    "astro": "^7.5.1",
     "tailwindcss": "^4.3.5",
-    "wrangler": "^4.172.1"
+    "wrangler": "^4.173.1"
   },
   "overrides": {
     "miniflare": {
