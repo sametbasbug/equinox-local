@@ -43,7 +43,7 @@ const hints:Record<string,string> = {
   "browser.upload_file":"upload file to website|dosya yükle",
   "browser.download_wait":"wait for download|indirilen dosya|indirme bekle",
   "browser.shutdown":"close agent browser|agent browser kapat",
-  "integrations.brain_search":"search memory|memory lookup|hafıza ara|beyin ara",
+  "integrations.brain_search":"search memory|memory lookup|term dictionary search|synonym search|hafıza ara|beyin ara|terim sözlüğü|eş anlamlı hafıza arama",
   "integrations.brain_context":"memory context|retrieve context|hafıza bağlamı|beyin bağlamı",
   "integrations.brain_create":"save memory|remember decision|hafızaya kaydet|beyne kaydet",
   "integrations.brain_edit":"update memory|hafızayı güncelle",

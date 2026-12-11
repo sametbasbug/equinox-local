@@ -273,7 +273,8 @@ export async function prepareBrainEngine(stateRoot) {
 const MEMORY = `import json, pathlib, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / 'template/.claude/scripts'))
-from beyin_v3 import MemoryStore, _status_allowed, effective_visibility, _tokens, _stem, _fold, STOPWORDS, TASK_SEARCH_FIELDS, _is_task
+from beyin_v3 import MemoryStore, _status_allowed, _untrusted, _tokens, _stem, _fold, STOPWORDS, TASK_SEARCH_FIELDS, _is_task, TERM_DICTIONARY_SOURCE
+from beyin_v3_jev import remote_gate
 from beyin_v3_sync import parse
 from beyin_v3_secrets import redact
 import hashlib, re
@@ -290,27 +291,36 @@ def project_record(item, source, store):
                 screened = redact(value, store.state_dir, preserve_status=True)[0]
                 result[key] = screened if len(screened) <= 1000 else screened[:999] + '…'
     return result
-def remote(record, store):
-    # The latest engine narrows old rows with privacy aliases. Reparse the
-    # current bounded source as well: old writers may have lost duplicate or
-    # case-variant frontmatter, even when their indexed SHA is current.
-    if effective_visibility(record) not in ('public','internal') or record.get('remote_allowed') is False:
-        return False
+def delivery_gate(store):
     try:
+        return remote_gate(store)
+    except (ValueError, OSError):
+        # Never relay upstream errors containing vault paths or policy data.
+        print(json.dumps({'error':'invalid_remote_policy'}))
+        sys.exit(0)
+def remote(record, store, gate):
+    # Apply the reviewed upstream local-only path and sensitivity policy to
+    # ChatGPT delivery as well as its original advisor use. Reparse the fresh
+    # bounded source, since older indexes can miss privacy or trust aliases.
+    try:
+        if not gate(record) or _untrusted(record):
+            return False
         relative = store._source(record['source'])
         with (store.vault_root / relative).open('rb') as source:
             raw = source.read(2 * 1024 * 1024 + 1)
         if len(raw) > 2 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != record.get('source_sha256'):
             return False
         metadata, _ = parse(raw.decode('utf-8-sig'))
-        return effective_visibility(metadata) in ('public','internal') and metadata.get('remote_allowed') is not False
-    except (OSError, ValueError, UnicodeError):
+        current = {**metadata, 'source':record['source'], 'homepage_dependencies':record.get('homepage_dependencies', [])}
+        return not _untrusted(metadata) and gate(current)
+    except (OSError, ValueError, UnicodeError, TypeError):
         return False
 def visible_exact(store, record_id, project):
+    gate = delivery_gate(store)
     records = store._records()
     eligible, _ = store._eligible('internal', project, records=records)
     retired = store._superseded_ids(records)
-    return next((r for r in eligible if r['id'] == record_id and r['id'] not in retired and _status_allowed(r, None) and remote(r, store)), None)
+    return next((r for r in eligible if r['id'] == record_id and r['id'] not in retired and _status_allowed(r, None) and remote(r, store, gate)), None)
 if request['action'] == 'sync':
     from beyin_v3_sync import SyncEngine
     result = SyncEngine(request['vault'], request['state']).sync()
@@ -339,14 +349,24 @@ elif request['action'] in ('search','context'):
     from beyin_v3_preferences import read_context_share
     list_mode = request.get('mode') == 'list'
     share = 'top' if list_mode else request.get('share') or read_context_share(request['state'])[0]
-    result = store.retrieve(request['query'], project=request.get('project'), audience='internal', limit=request['limit'], budget_chars=budget, explicit=True, share=share, list_mode=list_mode)
+    gate = delivery_gate(store)
+    # The dictionary can influence returned records even if it is not itself
+    # delivered. Do not let a local-only, untrusted, stale or secret-bearing
+    # dictionary broaden a remote query. Upstream handles scope/status/ranking.
+    use_dictionary = False
+    if request.get('term_dictionary', False):
+        dictionaries = [r for r in store._records() if r.get('source') == TERM_DICTIONARY_SOURCE]
+        use_dictionary = bool(dictionaries) and all(
+            remote(r, store, gate) and not redact(str(r.get('text', '')), store.state_dir)[1]
+            for r in dictionaries)
+    result = store.retrieve(request['query'], project=request.get('project'), audience='internal', limit=request['limit'], budget_chars=budget, explicit=True, share=share, list_mode=list_mode, term_dictionary=use_dictionary)
     # List cards omit some visibility metadata. Resolve all delivered IDs back
     # to current eligible source records before any card or text leaves EL.
     source_records = {r['id']:r for r in result.sources} if hasattr(result, 'sources') else {}
     records = []
     for item in result['records']:
         source = source_records.get(item['id'])
-        if source is None or not remote(source, store):
+        if source is None or not remote(source, store, gate):
             continue
         records.append(project_record(item, source, store))
     # Recompute coverage on the delivered excerpts, never on filtered private
@@ -464,6 +484,7 @@ export async function runBrainMemory(stateRoot, request) {
     const data = await cachedRelease(stateRoot);
     const python = await findBrainPython();
     const staging = await fs.mkdtemp(path.join(stateRoot, ".brain-memory-"));
+    let result;
     try {
         if (process.platform === "win32")
             await protectWindowsPrivateStatePath({ target: staging, type: "directory" });
@@ -477,7 +498,7 @@ export async function runBrainMemory(stateRoot, request) {
             child.stdin?.on("error", () => { });
             child.stdin?.end(JSON.stringify(request));
         });
-        return JSON.parse(stdout);
+        result = JSON.parse(stdout);
     }
     catch {
         throw invalid("Brain operation could not finish. Check the vault, Python installation and local index in Control Center.");
@@ -485,6 +506,9 @@ export async function runBrainMemory(stateRoot, request) {
     finally {
         await removeBrainStaging(staging);
     }
+    if (result?.error === "invalid_remote_policy")
+        throw invalid("The Brain local-only sharing policy is invalid. Correct .beyin-remote.json in the vault before requesting remote memory; no record was delivered.");
+    return result;
 }
 const UPDATE = `import json, pathlib, sys
 sys.dont_write_bytecode = True
