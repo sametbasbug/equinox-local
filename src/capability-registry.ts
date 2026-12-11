@@ -1,7 +1,7 @@
 import * as z from "zod/v4";
 import { createHash,randomUUID } from "node:crypto";
 import { previewOutput } from "./process-manager.js";
-import { rankCapabilities,suggestCapabilityNames,capabilityExample } from "./capability-discovery.js";
+import { rankCapabilities,suggestCapabilityNames,capabilityExample,capabilityTaskGuidance } from "./capability-discovery.js";
 import { INLINE_RUN_URI } from "./equinox-inline-run.js";
 import { normalizeInvocationOutcome,recoveryReceipt } from "./equinox-local-tool-registration.js";
 
@@ -134,7 +134,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     label: "Projects & assets",
     callTool: "files_call",
     openWorldHint: false,
-    usageHint: "For a PNG, JPEG or WebP that already exists on this computer, prefer image_view when the task is visual inspection. Do not use file_export or copy the image into ChatGPT/container merely to inspect it; file_export is for intentional file transfer. If you already have a local path, use it directly; for an existing PNG screenshot, image_view region and zoom inspect pixels without recapture. For opaque Task Capsule attachment references, use the exact task-scoped attachment reader only when the task actually needs file contents.",
+    usageHint: "For general local file search, editing and structured documents (DOCX/XLSX/PDF), use terminal_exec with suitable installed tools; file_excerpt is plain text only. Use file_import/file_export for ChatGPT attachments. For a PNG, JPEG or WebP that already exists on this computer, prefer image_view when the task is visual inspection. Do not use file_export or copy the image into ChatGPT/container merely to inspect it; file_export is for intentional file transfer. If you already have a local path, use it directly; for an existing PNG screenshot, image_view region and zoom inspect pixels without recapture. For opaque Task Capsule attachment references, use the exact task-scoped attachment reader only when the task actually needs file contents.",
   }),
   browser: Object.freeze({
     label: "Equinox Browser",
@@ -427,9 +427,12 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
       const alternatives=suggestCapabilityNames(domain,catalog(domain).operations,name);
       const exactElsewhere=[...records.values()].filter(r=>r.domain!==domain&&publicOperationName(r)===name)
         .map(r=>stableDomainDefinitions[r.domain]!.callTool+"({operation:"+JSON.stringify(name)+",arguments:{...}})");
+      const taskGuidance=capabilityTaskGuidance(name,process.platform);
+      const taskRoutes=taskGuidance?.routes.filter(route=>[...records.values()].some(r=>r.domain+"."+publicOperationName(r)===route))??[];
       throw new Error(`Unknown operation ${domain}.${name}. No action was taken.`+
         (exactElsewhere.length?` Exact name available through ${exactElsewhere.join(" or ")}.`:"")+
         (alternatives.length?` Did you mean: ${alternatives.join(", ")}?`:"")+
+        (taskRoutes.length?` Suggested existing route: ${taskRoutes.join(", ")}. ${taskGuidance!.note}`:"")+
         ` Search capabilities({query:${JSON.stringify(name)}}) across domains, or request an exact current schema.`);
     }
     return aliased;
@@ -498,7 +501,10 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
       });
       throw new Error("Invalid arguments for "+domain+"."+publicOperationName(record)+". No action was taken. "+
         issues.join("; ")+"\nCurrent fields: "+fields.join(", ")+
-        ". Current schema: capabilities("+JSON.stringify({domain,operation:publicOperationName(record)})+"). Use the dynamic gateway if a directly typed connector schema is stale.");
+        ". Current schema: capabilities("+JSON.stringify({domain,operation:publicOperationName(record)})+"). Use the dynamic gateway if a directly typed connector schema is stale."+
+        (domain==="runtime"&&name==="terminal_exec"
+          ?(process.platform==="win32"?" Use Windows PowerShell syntax with shell: powershell (5.1), pwsh if installed, or cmd with CMD syntax.":" Use zsh syntax on macOS.")+" project is a project ID or directory; cwd must resolve to a directory, not a file."
+          :domain==="files"&&name==="file_export"?" path must be an accessible absolute or ~/ file path, not an attachment ID or directory.":""));
     }
     return record.invoke(parsedArguments);
   }
@@ -885,14 +891,14 @@ export function registerStableCapabilityGateways({
     // file_excerpt is a batch-only operation, not a standalone file tool.
     // Its real invocation route must also be discoverable.
     if(domain==="files"&&readFileExcerpt){
-      const operation={name:"file_excerpt",title:"Read file lines",description:"Read a bounded UTF-8 line range in an accessible project file through runtime parallel_batch.",readOnly:true,destructive:false,idempotent:true,openWorld:false};
+      const operation={name:"file_excerpt",title:"Read file lines",description:"Read a bounded plain-text UTF-8 line range in an accessible project file through runtime parallel_batch; not a DOCX, XLSX or PDF parser.",readOnly:true,destructive:false,idempotent:true,openWorld:false};
       return {...catalog,count:catalog.count+1,operations:[...catalog.operations,operation]};
     }
     return catalog;
   }
   async function describeLive(domain:string,name:string):Promise<Record<string,unknown>>{
     if(domain==="files"&&name==="file_excerpt"&&readFileExcerpt){
-      return {domain,name,title:"Read file lines",description:"Bounded ordinary UTF-8 file excerpt. Use as a parallel_batch item, including a single item.",readOnly:true,
+      return {domain,name,title:"Read file lines",description:"Bounded plain-text UTF-8 file excerpt, not a structured document parser. Use as a parallel_batch item, including a single item.",readOnly:true,
         callTool:"runtime_call",route:"batch-only",schemaSource:"live",platform:process.platform,inputSchema:z.toJSONSchema(excerptSchema),
         example:{operation:"parallel_batch",arguments:{calls:[{domain:"files",operation:name,arguments:{project:"<project>",path:"<relative path>",start_line:1,line_count:80}}]}}};
     }
@@ -922,7 +928,11 @@ export function registerStableCapabilityGateways({
       query=operation;
     }
     if(query){
-      const ranked=rankCapabilities(candidates,query);
+      const exactQuery=candidates.some(c=>c.operation.name===query.trim().toLowerCase()||c.domain+"."+c.operation.name===query.trim().toLowerCase());
+      const taskGuidance=!exactQuery&&(!domain||domain==="files"||domain==="runtime")?capabilityTaskGuidance(query,process.platform):undefined;
+      const ranked=taskGuidance
+        ?taskGuidance.routes.flatMap(route=>candidates.filter(c=>c.domain+"."+c.operation.name===route))
+        :rankCapabilities(candidates,query);
       const top=view==="all"?ranked:ranked.slice(0,5);
       const operations=await Promise.all(top.map(async(c,i)=>{
         const summary={...brief(c.operation),domain:c.domain,callTool:gatewayName(c.domain,c.operation.name),
@@ -931,10 +941,22 @@ export function registerStableCapabilityGateways({
         try{return {...summary,...await describeLive(c.domain,c.operation.name),description:summary.description};}
         catch{return {...summary,schemaUnavailable:true};}
       }));
+      const fallback=taskGuidance&&domain
+        ?await Promise.all(taskGuidance.routes.map(async route=>{
+          const [targetDomain,name]=route.split(".");
+          if(!targetDomain||!name||targetDomain===domain)return null;
+          try{return await describeLive(targetDomain,name);}catch{return null;}
+        })).then(items=>items.filter(item=>item!==null))
+        :[];
       return {query,platform:process.platform,schemaSource:"live",count:operations.length,totalMatches:ranked.length,operations,
+        ...(fallback.length?{fallback}:{}),
         ...(unavailable.length?{unavailableDomains:unavailable}:{}),
         ...(operation?{exactMatch:false,requestedOperation:operation}:{}),
-        note:operations.length?"Use the listed callTool with operation and arguments, or the example route for batch-only items. First three matches include current schemas when available; no lookup is required before a known call.":"No matching operation. Try a shorter phrase, exact name or another synonym."};
+        note:taskGuidance
+          ?taskGuidance.note+(operations.length?" Use the returned callTool and live schema.":"")+
+            (fallback.length?" The fallback field contains live alternatives outside the requested domain.":!operations.length?" No matching operation; try searching without the domain filter.":"")
+          :operations.length?"Use the listed callTool with operation and arguments, or the example route for batch-only items. First three matches include current schemas when available; no lookup is required before a known call."
+          :"No matching operation was found; nothing was executed. Try the underlying action or an exact operation name."+(!domain||domain==="files"||domain==="runtime"?" For general local file or application CLI work, check capabilities({operation:\"terminal_exec\"}); a dedicated operation is not required.":" Remove the domain filter to search other available capabilities.")};
     }
     if(domain){
       const catalog=catalogs[0];
@@ -953,7 +975,7 @@ export function registerStableCapabilityGateways({
   }
 
   registerTextTool("capabilities",{
-    description:"Find current Equinox Local operations. Search all domains by intent (English/Turkish), or narrow by domain. Exact operation lookup returns its live schema, route and example; no domain required if unique. Known operations can be called directly without discovery. Use dynamic gateways for current parameters when typed client schemas are stale.",
+    description:"Find current Equinox Local operations. Search all domains by intent (English/Turkish), including local file/document tasks and general terminal routes, or narrow by domain. Exact operation lookup returns its live schema, route and example; no domain required if unique. Known operations can be called directly without discovery. Use dynamic gateways for current parameters when typed client schemas are stale.",
     inputSchema:{
       domain:z.enum(CAPABILITY_DOMAIN_NAMES).optional().describe("Optional domain filter"),
       query:z.string().min(1).max(160).optional().describe("Search by intent, synonym or operation name across all domains"),

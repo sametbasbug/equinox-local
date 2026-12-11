@@ -76,7 +76,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         })).catch(() => { });
     };
     registerTextTool("terminal_exec", {
-        description: `Seçilen proje içinde sonlu komutu managed process olarak çalıştırır. Varsayılan: ${finiteShell.command}. Kabuklar: ${finiteShellNames.join(", ")}. ${windowsShellGuide} Etkileşimli TTY için terminal_start kullan. Independent commands may run concurrently; sequence commands that touch the same mutable files or Git state. Use process_wait/process_logs rather than repeating an uncertain delivery. Truncated or explicitly retained completed output is available through process_logs using outputRef.processId; use a literal query to find relevant lines without rerunning the command.`,
+        description: `Seçilen proje içinde sonlu komutu managed process olarak çalıştırır. Varsayılan: ${finiteShell.command}. Kabuklar: ${finiteShellNames.join(", ")}. ${windowsShellGuide} Use this for general local file and document work with installed commands/libraries; project and cwd identify directories, not a document. Etkileşimli TTY için terminal_start kullan. Independent commands may run concurrently; sequence commands that touch the same mutable files or Git state. Use process_wait/process_logs rather than repeating an uncertain delivery. Truncated or explicitly retained completed output is available through process_logs using outputRef.processId; use a literal query to find relevant lines without rerunning the command.`,
         inputSchema: {
             command: z.string().min(1).max(20_000),
             shell: z.enum(finiteShellNames).default(finiteDefaultShell).describe(platform === "win32" ? "Windows: powershell (5.1, default), optional pwsh (PowerShell 7), or cmd (native CMD syntax; finite only)." : "macOS: zsh (default)."),
@@ -103,9 +103,13 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                 throw new Error("Terminal erişimi Control Center'da kapalı.");
             }
             const resolvedCwd = await safeResolve(cwd);
-            const stats = await fsImpl.stat(resolvedCwd);
+            const stats = await fsImpl.stat(resolvedCwd).catch((error) => {
+                if (error?.code === "ENOENT")
+                    throw new Error("Terminal starting directory does not exist. Set project to an accessible directory or configured project and cwd to an existing directory relative to it. No command was started.");
+                throw error;
+            });
             if (!stats.isDirectory()) {
-                throw new Error("Terminal başlangıç yolu bir klasör değil.");
+                throw new Error("Terminal starting path must be a directory, not a document/file. Set cwd to its containing directory and reference the file in command. No command was started.");
             }
             const projectId = getActiveProjectId();
             const projectName = getActiveProjectName();
