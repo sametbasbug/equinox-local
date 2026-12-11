@@ -28,6 +28,7 @@ const NON_TSC_JAVASCRIPT = new Set([
   "scripts/install-main-verify-v2.mjs",
   "scripts/install-main-verify-v3.mjs",
   "scripts/install-main-verify-v4.mjs",
+  "scripts/install-main-verify-v5.mjs",
   "scripts/release/main-signed-r2-store.mjs",
   "scripts/release/prune-main-r2.mjs",
   "scripts/release/publish-main-signed-release.mjs",

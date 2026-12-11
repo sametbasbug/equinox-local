@@ -13,9 +13,9 @@ $MaxArtifactBytes = 1073741824
 # Match the independently audited whole-shell bound; pinned Electron executables
 # exceed the historical WPF-only 200 MB executable cap.
 $MaxShellExecutableBytes = 450 * 1024 * 1024
-$MainVerifyUrl = 'https://local.sametbasbug.dev/downloads/updates/install-main-verify-v4.mjs'
-$MainVerifySha256 = '5508e2614bcb4b627e32173289375c8ef1f0e0b8ac1ae57bfaf3459e8ed28041'
-$MainVerifyBytes = 11753
+$MainVerifyUrl = 'https://local.sametbasbug.dev/downloads/updates/install-main-verify-v5.mjs'
+$MainVerifySha256 = '11944b9b6c575325b3012fdfde198ebc8292433e0e884750bb0a8ac68b9e37b7'
+$MainVerifyBytes = 12402
 $MainNodeVersion = '26.15.0'
 $script:InstallClock = [Diagnostics.Stopwatch]::StartNew()
 
@@ -72,7 +72,7 @@ function Save-BoundedHttpsFile([string]$Url, [string]$Destination, [long]$MaxByt
   $request = [Net.HttpWebRequest]::Create($uri)
   $request.AllowAutoRedirect = $false
   $request.Timeout = 30000
-  $request.ReadWriteTimeout = 30000
+  $request.ReadWriteTimeout = 120000
   $request.UserAgent = 'EquinoxLocalBootstrap/1'
   $response = $request.GetResponse()
   try {
