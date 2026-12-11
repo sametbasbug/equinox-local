@@ -23,7 +23,7 @@ const hints = {
     "files.project_context": "project briefing|repository context|repo overview|proje bağlamı|repo durumu",
     "files.file_excerpt": "read file|file lines|read text file|dosya oku|satır oku|dosya içeriği",
     "files.image_view": "view image|open screenshot|crop image|zoom image|görsel incele|resim aç|png kırp",
-    "files.file_export": "download local file|export file|dosya aktar|dosya gönder",
+    "files.file_export": "download local file|export file|send local file to ChatGPT|attach local file|dosya aktar|dosya gönder|dosyayı ChatGPT’ye gönder|dosyayı sohbete ekle",
     "files.file_import": "import file|download attachment|dosya içe aktar",
     "browser.open": "open website|navigate website|visit url|site aç|web sitesi aç",
     "browser.tabs": "list browser tabs|find tab|sekme listele|sekme bul",
@@ -77,6 +77,45 @@ function normalize(value) {
 }
 const ignored = new Set(["a", "an", "the", "to", "for", "of", "in", "on", "my", "i", "want", "please", "bir", "ve", "icin", "istiyorum", "nasil", "yap", "yapmak", "bana", "ile"]);
 function words(value) { return normalize(value).split(" ").filter(x => x && !ignored.has(x)); }
+// A task may be feasible through the general terminal even when there is
+// no dedicated format-specific capability. Suggest a route, never dispatch.
+export function capabilityTaskGuidance(query, platform) {
+    const q = normalize(query);
+    // An explicit remote or UI target is not a local filesystem task.
+    if (/\b(?:browser|website|web page|web sitesi|browser tab|tarayici\w*|google drive|github|sharepoint|dropbox|onedrive web|telegram|gmail)\b/u.test(q))
+        return undefined;
+    const format = /\b(?:docx|xlsx|pptx|odt|ods|pdf|excel|powerpoint|spreadsheet|word documents?|word files?|word dosya\w*|word belge\w*)\b/u.test(q);
+    const file = /\b(?:files?|documents?|folders?|directories|directory|paths?|dosya\w*|belge\w*|klasor\w*|dizin\w*|dosya yolu)\b/u.test(q);
+    const saveToChat = /\b(?:save|kaydet\w*)\b/u.test(q) && /\b(?:to chatgpt|to (?:the )?(?:chat|conversation)|chatgpt ye|sohbete)\b/u.test(q);
+    const edit = /\b(?:edit|modify|update|write|create|convert|merge|split|replace|rename|copy|move|delete|extract|verify|check|duzenle\w*|degistir\w*|guncelle\w*|yaz\w*|olustur\w*|donustur\w*|birlestir\w*|bol|yeniden adlandir\w*|kopyala\w*|tasi\w*|sil\w*|cikar\w*|dogrula\w*|kontrol et)\b/u.test(q) || (!saveToChat && /\b(?:save|kaydet\w*)\b/u.test(q));
+    const locate = /\b(?:find|locate|search|list|exists|existence|bul\w*|ara\w*|listele\w*|var mi)\b/u.test(q);
+    const read = /\b(?:read|inspect|open|view|oku\w*|incele\w*|ac|goruntule\w*)\b/u.test(q);
+    const exportFile = saveToChat || /\b(?:export|attach|send|upload|transfer|aktar\w*|gonder\w*|ekle\w*|yukle\w*)\b/u.test(q) && /\b(?:chatgpt|chat|conversation|sohbet\w*|attachment|export)\b/u.test(q);
+    const importFile = /\b(?:import|download|save|indir\w*|kaydet\w*)\b/u.test(q) && /\b(?:attachment|from chatgpt|from chat|from conversation|chatgpt den|sohbetten|ek dosya)\b/u.test(q);
+    // Explicit transfer takes the real bridge route, not a shell workaround.
+    if (importFile && (file || format || q.includes("attachment")) && !exportFile)
+        return {
+            routes: ["files.file_import"], note: "Use file_import with the actual ChatGPT attachment supplied through the file bridge; destination is optional. It imports bytes, not document contents."
+        };
+    if (exportFile && (file || format) && !edit && !locate && !read)
+        return {
+            routes: ["files.file_export"], note: "Use file_export with the accessible existing local file path to intentionally attach it to the current ChatGPT conversation."
+        };
+    const shell = platform === "win32"
+        ? "Use PowerShell syntax (shell: powershell; prefer pwsh if PowerShell 7 is installed). Check available commands with Get-Command and literal paths with Test-Path -LiteralPath."
+        : "Use zsh with correctly quoted paths; check available commands with command -v and paths with test -e.";
+    if (format && (edit || read || locate || q.split(" ").length === 1)) {
+        return { routes: ["runtime.terminal_exec", ...(exportFile ? ["files.file_export"] : [])],
+            note: "No dedicated document-format editor/reader is exposed. Use terminal_exec with suitable locally installed tools or libraries; check availability before choosing a method. " + shell + " file_excerpt reads plain UTF-8 text, not a structured document. Preserve the original unless replacement was requested; verify the result. Use file_export only to intentionally return the finished file to ChatGPT." };
+    }
+    if (/\b(?:python docx|python library|python libraries|python module|python package|python kutuphane\w*|installed (?:tools|commands|libraries|packages)|missing (?:command|library|module|dependency)|kurulu (?:arac\w*|komut\w*|kutuphane\w*|paket\w*)|eksik (?:kutuphane\w*|paket\w*))\b/u.test(q)) {
+        return { routes: ["runtime.terminal_exec"], note: "Inspect the actual installed environment before choosing a command or library. " + shell + " Python and third-party packages are not guaranteed to be installed. Do not assume a missing dependency requires installation." };
+    }
+    if (file && (locate || edit)) {
+        return { routes: ["runtime.terminal_exec", ...(exportFile ? ["files.file_export"] : [])], note: "Use terminal_exec for general local filesystem operations. Choose an accessible starting directory; the shell runs with the logged-in OS user’s permissions. " + shell + " A known absolute path can be used directly; project is a directory or project ID, not the document itself. Observe the actual path and result before another action." };
+    }
+    return undefined;
+}
 function distance(a, b) {
     if (Math.abs(a.length - b.length) > 3)
         return 99;
@@ -152,6 +191,7 @@ export function capabilityExample(domain, name, platform) {
         "files.list_projects": {},
         "files.project_context": { project: "<project>" },
         "files.image_view": { path: "<existing PNG/JPEG/WebP path>" },
+        "files.file_export": { path: "<existing absolute file path>" },
         "browser.open": { url: "https://example.com" },
         "browser.tabs": {},
         "browser.snapshot": {},

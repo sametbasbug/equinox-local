@@ -199,7 +199,13 @@ export function normalizeInvocationOutcome(result:unknown,operation:string,input
     else if(terminal&&payload.completed===true){
       const exit=payload.exitCode??payload.process?.exitCode;
       const failed=payload.ok===false||(typeof exit==="number"&&exit!==0)||Boolean(payload.signal??payload.process?.signal)||Boolean(payload.spawnError??payload.process?.spawnError);
-      info=failed?{state:"reported_failure",next:"Inspect the existing process output before deciding whether to run another command."}:{state:"action_completed"};
+      const retained=payload.outputRef?.processId??payload.process?.processId;
+      info=failed?{state:"reported_failure",next:
+        "Inspect the existing stdout/stderr"+(retained?" (process_logs can recover retained output)":"")+
+        (payload.spawnError??payload.process?.spawnError
+          ?"; inspect the spawn error and verify the executable/shell and working directory."
+          :"; a nonzero exit code is the command result, not proof of an Equinox Local transport failure.")+
+        " Check the intended files/state before retrying. If a command or library is missing, inspect the installed environment and choose a supported alternative."}:{state:"action_completed"};
     }
     else if(payload.ok===false||payload.primaryActionSucceeded===false||payload.status==="failed")info={state:"reported_failure"};
   }
