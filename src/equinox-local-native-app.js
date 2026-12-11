@@ -60,8 +60,21 @@ export async function buildEquinoxLocalWindowCaptureHelper({ rootDir, outputDir,
     const nativeRoot = path.join(path.resolve(outputDir), "native");
     await fs.mkdir(nativeRoot, { recursive: true, mode: 0o700 });
     const executable = path.join(nativeRoot, "equinox-local-window-capture");
-    await execFile("/usr/bin/xcrun", ["swiftc", "-swift-version", "5", "-parse-as-library", "-O",
-        "-target", targetTriple(target), source, "-o", executable], { timeout: 120_000, maxBuffer: 1024 * 1024 });
+    // Cold or contended Intel CI runners can take more than two minutes
+    // to optimize this Swift helper. Keep a finite deadline without penalizing
+    // successful builds that finish earlier.
+    const compileTimeoutMs = 300_000;
+    try {
+        await execFile("/usr/bin/xcrun", ["swiftc", "-swift-version", "5", "-parse-as-library", "-O",
+            "-target", targetTriple(target), source, "-o", executable], { timeout: compileTimeoutMs, maxBuffer: 1024 * 1024 });
+    }
+    catch (error) {
+        const failure = error;
+        const details = failure.killed && failure.signal === "SIGTERM"
+            ? `terminated (possible ${compileTimeoutMs / 1000}s compile timeout); signal=${failure.signal}`
+            : `failed; code=${failure.code ?? "unknown"}; signal=${failure.signal ?? "none"}; killed=${failure.killed ?? false}`;
+        throw new Error(`Swift window capture helper (${target}) ${details}${failure.stderr?.trim() ? ": " + failure.stderr.trim() : ""}`, { cause: error });
+    }
     await normalizeMachOUuid(executable);
     await fs.chmod(executable, 0o755);
     // UUID normalization changes the Mach-O bytes; sign the helper before
