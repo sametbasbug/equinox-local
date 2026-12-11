@@ -61,6 +61,7 @@ Historical migration milestone: Equinox Local 7.0.0 was [officially released](ht
 ## Checks and troubleshooting
 
 - Open **Control Center → Doctor / Health** to confirm the active runtime, signed Main identity, Secure updates state, tunnel connection and browser host.
+- Current external installers pin verifier v5: the signed native archive has no fixed total download deadline. A connection or wait for new archive bytes that stalls for 120 seconds fails explicitly; ongoing transfers may take longer than ten minutes. The selector, signed byte count, SHA-256 and cleanup checks remain unchanged. Older installed scripts retain their original verifier pins; to recover from an older download timeout, use the current official external installer rather than repeatedly invoking the old bundled updater.
 - Inspect the native installer's output/private transcript when an update appears to be stuck. Distinguish network download, verified archive extraction, activation and first healthy startup; do not assume an arbitrary timeout proves a failure.
 - Use the **same official installer** for a repair/reinstallation. It validates the current trusted artifact again while preserving user state.
 - For previous-version legacy Stable installs, consult their original release notes and migration instructions; older updater code cannot adopt the current Main installer behavior retroactively.

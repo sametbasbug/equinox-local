@@ -76,9 +76,9 @@ case "$ARCH" in
 esac
 
 # Same original pinned signed Main archive verifier used by PowerShell.
-MAIN_VERIFY_URL="https://local.sametbasbug.dev/downloads/updates/install-main-verify-v4.mjs"
-MAIN_VERIFY_SHA256="5508e2614bcb4b627e32173289375c8ef1f0e0b8ac1ae57bfaf3459e8ed28041"
-MAIN_VERIFY_BYTES=11753
+MAIN_VERIFY_URL="https://local.sametbasbug.dev/downloads/updates/install-main-verify-v5.mjs"
+MAIN_VERIFY_SHA256="11944b9b6c575325b3012fdfde198ebc8292433e0e884750bb0a8ac68b9e37b7"
+MAIN_VERIFY_BYTES=12402
 MAIN_NODE_VERSION="26.15.0"
 case "$TARGET" in
   darwin-arm64)
@@ -108,7 +108,7 @@ prepare_verified_main() {
     fail "Main verifier trusted code SHA-256 mismatch"
   step 2 "Preparing verified runtime"
   /usr/bin/curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
-    --connect-timeout 15 --max-time 240 --max-filesize "$MAIN_NODE_ARCHIVE_BYTES" \
+    --connect-timeout 15 --speed-limit 1 --speed-time 120 --max-filesize "$MAIN_NODE_ARCHIVE_BYTES" \
     --output "$node_archive" "$node_url" || fail "pinned Node download failed"
   [ "$(/usr/bin/stat -f '%z' "$node_archive")" = "$MAIN_NODE_ARCHIVE_BYTES" ] ||
     fail "pinned Node byte count mismatch"
