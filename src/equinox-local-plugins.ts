@@ -195,14 +195,14 @@ export function createPluginCatalog(stateRoot: string) {
     const result=await runBrainMemory(stateRoot,{action:"sync",...connection});
     if(!["succeeded","degraded"].includes(result.status))throw invalid("The Brain index could not be refreshed.");
     return {plugins:await status(),indexStatus:result.status};
-  }, async search(input:{query:string;project?:string;limit:number;budget:number;mode?:"context"|"list";share?:"top"|"balanced"},context=false) {
+  }, async search(input:{query:string;project?:string;limit:number;budget:number;mode?:"context"|"list";share?:"top"|"balanced";term_dictionary?:boolean},context=false) {
     const brain=await read(); if(!brain?.searchEnabled)throw invalid("Equinox Brain memory search is disabled. The user can enable it in Control Center.");
-    const {query,project,limit,budget,mode,share}=input;
+    const {query,project,limit,budget,mode,share,term_dictionary}=input;
     if(typeof query!=="string" || !query.trim() || query.length>2000 ||
        (project!==undefined && (typeof project!=="string" || !project.trim() || project.length>160)) ||
-       !Number.isInteger(limit) || limit<1 || limit>10 || !Number.isInteger(budget) || budget<1000 || budget>8000 || (mode!==undefined&&!["context","list"].includes(mode)) || (share!==undefined&&!["top","balanced"].includes(share)) || (mode==="list"&&share!==undefined))throw invalid("Invalid bounded memory search request.");
+       !Number.isInteger(limit) || limit<1 || limit>10 || !Number.isInteger(budget) || budget<1000 || budget>8000 || (mode!==undefined&&!["context","list"].includes(mode)) || (share!==undefined&&!["top","balanced"].includes(share)) || (mode==="list"&&share!==undefined) || (term_dictionary!==undefined&&typeof term_dictionary!=="boolean"))throw invalid("Invalid bounded memory search request.");
     const connection=await engineConnection(brain);
-    return runBrainMemory(stateRoot,{action:context?"context":"search",...connection,query,...(project===undefined?{}:{project}),limit,budget,...(mode?{mode}:{}),...(share?{share}:{})});
+    return runBrainMemory(stateRoot,{action:context?"context":"search",...connection,query,...(project===undefined?{}:{project}),limit,budget,...(mode?{mode}:{}),...(share?{share}:{}),...(term_dictionary===undefined?{}:{term_dictionary})});
   }, async readMemory(input:{id:string;project?:string;budget:number}) {
     const brain=await read(); if(!brain?.searchEnabled)throw invalid("Equinox Brain memory access is disabled.");
     const {id,project,budget}=input;

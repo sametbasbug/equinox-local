@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Align Brain retrieval with the 3.25.1 local-only path and trust gates; add opt-in term-dictionary search and context without new remote administration tools.
+
 ## [8.1.0] - 2026-12-12
 
 - Improve natural-language capability discovery in English and Turkish: route document and local filesystem work to the existing terminal, expose platform-specific live schemas and scoped fallbacks, and distinguish attachment transfer from document editing. Clarify invalid operations, shell arguments, file-as-directory errors and completed command failures.
