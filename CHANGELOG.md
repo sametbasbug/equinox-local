@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Allow up to five minutes for the macOS Swift window capture helper to compile on slow CI runners, and report compiler termination details without changing native validation or signing.
+
 - Align Brain retrieval with the 3.25.1 local-only path and trust gates; add opt-in term-dictionary search and context without new remote administration tools.
 
 ## [8.1.0] - 2026-12-12
