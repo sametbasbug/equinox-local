@@ -1,7 +1,7 @@
 export const EQUINOX_LOCAL_NODE_VERSION = "26.15.0";
 export const EQUINOX_LOCAL_DUGITE_VERSION = "2.56.1";
 export const EQUINOX_LOCAL_DUGITE_BUILD = "238326e";
-export const EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION = "0.0.22";
+export const EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION = "0.0.23";
 export const EQUINOX_LOCAL_PEEKABOO_VERSION = "4.9.11";
 export const EQUINOX_LOCAL_WINAPP_VERSION = "0.8.0";
 export const EQUINOX_LOCAL_BUNDLED_WINAPP_SINCE_VERSION = "5.2.1";
@@ -79,25 +79,25 @@ export const TUNNEL_CLIENT_DISTRIBUTIONS = Object.freeze({
     "darwin-arm64": Object.freeze({
         assetTag: "darwin-arm64",
         filename: `tunnel-client-v${EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION}-darwin-arm64.zip`,
-        sha256: "85541db39120f94203903ee81dffc941d26b1d26b3106c4c0721f1e1d44f2d6a",
+        sha256: "945de1baef2786169f61ea487e6ba5d97ceaa675fa4d4be6f96908eba70232e7",
         fileArchitecture: "arm64",
     }),
     "darwin-x64": Object.freeze({
         assetTag: "darwin-amd64",
         filename: `tunnel-client-v${EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION}-darwin-amd64.zip`,
-        sha256: "22a3988cf5f6dd51d122a677fadc95b628256ae176be508919685ca134930b02",
+        sha256: "26de56db159b428c583e29ddeaf5fdce29847c42bf9cd3b2e05c33ff9fdf11ee",
         fileArchitecture: "x86_64",
     }),
     "win32-arm64": Object.freeze({
         assetTag: "windows-arm64",
         filename: `tunnel-client-v${EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION}-windows-arm64.zip`,
-        sha256: "f49618f43b273cb58c8bb383ea739c1cf8b0095589091c08befeed51dd4d1ddf",
+        sha256: "29e8c117560d0ec4b81c0ae4ce99d9469a4070a6c842ce18af8f46a0c7270ba1",
         fileArchitecture: "arm64",
     }),
     "win32-x64": Object.freeze({
         assetTag: "windows-amd64",
         filename: `tunnel-client-v${EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION}-windows-amd64.zip`,
-        sha256: "20dc25781971fdb99e6fe60fcdd154f1f1b49f4159438f5f63bb0e5e685727b1",
+        sha256: "9a6916c05318ec1eca4caeb2b1706e6f888560476633784aa93b887519bc5e36",
         fileArchitecture: "x86_64",
     }),
 });
