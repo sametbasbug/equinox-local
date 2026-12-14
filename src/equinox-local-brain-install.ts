@@ -7,11 +7,11 @@ import { protectWindowsPrivateStatePath } from "./equinox-local-private-state.js
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 
 // Reviewed upstream release; never resolve `latest` or execute an unpinned URL.
-export const BRAIN_RELEASE = Object.freeze({version:"3.25.1",bytes:1144464,
-  sha256:"2a2d4101d81a7a3e1f800ee74c2835b09ac7a434710a309c807b37e5f6bab939",
-  url:"https://github.com/avenoxai/avenoxbeyin/releases/download/v3.25.1/beyin-v3-3.25.1.zip"});
+export const BRAIN_RELEASE = Object.freeze({version:"3.28.0",bytes:1313215,
+  sha256:"825483b68dcb1d2a3cb69e2b11e90b13658c15af072353e2cbd3c2156121b134",
+  url:"https://github.com/avenoxai/avenoxbeyin/releases/download/v3.28.0/beyin-v3-3.28.0.zip"});
 // These official manifests share runtime schema 1 with no package migrations.
-export const BRAIN_COMPATIBLE_VERSIONS = Object.freeze(["3.17.0","3.18.0","3.19.0","3.20.0","3.21.0","3.21.1","3.21.2","3.22.0","3.23.0","3.24.0","3.25.0","3.25.1"]);
+export const BRAIN_COMPATIBLE_VERSIONS = Object.freeze(["3.17.0","3.18.0","3.19.0","3.20.0","3.21.0","3.21.1","3.21.2","3.22.0","3.23.0","3.24.0","3.25.0","3.25.1","3.25.2","3.26.0","3.27.0","3.28.0"]);
 export function brainVersionCompatible(version:string):boolean {return BRAIN_COMPATIBLE_VERSIONS.includes(version);}
 export function brainUpdateAvailable(version:string):boolean {
   if(!/^3\.\d+\.\d+$/u.test(version))return false;
@@ -213,7 +213,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / 'template/.claude/scripts'))
 from beyin_v3 import MemoryStore, _status_allowed, _untrusted, _tokens, _stem, _fold, STOPWORDS, TASK_SEARCH_FIELDS, _is_task, TERM_DICTIONARY_SOURCE
 from beyin_v3_jev import remote_gate
-from beyin_v3_sync import parse
+from beyin_v3_sync import parse, EXCLUDED_DIRS
+from beyin_v3_index import exclusions, applied_keys, dir_key
 from beyin_v3_secrets import redact
 import hashlib, re
 request = json.load(sys.stdin)
@@ -231,7 +232,13 @@ def project_record(item, source, store):
     return result
 def delivery_gate(store):
     try:
-        return remote_gate(store)
+        gate = remote_gate(store)
+        excluded = applied_keys(exclusions(store.state_dir, store.vault_root)[0], EXCLUDED_DIRS)
+        # A newly excluded directory can still have rows in the old index.
+        # Respect the live local index scope before delivering any source,
+        # including exact reads and dictionary expansion.
+        return lambda record: gate(record) and not any(
+            dir_key(part) in excluded for part in pathlib.PurePosixPath(record['source']).parts[:-1])
     except (ValueError, OSError):
         # Never relay upstream errors containing vault paths or policy data.
         print(json.dumps({'error':'invalid_remote_policy'}))
@@ -261,7 +268,7 @@ def visible_exact(store, record_id, project):
     return next((r for r in eligible if r['id'] == record_id and r['id'] not in retired and _status_allowed(r, None) and remote(r, store, gate)), None)
 if request['action'] == 'sync':
     from beyin_v3_sync import SyncEngine
-    result = SyncEngine(request['vault'], request['state']).sync()
+    result = SyncEngine(request['vault'], request['state']).sync(full=request.get('full', False))
     print(json.dumps({'status':result.get('status', 'succeeded')}, ensure_ascii=False))
 elif request['action'] == 'lifecycle_sync':
     from beyin_v3_preferences import read, claim_check
@@ -417,7 +424,7 @@ elif request['action'] in ('edit','task_create','task_update','receipt'):
 else:
     raise ValueError('unsupported operation')
 `;
-export async function runBrainMemory(stateRoot:string,request: {action:"sync"|"search"|"read"|"create"|"edit"|"task_create"|"task_update"|"receipt"|"preferences"|"profile"|"diagnostics"|"context"|"lifecycle_sync";vault:string;state:string;query?:string;project?:string;limit?:number;budget?:number;mode?:"context"|"list";share?:"top"|"balanced";term_dictionary?:boolean;id?:string;key?:string;title?:string;text?:string;sha256?:string;old?:string;new?:string;owner?:string;nextAction?:string;status?:string;revision?:number;summary?:string;refs?:string[];profile?:string;event?:"SessionStart"|"UserPromptSubmit"}):Promise<any> {
+export async function runBrainMemory(stateRoot:string,request: {action:"sync"|"search"|"read"|"create"|"edit"|"task_create"|"task_update"|"receipt"|"preferences"|"profile"|"diagnostics"|"context"|"lifecycle_sync";vault:string;state:string;full?:boolean;query?:string;project?:string;limit?:number;budget?:number;mode?:"context"|"list";share?:"top"|"balanced";term_dictionary?:boolean;id?:string;key?:string;title?:string;text?:string;sha256?:string;old?:string;new?:string;owner?:string;nextAction?:string;status?:string;revision?:number;summary?:string;refs?:string[];profile?:string;event?:"SessionStart"|"UserPromptSubmit"}):Promise<any> {
   await prepareBrainEngine(stateRoot);
   const data=await cachedRelease(stateRoot);
   const python=await findBrainPython();

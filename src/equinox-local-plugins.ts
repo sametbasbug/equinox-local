@@ -161,6 +161,10 @@ export function createPluginCatalog(stateRoot: string) {
     // Preserve every existing permission and exact state binding; never enable
     // a feature merely because the user accepted a software upgrade.
     await save({...brain,version:after.version});
+    // Upstream 3.28 changes index exclusion and receipt-privacy semantics.
+    // Rebuild even for an incremental-sync profile, without changing it.
+    const index=await runBrainMemory(stateRoot,{action:"sync",...connection,full:true});
+    if(!["succeeded","degraded"].includes(index.status))throw invalid("Brain was updated but its full index refresh needs attention. Check diagnostics and refresh the index before using memory.");
     lastLifecycle.native=null;lastLifecycle.user=null;
     return {plugins:await status(),report:result};
   }, async setSearchEnabled(enabled:unknown) {
