@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Update the reviewed Brain engine to 3.28.0, retain older compatible vaults, apply live index exclusions to remote delivery and rebuild the index after upgrades; refresh tar, Peekaboo and npm lockfiles.
+
 - Allow up to five minutes for the macOS Swift window capture helper to compile on slow CI runners, and report compiler termination details without changing native validation or signing.
 
 - Align Brain retrieval with the 3.25.1 local-only path and trust gates; add opt-in term-dictionary search and context without new remote administration tools.
