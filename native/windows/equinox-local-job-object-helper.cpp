@@ -20,6 +20,71 @@
 
 namespace {
 constexpr DWORD kKillOnJobClose = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+// Resolve only normal, absolute local paths inside EL's per-user application
+// data folder. The known folder comes from Windows, not the caller's arguments.
+std::wstring PrivateStateTarget(const wchar_t* target, std::wstring* root) {
+  wchar_t localAppData[MAX_PATH]{};
+  if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_DONT_VERIFY,
+      nullptr, SHGFP_TYPE_CURRENT, localAppData))) return {};
+  *root = std::wstring(localAppData) + L"\\Equinox Local";
+  if (root->size() < 4 || (*root)[1] != L':' || (*root)[2] != L'\\' ||
+      GetDriveTypeW(root->substr(0, 3).c_str()) != DRIVE_FIXED) return {};
+  const std::wstring requested(target);
+  if (requested.size() < root->size() || requested.size() >= 32767 ||
+      requested.find(L'/') != std::wstring::npos) return {};
+  std::wstring resolved(32768, L'\0');
+  const DWORD length = GetFullPathNameW(requested.c_str(), static_cast<DWORD>(resolved.size()), resolved.data(), nullptr);
+  if (!length || length >= resolved.size()) return {};
+  resolved.resize(length);
+  // Do not accept relative paths, dot segments, alternate namespaces or aliases.
+  if (resolved != requested || resolved.size() < root->size() ||
+      CompareStringOrdinal(resolved.c_str(), static_cast<int>(root->size()), root->c_str(),
+        static_cast<int>(root->size()), TRUE) != CSTR_EQUAL ||
+      (resolved.size() > root->size() && resolved[root->size()] != L'\\')) return {};
+  for (size_t start = root->size() + 1; start <= resolved.size();) {
+    const auto end = resolved.find(L'\\', start);
+    const auto component = resolved.substr(start, end == std::wstring::npos ? end : end - start);
+    if (component.empty() || component == L"." || component == L".." ||
+        component.back() == L'.' || component.back() == L' ' ||
+        component.find_first_of(L"<>:\"/|?*") != std::wstring::npos) return {};
+    for (wchar_t ch : component) if (ch < 32) return {};
+    if (end == std::wstring::npos) break;
+    start = end + 1;
+  }
+  return *root + resolved.substr(root->size());
+}
+
+// Hold each ordinary ancestor open (without delete sharing) until the final
+// entry is opened. Never follow a junction/symlink inside the managed root.
+// The extended local path also avoids DOS device-name interpretation.
+HANDLE OpenPrivateStateEntry(const wchar_t* target, const char** reason) {
+  std::wstring root;
+  const std::wstring resolved = PrivateStateTarget(target, &root);
+  if (resolved.empty()) { *reason = "target-outside-private-state"; return INVALID_HANDLE_VALUE; }
+  struct Ancestors {
+    std::vector<HANDLE> handles;
+    ~Ancestors() { for (HANDLE handle : handles) CloseHandle(handle); }
+  } ancestors;
+  for (size_t end = root.size();; end = resolved.find(L'\\', end + 1)) {
+    const bool final = end == std::wstring::npos || end == resolved.size();
+    const std::wstring entry = L"\\\\?\\" + resolved.substr(0, end);
+    HANDLE handle = CreateFileW(entry.c_str(), final ? READ_CONTROL | FILE_READ_ATTRIBUTES : FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | (final ? FILE_SHARE_DELETE : 0), nullptr, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) { *reason = "target-unavailable"; return handle; }
+    if (final) return handle;
+    ancestors.handles.push_back(handle);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(handle, &info) ||
+        !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+      *reason = "target-unavailable"; return INVALID_HANDLE_VALUE;
+    }
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+      *reason = "reparse-point"; return INVALID_HANDLE_VALUE;
+    }
+  }
+}
+
 // Read-only equivalent of the private-state PowerShell ACL verifier. No ACL
 // mutations, elevation, shell invocation, path output or privilege grants.
 const char* InspectPrivateStateAcl(const wchar_t* target, bool directory) {
@@ -38,14 +103,13 @@ const char* InspectPrivateStateAcl(const wchar_t* target, bool directory) {
   if (!IsValidSid(user) || !CreateWellKnownSid(WinLocalSystemSid, nullptr, systemSid, &systemBytes)) return "owner-unresolved";
   // Open the actual entry without following a final reparse point, and read
   // attributes and its ACL from the same handle rather than resolving twice.
-  HANDLE file = CreateFileW(target, READ_CONTROL | FILE_READ_ATTRIBUTES,
-    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (file == INVALID_HANDLE_VALUE) return "target-unavailable";
+  const char* openReason = nullptr;
+  HANDLE file = OpenPrivateStateEntry(target, &openReason);
+  if (file == INVALID_HANDLE_VALUE) return openReason;
   PSECURITY_DESCRIPTOR descriptor = nullptr;
   const char* result = [&]() -> const char* {
     BY_HANDLE_FILE_INFORMATION info{};
-    if (!GetFileInformationByHandle(file, &info)) return "target-unavailable";
+    if (GetFileType(file) != FILE_TYPE_DISK || !GetFileInformationByHandle(file, &info)) return "target-unavailable";
     if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return "reparse-point";
     if (((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory) return "type";
     PSID owner = nullptr;
