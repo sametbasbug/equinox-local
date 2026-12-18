@@ -49,7 +49,7 @@ jobs:
           "$NATIVE_SWIFTC" -swift-version 5 -parse-as-library -O -sdk "$NATIVE_SDK" \
             -module-cache-path "$RUNNER_TEMP/swift-sdk-modules" -target "$(uname -m)-apple-macos13.0" \
             native/macos/equinox-local-window-capture.swift -o "$RUNNER_TEMP/equinox-local-window-capture"
-      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: github.event.repository.private == false
         with:
           languages: ${{ matrix.language }}
@@ -73,7 +73,7 @@ jobs:
           "$NATIVE_SWIFTC" -v -c -swift-version 5 -parse-as-library -Onone -sdk "$NATIVE_SDK" \
             -module-cache-path "$RUNNER_TEMP/swift-sdk-modules" -target "$(uname -m)-apple-macos13.0" \
             native/macos/equinox-local-window-capture.swift -o "$RUNNER_TEMP/equinox-local-window-capture-analysis.o"
-      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: github.event.repository.private == false
         with:
           category: /language:${{ matrix.language }}/platform:macos

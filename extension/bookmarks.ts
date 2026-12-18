@@ -1,9 +1,4 @@
-(function installEquinoxBrowserBookmarks(global: typeof globalThis & {
-  EquinoxBrowserBookmarks?: {
-    BOOKMARKS_VERSION: number;
-    createBrowserBookmarksCapability: typeof createBrowserBookmarksCapability;
-  };
-}) {
+(function installEquinoxBrowserBookmarks(global: typeof globalThis) {
   type BookmarkNode = {
     id: string;
     parentId?: string | null;
@@ -293,7 +288,12 @@
     });
   }
 
-  global.EquinoxBrowserBookmarks = Object.freeze({
+  (global as typeof globalThis & {
+    EquinoxBrowserBookmarks?: {
+      BOOKMARKS_VERSION: number;
+      createBrowserBookmarksCapability: typeof createBrowserBookmarksCapability;
+    };
+  }).EquinoxBrowserBookmarks = Object.freeze({
     BOOKMARKS_VERSION,
     createBrowserBookmarksCapability,
   });
