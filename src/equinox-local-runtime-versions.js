@@ -18,11 +18,13 @@ export const PEEKABOO_DISTRIBUTION = Object.freeze({
 export const WINAPP_DISTRIBUTIONS = Object.freeze({
     "win32-arm64": Object.freeze({
         filename: `winappcli-arm64.zip`,
+        bytes: 131_812_143,
         sha256: "2cd3eabd3f04909173f5ecc92a60bc8809869ac6fe6af957475e57f3d3f6630b",
         fileArchitecture: "arm64",
     }),
     "win32-x64": Object.freeze({
         filename: `winappcli-x64.zip`,
+        bytes: 134_916_342,
         sha256: "6532dd5f90eadc348f9a781dd181ef12a5ccb090e561497c6b754d30ba235915",
         fileArchitecture: "x86_64",
     }),

@@ -84,11 +84,12 @@ async function sha256File(filePath) {
     const result = await hashFile(filePath, { suppressCloseErrors: true });
     return Object.freeze({ sha256: result.sha256, bytes: result.bytes });
 }
-export async function downloadVerifiedPinnedWindowsDependency(url, destination, expectedSha256, { fetchImpl = globalThis.fetch, timeoutMs = DEPENDENCY_DOWNLOAD_TIMEOUT_MS, retryDelayImpl = (ms, signal) => sleep(ms, undefined, { signal }), } = {}) {
+export async function downloadVerifiedPinnedWindowsDependency(url, destination, expectedSha256, { fetchImpl = globalThis.fetch, expectedBytes, timeoutMs = DEPENDENCY_DOWNLOAD_TIMEOUT_MS, retryDelayImpl = (ms, signal) => sleep(ms, undefined, { signal }), } = {}) {
     if (typeof url !== "string" || !url.startsWith("https://") ||
         typeof destination !== "string" || !path.isAbsolute(destination) ||
         !/^[a-f0-9]{64}$/u.test(expectedSha256 ?? "") ||
         typeof fetchImpl !== "function" || typeof retryDelayImpl !== "function" ||
+        (expectedBytes !== undefined && (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1)) ||
         !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 180_000) {
         throw new Error("Pinned Windows dependency download contract is invalid.");
     }
@@ -131,7 +132,7 @@ export async function downloadVerifiedPinnedWindowsDependency(url, destination, 
         for await (const value of response.body) {
             const chunk = Buffer.from(value);
             bytes += chunk.length;
-            if (bytes > MAX_DEPENDENCY_ARCHIVE_BYTES)
+            if (bytes > (expectedBytes ?? MAX_DEPENDENCY_ARCHIVE_BYTES))
                 throw new Error("Pinned dependency archive exceeded the size limit.");
             digest.update(chunk);
             await handle.writeFile(chunk);
@@ -145,6 +146,10 @@ export async function downloadVerifiedPinnedWindowsDependency(url, destination, 
     }
     await handle.close();
     const actual = digest.digest("hex");
+    if (expectedBytes !== undefined && bytes !== expectedBytes) {
+        await fs.rm(temporary, { force: true });
+        throw new Error("Pinned dependency archive byte count verification failed.");
+    }
     if (actual !== expectedSha256) {
         await fs.rm(temporary, { force: true });
         throw new Error("Pinned dependency SHA-256 verification failed.");
@@ -291,7 +296,7 @@ async function installPinnedWindowsWinapp(transaction, rootDir, releaseDir, fetc
         throw new Error(`Pinned Microsoft winapp distribution is unavailable for ${target}.`);
     const archive = path.join(transaction, distribution.filename);
     const extracted = path.join(transaction, "winapp-extracted");
-    await downloadVerifiedPinnedWindowsDependency(`https://github.com/microsoft/winappCli/releases/download/v${EQUINOX_LOCAL_WINAPP_VERSION}/${distribution.filename}`, archive, distribution.sha256, { fetchImpl });
+    await downloadVerifiedPinnedWindowsDependency(`https://github.com/microsoft/winappCli/releases/download/v${EQUINOX_LOCAL_WINAPP_VERSION}/${distribution.filename}`, archive, distribution.sha256, { fetchImpl, expectedBytes: distribution.bytes });
     await expandTrustedPinnedZip(archive, extracted);
     await assertNormalTree(extracted);
     const expected = [
