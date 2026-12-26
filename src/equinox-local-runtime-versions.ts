@@ -2,8 +2,8 @@ export const EQUINOX_LOCAL_NODE_VERSION = "26.15.1";
 export const EQUINOX_LOCAL_DUGITE_VERSION = "2.56.1-1";
 export const EQUINOX_LOCAL_DUGITE_BUILD = "43cd244";
 export const EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION = "0.0.23";
-export const EQUINOX_LOCAL_PEEKABOO_VERSION = "4.9.12";
-export const EQUINOX_LOCAL_WINAPP_VERSION = "0.8.0";
+export const EQUINOX_LOCAL_PEEKABOO_VERSION = "4.11.1";
+export const EQUINOX_LOCAL_WINAPP_VERSION = "0.9.0";
 export const EQUINOX_LOCAL_BUNDLED_WINAPP_SINCE_VERSION = "5.2.1";
 export const EQUINOX_LOCAL_NATIVE_JOB_OBJECT_HELPER_SINCE_VERSION = "5.2.1";
 export const EQUINOX_LOCAL_NODE_RUNTIME_GATE_SINCE_VERSION = "5.2.1";
@@ -12,7 +12,7 @@ export const EQUINOX_LOCAL_PEEKABOO_TEAM_ID = "FWJYW4S8P8";
 
 export const PEEKABOO_DISTRIBUTION = Object.freeze({
   filename: "peekaboo-macos-universal.tar.gz",
-  sha256: "b4a24e2687529354d95065dfd582d7f3e3b7df5bca0f7237c730984c2c7ff0fc",
+  sha256: "12dcda62c5120eaabef1343e52ce5f0491110c5eaf759b7b58bb88bcb8883517",
   archiveRoot: "peekaboo-macos-universal",
   architectures: Object.freeze(["arm64", "x86_64"]),
 });
@@ -20,12 +20,12 @@ export const PEEKABOO_DISTRIBUTION = Object.freeze({
 export const WINAPP_DISTRIBUTIONS = Object.freeze({
   "win32-arm64": Object.freeze({
     filename: `winappcli-arm64.zip`,
-    sha256: "fbbb2f83228b5130978c17051a9a18e72ea169426cc547de1a17f6cde707561f",
+    sha256: "2cd3eabd3f04909173f5ecc92a60bc8809869ac6fe6af957475e57f3d3f6630b",
     fileArchitecture: "arm64",
   }),
   "win32-x64": Object.freeze({
     filename: `winappcli-x64.zip`,
-    sha256: "67a8e1d39421a5ef5309c7017327c6a70ea6215a0e56e47ec22a7e9ec3b914e6",
+    sha256: "6532dd5f90eadc348f9a781dd181ef12a5ccb090e561497c6b754d30ba235915",
     fileArchitecture: "x86_64",
   }),
 });
