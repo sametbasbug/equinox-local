@@ -26,6 +26,17 @@ updates:
     labels:
       - dependencies
 
+  - package-ecosystem: nuget
+    directory: /native/windows/EquinoxLocal.Guardian
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:12"
+      timezone: Europe/Istanbul
+    open-pull-requests-limit: 3
+    labels:
+      - dependencies
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
