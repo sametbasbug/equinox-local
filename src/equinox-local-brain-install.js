@@ -6,11 +6,11 @@ import { promisify } from "node:util";
 import { protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 // Reviewed upstream release; never resolve `latest` or execute an unpinned URL.
-export const BRAIN_RELEASE = Object.freeze({ version: "3.28.2", bytes: 1313307,
-    sha256: "cf69d449f934c2452a86f1bc39055b4ff0276b3c3db81bd7616d1438432e7717",
-    url: "https://github.com/avenoxai/avenoxbeyin/releases/download/v3.28.2/beyin-v3-3.28.2.zip" });
+export const BRAIN_RELEASE = Object.freeze({ version: "3.38.0", bytes: 1577500,
+    sha256: "737f1801836a5010d14b6f77f1302372e98a6d39fe6b22969ce32e927d116995",
+    url: "https://github.com/avenoxai/avenoxbeyin/releases/download/v3.38.0/beyin-v3-3.38.0.zip" });
 // These official manifests share runtime schema 1 with no package migrations.
-export const BRAIN_COMPATIBLE_VERSIONS = Object.freeze(["3.17.0", "3.18.0", "3.19.0", "3.20.0", "3.21.0", "3.21.1", "3.21.2", "3.22.0", "3.23.0", "3.24.0", "3.25.0", "3.25.1", "3.25.2", "3.26.0", "3.27.0", "3.28.0", "3.28.1", "3.28.2"]);
+export const BRAIN_COMPATIBLE_VERSIONS = Object.freeze(["3.17.0", "3.18.0", "3.19.0", "3.20.0", "3.21.0", "3.21.1", "3.21.2", "3.22.0", "3.23.0", "3.24.0", "3.25.0", "3.25.1", "3.25.2", "3.26.0", "3.27.0", "3.28.0", "3.28.1", "3.28.2", "3.29.0", "3.30.0", "3.31.0", "3.32.0", "3.33.0", "3.34.0", "3.35.0", "3.36.0", "3.37.0", "3.38.0"]);
 export function brainVersionCompatible(version) { return BRAIN_COMPATIBLE_VERSIONS.includes(version); }
 export function brainUpdateAvailable(version) {
     if (!/^3\.\d+\.\d+$/u.test(version))
@@ -276,7 +276,7 @@ sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / 'template/.claude/scripts'))
 from beyin_v3 import MemoryStore, _status_allowed, _untrusted, _tokens, _stem, _fold, STOPWORDS, TASK_SEARCH_FIELDS, _is_task, TERM_DICTIONARY_SOURCE
 from beyin_v3_jev import remote_gate
 from beyin_v3_sync import parse, EXCLUDED_DIRS
-from beyin_v3_index import exclusions, applied_keys, dir_key
+from beyin_v3_index import exclusions, applied_keys, root_keys, root_applied_keys, path_excluded
 from beyin_v3_secrets import redact
 import hashlib, re
 request = json.load(sys.stdin)
@@ -295,12 +295,15 @@ def project_record(item, source, store):
 def delivery_gate(store):
     try:
         gate = remote_gate(store)
-        excluded = applied_keys(exclusions(store.state_dir, store.vault_root)[0], EXCLUDED_DIRS)
+        keys, report = exclusions(store.state_dir, store.vault_root)
+        excluded = applied_keys(keys, EXCLUDED_DIRS)
+        root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIRS)
         # A newly excluded directory can still have rows in the old index.
         # Respect the live local index scope before delivering any source,
         # including exact reads and dictionary expansion.
         return lambda record: gate(record) and not any(
-            dir_key(part) in excluded for part in pathlib.PurePosixPath(record['source']).parts[:-1])
+            path_excluded(source, excluded, root_excluded) for source in
+            [record['source']] + [item['source'] for item in record.get('homepage_dependencies', [])])
     except (ValueError, OSError):
         # Never relay upstream errors containing vault paths or policy data.
         print(json.dumps({'error':'invalid_remote_policy'}))
