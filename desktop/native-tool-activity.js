@@ -192,6 +192,28 @@ export function decorateNativeToolActivity(update, generation) {
             retained.delete(first);
         }
     };
+    // The provider's response scope can include the user message itself.
+    // An exact ownership match is necessary but not sufficient for placement:
+    // only use a provider response branch that follows this turn's user unit.
+    const afterUser = (node, user) => !node.contains(user) && !user.contains(node) &&
+        Boolean(user.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
+    function userOf(scope) {
+        const users = scope.closest("[data-turn-key]")?.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]');
+        return users?.length === 1 ? users[0] : null;
+    }
+    function historyAnchor(scope, owner, user) {
+        const evidence = [...scope.querySelectorAll('[data-response-body],[data-markdown-text-style="assistant-message"],[data-chatgpt-search-unit-key$=":assistant"]')]
+            .find(node => !node.closest('[data-equinox-activity-ui],[hidden],[aria-hidden="true"]') && ownerOf(node) === owner && afterUser(node, user));
+        if (!evidence)
+            return null;
+        let anchor = evidence;
+        // Descend past any shared user/assistant wrapper, rather than placing
+        // history before that wrapper (which would put it above the prompt).
+        while (anchor.parentElement && anchor.parentElement !== scope && scope.contains(anchor.parentElement) &&
+            afterUser(anchor.parentElement, user))
+            anchor = anchor.parentElement;
+        return anchor;
+    }
     function reconcileRetained() {
         for (const [key, e] of retained) {
             const live = [...entries.values()].find(x => keyOf(x) === key && valid(x));
@@ -205,7 +227,8 @@ export function decorateNativeToolActivity(update, generation) {
             }
             const slots = [...document.querySelectorAll("[data-response-body]")].filter(body => body.getAttribute("data-response-body") === e.id && ownerOf(body) === e.owner);
             const body = slots.length === 1 ? slots[0] : null;
-            const empty = body && !body.querySelector("[data-mcp-app-portal-target],iframe") &&
+            const bodyUser = body ? userOf(body) : null;
+            const empty = body && bodyUser && afterUser(body, bodyUser) && !body.querySelector("[data-mcp-app-portal-target],iframe") &&
                 ![...body.childNodes].some(n => n !== e.host && (n.nodeType === Node.ELEMENT_NODE || Boolean(n.textContent?.trim())));
             if (empty) {
                 if (e.body !== body) {
@@ -227,19 +250,19 @@ export function decorateNativeToolActivity(update, generation) {
             }
             const scopes = [...document.querySelectorAll("[data-content-search-turn-key]")].filter(scope => ownerOf(scope) === e.owner);
             const scope = scopes.length === 1 ? scopes[0] : null;
-            if (!scope) {
+            const user = scope ? userOf(scope) : null;
+            const anchor = scope && user && e.owner ? historyAnchor(scope, e.owner, user) : null;
+            const parent = anchor?.parentElement;
+            if (!scope || !user || !anchor || !parent) {
                 detach(e);
                 continue;
             }
-            if (e.historySlot?.parentElement !== scope) {
+            if (e.historySlot?.parentElement !== parent || !afterUser(e.historySlot, user)) {
                 detach(e);
                 const slot = document.createElement("div");
                 slot.setAttribute("data-equinox-activity-ui", "");
                 slot.setAttribute("data-equinox-native-run", "");
-                // Insert before the provider content for this response scope. These
-                // rows have no provider response ID and cannot replace its controls.
-                const anchor = [...scope.children].find(child => !child.hasAttribute("data-equinox-activity-ui"));
-                scope.insertBefore(slot, anchor ?? null);
+                parent.insertBefore(slot, anchor);
                 e.historySlot = slot;
                 e.body = slot;
             }
@@ -260,7 +283,7 @@ export function decorateNativeToolActivity(update, generation) {
         for (const e of ready) {
             const last = groups.at(-1)?.at(-1), previous = last && slot(last), current = slot(e);
             let adjacent = false;
-            if (previous && previous.parentElement === current.parentElement &&
+            if (last?.owner && last.owner === e.owner && previous && previous.parentElement === current.parentElement &&
                 (current.parentElement?.getAttribute("data-spacing") === "activity" ||
                     (last?.historySlot === previous && e.historySlot === current))) {
                 let next = previous.nextElementSibling;
