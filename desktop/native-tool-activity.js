@@ -2,7 +2,7 @@
  * Presentation-only isolated-world bridge. Every row is anchored to the
  * original host-created invocation frame and response-body, never a runtime
  * log, inferred conversation, or reconstructed tool call. Verified history
- * may restore exact slots or a separate row in an unambiguous owned activity stack. No privileged IPC,
+ * may restore exact slots or a separate row in an unambiguous owned response scope. No privileged IPC,
  * arbitrary script, network request or tool execution.
  */
 export function decorateNativeToolActivity(update, generation) {
@@ -217,32 +217,29 @@ export function decorateNativeToolActivity(update, generation) {
                 body.setAttribute("data-equinox-native-run", "");
                 continue;
             }
-            // Some streaming provider revisions remove the entire response slot,
-            // not just its frame. Keep a separate local history row in the exact
-            // verified turn/scope, never recreate a provider invocation or cover
-            // existing content. Ambiguous scopes or activity stacks fail closed.
+            // Activity wrappers can split, disappear, or be recreated while the
+            // exact owned response scope survives. Anchor a separate history row
+            // to that scope, not to an assumed provider activity-stack layout.
+            // Never duplicate a live original or cross an ambiguous scope.
             if (slots.length > 1 || body?.querySelector("[data-mcp-app-portal-target],iframe")) {
                 detach(e);
                 continue;
             }
             const scopes = [...document.querySelectorAll("[data-content-search-turn-key]")].filter(scope => ownerOf(scope) === e.owner);
             const scope = scopes.length === 1 ? scopes[0] : null;
-            const groups = scope ? [...scope.querySelectorAll('[data-spacing="activity"]')].filter(group => ownerOf(group) === e.owner && !group.parentElement?.closest('[data-spacing="activity"]')) : [];
-            const group = groups.length === 1 ? groups[0] : null;
-            if (!group) {
+            if (!scope) {
                 detach(e);
                 continue;
             }
-            if (e.historySlot?.parentElement !== group) {
+            if (e.historySlot?.parentElement !== scope) {
                 detach(e);
                 const slot = document.createElement("div");
                 slot.setAttribute("data-equinox-activity-ui", "");
                 slot.setAttribute("data-equinox-native-run", "");
-                // Insert before the first current invocation in this stack. Local
-                // history is a distinct presentation, not a claimed provider slot.
-                const anchor = [...group.children].find(child => !child.hasAttribute("data-equinox-activity-ui") &&
-                    (child.matches("[data-response-body]") || child.querySelector("[data-response-body]")));
-                group.insertBefore(slot, anchor ?? null);
+                // Insert before the provider content for this response scope. These
+                // rows have no provider response ID and cannot replace its controls.
+                const anchor = [...scope.children].find(child => !child.hasAttribute("data-equinox-activity-ui"));
+                scope.insertBefore(slot, anchor ?? null);
                 e.historySlot = slot;
                 e.body = slot;
             }
@@ -264,7 +261,8 @@ export function decorateNativeToolActivity(update, generation) {
             const last = groups.at(-1)?.at(-1), previous = last && slot(last), current = slot(e);
             let adjacent = false;
             if (previous && previous.parentElement === current.parentElement &&
-                current.parentElement?.getAttribute("data-spacing") === "activity") {
+                (current.parentElement?.getAttribute("data-spacing") === "activity" ||
+                    (last?.historySlot === previous && e.historySlot === current))) {
                 let next = previous.nextElementSibling;
                 while (next && next !== current && !next.textContent?.trim() && !next.querySelector("iframe,button,img,video,canvas,svg"))
                     next = next.nextElementSibling;
@@ -292,7 +290,8 @@ export function decorateNativeToolActivity(update, generation) {
                 first.row.hidden = false;
                 continue;
             }
-            const open = expanded.get(first.body) ?? group.some(e => e.status === "running");
+            const open = expanded.get(first.body) ?? (group.some(e => e.status === "running") ||
+                (group.some(e => e.historySlot) && [...entries.values()].some(e => e.owner === first.owner && valid(e))));
             const commands = group.filter(e => e.operation === "terminal_exec").length;
             const other = group.length - commands;
             const title = [commands ? tr(commands === 1 ? "1 command" : commands + " commands", commands + " komut") : "",
