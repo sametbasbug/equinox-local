@@ -2,7 +2,7 @@
  * Presentation-only isolated-world bridge. Every row is anchored to the
  * original host-created invocation frame and response-body, never a runtime
  * log, inferred conversation, or reconstructed tool call. Verified history
- * may restore exact slots or a separate row in an unambiguous owned response scope. No privileged IPC,
+ * may restore exact slots or an exact neighboring public prose anchor. No privileged IPC,
  * arbitrary script, network request or tool execution.
  */
 export function decorateNativeToolActivity(update: {pathname: string; language: "en" | "tr"; recording?: boolean} | null, generation: number): void {
@@ -25,11 +25,13 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   const sameRoute = () => location.origin + normalizePath(location.pathname) === route;
   let language=update.language;
   let recording=update.recording===true;
-  const pending=new Map<string,{owner:string;id:string;signature:string}>();
+  type Placement={after:string|null;before?:string;order:number};
+  let placementOrder=Date.now()*1000;
+  const pending=new Map<string,{owner:string;id:string;signature:string;placement?:Placement}>();
   const tr = (en: string, turkish: string) => language === "tr" ? turkish : en;
   const selector = "[data-response-body] > [data-mcp-app-portal-target] iframe";
   type Presentation = {body: Element; id: string; owner: string | null;
-    host?: HTMLDivElement; row?: HTMLDetailsElement; group?: HTMLButtonElement; operation?: string; status?: string; signature?: string; recordedSignature?:string; collapsedSlot?: Element; historySlot?: HTMLDivElement; fromDisk?:boolean};
+    host?: HTMLDivElement; row?: HTMLDetailsElement; group?: HTMLButtonElement; operation?: string; status?: string; signature?: string; recordedSignature?:string; placement?:Placement; collapsedSlot?: Element; historySlot?: HTMLDivElement; fromDisk?:boolean};
   type Entry = Presentation & {frame: HTMLIFrameElement; portal: Element; src: string; origin: string; nonce: string; timers: number[]; loading?: HTMLDivElement; loadingTimer?: number};
   const entries = new Map<HTMLIFrameElement, Entry>();
   // Only data received from a verified live invocation is retained. Keep
@@ -67,9 +69,11 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   const keyOf = (e: Presentation) => e.owner ? JSON.stringify([e.owner,e.id]) : null;
   const record = (e:Presentation) => {
     const key=keyOf(e);
-    if(!recording||!key||!e.owner||!e.signature||e.operation!=="terminal_exec"||!e.status||e.status==="running"||e.recordedSignature===e.signature||e.fromDisk)return;
-    e.recordedSignature=e.signature;
-    pending.set(key,{owner:e.owner,id:e.id,signature:e.signature});
+    if(!recording||!key||!e.owner||!e.signature||e.operation!=="terminal_exec"||!e.status||e.status==="running"||e.fromDisk)return;
+    const revision=JSON.stringify([e.signature,e.placement??null]);
+    if(e.recordedSignature===revision)return;
+    e.recordedSignature=revision;
+    pending.set(key,{owner:e.owner,id:e.id,signature:e.signature,...(e.placement?{placement:e.placement}:{})});
     while(pending.size>120){const first=pending.keys().next().value;if(first===undefined)break;pending.delete(first);}
   };
   const expanded = new WeakMap<Element, boolean>();
@@ -142,11 +146,13 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     // A detached group button closes over its original entry. Drop it
     // before retaining the row, so no provider iframe is kept alive.
     if(e.group){e.group.onclick=null;e.group.remove();delete e.group;}
-    const {id,owner,host,row,operation,status,signature}=e;
+    const {id,owner,host,row,operation,status,signature,placement}=e;
     const saved: Presentation={body:document.createElement("div"),id,owner,host,row};
     if(operation!==undefined)saved.operation=operation;
     if(status!==undefined)saved.status=status;
     if(signature!==undefined)saved.signature=signature;
+    if(placement!==undefined)saved.placement=placement;
+    if(e.recordedSignature!==undefined)saved.recordedSignature=e.recordedSignature;
     const previous=retained.get(key);
     if(previous)detach(previous);
     retained.set(key,saved);
@@ -167,16 +173,62 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     const users=scope.closest("[data-turn-key]")?.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]');
     return users?.length===1?users[0]!:null;
   }
-  function historyAnchor(scope:Element, owner:string, user:Element):Element|null {
-    const evidence=[...scope.querySelectorAll('[data-response-body],[data-markdown-text-style="assistant-message"],[data-chatgpt-search-unit-key$=":assistant"]')]
-      .find(node=>!node.closest('[data-equinox-activity-ui],[hidden],[aria-hidden="true"]')&&ownerOf(node)===owner&&afterUser(node,user));
-    if(!evidence)return null;
-    let anchor=evidence;
-    // Descend past any shared user/assistant wrapper, rather than placing
-    // history before that wrapper (which would put it above the prompt).
-    while(anchor.parentElement && anchor.parentElement!==scope && scope.contains(anchor.parentElement) &&
-      afterUser(anchor.parentElement,user))anchor=anchor.parentElement;
+  const proseSelector='[data-markdown-text-style="assistant-message"]';
+  const validAnchor=(value:unknown):value is string=>typeof value==="string"&&/^(?:progress|body|selection):[A-Za-z0-9_-]{1,200}$/u.test(value);
+  const keyPart=(prefix:string,value:string|null|undefined)=>value&&validAnchor(prefix+":"+value)?prefix+":"+value:null;
+  function proseOf(scope:Element,owner:string,user:Element):Element[]{
+    return [...scope.querySelectorAll(proseSelector)].filter(node=>
+      !node.parentElement?.closest(proseSelector)&&!node.closest('[data-equinox-activity-ui],[hidden],[aria-hidden="true"],[data-response-body] [data-mcp-app-portal-target],[class~="group/activity-header"]')&&
+      ownerOf(node)===owner&&afterUser(node,user)&&Boolean(node.textContent?.trim()));
+  }
+  function proseKeys(node:Element):string[] {
+    const progress=node.closest('[data-spacing="activity"]')?keyPart("progress",node.getAttribute("data-equinox-progress-id")??node.getAttribute("data-equinox-retained-progress")):null;
+    const selection=node.closest('[data-chatgpt-selection-message-id]');
+    const selected=keyPart("selection",selection?.getAttribute("data-chatgpt-selection-message-id"));
+    const body=node.closest('[data-response-body]');
+    return [progress,selection?.querySelectorAll(proseSelector).length===1?selected:null,
+      body?.querySelectorAll(proseSelector).length===1?keyPart("body",body.getAttribute("data-response-body")):null].filter((value):value is string=>value!==null);
+  }
+  const proseKey=(node:Element)=>proseKeys(node)[0]??null;
+  // Capture the exact neighboring prose while the verified original call
+  // is still mounted. Never infer a position from a turn-wide timestamp.
+  function capturePlacement(e:Presentation){
+    if(!e.owner||!e.body.isConnected||ownerOf(e.body)!==e.owner)return;
+    const scope=e.body.closest('[data-content-search-turn-key]'),user=userOf(e.body);
+    if(!scope||!user||!afterUser(e.body,user))return;
+    const prose=proseOf(scope,e.owner,user);
+    const previous=prose.filter(node=>Boolean(node.compareDocumentPosition(e.body)&Node.DOCUMENT_POSITION_FOLLOWING)&&!node.contains(e.body)&&!e.body.contains(node)).at(-1);
+    const next=prose.find(node=>Boolean(e.body.compareDocumentPosition(node)&Node.DOCUMENT_POSITION_FOLLOWING)&&!e.body.contains(node)&&!node.contains(e.body));
+    if(!e.placement){
+      const after=previous?proseKey(previous):null;
+      // A visible preceding message with no stable identity is not the start.
+      if(previous&&!after)return;
+      e.placement={after,order:++placementOrder};
+    }
+    if(next&&!e.placement.before){const key=proseKey(next);if(key)e.placement.before=key;}
+  }
+  function proseBox(node:Element,scope:Element,user:Element):Element{
+    let anchor=node;
+    // Never climb across another prose block, a tool slot, or the prompt.
+    while(anchor.parentElement&&anchor.parentElement!==scope&&scope.contains(anchor.parentElement)&&
+      afterUser(anchor.parentElement,user)&&anchor.parentElement.querySelectorAll(proseSelector).length===1&&
+      ![...anchor.parentElement.querySelectorAll('[data-response-body]')].some(body=>!body.contains(node))&&
+      !anchor.parentElement.querySelector('[data-equinox-activity-ui]'))anchor=anchor.parentElement;
     return anchor;
+  }
+  function historyAnchor(scope:Element,owner:string,user:Element,placement:Placement):{anchor:Element;before:boolean}|null {
+    const prose=proseOf(scope,owner,user);
+    const match=(key:string)=>{const nodes=prose.filter(node=>proseKeys(node).includes(key));return nodes.length===1?nodes[0]:null;};
+    const previous=placement.after?match(placement.after):null;
+    const next=placement.before?match(placement.before):null;
+    if(previous&&next&&!(previous.compareDocumentPosition(next)&Node.DOCUMENT_POSITION_FOLLOWING))return null;
+    if(previous)return {anchor:proseBox(previous,scope,user),before:false};
+    if(next)return {anchor:proseBox(next,scope,user),before:true};
+    if(placement.after!==null)return null;
+    // Only a call observed before ANY prose can use the first response branch.
+    const evidence=[...scope.querySelectorAll('[data-response-body],'+proseSelector)]
+      .find(node=>!node.closest('[data-equinox-activity-ui],[hidden],[aria-hidden="true"]')&&ownerOf(node)===owner&&afterUser(node,user));
+    return evidence?{anchor:proseBox(evidence,scope,user),before:true}:null;
   }
   function reconcileRetained() {
     for(const [key,e] of retained) {
@@ -198,6 +250,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
         if(e.body!==body){detach(e);e.body=body;}
         if(e.host&&!e.host.isConnected)body.append(e.host);
         body.setAttribute("data-equinox-native-run","");
+        if(e.placement){capturePlacement(e);record(e);}
         continue;
       }
       // Activity wrappers can split, disappear, or be recreated while the
@@ -208,18 +261,33 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       const scopes=[...document.querySelectorAll("[data-content-search-turn-key]")].filter(scope=>ownerOf(scope)===e.owner);
       const scope=scopes.length===1?scopes[0]:null;
       const user=scope?userOf(scope):null;
-      const anchor=scope&&user&&e.owner?historyAnchor(scope,e.owner,user):null;
-      const parent=anchor?.parentElement;
-      if(!scope||!user||!anchor||!parent){detach(e);continue;}
-      if(e.historySlot?.parentElement!==parent||!afterUser(e.historySlot,user)){
+      const position=scope&&user&&e.owner&&e.placement?historyAnchor(scope,e.owner,user,e.placement):null;
+      const anchor=position?.anchor,parent=anchor?.parentElement;
+      if(!scope||!user||!position||!anchor||!parent){detach(e);continue;}
+      const slotNode=e.historySlot;
+      const correctSide=slotNode&&Boolean((position.before?slotNode.compareDocumentPosition(anchor):anchor.compareDocumentPosition(slotNode))&Node.DOCUMENT_POSITION_FOLLOWING);
+      const between=slotNode&&proseOf(scope,e.owner!,user).some(node=>
+        !anchor.contains(node)&&!node.contains(anchor)&&Boolean((position.before?slotNode.compareDocumentPosition(node):anchor.compareDocumentPosition(node))&Node.DOCUMENT_POSITION_FOLLOWING)&&
+        Boolean((position.before?node.compareDocumentPosition(anchor):node.compareDocumentPosition(slotNode))&Node.DOCUMENT_POSITION_FOLLOWING));
+      if(slotNode?.parentElement!==parent||!afterUser(slotNode,user)||!correctSide||between){
         detach(e);
         const slot=document.createElement("div");
         slot.setAttribute("data-equinox-activity-ui", "");
         slot.setAttribute("data-equinox-native-run", "");
-        parent.insertBefore(slot,anchor);
+        let next:Node|null=position.before?anchor:anchor.nextSibling;
+        // Same-message commands remain in their observed order. Never skip
+        // an intervening provider prose node to join a different group.
+        if(!position.before)while(next instanceof Element&&next.hasAttribute("data-equinox-activity-ui")){
+          const sibling=[...retained.values()].find(item=>item.historySlot===next);
+          if(!sibling||sibling.owner!==e.owner||sibling.placement?.after!==e.placement?.after||
+             (sibling.placement?.order??0)>(e.placement?.order??0))break;
+          next=next.nextSibling;
+        }
+        parent.insertBefore(slot,next);
         e.historySlot=slot;e.body=slot;
       }
       if(e.host&&!e.host.isConnected)e.historySlot!.append(e.host);
+      capturePlacement(e);record(e);
     }
   }
   function reconcileGroups() {
@@ -320,6 +388,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     const command=str(d.command,12000);
     if(d.operation==="terminal_exec"&&!command)return;
     e.owner ??= ownerOf(e.body,true);
+    capturePlacement(e);
     const data={operation:d.operation as string,state:d.state as string,command,stdout:str(d.stdout,24000),stderr:str(d.stderr,24000),
       result:str(d.result,24000),error:str(d.error,24000),truncated:d.truncated===true,
       exit:Number.isSafeInteger(d.exitCode)?Number(d.exitCode):null,
@@ -423,6 +492,8 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     for(const raw of input){
       if(!raw||typeof raw.owner!=="string"||typeof raw.id!=="string"||typeof raw.signature!=="string")continue;
       const e:Presentation={body:document.createElement("div"),owner:raw.owner,id:raw.id,fromDisk:true};
+      const p=raw.placement;
+      if(p&&(p.after===null||validAnchor(p.after))&&(p.before===undefined||validAnchor(p.before))&&Number.isSafeInteger(p.order)&&p.order>0)e.placement={after:p.after,order:p.order,...(p.before?{before:p.before}:{})};
       const key=keyOf(e);
       if(!key||retained.has(key)||[...entries.values()].some(x=>keyOf(x)===key&&x.row))continue;
       try{
@@ -448,7 +519,8 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     for(const e of entries.values()) {
       if(!valid(e)){forget(e);changed=true;}
       else {
-        if(!e.owner&&e.signature){e.owner=ownerOf(e.body,true);if(e.owner)record(e);}
+        if(!e.owner&&e.signature)e.owner=ownerOf(e.body,true);
+        if(e.owner&&e.signature){capturePlacement(e);record(e);}
         // A provider reconciliation may remove our presentation without
         // unmounting the verified original iframe. Restore that same row.
         if(e.host&&e.row&&!e.host.isConnected){e.body.append(e.host);e.body.setAttribute("data-equinox-native-run", "");changed=true;}
@@ -528,6 +600,6 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   },inspect:()=>({frames,candidates,requests,replies,accepted})};
   window.addEventListener("message",onMessage);
   window.addEventListener("load",onLoad,true);
-  observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-response-body","data-mcp-app-portal-target","data-mcp-app-origin-generated","data-spacing","data-turn-key","data-content-search-turn-key","data-chatgpt-conversation-selection-target","data-chatgpt-search-message-ids","data-chatgpt-search-unit-key"]});
+  observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-response-body","data-mcp-app-portal-target","data-mcp-app-origin-generated","data-spacing","data-turn-key","data-content-search-turn-key","data-chatgpt-conversation-selection-target","data-chatgpt-search-message-ids","data-chatgpt-search-unit-key","data-equinox-progress-id","data-markdown-text-style"]});
   scan();
 }

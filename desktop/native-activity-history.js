@@ -12,7 +12,7 @@ function validated(pathname, input) {
     const route = routePattern.exec(pathname);
     if (!route || !input || typeof input !== "object" || Array.isArray(input))
         return null;
-    const { owner, id, signature } = input;
+    const { owner, id, signature, placement } = input;
     if (typeof owner !== "string" || owner.length > 1000 || typeof id !== "string" || !id || id.length > 200 ||
         /[\x00-\x1f\x7f]/u.test(id) || typeof signature !== "string" || Buffer.byteLength(signature, "utf8") > 300_000)
         return null;
@@ -29,7 +29,14 @@ function validated(pathname, input) {
             !(d.exit === null || Number.isSafeInteger(d.exit)) ||
             !(d.duration === null || (typeof d.duration === "number" && Number.isFinite(d.duration) && d.duration >= 0)))
             return null;
-        return { owner, id, signature: JSON.stringify({ operation: d.operation, state: d.state, command: d.command,
+        const anchor = (value) => typeof value === "string" && /^(?:progress|body|selection):[A-Za-z0-9_-]{1,200}$/u.test(value);
+        let position;
+        if (placement && typeof placement === "object" && !Array.isArray(placement)) {
+            const p = placement;
+            if ((p.after === null || anchor(p.after)) && (p.before === undefined || anchor(p.before)) && Number.isSafeInteger(p.order) && Number(p.order) > 0)
+                position = { after: p.after, order: Number(p.order), ...(p.before !== undefined ? { before: p.before } : {}) };
+        }
+        return { owner, id, ...(position ? { placement: position } : {}), signature: JSON.stringify({ operation: d.operation, state: d.state, command: d.command,
                 stdout: d.stdout, stderr: d.stderr, result: d.result, error: d.error, truncated: d.truncated, exit: d.exit, duration: d.duration,
                 ...(typeof d.processId === "string" && /^proc-[a-zA-Z0-9_-]{6,80}$/u.test(d.processId) ? { processId: d.processId } : {}) }) };
     }
@@ -182,7 +189,7 @@ export function createNativeActivityHistory(directory, initialEnabled) {
             pathname = pathname.replace(/\/+$/u, "");
             if (!enabled || failed || !routePattern.test(pathname))
                 return [];
-            return currentRecords().filter(x => x.pathname === pathname).map(({ owner, id, signature }) => ({ owner, id, signature }));
+            return currentRecords().filter(x => x.pathname === pathname).map(({ owner, id, signature, placement }) => ({ owner, id, signature, ...(placement ? { placement } : {}) }));
         },
         merge(pathname, input, expectedEpoch) {
             pathname = pathname.replace(/\/+$/u, "");
@@ -203,10 +210,13 @@ export function createNativeActivityHistory(directory, initialEnabled) {
                         continue;
                     validCount = Math.min(10000, validCount + 1);
                     const previous = records.find(x => x.pathname === pathname && x.owner === item.owner && x.id === item.id);
-                    if (previous?.signature === item.signature)
+                    if (previous?.signature === item.signature && JSON.stringify(previous.placement) === JSON.stringify(item.placement ?? previous.placement))
                         continue;
-                    if (previous)
+                    if (previous) {
                         previous.signature = item.signature;
+                        if (item.placement)
+                            previous.placement = item.placement;
+                    }
                     else
                         records.push({ ...item, pathname, at: Date.now() });
                     changed = true;
