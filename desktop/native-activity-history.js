@@ -29,12 +29,12 @@ function validated(pathname, input) {
             !(d.exit === null || Number.isSafeInteger(d.exit)) ||
             !(d.duration === null || (typeof d.duration === "number" && Number.isFinite(d.duration) && d.duration >= 0)))
             return null;
-        const anchor = (value) => typeof value === "string" && /^(?:progress|body|selection):[A-Za-z0-9_-]{1,200}$/u.test(value);
+        const anchor = (value) => typeof value === "string" && /^(?:progress|body|selection|prose):[A-Za-z0-9_-]{1,200}$/u.test(value);
         let position;
         if (placement && typeof placement === "object" && !Array.isArray(placement)) {
             const p = placement;
             if ((p.after === null || anchor(p.after)) && (p.before === undefined || anchor(p.before)) && Number.isSafeInteger(p.order) && Number(p.order) > 0)
-                position = { after: p.after, order: Number(p.order), ...(p.before !== undefined ? { before: p.before } : {}) };
+                position = { after: p.after, order: Number(p.order), ...(p.before !== undefined ? { before: p.before } : {}), ...(p.observed === true ? { observed: true } : {}) };
         }
         return { owner, id, ...(position ? { placement: position } : {}), signature: JSON.stringify({ operation: d.operation, state: d.state, command: d.command,
                 stdout: d.stdout, stderr: d.stderr, result: d.result, error: d.error, truncated: d.truncated, exit: d.exit, duration: d.duration,
