@@ -25,8 +25,12 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   const sameRoute = () => location.origin + normalizePath(location.pathname) === route;
   let language=update.language;
   let recording=update.recording===true;
-  type Placement={after:string|null;before?:string;order:number};
+  type Placement={after:string|null;before?:string;order:number;observed?:true};
   let placementOrder=Date.now()*1000;
+  const lastProse=new Map<string,{key:string;node:Element}>();
+  const seenProse=new Set<string>();
+  const manualDisclosures=new Set<string>();
+  const openedDisclosures=new WeakMap<Element,number>();
   const pending=new Map<string,{owner:string;id:string;signature:string;placement?:Placement}>();
   const tr = (en: string, turkish: string) => language === "tr" ? turkish : en;
   const selector = "[data-response-body] > [data-mcp-app-portal-target] iframe";
@@ -174,24 +178,57 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     return users?.length===1?users[0]!:null;
   }
   const proseSelector='[data-markdown-text-style="assistant-message"]';
-  const validAnchor=(value:unknown):value is string=>typeof value==="string"&&/^(?:progress|body|selection):[A-Za-z0-9_-]{1,200}$/u.test(value);
+  const validAnchor=(value:unknown):value is string=>typeof value==="string"&&/^(?:progress|body|selection|prose):[A-Za-z0-9_-]{1,200}$/u.test(value);
   const keyPart=(prefix:string,value:string|null|undefined)=>value&&validAnchor(prefix+":"+value)?prefix+":"+value:null;
+  function visibleProse(node:Element):boolean {
+    return node.getClientRects().length>0&&!node.closest('[hidden],[aria-hidden="true"],[inert]')&&getComputedStyle(node).visibility==="visible";
+  }
   function proseOf(scope:Element,owner:string,user:Element):Element[]{
     return [...scope.querySelectorAll(proseSelector)].filter(node=>
-      !node.parentElement?.closest(proseSelector)&&!node.closest('[data-equinox-activity-ui],[hidden],[aria-hidden="true"],[data-response-body] [data-mcp-app-portal-target],[class~="group/activity-header"]')&&
-      ownerOf(node)===owner&&afterUser(node,user)&&Boolean(node.textContent?.trim()));
+      !node.parentElement?.closest(proseSelector)&&!node.closest('[data-equinox-activity-ui],[data-response-body] [data-mcp-app-portal-target],[class~="group/activity-header"]')&&
+      ownerOf(node)===owner&&afterUser(node,user)&&visibleProse(node)&&Boolean(node.textContent?.trim()));
+  }
+  const singleProse=(node:Element|null)=>node&&(node.matches(proseSelector)?1:node.querySelectorAll(proseSelector).length)===1;
+  function proseFingerprint(node:Element):string|null {
+    // A local presentation anchor, not an authentication or content key.
+    // Only fingerprint text already painted as public assistant prose.
+    if(!visibleProse(node))return null;
+    const text=(node as HTMLElement).innerText?.replace(/\s+/gu," ").trim();
+    if(!text||text.length>12000)return null;
+    let a=2166136261,b=5381;
+    for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);a=Math.imul(a^c,16777619);b=Math.imul(b,33)^c;}
+    return "prose:"+text.length+"_"+(a>>>0).toString(16)+"_"+(b>>>0).toString(16);
   }
   function proseKeys(node:Element):string[] {
-    const progress=node.closest('[data-spacing="activity"]')?keyPart("progress",node.getAttribute("data-equinox-progress-id")??node.getAttribute("data-equinox-retained-progress")):null;
+    const progress=keyPart("progress",node.getAttribute("data-equinox-progress-id")??node.getAttribute("data-equinox-retained-progress"));
     const selection=node.closest('[data-chatgpt-selection-message-id]');
     const selected=keyPart("selection",selection?.getAttribute("data-chatgpt-selection-message-id"));
     const body=node.closest('[data-response-body]');
-    return [progress,selection?.querySelectorAll(proseSelector).length===1?selected:null,
-      body?.querySelectorAll(proseSelector).length===1?keyPart("body",body.getAttribute("data-response-body")):null].filter((value):value is string=>value!==null);
+    return [progress,singleProse(selection)?selected:null,
+      singleProse(body)?keyPart("body",body?.getAttribute("data-response-body")):null,proseFingerprint(node)].filter((value):value is string=>value!==null);
   }
   const proseKey=(node:Element)=>proseKeys(node)[0]??null;
-  // Capture the exact neighboring prose while the verified original call
-  // is still mounted. Never infer a position from a turn-wide timestamp.
+  // Remember the last actually painted prose even if the provider closes its
+  // earlier activity disclosure before the next invocation frame mounts.
+  function observeProse(){
+    for(const scope of [...document.querySelectorAll('[data-content-search-turn-key]')].slice(-2)){
+      const owner=ownerOf(scope),user=userOf(scope);
+      if(!owner||!user)continue;
+      for(const node of proseOf(scope,owner,user)){
+        const keys=proseKeys(node),key=keys[0];
+        if(!key)continue;
+        const prior=lastProse.get(owner);
+        const known=keys.some(k=>seenProse.has(JSON.stringify([owner,k])));
+        for(const k of keys)seenProse.add(JSON.stringify([owner,k]));
+        if(!known)lastProse.set(owner,{key,node});
+        else if(prior&&keys.includes(prior.key))lastProse.set(owner,{key:prior.key,node});
+      }
+    }
+    while(lastProse.size>240){const first=lastProse.keys().next().value;if(first===undefined)break;lastProse.delete(first);}
+    while(seenProse.size>1600){const first=seenProse.values().next().value;if(first===undefined)break;seenProse.delete(first);}
+  }
+  // Capture at frame discovery, before the result or a new message can
+  // replace the provider slot. The verified handshake still gates storage.
   function capturePlacement(e:Presentation){
     if(!e.owner||!e.body.isConnected||ownerOf(e.body)!==e.owner)return;
     const scope=e.body.closest('[data-content-search-turn-key]'),user=userOf(e.body);
@@ -200,18 +237,49 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     const previous=prose.filter(node=>Boolean(node.compareDocumentPosition(e.body)&Node.DOCUMENT_POSITION_FOLLOWING)&&!node.contains(e.body)&&!e.body.contains(node)).at(-1);
     const next=prose.find(node=>Boolean(e.body.compareDocumentPosition(node)&Node.DOCUMENT_POSITION_FOLLOWING)&&!e.body.contains(node)&&!node.contains(e.body));
     if(!e.placement){
-      const after=previous?proseKey(previous):null;
-      // A visible preceding message with no stable identity is not the start.
+      const remembered=lastProse.get(e.owner);
+      const rememberedBefore=remembered&&(!remembered.node.isConnected||!visibleProse(remembered.node)||
+        (!remembered.node.contains(e.body)&&Boolean(remembered.node.compareDocumentPosition(e.body)&Node.DOCUMENT_POSITION_FOLLOWING)));
+      const after=previous?proseKey(previous):rememberedBefore?remembered!.key:null;
       if(previous&&!after)return;
-      e.placement={after,order:++placementOrder};
+      e.placement={after,order:++placementOrder,observed:true};
     }
     if(next&&!e.placement.before){const key=proseKey(next);if(key)e.placement.before=key;}
+  }
+  const workedButton=(node:Element)=>node.matches('button,[role="button"]')&&
+    /^Worked(?: for [^\n]{1,60})?$/u.test((node.getAttribute("aria-label")??node.textContent??"").trim());
+  function onDisclosureClick(event:MouseEvent){
+    if(!event.isTrusted||!(event.target instanceof Element))return;
+    const button=event.target.closest('button,[role="button"]');
+    if(!button||!workedButton(button))return;
+    const owner=ownerOf(button);if(owner)manualDisclosures.add(owner);
+  }
+  // The provider's ordinary public activity disclosure is kept open during
+  // a live turn so its own chronological prose anchors remain mounted.
+  // Explicit user disclosure choices always take precedence.
+  function keepLiveDisclosure(){
+    if(!document.querySelector('form[data-chatgpt-composer] :is([data-testid="stop-button"],[aria-label="Stop"],[aria-label="Stop generating"],[aria-label="Stop streaming"])'))return;
+    const scopes=[...document.querySelectorAll('[data-content-search-turn-key]')];
+    const scope=scopes.at(-1),owner=scope?ownerOf(scope):null;
+    if(!scope||!owner||manualDisclosures.has(owner)||![...entries.values(),...retained.values()].some(e=>e.owner===owner&&e.signature))return;
+    const user=userOf(scope),remembered=lastProse.get(owner);
+    const missing=Boolean(user&&remembered&&!proseOf(scope,owner,user).some(node=>proseKeys(node).includes(remembered.key)));
+    for(const button of scope.querySelectorAll<HTMLElement>('button,[role="button"]')){
+      if(!workedButton(button)||!visibleProse(button)||openedDisclosures.get(button)===accepted)continue;
+      const expanded=button.getAttribute("aria-expanded"),state=button.getAttribute("data-state");
+      if(expanded==="true"||state==="open"||(expanded!=="false"&&state!=="closed"&&!missing))continue;
+      // Older disclosures lack a state attribute. Only try that real
+      // control once when a previously painted prose anchor disappeared.
+      if(expanded===null&&state===null&&openedDisclosures.has(button))continue;
+      openedDisclosures.set(button,accepted);button.click();
+    }
   }
   function proseBox(node:Element,scope:Element,user:Element):Element{
     let anchor=node;
     // Never climb across another prose block, a tool slot, or the prompt.
     while(anchor.parentElement&&anchor.parentElement!==scope&&scope.contains(anchor.parentElement)&&
-      afterUser(anchor.parentElement,user)&&anchor.parentElement.querySelectorAll(proseSelector).length===1&&
+      afterUser(anchor.parentElement,user)&&!anchor.parentElement.matches('[data-spacing="activity"],[data-talvt-turn-state]')&&
+      anchor.parentElement.querySelectorAll(proseSelector).length===1&&
       ![...anchor.parentElement.querySelectorAll('[data-response-body]')].some(body=>!body.contains(node))&&
       !anchor.parentElement.querySelector('[data-equinox-activity-ui]'))anchor=anchor.parentElement;
     return anchor;
@@ -250,7 +318,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
         if(e.body!==body){detach(e);e.body=body;}
         if(e.host&&!e.host.isConnected)body.append(e.host);
         body.setAttribute("data-equinox-native-run","");
-        if(e.placement){capturePlacement(e);record(e);}
+        if(e.placement)record(e);
         continue;
       }
       // Activity wrappers can split, disappear, or be recreated while the
@@ -261,7 +329,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       const scopes=[...document.querySelectorAll("[data-content-search-turn-key]")].filter(scope=>ownerOf(scope)===e.owner);
       const scope=scopes.length===1?scopes[0]:null;
       const user=scope?userOf(scope):null;
-      const position=scope&&user&&e.owner&&e.placement?historyAnchor(scope,e.owner,user,e.placement):null;
+      const position=scope&&user&&e.owner&&e.placement&&(e.placement.observed||e.placement.after!==null)?historyAnchor(scope,e.owner,user,e.placement):null;
       const anchor=position?.anchor,parent=anchor?.parentElement;
       if(!scope||!user||!position||!anchor||!parent){detach(e);continue;}
       const slotNode=e.historySlot;
@@ -287,7 +355,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
         e.historySlot=slot;e.body=slot;
       }
       if(e.host&&!e.host.isConnected)e.historySlot!.append(e.host);
-      capturePlacement(e);record(e);
+      record(e);
     }
   }
   function reconcileGroups() {
@@ -493,7 +561,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       if(!raw||typeof raw.owner!=="string"||typeof raw.id!=="string"||typeof raw.signature!=="string")continue;
       const e:Presentation={body:document.createElement("div"),owner:raw.owner,id:raw.id,fromDisk:true};
       const p=raw.placement;
-      if(p&&(p.after===null||validAnchor(p.after))&&(p.before===undefined||validAnchor(p.before))&&Number.isSafeInteger(p.order)&&p.order>0)e.placement={after:p.after,order:p.order,...(p.before?{before:p.before}:{})};
+      if(p&&(p.after===null||validAnchor(p.after))&&(p.before===undefined||validAnchor(p.before))&&Number.isSafeInteger(p.order)&&p.order>0)e.placement={after:p.after,order:p.order,...(p.before?{before:p.before}:{}),...(p.observed===true?{observed:true as const}:{})};
       const key=keyOf(e);
       if(!key||retained.has(key)||[...entries.values()].some(x=>keyOf(x)===key&&x.row))continue;
       try{
@@ -516,6 +584,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     if(disposed)return;
     if(!sameRoute()){dispose();return;}
     let changed=false;
+    observeProse();
     for(const e of entries.values()) {
       if(!valid(e)){forget(e);changed=true;}
       else {
@@ -540,10 +609,12 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       const e:Entry={frame,body,portal,id,owner:ownerOf(body),src:frame.src,origin,nonce:crypto.randomUUID(),timers:[]};
       candidates=Math.min(10000,candidates+1);
       entries.set(frame,e);
+      capturePlacement(e);
       showLoading(e);
       request(e);
       for(const delay of [300,1200,4000,9000,16000])e.timers.push(window.setTimeout(()=>request(e),delay));
     }
+    keepLiveDisclosure();
     if(changed || retained.size) {
       reconcileRetained();
       reconcileGroups();
@@ -565,6 +636,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   });
   function onLoad(event: Event){if(event.target instanceof HTMLIFrameElement){const e=entries.get(event.target);if(e)request(e);else scan();}}
   function dispose(){if(disposed)return;disposed=true;observer.disconnect();if(scheduled)cancelAnimationFrame(scheduled);
+    document.removeEventListener("click",onDisclosureClick,true);
     window.removeEventListener("message",onMessage);window.removeEventListener("load",onLoad,true);
     for(const e of entries.values())forget(e,false);
     for(const e of retained.values())detach(e);
@@ -598,8 +670,9 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     schedule();
     return true;
   },inspect:()=>({frames,candidates,requests,replies,accepted})};
+  document.addEventListener("click",onDisclosureClick,true);
   window.addEventListener("message",onMessage);
   window.addEventListener("load",onLoad,true);
-  observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-response-body","data-mcp-app-portal-target","data-mcp-app-origin-generated","data-spacing","data-turn-key","data-content-search-turn-key","data-chatgpt-conversation-selection-target","data-chatgpt-search-message-ids","data-chatgpt-search-unit-key","data-equinox-progress-id","data-markdown-text-style"]});
+  observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:["src","data-response-body","data-mcp-app-portal-target","data-mcp-app-origin-generated","data-spacing","data-turn-key","data-content-search-turn-key","data-chatgpt-conversation-selection-target","data-chatgpt-search-message-ids","data-chatgpt-search-unit-key","data-equinox-progress-id","data-markdown-text-style","data-talvt-turn-state","aria-expanded","aria-hidden","hidden","data-state"]});
   scan();
 }

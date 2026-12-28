@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { isCanonicalPrivateDirectoryPath } from "./private-directory.js";
 
-export type ActivityPlacement = { after: string | null; before?: string; order: number };
+export type ActivityPlacement = { after: string | null; before?: string; order: number; observed?: true };
 export type ActivityHistoryItem = { owner: string; id: string; signature: string; placement?: ActivityPlacement };
 type Saved = ActivityHistoryItem & { pathname: string; at: number };
 const MAX_ITEMS = 240;
@@ -30,12 +30,12 @@ function validated(pathname: string, input: unknown): ActivityHistoryItem | null
       typeof d.truncated!=="boolean"||
       !(d.exit===null||Number.isSafeInteger(d.exit))||
       !(d.duration===null||(typeof d.duration==="number"&&Number.isFinite(d.duration)&&d.duration>=0)))return null;
-    const anchor=(value:unknown):value is string=>typeof value==="string"&&/^(?:progress|body|selection):[A-Za-z0-9_-]{1,200}$/u.test(value);
+    const anchor=(value:unknown):value is string=>typeof value==="string"&&/^(?:progress|body|selection|prose):[A-Za-z0-9_-]{1,200}$/u.test(value);
     let position:ActivityPlacement|undefined;
     if(placement&&typeof placement==="object"&&!Array.isArray(placement)){
       const p=placement as Record<string,unknown>;
       if((p.after===null||anchor(p.after))&&(p.before===undefined||anchor(p.before))&&Number.isSafeInteger(p.order)&&Number(p.order)>0)
-        position={after:p.after,order:Number(p.order),...(p.before!==undefined?{before:p.before}:{})};
+        position={after:p.after,order:Number(p.order),...(p.before!==undefined?{before:p.before}:{}),...(p.observed===true?{observed:true as const}:{})};
     }
     return {owner,id,...(position?{placement:position}:{}),signature:JSON.stringify({operation:d.operation,state:d.state,command:d.command,
       stdout:d.stdout,stderr:d.stderr,result:d.result,error:d.error,truncated:d.truncated,exit:d.exit,duration:d.duration,
