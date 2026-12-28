@@ -1,8 +1,8 @@
 /**
  * Presentation-only isolated-world bridge. Every row is anchored to the
  * original host-created invocation frame and response-body, never a runtime
- * log, inferred conversation, or reconstructed tool call. Only verified local
- * history projections may restore empty exact slots. No privileged IPC,
+ * log, inferred conversation, or reconstructed tool call. Verified history
+ * may restore exact slots or a separate row in an unambiguous owned activity stack. No privileged IPC,
  * arbitrary script, network request or tool execution.
  */
 export function decorateNativeToolActivity(update: {pathname: string; language: "en" | "tr"; recording?: boolean} | null, generation: number): void {
@@ -29,7 +29,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   const tr = (en: string, turkish: string) => language === "tr" ? turkish : en;
   const selector = "[data-response-body] > [data-mcp-app-portal-target] iframe";
   type Presentation = {body: Element; id: string; owner: string | null;
-    host?: HTMLDivElement; row?: HTMLDetailsElement; group?: HTMLButtonElement; operation?: string; status?: string; signature?: string; recordedSignature?:string; collapsedSlot?: Element; fromDisk?:boolean};
+    host?: HTMLDivElement; row?: HTMLDetailsElement; group?: HTMLButtonElement; operation?: string; status?: string; signature?: string; recordedSignature?:string; collapsedSlot?: Element; historySlot?: HTMLDivElement; fromDisk?:boolean};
   type Entry = Presentation & {frame: HTMLIFrameElement; portal: Element; src: string; origin: string; nonce: string; timers: number[]; loading?: HTMLDivElement; loadingTimer?: number};
   const entries = new Map<HTMLIFrameElement, Entry>();
   // Only data received from a verified live invocation is retained. Keep
@@ -38,17 +38,30 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   const retained = new Map<string, Presentation>();
   const completedProcesses=new Map<string,{state:"success"|"failed";exit:number|null}>();
   const processIdOf=(value:unknown)=>typeof value==="string"&&/^proc-[a-zA-Z0-9_-]{6,80}$/u.test(value)?value:"";
-  const ownerOf = (body: Element): string | null => {
+  // The provider may retain a local transcript UUID after assigning the canonical route.
+  // Bind that alias only from a verified live invocation with matching selection ownership.
+  const messageId=/^[a-f0-9-]{36}$/iu;
+  let localTranscript: string | null=null;
+  const ownerOf = (body: Element, admitLocal=false): string | null => {
     const turn=body.closest("[data-turn-key]");
     const scope=body.closest("[data-content-search-turn-key]");
     const transcript=body.closest("[data-chatgpt-conversation-selection-target]");
-    const conversation=transcript?.getAttribute("data-chatgpt-conversation-selection-target");
+    const conversation=/\/c\/([A-Za-z0-9-]{8,160})\/?$/u.exec(location.pathname)?.[1];
+    const transcriptId=transcript?.getAttribute("data-chatgpt-conversation-selection-target");
     const turnId=turn?.getAttribute("data-turn-key");
     const scopeId=scope?.getAttribute("data-content-search-turn-key");
     const users=turn?.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]');
     const userId=users?.length===1?users[0]?.getAttribute("data-chatgpt-search-message-ids"):null;
-    if(!conversation||!turnId||!scopeId||!userId||!turn?.contains(scope??null)||
-      !normalizePath(location.pathname).endsWith("/c/"+conversation)||turnId!==userId)return null;
+    if(!conversation||!transcript||!turnId||!scopeId||!userId||!turn?.contains(scope??null)||turnId!==userId)return null;
+    if(transcriptId!==conversation){
+      if(!messageId.test(conversation)||!transcriptId?.startsWith("local-chatgpt:")||!messageId.test(transcriptId.slice("local-chatgpt:".length))||
+        !messageId.test(turnId)||!messageId.test(scopeId)||
+        document.querySelectorAll("[data-chatgpt-conversation-selection-target]").length!==1||!transcript.contains(turn))return null;
+      const selections=turn.querySelectorAll("[data-chatgpt-selection-conversation-id]");
+      if(!selections.length||[...selections].some(node=>node.getAttribute("data-chatgpt-selection-conversation-id")!==transcriptId))return null;
+      if(localTranscript!==null&&localTranscript!==transcriptId)return null;
+      if(localTranscript===null){if(!admitLocal)return null;localTranscript=transcriptId;}
+    }
     return JSON.stringify([conversation,turnId,scopeId,userId]);
   };
   const keyOf = (e: Presentation) => e.owner ? JSON.stringify([e.owner,e.id]) : null;
@@ -116,6 +129,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     e.collapsedSlot?.removeAttribute("data-equinox-run-collapsed");
     delete e.collapsedSlot;
     e.body.removeAttribute("data-equinox-native-run");
+    e.historySlot?.remove();delete e.historySlot;
   };
   const forget = (e: Entry, keep = true) => {
     for (const timer of e.timers) window.clearTimeout(timer);
@@ -157,13 +171,38 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       const slots=[...document.querySelectorAll("[data-response-body]")].filter(body=>
         body.getAttribute("data-response-body")===e.id && ownerOf(body)===e.owner);
       const body=slots.length===1?slots[0]:null;
-      if(!body || body.querySelector("[data-mcp-app-portal-target],iframe") ||
-        [...body.childNodes].some(n=>n!==e.host&&(n.nodeType===Node.ELEMENT_NODE||Boolean(n.textContent?.trim())))) {
-        detach(e);continue;
+      const empty=body&&!body.querySelector("[data-mcp-app-portal-target],iframe")&&
+        ![...body.childNodes].some(n=>n!==e.host&&(n.nodeType===Node.ELEMENT_NODE||Boolean(n.textContent?.trim())));
+      if(empty) {
+        if(e.body!==body){detach(e);e.body=body;}
+        if(e.host&&!e.host.isConnected)body.append(e.host);
+        body.setAttribute("data-equinox-native-run","");
+        continue;
       }
-      if(e.body!==body) {detach(e);e.body=body;}
-      if(e.host&&!e.host.isConnected)body.append(e.host);
-      body.setAttribute("data-equinox-native-run","");
+      // Some streaming provider revisions remove the entire response slot,
+      // not just its frame. Keep a separate local history row in the exact
+      // verified turn/scope, never recreate a provider invocation or cover
+      // existing content. Ambiguous scopes or activity stacks fail closed.
+      if(slots.length>1||body?.querySelector("[data-mcp-app-portal-target],iframe")){detach(e);continue;}
+      const scopes=[...document.querySelectorAll("[data-content-search-turn-key]")].filter(scope=>ownerOf(scope)===e.owner);
+      const scope=scopes.length===1?scopes[0]:null;
+      const groups=scope?[...scope.querySelectorAll('[data-spacing="activity"]')].filter(group=>
+        ownerOf(group)===e.owner&&!group.parentElement?.closest('[data-spacing="activity"]')):[];
+      const group=groups.length===1?groups[0]:null;
+      if(!group){detach(e);continue;}
+      if(e.historySlot?.parentElement!==group){
+        detach(e);
+        const slot=document.createElement("div");
+        slot.setAttribute("data-equinox-activity-ui", "");
+        slot.setAttribute("data-equinox-native-run", "");
+        // Insert before the first current invocation in this stack. Local
+        // history is a distinct presentation, not a claimed provider slot.
+        const anchor=[...group.children].find(child=>!child.hasAttribute("data-equinox-activity-ui")&&
+          (child.matches("[data-response-body]")||child.querySelector("[data-response-body]")));
+        group.insertBefore(slot,anchor??null);
+        e.historySlot=slot;e.body=slot;
+      }
+      if(e.host&&!e.host.isConnected)e.historySlot!.append(e.host);
     }
   }
   function reconcileGroups() {
@@ -255,13 +294,13 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
         (event.origin===x.origin||(source!==x.frame.contentWindow&&event.origin==="null"));
     });
     if(!e||!valid(e))return;
-    e.owner ??= ownerOf(e.body);
     const d=event.data.data;
     if(!d||typeof d.operation!=="string"||!/^[a-z][a-z0-9_]{0,159}$/.test(d.operation)||
       !["running","success","complete","failed","cancelled","background"].includes(d.state))return;
     const str=(v:unknown,n:number)=>typeof v==="string"?v.slice(0,n):"";
     const command=str(d.command,12000);
     if(d.operation==="terminal_exec"&&!command)return;
+    e.owner ??= ownerOf(e.body,true);
     const data={operation:d.operation as string,state:d.state as string,command,stdout:str(d.stdout,24000),stderr:str(d.stderr,24000),
       result:str(d.result,24000),error:str(d.error,24000),truncated:d.truncated===true,
       exit:Number.isSafeInteger(d.exitCode)?Number(d.exitCode):null,
@@ -389,7 +428,12 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     let changed=false;
     for(const e of entries.values()) {
       if(!valid(e)){forget(e);changed=true;}
-      else if(!e.owner){e.owner=ownerOf(e.body);if(e.owner)record(e);}
+      else {
+        if(!e.owner&&e.signature){e.owner=ownerOf(e.body,true);if(e.owner)record(e);}
+        // A provider reconciliation may remove our presentation without
+        // unmounting the verified original iframe. Restore that same row.
+        if(e.host&&e.row&&!e.host.isConnected){e.body.append(e.host);e.body.setAttribute("data-equinox-native-run", "");changed=true;}
+      }
     }
     const mounted=Array.from(document.querySelectorAll<HTMLIFrameElement>(selector)).slice(-120);
     frames=Math.max(frames,mounted.length);
