@@ -14,6 +14,64 @@
     const messageId = /^[a-f0-9-]{36}$/iu;
     const publicIds = new Map();
     let sequence = 0, scanPending = false, flushTimer = 0;
+    const streamOrder = new Map();
+    let streamClock = Date.now() * 1000;
+    function observeOrder(message, state) {
+        const id = message?.id, role = message?.author?.role, channel = message?.channel ?? message?.metadata?.message_channel;
+        if (!document.documentElement?.hasAttribute("data-equinox-workspace") || typeof id !== "string" || !messageId.test(id) || state.path !== location.pathname || !state.path.match(/\/c\/[a-f0-9-]{36}\/?$/iu))
+            return;
+        if (isPublicProgress(message) || (role === "assistant" && channel === "final" && (message.recipient === undefined || message.recipient === "all") &&
+            message.content?.content_type === "text" && message.metadata?.is_hidden !== true && message.metadata?.is_visually_hidden !== true)) {
+            if (!state.seenPublic.has(id)) {
+                state.lastPublic = id;
+                state.seenPublic.add(id);
+                if (state.seenPublic.size > 320) {
+                    const first = state.seenPublic.values().next().value;
+                    if (first !== undefined)
+                        state.seenPublic.delete(first);
+                }
+            }
+            return;
+        }
+        // Only tool response identities (and explicitly addressed commentary
+        // invocations). No contents, arguments or hidden analysis are retained.
+        if (!state.lastPublic || revoked.has(state.lastPublic) ||
+            !(role === "tool" || (role === "assistant" && channel === "commentary" && typeof message.recipient === "string" && message.recipient !== "all")))
+            return;
+        // A tool role is not assistant analysis; even then only its opaque ID
+        // is retained in memory and only a matching rendered slot can use it.
+        if (!streamOrder.has(id)) {
+            streamClock = Math.max(streamClock + 1, Date.now() * 1000);
+            streamOrder.set(id, { path: state.path, after: state.lastPublic, order: streamClock });
+        }
+        while (streamOrder.size > 320) {
+            const key = streamOrder.keys().next().value;
+            if (key === undefined)
+                break;
+            streamOrder.delete(key);
+        }
+        scheduleProgress();
+    }
+    // No message metadata leaves this page except on a matching rendered MCP
+    // resource slot. The isolated native bridge independently verifies the
+    // exact owner, invocation frame, origin and nonce before using placement.
+    function stampStreamOrder() {
+        if (!document.documentElement?.hasAttribute("data-equinox-workspace"))
+            return;
+        for (const body of document.querySelectorAll('[data-response-body]:has(> [data-mcp-app-portal-target] iframe)')) {
+            const id = body.getAttribute("data-response-body"), position = id ? streamOrder.get(id) : undefined;
+            if (!position || position.path !== location.pathname || revoked.has(position.after))
+                continue;
+            const owner = ownerOf(body);
+            if (!owner)
+                continue;
+            const matches = [...saved.values()].filter(row => row.owner === owner && row.providerId === position.after);
+            const progress = matches.length === 1 ? matches[0].id : undefined;
+            const value = JSON.stringify({ owner, after: position.after, order: position.order, ...(progress ? { progress } : {}) });
+            if (body.getAttribute("data-equinox-stream-position") !== value)
+                body.setAttribute("data-equinox-stream-position", value);
+        }
+    }
     const pending = new Map();
     const revoked = new Map();
     function mergeRevocations() {
@@ -225,7 +283,9 @@
                 const compatible = (r) => r.owner === owner && !used.has(keyOf(r)) &&
                     (!providerId || !r.providerId || providerId === r.providerId);
                 let old = saved.get(nodeRows.get(node) ?? "");
-                if (old && !compatible(old))
+                if (old && (!compatible(old) || (!(providerId && old.providerId === providerId) &&
+                    normalized(old.text) !== normalized(text) && !(normalized(text).length >= 12 &&
+                    (normalized(old.text).startsWith(normalized(text)) || normalized(text).startsWith(normalized(old.text)))))))
                     old = undefined;
                 old ??= rows.find(r => compatible(r) && providerId !== undefined && r.providerId === providerId);
                 old ??= rows.find(r => compatible(r) && normalized(r.text) === normalized(text));
@@ -248,6 +308,10 @@
                 // progress message without copying its text into command history.
                 if (node.getAttribute("data-equinox-progress-id") !== item.id)
                     node.setAttribute("data-equinox-progress-id", item.id);
+                if (item.providerId && node.getAttribute("data-equinox-public-message-id") !== item.providerId)
+                    node.setAttribute("data-equinox-public-message-id", item.providerId);
+                else if (!item.providerId)
+                    node.removeAttribute("data-equinox-public-message-id");
                 if (old?.text === item.text && old.providerId === item.providerId)
                     continue;
                 saved.set(key, item);
@@ -295,6 +359,8 @@
                 cursor = index + 1;
                 const node = originals[index];
                 node.setAttribute("data-equinox-progress-id", r.id);
+                if (r.providerId)
+                    node.setAttribute("data-equinox-public-message-id", r.providerId);
                 return node;
             });
             // If the provider changed the order or text, do not duplicate a
@@ -316,6 +382,8 @@
                 row.setAttribute("data-markdown-text-style", "assistant-message");
                 row.setAttribute("data-equinox-retained-progress", r.id);
                 row.setAttribute("data-equinox-progress-id", r.id);
+                if (r.providerId)
+                    row.setAttribute("data-equinox-public-message-id", r.providerId);
                 row.title = "Previously displayed progress";
                 row.style.whiteSpace = "pre-wrap";
                 row.style.overflowWrap = "anywhere";
@@ -341,6 +409,7 @@
             captureProgress();
             if (saved.size || restored.size)
                 restoreProgress();
+            stampStreamOrder();
             // Numeric diagnostics only, never message text or identifiers.
             const counts = JSON.stringify([publicIds.size, saved.size, document.querySelectorAll(retainedSelector).length]);
             if (document.documentElement?.getAttribute("data-equinox-progress-counts") !== counts)
@@ -360,7 +429,7 @@
             scheduleProgress();
     });
     progressObserver.observe(document, { subtree: true, childList: true, characterData: true, attributes: true,
-        attributeFilter: ["data-chatgpt-search-message-ids", "data-turn-key", "data-content-search-turn-key", "data-chatgpt-conversation-selection-target", "data-chatgpt-selection-conversation-id", "data-chatgpt-selection-message-id", "data-talvt-turn-state", "data-spacing", "data-markdown-text-style", "aria-expanded", "aria-hidden", "hidden"] });
+        attributeFilter: ["data-chatgpt-search-message-ids", "data-turn-key", "data-content-search-turn-key", "data-chatgpt-conversation-selection-target", "data-chatgpt-selection-conversation-id", "data-chatgpt-selection-message-id", "data-talvt-turn-state", "data-spacing", "data-markdown-text-style", "data-response-body", "data-mcp-app-portal-target", "aria-expanded", "aria-hidden", "hidden"] });
     window.addEventListener("pagehide", flush);
     window.addEventListener("storage", event => {
         if (event.key !== STORAGE_KEY && event.key !== REVOKED_KEY && event.key !== null)
@@ -426,6 +495,7 @@
                 return;
             // Each full message establishes the recipient and channel for later
             // /message/metadata patches in this same SSE response.
+            observeOrder(message, state);
             state.currentPublicProgress = isPublicProgress(message);
             state.currentPublicId = state.currentPublicProgress && message.recipient === "all" ? message.id : null;
             if (state.currentPublicId)
@@ -437,9 +507,9 @@
             message.metadata.is_visually_hidden_from_conversation = false;
             changed = true;
         };
-        reveal(payload.message);
+        reveal(payload.message ?? (payload.author ? payload : undefined));
         if (payload.v && typeof payload.v === "object" && !Array.isArray(payload.v)) {
-            reveal(payload.v.message);
+            reveal(payload.v.message ?? (payload.v.author ? payload.v : undefined));
         }
         if (Array.isArray(payload.v)) {
             for (const op of payload.v) {
@@ -550,7 +620,7 @@
             !/^text\/event-stream(?:\s*;|\s*$)/iu.test(response.headers.get("content-type") || ""))
             return response;
         const decoder = new TextDecoder();
-        const state = { currentPublicProgress: false, currentPublicId: null };
+        const state = { currentPublicProgress: false, currentPublicId: null, path: location.pathname, lastPublic: null, seenPublic: new Set() };
         let pending = "";
         let passthrough = false;
         const stream = response.body.pipeThrough(new TransformStream({

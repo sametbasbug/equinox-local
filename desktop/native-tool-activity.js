@@ -242,11 +242,12 @@ export function decorateNativeToolActivity(update, generation) {
     }
     function proseKeys(node) {
         const progress = keyPart("progress", node.getAttribute("data-equinox-progress-id") ?? node.getAttribute("data-equinox-retained-progress"));
+        const publicId = keyPart("selection", node.getAttribute("data-equinox-public-message-id"));
         const selection = node.closest('[data-chatgpt-selection-message-id]');
         const selected = keyPart("selection", selection?.getAttribute("data-chatgpt-selection-message-id"));
         const body = node.closest('[data-response-body]');
-        return [progress, singleProse(selection) ? selected : null,
-            singleProse(body) ? keyPart("body", body?.getAttribute("data-response-body")) : null, proseFingerprint(node)].filter((value) => value !== null);
+        return uniqueKeys([progress, publicId, singleProse(selection) ? selected : null,
+            singleProse(body) ? keyPart("body", body?.getAttribute("data-response-body")) : null, proseFingerprint(node)].filter((value) => value !== null));
     }
     const uniqueKeys = (keys) => [...new Set(keys)].filter(validAnchor).slice(0, 6);
     const anchorKeys = (key, aliases) => key ? uniqueKeys([key, ...(aliases ?? [])]) : [];
@@ -301,12 +302,39 @@ export function decorateNativeToolActivity(update, generation) {
     function capturePlacement(e) {
         if (!e.owner || !e.body.isConnected || ownerOf(e.body) !== e.owner)
             return;
+        // Stream metadata is presentation-only and can be used only after the
+        // exact native invocation has been verified. A public predecessor must
+        // resolve inside the same owned scope before a row can move.
+        if (e.signature) {
+            try {
+                const raw = e.body.getAttribute("data-equinox-stream-position");
+                if (raw && raw.length < 600) {
+                    const value = JSON.parse(raw), owner = JSON.parse(e.owner);
+                    const after = keyPart("selection", value.after), bodyAlias = keyPart("body", value.after);
+                    if (value.owner === JSON.stringify(owner.slice(0, 3)) && after && bodyAlias && messageId.test(value.after) && Number.isSafeInteger(value.order) && value.order > 0) {
+                        const progressAlias = typeof value.progress === "string" && messageId.test(value.progress) ? keyPart("progress", value.progress) : null;
+                        const aliases = progressAlias ? [bodyAlias, progressAlias] : [bodyAlias];
+                        if (!e.placement?.stream || e.placement.after !== after)
+                            e.placement = { after, afterAliases: aliases, order: value.order, observed: true, stream: true };
+                        else
+                            e.placement.afterAliases = uniqueKeys([...aliases, ...(e.placement.afterAliases ?? [])]);
+                    }
+                }
+            }
+            catch { /* malformed or stale presentation metadata */ }
+        }
         const scope = e.body.closest('[data-content-search-turn-key]'), user = userOf(e.body);
         if (!scope || !user || !afterUser(e.body, user))
             return;
         const prose = proseOf(scope, e.owner, user);
         const previous = prose.filter(node => Boolean(node.compareDocumentPosition(e.body) & Node.DOCUMENT_POSITION_FOLLOWING) && !node.contains(e.body) && !e.body.contains(node)).at(-1);
         const next = prose.find(node => Boolean(e.body.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) && !e.body.contains(node) && !node.contains(e.body));
+        if (e.placement?.stream) {
+            const node = resolveProse(prose, anchorKeys(e.placement.after, e.placement.afterAliases));
+            if (node)
+                e.placement.afterAliases = uniqueKeys([...proseKeys(node), ...anchorKeys(e.placement.after, e.placement.afterAliases)].filter(key => key !== e.placement.after));
+            return;
+        }
         if (!e.placement) {
             const remembered = lastProse.get(e.owner);
             const rememberedBefore = remembered && (!remembered.node.isConnected || !visibleProse(remembered.node) ||
@@ -346,7 +374,14 @@ export function decorateNativeToolActivity(update, generation) {
     // a live turn so its own chronological prose anchors remain mounted.
     // Explicit user disclosure choices always take precedence.
     function keepLiveDisclosure() {
-        if (!document.querySelector('form[data-chatgpt-composer] :is([data-testid="stop-button"],[aria-label="Stop"],[aria-label="Stop generating"],[aria-label="Stop streaming"])'))
+        const generating = [...document.querySelectorAll('form[data-chatgpt-composer] button,button[data-testid="stop-button"],button[data-testid="stop-generating-button"]')].some(button => {
+            if (!visibleProse(button))
+                return false;
+            const labelledBy = (button.getAttribute("aria-labelledby") ?? "").split(/\s+/u).filter(Boolean).map(id => document.getElementById(id)?.textContent ?? "").join(" ");
+            const label = (button.getAttribute("aria-label") || labelledBy || button.getAttribute("title") || button.textContent || "").trim();
+            return button.matches('[data-testid="stop-button"],[data-testid="stop-generating-button"]') || /^(?:Stop|Durdur|Stop generating|Stop streaming|Yanıtı durdur|Oluşturmayı durdur)$/iu.test(label);
+        });
+        if (!generating && !document.querySelector('[data-talvt-turn-state="in_progress"]'))
             return;
         const scopes = [...document.querySelectorAll('[data-content-search-turn-key]')];
         const scope = scopes.at(-1), owner = scope ? ownerOf(scope) : null;
@@ -367,8 +402,11 @@ export function decorateNativeToolActivity(update, generation) {
                 continue;
             // Older disclosures lack a state attribute. Only try that real
             // control once when a previously painted prose anchor disappeared.
-            if (expanded === null && state === null && openedDisclosures.has(button))
-                continue;
+            if (expanded === null && state === null && openedDisclosures.has(button)) {
+                const disclosure = button.closest('[data-talvt-turn-state]');
+                if (disclosure && prose.some(node => disclosure.contains(node)))
+                    continue;
+            }
             openedDisclosures.set(button, accepted);
             button.click();
         }
@@ -401,92 +439,118 @@ export function decorateNativeToolActivity(update, generation) {
             .find(node => !node.closest('[data-equinox-activity-ui],[hidden],[aria-hidden="true"]') && ownerOf(node) === owner && afterUser(node, user));
         return evidence ? { anchor: proseBox(evidence, scope, user), before: true } : null;
     }
+    const displayBody = (e) => e.historySlot ?? e.body;
+    function clearProjection(e) {
+        if (!e.historySlot)
+            return;
+        e.host?.remove();
+        e.historySlot.remove();
+        delete e.historySlot;
+        e.collapsedSlot?.removeAttribute("data-equinox-run-collapsed");
+        delete e.collapsedSlot;
+    }
+    function projectRow(e, scope, user, position) {
+        const anchor = position.anchor, parent = anchor.parentElement;
+        if (!parent)
+            return;
+        const slotNode = e.historySlot;
+        const correctSide = slotNode && Boolean((position.before ? slotNode.compareDocumentPosition(anchor) : anchor.compareDocumentPosition(slotNode)) & Node.DOCUMENT_POSITION_FOLLOWING);
+        const between = slotNode && proseOf(scope, e.owner, user).some(node => !anchor.contains(node) && !node.contains(anchor) && Boolean((position.before ? slotNode.compareDocumentPosition(node) : anchor.compareDocumentPosition(node)) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+            Boolean((position.before ? node.compareDocumentPosition(anchor) : node.compareDocumentPosition(slotNode)) & Node.DOCUMENT_POSITION_FOLLOWING));
+        let next = position.before ? anchor : anchor.nextSibling;
+        // All projected rows at the same exact prose anchor share one order,
+        // even if one remains a live invocation and another is retained.
+        if (!position.before)
+            while (next instanceof Element && next.hasAttribute("data-equinox-activity-ui")) {
+                if (next === slotNode) {
+                    next = next.nextSibling;
+                    continue;
+                }
+                const sibling = [...retained.values(), ...entries.values()].find(item => item.historySlot === next);
+                if (!sibling || sibling.owner !== e.owner || !sibling.placement || sibling.placement.order > (e.placement?.order ?? 0))
+                    break;
+                const other = historyAnchor(scope, e.owner, user, sibling.placement);
+                if (other?.anchor !== anchor || other.before !== position.before)
+                    break;
+                next = next.nextSibling;
+            }
+        if (slotNode?.parentElement !== parent || !afterUser(slotNode, user) || !correctSide || between || (!position.before && slotNode.nextSibling !== next)) {
+            clearProjection(e);
+            const slot = document.createElement("div");
+            slot.setAttribute("data-equinox-activity-ui", "");
+            slot.setAttribute("data-equinox-native-run", "");
+            parent.insertBefore(slot, next);
+            e.historySlot = slot;
+        }
+        if (e.host && e.host.parentElement !== e.historySlot)
+            e.historySlot.append(e.host);
+    }
+    function reconcileLive() {
+        for (const e of [...entries.values()].sort((a, b) => (a.placement?.order ?? 0) - (b.placement?.order ?? 0))) {
+            if (!valid(e) || !e.row || !e.owner)
+                continue;
+            capturePlacement(e);
+            record(e);
+            const scope = e.body.closest('[data-content-search-turn-key]'), user = userOf(e.body);
+            const position = e.placement?.stream && scope && user ? historyAnchor(scope, e.owner, user, e.placement) : null;
+            if (position && scope && user) {
+                projectRow(e, scope, user, position);
+                e.body.setAttribute("data-equinox-native-run", "");
+            }
+            else {
+                clearProjection(e);
+                if (e.host?.parentElement !== e.body && e.host)
+                    e.body.append(e.host);
+            }
+        }
+    }
     function reconcileRetained() {
+        reconcileLive();
         for (const [key, e] of [...retained].sort((a, b) => (a[1].placement?.order ?? 0) - (b[1].placement?.order ?? 0))) {
             const live = [...entries.values()].find(x => keyOf(x) === key && valid(x));
             if (live) {
-                // An exact remounted original has priority. Restore the live
-                // presentation only after it receives its own verified reply.
                 detach(e);
                 if (live.row)
                     retained.delete(key);
                 continue;
             }
+            const scopes = [...document.querySelectorAll("[data-content-search-turn-key]")].filter(scope => ownerOf(scope) === e.owner);
+            const scope = scopes.length === 1 ? scopes[0] : null, user = scope ? userOf(scope) : null;
+            const position = scope && user && e.owner && e.placement && (e.placement.observed || e.placement.after !== null) ? historyAnchor(scope, e.owner, user, e.placement) : null;
             const slots = [...document.querySelectorAll("[data-response-body]")].filter(body => body.getAttribute("data-response-body") === e.id && ownerOf(body) === e.owner);
-            const body = slots.length === 1 ? slots[0] : null;
-            const bodyUser = body ? userOf(body) : null;
+            const body = slots.length === 1 ? slots[0] : null, bodyUser = body ? userOf(body) : null;
             const empty = body && bodyUser && afterUser(body, bodyUser) && !body.querySelector("[data-mcp-app-portal-target],iframe") &&
                 ![...body.childNodes].some(n => n !== e.host && (n.nodeType === Node.ELEMENT_NODE || Boolean(n.textContent?.trim())));
-            if (empty) {
+            if (empty && !(e.placement?.stream && position)) {
+                clearProjection(e);
                 if (e.body !== body) {
-                    detach(e);
+                    e.body.removeAttribute("data-equinox-native-run");
                     e.body = body;
                 }
-                if (e.host && !e.host.isConnected)
+                if (e.host?.parentElement !== body && e.host)
                     body.append(e.host);
                 body.setAttribute("data-equinox-native-run", "");
-                if (e.placement)
-                    record(e);
+                record(e);
                 continue;
             }
-            // Activity wrappers can split, disappear, or be recreated while the
-            // exact owned response scope survives. Anchor a separate history row
-            // to that scope, not to an assumed provider activity-stack layout.
-            // Never duplicate a live original or cross an ambiguous scope.
-            if (slots.length > 1 || body?.querySelector("[data-mcp-app-portal-target],iframe")) {
+            if (slots.length > 1 || body?.querySelector("[data-mcp-app-portal-target],iframe") || !scope || !user || !position) {
                 detach(e);
                 continue;
             }
-            const scopes = [...document.querySelectorAll("[data-content-search-turn-key]")].filter(scope => ownerOf(scope) === e.owner);
-            const scope = scopes.length === 1 ? scopes[0] : null;
-            const user = scope ? userOf(scope) : null;
-            const position = scope && user && e.owner && e.placement && (e.placement.observed || e.placement.after !== null) ? historyAnchor(scope, e.owner, user, e.placement) : null;
-            const anchor = position?.anchor, parent = anchor?.parentElement;
-            if (!scope || !user || !position || !anchor || !parent) {
-                detach(e);
-                continue;
-            }
-            const slotNode = e.historySlot;
-            const correctSide = slotNode && Boolean((position.before ? slotNode.compareDocumentPosition(anchor) : anchor.compareDocumentPosition(slotNode)) & Node.DOCUMENT_POSITION_FOLLOWING);
-            const between = slotNode && proseOf(scope, e.owner, user).some(node => !anchor.contains(node) && !node.contains(anchor) && Boolean((position.before ? slotNode.compareDocumentPosition(node) : anchor.compareDocumentPosition(node)) & Node.DOCUMENT_POSITION_FOLLOWING) &&
-                Boolean((position.before ? node.compareDocumentPosition(anchor) : node.compareDocumentPosition(slotNode)) & Node.DOCUMENT_POSITION_FOLLOWING));
-            if (slotNode?.parentElement !== parent || !afterUser(slotNode, user) || !correctSide || between) {
-                detach(e);
-                const slot = document.createElement("div");
-                slot.setAttribute("data-equinox-activity-ui", "");
-                slot.setAttribute("data-equinox-native-run", "");
-                let next = position.before ? anchor : anchor.nextSibling;
-                // Same-message commands remain in their observed order. Never skip
-                // an intervening provider prose node to join a different group.
-                if (!position.before)
-                    while (next instanceof Element && next.hasAttribute("data-equinox-activity-ui")) {
-                        const sibling = [...retained.values()].find(item => item.historySlot === next);
-                        if (!sibling || sibling.owner !== e.owner || !sibling.placement ||
-                            (sibling.placement.order) > (e.placement?.order ?? 0))
-                            break;
-                        const other = historyAnchor(scope, e.owner, user, sibling.placement);
-                        if (other?.anchor !== anchor || other.before !== position.before)
-                            break;
-                        next = next.nextSibling;
-                    }
-                parent.insertBefore(slot, next);
-                e.historySlot = slot;
-                e.body = slot;
-            }
-            if (e.host && !e.host.isConnected)
-                e.historySlot.append(e.host);
+            e.body.removeAttribute("data-equinox-native-run");
+            projectRow(e, scope, user, position);
             record(e);
         }
     }
     function reconcileGroups() {
         const ready = [
             ...[...entries.values()].filter(e => e.host?.isConnected && e.row && valid(e)),
-            ...[...retained.values()].filter(e => e.host?.isConnected && e.row && ownerOf(e.body) === e.owner),
-        ].sort((a, b) => a.body.compareDocumentPosition(b.body) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+            ...[...retained.values()].filter(e => e.host?.isConnected && e.row && ownerOf(displayBody(e)) === e.owner),
+        ].sort((a, b) => displayBody(a).compareDocumentPosition(displayBody(b)) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
         const groups = [];
         const slot = (e) => {
-            const p = e.body.parentElement;
-            return p?.parentElement?.getAttribute("data-spacing") === "activity" && p.children.length === 1 ? p : e.body;
+            const body = displayBody(e), p = body.parentElement;
+            return p?.parentElement?.getAttribute("data-spacing") === "activity" && p.children.length === 1 ? p : body;
         };
         for (const e of ready) {
             const last = groups.at(-1)?.at(-1), previous = last && slot(last), current = slot(e);
@@ -687,7 +751,7 @@ export function decorateNativeToolActivity(update, generation) {
             e.host.setAttribute("data-equinox-activity-ui", "");
         }
         if (attach && !e.host.isConnected)
-            e.body.append(e.host);
+            displayBody(e).append(e.host);
         e.row?.remove();
         const row = document.createElement("details");
         row.className = "eq-run-row";
@@ -761,7 +825,7 @@ export function decorateNativeToolActivity(update, generation) {
             const p = raw.placement;
             if (p && (p.after === null || validAnchor(p.after)) && (p.before === undefined || validAnchor(p.before)) && Number.isSafeInteger(p.order) && p.order > 0) {
                 const afterAliases = p.after ? storedAliases(p.afterAliases) : [], beforeAliases = p.before ? storedAliases(p.beforeAliases) : [];
-                e.placement = { after: p.after, order: p.order, ...(p.before ? { before: p.before } : {}), ...(afterAliases.length ? { afterAliases } : {}), ...(beforeAliases.length ? { beforeAliases } : {}), ...(p.observed === true ? { observed: true } : {}) };
+                e.placement = { after: p.after, order: p.order, ...(p.before ? { before: p.before } : {}), ...(afterAliases.length ? { afterAliases } : {}), ...(beforeAliases.length ? { beforeAliases } : {}), ...(p.observed === true ? { observed: true } : {}), ...(p.stream === true ? { stream: true } : {}) };
             }
             const key = keyOf(e);
             if (!key || retained.has(key) || [...entries.values()].some(x => keyOf(x) === key && x.row))
@@ -813,14 +877,10 @@ export function decorateNativeToolActivity(update, generation) {
             else {
                 if (!e.owner && e.signature)
                     e.owner = ownerOf(e.body, true);
-                if (e.owner && e.signature) {
-                    capturePlacement(e);
-                    record(e);
-                }
                 // A provider reconciliation may remove our presentation without
                 // unmounting the verified original iframe. Restore that same row.
                 if (e.host && e.row && !e.host.isConnected) {
-                    e.body.append(e.host);
+                    displayBody(e).append(e.host);
                     e.body.setAttribute("data-equinox-native-run", "");
                     changed = true;
                 }
@@ -855,7 +915,7 @@ export function decorateNativeToolActivity(update, generation) {
                 e.timers.push(window.setTimeout(() => request(e), delay));
         }
         keepLiveDisclosure();
-        if (changed || retained.size) {
+        if (changed || retained.size || entries.size) {
             reconcileRetained();
             reconcileGroups();
         }
@@ -946,6 +1006,6 @@ export function decorateNativeToolActivity(update, generation) {
     document.addEventListener("click", onDisclosureClick, true);
     window.addEventListener("message", onMessage);
     window.addEventListener("load", onLoad, true);
-    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["src", "data-response-body", "data-mcp-app-portal-target", "data-mcp-app-origin-generated", "data-spacing", "data-turn-key", "data-content-search-turn-key", "data-chatgpt-conversation-selection-target", "data-chatgpt-search-message-ids", "data-chatgpt-search-unit-key", "data-equinox-progress-id", "data-markdown-text-style", "data-talvt-turn-state", "aria-expanded", "aria-hidden", "hidden", "data-state"] });
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["src", "data-response-body", "data-mcp-app-portal-target", "data-mcp-app-origin-generated", "data-spacing", "data-turn-key", "data-content-search-turn-key", "data-chatgpt-conversation-selection-target", "data-chatgpt-search-message-ids", "data-chatgpt-search-unit-key", "data-equinox-progress-id", "data-equinox-public-message-id", "data-equinox-stream-position", "data-markdown-text-style", "data-talvt-turn-state", "aria-expanded", "aria-hidden", "hidden", "data-state"] });
     scan();
 }
