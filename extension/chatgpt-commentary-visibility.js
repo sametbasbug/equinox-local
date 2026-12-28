@@ -190,7 +190,7 @@
         const active = document.querySelectorAll('[data-talvt-turn-state="in_progress"]');
         for (const turn of active) {
             const used = new Set();
-            const nodes = turn.querySelectorAll('[data-spacing="activity"] ' + proseSelector);
+            const nodes = turn.querySelectorAll(proseSelector);
             for (const node of nodes) {
                 // Some public commentary roots gain a selection identity; accept
                 // it only when the same message was explicitly classified public.
@@ -204,6 +204,11 @@
                     unit?.getAttribute("data-chatgpt-search-message-ids") ?? "";
                 const providerId = publicIds.has(rawId) && !revoked.has(rawId) ? rawId : undefined;
                 if (selection && !providerId)
+                    continue;
+                // A classified public commentary can appear outside an activity
+                // stack before its provider wrapper is reconciled. Retain only an
+                // actually painted message, never hidden or unclassified prose.
+                if (!providerId && !node.closest('[data-spacing="activity"]'))
                     continue;
                 // The provider alternates between a live message unit and a direct
                 // public prose child of its activity stack. No arbitrary DOM text.
@@ -241,7 +246,8 @@
                 used.add(key);
                 // Native activity rows can refer to the exact already-observed public
                 // progress message without copying its text into command history.
-                node.setAttribute("data-equinox-progress-id", item.id);
+                if (node.getAttribute("data-equinox-progress-id") !== item.id)
+                    node.setAttribute("data-equinox-progress-id", item.id);
                 if (old?.text === item.text && old.providerId === item.providerId)
                     continue;
                 saved.set(key, item);

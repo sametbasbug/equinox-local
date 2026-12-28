@@ -33,8 +33,11 @@ function validated(pathname, input) {
         let position;
         if (placement && typeof placement === "object" && !Array.isArray(placement)) {
             const p = placement;
-            if ((p.after === null || anchor(p.after)) && (p.before === undefined || anchor(p.before)) && Number.isSafeInteger(p.order) && Number(p.order) > 0)
-                position = { after: p.after, order: Number(p.order), ...(p.before !== undefined ? { before: p.before } : {}), ...(p.observed === true ? { observed: true } : {}) };
+            if ((p.after === null || anchor(p.after)) && (p.before === undefined || anchor(p.before)) && Number.isSafeInteger(p.order) && Number(p.order) > 0) {
+                const aliases = (value) => Array.isArray(value) && value.length <= 6 && value.every(anchor) ? [...new Set(value)] : [];
+                const afterAliases = p.after ? aliases(p.afterAliases) : [], beforeAliases = p.before ? aliases(p.beforeAliases) : [];
+                position = { after: p.after, order: Number(p.order), ...(p.before !== undefined ? { before: p.before } : {}), ...(afterAliases.length ? { afterAliases } : {}), ...(beforeAliases.length ? { beforeAliases } : {}), ...(p.observed === true ? { observed: true } : {}) };
+            }
         }
         return { owner, id, ...(position ? { placement: position } : {}), signature: JSON.stringify({ operation: d.operation, state: d.state, command: d.command,
                 stdout: d.stdout, stderr: d.stderr, result: d.result, error: d.error, truncated: d.truncated, exit: d.exit, duration: d.duration,

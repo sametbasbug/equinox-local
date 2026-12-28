@@ -25,9 +25,9 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   const sameRoute = () => location.origin + normalizePath(location.pathname) === route;
   let language=update.language;
   let recording=update.recording===true;
-  type Placement={after:string|null;before?:string;order:number;observed?:true};
+  type Placement={after:string|null;afterAliases?:string[];before?:string;beforeAliases?:string[];order:number;observed?:true};
   let placementOrder=Date.now()*1000;
-  const lastProse=new Map<string,{key:string;node:Element}>();
+  const lastProse=new Map<string,{keys:string[];node:Element}>();
   const seenProse=new Set<string>();
   const manualDisclosures=new Set<string>();
   const openedDisclosures=new WeakMap<Element,number>();
@@ -185,7 +185,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   }
   function proseOf(scope:Element,owner:string,user:Element):Element[]{
     return [...scope.querySelectorAll(proseSelector)].filter(node=>
-      !node.parentElement?.closest(proseSelector)&&!node.closest('[data-equinox-activity-ui],[data-response-body] [data-mcp-app-portal-target],[class~="group/activity-header"]')&&
+      !node.parentElement?.closest(proseSelector)&&!node.closest('[data-equinox-activity-ui],[data-response-body] [data-mcp-app-portal-target],[class~="group/activity-header"],[role="status"],[role="progressbar"]')&&
       ownerOf(node)===owner&&afterUser(node,user)&&visibleProse(node)&&Boolean(node.textContent?.trim()));
   }
   const singleProse=(node:Element|null)=>node&&(node.matches(proseSelector)?1:node.querySelectorAll(proseSelector).length)===1;
@@ -194,7 +194,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     // Only fingerprint text already painted as public assistant prose.
     if(!visibleProse(node))return null;
     const text=(node as HTMLElement).innerText?.replace(/\s+/gu," ").trim();
-    if(!text||text.length>12000)return null;
+    if(!text||text.length>12000||/^(?:Thinking|Thought|Working|Düşünüyor|Çalışıyor)(?:…|\.\.\.)?$/iu.test(text))return null;
     let a=2166136261,b=5381;
     for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);a=Math.imul(a^c,16777619);b=Math.imul(b,33)^c;}
     return "prose:"+text.length+"_"+(a>>>0).toString(16)+"_"+(b>>>0).toString(16);
@@ -207,7 +207,18 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     return [progress,singleProse(selection)?selected:null,
       singleProse(body)?keyPart("body",body?.getAttribute("data-response-body")):null,proseFingerprint(node)].filter((value):value is string=>value!==null);
   }
-  const proseKey=(node:Element)=>proseKeys(node)[0]??null;
+  const uniqueKeys=(keys:string[])=>[...new Set(keys)].filter(validAnchor).slice(0,6);
+  const anchorKeys=(key:string|null|undefined,aliases?:string[])=>key?uniqueKeys([key,...(aliases??[])]):[];
+  const storedAliases=(value:unknown):string[]=>Array.isArray(value)&&value.length<=6&&value.every(validAnchor)?uniqueKeys(value):[];
+  function resolveProse(prose:Element[],keys:string[]):Element|null {
+    if(!keys.length)return null;
+    const strong=keys.filter(key=>!key.startsWith("prose:"));
+    const matches=prose.filter(node=>proseKeys(node).some(key=>strong.includes(key)));
+    if(matches.length)return matches.length===1?matches[0]!:null;
+    const fingerprints=keys.filter(key=>key.startsWith("prose:"));
+    const fallback=prose.filter(node=>proseKeys(node).some(key=>fingerprints.includes(key)));
+    return fallback.length===1?fallback[0]!:null;
+  }
   // Remember the last actually painted prose even if the provider closes its
   // earlier activity disclosure before the next invocation frame mounts.
   function observeProse(){
@@ -220,8 +231,8 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
         const prior=lastProse.get(owner);
         const known=keys.some(k=>seenProse.has(JSON.stringify([owner,k])));
         for(const k of keys)seenProse.add(JSON.stringify([owner,k]));
-        if(!known)lastProse.set(owner,{key,node});
-        else if(prior&&keys.includes(prior.key))lastProse.set(owner,{key:prior.key,node});
+        if(!known)lastProse.set(owner,{keys:uniqueKeys(keys),node});
+        else if(prior&&keys.some(k=>prior.keys.includes(k)))lastProse.set(owner,{keys:uniqueKeys([...keys,...prior.keys]),node});
       }
     }
     while(lastProse.size>240){const first=lastProse.keys().next().value;if(first===undefined)break;lastProse.delete(first);}
@@ -240,14 +251,17 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       const remembered=lastProse.get(e.owner);
       const rememberedBefore=remembered&&(!remembered.node.isConnected||!visibleProse(remembered.node)||
         (!remembered.node.contains(e.body)&&Boolean(remembered.node.compareDocumentPosition(e.body)&Node.DOCUMENT_POSITION_FOLLOWING)));
-      const after=previous?proseKey(previous):rememberedBefore?remembered!.key:null;
-      if(previous&&!after)return;
-      e.placement={after,order:++placementOrder,observed:true};
+      const keys=previous?proseKeys(previous):rememberedBefore?remembered!.keys:[];
+      if(previous&&!keys.length)return;
+      e.placement={after:keys[0]??null,order:++placementOrder,observed:true,...(keys.length>1?{afterAliases:uniqueKeys(keys.slice(1))}:{})};
+    }else if(previous&&e.placement.after){
+      const keys=proseKeys(previous),old=anchorKeys(e.placement.after,e.placement.afterAliases);
+      if(keys.some(key=>old.includes(key)))e.placement.afterAliases=uniqueKeys([...keys,...old].filter(key=>key!==e.placement!.after));
     }
-    if(next&&!e.placement.before){const key=proseKey(next);if(key)e.placement.before=key;}
+    if(next&&!e.placement.before){const keys=proseKeys(next);if(keys[0]){e.placement.before=keys[0];if(keys.length>1)e.placement.beforeAliases=uniqueKeys(keys.slice(1));}}
   }
   const workedButton=(node:Element)=>node.matches('button,[role="button"]')&&
-    /^Worked(?: for [^\n]{1,60})?$/u.test((node.getAttribute("aria-label")??node.textContent??"").trim());
+    [node.getAttribute("aria-label"),node.textContent].some(label=>/^Worked(?: for [^\n]{1,60})?$/u.test((label??"").trim()));
   function onDisclosureClick(event:MouseEvent){
     if(!event.isTrusted||!(event.target instanceof Element))return;
     const button=event.target.closest('button,[role="button"]');
@@ -263,7 +277,12 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     const scope=scopes.at(-1),owner=scope?ownerOf(scope):null;
     if(!scope||!owner||manualDisclosures.has(owner)||![...entries.values(),...retained.values()].some(e=>e.owner===owner&&e.signature))return;
     const user=userOf(scope),remembered=lastProse.get(owner);
-    const missing=Boolean(user&&remembered&&!proseOf(scope,owner,user).some(node=>proseKeys(node).includes(remembered.key)));
+    const prose=user?proseOf(scope,owner,user):[];
+    // A partial final may be visible while *earlier* anchors disappear.
+    // Check every verified current-turn row, not just the latest prose.
+    const missing=Boolean(user&&((remembered&&!resolveProse(prose,remembered.keys))||
+      [...entries.values(),...retained.values()].some(e=>e.owner===owner&&e.signature&&e.placement?.after&&
+        !resolveProse(prose,anchorKeys(e.placement.after,e.placement.afterAliases)))));
     for(const button of scope.querySelectorAll<HTMLElement>('button,[role="button"]')){
       if(!workedButton(button)||!visibleProse(button)||openedDisclosures.get(button)===accepted)continue;
       const expanded=button.getAttribute("aria-expanded"),state=button.getAttribute("data-state");
@@ -286,20 +305,19 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   }
   function historyAnchor(scope:Element,owner:string,user:Element,placement:Placement):{anchor:Element;before:boolean}|null {
     const prose=proseOf(scope,owner,user);
-    const match=(key:string)=>{const nodes=prose.filter(node=>proseKeys(node).includes(key));return nodes.length===1?nodes[0]:null;};
-    const previous=placement.after?match(placement.after):null;
-    const next=placement.before?match(placement.before):null;
+    const previous=resolveProse(prose,anchorKeys(placement.after,placement.afterAliases));
+    const next=resolveProse(prose,anchorKeys(placement.before,placement.beforeAliases));
     if(previous&&next&&!(previous.compareDocumentPosition(next)&Node.DOCUMENT_POSITION_FOLLOWING))return null;
     if(previous)return {anchor:proseBox(previous,scope,user),before:false};
-    if(next)return {anchor:proseBox(next,scope,user),before:true};
     if(placement.after!==null)return null;
+    if(next)return {anchor:proseBox(next,scope,user),before:true};
     // Only a call observed before ANY prose can use the first response branch.
     const evidence=[...scope.querySelectorAll('[data-response-body],'+proseSelector)]
       .find(node=>!node.closest('[data-equinox-activity-ui],[hidden],[aria-hidden="true"]')&&ownerOf(node)===owner&&afterUser(node,user));
     return evidence?{anchor:proseBox(evidence,scope,user),before:true}:null;
   }
   function reconcileRetained() {
-    for(const [key,e] of retained) {
+    for(const [key,e] of [...retained].sort((a,b)=>(a[1].placement?.order??0)-(b[1].placement?.order??0))) {
       const live=[...entries.values()].find(x=>keyOf(x)===key && valid(x));
       if(live) {
         // An exact remounted original has priority. Restore the live
@@ -347,8 +365,10 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
         // an intervening provider prose node to join a different group.
         if(!position.before)while(next instanceof Element&&next.hasAttribute("data-equinox-activity-ui")){
           const sibling=[...retained.values()].find(item=>item.historySlot===next);
-          if(!sibling||sibling.owner!==e.owner||sibling.placement?.after!==e.placement?.after||
-             (sibling.placement?.order??0)>(e.placement?.order??0))break;
+          if(!sibling||sibling.owner!==e.owner||!sibling.placement||
+             (sibling.placement.order)>(e.placement?.order??0))break;
+          const other=historyAnchor(scope,e.owner!,user,sibling.placement);
+          if(other?.anchor!==anchor||other.before!==position.before)break;
           next=next.nextSibling;
         }
         parent.insertBefore(slot,next);
@@ -392,7 +412,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
         first.group?.remove();delete first.group;first.row!.hidden=false;
         continue;
       }
-      const open=expanded.get(first.body) ?? (group.some(e=>e.status==="running") ||
+      const open=expanded.get(first.body) ?? (group.some(e=>e.status==="running"||e.placement?.observed) ||
         (group.some(e=>e.historySlot) && [...entries.values()].some(e=>e.owner===first.owner&&valid(e))));
       const commands=group.filter(e=>e.operation==="terminal_exec").length;
       const other=group.length-commands;
@@ -456,6 +476,8 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     const command=str(d.command,12000);
     if(d.operation==="terminal_exec"&&!command)return;
     e.owner ??= ownerOf(e.body,true);
+    const knownKey=keyOf(e),prior=knownKey?retained.get(knownKey):undefined;
+    if(prior?.placement?.observed)e.placement=prior.placement;
     capturePlacement(e);
     const data={operation:d.operation as string,state:d.state as string,command,stdout:str(d.stdout,24000),stderr:str(d.stderr,24000),
       result:str(d.result,24000),error:str(d.error,24000),truncated:d.truncated===true,
@@ -473,8 +495,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     const key=keyOf(e);
     if(key&&retained.has(key)) {
       const previous=retained.get(key)!;
-      previous.host?.remove();
-      previous.collapsedSlot?.removeAttribute("data-equinox-run-collapsed");
+      detach(previous);
       retained.delete(key);
     }
     reconcileRetained();
@@ -561,7 +582,10 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
       if(!raw||typeof raw.owner!=="string"||typeof raw.id!=="string"||typeof raw.signature!=="string")continue;
       const e:Presentation={body:document.createElement("div"),owner:raw.owner,id:raw.id,fromDisk:true};
       const p=raw.placement;
-      if(p&&(p.after===null||validAnchor(p.after))&&(p.before===undefined||validAnchor(p.before))&&Number.isSafeInteger(p.order)&&p.order>0)e.placement={after:p.after,order:p.order,...(p.before?{before:p.before}:{}),...(p.observed===true?{observed:true as const}:{})};
+      if(p&&(p.after===null||validAnchor(p.after))&&(p.before===undefined||validAnchor(p.before))&&Number.isSafeInteger(p.order)&&p.order>0){
+        const afterAliases=p.after?storedAliases(p.afterAliases):[],beforeAliases=p.before?storedAliases(p.beforeAliases):[];
+        e.placement={after:p.after,order:p.order,...(p.before?{before:p.before}:{}),...(afterAliases.length?{afterAliases}:{}),...(beforeAliases.length?{beforeAliases}:{}),...(p.observed===true?{observed:true as const}:{})};
+      }
       const key=keyOf(e);
       if(!key||retained.has(key)||[...entries.values()].some(x=>keyOf(x)===key&&x.row))continue;
       try{
