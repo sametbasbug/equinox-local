@@ -30,7 +30,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   const lastProse=new Map<string,{keys:string[];node:Element}>();
   const seenProse=new Set<string>();
   const manualDisclosures=new Set<string>();
-  const openedDisclosures=new WeakMap<Element,number>();
+  const openedDisclosures=new WeakMap<Element,string>();
   const pending=new Map<string,{owner:string;id:string;signature:string;placement?:Placement}>();
   const tr = (en: string, turkish: string) => language === "tr" ? turkish : en;
   const selector = "[data-response-body] > [data-mcp-app-portal-target] iframe";
@@ -284,47 +284,66 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     }
     if(next&&!e.placement.before){const keys=proseKeys(next);if(keys[0]){e.placement.before=keys[0];if(keys.length>1)e.placement.beforeAliases=uniqueKeys(keys.slice(1));}}
   }
-  const workedButton=(node:Element)=>node.matches('button,[role="button"]')&&
-    [node.getAttribute("aria-label"),node.textContent].some(label=>/^Worked(?: for [^\n]{1,60})?$/u.test((label??"").trim()));
+  // The provider's public activity header is not always exposed as an AX
+  // button (some renderings use a clickable text wrapper). Match the exact
+  // label and a genuine interactive ancestor, never arbitrary chat prose.
+  const workedLabel=(value:string|null|undefined)=>/^(?:Worked(?: for [^\n]{1,60})?|Çalıştı(?:: [^\n]{1,60})?)$/iu.test((value??"").trim());
+  function disclosureOf(node:Element,turn:Element):HTMLElement|null {
+    if(node.closest(proseSelector+', [data-equinox-activity-ui], [data-response-body] [data-mcp-app-portal-target]'))return null;
+    const candidate=node.closest('button,[role="button"],summary,[aria-expanded],[data-state="closed"],[data-state="open"]');
+    if(candidate instanceof HTMLElement&&turn.contains(candidate)&&
+      [candidate.getAttribute("aria-label"),candidate.textContent,node.textContent].some(workedLabel))return candidate;
+    if(!workedLabel(node.textContent))return null;
+    // Non-semantic clickable wrapper, observed only in the exact turn.
+    for(let parent:Element|null=node;parent&&parent!==turn;parent=parent.parentElement){
+      if(!(parent instanceof HTMLElement)||!turn.contains(parent)||!workedLabel(parent.textContent))break;
+      if(getComputedStyle(parent).cursor==="pointer"||parent.tabIndex===0)return parent;
+    }
+    return null;
+  }
   function onDisclosureClick(event:MouseEvent){
     if(!event.isTrusted||!(event.target instanceof Element))return;
-    const button=event.target.closest('button,[role="button"]');
-    if(!button||!workedButton(button))return;
-    const owner=ownerOf(button);if(owner)manualDisclosures.add(owner);
-  }
-  // The provider's ordinary public activity disclosure is kept open during
-  // a live turn so its own chronological prose anchors remain mounted.
-  // Explicit user disclosure choices always take precedence.
-  function keepLiveDisclosure(){
-    const generating=[...document.querySelectorAll('form[data-chatgpt-composer] button,button[data-testid="stop-button"],button[data-testid="stop-generating-button"]')].some(button=>{
-      if(!visibleProse(button))return false;
-      const labelledBy=(button.getAttribute("aria-labelledby")??"").split(/\s+/u).filter(Boolean).map(id=>document.getElementById(id)?.textContent??"").join(" ");
-      const label=(button.getAttribute("aria-label")||labelledBy||button.getAttribute("title")||button.textContent||"").trim();
-      return button.matches('[data-testid="stop-button"],[data-testid="stop-generating-button"]')||/^(?:Stop|Durdur|Stop generating|Stop streaming|Yanıtı durdur|Oluşturmayı durdur)$/iu.test(label);
-    });
-    if(!generating&&!document.querySelector('[data-talvt-turn-state="in_progress"]'))return;
-    const scopes=[...document.querySelectorAll('[data-content-search-turn-key]')];
-    const scope=scopes.at(-1),owner=scope?ownerOf(scope):null;
-    if(!scope||!owner||manualDisclosures.has(owner)||![...entries.values(),...retained.values()].some(e=>e.owner===owner&&e.signature))return;
-    const user=userOf(scope),remembered=lastProse.get(owner);
-    const prose=user?proseOf(scope,owner,user):[];
-    // A partial final may be visible while *earlier* anchors disappear.
-    // Check every verified current-turn row, not just the latest prose.
-    const missing=Boolean(user&&((remembered&&!resolveProse(prose,remembered.keys))||
-      [...entries.values(),...retained.values()].some(e=>e.owner===owner&&e.signature&&e.placement?.after&&
-        !resolveProse(prose,anchorKeys(e.placement.after,e.placement.afterAliases)))));
-    for(const button of scope.querySelectorAll<HTMLElement>('button,[role="button"]')){
-      if(!workedButton(button)||!visibleProse(button)||openedDisclosures.get(button)===accepted)continue;
-      const expanded=button.getAttribute("aria-expanded"),state=button.getAttribute("data-state");
-      if(expanded==="true"||state==="open"||(expanded!=="false"&&state!=="closed"&&!missing))continue;
-      // Older disclosures lack a state attribute. Only try that real
-      // control once when a previously painted prose anchor disappeared.
-      if(expanded===null&&state===null&&openedDisclosures.has(button)){
-        const disclosure=button.closest('[data-talvt-turn-state]');
-        if(disclosure&&prose.some(node=>disclosure.contains(node)))continue;
-      }
-      openedDisclosures.set(button,accepted);button.click();
+    const turn=event.target.closest('[data-turn-key]');if(!turn)return;
+    const control=disclosureOf(event.target,turn);if(!control)return;
+    for(const scope of turn.querySelectorAll('[data-content-search-turn-key]')){
+      const owner=ownerOf(scope);if(owner)manualDisclosures.add(owner);
     }
+  }
+  // Keep the latest turn's own verified public timeline available through
+  // partial-final and completed transitions, regardless of transient Stop
+  // button/turn-state attributes. Never expand an unrelated historical turn.
+  function keepLiveDisclosure(){
+    const turn=[...document.querySelectorAll('[data-turn-key]')].at(-1);
+    if(!turn)return;
+    const missing:string[]=[];
+    for(const scope of turn.querySelectorAll('[data-content-search-turn-key]')){
+      const owner=ownerOf(scope),user=userOf(scope);
+      if(!owner||!user||manualDisclosures.has(owner))continue;
+      const rows=[...entries.values(),...retained.values()].filter(e=>e.owner===owner&&e.signature&&e.placement?.after);
+      if(!rows.length)continue;
+      const prose=proseOf(scope,owner,user);
+      for(const row of rows)if(!resolveProse(prose,anchorKeys(row.placement!.after,row.placement!.afterAliases)))missing.push(JSON.stringify([owner,row.placement!.after]));
+    }
+    // An actual user choice applies to this whole latest turn, including
+    // provider headers that sit just outside the owned response scope.
+    if(!missing.length||[...turn.querySelectorAll('[data-content-search-turn-key]')].some(scope=>{const owner=ownerOf(scope);return owner&&manualDisclosures.has(owner);}))return;
+    const missingKey=[...new Set(missing)].sort().join("|");
+    const controls=new Set<HTMLElement>();
+    for(const node of turn.querySelectorAll<HTMLElement>('button,[role="button"],summary,[aria-expanded],span,div')){
+      // Do not read a whole response wrapper: only leaf labels or explicit
+      // controls. The disclosure contains public history, not a tool call.
+      if(!node.matches('button,[role="button"],summary,[aria-expanded]')&&node.children.length>2)continue;
+      if(![node.getAttribute("aria-label"),node.textContent].some(workedLabel)||!visibleProse(node))continue;
+      const control=disclosureOf(node,turn);if(control&&visibleProse(control))controls.add(control);
+    }
+    // Exactly one genuine header must be present. A semantic open state
+    // always wins; a stateless header gets one attempt per missing set.
+    const candidates=[...controls].filter(control=>![...controls].some(other=>other!==control&&control.contains(other)));
+    if(candidates.length!==1)return;
+    const control=candidates[0]!;
+    if(control.getAttribute("aria-expanded")==="true"||control.getAttribute("data-state")==="open"||control.closest('details')?.open)return;
+    if(openedDisclosures.get(control)===missingKey)return;
+    openedDisclosures.set(control,missingKey);control.click();
   }
   function proseBox(node:Element,scope:Element,user:Element):Element{
     let anchor=node;
