@@ -1976,23 +1976,36 @@ function decorateProviderIdentity(update, generation) {
             cards.add(candidate);
         }
     }
+    // Provider streaming/partial-final wrappers may become display:contents.
+    // Those wrappers cannot paint the avatar pseudo-elements. Prefer the
+    // semantic assistant unit, but fall back to a real assistant prose box.
+    function assistantBox(element) {
+        const display = getComputedStyle(element).display;
+        return display !== "contents" && display !== "none";
+    }
     function mark(element, role) {
         if (!main?.contains(element) || element === main || element.closest(inactiveRegion))
-            return;
-        if (role === "assistant" && (element.matches(userEvidence) || element.querySelector(userEvidence) || !hasAssistantProse(element)))
-            return;
+            return false;
+        if (role === "assistant" && (element.matches(userEvidence) || element.querySelector(userEvidence) || !hasAssistantProse(element) || !assistantBox(element)))
+            return false;
         const current = element.closest("[data-equinox-role]");
-        if (current && current !== element)
-            return;
+        if (current && current !== element) {
+            if (current.getAttribute("data-equinox-role") !== role)
+                return false;
+            if (role !== "assistant" || assistantBox(current))
+                return true;
+            clearMark(current);
+        }
         const nested = [...element.querySelectorAll("[data-equinox-role]")];
         if (nested.some(turn => turn.getAttribute("data-equinox-role") !== role))
-            return;
+            return false;
         for (const turn of nested)
             clearMark(turn);
         element.setAttribute("data-equinox-role", role);
         element.setAttribute("data-equinox-author", role === "assistant" ? (agent || "Equinox") : human);
         element.setAttribute("data-equinox-initial", role === "assistant" ? agentInitial : human.charAt(0));
         marks.add(element);
+        return true;
     }
     function speakerRole(heading) {
         // Some provider renderers supply a visually hidden heading in place of
@@ -2056,13 +2069,14 @@ function decorateProviderIdentity(update, generation) {
             !evidence.querySelector(':scope > [data-chatgpt-selection-message-id], [data-markdown-text-style="assistant-message"], .markdown, :scope > [data-mcp-app-portal-target]'))
             return;
         const attributed = evidence.closest(assistantMessage);
-        const response = attributed ?? evidence.closest('[data-content-search-unit-key]') ?? evidence.parentElement;
-        // A provider turn can contain both speakers. Only decorate an answer-only wrapper.
-        if (response && response !== main && !response.matches(userEvidence) && !response.querySelector(userEvidence)) {
-            mark(response, "assistant");
-        }
-        else if (isResponseBody) {
-            mark(evidence, "assistant");
+        // A partial final can replace the wrapper while retaining the genuine
+        // Markdown body. Try each actual answer-only box; an unusable preferred
+        // wrapper must not prevent the prose itself from receiving its avatar.
+        const candidates = [attributed, evidence.closest('[data-content-search-unit-key]'),
+            evidence.closest('[data-response-body]'), evidence.parentElement, evidence];
+        for (const candidate of new Set(candidates)) {
+            if (candidate && mark(candidate, "assistant"))
+                break;
         }
     }
     function syncBranch(branch) {
@@ -2210,7 +2224,7 @@ function decorateProviderIdentity(update, generation) {
                 if (element.getAttribute("data-equinox-role") !== "assistant")
                     continue;
                 if (!element.isConnected || element.matches(userEvidence) || element.querySelector(userEvidence) ||
-                    !hasAssistantProse(element)) {
+                    !hasAssistantProse(element) || !assistantBox(element)) {
                     clearMark(element);
                     if (element.isConnected)
                         changed.add(element);
@@ -2246,7 +2260,7 @@ function decorateProviderIdentity(update, generation) {
                 profileChanged = true;
                 continue;
             }
-            if (!main?.contains(target))
+            if (!main?.contains(target) || target.closest('[data-equinox-activity-ui]'))
                 continue;
             if (record.type === "characterData") {
                 const response = target.closest(responseBody + "," + legacyProse);
@@ -2255,6 +2269,13 @@ function decorateProviderIdentity(update, generation) {
                 continue;
             }
             if (record.type === "attributes") {
+                if (["data-talvt-turn-state", "data-content-search-turn-key", "data-turn-key", "data-content-search-unit-key"].includes(record.attributeName ?? "")) {
+                    const scope = target.closest('[data-content-search-turn-key]') ?? target.closest('[data-turn-key]');
+                    if (scope) {
+                        changed.add(scope);
+                        invalidatedVisibleMark = true;
+                    }
+                }
                 const oldMark = target.closest(marker);
                 if (oldMark && oldMark.hasAttribute("data-equinox-role")) {
                     invalidate(oldMark);
@@ -2290,6 +2311,13 @@ function decorateProviderIdentity(update, generation) {
                 for (const element of node.querySelectorAll(marker))
                     invalidate(element);
                 const wrapper = target.closest('[data-equinox-role]');
+                if (node.matches(messageSelector) || node.querySelector(messageSelector)) {
+                    const scope = target.closest('[data-content-search-turn-key]') ?? target.closest('[data-turn-key]');
+                    if (scope) {
+                        changed.add(scope);
+                        invalidatedVisibleMark = true;
+                    }
+                }
                 if (wrapper && (node.matches(messageSelector) || node.querySelector(messageSelector))) {
                     invalidate(wrapper);
                     changed.add(wrapper);
@@ -2354,7 +2382,7 @@ function decorateProviderIdentity(update, generation) {
             // back to its subtree and the host's direct wrapper replacements.
             observer.observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [
                     "data-chatgpt-search-unit-key", "data-user-message-bubble", "data-response-body", "data-markdown-text-style", "data-chatgpt-selection-message-id", "data-mcp-app-portal-target",
-                    "data-message-author-role", "data-turn", "data-testid", "data-chatgpt-composer",
+                    "data-message-author-role", "data-turn", "data-testid", "data-chatgpt-composer", "data-talvt-turn-state", "data-content-search-turn-key", "data-turn-key", "data-content-search-unit-key",
                     "data-composer-placement", "data-homepage-takeover", "data-logged-out",
                 ] });
             return;
@@ -2363,7 +2391,7 @@ function decorateProviderIdentity(update, generation) {
             observer.observe(profile, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "srcset"] });
         observer.observe(main, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [
                 "data-chatgpt-search-unit-key", "data-user-message-bubble", "data-response-body", "data-markdown-text-style", "data-chatgpt-selection-message-id", "data-mcp-app-portal-target",
-                "data-message-author-role", "data-turn", "data-testid",
+                "data-message-author-role", "data-turn", "data-testid", "data-talvt-turn-state", "data-content-search-turn-key", "data-turn-key", "data-content-search-unit-key",
                 "data-chatgpt-composer", "data-composer-placement", "data-homepage-takeover", "data-logged-out",
             ] });
         // Observe wrapper replacement along each ancestry path, not its descendants.

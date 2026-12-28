@@ -239,6 +239,9 @@
                 const key = keyOf(item);
                 nodeRows.set(node, key);
                 used.add(key);
+                // Native activity rows can refer to the exact already-observed public
+                // progress message without copying its text into command history.
+                node.setAttribute("data-equinox-progress-id", item.id);
                 if (old?.text === item.text && old.providerId === item.providerId)
                     continue;
                 saved.set(key, item);
@@ -284,7 +287,9 @@
                 if (index < 0)
                     return null;
                 cursor = index + 1;
-                return originals[index];
+                const node = originals[index];
+                node.setAttribute("data-equinox-progress-id", r.id);
+                return node;
             });
             // If the provider changed the order or text, do not duplicate a
             // still-present original. Matching identical repeated text is
@@ -304,6 +309,7 @@
                 row.className = originals[0]?.className ?? "";
                 row.setAttribute("data-markdown-text-style", "assistant-message");
                 row.setAttribute("data-equinox-retained-progress", r.id);
+                row.setAttribute("data-equinox-progress-id", r.id);
                 row.title = "Previously displayed progress";
                 row.style.whiteSpace = "pre-wrap";
                 row.style.overflowWrap = "anywhere";
