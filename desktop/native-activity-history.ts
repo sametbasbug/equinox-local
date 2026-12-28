@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { isCanonicalPrivateDirectoryPath } from "./private-directory.js";
 
-export type ActivityPlacement = { after: string | null; afterAliases?: string[]; before?: string; beforeAliases?: string[]; order: number; observed?: true };
+export type ActivityPlacement = { after: string | null; afterAliases?: string[]; before?: string; beforeAliases?: string[]; order: number; observed?: true; stream?: true };
 export type ActivityHistoryItem = { owner: string; id: string; signature: string; placement?: ActivityPlacement };
 type Saved = ActivityHistoryItem & { pathname: string; at: number };
 const MAX_ITEMS = 240;
@@ -37,7 +37,7 @@ function validated(pathname: string, input: unknown): ActivityHistoryItem | null
       if((p.after===null||anchor(p.after))&&(p.before===undefined||anchor(p.before))&&Number.isSafeInteger(p.order)&&Number(p.order)>0){
         const aliases=(value:unknown):string[]=>Array.isArray(value)&&value.length<=6&&value.every(anchor)?[...new Set(value)]:[];
         const afterAliases=p.after?aliases(p.afterAliases):[],beforeAliases=p.before?aliases(p.beforeAliases):[];
-        position={after:p.after,order:Number(p.order),...(p.before!==undefined?{before:p.before}:{}),...(afterAliases.length?{afterAliases}:{}),...(beforeAliases.length?{beforeAliases}:{}),...(p.observed===true?{observed:true as const}:{})};
+        position={after:p.after,order:Number(p.order),...(p.before!==undefined?{before:p.before}:{}),...(afterAliases.length?{afterAliases}:{}),...(beforeAliases.length?{beforeAliases}:{}),...(p.observed===true?{observed:true as const}:{}),...(p.stream===true?{stream:true as const}:{})};
       }
     }
     return {owner,id,...(position?{placement:position}:{}),signature:JSON.stringify({operation:d.operation,state:d.state,command:d.command,

@@ -36,7 +36,7 @@ function validated(pathname, input) {
             if ((p.after === null || anchor(p.after)) && (p.before === undefined || anchor(p.before)) && Number.isSafeInteger(p.order) && Number(p.order) > 0) {
                 const aliases = (value) => Array.isArray(value) && value.length <= 6 && value.every(anchor) ? [...new Set(value)] : [];
                 const afterAliases = p.after ? aliases(p.afterAliases) : [], beforeAliases = p.before ? aliases(p.beforeAliases) : [];
-                position = { after: p.after, order: Number(p.order), ...(p.before !== undefined ? { before: p.before } : {}), ...(afterAliases.length ? { afterAliases } : {}), ...(beforeAliases.length ? { beforeAliases } : {}), ...(p.observed === true ? { observed: true } : {}) };
+                position = { after: p.after, order: Number(p.order), ...(p.before !== undefined ? { before: p.before } : {}), ...(afterAliases.length ? { afterAliases } : {}), ...(beforeAliases.length ? { beforeAliases } : {}), ...(p.observed === true ? { observed: true } : {}), ...(p.stream === true ? { stream: true } : {}) };
             }
         }
         return { owner, id, ...(position ? { placement: position } : {}), signature: JSON.stringify({ operation: d.operation, state: d.state, command: d.command,
