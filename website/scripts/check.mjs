@@ -34,7 +34,7 @@ const htmlFiles = required.filter((file) => file.endsWith('.html'));
 for (const file of htmlFiles) {
   const text = await fs.readFile(path.join(root, file), 'utf8');
   const canonical = /<link\s+rel="canonical"\s+href="([^"]+)"/u.exec(text)?.[1];
-  if (!canonical || new URL(canonical).origin !== 'https://local.sametbasbug.dev') {
+  if (!canonical || new URL(canonical).origin !== 'https://local.sametbasbug.com') {
     throw new Error(`${file}: canonical/local URL missing or wrong origin`);
   }
   if (/https:\/\/(fonts|www\.google-analytics|googletagmanager|cdn\.jsdelivr|unpkg)\./u.test(text)) {
@@ -150,7 +150,7 @@ for (const target of stableTargets) {
 // Check the built result, including localization and fragment links, not just source templates.
 for (const file of htmlFiles) {
   const html = await fs.readFile(path.join(root, file), 'utf8');
-  const currentUrl = new URL(file.endsWith('index.html') ? file.slice(0, -10) : file, 'https://local.sametbasbug.dev/');
+  const currentUrl = new URL(file.endsWith('index.html') ? file.slice(0, -10) : file, 'https://local.sametbasbug.com/');
   for (const match of html.matchAll(/(?:href|src)="([^"]+)"/gu)) {
     const url = new URL(match[1].replaceAll('&amp;', '&'), currentUrl);
     if (url.origin !== currentUrl.origin) continue;

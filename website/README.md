@@ -6,7 +6,7 @@ The bilingual product, installation, security and privacy website for **Equinox 
 
 Equinox Local’s primary purpose is to connect the agent a user already works with **in ChatGPT on the web** to tools on their Mac or Windows PC. The website leads with that specific use case, not a generic AI harness or a separate local chat application.
 
-Production: https://local.sametbasbug.dev
+Production: https://local.sametbasbug.com
 
 ## Stack
 
@@ -60,7 +60,7 @@ site/               Pass-through assets: downloads, reviewer pages, icon, sitema
 dist/               Generated deploy output (ignored; never edit)
 ```
 
-The canonical Chrome Web Store policy remains **`https://local.sametbasbug.dev/privacy/`**, sourced from `src/content/en/privacy.html`. The product preview is intentionally labeled illustrative; it does not show private machine state or connect to the viewer's local runtime.
+The public privacy policy is **`https://local.sametbasbug.com/privacy/`**, sourced from `src/content/en/privacy.html`. The original Store policy URL at `https://local.sametbasbug.dev/privacy/` and the reviewer fixture’s `.dev/reviewer/` routes must continue to serve the same content directly. Old distribution URLs also remain available; do not redirect pinned downloads to the new host. The product preview is intentionally labeled illustrative; it does not show private machine state or connect to the viewer's local runtime.
 
 ## Release factory compatibility
 
@@ -80,4 +80,4 @@ npm run deploy:dry
 
 The redesign uses a warm off-white canvas, ink typography, restrained violet accents and a dark illustrative Control Center. The current product contract includes terminal-first execution, Full/Selected structured access, isolated-default Agent Browser, explicit Your Browser, native per-user macOS and Windows Local apps, macOS-only Desktop permissions, optional send-only Telegram delivery, and signed managed updates. See [content sources](docs/CONTENT_SOURCES.md) for the verified evidence and copy changes.
 
-Cloudflare is configured with an active Configuration Rule named `Disable Web Analytics on Equinox Local`, matching `local.sametbasbug.dev` and setting **Disable RUM**. This prevents Cloudflare Web Analytics from injecting a performance beacon into the site.
+Cloudflare is configured with an active Configuration Rule named `Disable Web Analytics on Equinox Local`, for the site hosts with **Disable RUM**. This prevents Cloudflare Web Analytics from injecting a performance beacon into the site.

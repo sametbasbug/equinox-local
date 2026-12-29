@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/sametbasbug/equinox-local/security/advisories/new
     about: Please avoid public issues for unpatched vulnerabilities.
   - name: 📚 Documentation & setup guides
-    url: https://local.sametbasbug.dev/install/
+    url: https://local.sametbasbug.com/install/
     about: Start here for installation, browser pairing and ChatGPT connectivity.

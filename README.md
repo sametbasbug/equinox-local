@@ -3,13 +3,13 @@
 
   <p>A local-first bridge that lets ChatGPT work with your files, terminal, browser and desktop through a native Control Center and explicit user permissions.</p>
 
-  [![Equinox Local version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmain.local.sametbasbug.dev%2Flatest%2Fmain.json&query=%24.version&label=Equinox+Local&color=7358e8&prefix=v)](https://local.sametbasbug.dev/install/)
+  [![Equinox Local version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmain.local.sametbasbug.com%2Flatest%2Fmain-com.json&query=%24.version&label=Equinox+Local&color=7358e8&prefix=v)](https://local.sametbasbug.com/install/)
   [![Equinox Browser version](https://img.shields.io/chrome-web-store/v/npdneefcobilfkjlihghjgjnknenhfoj?label=Equinox%20Browser&color=7358e8)](https://chromewebstore.google.com/detail/equinox-browser/npdneefcobilfkjlihghjgjnknenhfoj)
   [![CI](https://github.com/sametbasbug/equinox-local/actions/workflows/ci.yml/badge.svg)](https://github.com/sametbasbug/equinox-local/actions/workflows/ci.yml)
   [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-3f9e88)](LICENSE)
   ![Platforms](https://img.shields.io/badge/macOS%20%2B%20Windows-ARM64%20%2F%20x64-38465d)
 
-  **[Get started](https://local.sametbasbug.dev/install/)** · **[Features](#what-you-can-do)** · **[Installation](#install-equinox-local)** · **[Documentation](#documentation)** · **[Contribute](CONTRIBUTING.md)**
+  **[Get started](https://local.sametbasbug.com/install/)** · **[Features](#what-you-can-do)** · **[Installation](#install-equinox-local)** · **[Documentation](#documentation)** · **[Contribute](CONTRIBUTING.md)**
 </div>
 
 ---
@@ -49,7 +49,7 @@ Equinox Local 8.0 expands the Task Capsule workspace with recovery history, live
 Run as your normal user, **without `sudo`**:
 
 ```bash
-curl -fsSL https://local.sametbasbug.dev/downloads/updates/install-equinox-local.sh | /bin/bash
+curl -fsSL https://local.sametbasbug.com/downloads/updates/install-equinox-local.sh | /bin/bash
 ```
 
 ### Windows — ARM64 & x64
@@ -57,10 +57,10 @@ curl -fsSL https://local.sametbasbug.dev/downloads/updates/install-equinox-local
 Run in **native 64-bit Windows PowerShell** as your normal user (**no Administrator elevation**):
 
 ```powershell
-irm https://local.sametbasbug.dev/downloads/updates/install-equinox-local.ps1 | iex
+irm https://local.sametbasbug.com/downloads/updates/install-equinox-local.ps1 | iex
 ```
 
-You can [inspect the official PowerShell installer](https://github.com/sametbasbug/equinox-local/blob/main/scripts/install-equinox-local.ps1) before running it, or follow the [Windows installation guide](https://local.sametbasbug.dev/install/).
+You can [inspect the official PowerShell installer](https://github.com/sametbasbug/equinox-local/blob/main/scripts/install-equinox-local.ps1) before running it, or follow the [Windows installation guide](https://local.sametbasbug.com/install/).
 
 On macOS, use **Start at login** in the Equinox Local menu bar to enable or disable automatic launch at the next sign-in (the current session continues running). Windows has the same option in its tray menu.
 
@@ -123,7 +123,7 @@ flowchart LR
 
 | Guide | What you'll find |
 | --- | --- |
-| [Install & connect](https://local.sametbasbug.dev/install/) · [Tunnel](docs/tunnel.md) | Onboarding, supported platforms and ChatGPT connection |
+| [Install & connect](https://local.sametbasbug.com/install/) · [Tunnel](docs/tunnel.md) | Onboarding, supported platforms and ChatGPT connection |
 | [Equinox Browser](docs/browser.md) | Agent Browser / Your Browser, permissions and context separation |
 | [Agent CLI](docs/cli.md) | JSON-first local CLI, tools, tasks and Chat Bridge |
 | [Equinox Brain](docs/brain.md) | Reviewed local memory engine, shared vault and access settings |
