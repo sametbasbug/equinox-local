@@ -13,10 +13,10 @@ The same public installer handles fresh installation, reinstall/repair and Contr
 **macOS (Apple silicon / Intel):**
 
 ```bash
-curl -fsSL https://local.sametbasbug.dev/downloads/updates/install-equinox-local.sh | /bin/bash
+curl -fsSL https://local.sametbasbug.com/downloads/updates/install-equinox-local.sh | /bin/bash
 ```
 
-**Windows (ARM64 / x64):** download, inspect and run the [official PowerShell script](https://local.sametbasbug.dev/downloads/updates/install-equinox-local.ps1), following the [Windows installation guide](https://local.sametbasbug.dev/install/).
+**Windows (ARM64 / x64):** download, inspect and run the [official PowerShell script](https://local.sametbasbug.com/downloads/updates/install-equinox-local.ps1), following the [Windows installation guide](https://local.sametbasbug.com/install/).
 
 You do not need to install Git, npm, Homebrew, Xcode Command Line Tools, native compilers or Node separately. The verified installer uses pinned bootstrap tooling. On Windows an already installed, byte-for-byte SHA-256-pinned Node executable may be reused; otherwise the official pinned Node ZIP is downloaded and checked before use.
 
@@ -34,7 +34,7 @@ To remove a managed installation, use **Uninstall** during initial setup or the 
 4. The installer stops/replaces only owned program processes/files and requires the new native installation to return a matching, healthy completion receipt.
 5. Control Center's Update action runs this same external signed OS installer. The existing running installation does not bypass the first-install verification boundary.
 
-Signed Main is **not the same thing** as the most recent numbered GitHub Release. The README Equinox Local version badge reads the published signed Main selector (`latest/main.json`), while the Equinox Browser version badge reads the separately published Chrome Web Store version; neither badge requires a manual README edit. The app's displayed version, Git commit SHA and published signed-native identity are separately validated. A code change can advance the SHA while retaining the presentation version. A documentation-only commit does not claim a new runtime version; Main publishing follows the existing CI impact gates.
+Signed Main is **not the same thing** as the most recent numbered GitHub Release. The README Equinox Local version badge reads the published signed Main selector (`latest/main-com.json`), while the Equinox Browser version badge reads the separately published Chrome Web Store version; neither badge requires a manual README edit. The app's displayed version, Git commit SHA and published signed-native identity are separately validated. A code change can advance the SHA while retaining the presentation version. A documentation-only commit does not claim a new runtime version; Main publishing follows the existing CI impact gates.
 
 ### Main update origins
 

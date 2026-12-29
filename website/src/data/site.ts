@@ -1,5 +1,5 @@
 export type Lang = 'en' | 'tr';
-export const origin = 'https://local.sametbasbug.dev';
+export const origin = 'https://local.sametbasbug.com';
 export const github = 'https://github.com/sametbasbug/equinox-local';
 export const store = 'https://chromewebstore.google.com/detail/equinox-browser/npdneefcobilfkjlihghjgjnknenhfoj';
 export const installer = `${origin}/downloads/updates/install-equinox-local.sh`;

@@ -89,17 +89,7 @@ export default {
     const releaseAssetOrigin = releaseAssetOriginForPath(url.pathname);
     if (releaseAssetOrigin) return fetchReleaseAsset(request, releaseAssetOrigin);
 
-    // During the cutover keep the public bootstrap on the previously shipped
-    // verifier until the new signed selector has been promoted and checked.
-    // Resolve these two fixed paths inside the same asset store, never via an
-    // HTTP redirect. The candidate's bundled installers already point to v6.
-    let assetRequest = request;
-    if (INSTALLER_PATHS.has(url.pathname)) {
-      const asset = new URL(url);
-      asset.pathname = asset.pathname.replace("/downloads/updates/", "/downloads/updates/legacy-v5/");
-      assetRequest = new Request(asset, request);
-    }
-    const response = await env.ASSETS.fetch(assetRequest);
+    const response = await env.ASSETS.fetch(request);
     return withSecurityHeaders(response, {
       privacy: /^\/(?:tr\/)?privacy(?:\/|$)/.test(url.pathname),
       noStore: INSTALLER_PATHS.has(url.pathname) || /^\/downloads\/updates\/(?:install-main-verify(?:-v\d+)?\.mjs|bootstrap-[a-z0-9-]+\.txt|equinox-local-windows-release-zip\.ps1)$/u.test(url.pathname),

@@ -34,7 +34,7 @@ const htmlFiles = required.filter((file) => file.endsWith('.html'));
 for (const file of htmlFiles) {
   const text = await fs.readFile(path.join(root, file), 'utf8');
   const canonical = /<link\s+rel="canonical"\s+href="([^"]+)"/u.exec(text)?.[1];
-  if (!canonical || new URL(canonical).origin !== 'https://local.sametbasbug.dev') {
+  if (!canonical || new URL(canonical).origin !== 'https://local.sametbasbug.com') {
     throw new Error(`${file}: canonical/local URL missing or wrong origin`);
   }
   if (/https:\/\/(fonts|www\.google-analytics|googletagmanager|cdn\.jsdelivr|unpkg)\./u.test(text)) {
@@ -150,7 +150,7 @@ for (const target of stableTargets) {
 // Check the built result, including localization and fragment links, not just source templates.
 for (const file of htmlFiles) {
   const html = await fs.readFile(path.join(root, file), 'utf8');
-  const currentUrl = new URL(file.endsWith('index.html') ? file.slice(0, -10) : file, 'https://local.sametbasbug.dev/');
+  const currentUrl = new URL(file.endsWith('index.html') ? file.slice(0, -10) : file, 'https://local.sametbasbug.com/');
   for (const match of html.matchAll(/(?:href|src)="([^"]+)"/gu)) {
     const url = new URL(match[1].replaceAll('&amp;', '&'), currentUrl);
     if (url.origin !== currentUrl.origin) continue;
@@ -210,15 +210,6 @@ const httpsVerifier = await fs.readFile(path.join(root,'downloads','updates','in
 if(httpsVerifier.length!==11204 || crypto.createHash('sha256').update(httpsVerifier).digest('hex')!=='17afc0ca0d001aadf05c9b34c54b9f0d5b5e88d18bd9d79fd3f9934e2bd75777')throw new Error('Previously pinned HTTPS verifier changed');
 const priorProgressVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v4.mjs'));
 if(priorProgressVerifier.length!==11753 || crypto.createHash('sha256').update(priorProgressVerifier).digest('hex')!=='5508e2614bcb4b627e32173289375c8ef1f0e0b8ac1ae57bfaf3459e8ed28041')throw new Error('Previously pinned v4 verifier changed');
-// The temporary compatibility routes must return exactly the last published
-// bootstraps while the v6 selector is being promoted.
-for (const [name, hash] of [
-  ['install-equinox-local.sh', '10bb37f041b00d735d3aed0853db87804e5ba3cd1c475a350ca6c642887a45d3'],
-  ['install-equinox-local.ps1', '429d0ccdd37a974e25dcaf91d1fd0cdc3d95f1225b9305673a666fc7e2cf2bcb'],
-]) {
-  const bytes = await fs.readFile(path.join(updateRoot, 'legacy-v5', name));
-  if (crypto.createHash('sha256').update(bytes).digest('hex') !== hash) throw new Error(`Previously published bootstrap changed: ${name}`);
-}
 const previousProgressVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v5.mjs'));
 if(previousProgressVerifier.length!==12402 || crypto.createHash('sha256').update(previousProgressVerifier).digest('hex')!=='11944b9b6c575325b3012fdfde198ebc8292433e0e884750bb0a8ac68b9e37b7')throw new Error('Previously pinned v5 verifier changed');
 const progressVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v6.mjs'));
