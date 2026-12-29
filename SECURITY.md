@@ -6,7 +6,7 @@ Equinox Local is a local control plane with intentionally security-sensitive bou
 
 Please **do not open a public issue for an unpatched vulnerability**.
 
-Report security issues privately through [GitHub Security Advisories](https://github.com/sametbasbug/equinox-local/security/advisories/new) (preferred), or by email to **iletisim@sametbasbug.dev**, with:
+Report security issues privately through [GitHub Security Advisories](https://github.com/sametbasbug/equinox-local/security/advisories/new) (preferred), or by email to **iletisim@sametbasbug.com**, with:
 
 - the affected Equinox Local / Equinox Browser version or commit;
 - the operating-system and architecture involved;
