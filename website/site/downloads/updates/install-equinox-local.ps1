@@ -13,9 +13,9 @@ $MaxArtifactBytes = 1073741824
 # Match the independently audited whole-shell bound; pinned Electron executables
 # exceed the historical WPF-only 200 MB executable cap.
 $MaxShellExecutableBytes = 450 * 1024 * 1024
-$MainVerifyUrl = 'https://local.sametbasbug.dev/downloads/updates/install-main-verify-v5.mjs'
-$MainVerifySha256 = '11944b9b6c575325b3012fdfde198ebc8292433e0e884750bb0a8ac68b9e37b7'
-$MainVerifyBytes = 12402
+$MainVerifyUrl = 'https://local.sametbasbug.com/downloads/updates/install-main-verify-v6.mjs'
+$MainVerifySha256 = '26a973874bd6f0f0da065f02849f9bab2881b523e205fbdab448bbd6c8d41b1d'
+$MainVerifyBytes = 12406
 $MainNodeVersion = '26.15.1'
 $script:InstallClock = [Diagnostics.Stopwatch]::StartNew()
 
