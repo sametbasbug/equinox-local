@@ -80,4 +80,4 @@ npm run deploy:dry
 
 The redesign uses a warm off-white canvas, ink typography, restrained violet accents and a dark illustrative Control Center. The current product contract includes terminal-first execution, Full/Selected structured access, isolated-default Agent Browser, explicit Your Browser, native per-user macOS and Windows Local apps, macOS-only Desktop permissions, optional send-only Telegram delivery, and signed managed updates. See [content sources](docs/CONTENT_SOURCES.md) for the verified evidence and copy changes.
 
-Cloudflare is configured with an active Configuration Rule named `Disable Web Analytics on Equinox Local`, for the site hosts with **Disable RUM**. This prevents Cloudflare Web Analytics from injecting a performance beacon into the site.
+Set **Disable RUM** for the site host in each Cloudflare zone, including the compatibility host. This prevents Cloudflare Web Analytics from injecting a performance beacon into the site.
