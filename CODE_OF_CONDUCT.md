@@ -24,4 +24,4 @@ Security findings must not be used to expose user data, credentials, or unrelate
 
 Project maintainers may edit, hide, reject, or remove contributions and participation that violate these expectations. Serious or repeated abuse may result in a ban from project spaces.
 
-Concerns about conduct can be sent privately to **iletisim@sametbasbug.dev**.
+Concerns about conduct can be sent privately to **iletisim@sametbasbug.com**.
