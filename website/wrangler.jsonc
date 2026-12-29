@@ -15,6 +15,10 @@
   },
   "routes": [
     {
+      "pattern": "local.sametbasbug.com",
+      "custom_domain": true
+    },
+    {
       "pattern": "local.sametbasbug.dev",
       "custom_domain": true
     }

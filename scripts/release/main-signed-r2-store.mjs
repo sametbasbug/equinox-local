@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {promisify} from 'node:util';
+import {MAIN_DELIVERY} from '../../src/equinox-local-main-install-pointer.js';
 
 const MAIN_R2_BUCKET='equinox-local-main';
 const MAIN_R2_IMMUTABLE_CACHE='public,max-age=31536000,immutable';
@@ -20,13 +21,16 @@ const execFile=promisify(cb);
 const R2_ENDPOINT='https://c1ff8ccffcbffe46094cd3a2729a1c1f.r2.cloudflarestorage.com';
 const SHA=/^[a-f0-9]{64}$/u;
 const COMMIT=/^[a-f0-9]{40}$/u;
-const LATEST_MAIN_POINTER='latest/main.json';
+function delivery(lane) {
+ if(!Object.hasOwn(MAIN_DELIVERY,lane))throw Error('Unknown Main delivery lane.');
+ return MAIN_DELIVERY[lane];
+}
 const NO_STORE='no-store';
 const R2_SMALL_MAX=16*1024;
 const E_TAG=/^"[a-f0-9]{32}(?:-[1-9][0-9]*)?"$/u;
-const immutablePointerKey=sourceSha=>{
+const immutablePointerKey=(sourceSha,lane)=>{
  if(typeof sourceSha!=='string'||!COMMIT.test(sourceSha))throw Error('Main pointer object requires exact forty-hex Main commit.');
- return 'pointers/main/'+sourceSha+'.json';
+ return delivery(lane).pointers+'/'+sourceSha+'.json';
 };
 async function validatedPointerBody(file,sha256,bytes){
  if(typeof file!=='string'||!path.isAbsolute(file)||path.resolve(file)!==file||!SHA.test(sha256)||
@@ -99,8 +103,8 @@ export function createMainSignedR2Store({credentials,runner=execFile}={}){
    }
   },
   // Reuses the existing isolated S3 adapter; R2 PUT conditions are atomic.
-  async putImmutableMainPointer({sourceSha,file,sha256,bytes}){
-   const key=immutablePointerKey(sourceSha);
+  async putImmutableMainPointer({lane,sourceSha,file,sha256,bytes}){
+   const key=immutablePointerKey(sourceSha,lane);
    await validatedPointerBody(file,sha256,bytes);
    try{
     await run(['s3api','put-object','--bucket',MAIN_R2_BUCKET,'--key',key,
@@ -113,8 +117,8 @@ export function createMainSignedR2Store({credentials,runner=execFile}={}){
     throw Error('Immutable Main pointer conditional R2 PUT failed.');
    }
   },
-  async readMainPointer({sourceSha}={}){
-   const key=sourceSha===undefined?LATEST_MAIN_POINTER:immutablePointerKey(sourceSha);
+  async readMainPointer({sourceSha,lane}){
+   const key=sourceSha===undefined?delivery(lane).latest:immutablePointerKey(sourceSha,lane);
    return toTemp(async(file)=>{
     let result;
     try{result=await run(['s3api','get-object','--bucket',MAIN_R2_BUCKET,'--key',key,file],{maxTime:30000});}
@@ -140,12 +144,13 @@ export function createMainSignedR2Store({credentials,runner=execFile}={}){
     }finally{await fd.close();}
    });
   },
-  async compareAndSwapMainLatest({file,sha256,bytes,previousEtag=null}={}){
+  async compareAndSwapMainLatest({lane,file,sha256,bytes,previousEtag=null}={}){
+   const key=delivery(lane).latest;
    await validatedPointerBody(file,sha256,bytes);
    if(previousEtag!==null&&!E_TAG.test(previousEtag))throw Error('Latest Main CAS requires prior R2 ETag or first-create identity.');
    const condition=previousEtag===null?['--if-none-match','*']:['--if-match',previousEtag];
    try{
-    await run(['s3api','put-object','--bucket',MAIN_R2_BUCKET,'--key',LATEST_MAIN_POINTER,
+    await run(['s3api','put-object','--bucket',MAIN_R2_BUCKET,'--key',key,
       ...condition,'--body',file,'--content-type','application/json',
       '--cache-control',NO_STORE,'--metadata','sha256='+sha256],{maxTime:45000});
    }catch(error){
@@ -153,7 +158,7 @@ export function createMainSignedR2Store({credentials,runner=execFile}={}){
     if(/PreconditionFailed|status code: 412|\(412\)/u.test(message))throw Error('Latest Main changed concurrently; CAS refused without overwrite.');
     throw Error('Latest Main conditional R2 PUT failed.');
    }
-   return Object.freeze({status:'conditional_put_accepted',key:LATEST_MAIN_POINTER});
+   return Object.freeze({status:'conditional_put_accepted',key});
   },
   async headArchive(sourceSha,name){
    const key=mainR2ImmutableKey(sourceSha,name);

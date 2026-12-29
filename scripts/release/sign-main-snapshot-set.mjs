@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readPrivateUpdateSigningKey } from './sign-update-manifest.mjs';
-import { createSignedMainInstallPointer } from '../../src/equinox-local-main-install-pointer.js';
+import { MAIN_DELIVERY, createSignedMainInstallPointer } from '../../src/equinox-local-main-install-pointer.js';
 import { validateEquinoxLocalMainNativeArtifactManifest } from '../../src/equinox-local-main-native-admission.js';
 import { EQUINOX_LOCAL_UPDATE_KEYS } from '../../src/equinox-local-update-keys.js';
 import { EQUINOX_LOCAL_SUPPORTED_RELEASE_TARGETS } from '../../src/equinox-local-platform.js';
@@ -17,7 +17,7 @@ const KEY_ID = 'stable-2026-01';
 const TARGETS = EQUINOX_LOCAL_SUPPORTED_RELEASE_TARGETS;
 const MAX_ARCHIVE = 1024 * 1024 * 1024;
 
-// The existing external installer needs one signed four-target Main selector.
+// The legacy and primary installers each need their exact signed URLs.
 // There is no native B authorization or second update engine to publish.
 export async function prepareMainNativeSigningManifests({sourceSha,directory}={}) {
   if(!SHA.test(sourceSha)||!path.isAbsolute(directory))throw Error('Exact public Main SHA and absolute native artifacts directory required.');
@@ -53,10 +53,12 @@ export async function signMainSnapshotSet({sourceSha,version,directory,keyFile,o
   if(createPublicKey(key).export({type:'spki',format:'der'}).toString('base64')!==createPublicKey(publicKey).export({type:'spki',format:'der'}).toString('base64'))throw Error('Protected signing key does not match production Ed25519 trust root.');
   const epoch=Number(process.env.SOURCE_DATE_EPOCH);
   if(!Number.isSafeInteger(epoch)||epoch<=0)throw Error('Protected Main signing requires deterministic SOURCE_DATE_EPOCH.');
-  const pointer=createSignedMainInstallPointer({sourceSha,version,publishedAt:new Date(epoch*1000).toISOString(),nativeManifests:prepared.manifests,keyId:KEY_ID,privateKey:key});
-  const pointerFile=path.join(outputDir,`equinox-local-main-${sourceSha}.install-pointer.json`);
-  await fs.writeFile(pointerFile,JSON.stringify(pointer,null,2)+'\n',{flag:'wx',mode:0o600});
-  return {sourceSha,targets:prepared.manifests.length,pointerFile};
+  for (const lane of Object.keys(MAIN_DELIVERY)) {
+    const pointer=createSignedMainInstallPointer({sourceSha,version,publishedAt:new Date(epoch*1000).toISOString(),nativeManifests:prepared.manifests,keyId:KEY_ID,privateKey:key,lane});
+    const pointerFile=path.join(outputDir,`equinox-local-main-${sourceSha}.${lane}.install-pointer.json`);
+    await fs.writeFile(pointerFile,JSON.stringify(pointer,null,2)+'\n',{flag:'wx',mode:0o600});
+  }
+  return {sourceSha,targets:prepared.manifests.length};
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
@@ -64,6 +66,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
     const args=process.argv.slice(2);if(args.length!==10||args.some((v,i)=>i%2===0&&!['--source-sha','--version','--manifest-dir','--key-file','--output-dir'].includes(v)))throw Error('Expected five signing argument pairs.');
     const opts=Object.fromEntries(Array.from({length:5},(_,i)=>[args[2*i].slice(2),args[2*i+1]]));
     const result=await signMainSnapshotSet({sourceSha:opts['source-sha'],version:opts.version,directory:opts['manifest-dir'],keyFile:opts['key-file'],outputDir:opts['output-dir']});
-    process.stdout.write(`Verified and signed one Main installer selector for ${result.targets} targets at ${result.sourceSha}\n`);
+    process.stdout.write(`Verified and signed both Main origin selectors for ${result.targets} targets at ${result.sourceSha}\n`);
   }catch(e){process.stderr.write(`Main signing failed: ${e instanceof Error?e.message:'unknown error'}\n`);process.exitCode=1;}
 }

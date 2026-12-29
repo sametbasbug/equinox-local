@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { validateTrustedMainInstallPointer } from "../../src/equinox-local-main-install-pointer.js";
+import { MAIN_DELIVERY, validateTrustedMainInstallPointer } from "../../src/equinox-local-main-install-pointer.js";
 
 const BUCKET = "equinox-local-main";
 const ENDPOINT = "https://c1ff8ccffcbffe46094cd3a2729a1c1f.r2.cloudflarestorage.com";
@@ -25,11 +25,12 @@ function expectedKeys(sha, signed = false) {
   }));
 }
 
-export function planEquinoxMainR2Retention(objects, { mainSha, snapshotSha, signedMainSha = null, now = new Date() }) {
+export function planEquinoxMainR2Retention(objects, { mainSha, snapshotSha, signedMainSha, primarySignedMainSha, now = new Date() }) {
   assert.ok(Array.isArray(objects) && objects.length >= 8 && objects.length <= MAX_OBJECTS, "Complete bounded R2 inventory is required.");
   assert.match(mainSha, SHA);
   assert.match(snapshotSha, SHA);
-  if (signedMainSha !== null) assert.match(signedMainSha, SHA);
+  assert.match(signedMainSha, SHA);
+  assert.match(primarySignedMainSha, SHA);
   assert.ok(now instanceof Date && !Number.isNaN(now.getTime()), "Current time is required.");
   const seen = new Set(), groups = new Map();
   for (const item of objects) {
@@ -55,7 +56,7 @@ export function planEquinoxMainR2Retention(objects, { mainSha, snapshotSha, sign
     (group.keys.length === 12 &&
     group.keys.every((key) => expectedKeys(group.sha, true).has(key)));
   const latestComplete = ordered.filter(complete).slice(0, KEEP_LATEST);
-  const keep = new Set([mainSha, snapshotSha, signedMainSha,
+  const keep = new Set([mainSha, snapshotSha, signedMainSha, primarySignedMainSha,
     ...latestComplete.map((item) => item.sha)]);
   const protectedGroups = [];
   const deletingGroups = [];
@@ -126,18 +127,16 @@ function inventory() {
 
 // A delayed or failed publish can leave latest/main.json on an older SHA.
 // Never prune the archives that the still-live signed installer downloads.
-// Missing latest is allowed before initial Main publication; malformed or
-// inaccessible live metadata MUST stop deletion, never count as absent.
-function liveSignedMainSha() {
+// Both lanes must exist, including during cutover. Missing/unreadable metadata
+// pauses pruning rather than risking an in-use or in-flight archive.
+function liveSignedMainSha(lane) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "equinox-main-live-"));
   try {
     const destination = path.join(root, "main.json");
     try {
-      cmd(["aws", "s3api", "get-object", "--bucket", BUCKET, "--key", "latest/main.json",
+      cmd(["aws", "s3api", "get-object", "--bucket", BUCKET, "--key", MAIN_DELIVERY[lane].latest,
         destination, "--endpoint-url", ENDPOINT, "--output", "json"]);
-    } catch (error) {
-      const message = String(error?.stderr ?? "") + " " + String(error?.message ?? "");
-      if (/NoSuchKey|Not Found: \(404\)|\(404\)/u.test(message)) return null;
+    } catch {
       throw new Error("Live signed Main pointer cannot be inspected; R2 pruning refused.");
     }
     const fd = fs.openSync(destination, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
@@ -146,7 +145,7 @@ function liveSignedMainSha() {
       if (!stats.isFile() || stats.nlink !== 1 || stats.size < 200 || stats.size > 16 * 1024) {
         throw new Error("Live signed Main pointer has invalid size or type.");
       }
-      return validateTrustedMainInstallPointer(JSON.parse(fs.readFileSync(fd, "utf8"))).sourceSha;
+      return validateTrustedMainInstallPointer(JSON.parse(fs.readFileSync(fd, "utf8")), {expectedLane:lane}).sourceSha;
     } finally {
       fs.closeSync(fd);
     }
@@ -155,10 +154,10 @@ function liveSignedMainSha() {
   }
 }
 
-function validateCurrentRefs(mainSha, snapshotSha, signedMainSha) {
+function validateCurrentRefs(mainSha, snapshotSha, signedMainSha, primarySignedMainSha) {
   if (remoteSha("refs/heads/main") !== mainSha || remoteSha("refs/tags/main-snapshot") !== snapshotSha)
     throw new Error("Canonical Main/snapshot refs changed; refusing R2 deletion.");
-  if (liveSignedMainSha() !== signedMainSha)
+  if (liveSignedMainSha("legacy") !== signedMainSha || liveSignedMainSha("primary") !== primarySignedMainSha)
     throw new Error("Live signed Main SHA changed; refusing R2 deletion.");
 }
 
@@ -169,23 +168,24 @@ function execute() {
   const apply = process.argv[2] === "--apply";
   const mainSha = remoteSha("refs/heads/main");
   const snapshotSha = remoteSha("refs/tags/main-snapshot");
-  const signedMainSha = liveSignedMainSha();
+  const signedMainSha = liveSignedMainSha("legacy");
+  const primarySignedMainSha = liveSignedMainSha("primary");
   const objects = inventory();
-  const plan = planEquinoxMainR2Retention(objects, { mainSha, snapshotSha, signedMainSha });
+  const plan = planEquinoxMainR2Retention(objects, { mainSha, snapshotSha, signedMainSha, primarySignedMainSha });
   process.stdout.write(JSON.stringify({
     mode: apply ? "apply" : "dry-run",
-    mainSha, snapshotSha, signedMainSha, inventory: plan.objectCount, commits: plan.snapshotCount,
+    mainSha, snapshotSha, signedMainSha, primarySignedMainSha, inventory: plan.objectCount, commits: plan.snapshotCount,
     keptCommits: plan.keepCount, removableCommits: plan.deleteCount,
     removableObjects: plan.deleteKeys.length, retainedGB: +(plan.keptBytes / 1e9).toFixed(3),
     reclaimableGB: +(plan.deleteBytes / 1e9).toFixed(3),
   }) + "\n");
   if (!apply || plan.deleteKeys.length === 0) return;
   assert.ok(plan.deleteKeys.length > 0 && plan.keepCount >= KEEP_LATEST, "Unsafe retention plan.");
-  validateCurrentRefs(mainSha, snapshotSha, signedMainSha);
+  validateCurrentRefs(mainSha, snapshotSha, signedMainSha, primarySignedMainSha);
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "equinox-r2-prune-"));
   try {
     for (let start = 0; start < plan.deleteKeys.length; start += 1000) {
-      validateCurrentRefs(mainSha, snapshotSha, signedMainSha);
+      validateCurrentRefs(mainSha, snapshotSha, signedMainSha, primarySignedMainSha);
       const keys = plan.deleteKeys.slice(start, start + 1000);
       const file = path.join(tempRoot, "delete-" + start + ".json");
       fs.writeFileSync(file, JSON.stringify({ Objects: keys.map((Key) => ({ Key })), Quiet: true }), { flag: "wx", mode: 0o600 });

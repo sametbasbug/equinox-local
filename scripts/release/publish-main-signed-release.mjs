@@ -1,6 +1,6 @@
 import {constants as fileFlags} from 'node:fs';
 // Exact main-push, eight immutable installer objects, production Ed25519 verification,
-// and a conditional latest/main.json move LAST. This is a keyless publisher.
+// and conditional latest moves LAST (primary first, legacy bridge last).
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -8,14 +8,14 @@ import { execFile as callback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { createMainSignedR2Store } from './main-signed-r2-store.mjs';
-import { validateTrustedMainInstallPointer } from '../../src/equinox-local-main-install-pointer.js';
+import { MAIN_DELIVERY, validateTrustedMainInstallPointer } from '../../src/equinox-local-main-install-pointer.js';
 import { validateEquinoxLocalMainNativeArtifactManifest } from '../../src/equinox-local-main-native-admission.js';
 import { EQUINOX_LOCAL_SUPPORTED_RELEASE_TARGETS } from '../../src/equinox-local-platform.js';
 
 const exec=promisify(callback);
 const SHA=/^[a-f0-9]{40}$/u;
 const CACHE='public,max-age=31536000,immutable';
-const ORIGIN='https://main.local.sametbasbug.dev';
+const LANES=Object.freeze(['primary','legacy']);
 const TARGETS=EQUINOX_LOCAL_SUPPORTED_RELEASE_TARGETS;
 const digest=body=>createHash('sha256').update(body).digest('hex');
 const expected=sourceSha=>TARGETS.flatMap(target=>{
@@ -38,30 +38,38 @@ export async function inspectMainSignedRelease({sourceSha,archiveDir,signedDir})
  if(!SHA.test(sourceSha)||!path.isAbsolute(archiveDir)||!path.isAbsolute(signedDir))throw Error('Exact signed Main SHA and absolute paths required.');
  const names=expected(sourceSha).sort();
  if(JSON.stringify((await fs.readdir(archiveDir)).sort())!==JSON.stringify(names))throw Error('Native Main set must contain exactly eight expected artifacts.');
- const pointerName=`equinox-local-main-${sourceSha}.install-pointer.json`;
+ const pointerName=lane=>`equinox-local-main-${sourceSha}.${lane}.install-pointer.json`;
  const signedFiles=(await fs.readdir(signedDir)).sort();
- const expectedSigned=[pointerName];
- if(JSON.stringify(signedFiles)!==JSON.stringify(expectedSigned))throw Error('Signed Main set must contain exactly one install selector.');
- const pointerBytes=await fs.readFile(path.join(signedDir,pointerName));
- if(pointerBytes.length<200||pointerBytes.length>16384)throw Error('Signed Main pointer size invalid.');
- const pointer=validateTrustedMainInstallPointer(JSON.parse(pointerBytes.toString('utf8')),{expectedSourceSha:sourceSha});
+ if(JSON.stringify(signedFiles)!==JSON.stringify(LANES.map(pointerName).sort()))throw Error('Expected exactly two origin-bound Main selectors.');
+ const selectors=Object.fromEntries(await Promise.all(LANES.map(async lane=>{
+  const file=path.join(signedDir,pointerName(lane));
+  const raw=await fs.readFile(file);
+  if(raw.length<200||raw.length>16384)throw Error('Signed Main pointer size invalid.');
+  const pointer=validateTrustedMainInstallPointer(JSON.parse(raw),{expectedSourceSha:sourceSha,expectedLane:lane});
+  return [lane,{file,sha256:digest(raw),bytes:raw.length,pointer}];
+ })));
+ const primary=selectors.primary.pointer,legacy=selectors.legacy.pointer;
+ if(primary.version!==legacy.version||primary.publishedAt!==legacy.publishedAt||primary.signature.keyId!==legacy.signature.keyId)
+  throw Error('Main origin selectors disagree on the release identity.');
  const grouped=await Promise.all(TARGETS.map(async target=>{
   const base=`equinox-local-main-${sourceSha}-${target}`;
   const manifestName=base+'.json',archiveName=base+(target.startsWith('darwin-')?'.tar.gz':'.zip');
   const manifestBytes=await fs.readFile(path.join(archiveDir,manifestName));
   if(manifestBytes.length<1||manifestBytes.length>16384)throw Error('Native Main manifest size invalid.');
   const manifest=validateEquinoxLocalMainNativeArtifactManifest(JSON.parse(manifestBytes),{expectedSourceSha:sourceSha,expectedTarget:target});
-  const entry=pointer.targets.find(t=>t.target===target);
-  if(!entry||entry.runtimeContractSha256!==manifest.runtimeContractSha256||entry.artifact.sha256!==manifest.artifact.sha256||entry.artifact.bytes!==manifest.artifact.bytes||entry.artifact.url!==ORIGIN+'/snapshots/'+sourceSha+'/'+archiveName)throw Error('Signed Main pointer/native manifest mismatch.');
+  for(const lane of LANES){
+   const entry=selectors[lane].pointer.targets.find(t=>t.target===target);
+   if(!entry||entry.runtimeContractSha256!==manifest.runtimeContractSha256||entry.artifact.sha256!==manifest.artifact.sha256||entry.artifact.bytes!==manifest.artifact.bytes||entry.artifact.url!==MAIN_DELIVERY[lane].origin+'/snapshots/'+sourceSha+'/'+archiveName)throw Error('Signed Main pointer/native manifest mismatch.');
+  }
   const archive=await hashFile(path.join(archiveDir,archiveName));
   if(archive.sha256!==manifest.artifact.sha256||archive.bytes!==manifest.artifact.bytes)throw Error('Native archive differs from signed hash.');
   return [{name:archiveName,file:path.join(archiveDir,archiveName),...archive},{name:manifestName,file:path.join(archiveDir,manifestName),sha256:digest(manifestBytes),bytes:manifestBytes.length}];
  }));
- return Object.freeze({sourceSha,files:Object.freeze(grouped.flat()),pointer,pointerFile:path.join(signedDir,pointerName),pointerSha256:digest(pointerBytes),pointerBytes:pointerBytes.length});
+ return Object.freeze({sourceSha,files:Object.freeze(grouped.flat()),selectors});
 }
 
-async function verifyCdnObject(key,sha,bytes,cache){
- const r=await fetch(`${ORIGIN}/${key}`,{redirect:'error',headers:{'accept-encoding':'identity','cache-control':'no-cache'},signal:AbortSignal.timeout(40000)});
+async function verifyCdnObject(origin,key,sha,bytes,cache){
+ const r=await fetch(`${origin}/${key}`,{redirect:'error',headers:{'accept-encoding':'identity','cache-control':'no-cache'},signal:AbortSignal.timeout(40000)});
  if(r.status!==200||r.headers.get('cache-control')?.replace(/,\s*/gu,',')!==cache||!r.body)throw Error('Public Main CDN identity/cache proof failed.');
  let size=0;const hash=createHash('sha256');
  for await(const chunk of r.body){size+=chunk.length;if(size>bytes)throw Error('CDN Main response exceeded signed size.');hash.update(chunk);}
@@ -70,8 +78,8 @@ async function verifyCdnObject(key,sha,bytes,cache){
 
 // Public reachability proof formerly performed by the standalone snapshot job.
 // The full body is independently verified at the R2 origin above the CAS.
-async function verifyCdnArchiveRange(key,bytes){
- const r=await fetch(`${ORIGIN}/${key}`,{redirect:'error',headers:{range:'bytes=0-0','accept-encoding':'identity','cache-control':'no-cache'},signal:AbortSignal.timeout(40000)});
+async function verifyCdnArchiveRange(origin,key,bytes){
+ const r=await fetch(`${origin}/${key}`,{redirect:'error',headers:{range:'bytes=0-0','accept-encoding':'identity','cache-control':'no-cache'},signal:AbortSignal.timeout(40000)});
  try{
   if(r.status!==206||r.headers.get('content-range')!==`bytes 0-0/${bytes}`||r.headers.get('cache-control')?.replace(/,\s*/gu,',')!==CACHE||!r.body)throw Error('Public Main archive range/cache proof failed.');
   let size=0;
@@ -99,23 +107,53 @@ export async function publishMainSignedRelease({sourceSha,archiveDir,signedDir,c
   for await(const chunk of store.streamArchive(sourceSha,item.name)){hash.update(chunk);bytes+=chunk.length;if(bytes>item.bytes)throw Error('R2 immutable body exceeded signed bounds.');}
   if(bytes!==item.bytes||hash.digest('hex')!==item.sha256)throw Error('Remote R2 immutable object full-body mismatch.');
   const key=`snapshots/${sourceSha}/${item.name}`;
-  if(item.name.endsWith('.json'))await verifyCdnObject(key,item.sha256,item.bytes,CACHE);
-  else await verifyCdnArchiveRange(key,item.bytes);
+  await Promise.all(LANES.map(lane=>item.name.endsWith('.json')
+   ?verifyCdnObject(MAIN_DELIVERY[lane].origin,key,item.sha256,item.bytes,CACHE)
+   :verifyCdnArchiveRange(MAIN_DELIVERY[lane].origin,key,item.bytes)));
+ }));
+ // Old clients fetch immutable, hash-pinned verifiers from the legacy
+ // website. The bridge's *next* update requires v6 directly on .com.
+ // Catch deployment ordering or accidental redirects before any latest CAS.
+ await Promise.all(['','-v2','-v3','-v4','-v5','-v6'].map(async suffix=>{
+  const name='install-main-verify'+suffix+'.mjs';
+  const bytes=await fs.readFile(new URL('../'+name,import.meta.url));
+  if(bytes.length<1||bytes.length>65536)throw Error('Bundled verifier source size invalid.');
+  const origin=suffix==='-v6'?'https://local.sametbasbug.com':'https://local.sametbasbug.dev';
+  await verifyCdnObject(origin,'downloads/updates/'+name,digest(bytes),bytes.length,'no-store');
  }));
  await check();
- const pointer=await store.putImmutableMainPointer({sourceSha,file:proof.pointerFile,sha256:proof.pointerSha256,bytes:proof.pointerBytes});
- const immutable=await store.readMainPointer({sourceSha});
- if(!immutable||immutable.sha256!==proof.pointerSha256)throw Error('Immutable R2 signed pointer readback mismatch.');
- await verifyCdnObject('pointers/main/'+sourceSha+'.json',proof.pointerSha256,proof.pointerBytes,CACHE);
- await check();
- const previous=await store.readMainPointer();
- if(previous?.sha256===proof.pointerSha256){await verifyCdnObject('latest/main.json',proof.pointerSha256,proof.pointerBytes,'no-store');return {sourceSha,status:'already_live'};}
- if(previous)validateTrustedMainInstallPointer(JSON.parse(previous.body),{expectedSourceSha:JSON.parse(previous.body).sourceSha});
- await store.compareAndSwapMainLatest({file:proof.pointerFile,sha256:proof.pointerSha256,bytes:proof.pointerBytes,previousEtag:previous?.etag??null});
- const live=await store.readMainPointer();
- if(!live||live.sha256!==proof.pointerSha256)throw Error('R2 Main latest CAS readback mismatch.');
- await verifyCdnObject('latest/main.json',proof.pointerSha256,proof.pointerBytes,'no-store');
- return {sourceSha,status:'published',immutable:pointer.status};
+ // Admit both immutable proofs and existing lane identities before touching
+ // either latest. Shared archives are uploaded and fully read back once.
+ const previous=Object.fromEntries(await Promise.all(LANES.map(async lane=>{
+  const {file,sha256,bytes}=proof.selectors[lane];
+  const {origin,pointers}=MAIN_DELIVERY[lane];
+  await store.putImmutableMainPointer({lane,sourceSha,file,sha256,bytes});
+  const immutable=await store.readMainPointer({lane,sourceSha});
+  if(!immutable||immutable.sha256!==sha256)throw Error('Immutable R2 signed pointer readback mismatch.');
+  await verifyCdnObject(origin,pointers+'/'+sourceSha+'.json',sha256,bytes,CACHE);
+  const current=await store.readMainPointer({lane});
+  if(current)validateTrustedMainInstallPointer(JSON.parse(current.body),{expectedLane:lane});
+  // The old installation channel already exists; never treat a missing
+  // legacy selector as permission to bootstrap it from scratch.
+  if(lane==='legacy'&&!current)throw Error('Existing legacy Main selector missing; promotion refused.');
+  return [lane,current];
+ })));
+ let changed=false;
+ // Not an atomic pair. A verified primary with an older healthy legacy is a
+ // safe interruption; rerunning the same deterministic release resumes it.
+ for(const lane of LANES){
+  await check();
+  const {file,sha256,bytes}=proof.selectors[lane];
+  const {origin,latest}=MAIN_DELIVERY[lane];
+  if(previous[lane]?.sha256!==sha256){
+   await store.compareAndSwapMainLatest({lane,file,sha256,bytes,previousEtag:previous[lane]?.etag??null});
+   changed=true;
+  }
+  const live=await store.readMainPointer({lane});
+  if(!live||live.sha256!==sha256)throw Error('R2 Main latest CAS readback mismatch.');
+  await verifyCdnObject(origin,latest,sha256,bytes,'no-store');
+ }
+ return {sourceSha,status:changed?'published':'already_live'};
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){

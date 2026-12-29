@@ -1,4 +1,4 @@
-import { validateTrustedMainInstallPointer } from "./equinox-local-main-install-pointer.js";
+import { MAIN_DELIVERY, validateTrustedMainInstallPointer } from "./equinox-local-main-install-pointer.js";
 const SHA = /^[a-f0-9]{40}$/u;
 const TIMEOUT_MS = 5_000;
 const MAX_BYTES = 16 * 1024;
@@ -30,7 +30,7 @@ export function createEquinoxLocalSignedMainNativeNotice({ installedSha, target,
             const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
             timer.unref?.();
             try {
-                const response = await fetchImpl("https://main.local.sametbasbug.dev/latest/main.json", {
+                const response = await fetchImpl(MAIN_DELIVERY.primary.origin + "/" + MAIN_DELIVERY.primary.latest, {
                     method: "GET", redirect: "error", cache: "no-store", credentials: "omit",
                     headers: { accept: "application/json", "user-agent": "Equinox-Local" },
                     signal: controller.signal,
@@ -45,7 +45,7 @@ export function createEquinoxLocalSignedMainNativeNotice({ installedSha, target,
                         throw new Error("Signed Main pointer exceeds its bounded size.");
                     chunks.push(Buffer.from(chunk));
                 }
-                const signed = verifyPointerImpl(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+                const signed = verifyPointerImpl(JSON.parse(Buffer.concat(chunks).toString("utf8")), { expectedLane: "primary" });
                 const row = signed.targets.find(value => value.target === target);
                 if (!row)
                     throw new Error("Signed Main native architecture is not admitted.");

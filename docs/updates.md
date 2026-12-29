@@ -29,12 +29,18 @@ To remove a managed installation, use **Uninstall** during initial setup or the 
 ## Source SHA and verification
 
 1. CI builds complete native candidates for `darwin-arm64`, `darwin-x64`, `win32-arm64` and `win32-x64` from one canonical Git source commit.
-2. After the maintainer approves the exact SHA, the protected production publisher downloads the four CI artifacts once, signs the **production Ed25519-signed** Main selector and uploads each immutable archive/manifest once. It verifies the exact R2 bytes and public CDN availability of all four targets before promoting `latest/main.json`, then moves the tag-only `main-snapshot` reference. The approval and signing environments remain separate.
+2. After the maintainer approves the exact SHA, the protected production publisher downloads the four CI artifacts once, signs two origin-bound selectors for one Main release and uploads each immutable archive/manifest once. Both selectors use the same production Ed25519 key, source SHA, version, timestamp, target order, sizes and digests. Only the exact HTTPS archive URLs and the resulting signatures differ. It verifies the exact R2 bytes and direct CDN availability on both domains before conditionally promoting the .com selector, then the .dev selector. The tag-only `main-snapshot` reference moves last. The approval and signing environments remain separate.
 3. The public shell/PowerShell installer downloads the latest signed selector, verifies the pinned signing identity and streams one SHA-256/byte-count check of the selected archive. It unpacks the authenticated archive with the native extractor into private staging and checks native/source runtime identity before activation. The fresh installer reuses that payload and the original ZIP on Windows; it does not authenticate or decompress the same archive again. A single durable-store fingerprint records the admitted installed tree for subsequent independent startup/recovery checks, and the same-process promotion receipt avoids redundant full scans during pointer publication and health confirmation.
 4. The installer stops/replaces only owned program processes/files and requires the new native installation to return a matching, healthy completion receipt.
 5. Control Center's Update action runs this same external signed OS installer. The existing running installation does not bypass the first-install verification boundary.
 
 Signed Main is **not the same thing** as the most recent numbered GitHub Release. The README Equinox Local version badge reads the published signed Main selector (`latest/main.json`), while the Equinox Browser version badge reads the separately published Chrome Web Store version; neither badge requires a manual README edit. The app's displayed version, Git commit SHA and published signed-native identity are separately validated. A code change can advance the SHA while retaining the presentation version. A documentation-only commit does not claim a new runtime version; Main publishing follows the existing CI impact gates.
+
+### Main update origins
+
+The primary selector is `https://main.local.sametbasbug.com/latest/main-com.json`. Older bundled installers keep fetching `https://main.local.sametbasbug.dev/latest/main.json`. Each must return its own original signed bytes directly, without redirects. Both hostnames serve the same immutable archives at their original SHA paths. Never swap origins inside a signed selector, mirror one live selector over the other, redirect an old pinned verifier, or replace previously published verifier bytes.
+
+A legacy verifier can install a bridge release using its .dev signature. The bridge runtime and Windows Guardian admit the original signature from either pinned origin and require all four target URLs in a selector to have that same origin. The bundled v6 installer then uses only .com. Signed publication checks .com readiness before advancing .dev; a partial promotion can safely leave .dev on its prior valid release. Rerun the same protected exact-SHA publication after resolving the failure. Keep the v1–v5 verifier URLs and bytes directly accessible for existing installs.
 
 ### CI build efficiency
 
@@ -42,7 +48,7 @@ The four native hosts build in parallel from exact source checkouts. macOS prepa
 
 ### Retention
 
-Cloudflare R2 keeps the **three most recent complete native SHA snapshots**, while also protecting the current canonical `main`, `main-snapshot` and live production-signed installer SHA references when they differ. Cleanup runs automatically after successful Main CI publishing; a daily scheduled run and manual trigger remain fallback paths. Partially built or ambiguous objects are handled conservatively. The retention policy lives in [`scripts/release/prune-main-r2.mjs`](../scripts/release/prune-main-r2.mjs) and [the release plan](plans/one-main-one-installer-one-repo.md).
+Cloudflare R2 keeps the **three most recent complete native SHA snapshots**, while also protecting the current canonical `main`, `main-snapshot` and both live production-signed installer SHA references when they differ. Cleanup runs automatically after successful Main CI publishing; a daily scheduled run and manual trigger remain fallback paths. Both live selectors must be readable and valid for their own origin before any deletion. Partially built or ambiguous objects are handled conservatively. The retention policy lives in [`scripts/release/prune-main-r2.mjs`](../scripts/release/prune-main-r2.mjs) and [the release plan](plans/one-main-one-installer-one-repo.md).
 
 ## Platform behavior
 
@@ -61,7 +67,7 @@ Historical migration milestone: Equinox Local 7.0.0 was [officially released](ht
 ## Checks and troubleshooting
 
 - Open **Control Center → Doctor / Health** to confirm the active runtime, signed Main identity, Secure updates state, tunnel connection and browser host.
-- Current external installers pin verifier v5: the signed native archive has no fixed total download deadline. A connection or wait for new archive bytes that stalls for 120 seconds fails explicitly; ongoing transfers may take longer than ten minutes. The selector, signed byte count, SHA-256 and cleanup checks remain unchanged. Older installed scripts retain their original verifier pins; to recover from an older download timeout, use the current official external installer rather than repeatedly invoking the old bundled updater.
+- The bridge installer pins verifier v6, which preserves v5’s download behavior: the signed native archive has no fixed total download deadline. A connection or wait for new archive bytes that stalls for 120 seconds fails explicitly; ongoing transfers may take longer than ten minutes. The selector, signed byte count, SHA-256 and cleanup checks remain unchanged. Older installed scripts retain their original verifier pins; to recover from an older download timeout, use the current official external installer rather than repeatedly invoking the old bundled updater.
 - Inspect the native installer's output/private transcript when an update appears to be stuck. Distinguish network download, verified archive extraction, activation and first healthy startup; do not assume an arbitrary timeout proves a failure.
 - Use the **same official installer** for a repair/reinstallation. It validates the current trusted artifact again while preserving user state.
 - For previous-version legacy Stable installs, consult their original release notes and migration instructions; older updater code cannot adopt the current Main installer behavior retroactively.

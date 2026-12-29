@@ -5,7 +5,17 @@ import { EQUINOX_LOCAL_UPDATE_KEYS } from "./equinox-local-update-keys.js";
 import { parseEquinoxVersion } from "./equinox-local-updater.js";
 const SHA = /^[a-f0-9]{40}$/u;
 const KEY_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
-const PUBLIC_BASE = "https://main.local.sametbasbug.dev/snapshots/";
+// Signed URLs are part of the original wire payload. Each selector is bound
+// to exactly one of these two fixed origins; never rewrite a signed URL.
+export const MAIN_DELIVERY = Object.freeze({
+    primary: Object.freeze({ origin: "https://main.local.sametbasbug.com", latest: "latest/main-com.json", pointers: "pointers/main-com" }),
+    legacy: Object.freeze({ origin: "https://main.local.sametbasbug.dev", latest: "latest/main.json", pointers: "pointers/main" }),
+});
+function snapshotBase(lane) {
+    if (lane !== "primary" && lane !== "legacy")
+        throw new Error("Unknown Main delivery lane.");
+    return MAIN_DELIVERY[lane].origin + "/snapshots/";
+}
 const TARGETS = [...EQUINOX_LOCAL_SUPPORTED_RELEASE_TARGETS];
 function fields(raw, keys, label) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
@@ -21,7 +31,7 @@ function exactSourceSha(value) {
         throw new Error("Main install source SHA is invalid.");
     return value;
 }
-function normalizePayload(value) {
+function normalizePayload(value, expectedLane) {
     const input = fields(value, ["schemaVersion", "channel", "sourceSha", "version", "publishedAt", "targets"], "Signed Main payload");
     if (input.schemaVersion !== 1 || input.channel !== "main")
         throw new Error("Signed Main payload identity is invalid.");
@@ -35,6 +45,7 @@ function normalizePayload(value) {
     if (!Array.isArray(input.targets) || input.targets.length !== TARGETS.length) {
         throw new Error("Signed Main must carry exactly four native targets.");
     }
+    let lane = expectedLane;
     const targets = input.targets.map((raw, index) => {
         const entry = fields(raw, ["target", "runtimeContractSha256", "artifact"], "Signed Main target");
         if (entry.target !== TARGETS[index])
@@ -54,7 +65,9 @@ function normalizePayload(value) {
                 bytes: artifact.bytes,
             },
         }, { expectedSourceSha: sourceSha, expectedTarget: target });
-        const url = PUBLIC_BASE + sourceSha + "/" + native.artifact.name;
+        const suffix = sourceSha + "/" + native.artifact.name;
+        lane ??= artifact.url === snapshotBase("legacy") + suffix ? "legacy" : "primary";
+        const url = snapshotBase(lane) + suffix;
         if (artifact.url !== url)
             throw new Error("Signed Main artifact URL must bind the exact SHA and target on public R2.");
         return Object.freeze({
@@ -79,7 +92,7 @@ function normalizePayload(value) {
 export function canonicalMainInstallPointerPayload(payload) {
     return JSON.stringify(normalizePayload(payload));
 }
-export function createSignedMainInstallPointer({ sourceSha, version, publishedAt, nativeManifests, keyId, privateKey, }) {
+export function createSignedMainInstallPointer({ sourceSha, version, publishedAt, nativeManifests, keyId, privateKey, lane = "primary", }) {
     const sha = exactSourceSha(sourceSha);
     if (!Array.isArray(nativeManifests) || nativeManifests.length !== TARGETS.length) {
         throw new Error("Four admitted Main native manifests are required for signing.");
@@ -98,12 +111,12 @@ export function createSignedMainInstallPointer({ sourceSha, version, publishedAt
             target: entry.target,
             runtimeContractSha256: entry.runtimeContractSha256,
             artifact: {
-                url: PUBLIC_BASE + sha + "/" + entry.artifact.name,
+                url: snapshotBase(lane) + sha + "/" + entry.artifact.name,
                 sha256: entry.artifact.sha256,
                 bytes: entry.artifact.bytes,
             },
         })),
-    });
+    }, lane);
     return Object.freeze({
         ...payload,
         signature: Object.freeze({
@@ -113,7 +126,7 @@ export function createSignedMainInstallPointer({ sourceSha, version, publishedAt
         }),
     });
 }
-export function validateSignedMainInstallPointer(value, { publicKeys, expectedSourceSha, }) {
+export function validateSignedMainInstallPointer(value, { publicKeys, expectedSourceSha, expectedLane, }) {
     const record = fields(value, ["schemaVersion", "channel", "sourceSha", "version", "publishedAt", "targets", "signature"], "Signed Main pointer");
     const signature = fields(record.signature, ["algorithm", "keyId", "value"], "Signed Main signature");
     if (signature.algorithm !== "ed25519" || typeof signature.keyId !== "string" || !KEY_ID.test(signature.keyId)) {
@@ -134,7 +147,7 @@ export function validateSignedMainInstallPointer(value, { publicKeys, expectedSo
         schemaVersion: record.schemaVersion, channel: record.channel,
         sourceSha: record.sourceSha, version: record.version, publishedAt: record.publishedAt,
         targets: record.targets,
-    });
+    }, expectedLane);
     if (expectedSourceSha !== undefined && payload.sourceSha !== exactSourceSha(expectedSourceSha)) {
         throw new Error("Signed Main pointer does not match the expected SHA.");
     }
@@ -152,9 +165,10 @@ export function validateSignedMainInstallPointer(value, { publicKeys, expectedSo
 }
 // Production consumers never accept a caller-provided trust root. Only this
 // pinned, append-only update-key registry may authorize the Main channel.
-export function validateTrustedMainInstallPointer(value, { expectedSourceSha } = {}) {
+export function validateTrustedMainInstallPointer(value, { expectedSourceSha, expectedLane } = {}) {
     return validateSignedMainInstallPointer(value, {
         publicKeys: EQUINOX_LOCAL_UPDATE_KEYS,
         ...(expectedSourceSha === undefined ? {} : { expectedSourceSha }),
+        ...(expectedLane === undefined ? {} : { expectedLane }),
     });
 }

@@ -191,7 +191,7 @@ await assertCopied('reviewer');
 // The published Main installer, Control Center handoff and verifier MUST be
 // precisely the same tracked originals. A stale site copy would reinstall
 // Stable or yield a verifier-404 even when the canonical source is correct.
-for (const filename of ['install-equinox-local.sh','install-equinox-local.ps1','install-main-verify.mjs','install-main-verify-v2.mjs','install-main-verify-v3.mjs','install-main-verify-v4.mjs','install-main-verify-v5.mjs']) {
+for (const filename of ['install-equinox-local.sh','install-equinox-local.ps1','install-main-verify.mjs','install-main-verify-v2.mjs','install-main-verify-v3.mjs','install-main-verify-v4.mjs','install-main-verify-v5.mjs','install-main-verify-v6.mjs']) {
   const source = await fs.readFile(path.join('..','scripts',filename));
   const published = await fs.readFile(path.join(root,'downloads','updates',filename));
   if (!source.equals(published)) throw new Error(`public Main installer/verifier differs from canonical scripts/${filename}`);
@@ -210,11 +210,22 @@ const httpsVerifier = await fs.readFile(path.join(root,'downloads','updates','in
 if(httpsVerifier.length!==11204 || crypto.createHash('sha256').update(httpsVerifier).digest('hex')!=='17afc0ca0d001aadf05c9b34c54b9f0d5b5e88d18bd9d79fd3f9934e2bd75777')throw new Error('Previously pinned HTTPS verifier changed');
 const priorProgressVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v4.mjs'));
 if(priorProgressVerifier.length!==11753 || crypto.createHash('sha256').update(priorProgressVerifier).digest('hex')!=='5508e2614bcb4b627e32173289375c8ef1f0e0b8ac1ae57bfaf3459e8ed28041')throw new Error('Previously pinned v4 verifier changed');
-const progressVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v5.mjs'));
+// The temporary compatibility routes must return exactly the last published
+// bootstraps while the v6 selector is being promoted.
+for (const [name, hash] of [
+  ['install-equinox-local.sh', '10bb37f041b00d735d3aed0853db87804e5ba3cd1c475a350ca6c642887a45d3'],
+  ['install-equinox-local.ps1', '429d0ccdd37a974e25dcaf91d1fd0cdc3d95f1225b9305673a666fc7e2cf2bcb'],
+]) {
+  const bytes = await fs.readFile(path.join(updateRoot, 'legacy-v5', name));
+  if (crypto.createHash('sha256').update(bytes).digest('hex') !== hash) throw new Error(`Previously published bootstrap changed: ${name}`);
+}
+const previousProgressVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v5.mjs'));
+if(previousProgressVerifier.length!==12402 || crypto.createHash('sha256').update(previousProgressVerifier).digest('hex')!=='11944b9b6c575325b3012fdfde198ebc8292433e0e884750bb0a8ac68b9e37b7')throw new Error('Previously pinned v5 verifier changed');
+const progressVerifier = await fs.readFile(path.join(root,'downloads','updates','install-main-verify-v6.mjs'));
 const progressDigest = crypto.createHash('sha256').update(progressVerifier).digest('hex');
 const bashInstaller = await fs.readFile(path.join(root,'downloads','updates','install-equinox-local.sh'),'utf8');
 const psInstaller = await fs.readFile(path.join(root,'downloads','updates','install-equinox-local.ps1'),'utf8');
-if (!bashInstaller.includes('install-main-verify-v5.mjs') || !psInstaller.includes('install-main-verify-v5.mjs') ||
+if (!bashInstaller.includes('install-main-verify-v6.mjs') || !psInstaller.includes('install-main-verify-v6.mjs') ||
     !bashInstaller.includes(`MAIN_VERIFY_SHA256="${progressDigest}"`) || !psInstaller.includes(`$MainVerifySha256 = '${progressDigest}'`) ||
     !bashInstaller.includes(`MAIN_VERIFY_BYTES=${progressVerifier.length}\n`) || !psInstaller.includes(`$MainVerifyBytes = ${progressVerifier.length}\n`)) {
   throw new Error('public progress verifier does not match both installer pins');
