@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { EQUINOX_LOCAL_SUPPORTED_RELEASE_TARGETS } from "./equinox-local-platform.js";
 import { validateEquinoxLocalMainNativeArtifactManifest } from "./equinox-local-main-native-admission.js";
-import { validateTrustedMainInstallPointer } from "./equinox-local-main-install-pointer.js";
+import { MAIN_DELIVERY, validateTrustedMainInstallPointer } from "./equinox-local-main-install-pointer.js";
 
 type NativeSnapshotFs = typeof fs;
 type SnapshotFetch = typeof fetch;
@@ -16,7 +16,8 @@ type NativeSnapshotIdentity = {
 type NativeSnapshotTransaction = NativeSnapshotIdentity & {
   transactionRoot: string; transactionId: string; fsImpl?: NativeSnapshotFs;
 };
-type ManifestFetchOptions = NativeSnapshotIdentity & { fetchImpl?: SnapshotFetch };
+type DeliveryLane = keyof typeof MAIN_DELIVERY;
+type ManifestFetchOptions = NativeSnapshotIdentity & { fetchImpl?: SnapshotFetch; lane?: DeliveryLane };
 type StageOptions = NativeSnapshotTransaction & {
   fetchImpl?: SnapshotFetch; randomBytesImpl?: typeof randomBytes; timeoutMs?: number;
   signedArtifactSha256?: string; signedArtifactBytes?: number;
@@ -25,7 +26,10 @@ type StageOptions = NativeSnapshotTransaction & {
 type ResponseWithBody = Pick<Response, "headers" | "body" | "ok" | "status">;
 type OpenHandle = Awaited<ReturnType<NativeSnapshotFs["open"]>>;
 
-const MAIN_SNAPSHOT_ORIGIN = "https://main.local.sametbasbug.dev";
+function snapshotOrigin(lane: DeliveryLane) {
+  if (lane !== "primary" && lane !== "legacy") throw new Error("Unknown Main snapshot delivery lane.");
+  return MAIN_DELIVERY[lane].origin;
+}
 const MAIN_SNAPSHOT_PREFIX = "/snapshots/";
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const FETCH_TIMEOUT_MS = 8_000;
@@ -47,14 +51,14 @@ function snapshotManifestName(sourceSha: string, target: string): string {
   return `equinox-local-main-${sourceSha}-${target}.json`;
 }
 
-export function equinoxLocalMainSnapshotManifestUrl(sourceSha: string, target: string): string {
+export function equinoxLocalMainSnapshotManifestUrl(sourceSha: string, target: string, lane: DeliveryLane = "primary"): string {
   assertSnapshotIdentity(sourceSha, target);
-  return `${MAIN_SNAPSHOT_ORIGIN}${MAIN_SNAPSHOT_PREFIX}${sourceSha}/${snapshotManifestName(sourceSha, target)}`;
+  return `${snapshotOrigin(lane)}${MAIN_SNAPSHOT_PREFIX}${sourceSha}/${snapshotManifestName(sourceSha, target)}`;
 }
 
-export function equinoxLocalMainSnapshotArtifactUrl(sourceSha: string, target: string): string {
+export function equinoxLocalMainSnapshotArtifactUrl(sourceSha: string, target: string, lane: DeliveryLane = "primary"): string {
   assertSnapshotIdentity(sourceSha, target);
-  return `${MAIN_SNAPSHOT_ORIGIN}${MAIN_SNAPSHOT_PREFIX}${sourceSha}/equinox-local-main-${sourceSha}-${target}${snapshotArtifactExtension(target)}`;
+  return `${snapshotOrigin(lane)}${MAIN_SNAPSHOT_PREFIX}${sourceSha}/equinox-local-main-${sourceSha}-${target}${snapshotArtifactExtension(target)}`;
 }
 
 async function readBoundedManifestText(response: ResponseWithBody): Promise<string> {
@@ -83,11 +87,12 @@ export async function fetchEquinoxLocalMainSnapshotManifest({
   target,
   expectedRuntimeContractSha256,
   fetchImpl = globalThis.fetch,
+  lane = "primary",
 }: ManifestFetchOptions) {
   assertSnapshotIdentity(sourceSha, target);
   if (typeof fetchImpl !== "function") throw new Error("Main snapshot network client is unavailable.");
 
-  const manifestUrl = equinoxLocalMainSnapshotManifestUrl(sourceSha, target);
+  const manifestUrl = equinoxLocalMainSnapshotManifestUrl(sourceSha, target, lane);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   timer.unref?.();
@@ -113,7 +118,7 @@ export async function fetchEquinoxLocalMainSnapshotManifest({
       expectedTarget: target,
       expectedRuntimeContractSha256,
     });
-    const artifactUrl = equinoxLocalMainSnapshotArtifactUrl(sourceSha, target);
+    const artifactUrl = equinoxLocalMainSnapshotArtifactUrl(sourceSha, target, lane);
     if (!artifactUrl.endsWith(`/${manifest.artifact.name}`)) {
       throw new Error("Main snapshot artifact URL does not match the exact manifest artifact identity.");
     }
@@ -353,6 +358,7 @@ export async function stageEquinoxLocalMainSnapshotArtifact({
   // A standalone installer must supply the exact production-signed selector,
   // not a mutable R2 manifest with a caller-chosen SHA. Existing Git-backed
   // worker stages are unchanged when this option is absent.
+  let lane: DeliveryLane = "primary";
   if (signedPointer !== undefined) {
     const signed = validateTrustedMainInstallPointer(signedPointer,{expectedSourceSha:sourceSha});
     const entry = signed.targets.find(item=>item.target===target);
@@ -361,6 +367,8 @@ export async function stageEquinoxLocalMainSnapshotArtifact({
         (signedArtifactBytes !== undefined && entry.artifact.bytes !== signedArtifactBytes)) {
       throw new Error("Main native staging signature does not match expected architecture, contract or archive.");
     }
+    // Fetch from the exact signed origin, not an alias of the same bucket.
+    lane = entry.artifact.url === equinoxLocalMainSnapshotArtifactUrl(sourceSha, target, "legacy") ? "legacy" : "primary";
     signedArtifactSha256 = entry.artifact.sha256;
     signedArtifactBytes = entry.artifact.bytes;
   }
@@ -368,7 +376,7 @@ export async function stageEquinoxLocalMainSnapshotArtifact({
   const root = await assertCanonicalExistingDirectory(transactionRoot, "Main update transaction root", fsImpl);
   const stagingRoot = await assertCanonicalExistingDirectory(path.join(root, "staging"), "Main update staging root", fsImpl);
   const transactionDir = await assertCanonicalExistingDirectory(path.join(stagingRoot, transactionId), "Main update transaction directory", fsImpl);
-  const snapshot = await fetchEquinoxLocalMainSnapshotManifest({ sourceSha, target, expectedRuntimeContractSha256, fetchImpl });
+  const snapshot = await fetchEquinoxLocalMainSnapshotManifest({ sourceSha, target, expectedRuntimeContractSha256, fetchImpl, lane });
   if (signedArtifactSha256 !== undefined &&
       (snapshot.manifest.artifact.sha256 !== signedArtifactSha256 ||
        snapshot.manifest.artifact.bytes !== signedArtifactBytes)) {

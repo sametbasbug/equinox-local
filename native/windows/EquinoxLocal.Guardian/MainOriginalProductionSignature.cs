@@ -16,7 +16,8 @@ internal static partial class Program
     // src/equinox-local-update-keys.ts (stable-2026-01).
     private const string OriginalMainKeyId = "stable-2026-01";
     private const string OriginalMainPublicKey = "mFYwZkZ7Aabb8QZ/RAwhxr3D4RenekD4Cf2vhs7Vk/A=";
-    private const string MainSnapshotsBase = "https://main.local.sametbasbug.dev/snapshots/";
+    private const string MainSnapshotsBase = "https://main.local.sametbasbug.com/snapshots/";
+    private const string LegacyMainSnapshotsBase = "https://main.local.sametbasbug.dev/snapshots/";
     private static readonly string[] MainTargets =
         ["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"];
     private static readonly Regex MainKeyIdPattern = new(
@@ -72,6 +73,7 @@ internal static partial class Program
         var targets = pointer.GetProperty("targets");
         if (targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() != 4)
             throw new InvalidDataException("Original signed Main requires all FOUR ordered native targets.");
+        string? selectorBase = null;
         OriginalSignedTarget? selected = null;
         var payloadBuffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(payloadBuffer, new JsonWriterOptions {
@@ -99,10 +101,12 @@ internal static partial class Program
                 var bytes = artifact.GetProperty("bytes").GetInt64();
                 var archive = "equinox-local-main-" + expectedSourceSha + "-" + target +
                     (target.StartsWith("win32-", StringComparison.Ordinal) ? ".zip" : ".tar.gz");
+                var suffix = expectedSourceSha + "/" + archive;
+                selectorBase ??= url == LegacyMainSnapshotsBase + suffix ? LegacyMainSnapshotsBase : MainSnapshotsBase;
                 if (target != MainTargets[i] ||
                     !DigestPattern.IsMatch(contract) || !DigestPattern.IsMatch(digest) ||
                     bytes is < 1 or > 1024L * 1024 * 1024 ||
-                    url != MainSnapshotsBase + expectedSourceSha + "/" + archive)
+                    url != selectorBase + suffix)
                     throw new InvalidDataException("Original Ed25519 Main target archive identity is invalid.");
                 writer.WriteStartObject();
                 writer.WriteString("target", target);
