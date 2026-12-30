@@ -43,7 +43,6 @@ type ValidatedBinding = {
   targetJsonPointer: unknown;
   targetSegments: string[];
 };
-type ResolvedBinding = ValidatedBinding & {value: unknown};
 
 import { randomBytes } from "node:crypto";
 

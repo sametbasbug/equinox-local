@@ -78,7 +78,6 @@ type DiagnosisEngine = {
   diagnose:(options?:DiagnosisOptions)=>Promise<DiagnosisResult>;
   incidentReport:(options?:ReportOptions)=>Promise<unknown>;
 };
-type CodedError={message?:string};
 
 const MAX_DIAGNOSIS_EVENTS = 10_000;
 const COMPONENTS = Object.freeze([
