@@ -468,6 +468,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     let initialization = null;
     let mutation = Promise.resolve();
     let stopEpoch = Symbol("task-admission-stop-epoch");
+    let capacityEpoch = Symbol("task-admission-capacity-epoch");
     const emit = (event) => { if (typeof onEvent === "function")
         void Promise.resolve(onEvent(event)).catch(() => { }); };
     const statePath = (taskId) => path.join(rootDir, `${normalizeTaskId(taskId)}.json`);
@@ -531,6 +532,12 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             if (existing && (existing.isSymbolicLink() || !existing.isFile()))
                 throw new Error("Task Capsule target must be a normal file.");
             await fs.rename(temporary, target);
+            const previous = records.get(committed.taskId);
+            // Releasing a managed reservation can mean that native work started.
+            // Any observation already in flight may have missed that work entirely.
+            // Invalidate on all release outcomes, including uncertain ones.
+            if (previous && inFlight(previous) && !inFlight(committed))
+                capacityEpoch = Symbol("task-admission-capacity-epoch");
             records.set(committed.taskId, committed);
         }
         finally {
@@ -673,6 +680,9 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     // button. Bridge that short observation gap without counting the chat twice.
     const startingChats = new Map();
     const noteConfirmedSend = (binding) => {
+        // Atomic persistence can complete before its post-commit cleanup returns.
+        // Invalidate probes started in that gap, now that the grace is visible.
+        capacityEpoch = Symbol("task-admission-capacity-epoch");
         const timestamp = now();
         for (const [key, until] of startingChats)
             if (until <= timestamp)
@@ -680,13 +690,28 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (binding)
             startingChats.set(chatKey(binding), timestamp + 3_000);
     };
-    const occupiedChats = (working) => {
+    const occupiedChats = (working, observedStarts = new Set()) => {
         // The observation may have begun before a recent confirmed send. Keep its
         // short grace through expiration; Set union avoids double counting.
         for (const [key, until] of startingChats)
             if (until <= now())
                 startingChats.delete(key);
-        return new Set([...working, ...startingChats.keys(), ...activeRecords().filter(inFlight).map(slotKey)]);
+        return new Set([...working, ...observedStarts, ...startingChats.keys(), ...activeRecords().filter(inFlight).map(slotKey)]);
+    };
+    let activityFlight = null;
+    const observeActivity = () => {
+        if (activityFlight)
+            return activityFlight;
+        // All callers, including status, share the epoch of the actual probe.
+        // A caller joining a pre-settlement probe must not stamp it as newer.
+        const epoch = capacityEpoch, startedAt = now();
+        const observedStarts = new Set([...startingChats].filter(([, until]) => until > startedAt).map(([key]) => key));
+        const flight = Promise.resolve().then(observeChatActivity).then(({ working, partial }) => ({
+            working: new Set(working), partial, observedAt: performance.now(), epoch, observedStarts,
+        })).finally(() => { if (activityFlight === flight)
+            activityFlight = null; });
+        activityFlight = flight;
+        return flight;
     };
     const NEED_CHAT_OBSERVATION = Symbol("task-chat-observation");
     // Keep the single durable state owner for reservation and validation, but
@@ -712,8 +737,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             }
             if (attempt >= 3)
                 throw admissionError("Chat activity changed while waiting; retry the exact current admission.", "TASK_ADMISSION_QUEUED");
-            const { working } = await observeChatActivity();
-            observation = { working: new Set(working), observedAt: performance.now() };
+            observation = await observeActivity();
         }
     };
     const assertCapacity = async (record, queueReason, observation) => {
@@ -723,10 +747,10 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const maximum = limit();
         if (!maximum && !record.worker)
             return;
-        if (!observation || performance.now() - observation.observedAt > 1_000)
+        if (!observation || observation.epoch !== capacityEpoch || performance.now() - observation.observedAt > 1_000)
             throw NEED_CHAT_OBSERVATION;
         const { working } = observation;
-        const occupied = occupiedChats(working);
+        const occupied = occupiedChats(working, observation.observedStarts);
         if (record.worker) {
             const workers = activeRecords().filter(other => other.worker && other.taskId !== record.taskId && occupied.has(slotKey(other)));
             if (workers.length >= workerLimit())
@@ -1183,11 +1207,16 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
     };
     const admissionSnapshot = async ({ observe = true } = {}) => {
         await initialize();
-        const { working, partial } = observe ? await observeChatActivity() : { working: new Set(), partial: true };
+        let observation = observe ? await observeActivity() : null;
+        if (observation && observation.epoch !== capacityEpoch)
+            observation = await observeActivity();
+        // A rapid series of changes can still invalidate a status probe. Mark
+        // the display partial; the reservation path never accepts that snapshot.
+        const working = observation?.working ?? new Set();
         const active = activeRecords();
         return {
-            limit: limit(), occupied: observe ? occupiedChats(working).size : active.filter(inFlight).length,
-            working: working.size, partial, queued: limit() ? queued().length : 0,
+            limit: limit(), occupied: observation ? occupiedChats(working, observation.observedStarts).size : active.filter(inFlight).length,
+            working: working.size, partial: !observation || observation.partial || observation.epoch !== capacityEpoch, queued: limit() ? queued().length : 0,
             workingTaskIds: active.filter(record => record.chatBinding && working.has(chatKey(record.chatBinding))).map(record => record.taskId),
         };
     };

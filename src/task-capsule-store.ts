@@ -399,6 +399,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
   let initialization:Promise<{loaded:number;errors:Array<{file:string;error:string}>}>|null=null;
   let mutation = Promise.resolve();
   let stopEpoch=Symbol("task-admission-stop-epoch");
+  let capacityEpoch=Symbol("task-admission-capacity-epoch");
   const emit = (event:StoreEvent):void => { if (typeof onEvent === "function") void Promise.resolve(onEvent(event)).catch(() => {}); };
   const statePath = (taskId:string):string => path.join(rootDir, `${normalizeTaskId(taskId)}.json`);
   const withMutation = <T>(fn:()=>Promise<T>):Promise<T> => { const run = mutation.then(fn, fn); mutation = run.then(() => undefined, () => undefined); return run; };
@@ -456,6 +457,11 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       const existing = await fs.lstat(target).catch((error) => (error as TaskError)?.code === "ENOENT" ? null : Promise.reject(error));
       if (existing && (existing.isSymbolicLink() || !existing.isFile())) throw new Error("Task Capsule target must be a normal file.");
       await fs.rename(temporary, target);
+      const previous=records.get(committed.taskId);
+      // Releasing a managed reservation can mean that native work started.
+      // Any observation already in flight may have missed that work entirely.
+      // Invalidate on all release outcomes, including uncertain ones.
+      if(previous&&inFlight(previous)&&!inFlight(committed))capacityEpoch=Symbol("task-admission-capacity-epoch");
       records.set(committed.taskId,committed);
     } finally { await handle.close().catch(()=>{}); await fs.rm(temporary, { force: true }).catch(() => {}); }
   };
@@ -577,17 +583,33 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
   // button. Bridge that short observation gap without counting the chat twice.
   const startingChats=new Map<string,number>();
   const noteConfirmedSend=(binding:Binding|null)=>{
+    // Atomic persistence can complete before its post-commit cleanup returns.
+    // Invalidate probes started in that gap, now that the grace is visible.
+    capacityEpoch=Symbol("task-admission-capacity-epoch");
     const timestamp=now();
     for(const [key,until] of startingChats)if(until<=timestamp)startingChats.delete(key);
     if(binding)startingChats.set(chatKey(binding),timestamp+3_000);
   };
-  const occupiedChats=(working:Set<string>)=>{
+  const occupiedChats=(working:Set<string>,observedStarts:ReadonlySet<string>=new Set())=>{
     // The observation may have begun before a recent confirmed send. Keep its
     // short grace through expiration; Set union avoids double counting.
     for(const [key,until] of startingChats)if(until<=now())startingChats.delete(key);
-    return new Set([...working,...startingChats.keys(),...activeRecords().filter(inFlight).map(slotKey)]);
+    return new Set([...working,...observedStarts,...startingChats.keys(),...activeRecords().filter(inFlight).map(slotKey)]);
   };
-  type ChatObservation={working:Set<string>;observedAt:number};
+  type ChatObservation={working:Set<string>;partial:boolean;observedAt:number;epoch:symbol;observedStarts:Set<string>};
+  let activityFlight:Promise<ChatObservation>|null=null;
+  const observeActivity=():Promise<ChatObservation>=>{
+    if(activityFlight)return activityFlight;
+    // All callers, including status, share the epoch of the actual probe.
+    // A caller joining a pre-settlement probe must not stamp it as newer.
+    const epoch=capacityEpoch,startedAt=now();
+    const observedStarts=new Set([...startingChats].filter(([,until])=>until>startedAt).map(([key])=>key));
+    const flight=Promise.resolve().then(observeChatActivity).then(({working,partial})=>({
+      working:new Set(working),partial,observedAt:performance.now(),epoch,observedStarts,
+    })).finally(()=>{if(activityFlight===flight)activityFlight=null;});
+    activityFlight=flight;
+    return flight;
+  };
   const NEED_CHAT_OBSERVATION=Symbol("task-chat-observation");
   // Keep the single durable state owner for reservation and validation, but
   // release it during slow, read-only browser activity discovery. Retrying this
@@ -605,8 +627,7 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
       });}
       catch(error){if(error!==NEED_CHAT_OBSERVATION)throw error;}
       if(attempt>=3)throw admissionError("Chat activity changed while waiting; retry the exact current admission.","TASK_ADMISSION_QUEUED");
-      const {working}=await observeChatActivity();
-      observation={working:new Set(working),observedAt:performance.now()};
+      observation=await observeActivity();
     }
   };
   const assertCapacity=async(record:Capsule,queueReason:TaskAdmission["queueReason"]|undefined,observation:ChatObservation|undefined)=>{
@@ -615,9 +636,9 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
     checkConversationOwner(record,record.chatBinding);
     const maximum=limit();
     if(!maximum&&!record.worker)return;
-    if(!observation||performance.now()-observation.observedAt>1_000)throw NEED_CHAT_OBSERVATION;
+    if(!observation||observation.epoch!==capacityEpoch||performance.now()-observation.observedAt>1_000)throw NEED_CHAT_OBSERVATION;
     const {working}=observation;
-    const occupied=occupiedChats(working);
+    const occupied=occupiedChats(working,observation.observedStarts);
     if(record.worker){
       const workers=activeRecords().filter(other=>other.worker&&other.taskId!==record.taskId&&occupied.has(slotKey(other)));
       if(workers.length>=workerLimit())throw admissionError("Other workers are still working.","TASK_ADMISSION_QUEUED");
@@ -979,11 +1000,15 @@ export function createTaskCapsuleStore({rootDir,now=()=>Date.now(),randomId=()=>
   };
   const admissionSnapshot=async({observe=true}={})=>{
     await initialize();
-    const {working,partial}=observe?await observeChatActivity():{working:new Set<string>(),partial:true};
+    let observation=observe?await observeActivity():null;
+    if(observation&&observation.epoch!==capacityEpoch)observation=await observeActivity();
+    // A rapid series of changes can still invalidate a status probe. Mark
+    // the display partial; the reservation path never accepts that snapshot.
+    const working=observation?.working??new Set<string>();
     const active=activeRecords();
     return {
-      limit:limit(),occupied:observe?occupiedChats(working).size:active.filter(inFlight).length,
-      working:working.size,partial,queued:limit()?queued().length:0,
+      limit:limit(),occupied:observation?occupiedChats(working,observation.observedStarts).size:active.filter(inFlight).length,
+      working:working.size,partial:!observation||observation.partial||observation.epoch!==capacityEpoch,queued:limit()?queued().length:0,
       workingTaskIds:active.filter(record=>record.chatBinding&&working.has(chatKey(record.chatBinding))).map(record=>record.taskId),
     };
   };
