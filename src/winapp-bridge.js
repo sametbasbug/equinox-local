@@ -44,15 +44,6 @@ const lifecycleTargetProperties = Object.freeze({
 });
 const coordinate = integer("Virtual-screen coordinate; negative values are valid on multi-monitor desktops.", -100_000, 100_000);
 const dimension = integer("Window dimension in pixels.", 1, 100_000);
-export const WINAPP_ALLOWED_TOOLS = Object.freeze([
-    "list_windows", "inspect_ui", "search", "get_property", "get_value", "get_focused", "wait_for", "screenshot", "capture",
-    "app", "window", "clipboard", "paste", "set_value", "invoke", "focus", "click", "drag", "hover", "send_keys", "scroll_into_view", "scroll", "yield",
-]);
-// Native screenshot may restore or foreground its target on fallback. It
-// is a visual observation, not a guaranteed side-effect-free command.
-const WINAPP_READ_ONLY_TOOLS = new Set([
-    "list_windows", "inspect_ui", "search", "get_property", "get_value", "get_focused", "wait_for",
-]);
 export const WINAPP_TOOL_DEFINITIONS = Object.freeze({
     list_windows: Object.freeze({ name: "list_windows", description: "List Windows app windows and stable HWNDs through Microsoft winapp UI Automation.", readOnly: true, inputSchema: withTarget({ show_hidden: bool("Include invisible zero-size windows.") }) }),
     inspect_ui: Object.freeze({ name: "inspect_ui", description: "Inspect the Windows UI Automation tree, including subtree/ancestor and interactive-only views.", readOnly: true, inputSchema: withTarget({ selector, depth: integer("Maximum UI tree depth.", 1, 50), ancestors: bool("Walk from selector up through its ancestors."), interactive: bool("Return invokable/interactive elements only."), hide_disabled: bool("Hide disabled elements."), hide_offscreen: bool("Hide off-screen elements.") }) }),
@@ -87,6 +78,8 @@ export const WINAPP_TOOL_DEFINITIONS = Object.freeze({
     scroll: Object.freeze({ name: "scroll", description: "Scroll through UIA direction/to patterns or native mouse-wheel injection. Winapp validates mutually exclusive mode options.", readOnly: false, inputSchema: withTarget({ selector, direction, to: enumeration("Jump destination.", ["top", "bottom"]), wheel: integer("Mouse wheel notches; positive=up, negative=down.", -1000, 1000) }, ["selector"]) }),
     yield: Object.freeze({ name: "yield", description: "Release a winapp UI workflow desktop turn immediately instead of waiting for its idle grace.", readOnly: false, inputSchema: objectSchema({ workflow_id: targetProperties.workflow_id }, ["workflow_id"]) }),
 });
+// One catalog is the source of both declared and allowlisted operation names.
+export const WINAPP_ALLOWED_TOOLS = Object.freeze(Object.keys(WINAPP_TOOL_DEFINITIONS));
 function assertPlainObject(value) {
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype)
         throw new Error("winapp arguments must be a plain object.");
@@ -375,13 +368,15 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
         cachedBinary ??= await resolveBinaryImpl(baseEnvironment, { fsImpl });
         return cachedBinary;
     }
-    async function run(args, { timeoutMs = DEFAULT_TIMEOUT_MS, workflowId = null, onAttempt } = {}) {
+    async function run(args, { timeoutMs = DEFAULT_TIMEOUT_MS, workflowId = null, onAttempt, beforeDispatch } = {}) {
         const executable = await binary();
+        const options = { env: buildSafeWinappEnvironment(baseEnvironment, workflowId), timeout: timeoutMs, maxBuffer: MAX_RESULT_BYTES, windowsHide: true };
+        // Preflight may have awaited executable resolution. Reject a stale
+        // admission before marking an attempt or wrapping it as a transport error.
+        beforeDispatch?.();
         try {
-            const options = { env: buildSafeWinappEnvironment(baseEnvironment, workflowId), timeout: timeoutMs, maxBuffer: MAX_RESULT_BYTES, windowsHide: true };
-            // Resolving the pinned executable and building the bounded invocation
-            // are preflight. After the actual transport is attempted we cannot
-            // infer from a lost receipt whether its native side effects occurred.
+            // After the actual transport is attempted we cannot infer from a
+            // lost receipt whether its native side effects occurred.
             onAttempt?.();
             const result = await execFileImpl(executable, args, options);
             if (Buffer.byteLength(result.stdout ?? "", "utf8") > MAX_RESULT_BYTES || Buffer.byteLength(result.stderr ?? "", "utf8") > MAX_RESULT_BYTES)
@@ -392,7 +387,7 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
             throw new Error(`Microsoft winapp failed: ${boundedError(error)}`);
         }
     }
-    async function runClipboard(action, text = null) {
+    async function runClipboard(action, text = null, beforeDispatch) {
         const stat = await fsImpl.lstat(WINDOWS_CLIPBOARD_HELPER);
         if (!stat.isFile() || stat.isSymbolicLink())
             throw new Error("Equinox Local Windows clipboard helper is unavailable.");
@@ -407,6 +402,7 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                 inputPath = path.win32.join(directory, `clipboard-${Date.now()}-${randomUUID()}.txt`);
                 await fsImpl.writeFile(inputPath, encoded, { flag: "wx", mode: 0o600 });
             }
+            beforeDispatch?.();
             try {
                 const result = await execFileImpl(windowsPowerShellPath(baseEnvironment), clipboardPowerShellArgs(action, inputPath), { env: buildSafeWinappEnvironment(baseEnvironment), timeout: 7_500, maxBuffer: MAX_CLIPBOARD_BYTES + 8192, windowsHide: true, encoding: "utf8" });
                 const stdout = String(result.stdout ?? ""), stderr = String(result.stderr ?? "");
@@ -427,10 +423,11 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                 await fsImpl.unlink(inputPath).catch(() => { });
         }
     }
-    async function runDesktopHelper(mode, args = {}) {
+    async function runDesktopHelper(mode, args = {}, beforeDispatch) {
         const stat = await fsImpl.lstat(WINDOWS_DESKTOP_HELPER);
         if (!stat.isFile() || stat.isSymbolicLink())
             throw new Error("Equinox Local Windows desktop lifecycle helper is unavailable.");
+        beforeDispatch?.();
         try {
             const result = await execFileImpl(windowsPowerShellPath(baseEnvironment), desktopPowerShellArgs(mode, args), { env: buildSafeWinappEnvironment(baseEnvironment), timeout: mode === "WindowCapture" ? 25_000 : 10_000, maxBuffer: MAX_RESULT_BYTES, windowsHide: true, encoding: "utf8" });
             const stdout = String(result.stdout ?? "").trim();
@@ -475,8 +472,8 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
         },
         async restart() { cachedBinary = null; await binary(); },
         async listTools() { await binary(); return WINAPP_ALLOWED_TOOLS.map((name) => WINAPP_TOOL_DEFINITIONS[name]); },
-        async callTool(toolName, input = {}) {
-            const definition = WINAPP_TOOL_DEFINITIONS[toolName];
+        async callTool(toolName, input = {}, { beforeDispatch, compactJson = false } = {}) {
+            const definition = Object.hasOwn(WINAPP_TOOL_DEFINITIONS, toolName) ? WINAPP_TOOL_DEFINITIONS[toolName] : undefined;
             if (!definition)
                 throw new Error(`winapp tool is not allowed: ${toolName}`);
             const args = validateArguments(definition, input);
@@ -486,7 +483,7 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                 if (typeof args.output_dir !== "string" || !path.win32.isAbsolute(args.output_dir) ||
                     !/^[a-z]:[\\/]/iu.test(args.output_dir) || args.output_dir.slice(2).includes(":"))
                     throw new Error("Capture requires an absolute managed or explicit output directory.");
-                const parsed = await runDesktopHelper("WindowCapture", args);
+                const parsed = await runDesktopHelper("WindowCapture", args, beforeDispatch);
                 // Keep native metadata if the optional bounded preview cannot be read.
                 const sheet = path.win32.join(args.output_dir, "contact.png");
                 try {
@@ -500,13 +497,13 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
             if (toolName === "app") {
                 validateAppLifecycleArguments(args);
                 const mode = { list: "AppList", launch: "AppLaunch", open: "AppOpen", quit: "AppQuit", relaunch: "AppRelaunch", focus: "AppFocus" }[args.action];
-                const parsed = await runDesktopHelper(mode, args);
+                const parsed = await runDesktopHelper(mode, args, beforeDispatch);
                 return { content: [{ type: "text", text: JSON.stringify(parsed, null, 2) }] };
             }
             if (toolName === "window") {
                 validateWindowLifecycleArguments(args);
                 if (args.action === "list") {
-                    const result = await run(commandArgs("list_windows", args));
+                    const result = await run(commandArgs("list_windows", args), { beforeDispatch });
                     const raw = String(result.stdout ?? "").trim();
                     let parsed;
                     try {
@@ -518,7 +515,7 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                     return { content: [{ type: "text", text: JSON.stringify(parsed, null, 2) }] };
                 }
                 const mode = { focus: "WindowFocus", close: "WindowClose", minimize: "WindowMinimize", restore: "WindowRestore", maximize: "WindowMaximize", move: "WindowMove", resize: "WindowResize", "set-bounds": "WindowSetBounds" }[args.action];
-                const parsed = await runDesktopHelper(mode, args);
+                const parsed = await runDesktopHelper(mode, args, beforeDispatch);
                 return { content: [{ type: "text", text: JSON.stringify(parsed, null, 2) }] };
             }
             if (toolName === "clipboard") {
@@ -527,19 +524,19 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                 if (args.action !== "set" && Object.hasOwn(args, "text"))
                     throw new Error("winapp clipboard text is valid only for set.");
                 if (args.action === "get")
-                    return { content: [{ type: "text", text: JSON.stringify({ text: await runClipboard("Get") }, null, 2) }] };
+                    return { content: [{ type: "text", text: JSON.stringify({ text: await runClipboard("Get", null, beforeDispatch) }, null, 2) }] };
                 if (args.action === "set") {
-                    await runClipboard("Set", args.text);
+                    await runClipboard("Set", args.text, beforeDispatch);
                     return { content: [{ type: "text", text: JSON.stringify({ ok: true, action: "set", characters: args.text.length }, null, 2) }] };
                 }
-                await runClipboard("Clear");
+                await runClipboard("Clear", null, beforeDispatch);
                 return { content: [{ type: "text", text: JSON.stringify({ ok: true, action: "clear" }, null, 2) }] };
             }
             if (toolName === "paste") {
-                await runClipboard("Set", args.text);
+                await runClipboard("Set", args.text, beforeDispatch);
                 let result;
                 try {
-                    result = await run(commandArgs("paste", args), { workflowId: args.workflow_id ?? null });
+                    result = await run(commandArgs("paste", args), { workflowId: args.workflow_id ?? null, beforeDispatch });
                 }
                 catch (error) {
                     throw new Error(`Clipboard text was set, but paste input failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -563,7 +560,7 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
             let screenshotAttempted = false;
             try {
                 const timeoutMs = toolName === "wait_for" ? Math.min(MAX_WAIT_MS + 5_000, (args.timeout_ms ?? 10_000) + 5_000) : DEFAULT_TIMEOUT_MS;
-                const result = await run(commandArgs(toolName, args, { screenshotOutput }), { timeoutMs, workflowId: args.workflow_id ?? null,
+                const result = await run(commandArgs(toolName, args, { screenshotOutput }), { timeoutMs, workflowId: args.workflow_id ?? null, beforeDispatch,
                     ...(toolName === "screenshot" ? { onAttempt: () => { screenshotAttempted = true; } } : {}) });
                 const raw = String(result.stdout ?? "").trim();
                 let parsed;
@@ -581,7 +578,9 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                     const image = await managedScreenshotResult(imagePath, parsed, fsImpl);
                     return { ...image, content: [...image.content, { type: "text", text: screenshotScope(parsed, args) }] };
                 }
-                return { content: [{ type: "text", text: JSON.stringify(parsed, null, 2) }] };
+                // Compact is an internal presentation choice for the same native
+                // JSON value, never a change of selectors or native invocation.
+                return { content: [{ type: "text", text: JSON.stringify(parsed, null, compactJson ? 0 : 2) }] };
             }
             catch (error) {
                 if (toolName !== "screenshot" || !screenshotAttempted)
@@ -596,7 +595,6 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                     await fsImpl.unlink(screenshotOutput).catch(() => { });
             }
         },
-        get readOnlyTools() { return new Set(WINAPP_READ_ONLY_TOOLS); },
     });
 }
 export const __test = Object.freeze({ validateArguments, validateAppLifecycleArguments, validateWindowLifecycleArguments, commandArgs, tempRoot, windowsPowerShellPath, clipboardPowerShellArgs, desktopPowerShellArgs, MAX_ARGUMENT_BYTES, MAX_RESULT_BYTES, MAX_WAIT_MS, MAX_CLIPBOARD_BYTES });

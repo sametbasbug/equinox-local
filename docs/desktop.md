@@ -3,8 +3,15 @@
 Use `desktop_call` for local application UI. For web pages, prefer the
 Equinox Browser gateway instead. macOS and Windows share the gateway, but
 their Accessibility and UI Automation identifiers, capture semantics and
-permission models are different. Use live `capabilities` discovery for an
-unfamiliar operation; known operations do not require another catalog call.
+permission models are different. Use known operations directly. Live
+`capabilities` discovery is useful only for unfamiliar operations or fields.
+There is no preliminary desktop status, catalog refresh or permission-probe
+step required before ordinary commands; the native bridge admits each call.
+Use `status` for diagnosis, `refresh` for an intentionally refreshed catalog,
+and `restart` only for a malfunctioning engine. On macOS, explicit status
+refreshes native compatibility and permission evidence. Control Center
+readiness without a permission probe can reuse the current connection’s bounded
+60-second catalog instead of repeatedly launching a version check.
 
 ## Observe, act, observe
 
@@ -20,41 +27,37 @@ screenshot for layout, visible overlays or unavailable semantic evidence.
 | Combined read | `see` includes a semantic snapshot | `inspect_ui` with `include_screenshot:true` (exact HWND, no selector/ancestors) |
 | Post-action read | `after:true` on supported exact-target operations | `after:true` on supported exact-HWND operations |
 
-On macOS, acquire a running app and its first semantic observation in one
-agent call:
-
-```json
-{"operation":"app","arguments":{"action":"launch","name":"PID:<id>","waitUntilReady":true,"after":true}}
-```
-
-The native launch/readiness operation keeps its existing foreground and
-permission rules; `after` requests window readiness and a bounded fresh
-AX tree only after a successful exact-PID launch receipt. The gateway
-uses a fresh complete inventory and selects exactly one on-screen
-semantic window. For multiple windows, use
-`"after":{"target_title":"Exact window title"}`; if no unique window is
-confirmed, the launch receipt and available inventory are retained. No
-additional launch, focus or screenshot is attempted. A cold launch that
-can activate an app still requires the native explicit foreground
-admission. Local paths and file URIs in `openTargets` are subject to
-the existing agent file access policy.
-
-For an already-running macOS app with a known exact PID, prefer the
-read-only window acquisition instead of another app lifecycle call:
+For an already-running macOS app with a known exact PID, acquire its
+first semantic observation in one read-only call:
 
 ```json
 {"operation":"window","arguments":{"action":"list","app":"PID:<id>","after":true}}
 ```
 
-Like the launch follow-up, it requires a complete matching window
-inventory and exactly one native on-screen semantic window; use
-`after.target_title` to select one unique exact title within that PID.
-A successful response contains the first bounded fresh AX snapshot and
-exact window ID without returning the unnecessary inventory. A malformed,
+This requires a complete matching inventory and exactly one native
+on-screen semantic window. For multiple windows, use
+`"after":{"target_title":"Exact window title"}` to select one exact title
+within that PID. A successful response returns the bounded fresh AX
+snapshot and exact window ID without the redundant inventory. A malformed,
 partial, ambiguous or unobservable inventory retains bounded diagnostics
 instead; no application launch, focus or input is performed. Direct
 `inspect_ui`/normal `see` with an exact `target_title` use the same strict
 inventory validation.
+
+When the desired task actually requires starting an app, combine the native
+launch and first semantic observation:
+
+```json
+{"operation":"app","arguments":{"action":"launch","name":"<app name>","after":true}}
+```
+
+The launch/readiness operation retains its existing foreground and permission
+rules. `after` requests window readiness and a bounded fresh AX tree only
+following a successful exact-PID launch receipt. If no unique matching window
+is confirmed, Local retains the launch receipt and available inventory. No
+additional launch, focus or screenshot is attempted. A cold launch that can
+activate an app still requires native explicit foreground admission. Local
+paths and file URIs in `openTargets` are subject to agent file access policy.
 
 For example, after an explicit macOS exact-window inspection:
 
@@ -174,8 +177,9 @@ an exact observed HWND.
 Screenshots are separate observations from text; background pixels can be
 stale. Windows native screenshots may include a composite of the selected
 window and owned dialogs; they are explicitly labeled from native metadata.
-Do not interpret composite pixels as a single exact-window input coordinate. A capture does not silently focus a different window or fall back
-to recording the screen. Explicit user-authorized foreground capture is
+Do not interpret composite pixels as a single exact-window input coordinate.
+The short exact-window background `capture` sampler does not silently fall
+back to recording the screen. Explicit user-authorized foreground capture is
 a distinct operation. No screenshots are added to semantic-only reads or
 normal post-action trees.
 
@@ -191,3 +195,8 @@ ChatGPT. An image crop is an inspection, not a new native input reference.
 
 The Windows bridge binds PNG inspection to the admitted regular-file identity and a bounded descriptor read; changed or replaced files fail rather than importing unrelated bytes. The native permissions, exact-window admission, Desktop Agent Access,
 Emergency Stop, replay guard and bounded capture policies remain in force.
+Pending requests are checked again after asynchronous native preflight, just
+before each dispatch; Stop/Resume cannot revive a previously queued request.
+Previously admitted native work may already have effects. Where Windows
+paste changes the clipboard before a later input is blocked or fails, the
+clipboard step is not repeated automatically.
