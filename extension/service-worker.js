@@ -3557,10 +3557,49 @@ async function send(tabId, method, params = {}, sessionId = null) {
 function currentDocumentGeneration(tabId) {
     return documentGenerations.get(tabId) || 1;
 }
+// A retired document cannot supply actionable refs or a comparable delta.
+// Keep the historical ID/projection/generation contract and ref membership,
+// not its AX names, values, backend identities or copied page content. The
+// active generation keeps its original complete eight-observation history.
+function retireSnapshotGeneration(tabId, generation) {
+    const history = snapshotHistories.get(tabId);
+    if (history) {
+        for (let index = 0; index < history.length; index++) {
+            const entry = history[index];
+            if (entry.documentGeneration === generation || entry.retiredRefs)
+                continue;
+            const retiredRefs = [...new Set(entry.elements.flatMap(element => element.ref ? [element.ref] : []))];
+            // Replace rather than mutate: an already running operation may still
+            // hold its original immutable evidence until it reaches its own
+            // generation boundary. No new lookup receives that obsolete payload.
+            history[index] = { ...entry, elements: [], retiredRefs };
+        }
+    }
+    const source = refStates.get(tabId);
+    if (source && source.documentGeneration !== generation && !source.retired) {
+        if (!attachedTabs.has(tabId)) {
+            refStates.delete(tabId);
+        }
+        else {
+            // Retain exact stale metadata for the existing generation-churn and
+            // radio-uncheck diagnostics. No backend node, field value, label,
+            // container proof or known-locator proof survives this boundary.
+            const roles = new Map();
+            for (const [ref, target] of source.refs)
+                roles.set(ref, { role: target.role });
+            refStates.set(tabId, { snapshotId: source.snapshotId, createdAt: source.createdAt,
+                documentGeneration: source.documentGeneration, debuggerLease: source.debuggerLease,
+                sessionRevision: source.sessionRevision, url: source.url,
+                refs: roles, scopeRefs: new Map(), retired: true });
+        }
+    }
+}
 function invalidateRefs(tabId, { bumpGeneration = false } = {}) {
     if (bumpGeneration) {
-        documentGenerations.set(tabId, currentDocumentGeneration(tabId) + 1);
+        const generation = currentDocumentGeneration(tabId) + 1;
+        documentGenerations.set(tabId, generation);
         refRegistries.delete(tabId);
+        retireSnapshotGeneration(tabId, generation);
         return;
     }
     refStates.delete(tabId);
@@ -6908,7 +6947,7 @@ async function browserReacquire({ tabId, oldRef, fromSnapshotId } = {}) {
     const history = snapshotHistories.get(tab.id) || [];
     const sourceSnapshot = fromSnapshotId
         ? snapshotStateById(tab.id, String(fromSnapshotId))
-        : [...history].reverse().find((item) => (item.elements.some((element) => element.ref === ref)));
+        : [...history].reverse().find((item) => (item.retiredRefs?.includes(ref) || item.elements.some((element) => element.ref === ref)));
     if (!sourceSnapshot) {
         throw new Error(`No bounded source snapshot contains ${ref}. Take a snapshot before attempting reacquire.`);
     }

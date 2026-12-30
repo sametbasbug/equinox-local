@@ -9,6 +9,7 @@ import {
   updateSourceRuntimeTunnelClient,
 } from "../../src/equinox-local-source-runtime.js";
 import { EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION } from "../../src/equinox-local-runtime-versions.js";
+import { withSourceRuntimeLock } from "./source-runtime-retention.mjs";
 import { installPinnedTunnelRuntime } from "./package-managed-release.mjs";
 
 function modeBits(stat: { mode: number }): number {
@@ -54,41 +55,45 @@ export async function syncSourceTunnelRuntime({
   inspectImpl = inspectSourceTunnelRuntime,
   updateConfigImpl = updateSourceRuntimeTunnelClient,
 }: TunnelSyncOptions = {}) {
-  const loaded = await readSourceRuntimeConfig({ configPath, fsImpl, uid });
-  if (!loaded.configured) throw new Error("Developer runtime config is missing.");
+  const initial = await readSourceRuntimeConfig({ configPath, fsImpl, uid });
+  if (!initial.configured) throw new Error("Developer runtime config is missing.");
 
   const layout = developerTunnelLayout({ homeDir, target });
   for (const directory of [layout.developerRoot, layout.runtimeRoot, layout.tunnelRoot, layout.versionsRoot]) {
     await ensurePrivateDirectory(directory, { fsImpl, uid });
   }
-  const versionDir = layout.versionDir;
-  const versionsRoot = layout.versionsRoot;
-  const managedTunnelClient = path.join(versionDir, "tunnel-client");
+  return withSourceRuntimeLock(layout.runtimeRoot, async () => {
+    const loaded = await readSourceRuntimeConfig({ configPath: initial.configPath, fsImpl, uid });
+    if (!loaded.configured) throw new Error("Developer runtime config disappeared.");
+    const versionDir = layout.versionDir;
+    const versionsRoot = layout.versionsRoot;
+    const managedTunnelClient = path.join(versionDir, "tunnel-client");
 
-  if (loaded.config.tunnelClient === managedTunnelClient) {
-    const before = await inspectImpl({ configPath, fsImpl, uid });
-    if (before.synchronized) {
-      return Object.freeze({ changed: false, version: EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION });
+    if (loaded.config.tunnelClient === managedTunnelClient) {
+      const before = await inspectImpl({ configPath, fsImpl, uid });
+      if (before.synchronized) {
+        return Object.freeze({ changed: false, version: EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION, previous: loaded.config.tunnelClient });
+      }
     }
-  }
 
-  const transaction = await fsImpl.mkdtemp(path.join(versionsRoot, ".sync-"));
-  const releaseDir = path.join(transaction, "release");
-  try {
-    await installPinnedTunnelRuntimeImpl(target, releaseDir);
-    const sourceRuntime = path.join(releaseDir, "runtime", "tunnel");
-    const sourceStat = await fsImpl.lstat(sourceRuntime);
-    if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) throw new Error("Pinned tunnel runtime output is unsafe.");
-    await fsImpl.rm(versionDir, { recursive: true, force: true });
-    await fsImpl.rename(sourceRuntime, versionDir);
-  } finally {
-    await fsImpl.rm(transaction, { recursive: true, force: true });
-  }
+    const transaction = await fsImpl.mkdtemp(path.join(versionsRoot, ".sync-"));
+    const releaseDir = path.join(transaction, "release");
+    try {
+      await installPinnedTunnelRuntimeImpl(target, releaseDir);
+      const sourceRuntime = path.join(releaseDir, "runtime", "tunnel");
+      const sourceStat = await fsImpl.lstat(sourceRuntime);
+      if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) throw new Error("Pinned tunnel runtime output is unsafe.");
+      await fsImpl.rm(versionDir, { recursive: true, force: true });
+      await fsImpl.rename(sourceRuntime, versionDir);
+    } finally {
+      await fsImpl.rm(transaction, { recursive: true, force: true });
+    }
 
-  await updateConfigImpl(loaded.configPath, managedTunnelClient, { fsImpl, uid });
-  const after = await inspectImpl({ configPath: loaded.configPath, fsImpl, uid });
-  if (!after.synchronized) throw new Error("Developer tunnel-client synchronization did not produce the pinned version.");
-  return Object.freeze({ changed: true, version: EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION });
+    await updateConfigImpl(loaded.configPath, managedTunnelClient, { fsImpl, uid });
+    const after = await inspectImpl({ configPath: loaded.configPath, fsImpl, uid });
+    if (!after.synchronized) throw new Error("Developer tunnel-client synchronization did not produce the pinned version.");
+    return Object.freeze({ changed: true, version: EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION, previous: loaded.config.tunnelClient });
+  }, fsImpl);
 }
 
 const invokedPath = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : null;

@@ -26,6 +26,10 @@ The installer preserves **user-owned configuration, tunnel credentials, workspac
 
 To remove a managed installation, use **Uninstall** during initial setup or the **Uninstall Equinox Local** card at the bottom of Control Center → Safety. The default preserves the Equinox Workspace and saved Control Center configuration; deleting local user data is an explicit separate option. Source/Factory installations are not eligible for this managed uninstall action.
 
+### Source developer runtime storage
+
+macOS Source/Factory synchronization serializes changes to its private Node, tunnel-client and Peekaboo version stores. After the pinned config and exact generated Electron wrapper are synchronized, maintenance retains the current version, nearest previous version, displaced selection and any version referenced in the admitted config, known generated launcher files or active processes; it never removes newer versions. Only exact owned generated layouts with an admitted Node extraction receipt, matching tunnel SBOM hashes or verified Peekaboo vendor signatures and version can be retired. Unstamped legacy, customized, unexpected, unreadable, linked or in-use trees remain intact. The old directory is moved to a private same-store quarantine and rechecked before removal; uncertain identity or process evidence skips collection. A failed cleanup is nonfatal to a successful update. This policy never applies to signed managed payloads, installer backups, source checkouts, shared user packages or workspace files. Source needs its full pinned Node distribution for its development lifecycle; managed installations already bundle a separate pinned binary-only Node runtime.
+
 ## Source SHA and verification
 
 1. CI builds complete native candidates for `darwin-arm64`, `darwin-x64`, `win32-arm64` and `win32-x64` from one canonical Git source commit.
@@ -45,6 +49,8 @@ A legacy verifier can install a bridge release using its .dev signature. The bri
 ### CI build efficiency
 
 The four native hosts build in parallel from exact source checkouts. macOS prepares independent runtime components concurrently, revalidates SHA-256-pinned raw runtime archives restored from the per-target cache, and uses bounded batched directory ACL inspection and moderate gzip compression. Build logs record component and desktop packaging timings; caching does not replace native architecture, code-signature, archive or publication verification.
+
+Managed archives include the production dependency tree admitted by the exact npm lockfile. For reviewed package versions, release staging omits node-pty prebuilds for other targets and Windows debug symbols, alongside PDF.js distributions and viewer modules not reached by the Local text parser. The selected native helpers, parser and worker, parser source maps, shared document resources, licenses and optional native dependencies remain. Package version changes retain the complete package until its runtime paths are reviewed again; new runtime import paths must be reflected in that review. Source/Factory development dependencies are not changed by managed release staging.
 
 ### Retention
 

@@ -26,6 +26,8 @@ export function decorateNativeToolActivity(update, generation) {
     let language = update.language;
     let recording = update.recording === true;
     let placementOrder = Date.now() * 1000;
+    // Provider virtualization may detach whole turn subtrees. Keep the exact
+    // placement keys strongly, but never keep those old provider DOM trees alive.
     const lastProse = new Map();
     const seenProse = new Set();
     const manualDisclosures = new Set();
@@ -160,7 +162,18 @@ export function decorateNativeToolActivity(update, generation) {
         e.body.removeAttribute("data-equinox-native-run");
         e.historySlot?.remove();
         delete e.historySlot;
+        releaseDetachedBody(e);
     };
+    // Keep the bounded renderer-owned row and exact placement evidence, not
+    // a virtualized provider subtree previously used as its projection host.
+    // Live Entry objects still own their exact frame/body until forget().
+    function releaseDetachedBody(e) {
+        if (e.projectedBody && !e.body.isConnected) {
+            e.body.removeAttribute("data-equinox-native-run");
+            e.body = document.createElement("div");
+            delete e.projectedBody;
+        }
+    }
     const forget = (e, keep = true) => {
         for (const timer of e.timers)
             window.clearTimeout(timer);
@@ -279,9 +292,12 @@ export function decorateNativeToolActivity(update, generation) {
                 for (const k of keys)
                     seenProse.add(JSON.stringify([owner, k]));
                 if (!known)
-                    lastProse.set(owner, { keys: uniqueKeys(keys), node });
-                else if (prior && keys.some(k => prior.keys.includes(k)))
-                    lastProse.set(owner, { keys: uniqueKeys([...keys, ...prior.keys]), node });
+                    lastProse.set(owner, { keys: uniqueKeys(keys), node: new WeakRef(node) });
+                else if (prior && keys.some(k => prior.keys.includes(k))) {
+                    const aliases = uniqueKeys([...keys, ...prior.keys]), sameNode = prior.node.deref() === node;
+                    if (!sameNode || aliases.length !== prior.keys.length || aliases.some((key, i) => key !== prior.keys[i]))
+                        lastProse.set(owner, { keys: aliases, node: sameNode ? prior.node : new WeakRef(node) });
+                }
             }
         }
         while (lastProse.size > 240) {
@@ -337,8 +353,9 @@ export function decorateNativeToolActivity(update, generation) {
         }
         if (!e.placement) {
             const remembered = lastProse.get(e.owner);
-            const rememberedBefore = remembered && (!remembered.node.isConnected || !visibleProse(remembered.node) ||
-                (!remembered.node.contains(e.body) && Boolean(remembered.node.compareDocumentPosition(e.body) & Node.DOCUMENT_POSITION_FOLLOWING)));
+            const rememberedNode = remembered?.node.deref();
+            const rememberedBefore = remembered && (!rememberedNode || !rememberedNode.isConnected || !visibleProse(rememberedNode) ||
+                (!rememberedNode.contains(e.body) && Boolean(rememberedNode.compareDocumentPosition(e.body) & Node.DOCUMENT_POSITION_FOLLOWING)));
             const keys = previous ? proseKeys(previous) : rememberedBefore ? remembered.keys : [];
             if (previous && !keys.length)
                 return;
@@ -541,6 +558,7 @@ export function decorateNativeToolActivity(update, generation) {
     function reconcileRetained() {
         reconcileLive();
         for (const [key, e] of [...retained].sort((a, b) => (a[1].placement?.order ?? 0) - (b[1].placement?.order ?? 0))) {
+            releaseDetachedBody(e);
             const live = [...entries.values()].find(x => keyOf(x) === key && valid(x));
             if (live) {
                 detach(e);
@@ -560,6 +578,7 @@ export function decorateNativeToolActivity(update, generation) {
                 if (e.body !== body) {
                     e.body.removeAttribute("data-equinox-native-run");
                     e.body = body;
+                    e.projectedBody = true;
                 }
                 if (e.host?.parentElement !== body && e.host)
                     body.append(e.host);
@@ -996,6 +1015,10 @@ export function decorateNativeToolActivity(update, generation) {
             detach(e);
         retained.clear();
         pending.clear();
+        lastProse.clear();
+        seenProse.clear();
+        manualDisclosures.clear();
+        completedProcesses.clear();
     }
     world.__equinoxRunTimeline = { generation, dispose, restore, updateProcessStatus, discardPending(clearRestored = false) {
             pending.clear();

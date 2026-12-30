@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 
 import { EQUINOX_LOCAL_NODE_VERSION, NODE_DISTRIBUTIONS } from "../../src/equinox-local-runtime-versions.js";
 
+import { withSourceRuntimeLock } from "./source-runtime-retention.mjs";
+
 const execFile = promisify(execFileCallback);
 const target = process.arch === "arm64" ? "darwin-arm64" : process.arch === "x64" ? "darwin-x64" : null;
 
@@ -47,61 +49,63 @@ export async function syncSourceNodeRuntime({ homeDir = os.homedir() }: { homeDi
   const nodeRoot = path.join(runtime, "node");
   const versions = path.join(nodeRoot, "versions");
   for (const dir of [developer, runtime, nodeRoot, versions]) await privateDirectory(dir);
-  const pointer = path.join(nodeRoot, "current");
-  const current = await fs.lstat(pointer);
-  if (!current.isSymbolicLink() || current.uid !== process.getuid!()) throw new Error("Developer Node current pointer is unsafe.");
-  const previous = await fs.readlink(pointer);
-  if (!/^versions\/\d+\.\d+\.\d+-darwin-(?:arm64|x64)$/u.test(previous)) throw new Error("Developer Node current pointer is not an admitted version.");
-  const relative = `versions/${EQUINOX_LOCAL_NODE_VERSION}-${target}`;
-  const destination = path.join(versions, `${EQUINOX_LOCAL_NODE_VERSION}-${target}`);
-  if (previous === relative) {
-    await verifyNodeBinary(destination);
-    return Object.freeze({ changed: false, version: EQUINOX_LOCAL_NODE_VERSION });
-  }
-  let existing = false;
-  try { await fs.lstat(destination); existing = true; }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  if (existing) {
-    await privateDirectory(destination);
-    const stamp = await fs.readFile(path.join(destination, ".equinox-node-sha256"), "utf8");
-    if (stamp.trim() !== distribution.sha256) throw new Error("Existing Source Node distribution has no matching pin receipt.");
-    await verifyNodeBinary(destination);
-  } else {
-    const stage = await fs.mkdtemp(path.join(versions, ".sync-node-"));
-    try {
-      const archive = path.join(stage, distribution.filename);
-      const response = await fetch(`https://nodejs.org/dist/v${EQUINOX_LOCAL_NODE_VERSION}/${distribution.filename}`, {
-        redirect: "error", signal: AbortSignal.timeout(120_000), headers: { accept: "application/gzip, application/octet-stream" },
-      });
-      if (!response.ok || !response.body) throw new Error("Pinned Source Node download failed.");
-      const handle = await fs.open(archive, "wx", 0o600);
-      const hash = createHash("sha256");
-      let size = 0;
+  return withSourceRuntimeLock(runtime, async () => {
+    const pointer = path.join(nodeRoot, "current");
+    const current = await fs.lstat(pointer);
+    if (!current.isSymbolicLink() || current.uid !== process.getuid!()) throw new Error("Developer Node current pointer is unsafe.");
+    const previous = await fs.readlink(pointer);
+    if (!/^versions\/\d+\.\d+\.\d+-darwin-(?:arm64|x64)$/u.test(previous)) throw new Error("Developer Node current pointer is not an admitted version.");
+    const relative = `versions/${EQUINOX_LOCAL_NODE_VERSION}-${target}`;
+    const destination = path.join(versions, `${EQUINOX_LOCAL_NODE_VERSION}-${target}`);
+    if (previous === relative) {
+      await verifyNodeBinary(destination);
+      return Object.freeze({ changed: false, version: EQUINOX_LOCAL_NODE_VERSION, previous });
+    }
+    let existing = false;
+    try { await fs.lstat(destination); existing = true; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    if (existing) {
+      await privateDirectory(destination);
+      const stamp = await fs.readFile(path.join(destination, ".equinox-node-sha256"), "utf8");
+      if (stamp.trim() !== distribution.sha256) throw new Error("Existing Source Node distribution has no matching pin receipt.");
+      await verifyNodeBinary(destination);
+    } else {
+      const stage = await fs.mkdtemp(path.join(versions, ".sync-node-"));
       try {
-        for await (const chunk of response.body) {
-          const bytes = Buffer.from(chunk);
-          size += bytes.length;
-          if (size > distribution.bytes) throw new Error("Pinned Source Node archive size exceeded its verified limit.");
-          hash.update(bytes);
-          await handle.writeFile(bytes);
+        const archive = path.join(stage, distribution.filename);
+        const response = await fetch(`https://nodejs.org/dist/v${EQUINOX_LOCAL_NODE_VERSION}/${distribution.filename}`, {
+          redirect: "error", signal: AbortSignal.timeout(120_000), headers: { accept: "application/gzip, application/octet-stream" },
+        });
+        if (!response.ok || !response.body) throw new Error("Pinned Source Node download failed.");
+        const handle = await fs.open(archive, "wx", 0o600);
+        const hash = createHash("sha256");
+        let size = 0;
+        try {
+          for await (const chunk of response.body) {
+            const bytes = Buffer.from(chunk);
+            size += bytes.length;
+            if (size > distribution.bytes) throw new Error("Pinned Source Node archive size exceeded its verified limit.");
+            hash.update(bytes);
+            await handle.writeFile(bytes);
+          }
+          await handle.sync();
+        } finally { await handle.close(); }
+        if (size !== distribution.bytes || hash.digest("hex") !== distribution.sha256) {
+          throw new Error("Pinned Source Node archive SHA-256 or size mismatch.");
         }
-        await handle.sync();
-      } finally { await handle.close(); }
-      if (size !== distribution.bytes || hash.digest("hex") !== distribution.sha256) {
-        throw new Error("Pinned Source Node archive SHA-256 or size mismatch.");
-      }
-      await execFile("/usr/bin/tar", ["-xzf", archive, "-C", stage], { timeout: 90_000, maxBuffer: 1024 * 1024 });
-      const extracted = path.join(stage, distribution.filename.replace(/\.tar\.gz$/u, ""));
-      await verifyNodeBinary(extracted);
-      await fs.writeFile(path.join(extracted, ".equinox-node-sha256"), `${distribution.sha256}\n`, { mode: 0o600, flag: "wx" });
-      await fs.rename(extracted, destination);
-    } finally { await fs.rm(stage, { recursive: true, force: true }); }
-  }
-  const pending = path.join(nodeRoot, `.current-${randomBytes(8).toString("hex")}`);
-  try {
-    await fs.symlink(relative, pending);
-    if (await fs.readlink(pointer) !== previous) throw new Error("Developer Node current pointer changed during synchronization.");
-    await fs.rename(pending, pointer);
-  } finally { await fs.rm(pending, { force: true }); }
-  return Object.freeze({ changed: true, version: EQUINOX_LOCAL_NODE_VERSION });
+        await execFile("/usr/bin/tar", ["-xzf", archive, "-C", stage], { timeout: 90_000, maxBuffer: 1024 * 1024 });
+        const extracted = path.join(stage, distribution.filename.replace(/\.tar\.gz$/u, ""));
+        await verifyNodeBinary(extracted);
+        await fs.writeFile(path.join(extracted, ".equinox-node-sha256"), `${distribution.sha256}\n`, { mode: 0o600, flag: "wx" });
+        await fs.rename(extracted, destination);
+      } finally { await fs.rm(stage, { recursive: true, force: true }); }
+    }
+    const pending = path.join(nodeRoot, `.current-${randomBytes(8).toString("hex")}`);
+    try {
+      await fs.symlink(relative, pending);
+      if (await fs.readlink(pointer) !== previous) throw new Error("Developer Node current pointer changed during synchronization.");
+      await fs.rename(pending, pointer);
+    } finally { await fs.rm(pending, { force: true }); }
+    return Object.freeze({ changed: true, version: EQUINOX_LOCAL_NODE_VERSION, previous });
+  });
 }

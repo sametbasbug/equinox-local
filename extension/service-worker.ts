@@ -302,6 +302,9 @@ type SnapshotHistoryEntry = {
   filters: Record<string, unknown>;
   unavailableFrameCount?: number;
   elements: SnapshotHistoryElement[];
+  // Once a document/lease is retired, only ref membership is needed for
+  // implicit stale-document reacquisition. Keep no old AX payload.
+  retiredRefs?: string[];
 };
 const snapshotHistories = new Map<number, SnapshotHistoryEntry[]>();
 // The warm observation path can complete multiple snapshots in one clock
@@ -3778,10 +3781,47 @@ function currentDocumentGeneration(tabId: number | undefined) {
   return documentGenerations.get(tabId) || 1;
 }
 
+// A retired document cannot supply actionable refs or a comparable delta.
+// Keep the historical ID/projection/generation contract and ref membership,
+// not its AX names, values, backend identities or copied page content. The
+// active generation keeps its original complete eight-observation history.
+function retireSnapshotGeneration(tabId: number, generation: number): void {
+  const history = snapshotHistories.get(tabId);
+  if (history) {
+    for (let index = 0; index < history.length; index++) {
+      const entry = history[index]!;
+      if (entry.documentGeneration === generation || entry.retiredRefs) continue;
+      const retiredRefs = [...new Set(entry.elements.flatMap(element => element.ref ? [element.ref] : []))];
+      // Replace rather than mutate: an already running operation may still
+      // hold its original immutable evidence until it reaches its own
+      // generation boundary. No new lookup receives that obsolete payload.
+      history[index] = { ...entry, elements: [], retiredRefs };
+    }
+  }
+  const source = refStates.get(tabId);
+  if (source && source.documentGeneration !== generation && !source.retired) {
+    if (!attachedTabs.has(tabId)) {
+      refStates.delete(tabId);
+    } else {
+      // Retain exact stale metadata for the existing generation-churn and
+      // radio-uncheck diagnostics. No backend node, field value, label,
+      // container proof or known-locator proof survives this boundary.
+      const roles = new Map<string, {role: string}>();
+      for (const [ref, target] of source.refs) roles.set(ref, { role: target.role });
+      refStates.set(tabId, { snapshotId: source.snapshotId, createdAt: source.createdAt,
+        documentGeneration: source.documentGeneration, debuggerLease: source.debuggerLease,
+        sessionRevision: source.sessionRevision, url: source.url,
+        refs: roles, scopeRefs: new Map(), retired: true });
+    }
+  }
+}
+
 function invalidateRefs(tabId: number, { bumpGeneration = false }: { bumpGeneration?: boolean } = {}): void {
   if (bumpGeneration) {
-    documentGenerations.set(tabId, currentDocumentGeneration(tabId) + 1);
+    const generation = currentDocumentGeneration(tabId) + 1;
+    documentGenerations.set(tabId, generation);
     refRegistries.delete(tabId);
+    retireSnapshotGeneration(tabId, generation);
     return;
   }
   refStates.delete(tabId);
@@ -7101,7 +7141,7 @@ async function browserReacquire({ tabId, oldRef, fromSnapshotId }: { tabId?: num
   const sourceSnapshot = fromSnapshotId
     ? snapshotStateById(tab.id, String(fromSnapshotId))
     : [...history].reverse().find((item) => (
-        item.elements.some((element) => element.ref === ref)
+        item.retiredRefs?.includes(ref) || item.elements.some((element) => element.ref === ref)
       ));
   if (!sourceSnapshot) {
     throw new Error(`No bounded source snapshot contains ${ref}. Take a snapshot before attempting reacquire.`);

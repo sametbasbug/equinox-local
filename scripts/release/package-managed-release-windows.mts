@@ -243,12 +243,14 @@ export async function hardlinkNormalTree(sourceRoot: string, destinationRoot: st
   }
 }
 
-async function copyReleaseSources(rootDir: string, releaseDir: string): Promise<number> {
+async function copyReleaseSources(rootDir: string, releaseDir: string, target: WindowsTarget): Promise<number> {
   const files = await collectManagedReleaseSourceFiles(rootDir);
   await copyManagedReleaseSources(rootDir, releaseDir, [...files, ...WINDOWS_EXTRA_RELEASE_FILES]);
   const modulesSource = path.join(rootDir, "node_modules");
-  const includeProduction = await productionNodeModulesFilter(rootDir);
-  await hardlinkNormalTree(modulesSource, path.join(releaseDir, "node_modules"), { includeProduction });
+  const includeProduction = await productionNodeModulesFilter(rootDir, { target });
+  const modulesDestination = path.join(releaseDir, "node_modules");
+  await hardlinkNormalTree(modulesSource, modulesDestination, { includeProduction });
+  await includeProduction.assertStaged(modulesDestination);
   return files.length;
 }
 
@@ -632,7 +634,7 @@ export async function packageManagedEquinoxWindowsRelease({
     const preparationStarted = Date.now();
     if (nativeHelperCacheHit && !nativeHelperCacheDir) throw new Error("Native helper cache hit requires a verified directory.");
     const preparationResults = await Promise.allSettled([
-      component("sources", () => copyReleaseSources(rootDir, releaseDir)),
+      component("sources", () => copyReleaseSources(rootDir, releaseDir, admittedTarget)),
       component("node", () => installPinnedWindowsNode(transaction, releaseDir, fetchImpl, admittedTarget, { canExecuteTarget })),
       component("tunnel", () => installPinnedWindowsTunnel(transaction, releaseDir, fetchImpl, admittedTarget, { canExecuteTarget })),
       component("winapp", () => installPinnedWindowsWinapp(transaction, rootDir, releaseDir, fetchImpl, admittedTarget, { canExecuteTarget })),

@@ -8,6 +8,7 @@ import {
   updateSourceRuntimePeekabooPath,
 } from "../../src/equinox-local-source-runtime.js";
 import { EQUINOX_LOCAL_PEEKABOO_VERSION } from "../../src/equinox-local-runtime-versions.js";
+import { withSourceRuntimeLock } from "./source-runtime-retention.mjs";
 import { installPinnedPeekabooRuntime } from "./package-managed-release.mjs";
 
 function modeBits(stat: { mode: number }): number {
@@ -52,36 +53,40 @@ export async function syncSourcePeekabooRuntime({
   inspectImpl = inspectSourcePeekabooRuntime,
   updateConfigImpl = updateSourceRuntimePeekabooPath,
 }: SyncOptions = {}) {
-  const loaded = await readSourceRuntimeConfig({ configPath, fsImpl, uid });
-  if (!loaded.configured) throw new Error("Developer runtime config is missing.");
+  const initial = await readSourceRuntimeConfig({ configPath, fsImpl, uid });
+  if (!initial.configured) throw new Error("Developer runtime config is missing.");
 
   const layout = developerPeekabooLayout({ homeDir });
   for (const directory of [layout.developerRoot, layout.runtimeRoot, layout.peekabooRoot, layout.versionsRoot]) {
     await ensurePrivateDirectory(directory, { fsImpl, uid });
   }
 
-  if (loaded.config.peekabooPath === layout.binaryPath) {
-    const before = await inspectImpl({ configPath, fsImpl, uid });
-    if (before.synchronized) return Object.freeze({ changed: false, version: EQUINOX_LOCAL_PEEKABOO_VERSION });
-  }
+  return withSourceRuntimeLock(layout.runtimeRoot, async () => {
+    const loaded = await readSourceRuntimeConfig({ configPath: initial.configPath, fsImpl, uid });
+    if (!loaded.configured) throw new Error("Developer runtime config disappeared.");
+    if (loaded.config.peekabooPath === layout.binaryPath) {
+      const before = await inspectImpl({ configPath, fsImpl, uid });
+      if (before.synchronized) return Object.freeze({ changed: false, version: EQUINOX_LOCAL_PEEKABOO_VERSION, previous: loaded.config.peekabooPath });
+    }
 
-  const transaction = await fsImpl.mkdtemp(path.join(layout.versionsRoot, ".sync-"));
-  const releaseDir = path.join(transaction, "release");
-  try {
-    await installPinnedPeekabooRuntimeImpl(releaseDir);
-    const sourceRuntime = path.join(releaseDir, "runtime", "peekaboo");
-    const sourceStat = await fsImpl.lstat(sourceRuntime);
-    if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) throw new Error("Pinned Peekaboo runtime output is unsafe.");
-    await fsImpl.rm(layout.versionDir, { recursive: true, force: true });
-    await fsImpl.rename(sourceRuntime, layout.versionDir);
-  } finally {
-    await fsImpl.rm(transaction, { recursive: true, force: true });
-  }
+    const transaction = await fsImpl.mkdtemp(path.join(layout.versionsRoot, ".sync-"));
+    const releaseDir = path.join(transaction, "release");
+    try {
+      await installPinnedPeekabooRuntimeImpl(releaseDir);
+      const sourceRuntime = path.join(releaseDir, "runtime", "peekaboo");
+      const sourceStat = await fsImpl.lstat(sourceRuntime);
+      if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) throw new Error("Pinned Peekaboo runtime output is unsafe.");
+      await fsImpl.rm(layout.versionDir, { recursive: true, force: true });
+      await fsImpl.rename(sourceRuntime, layout.versionDir);
+    } finally {
+      await fsImpl.rm(transaction, { recursive: true, force: true });
+    }
 
-  await updateConfigImpl(loaded.configPath, layout.binaryPath, { fsImpl, uid });
-  const after = await inspectImpl({ configPath: loaded.configPath, fsImpl, uid });
-  if (!after.synchronized) throw new Error("Developer Peekaboo synchronization did not produce the pinned version.");
-  return Object.freeze({ changed: true, version: EQUINOX_LOCAL_PEEKABOO_VERSION });
+    await updateConfigImpl(loaded.configPath, layout.binaryPath, { fsImpl, uid });
+    const after = await inspectImpl({ configPath: loaded.configPath, fsImpl, uid });
+    if (!after.synchronized) throw new Error("Developer Peekaboo synchronization did not produce the pinned version.");
+    return Object.freeze({ changed: true, version: EQUINOX_LOCAL_PEEKABOO_VERSION, previous: loaded.config.peekabooPath });
+  }, fsImpl);
 }
 
 const invokedPath = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : null;
