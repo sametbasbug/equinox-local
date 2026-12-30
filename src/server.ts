@@ -215,6 +215,7 @@ import { registerTaskCapsuleTools } from "./task-capsule-tools.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { createHash } from "node:crypto";
 import { applyCheckedTextPatch, textPatchSchema } from "./equinox-local-text-patch.js";
+import { searchProject, projectSearchSchema } from "./equinox-local-project-search.js";
 import { taskRecoveryHistory } from "./task-recovery-history.js";
 import { startRuntimeLifecycle } from "./equinox-local-runtime-lifecycle.js";
 import { createTurnBudgetController } from "./turn-budget-controller.js";
@@ -3833,6 +3834,14 @@ registerTextTool("project_context", {
       activeRoots:FILE_ROOT_DEFINITIONS,savedRoots:saved.fileRoots,resolveRoot:resolveFileRootContext,isProtectedPath:isProtectedAgentPath});
   },
   ...(input.brain_query?{brain:()=>withMutationLocks(["plugins"],()=>pluginCatalog.search({query:input.brain_query,project:input.brain_project,limit:3,budget:4000},true))}:{}),
+}))),{capabilityDomain:"files"});
+
+registerTextTool("project_search", {
+  description:"Find project file paths or literal UTF-8 text with matching line numbers and grouped nearby context in one bounded read. Optional include_hash returns the observed whole-file SHA-256 for precise later edits. Use a narrower scope and simple globs for large projects. No shell/regex, no symlinks or protected paths; hidden and common generated paths excluded by default. Check coverage and nextCursor; this is a live bounded scan, not a Git-ignore-aware exhaustive index.",
+  inputSchema:projectSearchSchema.shape,
+  annotations:{title:"Search project text and files",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+},async(input:RuntimeBoundary)=>textResult(JSON.stringify(await searchProject(input,{
+  root:getActiveProjectRoot(),resolvePath:resolveOrdinaryProjectFile,
 }))),{capabilityDomain:"files"});
 
 registerTextTool("apply_patch", {

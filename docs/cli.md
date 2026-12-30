@@ -38,6 +38,25 @@ On Windows, **PowerShell callers use `eqlocal.ps1`**. The launcher always preser
 
 For project discovery, model-facing direct `list_projects` is compact; the original full Git inventory remains the CLI/gateway default. Call `files.list_projects` with `{"detail":"compact"}` to resolve roots without Git status subprocesses. Use `files.project_context` for one project; `instruction_budget:0` is an explicit metadata-only request and does not read or claim complete instruction contents. For `runtime.process_logs` use `detail:compact` to read the same output and cursor/exit status without repeating process metadata; full remains the default CLI/gateway receipt. Use the returned `nextCursor` for subsequent pages, checking `cursorWasDropped` or `cursorWasClamped`. The existing PTY start/write calls accept optional `"after":{"wait_ms":1000,"max_chars":8000}` observation arguments; if the observation alone fails, read the returned session rather than replaying the original action.
 
+### Bounded project search
+
+Use `project_search` directly (or `files_call` / `eqlocal call files.project_search`) when you need to discover local source paths, locate literal text, and inspect nearby context without separate terminal, excerpt and hash calls. It runs on the connected computer with the existing project path/secret guards, not a remote index.
+
+```json
+{
+  "project": "my-project",
+  "scope": "src",
+  "query": "validateOrder",
+  "include_globs": ["*.ts"],
+  "context_lines": 3,
+  "include_hash": true
+}
+```
+
+Omit `query` for ordinary file-path discovery (no content reads or hashes). Globs without a slash match basenames; slash-separated globs match project-relative paths. Supported wildcard patterns are `*`, `?` and whole-segment `**`, not regex or brace expansion. `exclude_globs` also skips matched directories. Literal matching is case-sensitive by default; `case_sensitive:false` opts into case folding. A directly scoped directory can be hidden or generated; recursive scans otherwise skip hidden paths and common bulky directories (e.g. node_modules) unless explicitly included. Credential paths, symlinks/hard links, and nonordinary files are never returned. This is not a Git-ignore-aware index; use authorized terminal commands for advanced regex, Git-specific or exhaustive searches.
+
+Matched rows group overlapping context windows, identify exact matching line numbers, and optionally provide the stable observed SHA-256 of the whole UTF-8 file for a later checked edit. Lines marked `clippedLines` are only previews, and `contextReduced:true` indicates a reduced radius to respect the output budget; read the exact file range before using it as a checked hunk. Admitted scope and returned file paths/metadata are rechecked before delivery; rows that lose access or change are discarded, and a changed scope returns no rows. Runtime Agent Access changes retain the existing admission/restart behavior; this search is not a separate live permission authority. Match coverage (`complete`) refers only to eligible, verified files in the chosen scope, subject to reported skips, not full unfiltered filesystem coverage or a consistent multi-file snapshot. Content reads are bounded to 256 KiB/file, 16 MiB charged aggregate, up to 4,000 inspected files (default 1,500), depth, directory-entry and elapsed-time bounds; the receipt is limited to the requested UTF-8 JSON byte budget. `stopped` identifies a cap. For result/output limits, pass `nextCursor` back as `cursor` with the same scope/query/filters to continue a live scan (the cursor is bound to those parameters); context may intentionally overlap, and changed files can change the next page. If traversal, read or time limits were hit, narrow the scope/globs rather than assuming that omitted files had no matches.
+
 ### Checked text edits
 
 On macOS, for a targeted existing text-file edit, prefer the direct `apply_patch` operation (or `files_call` / `eqlocal call files.apply_patch`) over generating shell quoting and unified-diff line numbers. Read the relevant current text first; `file_excerpt` with `include_hash:true` returns the optional whole-file SHA-256 guard. No connector refresh is required for the gateway route.
