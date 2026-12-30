@@ -126,10 +126,10 @@ export function explicitCapabilityIntent(query:string,domain?:string):{routes:st
     return {routes:["browser.status"],note:"Chrome Web Store installation, reinstall or package update is not a development-worker reload. Check the selected extension's status if needed; use the authorized Store install/update workflow, not browser.reload_extension or runtime.update_runtime."};
   }
   if(extension&&reload){
-    return {routes:["browser.reload_extension","browser.status"],note:"Extension worker reload is intended for unpacked development/diagnostics, not page refresh, reinstall or a Chrome Web Store package update. First verify status.extensionInstallType=development and the exact selected browser context; verify reconnect/status afterwards rather than replaying an uncertain request."};
+    return {routes:["browser.reload_extension","browser.status"],note:"Extension worker reload is intended for unpacked development/diagnostics, not page refresh, reinstall or a Chrome Web Store package update. Call status with {} (both contexts); verify contexts.<agent|user>.remote.extensionInstallType=development for the intended context; verify reconnect/status afterwards rather than replaying an uncertain request."};
   }
   if(extension&&update){
-    return {routes:["browser.status","browser.reload_extension"],note:"A Chrome extension package update is distinct from reloading a development worker. Check status.extensionInstallType. Use the authorized Chrome Web Store update path for Store installs; use reload_extension only if you mean worker reload on a verified unpacked development install. Do not substitute runtime.update_runtime."};
+    return {routes:["browser.status","browser.reload_extension"],note:"A Chrome extension package update is distinct from reloading a development worker. Call status with {} and inspect the intended context at contexts.<agent|user>.remote.extensionInstallType. Use the authorized Chrome Web Store update path for Store installs; use reload_extension only if you mean worker reload on a verified unpacked development install. Do not substitute runtime.update_runtime."};
   }
   if(page&&reload){
     return {routes:["browser.reload"],note:"Reload the exact observed web tab; this does not refresh the extension worker, native Local runtime, or host connector tools."};
@@ -256,7 +256,7 @@ export function capabilityExample(domain:string,name:string,platform:string):Rec
     "browser.open":{url:"https://example.com"},
     "browser.new_tab":{url:"https://example.com"},
     "browser.tabs":{},
-    "browser.status":{target:"agent"},
+    "browser.status":{},
     "browser.reload_extension":{target:"agent"},
     "browser.snapshot":{},
     "browser.links":{tab_id:123,query:"<observed link label>",max_links:20},

@@ -16,7 +16,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
         label: "Equinox Browser",
         callTool: "browser_call",
         openWorldHint: true,
-        usageHint: "Use exact tab and current snapshot refs. links returns observed destinations; table_read returns native AX rows; form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill(after:{snapshot:\"delta\"}) can return fresh state with the action; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Dev/diagnostics: reload_extension reloads an unpacked worker, not a page or Store update; verify status first. Never silently switch contexts.",
+        usageHint: "Use exact tab and current snapshot refs. links returns observed destinations; table_read returns native AX rows; form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill(after:{snapshot:\"delta\"}) can return fresh state with the action; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Dev/diagnostics: reload_extension reloads an unpacked worker, not a page or Store update; status({}) shows both contexts. Never silently switch contexts.",
     }),
     integrations: Object.freeze({
         label: "Integrations",
@@ -954,7 +954,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             const names = catalogs.map(c => ({ domain: c.domain, callTool: gatewayName(c.domain), count: c.count, operationNames: c.operations.map(o => o.name) }));
             return { platform: process.platform, view: "names", operationCount: names.reduce((sum, d) => sum + d.count, 0), domains: names,
                 ...(unavailable.length ? { unavailableDomains: unavailable } : {}),
-                note: "Complete current registered names for available domains; optional native Desktop depends on its engine. For exact arguments use capabilities({operation:'domain.name'}) or operations:[...]. Known operations may be called directly. No action was taken." };
+                note: "Complete current registered names for available domains; listed does not mean enabled, supported or authorized. Native Desktop depends on its engine. For exact arguments use capabilities({operation:'domain.name'}) or operations:[...]. Known operations may be called directly. No action was taken." };
         }
         const candidates = catalogs.flatMap(c => c.operations.map(operation => ({ domain: c.domain, operation })));
         if (operation) {
@@ -1029,14 +1029,14 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             });
             const otherOperationNames = view === "core" && core ? catalog.operations.filter(o => !core.has(o.name)).map(o => o.name) : [];
             return { domain, label: catalog.label, callTool: gatewayName(domain), usageHint: catalog.usageHint ?? null, count: operations.length, totalCount: catalog.count, view, operations,
-                ...(otherOperationNames.length ? { otherOperationNames, more: "Exact additional names above; use operation for live schema, view=names for a compact complete list, or view=all for descriptions." } : {}) };
+                ...(otherOperationNames.length ? { otherOperationNames, more: "Additional registered names, not permission or availability; use operation for live schema, view=names for a compact complete list, or view=all for descriptions." } : {}) };
         }
         const summary = catalogs.map(c => ({ domain: c.domain, label: c.label, count: c.count, callTool: gatewayName(c.domain), usageHint: c.usageHint ?? null,
             ...(view === "all" ? { operations: c.operations.map(o => { const directTool = directName(c.domain, o.name); return { ...brief(o), callTool: gatewayName(c.domain), ...(directTool ? { directTool } : {}) }; }) }
                 : { operationNames: c.operations.map(o => o.name) }) }));
         return { operationCount: summary.reduce((sum, c) => sum + c.count, 0), domains: summary, platform: process.platform,
             ...(unavailable.length ? { unavailableDomains: unavailable } : {}),
-            discoveryHint: "Complete registered names above. Use view=names for just the names, or query, one exact operation, or up to 8 qualified names in operations. Current schemas and example routes are returned. Known operations need no lookup; use dynamic gateways when typed connector schemas are stale." };
+            discoveryHint: "Complete registered names above; listed does not mean enabled, supported or authorized. Use view=names for just the names, or query, one exact operation, or up to 8 qualified names in operations. Current schemas and example routes are returned. Known operations need no lookup; use dynamic gateways when typed connector schemas are stale." };
     }
     registerTextTool("capabilities", {
         description: "Find live operations by English/Turkish intent (query), exact name (operation), or up to 8 domain-qualified exact names (operations) in one call. Returns schemas and routes; view=names lists complete operation names without descriptions; view=all expands catalog/search results. Known calls need no lookup. Dynamic gateways accept current schemas even when typed clients cache older versions.",

@@ -895,7 +895,7 @@ export async function registerEquinoxBrowserTools({
     "equinox_browser_reload_extension",
     {
       description:
-        "Development/diagnostics: request self-reload of the selected Equinox Browser extension worker, intended for an unpacked development install. Check status.extensionInstallType (development) and use the exact intended browser context; this is not ordinary page reload or a Chrome Web Store package update. It schedules a reload; verify status after reconnect instead of repeating an uncertain request.",
+        "Development/diagnostics: request self-reload of the selected Equinox Browser extension worker, intended for an unpacked development install. Call status with {} (both contexts) and verify contexts.<agent|user>.remote.extensionInstallType=development for the intended context; this is not ordinary page reload or a Chrome Web Store package update. It schedules a reload; verify status after reconnect instead of repeating an uncertain request.",
       inputSchema: {},
       annotations: {
         title: "Equinox Browser extension reload",
