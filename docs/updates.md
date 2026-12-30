@@ -26,6 +26,10 @@ The installer preserves **user-owned configuration, tunnel credentials, workspac
 
 To remove a managed installation, use **Uninstall** during initial setup or the **Uninstall Equinox Local** card at the bottom of Control Center → Safety. The default preserves the Equinox Workspace and saved Control Center configuration; deleting local user data is an explicit separate option. Source/Factory installations are not eligible for this managed uninstall action.
 
+### Source developer runtime storage
+
+macOS Source/Factory synchronization serializes changes to its private Node, tunnel-client and Peekaboo version stores. After the pinned config and exact generated Electron wrapper are synchronized, maintenance retains the current version, nearest previous version, displaced selection and any referenced or active version; it never removes newer versions. Only exact owned generated layouts with an admitted Node extraction receipt, matching tunnel SBOM hashes or verified Peekaboo vendor signatures and version can be retired. Unstamped legacy, customized, unexpected, unreadable, linked or in-use trees remain intact. The old directory is moved to a private same-store quarantine and rechecked before removal; uncertain identity or process evidence skips collection. A failed cleanup is nonfatal to a successful update. This policy never applies to signed managed payloads, installer backups, source checkouts, shared user packages or workspace files. Source needs its full pinned Node distribution for its development lifecycle; managed installations already bundle a separate pinned binary-only Node runtime.
+
 ## Source SHA and verification
 
 1. CI builds complete native candidates for `darwin-arm64`, `darwin-x64`, `win32-arm64` and `win32-x64` from one canonical Git source commit.

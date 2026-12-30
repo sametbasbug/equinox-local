@@ -11,6 +11,9 @@ import { fileURLToPath } from "node:url";
 import { equinoxLocalAppExecutablePath, equinoxLocalAppRuntimeWrapperPath, launchAgentLogMaintenanceShell, } from "../../src/equinox-local-app-host.js";
 import { synchronizeEquinoxLocalNativeAppHost } from "../../src/equinox-local-native-app-host.js";
 import { EQUINOX_LOCAL_NATIVE_APP_SHELL_VERSION } from "../../src/equinox-local-native-app.js";
+import { EQUINOX_LOCAL_NODE_VERSION, EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION, EQUINOX_LOCAL_PEEKABOO_VERSION, } from "../../src/equinox-local-runtime-versions.js";
+import { readBoundedNormalFile } from "../../src/equinox-local-safe-file.js";
+import { retireOwnedSourceRuntimeVersions } from "./source-runtime-retention.mjs";
 import { readSourceRuntimeConfig } from "../../src/equinox-local-source-runtime.js";
 import { readLegacyMacShellPreferences, retainLegacyMacShellPending } from "../../src/equinox-local-macos-installer.js";
 import { requestDesktopUpdateShutdown } from "../../src/equinox-local-desktop-control.js";
@@ -233,6 +236,32 @@ async function admittedExactSourceFile(target, contents, fsImpl) {
         await handle.close();
     }
 }
+// Read only known generated product launcher files. An unexpected or
+// inaccessible identity means retention must skip, not reinterpret it.
+async function sourceRetentionReference(file, fsImpl) {
+    let stat;
+    try {
+        stat = await fsImpl.lstat(file);
+    }
+    catch (error) {
+        if (error.code === "ENOENT")
+            return [];
+        throw error;
+    }
+    const uid = process.getuid();
+    if (stat.uid !== uid)
+        throw new Error("Unexpected Source reference owner.");
+    const target = await fsImpl.realpath(file);
+    const actual = await fsImpl.lstat(target);
+    if (!actual.isFile() || actual.isSymbolicLink() || actual.uid !== uid || actual.nlink !== 1 ||
+        (actual.mode & 0o022) !== 0)
+        throw new Error("Unadmitted Source reference.");
+    // Node launcher points to a large executable, not a text file.
+    if (file.endsWith("/equinox-local-developer/bin/node"))
+        return [target];
+    const { data } = await readBoundedNormalFile(target, { fsImpl, maxBytes: 256 * 1024, encoding: "utf8", requireSingleLink: true, requireStable: true, expectedStat: actual });
+    return [target, data];
+}
 // Electron's Source owner restarts its wrapper without the old LaunchAgent
 // preflight. Synchronize pinned helper binaries and rewrite only the exact
 // previously generated Source wrapper before asking Electron to restart it.
@@ -258,9 +287,14 @@ export async function synchronizeSourceDesktopRuntimes({ configPath = process.en
         import("./sync-source-peekaboo-runtime.mjs"),
         import("./sync-source-node-runtime.mjs"),
     ]);
-    await syncSourceNodeRuntime({ homeDir });
-    await syncSourceTunnelRuntime({ configPath: before.configPath });
-    await syncSourcePeekabooRuntime({ configPath: before.configPath });
+    const runtimeRoot = path.join(homeDir, "Library", "Application Support", "Equinox Local Developer", "runtime");
+    const nodeRoot = path.join(runtimeRoot, "node");
+    const pointer = path.join(nodeRoot, "current");
+    // Capture the exact displaced Node selection. Even if it is not the
+    // numerically nearest older release, this update must never retire it.
+    const priorNode = (await syncSourceNodeRuntime({ homeDir })).previous;
+    const priorTunnel = (await syncSourceTunnelRuntime({ configPath: before.configPath })).previous;
+    const priorPeekaboo = (await syncSourcePeekabooRuntime({ configPath: before.configPath })).previous;
     const after = await readSourceRuntimeConfig({ configPath: before.configPath, fsImpl });
     if (!after.configured)
         throw new Error("Developer runtime config disappeared during synchronization.");
@@ -271,7 +305,49 @@ export async function synchronizeSourceDesktopRuntimes({ configPath = process.en
     const nextContent = render(after.config);
     if (nextContent !== previousContent || predecessor.size !== Buffer.byteLength(previousContent))
         await atomicWrite(wrapperPath, nextContent, 0o700, { fsImpl });
-    return Object.freeze({ synchronized: true });
+    // Retention is a best-effort maintenance side effect only after the
+    // admitted runtime config and wrapper have synchronized successfully.
+    // Inaccessible or uncertain process evidence leaves versions intact;
+    // maintenance failure never turns a successful update into a failed one.
+    let retention = { removed: 0, skipped: 0 };
+    if (priorNode && /^versions\/\d+\.\d+\.\d+-darwin-(?:arm64|x64)$/u.test(priorNode)) {
+        try {
+            const target = "darwin-" + process.arch;
+            const selected = {
+                node: path.join(nodeRoot, "versions", EQUINOX_LOCAL_NODE_VERSION + "-" + target),
+                tunnel: path.join(runtimeRoot, "tunnel", "versions", EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION + "-" + target),
+                peekaboo: path.join(runtimeRoot, "peekaboo", "versions", EQUINOX_LOCAL_PEEKABOO_VERSION),
+            };
+            retention = await retireOwnedSourceRuntimeVersions({
+                runtimeRoot, current: selected, fsImpl,
+                protectedPaths: [path.join(nodeRoot, priorNode), before.config.tunnelClient, before.config.peekabooPath, priorTunnel, priorPeekaboo, nodePath],
+                validateReferences: async () => {
+                    const loaded = await readSourceRuntimeConfig({ configPath: after.configPath, fsImpl });
+                    const currentPointer = await fsImpl.lstat(pointer);
+                    if (!loaded.configured || JSON.stringify(loaded.config) !== JSON.stringify(after.config) ||
+                        !await admittedExactSourceFile(wrapperPath, [nextContent], fsImpl) ||
+                        !currentPointer.isSymbolicLink() || currentPointer.uid !== process.getuid() ||
+                        await fsImpl.readlink(pointer) !== "versions/" + path.basename(selected.node) ||
+                        await fsImpl.realpath(pointer) !== selected.node ||
+                        loaded.config.tunnelClient !== path.join(selected.tunnel, "tunnel-client") ||
+                        loaded.config.peekabooPath !== path.join(selected.peekaboo, "peekaboo"))
+                        throw new Error("Source references changed.");
+                    const known = [
+                        path.join(homeDir, ".local", "bin", "eqlocal"),
+                        path.join(homeDir, ".local", "share", "equinox-local-developer", "bin", "node"),
+                        path.join(homeDir, "Library", "Logs", "Equinox Local Source Restart", "equinox-local-source-restart-helper.plist"),
+                        loaded.config.sourceLauncher,
+                    ];
+                    const refs = await Promise.all(known.map(file => sourceRetentionReference(file, fsImpl)));
+                    return [nextContent, JSON.stringify(loaded.config), await fsImpl.realpath(nodePath), ...refs.flat()];
+                },
+            });
+        }
+        catch {
+            retention.skipped++;
+        }
+    }
+    return Object.freeze({ synchronized: true, retention });
 }
 async function admittedRetiredSourcePlist(homeDir, label, fsImpl) {
     return await admittedExactSourceFile(path.join(homeDir, "Library", "LaunchAgents", `${label}.plist`), [sourceLaunchAgentPlist({ homeDir, label })], fsImpl);
