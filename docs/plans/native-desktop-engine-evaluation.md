@@ -19,6 +19,12 @@ Record native helper process count, actual resident/physical memory where observ
 
 The pinned Windows CLI archive sizes are approximately 135 MB x64 and 132 MB ARM64; these are downloaded distribution archive sizes, not measured installed footprint or savings of a native-library host. The latter must be measured including its actual self-contained runtime, signing and dependencies. For UIA, [bulk cache requests](https://learn.microsoft.com/en-us/windows/desktop/WinAuto/uiauto-cachingforclients) and [threading rules](https://learn.microsoft.com/en-us/windows/desktop/WinAuto/uiauto-threading) are important inputs to the candidate design. No replacement is authorized by these findings alone.
 
+### Read-only prototype contract
+
+A contemplated macOS native AX observer would run as a separate signed, bundled helper under the same admitted Local owner, with an explicit opt-in route and Peekaboo untouched. Check trust without prompting; exact PID plus process launch identity and uniquely observed public AX window title/owner are required. Never invent an AX-to-WindowServer association via private APIs. Use bounded batched AX attribute reads, messaging and total deadlines, node/depth/character budgets, secure-field redaction and explicit incomplete evidence; emit no action/coordinate reference. The current temporary Swift probe was untrusted, so this needs a controlled installed-owner test before drawing conclusions. The AX action API may return an error despite delivery, which is one reason a naive replacement of native input/lease/uncertainty semantics is not acceptable.
+
+A contemplated Windows host would reuse the pinned UIA library only after validating its traversal privacy and source budgets: the current library inspection traverses by depth and can read ValuePattern while assembling the tree, so use a supervised fixed deadline and process budget; where pre-traversal caps or protected-value exclusion cannot be established, implement bounded native UIA cache requests instead of exposing a library dump. Exact HWND validity/PID/process creation identity and one root are prerequisites; do not infer per-element ownership from a reported top-level handle. A strict exact single-window WGC path is separate from public library frame capture that can include secondary windows. Windows mutation is not enabled by a faster read-plane prototype.
+
 ## Required acceptance beyond one fixture
 
 | Workflow | Comparison required |
