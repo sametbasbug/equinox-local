@@ -91,6 +91,7 @@ type GatewayInput = {
   query?: string;
   view?: "core" | "all";
   operation?: string;
+  operations?: string[];
   arguments?: Record<string, unknown>;
   file?: unknown;
 };
@@ -578,7 +579,7 @@ export const HARNESS_INSTRUCTIONS =
   "Known calls need no discovery; capabilities finds live schemas. terminal_exec runs local commands; process_logs recovers output. browser_call defaults to isolated Agent Browser; personal Chrome only explicitly. Use brain_context for recall. If unfinished: task_checkpoint(auto_continue=true), normal final; task_read to resume. Verify uncertain effects; respect permissions.";
 
 const CORE_DIRECT_OPERATIONS = [
-  ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"],
+  ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"], ["runtime","parallel_batch"],
   ["runtime", "task_checkpoint"], ["runtime", "task_read"], ["runtime", "task_plan_update"], ["runtime", "task_finish"],
   ["runtime", "continuation_arm"], ["runtime", "task_resume_fresh"],
   ["files", "list_projects"], ["files", "project_context"], ["files", "file_excerpt"], ["files","apply_patch"], ["integrations", "brain_context"],
@@ -590,6 +591,7 @@ const CORE_DIRECT_OPERATIONS = [
 // values as the typed registration below.
 const DIRECT_INPUT_DEFAULTS: Record<string,Record<string,unknown>> = {
   terminal_exec:{max_output_chars:8000},
+  parallel_batch:{view:"compact"},
   process_wait:{max_chars:8000},
   process_logs:{max_chars:8000,detail:"compact"},
   task_checkpoint:{view:"receipt"},
@@ -860,7 +862,7 @@ export function registerStableCapabilityGateways({
     // fields only when the row carries identical evidence.
     const encodePayload=()=>{
       if(view==="full")return JSON.stringify(payload);
-      let sharedTerminalHint=false;
+      let sharedTerminalHint=false,sharedTerminalRetention=false;
       const results=rows.map(row=>{
         if(!row.ok||row.truncated||row.unchanged||row.mediaCount||row.mediaOmitted||
           (row.outcome!==undefined&&row.outcome!=="returned"&&row.outcome!=="action_completed"))return row;
@@ -876,10 +878,18 @@ export function registerStableCapabilityGateways({
           if(receipt.outputHint==="Use process_logs with outputRef.processId, cursor and optional literal query. Retention is bounded; already dropped output cannot be recovered."){
             delete receipt.outputHint;sharedTerminalHint=true;
           }
+          const outputRef=receipt.outputRef;
+          if(outputRef&&typeof outputRef==="object"&&!Array.isArray(outputRef)&&
+            (outputRef as Record<string,unknown>).retention==="temporary memory/disk; expires, evicts at capacity, or clears on runtime restart"){
+            // The rule is common to every retained process; preserve all
+            // per-process retention deadlines and recovery identity.
+            const {retention:_,...fields}=outputRef as Record<string,unknown>;
+            receipt.outputRef=fields;sharedTerminalRetention=true;
+          }
         }
         return {...identity,result:receipt};
       });
-      return JSON.stringify({results,view:"compact",requestedTotalChars:totalCap,note:"Results follow input order. Independent only; normal permissions and limits apply. Complete result objects or original output text; partial/truncated receipts stay explicit. "+(sharedTerminalHint?"Use process_logs with outputRef.processId and cursor; retention is bounded and dropped output cannot be recovered. ":"")+"If mediaOmitted, read or capture individually."});
+      return JSON.stringify({results,view:"compact",requestedTotalChars:totalCap,note:"Results follow input order. Independent only; normal permissions and limits apply. Complete result objects or original output text; partial/truncated receipts stay explicit. "+(sharedTerminalHint?"Use process_logs with outputRef.processId and cursor; retention is bounded and dropped output cannot be recovered. ":"")+(sharedTerminalRetention?"Output retention: temporary memory/disk; expires, evicts at capacity, or clears on runtime restart. ":"")+"If mediaOmitted, read or capture individually."});
     };
     let encoded=encodePayload();
     // Keep the actual MCP transport receipt valid; preserve process IDs and
@@ -989,6 +999,32 @@ export function registerStableCapabilityGateways({
       ...(domain==="files"&&canonical==="file_import"?{attachmentHint:"With ChatGPT's native attachment bridge, pass the actual uploaded attachment through files_call's top-level file field; arguments only need destination/collision if used. arguments.file requires a genuine bridge-supplied download_url/file_id object. Never guess these values."}:{}),
       ...(exampleArgs?{example:{operation:canonical,arguments:exampleArgs},exampleNote:"Illustrative arguments; replace placeholder paths, IDs and targets with observed values."}:{})};
   }
+  async function describeMany(operations:string[]){
+    // Exact, ordered and bounded; no domain enumeration, fuzzy fallback or
+    // automatic invocation. In particular an unavailable Desktop engine
+    // does not discard schemas from other domains.
+    const schemas=await Promise.all(operations.map(async requested=>{
+      const separator=requested.indexOf(".");
+      const domain=requested.slice(0,separator),name=requested.slice(separator+1);
+      try{
+        const {platform:_,schemaSource:__,...descriptor}=await describeLive(domain,name);
+        return {...descriptor,requested,found:true};
+      }catch{
+        return {requested,found:false,error:"Exact operation not registered or its schema unavailable. No action was taken. Search by intent if needed."};
+      }
+    }));
+    // Keep a compound discovery receipt bounded without cutting a schema in
+    // half (a truncated schema is unsafe to use). Ordinarily all 8
+    // descriptions fit easily; oversized rows keep an exact follow-up key.
+    let schemaBytes=0;
+    const bounded=schemas.map(row=>{
+      if(!row.found)return row;
+      const bytes=Buffer.byteLength(JSON.stringify(row),"utf8");
+      if(schemaBytes+bytes<=128*1024){schemaBytes+=bytes;return row;}
+      return {requested:row.requested,found:row.found,schemaOmitted:true,note:"Combined schema budget reached. Request this exact operation individually."};
+    });
+    return {platform:process.platform,schemaSource:"live",operations:bounded,note:"Exact schemas follow input order. Use directTool if available, or callTool with operation and arguments. No operation was executed."};
+  }
   async function discovery(domain:string|undefined,query:string|undefined,operation:string|undefined,view:"core"|"all"="core"){
     // Exact scoped lookups need no catalog inventory on the happy path.
     if(operation){
@@ -1080,19 +1116,26 @@ export function registerStableCapabilityGateways({
       ...(view==="all"?{operations:c.operations.map(o=>{const directTool=directName(c.domain,o.name);return {...brief(o),callTool:gatewayName(c.domain),...(directTool?{directTool}:{})};})}:{})}));
     return {operationCount:summary.reduce((sum,c)=>sum+c.count,0),domains:summary,platform:process.platform,
       ...(unavailable.length?{unavailableDomains:unavailable}:{}),
-      discoveryHint:"Search any domain by query, or look up an exact operation by name. Current schemas and example routes are returned. Known operations need no lookup; use dynamic gateways when typed connector schemas are stale."};
+      discoveryHint:"Search by query, one exact operation, or up to 8 qualified names in operations. Current schemas and example routes are returned. Known operations need no lookup; use dynamic gateways when typed connector schemas are stale."};
   }
 
   registerTextTool("capabilities",{
-    description:"Find live operations by English/Turkish intent (query) or exact name (operation, optionally domain-qualified). Returns schema and route; compact default, view=all expands results. Known calls need no lookup. Dynamic gateways accept current schemas even when typed clients cache older versions.",
+    description:"Find live operations by English/Turkish intent (query), exact name (operation), or up to 8 domain-qualified exact names (operations) in one call. Returns schemas and routes; view=all expands catalog/search results. Known calls need no lookup. Dynamic gateways accept current schemas even when typed clients cache older versions.",
     inputSchema:{
       domain:z.enum(CAPABILITY_DOMAIN_NAMES).optional().describe("Optional domain filter"),
       query:z.string().min(1).max(160).optional().describe("Search by intent, synonym or operation name across all domains"),
       view:z.enum(["core","all"]).default("core").describe("Compact default or expanded catalog/search results"),
       operation:z.string().min(1).max(160).optional().describe("Exact current operation schema; domain optional"),
+      operations:z.array(z.string().regex(/^(?:files|runtime|browser|integrations|desktop)\.[a-z][a-z0-9_.-]{0,159}$/u)).min(1).max(8)
+        .refine(names=>new Set(names).size===names.length,"Exact operation names must be distinct.").optional()
+        .describe("Several exact domain.operation schemas, in one call; omit query, operation and domain."),
     },
     annotations:{title:"Equinox Local capabilities",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
-  },async input=>runBudgeted("capabilities",input,async({domain,query,operation,view})=>{
+  },async input=>runBudgeted("capabilities",input,async({domain,query,operation,operations,view})=>{
+    if(operations){
+      if(query||operation||domain)throw new Error("Use operations alone, with domain-qualified exact names.");
+      return textResult(JSON.stringify(await describeMany(operations)));
+    }
     if(query&&operation)throw new Error("Use either query or operation, not both.");
     return textResult(JSON.stringify(await discovery(domain,query,operation,view)));
   }),{projectAware:false,mutationScopes:[],mcpExposed:true,capability:false,pauseGuard:false});
@@ -1100,6 +1143,7 @@ export function registerStableCapabilityGateways({
   for (const [domain, operation] of CORE_DIRECT_OPERATIONS) {
     if(operation==="file_excerpt"&&!readFileExcerpt)continue;
     const config = registry.directDefinition(domain, operation);
+    if(operation==="parallel_batch")config.description="Run independent known Local operations in one call with ordered compact JSON receipts. Each item uses domain, operation and normal arguments; discover unfamiliar schemas first. Do not batch dependent/conflicting actions or runtime restart/update. Inspect uncertain effects; use batch_result for omitted receipts and process_logs for raw terminal output.";
     // Keep the gateway validation/range and apply only the direct defaults.
     for(const [key,value] of Object.entries(DIRECT_INPUT_DEFAULTS[operation]??{})){
       const input=config.inputSchema[key];
