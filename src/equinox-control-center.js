@@ -211,6 +211,13 @@ let browserViewReady = false;
 let liveStatusAvailable = false;
 let agentOwnerReceipt = null;
 let agentStatusKnown = false;
+let agentSafetyPending = null;
+function observeAgentSafety(response) {
+    agentOwnerReceipt = typeof response.agentOwnerReceipt === "string" ? response.agentOwnerReceipt : null;
+    agentStatusKnown = response.agentStatusKnown === true;
+    agentSafetyPending = response.agentSafetyPending === "pause" || response.agentSafetyPending === "resume"
+        ? response.agentSafetyPending : null;
+}
 let legacyDevelopmentRuntime = false;
 const AUTO_REFRESH_LIVE_MS = 3_000;
 const AUTO_REFRESH_MEDIUM_MS = 60_000;
@@ -2476,7 +2483,7 @@ function renderTurnBudget() {
 function renderAgentControl() {
     const control = state.status?.agentControl || {};
     const paused = control.paused === true || control.state === "PAUSED";
-    const known = liveStatusAvailable && agentStatusKnown;
+    const known = liveStatusAvailable && agentStatusKnown && !agentSafetyPending;
     const activeWork = control.activeWork || {};
     $("agent-pause-banner").hidden = !paused;
     setBadge("agent-control-badge", !known ? "Unavailable" : paused ? "Paused" : "Active", !known ? "warn" : paused ? "warn" : "good");
@@ -2493,10 +2500,11 @@ function renderAgentControl() {
     if (!button)
         return;
     const canResume = known && paused;
-    button.disabled = !agentOwnerReceipt || state.agentControlBusy;
+    button.disabled = !agentOwnerReceipt || state.agentControlBusy || !!agentSafetyPending;
     button.className = canResume ? "button primary compact" : "button danger compact";
-    button.textContent = localizeUiText(state.agentControlBusy ? (canResume ? "Resuming agent…" : "Stopping agent…")
-        : (canResume ? "Resume agent" : "Emergency stop"));
+    button.textContent = localizeUiText(agentSafetyPending ? (agentSafetyPending === "resume" ? "Resuming agent…" : "Stopping agent…")
+        : state.agentControlBusy ? (canResume ? "Resuming agent…" : "Stopping agent…")
+            : (canResume ? "Resume agent" : "Emergency stop"));
     button.title = button.textContent || "";
     button.setAttribute("aria-label", button.title);
 }
@@ -5473,8 +5481,7 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
         const initialTelegramRead = setupNeedsTelegram ? readTelegram() : undefined;
         state.health = health;
         state.status = status.status;
-        agentOwnerReceipt = typeof status.agentOwnerReceipt === "string" ? status.agentOwnerReceipt : null;
-        agentStatusKnown = status.agentStatusKnown === true;
+        observeAgentSafety(status);
         liveStatusAvailable = true;
         browserViewReady = true;
         state.turnBudget = status.status?.turnBudget || null;
@@ -5643,8 +5650,7 @@ async function refreshLiveState() {
         if (!response.status || !response.controlCenter)
             throw new Error("Presentation projection unavailable.");
         liveStatusAvailable = true;
-        agentOwnerReceipt = typeof response.agentOwnerReceipt === "string" ? response.agentOwnerReceipt : null;
-        agentStatusKnown = response.agentStatusKnown === true;
+        observeAgentSafety(response);
         legacyDevelopmentRuntime = response.compatibility === "legacy-development-runtime";
         state.health = { ok: true, controlCenter: response.controlCenter };
         const previousStatus = state.status || {};
@@ -5709,6 +5715,7 @@ async function refreshLiveState() {
             // permissions or an enabled control while the owner cannot be observed.
             liveStatusAvailable = false;
             agentStatusKnown = false;
+            agentSafetyPending = null; // Main still gates any in-flight transition; never infer Resume.
             browserViewReady = false;
             renderAgentControl();
             renderRuntimeRestartControl();
@@ -6686,8 +6693,7 @@ async function pollOnboardingReconnect(attempt = 0, previousServerPid = null) {
         if (status.status) {
             browserViewReady = true;
             liveStatusAvailable = true;
-            agentOwnerReceipt = typeof status.agentOwnerReceipt === "string" ? status.agentOwnerReceipt : null;
-            agentStatusKnown = status.agentStatusKnown === true;
+            observeAgentSafety(status);
         }
         state.health = health;
         state.doctor = doctor.doctor || state.doctor;
@@ -6831,7 +6837,7 @@ async function pollRuntimeRestart(previousPid, attempt = 0) {
     }, 1_000);
 }
 async function toggleAgentControl() {
-    if (!agentOwnerReceipt || state.agentControlBusy)
+    if (!agentOwnerReceipt || state.agentControlBusy || agentSafetyPending)
         return;
     const ownerReceipt = agentOwnerReceipt;
     clearError();
@@ -6854,8 +6860,7 @@ async function toggleAgentControl() {
             state.status = refreshedStatus.status;
             browserViewReady = true;
             liveStatusAvailable = true;
-            agentOwnerReceipt = typeof refreshedStatus.agentOwnerReceipt === "string" ? refreshedStatus.agentOwnerReceipt : null;
-            agentStatusKnown = refreshedStatus.agentStatusKnown === true;
+            observeAgentSafety(refreshedStatus);
         }
         const activity = await requestJson("/api/v1/activity").catch(() => null);
         if (activity?.events)
@@ -6867,6 +6872,7 @@ async function toggleAgentControl() {
     catch (error) {
         liveStatusAvailable = false;
         agentStatusKnown = false;
+        agentSafetyPending = null;
         showError(error);
     }
     finally {

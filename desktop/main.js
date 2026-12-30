@@ -76,6 +76,7 @@ let rendererRecoveryAttempts = 0;
 let pendingCompanionWorkspace = null;
 let menuSignature = null;
 let mutationPending = false;
+let safetyMutationPending = null;
 let pickerPending = false;
 let language = "en";
 let shellPreferences = null;
@@ -337,11 +338,30 @@ function invalidateAgentSafetyStatus() {
     rendererPausedReceipt = null;
     updateMenus();
 }
+// Both native menus and the trusted renderer use the same safety transaction.
+// A poll during Pause may see the persisted paused flag before the Stop has
+// finished draining work. It cannot authorize Resume until that transaction
+// settles and a new read confirms the authoritative state.
+async function runAgentSafetyMutation(pause, action) {
+    if (safetyMutationPending)
+        throw new Error("An agent safety operation is already pending.");
+    safetyMutationPending = pause ? "pause" : "resume";
+    invalidateAgentSafetyStatus();
+    try {
+        return await action();
+    }
+    finally {
+        safetyMutationPending = null;
+        invalidateAgentSafetyStatus();
+        if (!quitting && !controlLost)
+            void nativeStatus.refresh();
+    }
+}
 async function runMutation(route, ownerReceipt) {
     const safety = route === "/api/v1/agent/pause" || route === "/api/v1/agent/resume";
     const pause = route === "/api/v1/agent/pause";
     const owner = safety && confirmedAgentOwner?.receipt === ownerReceipt ? confirmedAgentOwner : null;
-    if (mutationPending || quitting || controlLost || (!connected && !pause))
+    if (mutationPending || (safety && safetyMutationPending) || quitting || controlLost || (!connected && !pause))
         return;
     if (safety && (!owner || (!development && runtimeState !== "running") || (!pause && status?.agentControl?.paused !== true))) {
         updateMenus();
@@ -351,17 +371,13 @@ async function runMutation(route, ownerReceipt) {
     updateMenus();
     try {
         if (safety)
-            invalidateAgentSafetyStatus();
-        await mutateControl(route, owner?.generation);
-        if (safety)
-            invalidateAgentSafetyStatus();
-        await nativeStatus.refresh();
+            await runAgentSafetyMutation(pause, () => mutateControl(route, owner?.generation));
+        else {
+            await mutateControl(route);
+            await nativeStatus.refresh();
+        }
     }
     catch {
-        if (safety) {
-            invalidateAgentSafetyStatus();
-            void nativeStatus.refresh();
-        }
         // A lost reply can follow a committed mutation. Never automatically repeat it.
         if (window && !window.isDestroyed())
             await dialog.showMessageBox(window, {
@@ -986,7 +1002,7 @@ function updateMenus() {
         companion?.update({ connected, presentation: status?.presentation, language: language === "tr" ? "tr" : "en" });
     }
     catch { /* Optional presentation cannot block the core status/lifecycle. */ }
-    const paused = connected && status?.agentControl?.paused === true;
+    const paused = !safetyMutationPending && connected && status?.agentControl?.paused === true;
     const safetyOwner = confirmedAgentOwner?.receipt;
     const safetyAvailable = Boolean(safetyOwner && !controlLost && !quitting && (development || runtimeState === "running"));
     const label = !development && (controlLost || runtimeState === "attention")
@@ -1021,8 +1037,10 @@ function updateMenus() {
                     menuSignature = null;
                     updateMenus();
                 }, })) },
-        { label: paused ? text("Resume agent", "Ajanı sürdür") : text("Emergency Stop", "Acil durdur"),
-            enabled: safetyAvailable && !mutationPending,
+        { label: safetyMutationPending === "pause" ? text("Stopping agent…", "Ajan durduruluyor…")
+                : safetyMutationPending === "resume" ? text("Resuming agent…", "Ajan sürdürülüyor…")
+                    : paused ? text("Resume agent", "Ajanı sürdür") : text("Emergency Stop", "Acil durdur"),
+            enabled: safetyAvailable && !mutationPending && !safetyMutationPending,
             click: () => { void runMutation(paused ? "/api/v1/agent/resume" : "/api/v1/agent/pause", safetyOwner); } },
         { label: text("Open Agent Browser", "Ajan Tarayıcısını aç"), enabled: connected && !mutationPending,
             click: () => { void runMutation("/api/v1/browser/agent/open"); } },
@@ -1531,11 +1549,12 @@ ipcMain.handle("equinox-shell:control-request", async (event, value) => {
                 const generation = observedControlOwner(result.body.status);
                 const owner = confirmedAgentOwner;
                 if (owner && generation === owner.generation && (development || runtimeState === "running") && !controlLost) {
-                    rendererPausedReceipt = accepted && result.body.status?.agentControl?.paused === true ? owner.receipt : null;
+                    const known = accepted && !safetyMutationPending;
+                    rendererPausedReceipt = known && result.body.status?.agentControl?.paused === true ? owner.receipt : null;
                     // An opaque UI receipt is not an IPC credential or file identity.
                     // A retired status response may identify the same owner for Stop,
                     // but cannot authorize a Resume based on obsolete paused state.
-                    return { ...result, body: { ...result.body, agentOwnerReceipt: owner.receipt, agentStatusKnown: accepted } };
+                    return { ...result, body: { ...result.body, agentOwnerReceipt: owner.receipt, agentStatusKnown: known, agentSafetyPending: safetyMutationPending } };
                 }
             }
             rendererPausedReceipt = null;
@@ -1555,15 +1574,7 @@ ipcMain.handle("equinox-shell:control-request", async (event, value) => {
         if (request.path === "/api/v1/agent/resume" && (!connected || status?.agentControl?.paused !== true || rendererPausedReceipt !== owner.receipt)) {
             throw new Error("Agent pause status is not confirmed. Refresh Control Center before resuming.");
         }
-        invalidateAgentSafetyStatus();
-        try {
-            return await requestUiControlJson(controlRequest, false, owner.generation);
-        }
-        finally {
-            invalidateAgentSafetyStatus();
-            if (!quitting && !controlLost)
-                void nativeStatus.refresh();
-        }
+        return await runAgentSafetyMutation(request.path === "/api/v1/agent/pause", () => requestUiControlJson(controlRequest, false, owner.generation));
     }
     if (request?.path !== "/api/v1/assistant-task")
         return await requestUiControlJson(request);
