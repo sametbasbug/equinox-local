@@ -41,7 +41,7 @@ import { createRuntimeObservability, } from "./runtime-observability.js";
 import { registerRuntimeObservabilityTools, } from "./runtime-observability-tools.js";
 import { createEquinoxBrowserBridge, } from "./equinox-browser-bridge.js";
 import { equinoxBrowserIpcEndpoint, } from "./equinox-browser-socket.js";
-import { registerEquinoxBrowserTools, } from "./equinox-browser-tools.js";
+import { registerEquinoxBrowserTools, createBrowserFormAdmission, } from "./equinox-browser-tools.js";
 import { createEquinoxAgentBrowser, } from "./equinox-agent-browser.js";
 import { createDiagnosisEngine, } from "./diagnosis-engine.js";
 import { registerDiagnosisTools, } from "./diagnosis-tools.js";
@@ -1228,11 +1228,25 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         platform,
         namespace: runtimeEnv.EQUINOX_LOCAL_BROWSER_SOCKET_NAMESPACE || null,
     });
+    const browserFormAdmission = createBrowserFormAdmission({
+        assertAllowed: () => {
+            const restart = runtimeRestartGuardError("browser.form_fill");
+            if (restart)
+                throw restart;
+            if (!AGENT_ACCESS.browser)
+                throw new Error("Browser access is disabled.");
+            agentControl.assertMutationAllowed("browser.form_fill");
+        },
+        pauseCount: () => agentControl.snapshot().pauseCount,
+        connectionIdFor: (context) => equinoxBrowserBridge.settingsConnectionId(context),
+    });
     const equinoxBrowserBridge = createEquinoxBrowserBridge({
         bridgeEndpoint: equinoxBrowserIpc,
         identifyHostContext: pid => equinoxAgentBrowser.identifyHostContext(pid),
         recordEvent: recordRuntimeEvent,
-        handleExtensionRequest: async ({ context, method, args }) => {
+        handleExtensionRequest: async ({ context, connectionId, method, args }) => {
+            if (method === "form_fill.admit_step")
+                return browserFormAdmission.admit({ context, connectionId, args });
             if (method !== "agent_browser.open") {
                 throw new Error(`Unsupported extension-initiated Local action: ${method}`);
             }
@@ -2233,6 +2247,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         screenshotProjectId: WORKSPACE_PROJECT_ID,
         bridge: equinoxBrowserBridge,
         isBrowserAccessEnabled: () => AGENT_ACCESS.browser,
+        formAdmission: browserFormAdmission,
         ensureAgentBrowserReady: () => equinoxAgentBrowser.ensureReady(),
         shutdownAgentBrowser: () => equinoxAgentBrowser.shutdown(),
         getAgentBrowserStatus: () => equinoxAgentBrowser.snapshot(),

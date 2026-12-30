@@ -5,6 +5,35 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { augmentSnapshotWithPdfText, decodeBrowserPdfData, decodeScreenshotPng, isInside, MAX_SCREENSHOT_PNG_BYTES, pruneScreenshotStorage, resolveScreenshotPath, SCREENSHOT_MAX_CAPTURE_DIRS, SCREENSHOT_MAX_TOTAL_BYTES, SCREENSHOT_NAME_PATTERN, SCREENSHOT_RETENTION_MS, screenshotTarget, validateScreenshotName, writeScreenshotAtomic, } from "./equinox-browser-artifacts.js";
 import { extractBrowserPdfText, MAX_BROWSER_PDF_TEXT_CHARS, MAX_BROWSER_PDF_TEXT_PAGES, } from "./browser-pdf-text.js";
+// The only caller of this gate is the authenticated Native Messaging peer for
+// a live Local-owned form invocation. It carries no values or general actions.
+export function createBrowserFormAdmission({ assertAllowed, pauseCount, connectionIdFor }) {
+    const active = new Map();
+    const begin = (binding) => {
+        assertAllowed();
+        if (connectionIdFor(binding.context) !== binding.connectionId)
+            throw new Error("Browser connection changed before form admission.");
+        const token = randomUUID();
+        active.set(token, { ...binding, next: 0, expiresAt: Date.now() + 60_000, pauseCount: pauseCount() });
+        return { token, revoke: () => active.delete(token) };
+    };
+    const admit = ({ context, connectionId, args }) => {
+        const token = args.token;
+        const record = typeof token === "string" ? active.get(token) : null;
+        if (Object.keys(args).length !== 5 || !record || Date.now() >= record.expiresAt ||
+            !connectionId || record.context !== context || record.connectionId !== connectionId ||
+            connectionIdFor(context) !== connectionId || record.tabId !== args.tabId ||
+            record.snapshotId !== args.snapshotId || record.documentGeneration !== args.documentGeneration ||
+            args.stepIndex !== record.next || record.next >= record.stepCount) {
+            throw new Error("No matching active form step admission.");
+        }
+        assertAllowed();
+        if (pauseCount() !== record.pauseCount)
+            throw new Error("Emergency Stop interrupted this form invocation; start only from a fresh observation.");
+        return { admitted: true, stepIndex: record.next++ };
+    };
+    return { begin, admit };
+}
 const MAX_BROWSER_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const SAFE_DOWNLOAD_DANGERS = new Set(["safe", "deep_scanned_safe"]);
 const EXPECTED_BROWSER_BRIDGE_PROTOCOL_VERSION = "1";
@@ -97,7 +126,7 @@ export async function inspectBrowserDownloadFile({ downloadsRoot, absolutePath, 
         sha256: await sha256File(realCandidate),
     };
 }
-export async function registerEquinoxBrowserTools({ registerTextTool, registerRawTool, z, fileRootSchema, resolveUploadFile, downloadsRoot, screenshotRoot, screenshotProjectId, bridge: rawBridge, isBrowserAccessEnabled = () => true, ensureAgentBrowserReady = null, shutdownAgentBrowser = null, getAgentBrowserStatus = null, withMutationLocks, textResult, errorResult, extractPdfText = extractBrowserPdfText, } = {}) {
+export async function registerEquinoxBrowserTools({ registerTextTool, registerRawTool, z, fileRootSchema, resolveUploadFile, downloadsRoot, screenshotRoot, screenshotProjectId, bridge: rawBridge, isBrowserAccessEnabled = () => true, formAdmission, ensureAgentBrowserReady = null, shutdownAgentBrowser = null, getAgentBrowserStatus = null, withMutationLocks, textResult, errorResult, extractPdfText = extractBrowserPdfText, } = {}) {
     if (typeof registerTextTool !== "function" ||
         typeof registerRawTool !== "function" ||
         !z || !fileRootSchema || !rawBridge ||
@@ -1683,9 +1712,13 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                 if (typeof connectionId !== "string" || !connectionId)
                     throw new Error("form_fill requires a verified live Browser connection; no action taken.");
                 requireFeatureVersion(extension?.capabilityVersions, "formFill", 1, "form_fill requires Equinox Browser formFill v1. No action taken. Use individual fill/select/check with current refs until the extension updates.");
+                if (!formAdmission)
+                    throw new Error("Form step admission is unavailable; no action taken.");
+                const admission = formAdmission.begin({ context, connectionId, tabId: tab_id, snapshotId: snapshot_id,
+                    documentGeneration: document_generation, stepCount: steps.length });
                 try {
                     const result = await bridge.call("form_fill", {
-                        tabId: tab_id, snapshotId: snapshot_id, documentGeneration: document_generation, steps,
+                        tabId: tab_id, snapshotId: snapshot_id, documentGeneration: document_generation, steps, admissionToken: admission.token,
                     }, { expectedConnectionId: connectionId, timeoutMs: 60_000 });
                     requireFeatureVersion(result, "formFillVersion", 1, "Unexpected form_fill receipt version.");
                     if (result?.tabId !== tab_id || result?.sourceSnapshotId !== snapshot_id || result?.sourceDocumentGeneration !== document_generation ||
@@ -1700,6 +1733,9 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     return jsonText({ tabId: tab_id, sourceSnapshotId: snapshot_id, sourceDocumentGeneration: document_generation,
                         requested: steps.length, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
                         next: "The form batch receipt is unavailable. Inspect the exact tab and each field; do not replay the whole batch." });
+                }
+                finally {
+                    admission.revoke();
                 }
             });
         }

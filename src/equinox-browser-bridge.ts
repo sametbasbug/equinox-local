@@ -36,7 +36,7 @@ type Waiter={resolve:(value:unknown)=>void;reject:(reason:Error)=>void;
  timer:NodeJS.Timeout;method:string;stream:StreamState|null;state:Connection};
 type JsonObject=Record<string,any>;
 type BrowserEvent=Record<string,unknown>;
-type ExtensionRequest={context:BrowserContext;instanceId:string|null;method:string;args:JsonObject};
+type ExtensionRequest={context:BrowserContext;connectionId:string|null;instanceId:string|null;method:string;args:JsonObject};
 type BridgeOptions={
  bridgeEndpoint?:BrowserEndpoint|null;socketPath?:string|null;
  expectedExtensionIds?:readonly string[];callTimeoutMs?:number;
@@ -548,6 +548,7 @@ export function createEquinoxBrowserBridge({
       }
       const result = await handleExtensionRequest({
         context: state.context,
+        connectionId: state.id,
         instanceId: state.instanceId,
         method,
         args,

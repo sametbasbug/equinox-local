@@ -38,12 +38,44 @@ type BrowserBridge={
  [key:string]:BrowserBoundary;
 };
 type BrowserLocks=<T>(locks:string[],callback:()=>Promise<T>)=>Promise<T>;
+type FormAdmissionBinding = { context: BrowserTarget; connectionId: string; tabId: number; snapshotId: string; documentGeneration: number; stepCount: number };
+// The only caller of this gate is the authenticated Native Messaging peer for
+// a live Local-owned form invocation. It carries no values or general actions.
+export function createBrowserFormAdmission({ assertAllowed, pauseCount, connectionIdFor }: {
+  assertAllowed: () => void; pauseCount: () => number; connectionIdFor: (context: BrowserTarget) => string | null;
+}) {
+  const active = new Map<string, FormAdmissionBinding & { next: number; expiresAt: number; pauseCount: number }>();
+  const begin = (binding: FormAdmissionBinding) => {
+    assertAllowed();
+    if (connectionIdFor(binding.context) !== binding.connectionId) throw new Error("Browser connection changed before form admission.");
+    const token = randomUUID();
+    active.set(token, { ...binding, next: 0, expiresAt: Date.now() + 60_000, pauseCount: pauseCount() });
+    return { token, revoke: () => active.delete(token) };
+  };
+  const admit = ({ context, connectionId, args }: { context: BrowserTarget; connectionId: string | null; args: Record<string, unknown> }) => {
+    const token = args.token;
+    const record = typeof token === "string" ? active.get(token) : null;
+    if (Object.keys(args).length !== 5 || !record || Date.now() >= record.expiresAt ||
+        !connectionId || record.context !== context || record.connectionId !== connectionId ||
+        connectionIdFor(context) !== connectionId || record.tabId !== args.tabId ||
+        record.snapshotId !== args.snapshotId || record.documentGeneration !== args.documentGeneration ||
+        args.stepIndex !== record.next || record.next >= record.stepCount) {
+      throw new Error("No matching active form step admission.");
+    }
+    assertAllowed();
+    if (pauseCount() !== record.pauseCount) throw new Error("Emergency Stop interrupted this form invocation; start only from a fresh observation.");
+    return { admitted: true, stepIndex: record.next++ };
+  };
+  return { begin, admit };
+}
+
 type BrowserToolOptions={
  registerTextTool:BrowserToolRegister;registerRawTool:BrowserToolRegister;
  z:BrowserBoundary;fileRootSchema:BrowserBoundary;
  resolveUploadFile:(root:BrowserBoundary,file:string)=>Promise<{absolutePath:string;[key:string]:BrowserBoundary}>;
  downloadsRoot:string;screenshotRoot:string;screenshotProjectId:string;bridge:BrowserBridge;
  isBrowserAccessEnabled?:()=>boolean;
+ formAdmission?:ReturnType<typeof createBrowserFormAdmission>;
  ensureAgentBrowserReady?:(()=>Promise<BrowserBoundary>)|null;
  shutdownAgentBrowser?:(()=>Promise<BrowserBoundary>)|null;
  getAgentBrowserStatus?:(()=>BrowserBoundary)|null;
@@ -163,6 +195,7 @@ export async function registerEquinoxBrowserTools({
   screenshotProjectId,
   bridge: rawBridge,
   isBrowserAccessEnabled = () => true,
+  formAdmission,
   ensureAgentBrowserReady = null,
   shutdownAgentBrowser = null,
   getAgentBrowserStatus = null,
@@ -2094,9 +2127,12 @@ export async function registerEquinoxBrowserTools({
           if (typeof connectionId !== "string" || !connectionId) throw new Error("form_fill requires a verified live Browser connection; no action taken.");
           requireFeatureVersion(extension?.capabilityVersions, "formFill", 1,
             "form_fill requires Equinox Browser formFill v1. No action taken. Use individual fill/select/check with current refs until the extension updates.");
+          if (!formAdmission) throw new Error("Form step admission is unavailable; no action taken.");
+          const admission = formAdmission.begin({ context, connectionId, tabId: tab_id, snapshotId: snapshot_id,
+            documentGeneration: document_generation, stepCount: steps.length });
           try {
             const result = await bridge.call("form_fill", {
-              tabId: tab_id, snapshotId: snapshot_id, documentGeneration: document_generation, steps,
+              tabId: tab_id, snapshotId: snapshot_id, documentGeneration: document_generation, steps, admissionToken: admission.token,
             }, { expectedConnectionId: connectionId, timeoutMs: 60_000 });
             requireFeatureVersion(result, "formFillVersion", 1, "Unexpected form_fill receipt version.");
             if (result?.tabId !== tab_id || result?.sourceSnapshotId !== snapshot_id || result?.sourceDocumentGeneration !== document_generation ||
@@ -2109,6 +2145,8 @@ export async function registerEquinoxBrowserTools({
             return jsonText({ tabId: tab_id, sourceSnapshotId: snapshot_id, sourceDocumentGeneration: document_generation,
               requested: steps.length, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
               next: "The form batch receipt is unavailable. Inspect the exact tab and each field; do not replay the whole batch." });
+          } finally {
+            admission.revoke();
           }
         });
       } catch (error) { return errorResult(error); }

@@ -86,6 +86,7 @@ import {
 } from "./equinox-browser-socket.js";
 import {
   registerEquinoxBrowserTools,
+  createBrowserFormAdmission,
 } from "./equinox-browser-tools.js";
 import {
   createEquinoxAgentBrowser,
@@ -1657,11 +1658,22 @@ const equinoxBrowserIpc = equinoxBrowserIpcEndpoint({
   platform,
   namespace: runtimeEnv.EQUINOX_LOCAL_BROWSER_SOCKET_NAMESPACE || null,
 });
+const browserFormAdmission = createBrowserFormAdmission({
+  assertAllowed: () => {
+    const restart = runtimeRestartGuardError("browser.form_fill");
+    if (restart) throw restart;
+    if (!AGENT_ACCESS.browser) throw new Error("Browser access is disabled.");
+    agentControl.assertMutationAllowed("browser.form_fill");
+  },
+  pauseCount: () => agentControl.snapshot().pauseCount,
+  connectionIdFor: (context) => equinoxBrowserBridge.settingsConnectionId(context),
+});
 const equinoxBrowserBridge:RuntimeBoundary = createEquinoxBrowserBridge({
   bridgeEndpoint: equinoxBrowserIpc,
   identifyHostContext:pid=>equinoxAgentBrowser.identifyHostContext(pid),
   recordEvent: recordRuntimeEvent,
-  handleExtensionRequest: async ({ context, method, args }) => {
+  handleExtensionRequest: async ({ context, connectionId, method, args }) => {
+    if (method === "form_fill.admit_step") return browserFormAdmission.admit({ context, connectionId, args });
     if (method !== "agent_browser.open") {
       throw new Error(`Unsupported extension-initiated Local action: ${method}`);
     }
@@ -2683,6 +2695,7 @@ await registerEquinoxBrowserTools({
   screenshotProjectId: WORKSPACE_PROJECT_ID,
   bridge: equinoxBrowserBridge,
   isBrowserAccessEnabled: () => AGENT_ACCESS.browser,
+  formAdmission: browserFormAdmission,
   ensureAgentBrowserReady: () => equinoxAgentBrowser.ensureReady(),
   shutdownAgentBrowser: () => equinoxAgentBrowser.shutdown(),
   getAgentBrowserStatus: () => equinoxAgentBrowser.snapshot(),
