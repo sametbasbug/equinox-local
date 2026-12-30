@@ -2,7 +2,7 @@ import * as z from "zod/v4";
 import { createHash,randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { previewOutput } from "./process-manager.js";
-import { rankCapabilities,suggestCapabilityNames,capabilityExample,capabilityTaskGuidance } from "./capability-discovery.js";
+import { rankCapabilities,suggestCapabilityNames,capabilityExample,capabilityTaskGuidance,explicitCapabilityIntent } from "./capability-discovery.js";
 import { INLINE_RUN_URI } from "./equinox-inline-run.js";
 import { normalizeInvocationOutcome,recoveryReceipt } from "./equinox-local-tool-registration.js";
 
@@ -89,7 +89,7 @@ type GatewayInput = {
   max_total_chars?:unknown;
   domain?: string;
   query?: string;
-  view?: "core" | "all";
+  view?: "core" | "all" | "names";
   operation?: string;
   operations?: string[];
   arguments?: Record<string, unknown>;
@@ -144,7 +144,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     label: "Equinox Browser",
     callTool: "browser_call",
     openWorldHint: true,
-    usageHint: "Use exact tab and current snapshot refs. links returns observed destinations; table_read returns native AX rows; form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill(after:{snapshot:\"delta\"}) can return fresh state with the action; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Never silently switch contexts.",
+    usageHint: "Use exact tab and current snapshot refs. links returns observed destinations; table_read returns native AX rows; form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill(after:{snapshot:\"delta\"}) can return fresh state with the action; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Dev/diagnostics: reload_extension reloads an unpacked worker, not a page or Store update; status({}) shows both contexts. Never silently switch contexts.",
   }),
   integrations: Object.freeze({
     label: "Integrations",
@@ -1026,7 +1026,10 @@ export function registerStableCapabilityGateways({
     });
     return {platform:process.platform,schemaSource:"live",operations:bounded,note:"Exact schemas follow input order. Use directTool if available, or callTool with operation and arguments. No operation was executed."};
   }
-  async function discovery(domain:string|undefined,query:string|undefined,operation:string|undefined,view:"core"|"all"="core"){
+  async function discovery(domain:string|undefined,query:string|undefined,operation:string|undefined,view:"core"|"all"|"names"="core"){
+    // names is a lightweight complete catalog, not a guessed schema or
+    // operation dispatch. Exact and intent queries still return live schemas.
+    if(view==="names"&&(query||operation))view="core";
     // Exact scoped lookups need no catalog inventory on the happy path.
     if(operation){
       const normalized=operation.trim().toLowerCase();
@@ -1055,6 +1058,12 @@ export function registerStableCapabilityGateways({
     const settled=await Promise.allSettled(domains.map(domainCatalog));
     const catalogs=settled.flatMap(r=>r.status==="fulfilled"?[r.value]:[]);
     const unavailable=settled.flatMap((r,i)=>r.status==="rejected"?[domains[i]!]:[]);
+    if(view==="names"){
+      const names=catalogs.map(c=>({domain:c.domain,callTool:gatewayName(c.domain),count:c.count,operationNames:c.operations.map(o=>o.name)}));
+      return {platform:process.platform,view:"names",operationCount:names.reduce((sum,d)=>sum+d.count,0),domains:names,
+        ...(unavailable.length?{unavailableDomains:unavailable}:{}),
+        note:"Complete current registered names for available domains; listed does not mean enabled, supported or authorized. Native Desktop depends on its engine. For exact arguments use capabilities({operation:'domain.name'}) or operations:[...]. Known operations may be called directly. No action was taken."};
+    }
     const candidates=catalogs.flatMap(c=>c.operations.map(operation=>({domain:c.domain,operation})));
     if(operation){
       const requested=operation.trim().toLowerCase();
@@ -1066,7 +1075,9 @@ export function registerStableCapabilityGateways({
     if(query){
       const normalizedQuery=query.trim().toLowerCase();
       const exactMatches=candidates.filter(c=>c.operation.name===normalizedQuery||c.domain+"."+c.operation.name===normalizedQuery);
-      const taskGuidance=!exactMatches.length&&(!domain||domain==="files"||domain==="runtime")?capabilityTaskGuidance(query,process.platform):undefined;
+      const taskGuidance=!exactMatches.length
+        ?(explicitCapabilityIntent(query,domain)??(!domain||domain==="files"||domain==="runtime"?capabilityTaskGuidance(query,process.platform):undefined))
+        :undefined;
       // A qualified or underscored operation name is an exact lookup intent
       // in the compact view. Plain words remain cross-domain intent searches
       // (e.g. screenshot can mean either browser or native UI).
@@ -1098,7 +1109,7 @@ export function registerStableCapabilityGateways({
         ...(operation?{exactMatch:false,requestedOperation:operation}:{}),
         note:taskGuidance
           ?taskGuidance.note+(operations.length?" Use the returned callTool and live schema.":"")+
-            (fallback.length?" The fallback field contains live alternatives outside the requested domain.":!operations.length?" No matching operation; try searching without the domain filter.":"")
+            (fallback.length?" The fallback field contains live alternatives outside the requested domain.":!operations.length&&taskGuidance.routes.length?" No matching operation; try searching without the domain filter.":"")
           :operations.length?"Use directTool when available, or callTool with operation and arguments. Leading matches include live schemas; look up other exact operations if needed. Known calls need no discovery."
           :"No matching operation was found; nothing was executed. Try the underlying action or an exact operation name."+(!domain||domain==="files"||domain==="runtime"?" For general local file or application CLI work, check capabilities({operation:\"terminal_exec\"}); a dedicated operation is not required.":" Remove the domain filter to search other available capabilities.")};
     }
@@ -1110,22 +1121,24 @@ export function registerStableCapabilityGateways({
         const directTool=directName(domain,o.name);
         return {...brief(o,view==="all"?240:160),...(directTool?{directTool}:{})};
       });
-      return {domain,label:catalog.label,usageHint:catalog.usageHint??null,count:operations.length,totalCount:catalog.count,view,operations,
-        ...(operations.length<catalog.count?{more:"Use view=all, query or operation for additional operations."}:{})};
+      const otherOperationNames=view==="core"&&core?catalog.operations.filter(o=>!core.has(o.name)).map(o=>o.name):[];
+      return {domain,label:catalog.label,callTool:gatewayName(domain),usageHint:catalog.usageHint??null,count:operations.length,totalCount:catalog.count,view,operations,
+        ...(otherOperationNames.length?{otherOperationNames,more:"Additional registered names, not permission or availability; use operation for live schema, view=names for a compact complete list, or view=all for descriptions."}:{})};
     }
     const summary=catalogs.map(c=>({domain:c.domain,label:c.label,count:c.count,callTool:gatewayName(c.domain),usageHint:c.usageHint??null,
-      ...(view==="all"?{operations:c.operations.map(o=>{const directTool=directName(c.domain,o.name);return {...brief(o),callTool:gatewayName(c.domain),...(directTool?{directTool}:{})};})}:{})}));
+      ...(view==="all"?{operations:c.operations.map(o=>{const directTool=directName(c.domain,o.name);return {...brief(o),callTool:gatewayName(c.domain),...(directTool?{directTool}:{})};})}
+        :{operationNames:c.operations.map(o=>o.name)})}));
     return {operationCount:summary.reduce((sum,c)=>sum+c.count,0),domains:summary,platform:process.platform,
       ...(unavailable.length?{unavailableDomains:unavailable}:{}),
-      discoveryHint:"Search by query, one exact operation, or up to 8 qualified names in operations. Current schemas and example routes are returned. Known operations need no lookup; use dynamic gateways when typed connector schemas are stale."};
+      discoveryHint:"Complete registered names above; listed does not mean enabled, supported or authorized. Use view=names for just the names, or query, one exact operation, or up to 8 qualified names in operations. Current schemas and example routes are returned. Known operations need no lookup; use dynamic gateways when typed connector schemas are stale."};
   }
 
   registerTextTool("capabilities",{
-    description:"Find live operations by English/Turkish intent (query), exact name (operation), or up to 8 domain-qualified exact names (operations) in one call. Returns schemas and routes; view=all expands catalog/search results. Known calls need no lookup. Dynamic gateways accept current schemas even when typed clients cache older versions.",
+    description:"Find live operations by English/Turkish intent (query), exact name (operation), or up to 8 domain-qualified exact names (operations) in one call. Returns schemas and routes; view=names lists complete operation names without descriptions; view=all expands catalog/search results. Known calls need no lookup. Dynamic gateways accept current schemas even when typed clients cache older versions.",
     inputSchema:{
       domain:z.enum(CAPABILITY_DOMAIN_NAMES).optional().describe("Optional domain filter"),
       query:z.string().min(1).max(160).optional().describe("Search by intent, synonym or operation name across all domains"),
-      view:z.enum(["core","all"]).default("core").describe("Compact default or expanded catalog/search results"),
+      view:z.enum(["core","all","names"]).default("core").describe("Core default; names is compact complete catalog; all expands descriptions. Query/operation still returns live schemas."),
       operation:z.string().min(1).max(160).optional().describe("Exact current operation schema; domain optional"),
       operations:z.array(z.string().regex(/^(?:files|runtime|browser|integrations|desktop)\.[a-z][a-z0-9_.-]{0,159}$/u)).min(1).max(8)
         .refine(names=>new Set(names).size===names.length,"Exact operation names must be distinct.").optional()
@@ -1193,16 +1206,18 @@ export function registerStableCapabilityGateways({
     }
 
     const registerGateway = domain === "files" ? rawGatewayRegister : registerTextTool;
+    const operationNames=registry.catalog(domain).operations.map(o=>o.name).join(", ");
     registerGateway(
       definition.callTool,
       {
         description:
           `${definition.label} domain'indeki tek bir operation'ı çağırır. ` +
           `Call known operations directly. For unfamiliar operations use capabilities({query:"..."}) or capabilities({domain:"${domain}",operation:"..."}). This gateway accepts the live schema without a connector refresh. ` +
-          (domain === "runtime" ? " Common operations: terminal_exec, process_wait, process_logs, parallel_batch (view:compact for independent calls), batch_result, task_checkpoint, task_read, task_finish, system_doctor, update_runtime. Native worker control/result require the calling root conversation; discover their live schemas only when needed. For unfinished long tasks, checkpoint with auto_continue=true and send a normal final." : "") +
+          (domain === "runtime" ? " parallel_batch view:compact for independent calls. Native worker control/result require the calling root conversation; discover their live schemas only when needed. If unfinished, task_checkpoint(auto_continue=true), then normal final." : "") +
           (domain === "integrations" ? " Use skills_list/skill_read for reviewed skills, brain_context/brain_search for shared memory, brain_read/brain_edit for exact records, brain_create for durable authorized notes, telegram_send_message for human updates." : "") +
           (domain === "files" ? " For file_import select the real attachment in the top-level file field; never invent a download URL or file ID." : "") +
-          (stableDomainDefinitions[domain]!.usageHint ? ` ${stableDomainDefinitions[domain]!.usageHint}` : ""),
+          (stableDomainDefinitions[domain]!.usageHint ? ` ${stableDomainDefinitions[domain]!.usageHint}` : "") +
+          ` Exact registered operation names (schemas on demand): ${operationNames}.`,
         inputSchema: callInputSchema,
         annotations: {
           title: `${definition.label} capability çağrısı`,

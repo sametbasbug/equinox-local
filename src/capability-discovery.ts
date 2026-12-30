@@ -16,9 +16,13 @@ const hints:Record<string,string> = {
   "runtime.terminal_stop":"close terminal|terminal kapat",
   "runtime.batch_result":"recover batch receipt|batch output|truncated result|kırpılmış sonuç|batch sonucu",
   "runtime.system_doctor":"health check|system health|diagnostics|sistem sağlığı|sağlık kontrolü|tanılama",
+  "runtime.harness_metrics":"local tool latency|MCP execution metrics|response payload metrics|yerel araç gecikmesi|araç ölçümleri",
+  "runtime.runtime_events":"recent runtime events|view runtime logs|yerel çalışma kayıtları",
+  "runtime.task_worker_result":"read worker result|worker result receipt|alt ajan sonucunu oku",
+  "runtime.task_human_step_request":"request human step|ask human to perform a step|insandan adım iste",
   "runtime.connection_diagnosis":"connection error|rate limit|429|tunnel|connection diagnosis|bağlantı hatası|tünel teşhis",
-  "runtime.update_runtime":"update equinox local|upgrade application|güncelle|sürüm güncelle",
-  "runtime.restart_runtime":"restart equinox local|yeniden başlat|el restart",
+  "runtime.update_runtime":"update equinox local|update local runtime|upgrade application|EL'yi güncelle|güncelle|sürüm güncelle",
+  "runtime.restart_runtime":"restart equinox local|restart local runtime|EL'yi yeniden başlat|yeniden başlat|el restart",
   "runtime.task_checkpoint":"save progress|save checkpoint|resume later|görev kaydet|ilerleme kaydet",
   "runtime.task_read":"resume task|recover task|read checkpoint|task status|continuation status|checkpoint revision|göreve devam|görev kurtarma|görev durumu",
   "runtime.task_finish":"finish task|complete task|görevi tamamla",
@@ -28,11 +32,22 @@ const hints:Record<string,string> = {
   "files.file_excerpt":"read file|file lines|read text file|dosya oku|satır oku|dosya içeriği",
   "files.project_search":"search project files|find file|find in project|search code|literal content search|find path|list project files|dosya ara|proje içinde ara|dosya içeriğinde ara|metin ara",
   "files.apply_patch":"patch existing text|exact text edit|replace exact text|apply patch|checked text replacement|metin yaması|kesin metin değiştir|dosyayı yamala",
-  "files.image_view":"view image|open screenshot|crop image|zoom image|görsel incele|resim aç|png kırp",
+  "files.image_view":"view image|inspect local image|open screenshot|crop image|zoom image|görsel incele|resim aç|png kırp",
+  "files.telegram_attachment_open":"read task-scoped telegram attachment|open task attachment|görev ekini oku",
   "files.file_export":"download local file|export file|send local file to ChatGPT|attach local file|dosya aktar|dosya gönder|dosyayı ChatGPT’ye gönder|dosyayı sohbete ekle",
   "files.file_import":"import file|download attachment|dosya içe aktar",
   "browser.open":"open website|navigate website|visit url|site aç|web sitesi aç",
   "browser.tabs":"list browser tabs|find tab|sekme listele|sekme bul",
+  "browser.status":"browser status|extension version|extension install type|browser version|tarayıcı durumu|uzantı sürümü|uzantı kurulum türü",
+  "browser.reload":"reload page|refresh page|refresh web page|reload browser tab|sayfayı yenile|yenile sayfa|sekmeyi yenile",
+  "browser.reload_extension":"reload extension|extension reload|browser extension refresh|refresh browser extension|reload unpacked extension|development extension reload|chrome extension reload|uzantıyı yenile|uzantı yenile|tarayıcı uzantısını yenile|geliştirme uzantısını yenile|tarayıcı eklentisini yenile",
+  "browser.links":"read links|list links|observed link destinations|bağlantıları listele|linkleri oku",
+  "browser.table_read":"read table|extract visible table|read accessibility table|tablo oku|tablo satırlarını oku",
+  "browser.form_fill":"fill multiple form fields|prepare form without submitting|form alanlarını toplu doldur|formu göndermeden doldur",
+  "browser.reacquire":"reacquire stale ref|reacquire element reference|eski öğe referansını yeniden bul",
+  "browser.clear_emulation":"clear emulation|reset device emulation|cihaz emülasyonunu kapat",
+  "browser.observe_start":"start browser observation|start console network observation|tarayıcı gözlemi başlat",
+  "browser.observe_stop":"stop browser observation|stop console network observation|tarayıcı gözlemi durdur",
   "browser.new_tab":"new browser tab|yeni sekme",
   "browser.close":"close tab|sekme kapat",
   "browser.snapshot":"inspect web page|page accessibility tree|read page|web sayfası oku|sayfa incele",
@@ -43,12 +58,14 @@ const hints:Record<string,string> = {
   "browser.scroll":"scroll page|sayfa kaydır",
   "browser.wait":"wait for page|sayfa bekle",
   "browser.upload_file":"upload file to website|dosya yükle",
-  "browser.download_wait":"wait for download|indirilen dosya|indirme bekle",
+  "browser.download_wait":"wait for download|wait for browser download|verify downloaded file|indirilen dosya|indirme bekle|indirme tamamlanmasını bekle",
+  "browser.bookmarks_list":"list bookmarks|list browser bookmarks|yer işaretlerini listele",
   "browser.shutdown":"close agent browser|agent browser kapat",
   "integrations.brain_search":"search memory|memory lookup|term dictionary search|synonym search|hafıza ara|beyin ara|terim sözlüğü|eş anlamlı hafıza arama",
   "integrations.brain_context":"memory context|retrieve context|hafıza bağlamı|beyin bağlamı",
   "integrations.brain_create":"save memory|remember decision|hafızaya kaydet|beyne kaydet",
   "integrations.brain_edit":"update memory|hafızayı güncelle",
+  "integrations.brain_receipt":"record brain workflow receipt|save task evidence in memory|beyne görev makbuzu kaydet",
   "integrations.telegram_send_message":"send telegram message|notify user|telegram mesajı|bildirim gönder",
   "integrations.telegram_send_file":"send telegram file|telegram dosya gönder",
   "integrations.authenticated_http_request":"http request|api request|rest api|api isteği",
@@ -83,10 +100,52 @@ function normalize(value:string):string{
 }
 const ignored=new Set(["a","an","the","to","for","of","in","on","my","i","want","please","bir","ve","icin","istiyorum","nasil","yap","yapmak","bana","ile"]);
 function words(value:string){return normalize(value).split(" ").filter(x=>x&&!ignored.has(x));}
+// A named target plus a refresh/restart action is a high-precision intent.
+// Distinguish these before generic update/restart synonym ranking, never
+// translate a provider refresh or Store update into a Local mutation.
+export function explicitCapabilityIntent(query:string,domain?:string):{routes:string[];note:string}|undefined{
+  const q=normalize(query);
+  const desktop=domain==="desktop"||/\b(?:desktop|peekaboo|winapp|masaustu)\b/u.test(q);
+  const host=/\b(?:chatgpt|connector|host|baglanti araclari)\b/u.test(q);
+  if(/\b(?:refresh tools|tools refresh|refresh tool catalog|connector refresh|refresh connector tools|araclar(?:i|ini) yenile|arac listesini yenile|baglanti araclarini yenile)\b/u.test(q)){
+    if(desktop&&!host)return {routes:["desktop.refresh"],note:"Refresh the native desktop engine's tool inventory only; this is not the ChatGPT connector's Refresh tools button."};
+    return {routes:[],note:"ChatGPT 'Refresh tools' updates its connector catalog in the host settings; it is not browser.reload_extension (unpacked development worker reload) or desktop.refresh (native engine inventory). Use the authorized host connector settings or an already-enrolled connector refresh flow; Local does not dispatch that button through these capability routes."};
+  }
+  const browserNamed=/\b(?:browser|chrome|tarayici|extension|uzanti\w*|unpacked)\b/u.test(q);
+  const genericPlugin=/\b(?:plugin|eklenti\w*)\b/u.test(q);
+  const fileExtension=/\b(?:file extension|dosya uzantisi\w*)\b/u.test(q);
+  const extension=!fileExtension&&(/\b(?:extension|uzanti\w*)\b/u.test(q)||browserNamed&&genericPlugin);
+  const page=/\b(?:page|webpage|tab|sayfa\w*|sekme\w*)\b/u.test(q);
+  const reload=/\b(?:reload\w*|refresh\w*|restart\w*|yenile\w*|yeniden baslat\w*|yeniden yukle\w*)\b/u.test(q);
+  const update=/\b(?:update\w*|upgrade\w*|install\w*|guncel\w*)\b/u.test(q);
+  if(genericPlugin&&!browserNamed&&(reload||update)){
+    return {routes:[],note:host?"A ChatGPT connector refresh/update belongs to the host connector settings, not the Browser extension worker or Local runtime. Use the authorized settings flow.":"Specify whether this is a ChatGPT connector/plugin or a Chrome Browser extension. Refresh tools, extension reload and runtime update are distinct; no operation was selected."};
+  }
+  const storeInstall=/\b(?:chrome web store|web store|chrome magazasi|magazadan|store install|store update|reinstall|uninstall|kaldirip yukle|silip yukle)\b/u.test(q);
+  if(extension&&storeInstall){
+    return {routes:["browser.status"],note:"Chrome Web Store installation, reinstall or package update is not a development-worker reload. Check the selected extension's status if needed; use the authorized Store install/update workflow, not browser.reload_extension or runtime.update_runtime."};
+  }
+  if(extension&&reload){
+    return {routes:["browser.reload_extension","browser.status"],note:"Extension worker reload is intended for unpacked development/diagnostics, not page refresh, reinstall or a Chrome Web Store package update. Call status with {} (both contexts); verify contexts.<agent|user>.remote.extensionInstallType=development for the intended context; verify reconnect/status afterwards rather than replaying an uncertain request."};
+  }
+  if(extension&&update){
+    return {routes:["browser.status","browser.reload_extension"],note:"A Chrome extension package update is distinct from reloading a development worker. Call status with {} and inspect the intended context at contexts.<agent|user>.remote.extensionInstallType. Use the authorized Chrome Web Store update path for Store installs; use reload_extension only if you mean worker reload on a verified unpacked development install. Do not substitute runtime.update_runtime."};
+  }
+  if(page&&reload){
+    return {routes:["browser.reload"],note:"Reload the exact observed web tab; this does not refresh the extension worker, native Local runtime, or host connector tools."};
+  }
+  const runtime=/\b(?:equinox local|local runtime|el yi|el runtime)\b/u.test(q);
+  if(runtime&&update)return {routes:["runtime.update_runtime"],note:"Update the Equinox Local runtime only; not the Browser extension or ChatGPT connector. Respect the runtime update handoff and verify in a fresh turn."};
+  if(runtime&&/\b(?:restart\w*|yeniden baslat\w*)\b/u.test(q))return {routes:["runtime.restart_runtime"],note:"Restart the Equinox Local runtime only; not a browser tab, extension worker or host connector."};
+  return undefined;
+}
+
 // A task may be feasible through the general terminal even when there is
 // no dedicated format-specific capability. Suggest a route, never dispatch.
 export function capabilityTaskGuidance(query:string,platform:string):{routes:string[];note:string}|undefined{
   const q=normalize(query);
+  const explicit=explicitCapabilityIntent(query);
+  if(explicit)return explicit;
   // An explicit remote or UI target is not a local filesystem task.
   if(/\b(?:browser|website|web page|web sitesi|browser tab|tarayici\w*|google drive|github|sharepoint|dropbox|onedrive web|telegram|gmail)\b/u.test(q))return undefined;
   const format=/\b(?:docx|xlsx|pptx|odt|ods|pdf|excel|powerpoint|spreadsheet|word documents?|word files?|word dosya\w*|word belge\w*)\b/u.test(q);
@@ -197,6 +256,8 @@ export function capabilityExample(domain:string,name:string,platform:string):Rec
     "browser.open":{url:"https://example.com"},
     "browser.new_tab":{url:"https://example.com"},
     "browser.tabs":{},
+    "browser.status":{},
+    "browser.reload_extension":{target:"agent"},
     "browser.snapshot":{},
     "browser.links":{tab_id:123,query:"<observed link label>",max_links:20},
     "browser.table_read":{tab_id:123,max_rows:30,max_columns:12},
