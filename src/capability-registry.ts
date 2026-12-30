@@ -577,7 +577,7 @@ function normalizeGatewayInvocationResult(result: GatewayResult | null | undefin
 // description and truncate them. Keep this cross-tool quick start short;
 // detailed arguments and recovery rules belong to the relevant operation.
 export const HARNESS_INSTRUCTIONS =
-  "Known calls need no discovery; capabilities finds live schemas. terminal_exec runs local commands; process_logs recovers output. browser_call defaults to isolated Agent Browser; personal Chrome only explicitly. Use brain_context for recall. If unfinished: task_checkpoint(auto_continue=true), normal final; task_read to resume. Verify uncertain effects; respect permissions.";
+  "Known calls need no discovery; capabilities finds live schemas. Use brain_context for recall. Browser defaults to isolated Agent Browser; personal Chrome only explicitly. Verify uncertain effects; respect permissions. Unfinished: task_checkpoint(auto_continue=true), normal final; task_read to resume.";
 
 const CORE_DIRECT_OPERATIONS = [
   ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"], ["runtime","parallel_batch"],
@@ -926,7 +926,7 @@ export function registerStableCapabilityGateways({
   }
   const batchAnnotations={title:"Parallel operations",readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true};
   registerTextTool("parallel_batch",{
-    description:"Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. file_excerpt reads a bounded UTF-8 line range in a project and can also be called directly. Default concurrency 6, up to 12. Use view:compact for readable JSON result objects and less repeated receipt text; full preserves the legacy output string. Choose per-item and total output budgets; head/tail previews preserve omitted counts and terminal process IDs. Use batch_result for omitted receipt text and process_logs for raw terminal output. Optional per-item if_result_hash compares a newly executed successful result, never skips execution.",
+    description:"Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. file_excerpt reads a bounded UTF-8 line range in a project and can also be called directly. Default concurrency 6, up to 12. Use view:compact for readable JSON result objects and less repeated receipt text; full preserves the legacy output string. Choose per-item and total output budgets; head/tail previews preserve omitted counts and terminal process IDs. Use batch_result for omitted receipt text and process_logs for retained raw terminal output. For known short terminal commands that need no separate raw log beyond the batch receipt, explicitly set retain_output:false per item; truncated output is still retained. Optional per-item if_result_hash compares a newly executed successful result, never skips execution.",
     inputSchema:{calls:batchCalls,...batchOptions},annotations:batchAnnotations,
   },async(input)=>{
     const {calls,concurrency,max_chars_per_result,max_total_chars,view}=z.object({calls:batchCalls,...batchOptions}).parse(input);
@@ -1144,7 +1144,7 @@ export function registerStableCapabilityGateways({
   for (const [domain, operation] of CORE_DIRECT_OPERATIONS) {
     if(operation==="file_excerpt"&&!readFileExcerpt)continue;
     const config = registry.directDefinition(domain, operation);
-    if(operation==="parallel_batch")config.description="Run independent known Local operations in one call with ordered compact JSON receipts. Each item uses domain, operation and normal arguments; discover unfamiliar schemas first. Do not batch dependent/conflicting actions or runtime restart/update. Inspect uncertain effects; use batch_result for omitted receipts and process_logs for raw terminal output.";
+    if(operation==="parallel_batch")config.description="Run independent known Local operations in one call with ordered compact JSON receipts. Each item uses domain, operation and normal arguments; discover unfamiliar schemas first. Do not batch dependent/conflicting actions or runtime restart/update. Inspect uncertain effects; batch_result recovers omitted receipts and process_logs retained raw output. For known short commands needing no separate raw log, explicitly use terminal_exec retain_output:false; truncated output is still retained.";
     // Keep the gateway validation/range and apply only the direct defaults.
     for(const [key,value] of Object.entries(DIRECT_INPUT_DEFAULTS[operation]??{})){
       const input=config.inputSchema[key];
