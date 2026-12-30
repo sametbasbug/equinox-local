@@ -271,13 +271,14 @@ export function registerDesktopGatewayTools({
   }
   function rememberSnapshot(result:DesktopMcpResult,args:Record<string,unknown>){
     if(result.isError===true||typeof args.app_target!=="string"||!/^PID:[1-9]\d{0,9}$/u.test(args.app_target)||
-        !Number.isSafeInteger(args.window_id)||Number(args.window_id)<1||Number(args.window_id)>4294967295)return;
+        !Number.isSafeInteger(args.window_id)||Number(args.window_id)<1||Number(args.window_id)>4294967295)return false;
     const pid=Number(args.app_target.slice(4));
-    if(pid>2147483647)return;
+    if(pid>2147483647)return false;
     const match=extractTextContent(result).slice(0,240).match(/^(?:UI Text Inspection|📸 UI State Captured)\nSnapshot ID: (ps1_[0-9a-f]{32})\s*$/mu);
-    if(!match)return;
+    if(!match)return false;
     snapshotTargets.set(match[1]!,{pid,window_id:Number(args.window_id),expiresAt:Date.now()+120_000});
     while(snapshotTargets.size>64)snapshotTargets.delete(snapshotTargets.keys().next().value!);
+    return true;
   }
 
   const windowsFollowupOperations=new Set(["click","invoke","set_value","paste","send_keys","scroll","scroll_into_view","drag","hover","focus"]);
@@ -617,12 +618,16 @@ Managed capture: ${file}
     pid:z.number().int().min(1).max(2147483647),
     window_id:z.number().int().min(1).max(4294967295),
     predicates:z.array(predicateSchema).min(1).max(8).optional(),
+    verification_timeout_ms:z.number().int().min(100).max(5000).optional().describe("Explicit native predicate polling deadline; default 1500ms."),
+    stable_samples:z.number().int().min(2).max(10).optional().describe("Explicit consecutive satisfied native samples; default 2."),
     observation:z.enum(["tree","region","window","none"]).default("tree"),
     roi:z.string().max(100).optional().describe("Exact window-local x,y,width,height in logical points; required for region."),
     max_depth:z.number().int().min(1).max(50).optional(),
     max_elements:z.number().int().min(1).max(5000).optional(),
     max_children:z.number().int().min(1).max(2000).optional(),
   }).strict().superRefine((value,ctx)=>{
+    if(!value.predicates&&(value.verification_timeout_ms!==undefined||value.stable_samples!==undefined))
+      ctx.addIssue({code:"custom",message:"Verification timing requires explicit predicates."});
     if(value.observation==="none"&&!value.predicates)ctx.addIssue({code:"custom",message:"Provide predicates or an observation."});
     if(value.observation==="none"&&(value.max_depth!==undefined||value.max_elements!==undefined||value.max_children!==undefined))
       ctx.addIssue({code:"custom",message:"Traversal limits require an observation."});
@@ -657,7 +662,12 @@ Managed capture: ${file}
       result={...result,description:result.description+" Optional after:true for launch waits for a window and returns its first bounded fresh AX tree if one on-screen semantic window is uniquely resolved. after.target_title selects one exact title; ambiguity returns the launch receipt and inventory. No extra focus, screenshot or replay.",
         inputSchema:{...schema,properties:{...properties,after:{oneOf:[{const:true,type:"boolean"},definition]}}}};
     }
-    if(isPeekaboo&&tool.name==="window")result={...result,description:result.description+" A pixels_only/no_matching_accessibility_window row is not proof of visible or actionable UI, even if the native inventory says ON-SCREEN. For a hidden app, explicitly reopen it before refreshing the inventory. Use the app bundle ID or PID if its display name is unavailable."};
+    if(isPeekaboo&&tool.name==="window"){
+      const schema=result.inputSchema,properties=(schema.properties??{}) as Record<string,unknown>;
+      const {$schema:_,...definition}=z.toJSONSchema(appAfterSchema,{io:"input"});
+      result={...result,description:result.description+" With action:list and exact app PID:<id>, optional after:true returns the first fresh bounded AX tree only if one on-screen semantic window is uniquely resolved. after.target_title selects one exact title. No launch, focus or screenshot. A pixels_only/no_matching_accessibility_window row is not proof of visible or actionable UI, even if the inventory says ON-SCREEN.",
+        inputSchema:{...schema,properties:{...properties,after:{oneOf:[{const:true,type:"boolean"},definition]}}}};
+    }
     if(isPeekaboo&&(tool.name==="see"||tool.name==="inspect_ui")){
       const schema=result.inputSchema,properties=(schema.properties??{}) as Record<string,unknown>;
       result={...result,description:result.description+" Hidden/closed-to-tray windows may have no AX identity. Optional target_title resolves a unique exact titled AX window within app_target before inspection, without foreground guessing.",
@@ -702,7 +712,7 @@ Managed capture: ${file}
       const {$schema:_,...definition}=after;
       const extra=tool.name==="paste"?" Paste requires an exact numeric PID and window_id for after.":
         snapshotOnlyActions.has(tool.name)?" Requires an explicit unexpired exact-window snapshot; drag must be background and within that window.":"";
-      return {...result,description:result.description+" Optional after:true observes a bounded fresh text tree; an after object supports explicit predicates/limits or region/window images. The exact PID/window can be inferred from a known unexpired snapshot or explicit exact target."+extra+" Native admission remains authoritative; no foreground fallback or replay.",
+      return {...result,description:result.description+" Optional after:true observes a bounded fresh text tree; an after object supports explicit predicates/limits or region/window images. Predicates may include verification_timeout_ms (100–5000) and stable_samples (2–10). The exact PID/window can be inferred from a known unexpired snapshot or explicit exact target."+extra+" Native admission remains authoritative; no foreground fallback or replay.",
         inputSchema:{...schema,properties:{...properties,after:{oneOf:[{const:true,type:"boolean"},definition]}}}};
     }
     return result;
@@ -749,6 +759,67 @@ Managed capture: ${file}
     },
   });
 
+  type MacWindowRow={title:string;id:number;visible:boolean;eligible:boolean;positiveSize:boolean};
+  type MacWindowInventory={pid:number;owner:string;rows:MacWindowRow[]};
+  function parseMacWindowInventory(result:DesktopMcpResult):MacWindowInventory|null{
+    if(result.isError===true)return null;
+    const lines=extractTextContent(result).replace(/\r?\n$/u,"").split("\n");
+    const identity=lines[0]?.match(/^\[ok\] Found ([1-9]\d*) windows? for (.+) - PID: ([1-9]\d{0,9})$/u);
+    const pid=Number(identity?.[3]),count=Number(identity?.[1]);
+    if(!identity||!Number.isSafeInteger(pid)||pid>2147483647||!Number.isSafeInteger(count)||count>5000)return null;
+    const start=lines.indexOf("Windows:");
+    // Only the native header/warnings/blank lines may precede the identities.
+    // Reject malformed or incomplete inventories instead of guessing a row.
+    if(start<1||lines.slice(1,start).some(line=>line!==""&&!/^\[warn\] /u.test(line)))return null;
+    const allRows=lines.slice(start+1);
+    if(allRows.length!==count)return null;
+    const rows:MacWindowRow[]=[];
+    for(const [index,line] of allRows.entries()){
+      const row=line.match(/^(\d+)\. "([^"\r\n]*)" \[ID: ([1-9]\d{0,9}), (ON-SCREEN|OFF-SCREEN), Bounds: -?\d+, -?\d+ (\d+)×(\d+), Observation: (.+)\]$/u);
+      if(!row||Number(row[1])!==index+1||Number(row[3])>4294967295)return null;
+      rows.push({title:row[2]!,id:Number(row[3]),visible:row[4]==="ON-SCREEN",eligible:row[7]==="combined_eligible",
+        positiveSize:Number(row[5])>0&&Number(row[6])>0});
+    }
+    if(new Set(rows.map(row=>row.id)).size!==count)return null;
+    const meta=typeof result._meta==="object"&&result._meta?result._meta as Record<string,unknown>:{};
+    if((Object.hasOwn(meta,"inventory_status")&&meta.inventory_status!=="success")||
+        (Object.hasOwn(meta,"window_count")&&meta.window_count!==count))return null;
+    if(Object.hasOwn(meta,"windows")){
+      const native=meta.windows;
+      if(!Array.isArray(native)||native.length!==count||!native.every((row,index)=>
+        row&&typeof row==="object"&&row.window_id===rows[index]?.id&&
+        (row.observation_capability==="combined_eligible")===rows[index]?.eligible))return null;
+    }
+    return {pid,owner:identity[2]!,rows};
+  }
+  function chooseMacWindow(inventory:MacWindowInventory|null,title?:string):MacWindowRow|null{
+    const matches=inventory?.rows.filter(row=>row.visible&&row.eligible&&row.positiveSize&&(title===undefined||row.title===title))??[];
+    return matches.length===1?matches[0]!:null;
+  }
+  function macAcquisitionTarget(pid:number,row:MacWindowRow,after:AppAfter){
+    return {app_target:"PID:"+pid,window_id:row.id,fresh:true,max_depth:after.max_depth??24,max_elements:after.max_elements??160,
+      ...(after.max_children!==undefined?{max_children:after.max_children}:{})};
+  }
+  async function observeListedMacWindow(primary:DesktopMcpResult,after:AppAfter,pid:number):Promise<DesktopMcpResult>{
+    const unavailable=(reason:string):DesktopMcpResult=>({isError:true,content:[{type:"text",text:"Read-only AX acquisition unavailable: "+reason+
+      " Choose an exact PID/window ID or unique title; no focus or launch was performed.\n"+boundedObservationText(extractTextContent(primary),6000)}]});
+    const inventory=parseMacWindowInventory(primary);
+    const row=inventory?.pid===pid?chooseMacWindow(inventory,after.target_title):null;
+    if(!row)return unavailable("A complete matching inventory with one unique on-screen semantic window was not confirmed.");
+    try{
+      assertDesktopAdmission("desktop.inspect_ui");
+      const target=macAcquisitionTarget(pid,row,after);
+      const observation=normalizeChromeToolResult(await callDesktop("inspect_ui",target));
+      if(observation.isError===true||!rememberSnapshot(observation,target))
+        return unavailable("The exact window did not provide a usable fresh AX snapshot.");
+      const {structuredContent:_,...native}=observation;
+      const combined:DesktopMcpResult={...native,content:[{type:"text",text:"Read-only first AX observation. Exact target: "+target.app_target+
+        ", window_id="+target.window_id+". Reuse its snapshot; after:true requests a fresh tree. No extra focus or launch."},...(observation.content??[])]};
+      if(Buffer.byteLength(JSON.stringify(combined),"utf8")>2*1024*1024)return unavailable("The exact-window observation exceeded the output cap; request a smaller tree.");
+      return combined;
+    }catch(error){return unavailable((error instanceof Error?error.message:String(error)).slice(0,1000));}
+  }
+
   async function observeLaunchedApp(primary:DesktopMcpResult,after:AppAfter,args:Record<string,unknown>):Promise<DesktopMcpResult>{
     const original=extractTextContent(primary);
     const {structuredContent:_,content:oldContent,...primaryMetadata}=primary;
@@ -772,39 +843,21 @@ Managed capture: ${file}
         (typeof args.bundleId==="string"&&typeof meta.bundle_id==="string"&&meta.bundle_id!==args.bundleId))
       return unavailable("The launch receipt conflicts with native application identity metadata.");
     try{
+      assertDesktopAdmission("desktop.window");
       const inventory=normalizeChromeToolResult(await bridge.callTool("window",{action:"list",app:"PID:"+pid}));
-      const raw=extractTextContent(inventory),header=raw.split("\n")[0]??"";
-      const identity=header.match(/^\[ok\] Found [1-9]\d* windows? for (.+) - PID: ([1-9]\d{0,9})$/u);
+      const parsed=parseMacWindowInventory(inventory);
       const bundle=typeof args.bundleId==="string"?args.bundleId:typeof meta.bundle_id==="string"?meta.bundle_id:undefined;
-      const owner=identity?.[1];
-      if(inventory.isError===true||Number(identity?.[2])!==pid||
+      const owner=parsed?.owner;
+      if(!parsed||parsed.pid!==pid||
           (bundle?owner!==appName+" ("+bundle+")":owner!==appName&&!(owner?.startsWith(appName+" (")&&owner.endsWith(")"))))
         return unavailable("A matching exact-PID window inventory was not confirmed.");
-      // Partial inventory cannot establish uniqueness. The native complete
-      // inventory header count must match all rendered native identity rows.
-      const lines=raw.replace(/\r?\n$/u,"").split("\n");
-      const start=lines.indexOf("Windows:");
-      const allRows=start<1?[]:lines.slice(start+1);
-      const count=Number(header.match(/^\[ok\] Found ([1-9]\d*) windows? /u)?.[1]);
-      const parsedRows=allRows.map((line,index)=>{
-        const row=line.match(/^(\d+)\. "([^"\r\n]*)" \[ID: ([1-9]\d{0,9}), (ON-SCREEN|OFF-SCREEN), Bounds: [^\r\n]+?, Observation: (.+)\]$/u);
-        return row&&Number(row[1])===index+1&&Number(row[3])<=4294967295?
-          {title:row[2],id:Number(row[3]),visible:row[4]==="ON-SCREEN",eligible:row[5]==="combined_eligible"}:null;
-      });
-      const inventoryMeta=typeof inventory._meta==="object"&&inventory._meta?inventory._meta as Record<string,unknown>:{};
-      const nativeRows=inventoryMeta.windows;
-      const metadataMatches=!Array.isArray(nativeRows)||nativeRows.length===count&&nativeRows.every((row,index)=>
-        row&&typeof row==="object"&&row.window_id===parsedRows[index]?.id&&
-        (row.observation_capability==="combined_eligible")===parsedRows[index]?.eligible);
-      const matches=parsedRows.filter(row=>row?.visible&&row.eligible&&(after.target_title===undefined||row.title===after.target_title));
-      if(count!==allRows.length||parsedRows.some(row=>!row)||new Set(parsedRows.map(row=>row?.id)).size!==count||!metadataMatches||
-          (typeof inventoryMeta.inventory_status==="string"&&inventoryMeta.inventory_status!=="success")||matches.length!==1)
-        return unavailable("No unique on-screen semantic window was confirmed; choose an exact window ID or title.\n"+boundedObservationText(raw,6000));
-      const target={app_target:"PID:"+pid,window_id:matches[0]!.id,fresh:true,max_depth:after.max_depth??24,max_elements:after.max_elements??160,
-        ...(after.max_children!==undefined?{max_children:after.max_children}:{})};
+      const row=chooseMacWindow(parsed,after.target_title);
+      if(!row)return unavailable("No unique on-screen semantic window was confirmed; choose an exact window ID or title.\n"+boundedObservationText(extractTextContent(inventory),6000));
+      const target=macAcquisitionTarget(pid,row,after);
+      assertDesktopAdmission("desktop.inspect_ui");
       const observation=normalizeChromeToolResult(await callDesktop("inspect_ui",target));
-      if(observation.isError===true)return unavailable("Exact window "+target.window_id+" could not be observed. "+boundedObservationText(extractTextContent(observation),2000));
-      rememberSnapshot(observation,target);
+      if(observation.isError===true||!rememberSnapshot(observation,target))
+        return unavailable("Exact window "+target.window_id+" could not provide a usable fresh AX snapshot. "+boundedObservationText(extractTextContent(observation),2000));
       const combined=append("First fresh AX observation. Exact target: "+target.app_target+", window_id="+target.window_id+". Reuse its snapshot; after:true requests another fresh tree. No extra focus or replay.",observation);
       if(Buffer.byteLength(JSON.stringify(combined),"utf8")>2*1024*1024)return unavailable("Exact window "+target.window_id+" observation exceeded the output cap; request a smaller tree. "+boundedObservationText(extractTextContent(observation),12000));
       return combined;
@@ -821,8 +874,10 @@ Managed capture: ${file}
     let verificationMetadata:unknown;
     if(after.predicates){
       try{
+        assertDesktopAdmission("desktop.verify_state");
         const verification=normalizeChromeToolResult(await bridge.callTool("verify_state",{
-          pid:after.pid,window_id:after.window_id,predicates:after.predicates,timeout_ms:1500,stable_samples:2,final_screenshot:false,
+          pid:after.pid,window_id:after.window_id,predicates:after.predicates,timeout_ms:after.verification_timeout_ms??1500,
+          stable_samples:after.stable_samples??2,final_screenshot:false,
         }));
         const evidence=extractTextContent(verification);
         verificationMetadata=verification._meta;
@@ -850,6 +905,7 @@ Managed capture: ${file}
         const target={app_target:"PID:"+after.pid,window_id:after.window_id,fresh:true,
           max_depth:after.max_depth??24,max_elements:after.max_elements??160,
           ...(after.max_children!==undefined?{max_children:after.max_children}:{})};
+        assertDesktopAdmission(after.observation==="tree"?"desktop.inspect_ui":"desktop.see");
         observation=normalizeChromeToolResult(await callDesktop(after.observation==="tree"?"inspect_ui":"see",{
           ...target,...(after.observation==="region"?{roi:after.roi}:{}),
         }));
@@ -1133,6 +1189,16 @@ Managed capture: ${file}
             if(windowsAcquire.window!==undefined&&!exactHwndNumber(windowsAcquire.window))throw new Error("Exact HWND exceeds safe native numeric identity.");
             delete args.after;
           }
+          let macWindowAfter:AppAfter|undefined;
+          if(isPeekaboo&&operation==="window"&&Object.hasOwn(args,"after")){
+            if(args.action!=="list"||typeof args.app!=="string"||!/^PID:[1-9]\d{0,9}$/u.test(args.app)||Number(args.app.slice(4))>2147483647||
+                Object.keys(args).some(key=>!["action","app","after","foreground"].includes(key))||
+                (args.foreground!==undefined&&args.foreground!==false))
+              throw new Error("Mac window after requires action:list and exact app PID:<id>. Omit other filters and foreground activation.");
+            macWindowAfter=appAfterSchema.parse(args.after===true?{}:args.after);
+            delete args.after;
+            delete args.foreground;
+          }
           let appAfter:AppAfter|undefined;
           if(isPeekaboo&&operation==="app"&&Object.hasOwn(args,"after")){
             if(args.action!=="launch"||args.waitForWindow===false||args.all===true||
@@ -1182,17 +1248,14 @@ Managed capture: ${file}
               if(typeof title!=="string"||!title.trim()||title.length>300||/[\r\n"]/u.test(title)||
                 typeof args.app_target!=="string"||!args.app_target.trim()||args.window_id!==undefined||args.snapshot!==undefined)
                 throw new Error("target_title requires app_target and a single exact title, without window_id or snapshot.");
+              assertDesktopAdmission("desktop.window");
               const inventory=normalizeChromeToolResult(await bridge.callTool("window",{action:"list",app:args.app_target}));
-              const raw=extractTextContent(inventory),header=raw.split("\n")[0]??"";
-              const pid=Number(header.match(/ - PID: ([1-9]\d{0,9})$/u)?.[1]);
-              const matches=raw.split("\n").flatMap(line=>{
-                const row=line.match(/^\d+\. "([^"\r\n]*)" \[ID: ([1-9]\d{0,9}), ON-SCREEN, Bounds: [^\r\n]+, Observation: combined_eligible\]$/u);
-                return row?.[1]===title?[Number(row[2])]:[];
-              });
-              if(inventory.isError===true||!/^\[ok\] Found [1-9]\d* windows? for /u.test(header)||!Number.isSafeInteger(pid)||pid>2147483647||
-                  matches.length!==1||matches[0]!>4294967295)
+              const parsed=parseMacWindowInventory(inventory);
+              const match=chooseMacWindow(parsed,title);
+              if(!parsed||!match||(/^PID:/u.test(args.app_target)&&args.app_target!=="PID:"+parsed.pid))
                 throw new Error("Exact titled AX window was not uniquely resolved. Use a fresh window inventory and explicit PID/window ID; no action was taken.");
-              args.app_target="PID:"+pid;args.window_id=matches[0];delete args.target_title;
+              args.app_target="PID:"+parsed.pid;args.window_id=match.id;delete args.target_title;
+              assertDesktopAdmission(operation==="see"?"desktop.see":"desktop.inspect_ui");
             }
             let focusReceipt:DesktopMcpResult|undefined;
             if(foregroundCapture){
@@ -1202,6 +1265,7 @@ Managed capture: ${file}
                 return {...focusReceipt,isError:true,structuredContent:{text:extractTextContent(focusReceipt)+"\n\nExact window focus was not confirmed; capture was not taken. Do not blindly retry the focus."},content:[...(focusReceipt.content??[]),{type:"text",text:"Exact window focus was not confirmed; capture was not taken. Do not blindly retry the focus."}]};
             }
             if(windowsAcquire)assertDesktopAdmission("desktop.list_windows");
+            if(macWindowAfter)assertDesktopAdmission("desktop.window");
             let normalized:DesktopMcpResult;
             try{normalized=normalizeChromeToolResult(await callDesktop(operation, args));}
             catch(error){
@@ -1219,6 +1283,7 @@ Managed capture: ${file}
               const note="Window focus completed, but the subsequent capture was unavailable. Observe the window separately; focus was not repeated.\nCapture error: "+message+guidance;
               return {...focusReceipt,isError:true,content:[{type:"text",text:note},...(focusReceipt.content??[])],structuredContent:{text:note+"\n\n"+extractTextContent(focusReceipt)}};
             }
+            if(macWindowAfter)return observeListedMacWindow(normalized,macWindowAfter,Number(String(args.app).slice(4)));
             if(appAfter){
               try{normalized=await observeLaunchedApp(normalized,appAfter,args);}
               catch{normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Launch receipt retained. First AX observation could not be packaged; launch was not replayed."}]};}

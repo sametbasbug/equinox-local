@@ -39,6 +39,23 @@ can activate an app still requires the native explicit foreground
 admission. Local paths and file URIs in `openTargets` are subject to
 the existing agent file access policy.
 
+For an already-running macOS app with a known exact PID, prefer the
+read-only window acquisition instead of another app lifecycle call:
+
+```json
+{"operation":"window","arguments":{"action":"list","app":"PID:<id>","after":true}}
+```
+
+Like the launch follow-up, it requires a complete matching window
+inventory and exactly one native on-screen semantic window; use
+`after.target_title` to select one unique exact title within that PID.
+A successful response contains the first bounded fresh AX snapshot and
+exact window ID without returning the unnecessary inventory. A malformed,
+partial, ambiguous or unobservable inventory retains bounded diagnostics
+instead; no application launch, focus or input is performed. Direct
+`inspect_ui`/normal `see` with an exact `target_title` use the same strict
+inventory validation.
+
 For example, after an explicit macOS exact-window inspection:
 
 ```json
@@ -63,7 +80,13 @@ An object is useful when the default tree is not sufficient. macOS
 `after` supports `max_depth`, `max_elements`, `max_children`,
 `observation:"tree"|"region"|"window"|"none"` and existing exact state
 predicates. Region requires an exact window-local ROI; none requires
-predicates.
+predicates. Explicit predicates may also request
+`verification_timeout_ms` (100–5,000 ms; default 1,500) and
+`stable_samples` (2–10; default 2) for a bounded asynchronous UI
+postcondition. These are native polling settings, not repeated mutations.
+Native ambiguity and completion-evidence rules remain authoritative; the
+wrapper does not automatically invoke verification a second time or
+replay the action.
 
 For Windows when the exact PID is already known, acquire a window and
 its first bounded semantic tree in one agent call without launching or
