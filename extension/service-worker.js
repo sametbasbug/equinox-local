@@ -7052,7 +7052,7 @@ function clickCandidatePoints(quad) {
     candidates.sort((a, b) => a.distance - b.distance);
     return candidates.map(({ x, y }) => ({ x, y }));
 }
-async function verifiedClickablePoint(tabId, target, quad, ref) {
+async function verifiedClickablePoint(tabId, target, quad, ref, exactPoint) {
     let objectId = null;
     try {
         const resolved = await send(tabId, "DOM.resolveNode", { backendNodeId: target.backendNodeId }, target.sessionId);
@@ -7061,7 +7061,8 @@ async function verifiedClickablePoint(tabId, target, quad, ref) {
             throw new Error(`Element cannot be resolved for hit testing: ${ref}`);
         const result = await send(tabId, "Runtime.callFunctionOn", {
             objectId,
-            functionDeclaration: `function(candidates) {
+            functionDeclaration: `function(candidates, exact) {
+        if (exact && !this.isConnected) return null;
         const composedContains = (root, node) => {
           let current = node;
           while (current) {
@@ -7105,12 +7106,21 @@ async function verifiedClickablePoint(tabId, target, quad, ref) {
             y = (y - rect.top) / sy - frame.clientTop - (parseFloat(style.paddingTop) || 0);
           }
           if (!unobscured) continue;
-          const hit = this.ownerDocument.elementFromPoint(x, y);
-          if (hit && (composedContains(this, hit) || composedContains(hit, this))) return point;
+          let hit = this.ownerDocument.elementFromPoint(x, y);
+          if (exact) {
+            const roots = [];
+            let root = this.getRootNode();
+            while (root && root.host) { roots.unshift(root); root = root.host.getRootNode(); }
+            for (const shadow of roots) {
+              if (hit !== shadow.host) break;
+              hit = shadow.elementFromPoint(x, y);
+            }
+          }
+          if (hit && (composedContains(this, hit) || (!exact && composedContains(hit, this)))) return point;
         }
         return null;
       }`,
-            arguments: [{ value: clickCandidatePoints(quad) }],
+            arguments: [{ value: exactPoint ? [exactPoint] : clickCandidatePoints(quad) }, { value: Boolean(exactPoint) }],
             returnByValue: true,
             silent: true,
         }, target.sessionId);
@@ -7313,6 +7323,7 @@ async function moveAgentCursorToRef(tabId, ref, { pulse = false, agentName, befo
     return {
         target,
         point,
+        preparationSnapshotId,
         frameId: target.frameId,
         sessionId: target.sessionId || null,
     };
@@ -7857,11 +7868,12 @@ async function browserClick({ tabId, ref, agentName, after, clickCount = 1, butt
         scheduleDetach(tab.id);
         return {
             clickVersion: CLICK_VERSION, actionabilityVersion: ACTIONABILITY_VERSION, tabId: tab.id, ref,
-            actionDispatched: false, primaryActionSucceeded: false, outcomeUncertain: false, blockedByDialog: true,
-            preparationDispatched: true, preparationOutcome: "dialog_opened_before_click", dialogOpened: dialog,
+            actionDispatched: false, primaryActionSucceeded: false, outcomeUncertain: false, blockedByDialog: Boolean(dialog),
+            preparationDispatched: true, preparationOutcome: dialog ? "dialog_opened_before_click" : "target_changed_before_click", dialogOpened: dialog,
+            retryableStale: false, next: "Inspect the current tab before choosing a new action; the primary click was not sent.",
             button: requestedButton, modifiers: modifierInfo.values, delayMs: boundedDelayMs,
-            compoundActionVersion: COMPOUND_ACTION_VERSION, after: afterConfig ? { ok: false, skipped: true, reason: "blocked_by_dialog" } : null,
-            ...refOperationMetadata(tab.id, sourceContext, { invalidReason: "dialog_during_click_preparation" }),
+            compoundActionVersion: COMPOUND_ACTION_VERSION, after: afterConfig ? { ok: false, skipped: true, reason: dialog ? "blocked_by_dialog" : "target_changed_before_click" } : null,
+            ...refOperationMetadata(tab.id, sourceContext, { invalidReason: dialog ? "dialog_during_click_preparation" : "target_changed_during_click_preparation" }),
             freshSnapshotRequired: true, refContextValid: false, currentSnapshotId: null,
             tabCreationSequenceBefore, tabCreationSequenceAfter: tabCreationSequence, openedTabs,
             downloadCreationSequenceBefore, downloadCreationSequenceAfter: downloadCreationSequence,
@@ -7925,7 +7937,36 @@ async function browserClick({ tabId, ref, agentName, after, clickCount = 1, butt
             downloadsStarted: [],
         };
     }
-    const { target, point } = moved;
+    const { target, point, preparationSnapshotId } = moved;
+    // Preparation can navigate, replace a target or shift the actual hit
+    // surface via hover. Never silently reacquire after it has dispatched UI.
+    const exactPreparationCurrent = () => {
+        const state = refStates.get(tab.id);
+        return Boolean(preparationSnapshotId && state?.snapshotId === preparationSnapshotId &&
+            snapshotRefLeaseCurrent(tab.id, state) && moved.effectiveRef &&
+            state.refs.get(moved.effectiveRef) === target);
+    };
+    if (!exactPreparationCurrent())
+        return preparationBlocked(null, preparationSnapshotId);
+    try {
+        const hit = verifiedClickablePoint(tab.id, target, [], ref, point);
+        const prepDialog = await settleCommandOrDialog(tab.id, hit, dialogSequenceBefore);
+        if (prepDialog)
+            return preparationBlocked(prepDialog, preparationSnapshotId);
+        const verified = await hit;
+        if (verified.x !== point.x || verified.y !== point.y)
+            return preparationBlocked(null, preparationSnapshotId);
+    }
+    catch {
+        const record = currentDialogRecord(tab.id);
+        return preparationBlocked(record && record.sequence > dialogSequenceBefore ? record.dialog : null, preparationSnapshotId);
+    }
+    const finalDialog = currentDialogRecord(tab.id);
+    if (finalDialog && finalDialog.sequence > dialogSequenceBefore)
+        return preparationBlocked(finalDialog.dialog, preparationSnapshotId);
+    if (!exactPreparationCurrent())
+        return preparationBlocked(null, preparationSnapshotId);
+    // No await between this exact lease/ref check and the primary press.
     let dialog = null;
     let dispatchStarted = false;
     let dispatchFailure = null;
