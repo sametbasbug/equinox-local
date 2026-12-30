@@ -216,7 +216,7 @@ export async function applyCheckedTextPatch(input, options) {
             identities.add(identity);
             await inspectDarwinParentAcl(observed.absolute);
             const provenanceFingerprint = await inspectDarwinMetadata(observed.absolute, observed.stat);
-            const { data, stat } = await readBoundedNormalFile(observed.absolute, { maxBytes: MAX_FILE_BYTES, label: "Patch file", requireSingleLink: true, requireStable: true });
+            const { data, stat } = await readBoundedNormalFile(observed.absolute, { maxBytes: MAX_FILE_BYTES, label: "Patch file", requireSingleLink: true, requireStable: true, expectedStat: observed.stat });
             if (!sameIdentity(stat, observed.stat) || stat.size !== data.length)
                 throw new Error("File changed during preflight.");
             const oldSha256 = hash(data);

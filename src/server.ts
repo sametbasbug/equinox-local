@@ -3841,7 +3841,7 @@ registerTextTool("project_search", {
   inputSchema:projectSearchSchema.shape,
   annotations:{title:"Search project text and files",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
 },async(input:RuntimeBoundary)=>textResult(JSON.stringify(await searchProject(input,{
-  root:getActiveProjectRoot(),resolvePath:resolveOrdinaryProjectFile,
+  root:getActiveProjectRoot(),projectId:getActiveProjectContext().id,resolvePath:resolveOrdinaryProjectFile,
 }))),{capabilityDomain:"files"});
 
 registerTextTool("apply_patch", {

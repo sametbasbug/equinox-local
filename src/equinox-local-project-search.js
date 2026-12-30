@@ -160,10 +160,12 @@ function makeRow(relative, data, lines, matchLines, radius, requestedRadius, sha
 }
 export async function searchProject(input, options) {
     const args = projectSearchSchema.parse(input);
+    if (!options.projectId)
+        throw new Error("Search requires the admitted project identity.");
     const scope = normalRelative(args.scope, true);
     const query = args.query ? (args.case_sensitive ? args.query : args.query.toLowerCase()) : null;
     const scanKey = createHash("sha256").update(JSON.stringify({
-        scope, query, caseSensitive: args.case_sensitive, include: [...args.include_globs].sort(), exclude: [...args.exclude_globs].sort(),
+        project: options.projectId, root: options.root, scope, query, caseSensitive: args.case_sensitive, include: [...args.include_globs].sort(), exclude: [...args.exclude_globs].sort(),
         hidden: args.include_hidden, generated: args.include_generated,
     })).digest("hex").slice(0, 16);
     const cursor = args.cursor ? { path: normalRelative(args.cursor.path), line: args.cursor.line, scan_key: args.cursor.scan_key } : null;
@@ -207,7 +209,15 @@ export async function searchProject(input, options) {
         const stat = await fs.lstat(resolved);
         if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()) || stat.ino === 0)
             throw new Error("Not an ordinary project entry.");
-        return { absolute: resolved, stat };
+        // Verify the canonical name again after lstat. Never read a descriptor
+        // that differs from this guarded snapshot even if the name is swapped.
+        const verified = await options.resolvePath(relative);
+        if (!isWithin(options.root, verified) || path.relative(resolved, verified) !== "")
+            throw new Error("Project entry redirected.");
+        const named = await fs.lstat(verified);
+        if (!(stat.isDirectory() ? sameDirectory(stat, named) : sameStableFile(stat, named)))
+            throw new Error("Project entry changed.");
+        return { absolute: verified, stat: named };
     }
     function rowFits(row, lastLine) {
         const bytes = Buffer.byteLength(JSON.stringify(row), "utf8") + (results.length ? 1 : 0);
@@ -260,7 +270,7 @@ export async function searchProject(input, options) {
         }
         let data, charged = 0;
         try {
-            const observed = await readBoundedNormalFile(absolute, { maxBytes: allowance, label: "Project search", requireSingleLink: true, requireStable: true });
+            const observed = await readBoundedNormalFile(absolute, { maxBytes: allowance, label: "Project search", requireSingleLink: true, requireStable: true, expectedStat: stat });
             readBytes += observed.data.length;
             charged = observed.data.length;
             readBudgetUsed += charged;
@@ -356,6 +366,9 @@ export async function searchProject(input, options) {
         try {
             const dir = await fs.opendir(candidate.absolute, { bufferSize: 64 });
             try {
+                const openedPath = await guarded(relative);
+                if (!sameDirectory(candidate.stat, openedPath.stat))
+                    throw new Error("Directory changed while opening.");
                 while (!shouldStop()) {
                     if (visitedEntries >= maxEntries) {
                         reason = "entry_limit";
@@ -417,6 +430,9 @@ export async function searchProject(input, options) {
     const initial = await guarded(scope);
     if (initial.stat.isFile() && scope === ".")
         throw new Error("Project root is not a directory.");
+    if (initial.stat.isFile() && cursor && cursor.path !== scope)
+        throw new Error("Exact-file search cursor must identify that file.");
+    const coverage = cursor ? "after_cursor" : "scope";
     await walk(scope, 0, initial);
     // Recheck the admitted scope and each returned file immediately before
     // delivery; do not emit a row that lost its ordinary path/access or whose
@@ -430,7 +446,7 @@ export async function searchProject(input, options) {
             throw new Error("Scope changed.");
     }
     catch {
-        return { complete: false, files: [], matches: 0, scannedFiles, visitedEntries, readBytes, stopped: "scope_changed",
+        return { complete: false, coverage, files: [], matches: 0, scannedFiles, visitedEntries, readBytes, stopped: "scope_changed",
             guidance: "The search scope lost access or changed before delivery. No rows returned." };
     }
     let rowsInvalidated = 0;
@@ -452,7 +468,7 @@ export async function searchProject(input, options) {
     // definition; unverified/unreadable/too-large files and limits are incomplete.
     const coverageComplete = reason === null && skipped.tooLarge === 0 && skipped.depth === 0 && skipped.changedOrUnreadable === 0 && skipped.unverified === 0 && rowsInvalidated === 0;
     const result = {
-        scope, mode: query ? "content" : "paths", complete: coverageComplete, files: results,
+        scope, mode: query ? "content" : "paths", coverage, complete: coverageComplete, files: results,
         matches: matchCount, scannedFiles, visitedEntries, readBytes, skipped,
         ...(readBudgetUsed !== readBytes ? { readBudgetUsed } : {}),
         ...(reason ? { stopped: reason } : {}),
@@ -463,7 +479,7 @@ export async function searchProject(input, options) {
     };
     // Never emit truncated/invalid JSON, including rare large Unicode paths.
     if (Buffer.byteLength(JSON.stringify(result), "utf8") > args.max_output_bytes) {
-        return { complete: false, files: [], matches: 0, scannedFiles, visitedEntries, readBytes, stopped: "output_limit",
+        return { complete: false, coverage, files: [], matches: 0, scannedFiles, visitedEntries, readBytes, stopped: "output_limit",
             guidance: "Receipt exceeds the selected byte budget; increase max_output_bytes or narrow scope. No partial rows returned." };
     }
     return result;
