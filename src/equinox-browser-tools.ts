@@ -1708,12 +1708,23 @@ export async function registerEquinoxBrowserTools({
             downloadConnectionId = connectionId;
             callOptions = { expectedConnectionId: connectionId };
           }
-          let result = await bridge.call("click", {
-            tabId: tab_id,
-            ref,
-            ...(richRequested ? { button, modifiers, delayMs: delay_ms } : {}),
-            ...(afterArgs ? { after: afterArgs } : {}),
-          }, callOptions);
+          let result;
+          try {
+            result = await bridge.call("click", {
+              tabId: tab_id,
+              ref,
+              ...(richRequested ? { button, modifiers, delayMs: delay_ms } : {}),
+              ...(afterArgs ? { after: afterArgs } : {}),
+            }, callOptions);
+          } catch (error) {
+            if (!after_download) throw error;
+            // Any transport rejection after attempting the click may have
+            // occurred after dispatch. Preserve this uncertainty rather
+            // than encouraging replay, including on stream/host loss.
+            return { tabId: tab_id, ref, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
+              after: { kind: "download", ok: false, reason: "click_receipt_unavailable" },
+              next: "Inspect the exact tab and existing downloads; do not replay the click." };
+          }
           if (after_download) {
             if (result?.tabId !== tab_id || result?.ref !== ref || !(Number(result?.clickVersion) >= 2) ||
                 !(Number(result?.actionabilityVersion) >= 7) || typeof result?.actionDispatched !== "boolean" ||
