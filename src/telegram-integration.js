@@ -933,7 +933,7 @@ function validateTelegramFilePath(value) {
         throw new Error("Telegram getFile returned an unsafe file path.");
     return segments.map((segment) => encodeURIComponent(segment)).join("/");
 }
-export async function downloadTelegramAttachment({ updateId, attachment, credentialPath = defaultTelegramCredentialPath(), attachmentRoot = null, settingsPath = defaultTelegramDownloadSettingsPath(), homeDir = os.homedir(), fsImpl = fs, fetchImpl = globalThis.fetch, now = () => Date.now(), } = {}) {
+export async function downloadTelegramAttachment({ updateId, attachment, credentialPath = defaultTelegramCredentialPath(), attachmentRoot = null, settingsPath = defaultTelegramDownloadSettingsPath(), homeDir = os.homedir(), fsImpl = fs, fetchImpl = globalThis.fetch, } = {}) {
     if (!Number.isSafeInteger(updateId) || updateId < 0)
         throw new Error("Telegram attachment update id is invalid.");
     if (!attachment || typeof attachment !== "object")
@@ -1126,7 +1126,11 @@ export async function sendTelegramFile({ filePath, caption = null, mode = "auto"
     const maxBytes = selectedMode === "photo" ? MAX_TELEGRAM_PHOTO_UPLOAD_BYTES : MAX_TELEGRAM_DOCUMENT_UPLOAD_BYTES;
     if (resolved.bytes < 1 || resolved.bytes > maxBytes)
         throw new Error(`Telegram ${selectedMode} upload exceeds the ${maxBytes / 1024 / 1024} MiB limit.`);
-    const { data, stat } = await readBoundedNormalFile(resolved.absolutePath, { fsImpl, minBytes: 1, maxBytes, label: "Telegram outbound file" });
+    const { data, stat } = await readBoundedNormalFile(resolved.absolutePath, { fsImpl, minBytes: 1, maxBytes, label: "Telegram outbound file",
+        // The production file-export resolver supplies the admitted file identity.
+        // A same-sized replacement is still a different file.
+        ...(resolved.stat ? { expectedStat: resolved.stat, requireStable: true } : {}),
+    });
     if (!Buffer.isBuffer(data) || data.length !== stat.size || data.length !== resolved.bytes)
         throw new Error("Telegram outbound file changed while it was being read; retry with a stable file.");
     let uploadMimeType = mimeType;

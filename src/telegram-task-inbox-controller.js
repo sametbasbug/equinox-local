@@ -670,19 +670,6 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
         await persist();
         return { previous, hadTurn, hadAttachment };
     };
-    const addUnbindPicker = (messageId, binding) => {
-        const routeId = ("d-" + randomId()).toLowerCase().replace(/[^a-z0-9-]/gu, "").slice(0, 40);
-        state.chatPickers.push(normalizeChatPicker({
-            routeId,
-            messageId,
-            kind: "unbind",
-            target: binding.sourceTaskId,
-            label: "Unbind",
-            expiresAt: iso(now() + CHAT_PICKER_TTL_MS),
-        }));
-        state.chatPickers = state.chatPickers.slice(-MAX_CHAT_PICKERS);
-        return routeId;
-    };
     const chatInfoForTask = async (taskId) => {
         const internal = await store.readInternal(taskId);
         return {
