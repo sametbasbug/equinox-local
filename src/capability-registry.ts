@@ -1,5 +1,6 @@
 import * as z from "zod/v4";
 import { createHash,randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { previewOutput } from "./process-manager.js";
 import { rankCapabilities,suggestCapabilityNames,capabilityExample,capabilityTaskGuidance } from "./capability-discovery.js";
 import { INLINE_RUN_URI } from "./equinox-inline-run.js";
@@ -111,9 +112,11 @@ type ExternalProvider = {
   describe: (operation: string) => Promise<unknown>;
   invoke?: (operation:string,args:Record<string,unknown>)=>Promise<unknown>;
 };
+type PreparedBudget={input:GatewayInput;firstNotice?:boolean;waitClamped?:boolean;budgetKey?:string;
+  prepareRelated?:(toolName:string,input:GatewayInput)=>Promise<PreparedBudget>};
 type BudgetController = {
-  prepareInvocation?: (toolName: string, input: GatewayInput) => Promise<{input: GatewayInput;firstNotice?: boolean;waitClamped?: boolean;budgetKey?: string}>;
-  decorateResult?: (result: unknown,prepared: {input: GatewayInput;firstNotice?: boolean;waitClamped?: boolean;budgetKey?: string}) => unknown;
+  prepareInvocation?: (toolName: string, input: GatewayInput) => Promise<PreparedBudget>;
+  decorateResult?: (result: unknown,prepared: PreparedBudget) => unknown;
 };
 type StableGatewayOptions = {
   registerTextTool: GatewayRegistration;
@@ -674,6 +677,7 @@ export function registerStableCapabilityGateways({
   },async input=>textResult(await readFileExcerpt(excerptSchema.parse(input))),
   {projectAware:false,mutationScopes:[],mcpExposed:false,capability:true,pauseGuard:false});
   const batchOptions={
+    view:z.enum(["full","compact"]).default("full").describe("Compact returns complete JSON receipts as objects instead of escaped text; full preserves the legacy output string."),
     concurrency:z.number().int().min(1).max(12).default(6),
     max_chars_per_result:z.number().int().min(500).max(500_000).default(8000),
     max_total_chars:z.number().int().min(2000).max(950_000).default(90_000),
@@ -727,7 +731,10 @@ export function registerStableCapabilityGateways({
   type BatchItem=z.infer<typeof batchItem>;
   type BatchRow={index:number;domain:string;operation:string;ok:boolean;outcome?:string;output:string;truncated?:boolean;omittedChars?:number;resultHash?:string;unchanged?:boolean;mediaCount?:number;mediaOmitted?:number;
     processId?:string;nextCursor?:number;completed?:boolean;exitCode?:number|null;resultRef?:{id:string;totalChars:number;retainedUntil:string}};
-  async function executeBatch(calls:BatchItem[],concurrency:number,cap:number,totalCap:number){
+  // Only forwarded by runBudgeted inside this exact admitted outer call.
+  // The CLI registry path has no outer context and prepares once itself.
+  const batchAdmission=new AsyncLocalStorage<{prepared:PreparedBudget;consumed:boolean}>();
+  async function executeBatch(calls:BatchItem[],concurrency:number,cap:number,totalCap:number,view:"full"|"compact"){
     // Dispatch through the existing per-operation boundary. An invalid or
     // unauthorized item must not prevent unrelated valid items from running.
     // No duplicate catalog lookup or batch-specific operation allowlist.
@@ -745,16 +752,22 @@ export function registerStableCapabilityGateways({
     // Bound the combined transport, not the supported media of a single tool.
     const mediaBudget=16*1024*1024;
     let mediaBytes=0;
-    const budgetContexts=new Map<string,{input:GatewayInput;firstNotice?:boolean;waitClamped?:boolean;budgetKey?:string}>();
-    const prepare=async(gateway:string,input:GatewayInput)=>{
-      const prepared:{input:GatewayInput;firstNotice?:boolean;waitClamped?:boolean;budgetKey?:string}=await (turnBudgetController?.prepareInvocation?.(gateway,input)??Promise.resolve({input}));
-      if("budgetKey" in prepared&&typeof prepared.budgetKey==="string"){
+    const budgetContexts=new Map<string,PreparedBudget>();
+    const collect=(prepared:PreparedBudget)=>{
+      if(typeof prepared.budgetKey==="string"){
         const old=budgetContexts.get(prepared.budgetKey);
         budgetContexts.set(prepared.budgetKey,{...prepared,firstNotice:Boolean(old?.firstNotice||prepared.firstNotice),waitClamped:Boolean(old?.waitClamped||prepared.waitClamped)});
       }
       return prepared;
     };
-    await prepare("runtime_call",{operation:"parallel_batch",arguments:{}});
+    const prepare=async(gateway:string,input:GatewayInput,admission?:PreparedBudget)=>{
+      const prepared=await (admission?.prepareRelated?.(gateway,input)??turnBudgetController?.prepareInvocation?.(gateway,input)??Promise.resolve({input}));
+      return collect(prepared);
+    };
+    const inherited=batchAdmission.getStore();
+    if(inherited)inherited.consumed=true;
+    const admitted=inherited?collect(inherited.prepared):await prepare("runtime_call",{operation:"parallel_batch",arguments:{}});
+    const firstWave=Math.min(concurrency,calls.length);
     const nestedNotices=new Set<string>();
     let next=0;
     async function worker(){
@@ -776,7 +789,7 @@ export function registerStableCapabilityGateways({
             continue;
           }
           const gateway=domain==="desktop"?"desktop_call":stableDomainDefinitions[domain]!.callTool;
-          const prepared=domain==="desktop"?{input:{operation,arguments:item.arguments}}:await prepare(gateway,{operation,arguments:item.arguments});
+          const prepared=domain==="desktop"?{input:{operation,arguments:item.arguments}}:await prepare(gateway,{operation,arguments:item.arguments},index<firstWave?admitted:undefined);
           const args={...(prepared.input.arguments??item.arguments)};
           if(domain==="runtime"&&operation==="terminal_exec"){
             // Batch previews can be shortened by the shared transport
@@ -838,7 +851,36 @@ export function registerStableCapabilityGateways({
     }
     await Promise.all(Array.from({length:Math.min(concurrency,calls.length)},()=>worker()));
     const payload={results:rows,requestedTotalChars:totalCap,note:"Results follow input order. Independent operations may overlap; sequence dependent or conflicting work. Existing per-operation permissions, resource locks and process limits apply. A mediaOmitted count means the combined media transport budget was reached; use an individual read/capture if needed." };
-    let encoded=JSON.stringify(payload);
+    // Do not hash, preview or retain a different result. Only the final
+    // representation changes; the legacy, error, truncated, mixed-media and
+    // uncertain receipt forms survive byte-for-byte. A complete plain JSON
+    // object is smaller as an object than as an escaped string, and easier
+    // for the agent to read. Omit exactly redundant successful terminal
+    // fields only when the row carries identical evidence.
+    const encodePayload=()=>{
+      if(view==="full")return JSON.stringify(payload);
+      let sharedTerminalHint=false;
+      const results=rows.map(row=>{
+        if(!row.ok||row.truncated||row.unchanged||row.mediaCount||row.mediaOmitted||
+          (row.outcome!==undefined&&row.outcome!=="returned"&&row.outcome!=="action_completed"))return row;
+        let receipt:Record<string,unknown>;
+        try{const parsed=JSON.parse(row.output);if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)||JSON.stringify(parsed)!==row.output)return row;receipt=parsed;}catch{return row;}
+        const {output:_,...identity}=row;
+        if(row.domain==="runtime"&&row.operation==="terminal_exec"&&receipt.ok===true&&receipt.completed===true&&receipt.exitCode===0&&row.exitCode===0&&row.completed===true){
+          if(receipt.ok===row.ok)delete receipt.ok;
+          if(receipt.completed===row.completed)delete receipt.completed;
+          if(receipt.exitCode===row.exitCode)delete receipt.exitCode;
+          if(receipt.promoted===false)delete receipt.promoted;
+          if(receipt.outputHash===row.resultHash)delete receipt.outputHash;
+          if(receipt.outputHint==="Use process_logs with outputRef.processId, cursor and optional literal query. Retention is bounded; already dropped output cannot be recovered."){
+            delete receipt.outputHint;sharedTerminalHint=true;
+          }
+        }
+        return {...identity,result:receipt};
+      });
+      return JSON.stringify({results,view:"compact",requestedTotalChars:totalCap,note:"Results follow input order. Independent only; normal permissions and limits apply. Complete result objects or original output text; partial/truncated receipts stay explicit. "+(sharedTerminalHint?"Use process_logs with outputRef.processId and cursor; retention is bounded and dropped output cannot be recovered. ":"")+"If mediaOmitted, read or capture individually."});
+    };
+    let encoded=encodePayload();
     // Keep the actual MCP transport receipt valid; preserve process IDs and
     // cursors even if a large text preview is shortened.
     while(encoded.length+rows.filter(row=>row.truncated).length*180>totalCap){
@@ -850,7 +892,7 @@ export function registerStableCapabilityGateways({
       longest.output=p.value;
       longest.truncated=true;
       longest.omittedChars=p.omittedChars;
-      encoded=JSON.stringify(payload);
+      encoded=encodePayload();
     }
     // Allocate references only after preview reduction, and never evict an
     // earlier reference in the same response to retain a later one.
@@ -861,7 +903,7 @@ export function registerStableCapabilityGateways({
       const ref=keepBatchReceipt(value,scope);
       if(ref){row.resultRef=ref;retainedChars+=value.length;}
     }
-    encoded=JSON.stringify(payload);
+    encoded=encodePayload();
     const content:NonNullable<GatewayResult["content"]>=[{type:"text",text:encoded+[...nestedNotices].join("")}];
     for(const [index,media] of [...mediaByIndex].sort(([a],[b])=>a-b)){
       content.push({type:"text",text:"Media for batch item "+index+" ("+calls[index]!.domain+"."+calls[index]!.operation+")."},...media);
@@ -872,19 +914,19 @@ export function registerStableCapabilityGateways({
   }
   const batchAnnotations={title:"Parallel operations",readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true};
   registerTextTool("parallel_batch",{
-    description:"Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. file_excerpt reads a bounded UTF-8 line range in a project and can also be called directly. Default concurrency 6, up to 12. Choose per-item and total output budgets; head/tail previews preserve omitted counts and terminal process IDs. Use batch_result for omitted receipt text and process_logs for raw terminal output. Optional per-item if_result_hash compares a newly executed successful result, never skips execution.",
+    description:"Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. file_excerpt reads a bounded UTF-8 line range in a project and can also be called directly. Default concurrency 6, up to 12. Use view:compact for readable JSON result objects and less repeated receipt text; full preserves the legacy output string. Choose per-item and total output budgets; head/tail previews preserve omitted counts and terminal process IDs. Use batch_result for omitted receipt text and process_logs for raw terminal output. Optional per-item if_result_hash compares a newly executed successful result, never skips execution.",
     inputSchema:{calls:batchCalls,...batchOptions},annotations:batchAnnotations,
   },async(input)=>{
-    const {calls,concurrency,max_chars_per_result,max_total_chars}=z.object({calls:batchCalls,...batchOptions}).parse(input);
-    return executeBatch(calls,concurrency,max_chars_per_result,max_total_chars);
+    const {calls,concurrency,max_chars_per_result,max_total_chars,view}=z.object({calls:batchCalls,...batchOptions}).parse(input);
+    return executeBatch(calls,concurrency,max_chars_per_result,max_total_chars,view);
   },{projectAware:false,mutationScopes:[],mcpExposed:false,capability:true,pauseGuard:false});
   // Keep old clients working without maintaining a second execution path.
   registerTextTool("read_batch",{
     description:"Compatibility alias of parallel_batch using reads instead of calls. Same permissions, concurrency and operation support; prefer parallel_batch.",
     inputSchema:{reads:batchCalls,...batchOptions},annotations:batchAnnotations,
   },async(input)=>{
-    const {reads,concurrency,max_chars_per_result,max_total_chars}=z.object({reads:batchCalls,...batchOptions}).parse(input);
-    return executeBatch(reads,concurrency,max_chars_per_result,max_total_chars);
+    const {reads,concurrency,max_chars_per_result,max_total_chars,view}=z.object({reads:batchCalls,...batchOptions}).parse(input);
+    return executeBatch(reads,concurrency,max_chars_per_result,max_total_chars,view);
   },{projectAware:false,mutationScopes:[],mcpExposed:false,capability:true,pauseGuard:false});
 
 
@@ -892,6 +934,15 @@ export function registerStableCapabilityGateways({
     const prepared = turnBudgetController?.prepareInvocation
       ? await turnBudgetController.prepareInvocation(toolName, input)
       : { input, firstNotice: false, waitClamped: false };
+    const isBatch=toolName==="runtime_call"&&["parallel_batch","read_batch"].includes(input.operation??"");
+    if(isBatch){
+      const admission={prepared,consumed:false};
+      const result=await batchAdmission.run(admission,()=>invoke(prepared.input));
+      // executeBatch decorates its collected contexts once; it already owns
+      // this exact outer admission when consumed.
+      if(admission.consumed)return result;
+      return turnBudgetController?.decorateResult?.(result,prepared)??result;
+    }
     const result = await invoke(prepared.input);
     return turnBudgetController?.decorateResult
       ? turnBudgetController.decorateResult(result, prepared)
@@ -1098,7 +1149,7 @@ export function registerStableCapabilityGateways({
         description:
           `${definition.label} domain'indeki tek bir operation'ı çağırır. ` +
           `Call known operations directly. For unfamiliar operations use capabilities({query:"..."}) or capabilities({domain:"${domain}",operation:"..."}). This gateway accepts the live schema without a connector refresh. ` +
-          (domain === "runtime" ? " Common operations: terminal_exec, process_wait, process_logs, parallel_batch, batch_result, task_checkpoint, task_read, task_finish, system_doctor, update_runtime. Native worker control/result require the calling root conversation; discover their live schemas only when needed. For unfinished long tasks, checkpoint with auto_continue=true and send a normal final." : "") +
+          (domain === "runtime" ? " Common operations: terminal_exec, process_wait, process_logs, parallel_batch (view:compact for independent calls), batch_result, task_checkpoint, task_read, task_finish, system_doctor, update_runtime. Native worker control/result require the calling root conversation; discover their live schemas only when needed. For unfinished long tasks, checkpoint with auto_continue=true and send a normal final." : "") +
           (domain === "integrations" ? " Use skills_list/skill_read for reviewed skills, brain_context/brain_search for shared memory, brain_read/brain_edit for exact records, brain_create for durable authorized notes, telegram_send_message for human updates." : "") +
           (domain === "files" ? " For file_import select the real attachment in the top-level file field; never invent a download URL or file ID." : "") +
           (stableDomainDefinitions[domain]!.usageHint ? ` ${stableDomainDefinitions[domain]!.usageHint}` : ""),

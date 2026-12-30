@@ -382,6 +382,27 @@ export function createTurnBudgetController({ settingsPath = defaultTurnBudgetSet
     const budget = probe.status === "active"
       ? ensureBudget(probe.identity, timestamp)
       : ensureFallback(timestamp);
+    const prepared=prepareWithBudget(toolName,input,budget);
+    const admissionAt=now();
+    const operation=input&&typeof input==="object"?(input as BudgetInvocation).operation:null;
+    if(toolName!=="runtime_call"||!(operation==="parallel_batch"||operation==="read_batch"))return prepared;
+    // This closure belongs only to the just-admitted batch. The first
+    // concurrent wave may reuse its timing budget, never another request's
+    // identity. Do not refresh lastObservedAt or guess a new owner. If the
+    // budget was retired/replaced, changed/disabled, or the wave is delayed,
+    // run the ordinary fresh observation path.
+    const prepareRelated=async(relatedTool:string,relatedInput:unknown)=>{
+      const at=now();
+      pruneBudgets(at);
+      let sameRequest=false;
+      try {sameRequest=getRequestId()===requestId;}catch{/* unattributed changed context */}
+      if(!settings.enabled||!sameRequest||!budget.active||budgets.get(budget.key)!==budget||at-admissionAt>1000)
+        return prepareInvocation(relatedTool,relatedInput);
+      return prepareWithBudget(relatedTool,relatedInput,budget);
+    };
+    return Object.freeze({...prepared,prepareRelated});
+  }
+  function prepareWithBudget(toolName:string,input:unknown,budget:ActiveBudget){
     const admittedAt = now();
     budget.lastInvocationAtMs = admittedAt;
     const elapsedMs = Math.max(0, admittedAt - budget.startedAtMs);

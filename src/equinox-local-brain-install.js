@@ -240,11 +240,13 @@ export async function brainEngineDiagnostics(stateRoot) {
     const archive = await cachedRelease(stateRoot).then(() => "verified").catch(error => error.code === "ENOENT" ? "not-prepared" : "invalid");
     return { python, archive };
 }
-export async function prepareBrainEngine(stateRoot) {
-    await findBrainPython();
+async function prepareVerifiedBrainEngine(stateRoot) {
+    // The immediately following operation uses this exact canonical interpreter
+    // and the bytes already checked for ordinary-file identity, length and the
+    // pinned SHA. Never reuse executable code or verification across invocations.
+    const python = await findBrainPython();
     try {
-        await cachedRelease(stateRoot);
-        return;
+        return { python, data: await cachedRelease(stateRoot) };
     }
     catch (error) {
         if (error.code !== "ENOENT")
@@ -269,6 +271,11 @@ export async function prepareBrainEngine(stateRoot) {
     finally {
         await fs.rm(temporary, { force: true }).catch(() => { });
     }
+    // Verify the committed cache on first preparation as well.
+    return { python, data: await cachedRelease(stateRoot) };
+}
+export async function prepareBrainEngine(stateRoot) {
+    await prepareVerifiedBrainEngine(stateRoot);
 }
 const MEMORY = `import json, pathlib, sys
 sys.dont_write_bytecode = True
@@ -490,9 +497,7 @@ else:
     raise ValueError('unsupported operation')
 `;
 export async function runBrainMemory(stateRoot, request) {
-    await prepareBrainEngine(stateRoot);
-    const data = await cachedRelease(stateRoot);
-    const python = await findBrainPython();
+    const { data, python } = await prepareVerifiedBrainEngine(stateRoot);
     const staging = await fs.mkdtemp(path.join(stateRoot, ".brain-memory-"));
     let result;
     try {
@@ -537,8 +542,7 @@ print(json.dumps({'status': result['status'], 'currentVersion': result.get('curr
     'files': files, 'trustReviewRequired': bool(result.get('trust_review_required')), 'trustReviewFiles': hooks}))
 `;
 export async function runBrainUpdate(stateRoot, connection, preview) {
-    await prepareBrainEngine(stateRoot);
-    const data = await cachedRelease(stateRoot), python = await findBrainPython();
+    const { data, python } = await prepareVerifiedBrainEngine(stateRoot);
     const staging = await fs.mkdtemp(path.join(stateRoot, ".brain-update-"));
     try {
         if (process.platform === "win32")

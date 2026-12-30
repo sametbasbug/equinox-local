@@ -184,7 +184,7 @@ export function capabilityExample(domain, name, platform) {
         "runtime.terminal_exec": { project: "<project>", command: windows ? "Get-Location" : "pwd", ...(windows ? { shell: "powershell" } : {}), max_output_chars: 8000 },
         "runtime.process_logs": { process_id: "<process_id>", cursor: 0, max_chars: 8000 },
         "runtime.process_wait": { process_id: "<process_id>", wait_ms: 10000 },
-        "runtime.parallel_batch": { calls: [{ domain: "runtime", operation: "terminal_exec", arguments: { command: windows ? "Get-Location" : "pwd" } }, { domain: "runtime", operation: "process_list", arguments: {} }] },
+        "runtime.parallel_batch": { view: "compact", calls: [{ domain: "runtime", operation: "terminal_exec", arguments: { command: windows ? "Get-Location" : "pwd" } }, { domain: "runtime", operation: "process_list", arguments: {} }] },
         "runtime.batch_result": { result_id: "<resultRef.id>", cursor: 0, max_chars: 8000 },
         "runtime.connection_diagnosis": { target: "local" },
         "runtime.system_doctor": {},
