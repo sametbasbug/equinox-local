@@ -130,7 +130,7 @@ export async function readBoundedNormalFile(filePath, { fsImpl = fs, platform = 
         await handle.close().catch(() => { });
     }
 }
-export async function writeBoundedUtf8File(filePath, { content, expectedSha256, fsImpl = fs, maxBytes = 512 * 1024, maxExistingBytes = 10 * 1024 * 1024, label = "File", }) {
+export async function writeBoundedUtf8File(filePath, { content, expectedSha256, fsImpl = fs, maxBytes = 512 * 1024, maxExistingBytes = 10 * 1024 * 1024, label = "File", replacementGuard, }) {
     if (typeof filePath !== "string" || !filePath) {
         throw new Error(`${label} path must be non-empty text.`);
     }
@@ -147,6 +147,17 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
     if (bytes > maxBytes) {
         throw safeFileError(`${label} exceeds the allowed size.`, SAFE_FILE_ERROR_CODES.tooLarge);
     }
+    const assertReplacementIdentity = (current) => {
+        if (!replacementGuard)
+            return;
+        const expected = replacementGuard.stat;
+        if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1 ||
+            current.dev !== expected.dev || current.ino !== expected.ino ||
+            current.mode !== expected.mode || current.uid !== expected.uid || current.gid !== expected.gid) {
+            throw safeFileError(`${label} identity or metadata changed before replacement.`, SAFE_FILE_ERROR_CODES.notNormal);
+        }
+    };
+    await replacementGuard?.validatePath();
     const parentPath = path.dirname(filePath);
     const baseName = path.basename(filePath);
     const parentStat = await fsImpl.stat(parentPath);
@@ -165,6 +176,7 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
     let validatedExpectedSha256 = null;
     let mode = 0o644;
     if (existing) {
+        assertReplacementIdentity(existing);
         if (existing.isSymbolicLink() || !existing.isFile()) {
             throw safeFileError(`${label} must be a normal, non-symlink file.`, SAFE_FILE_ERROR_CODES.notNormal);
         }
@@ -179,14 +191,16 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
             fsImpl,
             maxBytes: maxExistingBytes,
             label,
+            requireSingleLink: Boolean(replacementGuard),
         });
+        assertReplacementIdentity(current.stat);
         previousSha256 = createHash("sha256").update(current.data).digest("hex");
         if (previousSha256 !== validatedExpectedSha256) {
             throw new Error(`${label} SHA-256 guard mismatch. Expected: ${validatedExpectedSha256} Current: ${previousSha256}`);
         }
         mode = existing.mode & 0o777;
     }
-    else if (expectedSha256 !== undefined) {
+    else if (expectedSha256 !== undefined || replacementGuard) {
         throw new Error(`${label} does not exist; expectedSha256 is only valid for replacement.`);
     }
     const temporaryPath = path.join(parentPath, `.${baseName}.equinox-write-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -201,6 +215,7 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
         }
     };
     try {
+        await replacementGuard?.validatePath();
         const handle = await fsImpl.open(temporaryPath, "wx", mode);
         temporaryCreated = true;
         try {
@@ -210,6 +225,14 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
                 throw safeFileError(`${label} temporary file has no exclusive original inode.`, SAFE_FILE_ERROR_CODES.notNormal);
             }
             originalTemporary = { dev: created.dev, ino: created.ino };
+            if (replacementGuard && process.platform !== "win32") {
+                // open(mode) honors umask. Preserve existing basic permissions exactly
+                // and refuse a different owner/group instead of silently changing it.
+                if (created.uid !== replacementGuard.stat.uid || created.gid !== replacementGuard.stat.gid) {
+                    throw new Error(`${label} cannot preserve file owner/group.`);
+                }
+                await handle.chmod(mode);
+            }
             await handle.writeFile(content, { encoding: "utf8" });
             await handle.sync();
         }
@@ -228,16 +251,23 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
             temporaryCreated = false;
         }
         else {
+            await replacementGuard?.validatePath();
             const current = await readBoundedNormalFile(filePath, {
                 fsImpl,
                 maxBytes: maxExistingBytes,
                 label,
+                requireSingleLink: Boolean(replacementGuard),
             });
+            assertReplacementIdentity(current.stat);
             const currentSha256 = createHash("sha256").update(current.data).digest("hex");
             if (currentSha256 !== validatedExpectedSha256) {
                 throw new Error(`${label} SHA-256 guard changed before replacement. Expected: ${validatedExpectedSha256} Current: ${currentSha256}`);
             }
+            await replacementGuard?.validatePath();
+            if (replacementGuard)
+                assertReplacementIdentity(await fsImpl.lstat(filePath));
             await assertOriginal(temporaryPath, 1);
+            replacementGuard?.onPublicationAttempt?.();
             await fsImpl.rename(temporaryPath, filePath);
             temporaryCreated = false;
             await assertOriginal(filePath, 1);
