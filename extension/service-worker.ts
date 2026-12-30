@@ -81,8 +81,8 @@ const INPUT_VERSION = 3;
 const ACTIONABILITY_VERSION = 7;
 const REF_LIFECYCLE_VERSION = 1;
 const CLICK_VERSION = 2;
-const KNOWN_CLICK_VERSION = 2;
-const KNOWN_CLICK_PRESS_GRANT_MS = 750;
+const KNOWN_CLICK_VERSION = 3;
+const KNOWN_CLICK_EFFECT_GRANT_MS = 750;
 const OBSERVATION_VERSION = 2;
 const TOUCH_GESTURE_VERSION = 1;
 const BOOKMARKS_VERSION = (globalThis as typeof globalThis & { EquinoxBrowserBookmarks: { BOOKMARKS_VERSION: number } }).EquinoxBrowserBookmarks.BOOKMARKS_VERSION;
@@ -7504,8 +7504,8 @@ class PreparationDialogError extends Error {
     super("JavaScript dialog opened during click preparation; no click was sent.");
   }
 }
-async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false, agentName, beforeDispatch, dialogAfterSequence, requireTopAncestry = false }: {
-  pulse?: boolean; agentName?: string | null | undefined; beforeDispatch?: BeforeViewEffect; dialogAfterSequence?: number; requireTopAncestry?: boolean;
+async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false, agentName, beforeDispatch, dialogAfterSequence, requireTopAncestry = false, knownGuard }: {
+  pulse?: boolean; agentName?: string | null | undefined; beforeDispatch?: BeforeViewEffect; dialogAfterSequence?: number; requireTopAncestry?: boolean; knownGuard?: KnownClickGuard;
 } = {}) {
   const target = lookupRef(tabId, ref);
   const preparationSnapshotId = refStates.get(tabId)?.snapshotId || null;
@@ -7528,7 +7528,17 @@ async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false,
   if (!Array.isArray(quad) || quad.length < 8) throw new Error(`Element has no visible box: ${ref}`);
   const point = await prepare(verifiedClickablePoint(tabId, target, quad, ref, undefined, { requireTopAncestry }));
   await prepare(showAgentCursor(tabId, point, target.sessionId, { pulse, agentName, ...(beforeDispatch ? { beforeDispatch } : {}) }));
-  if (beforeDispatch) {
+  if (knownGuard) {
+    // A delayed mouse-move grant can change the hover surface without
+    // changing the document or ref. The one granted move must be preceded
+    // by fresh native AX and exact point evidence, not a guessed coordinate.
+    await knownGuard.beforeEffect("mouse_move");
+    await prepare(knownGuard.verifyName());
+    const hit = await prepare(verifiedClickablePoint(tabId, target, [], ref, point,
+      { requireTopAncestry: true, deferRelease: knownGuard.deferRelease }));
+    if (hit.x !== point.x || hit.y !== point.y) throw new Error("Known-click hover target changed.");
+    knownGuard.markMoveAttempt();
+  } else if (beforeDispatch) {
     // A page can re-render during cursor animation. Re-prove the same
     // backend node and hit-test point before a scoped real mouse move.
     const fresh = await send(tabId, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId);
@@ -8031,8 +8041,12 @@ type KnownClickGuard = {
   beforeEffect: (effect: Exclude<ViewEffect, "observe"> | "press") => Promise<void>;
   verifyName: () => Promise<void>;
   deferRelease: (objectId: string, sessionId: string | null) => void;
+  markMoveAttempt: () => void;
   markPrimaryAttempt: () => void;
 };
+class KnownClickPreDispatchError extends Error {
+  constructor(readonly reason: string) { super(reason); }
+}
 async function browserClick({
   tabId,
   ref,
@@ -8118,7 +8132,7 @@ async function browserClick({
       // A known locator is a single exact native match, never a fuzzy
       // retry/reacquire after preparation. Local permits each UI effect.
       moved = { ...(await moveAgentCursorToRef(tab.id, ref, { pulse: true, agentName,
-        beforeDispatch: guard.beforeEffect, dialogAfterSequence: dialogSequenceBefore, requireTopAncestry: true })),
+        beforeDispatch: guard.beforeEffect, dialogAfterSequence: dialogSequenceBefore, requireTopAncestry: true, knownGuard: guard })),
         effectiveRef: ref, actionabilityRecovered: false, actionabilityReason: "exact_known_locator",
         revalidationAttempted: false, revalidatedSnapshotId: null, revalidatedRef: null,
         revalidationStatus: "not_needed", retryableStale: false };
@@ -8214,8 +8228,8 @@ async function browserClick({
   let dialog = null;
   let dispatchStarted = false;
   let dispatchFailure = null;
+  guard?.markPrimaryAttempt();
   try {
-    guard?.markPrimaryAttempt();
     dispatchStarted = true;
     const dispatched = await dispatchNormalizedSemanticClick(tab.id, target, point, {
       clickCount: requestedClickCount,
@@ -8413,7 +8427,16 @@ async function browserClickKnown(args: KnownClickRequest, admission: ScopedObser
   } catch {
     return denied("source_snapshot_or_locator_changed");
   }
-  let effectIndex = 0, pressExpiresAt = 0, pressDeadline = 0;
+  let effectIndex = 0;
+  type PointGrant = { expiresAt: number; deadline: number };
+  const pointGrants: Partial<Record<"mouse_move" | "press", PointGrant>> = {};
+  const consumePointGrant = (effect: "mouse_move" | "press") => {
+    validate();
+    const grant = pointGrants[effect];
+    if (!grant || Date.now() >= grant.expiresAt || performance.now() >= grant.deadline || currentDialogRecord(tabId))
+      throw new KnownClickPreDispatchError(`known_click_${effect}_grant_expired_or_target_changed`);
+    delete pointGrants[effect];
+  };
   const deferredHitReleases: { objectId: string; sessionId: string | null }[] = [];
   let releaseStarted = false;
   const releaseHitObject = async (objectId: string, sessionId: string | null) => {
@@ -8435,15 +8458,13 @@ async function browserClickKnown(args: KnownClickRequest, admission: ScopedObser
     // old connection/identity cannot inherit a new authorization.
     validate();
     if (currentDialogRecord(tabId)) throw new Error("Dialog blocks known-click preparation.");
-    if (effect !== "press") preparationAttempted = true;
-    else {
+    if (effect === "mouse_move" || effect === "press") {
       const now = Date.now();
       const expiry = response.validUntil;
-      if (typeof expiry !== "number" || !Number.isSafeInteger(expiry) || expiry <= now || expiry > now + KNOWN_CLICK_PRESS_GRANT_MS)
-        throw new Error("Known-click press grant expired or is invalid.");
-      pressExpiresAt = expiry;
-      pressDeadline = performance.now() + (expiry - now);
-    }
+      if (typeof expiry !== "number" || !Number.isSafeInteger(expiry) || expiry <= now || expiry > now + KNOWN_CLICK_EFFECT_GRANT_MS)
+        throw new KnownClickPreDispatchError(`known_click_${effect}_grant_expired_or_invalid`);
+      pointGrants[effect] = { expiresAt: expiry, deadline: performance.now() + (expiry - now) };
+    } else preparationAttempted = true;
   };
   try {
     const result = await browserClick({ tabId, ref }, { validate, beforeEffect, verifyName,
@@ -8453,11 +8474,14 @@ async function browserClickKnown(args: KnownClickRequest, admission: ScopedObser
         if (releaseStarted) void releaseHitObject(objectId, sessionId);
         else deferredHitReleases.push({objectId, sessionId});
       },
+      markMoveAttempt: () => {
+        consumePointGrant("mouse_move");
+        preparationAttempted = true;
+      },
       markPrimaryAttempt: () => {
-        validate();
-        if (primaryAttempted || Date.now() >= pressExpiresAt || performance.now() >= pressDeadline || currentDialogRecord(tabId))
-          throw new Error("The one-time known-click press grant or exact target expired.");
-        pressExpiresAt = 0; pressDeadline = 0; primaryAttempted = true;
+        if (primaryAttempted) throw new KnownClickPreDispatchError("known_click_press_already_attempted");
+        consumePointGrant("press");
+        primaryAttempted = true;
       } });
     // Never overwrite a contradictory actual dispatch identity with the
     // requested one. The primary attempt is already an uncertain effect.
@@ -8469,13 +8493,14 @@ async function browserClickKnown(args: KnownClickRequest, admission: ScopedObser
     return { ...result, ...identity,
       outcomeUncertain: "outcomeUncertain" in result ? result.outcomeUncertain : primaryAttempted,
       ...(preparationAttempted ? { preparationDispatched: true } : {}) };
-  } catch { return denied("known_click_effect_or_target_changed"); }
+  } catch (error) { return denied(error instanceof KnownClickPreDispatchError ? error.reason : "known_click_effect_or_target_changed"); }
   finally {
-    // Release only the temporary Runtime object from the final hit proof,
-    // never before the primary press decision. No new UI effect.
+    // Temporary hit-test objects are best-effort cleanup on the same
+    // surviving lease, not part of the action receipt. A hung CDP release
+    // must not delay or turn a known outcome into a transport timeout.
     releaseStarted = true;
     for (const {objectId, sessionId} of deferredHitReleases)
-      await releaseHitObject(objectId, sessionId);
+      void releaseHitObject(objectId, sessionId);
   }
 }
 

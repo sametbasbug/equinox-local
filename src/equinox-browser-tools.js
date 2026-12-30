@@ -102,7 +102,7 @@ export function createBrowserViewAdmission({ assertAllowed, pauseCount, restartG
         record.documentGeneration = generation;
         record.nextEffect = nextEffect + 1;
         return { admitted: true, effectIndex: record.nextIndex++, effect,
-            ...(record.method === "click_known" && effect === VIEW_EFFECTS.press ? { validUntil: Date.now() + 750 } : {}) };
+            ...(record.method === "click_known" && (effect === VIEW_EFFECTS.move || effect === VIEW_EFFECTS.press) ? { validUntil: Date.now() + 750 } : {}) };
     };
     return { capture, assertCurrent, begin, admit };
 }
@@ -1613,7 +1613,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_click_known", {
-        description: "Click one exact known accessibility role/name on an exact tab, then inspect that tab (default full snapshot). Fresh complete native search must find exactly one actionable target; no click for absent, ambiguous, limited or changed identities. No fuzzy text, JS, CSS, retries or arbitrary sequence. Use only a target whose exact role/name you already know. Requires knownClick:2.",
+        description: "Click one exact known accessibility role/name on an exact tab, then inspect that tab (default full snapshot). Fresh complete native search must find exactly one actionable target; no click for absent, ambiguous, limited or changed identities. No fuzzy text, JS, CSS, retries or arbitrary sequence. Use only a target whose exact role/name you already know. Requires knownClick:3.",
         inputSchema: {
             tab_id: z.number().int().positive().describe("Exact known Chrome tab ID; no active-tab fallback"),
             role: z.string().min(1).max(100).refine((v) => Boolean(v.trim())).describe("Exact observed accessibility role, case-insensitive"),
@@ -1644,7 +1644,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             return await withMutationLocks(["browser:user"], async () => {
                 viewAdmission.assertCurrent(queued);
                 const extension = rawBridge.snapshot().contexts?.[context]?.extension;
-                requireFeatureVersion(extension?.capabilityVersions, "knownClick", 2, "click_known requires Browser knownClick v2; no action taken.");
+                requireFeatureVersion(extension?.capabilityVersions, "knownClick", 3, "click_known requires Browser knownClick v3; no action taken.");
                 requireFeatureVersion(extension?.capabilityVersions, "snapshot", 10, "click_known requires complete native frame observations from Snapshot v10; no action taken.");
                 const callOptions = { expectedConnectionId: queued.connectionId };
                 let selection;
@@ -1713,7 +1713,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                 finally {
                     admission.revoke();
                 }
-                if (receipt?.knownClickVersion !== 2 || receipt.tabId !== tab_id || receipt.ref !== match.ref ||
+                if (receipt?.knownClickVersion !== 3 || receipt.tabId !== tab_id || receipt.ref !== match.ref ||
                     receipt.sourceSnapshotId !== base.id || receipt.sourceDocumentGeneration !== base.documentGeneration ||
                     receipt.matchedFrameId !== match.frameId || typeof receipt.actionDispatched !== "boolean" ||
                     typeof receipt.primaryActionSucceeded !== "boolean" || typeof receipt.outcomeUncertain !== "boolean" ||
