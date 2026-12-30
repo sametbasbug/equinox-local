@@ -1,3 +1,4 @@
+import "./equinox-browser-agent-presentation.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fileConstants, createReadStream } from "node:fs";
@@ -36,7 +37,7 @@ export function createBrowserFormAdmission({ assertAllowed, pauseCount, connecti
     return { begin, admit };
 }
 const VIEW_EFFECTS = { foreground: "foreground", scrollTarget: "scroll_target", cursor: "cursor_overlay",
-    move: "mouse_move", wheel: "wheel", observe: "observe" };
+    move: "mouse_move", wheel: "wheel", observe: "observe", press: "press" };
 // An invocation captured before its mutation lock cannot acquire a new
 // authorization epoch when the user stops/resumes or a restart is attempted.
 // The worker receives a single-use, ordered grant for only its existing
@@ -54,17 +55,27 @@ export function createBrowserViewAdmission({ assertAllowed, pauseCount, restartG
         assertAllowed(method);
         const connectionId = connectionIdFor(context);
         if (!connectionId || !Number.isSafeInteger(tabId) || tabId < 1 ||
-            !["hover", "scroll", "scroll_into_view"].includes(method) ||
-            (ref != null && !/^@e\d+$/u.test(ref)) || (method !== "scroll" && ref == null))
+            !["hover", "scroll", "scroll_into_view", "click_known"].includes(method) ||
+            (ref != null && !/^@e\d+$/u.test(ref)) ||
+            (method === "click_known" ? ref !== null : method !== "scroll" && ref == null))
             throw new Error("View after requires an exact observed tab/ref and live Browser connection; no action taken.");
         return Object.freeze({ context, connectionId, tabId, method, ref, pauseCount: pauseCount(), restartGeneration: restartGeneration() });
     };
-    const begin = (binding) => {
+    const begin = (binding, observed) => {
         assertCurrent(binding);
-        const effects = [VIEW_EFFECTS.foreground, ...(binding.ref ? [VIEW_EFFECTS.scrollTarget] : []), VIEW_EFFECTS.cursor,
-            VIEW_EFFECTS.move, ...(binding.method === "scroll" ? [VIEW_EFFECTS.wheel] : []), VIEW_EFFECTS.observe];
+        const knownClick = binding.method === "click_known";
+        if (knownClick ? (!observed || binding.ref !== null || !/^@e\d+$/u.test(observed.ref) ||
+            !Number.isSafeInteger(observed.documentGeneration) || observed.documentGeneration < 1 ||
+            typeof observed.snapshotId !== "string" || observed.snapshotId.length > 240 ||
+            !observed.snapshotId.startsWith(`${binding.tabId}:${observed.documentGeneration}:`)) : observed !== undefined)
+            throw new Error("No exact fresh locator observation for action admission.");
+        const targetRef = observed?.ref ?? binding.ref;
+        const effects = [VIEW_EFFECTS.foreground, ...(targetRef ? [VIEW_EFFECTS.scrollTarget] : []), VIEW_EFFECTS.cursor,
+            VIEW_EFFECTS.move, ...(binding.method === "scroll" ? [VIEW_EFFECTS.wheel] : []),
+            knownClick ? VIEW_EFFECTS.press : VIEW_EFFECTS.observe];
         const token = randomUUID();
-        active.set(token, { ...binding, effects, nextIndex: 0, nextEffect: 0, expiresAt: Date.now() + 80_000 });
+        active.set(token, { ...binding, ref: targetRef, effects, nextIndex: 0, nextEffect: 0, expiresAt: Date.now() + 80_000,
+            ...(observed ? { sourceSnapshotId: observed.snapshotId, documentGeneration: observed.documentGeneration } : {}) });
         return { token, revoke: () => active.delete(token) };
     };
     const admit = ({ context, connectionId, args }) => {
@@ -1595,6 +1606,140 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             if (result.tables.reduce((sum, table) => sum + table.rows.reduce((n, row) => n + row.cells.length, 0), 0) > 300)
                 throw new Error("Native table receipt exceeded the cell budget.");
             return jsonText(result);
+        }
+        catch (error) {
+            return errorResult(error);
+        }
+    }, { projectAware: false });
+    registerTextTool("equinox_browser_click_known", {
+        description: "Click one exact known accessibility role/name on an exact tab, then inspect that tab (default full snapshot). Fresh complete native search must find exactly one actionable target; no click for absent, ambiguous, limited or changed identities. No fuzzy text, JS, CSS, retries or arbitrary sequence. Use only a target whose exact role/name you already know. Requires knownClick:1.",
+        inputSchema: {
+            tab_id: z.number().int().positive().describe("Exact known Chrome tab ID; no active-tab fallback"),
+            role: z.string().min(1).max(100).refine((v) => Boolean(v.trim())).describe("Exact observed accessibility role, case-insensitive"),
+            name: z.string().min(1).max(500).refine((v) => Boolean(v.trim())).describe("Exact known accessibility name, case-sensitive, not a substring/value"),
+            frame_id: z.string().min(1).max(200).optional().describe("Optional exact observed native frame identity"),
+            after_snapshot: z.enum(["full", "none"]).default("full").describe("Read the exact tab after the click; none for a receipt alone"),
+            max_nodes: z.number().int().min(1).max(250).default(250).describe("Post-click snapshot node budget"),
+            sensitive_text: z.enum(["allow", "redact"]).default("redact").describe("Post-click snapshot privacy; locator matching itself is exact and returns no unrelated values"),
+        },
+        annotations: { title: "Equinox Browser exact locator click", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    }, async ({ tab_id, role, name, frame_id, after_snapshot = "full", max_nodes = 250, sensitive_text = "redact" }) => {
+        const context = browserContextStorage.getStore() ?? "agent";
+        const exactRole = role.trim().toLowerCase();
+        const locator = { role: exactRole, name, ...(frame_id ? { frameId: frame_id } : {}) };
+        const identity = { tabId: tab_id, locator };
+        const denied = (reason, extra = {}) => ({
+            ...identity, ...extra, actionDispatched: false, primaryActionSucceeded: false, outcomeUncertain: false, reason,
+            refContextValid: false, freshSnapshotRequired: true,
+            next: "Inspect the exact tab before choosing a new action. No click was dispatched.",
+        });
+        try {
+            assertBrowserAccess();
+            if (!viewAdmission)
+                return jsonText(denied("action_admission_unavailable"));
+            // An observed tab has an existing connection. Do not auto-launch,
+            // switch context or replace an authorization epoch while queued.
+            const queued = viewAdmission.capture({ context, tabId: tab_id, method: "click_known", ref: null });
+            return await withMutationLocks(["browser:user"], async () => {
+                viewAdmission.assertCurrent(queued);
+                const extension = rawBridge.snapshot().contexts?.[context]?.extension;
+                requireFeatureVersion(extension?.capabilityVersions, "knownClick", 1, "click_known requires Browser knownClick v1; no action taken.");
+                requireFeatureVersion(extension?.capabilityVersions, "snapshot", 10, "click_known requires complete native frame observations from Snapshot v10; no action taken.");
+                const callOptions = { expectedConnectionId: queued.connectionId };
+                let selection;
+                try {
+                    selection = await captureSnapshot({ tabId: tab_id, mode: "interactive", scope: "document", maxNodes: 250,
+                        roles: [exactRole], query: name, ...(frame_id ? { frameId: frame_id } : {}),
+                        sensitiveText: "allow", output: "both", knownLocator: { role: exactRole, name } }, false, 250, callOptions);
+                    viewAdmission.assertCurrent(queued);
+                }
+                catch {
+                    return jsonText(denied("exact_locator_observation_unavailable"));
+                }
+                const base = selection?.snapshot;
+                const sourceIdentity = { sourceSnapshotId: base?.id ?? null, sourceDocumentGeneration: base?.documentGeneration ?? null };
+                const expectedProjection = base?.filters;
+                if (selection?.tab?.id !== tab_id || selection.restricted || selection.pageKind !== "web" || selection.debuggerSupported !== true ||
+                    selection.truncated !== false || selection.unavailableFrames || selection.deltaOnly !== false ||
+                    selection.refContextValid !== true || selection.freshSnapshotRequired !== false || !Array.isArray(selection.elements) ||
+                    !Number.isSafeInteger(base?.documentGeneration) || base.documentGeneration < 1 ||
+                    typeof base?.id !== "string" || !base.id.startsWith(`${tab_id}:${base.documentGeneration}:`) ||
+                    base.id !== selection.currentSnapshotId || selection.currentDocumentGeneration !== base.documentGeneration ||
+                    expectedProjection?.mode !== "interactive" || expectedProjection?.scope !== "document" ||
+                    expectedProjection?.query !== name.trim().toLowerCase() ||
+                    !Array.isArray(expectedProjection?.roles) || expectedProjection.roles.length !== 1 || expectedProjection.roles[0] !== exactRole ||
+                    (expectedProjection?.frameId ?? null) !== (frame_id ?? null) ||
+                    expectedProjection?.rootRef || expectedProjection?.mainFrameOnly || expectedProjection?.activeLayerOnly || expectedProjection?.excludeAuxiliaryFrames ||
+                    selection.elements.length !== selection.returnedElementCount || selection.elements.length !== selection.elementCount)
+                    return jsonText(denied("incomplete_locator_observation", { ...sourceIdentity, ...(selection?.unavailableFrames ? { unavailableFrames: selection.unavailableFrames } : {}) }));
+                const proof = selection.knownLocatorProof;
+                if (proof?.complete !== true || proof.role !== exactRole || proof.name !== name || (proof.frameId ?? null) !== (frame_id ?? null) ||
+                    !Number.isSafeInteger(proof.nativeMatchCount) || proof.nativeMatchCount < 0)
+                    return jsonText(denied("native_locator_proof_unavailable", sourceIdentity));
+                if (proof.nativeMatchCount !== 1)
+                    return jsonText(denied(proof.nativeMatchCount ? "ambiguous_locator" : "locator_not_found", { ...sourceIdentity, matchCount: proof.nativeMatchCount }));
+                const matches = selection.elements.filter((element) => typeof element?.role === "string" && element.role.toLowerCase() === exactRole && element.name === name &&
+                    (!frame_id || element.frameId === frame_id));
+                // Multiple matches include disabled/nonactionable duplicates; do
+                // not select the first enabled occurrence of an ambiguous label.
+                if (matches.length !== 1)
+                    return jsonText(denied("native_locator_not_uniquely_addressable", { ...sourceIdentity, matchCount: proof.nativeMatchCount }));
+                const match = matches[0];
+                if (typeof match.ref !== "string" || !/^@e\d+$/u.test(match.ref) || typeof match.frameId !== "string" || !match.frameId ||
+                    match.disabled === true || match.scopeRef || match.nameSource)
+                    return jsonText(denied("locator_not_exact_native_actionable", { ...sourceIdentity, matchCount: 1 }));
+                const exact = { ...identity, ref: match.ref, ...sourceIdentity, matchedFrameId: match.frameId, matchCount: 1 };
+                const uncertain = (reason) => ({ ...exact, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
+                    reason, refContextValid: false, freshSnapshotRequired: true,
+                    next: "Inspect the exact tab and outcome; do not replay the click." });
+                let admission;
+                try {
+                    admission = viewAdmission.begin(queued, { ref: match.ref, snapshotId: base.id, documentGeneration: base.documentGeneration });
+                }
+                catch {
+                    return jsonText(denied("locator_action_admission_revoked", sourceIdentity));
+                }
+                let receipt;
+                try {
+                    receipt = await bridge.call("click_known", { tabId: tab_id, ref: match.ref, snapshotId: base.id, documentGeneration: base.documentGeneration,
+                        role: exactRole, name, frameId: match.frameId, admissionToken: admission.token }, { ...callOptions, timeoutMs: 30_000 });
+                }
+                catch {
+                    return jsonText(uncertain("click_receipt_unavailable"));
+                }
+                finally {
+                    admission.revoke();
+                }
+                if (receipt?.knownClickVersion !== 1 || receipt.tabId !== tab_id || receipt.ref !== match.ref ||
+                    receipt.sourceSnapshotId !== base.id || receipt.sourceDocumentGeneration !== base.documentGeneration ||
+                    receipt.matchedFrameId !== match.frameId || typeof receipt.actionDispatched !== "boolean" ||
+                    typeof receipt.primaryActionSucceeded !== "boolean" || typeof receipt.outcomeUncertain !== "boolean" ||
+                    (receipt.primaryActionSucceeded && (!receipt.actionDispatched || receipt.outcomeUncertain)))
+                    return jsonText(uncertain("click_receipt_unverified"));
+                const primary = { ...receipt, locator, matchCount: 1 };
+                if (!primary.primaryActionSucceeded || after_snapshot === "none")
+                    return jsonText(primary);
+                const partial = (reason) => jsonText({ ...primary, after: { ok: false, failedStage: "snapshot", reason },
+                    currentSnapshotId: null, refContextValid: false, freshSnapshotRequired: true,
+                    next: "The primary click completed; observe the exact tab without repeating the action." });
+                if (primary.dialogOpened)
+                    return partial("dialog_opened");
+                try {
+                    viewAdmission.assertCurrent(queued);
+                    const fresh = await captureSnapshot({ tabId: tab_id, output: "compact", includeReadable: true,
+                        maxNodes: max_nodes, sensitiveText: sensitive_text }, true, max_nodes, callOptions);
+                    viewAdmission.assertCurrent(queued);
+                    if (fresh?.tab?.id !== tab_id)
+                        return partial("exact_tab_observation_unavailable");
+                    return jsonText({ ...primary, after: { ok: true, snapshot: projectSnapshotToolOutput(fresh, "compact") },
+                        currentSnapshotId: fresh.currentSnapshotId ?? null, currentDocumentGeneration: fresh.currentDocumentGeneration,
+                        refContextValid: fresh.refContextValid === true, freshSnapshotRequired: fresh.freshSnapshotRequired !== false,
+                        refContextReason: fresh.refContextReason });
+                }
+                catch {
+                    return partial("post_click_observation_unavailable");
+                }
+            });
         }
         catch (error) {
             return errorResult(error);
