@@ -34,14 +34,18 @@ type ProcessOwner = {
   retainCompletedOutput: (processId:string) => unknown;
   compareOutput?:(options:{processId:string;baselineProcessId:string;maxChars:number})=>{available:boolean;reason?:string;[key:string]:unknown};
 };
+type TerminalSession = {sessionId:string;cursor:number;[key:string]:unknown};
+type TerminalRead = {session:TerminalSession;requestedCursor:number;effectiveCursor:number;cursorWasDropped:boolean;cursorWasClamped?:boolean;nextCursor:number;hasMore:boolean;output:string};
+type TerminalAfterRead = {cursor?:number;max_chars:number;strip_ansi:boolean;wait_ms:number;settle_ms?:number};
 type TerminalManager = {
   start: (options: {
     projectId: string;projectName: string;cwd: string;shell: string;shellArgs: string[];
     env: Record<string, string>;cols: number;rows: number;label?: string | undefined;
-  }) => Promise<unknown>;
+  }) => Promise<TerminalSession>;
   list: () => unknown[];
-  read: (options: {sessionId: string;cursor?: number | undefined;maxChars: number;stripAnsiCodes: boolean;waitMs: number}) => Promise<unknown>;
-  write: (options: {sessionId: string;data: string;key?: string | undefined}) => unknown;
+  getCursor: (sessionId:string) => number;
+  read: (options: {sessionId: string;cursor?: number | undefined;maxChars: number;stripAnsiCodes: boolean;waitMs: number}) => Promise<TerminalRead>;
+  write: (options: {sessionId: string;data: string;key?: string | undefined}) => TerminalSession;
   resize: (options: {sessionId: string;cols: number;rows: number}) => unknown;
   stop: (options: {sessionId: string;force: boolean;remove: boolean}) => Promise<unknown>;
 };
@@ -56,6 +60,7 @@ type TerminalToolArguments = {
   if_output_hash?:string;
   compare_to_process_id?:string;
   detail?: "compact" | "full";
+  after?: TerminalAfterRead;
   session_id: string;
   cursor?: number | undefined;
   max_chars: number;
@@ -136,7 +141,7 @@ export function registerTerminalTools({
   const finiteShellNames = platform === "win32" ? ["powershell", "pwsh", "cmd"] : ["zsh"];
   const finiteDefaultShell = platform === "win32" ? "powershell" : "zsh";
   const windowsShellGuide = platform === "win32"
-    ? " Windows powershell = varsayılan 5.1, pwsh = isteğe bağlı kurulu PowerShell 7, cmd = sonlu native/CMD komutları için doğrudan CMD yolu (PowerShell sözdizimi kabul etmez). Windows PowerShell 5.1 altında native EXE komutu çalışmazsa aynı hatalı çağrıyı tekrar etme; native CMD sözdiziminde shell: cmd seç veya bağımsız EXE için process_start + process_wait + process_logs kullan. PS5 içindeki '&' çağrısı henüz düzeltilmedi; kullanıcı masaüstünde görünür konsol penceresi açılmamalıdır."
+    ? " Windows: PowerShell 5.1 (default), optional installed PowerShell 7 (pwsh), or cmd (CMD syntax only). If a native EXE fails in PS5 (including '&'), inspect the error and use cmd or process_start; do not repeat the same failing command or launch visible console windows."
     : "";
   const interactiveShells = equinoxLocalInteractiveShells({ platform, arch, env: runtimeEnv, statFile: powerShell7StatFile });
   const interactiveShellNames = Object.keys(interactiveShells.shells);
@@ -148,6 +153,10 @@ export function registerTerminalTools({
   const execJsonResult=(value:Record<string,unknown>,detail:"compact"|"full")=>{
     if(detail==="full")return terminalJsonResult(value);
     const compact={...value};
+    // Known running/completed states and numeric exits already convey the
+    // routine prose message; uncertain outcomes and non-numeric exits retain
+    // their explicit error evidence. Keep timing, hashes and UI facts.
+    if(compact.ok===true||compact.completed===true&&typeof compact.exitCode==="number")delete compact.message;
     delete compact.combinedOutput;
     if(compact.combinedOutputTruncated!==true)delete compact.combinedOutputTruncated;
     if(compact.combinedOutputDroppedChars===0)delete compact.combinedOutputDroppedChars;
@@ -155,10 +164,53 @@ export function registerTerminalTools({
       if(compact[key]===false||compact[key]===0||compact[key]===null||compact[key]==="")delete compact[key];
     if(compact.process&&typeof compact.process==="object"){
       const row=compact.process as Record<string,unknown>;
-      compact.process=Object.fromEntries(["processId","pid","running","exitCode","cursor","baseCursor","droppedChars","outputRetainedUntil"].filter(key=>row[key]!==undefined).map(key=>[key,row[key]]));
+      const keys=["processId","projectId","pid","running","exitCode","cursor","baseCursor","droppedChars","outputRetainedUntil"];
+      for(const key of ["signal","spawnError"])if(row[key]!==null&&row[key]!==undefined&&row[key]!=="")keys.push(key);
+      compact.process=Object.fromEntries(keys.filter(key=>row[key]!==undefined).map(key=>[key,row[key]]));
     }
     return terminalJsonResult(compact);
   };
+  const afterReadSchema=z.object({
+    cursor:z.number().int().min(0).optional().describe("Raw nextCursor from the last read; omit to start at the cursor immediately before writing (or zero for a new session)."),
+    max_chars:z.number().int().min(1).max(120_000).default(8000),
+    strip_ansi:z.boolean().default(true),
+    wait_ms:z.number().int().min(0).max(5000).default(1000).describe("Total observation wait budget."),
+    settle_ms:z.number().int().min(0).max(1000).default(120).describe("After first output, allow this much of the remaining wait budget for closely spaced PTY chunks. Zero returns the first available page."),
+  }).strict().optional().describe("Read the same PTY after the action in one call. Omit to return only the action receipt.");
+  const observeTerminalAfter=async(session:TerminalSession,after:TerminalAfterRead,defaultCursor:number)=>{
+    let lastObservation:TerminalRead|undefined;
+    try {
+      const started=Date.now();
+      const options={sessionId:session.sessionId,cursor:after.cursor??defaultCursor,maxChars:after.max_chars,stripAnsiCodes:after.strip_ansi};
+      let observation=await terminalManager.read({...options,waitMs:after.wait_ms});
+      lastObservation=observation;
+      // PTY echo and real output often arrive as separate chunks. Allow a
+      // small bounded settle interval, then read the same raw cursor window
+      // once (never concatenate stripped chunks or replay the action).
+      const remaining=Math.max(0,after.wait_ms-(Date.now()-started));
+      const settle=Math.min(after.settle_ms??120,remaining);
+      if(settle>0&&observation.session.running&&!observation.hasMore&&observation.nextCursor>observation.effectiveCursor){
+        await new Promise(resolve=>setTimeout(resolve,settle));
+        const prior=observation;
+        observation=await terminalManager.read({...options,cursor:prior.cursorWasClamped?prior.effectiveCursor:options.cursor,waitMs:0});
+        if(prior.cursorWasClamped) {
+          observation.requestedCursor=prior.requestedCursor;
+          observation.cursorWasClamped=true;
+          observation.cursorWasDropped ||= prior.cursorWasDropped;
+        }
+      }
+      const {session:observed,...output}=observation;
+      return {session:observed,after:{ok:true,...output}};
+    }catch(error){
+      // A subsequent settling read can fail even though its first page was
+      // observed. Retain that page and its cursor instead of losing it.
+      const {session:observed,...output}=lastObservation??{session};
+      return {session:observed,after:{ok:false,...output,...(lastObservation?{partial:true}:{}),
+        error:error instanceof Error?error.message:String(error),
+        next:"Read the existing session with terminal_read. The preceding action already returned successfully; do not repeat it to recover a failed read."}};
+    }
+  };
+
   // Fit the actual escaped JSON before the generic transport can clip it.
   // Snapshot truncation metadata then describes the real returned preview.
   const transportSnapshot = (processId:string,maxChars:number,preview:"head_tail"|"head"|"tail",detail:"compact"|"full"):ProcessSnapshot=>{
@@ -173,7 +225,9 @@ export function registerTerminalTools({
   };
   const recordTerminalExecEvent = async (projectId: string, state: "running" | "completed", snapshot: ProcessSnapshot, durationMs: number): Promise<void> => {
     if (typeof recordEvent !== "function") return;
-    await Promise.resolve(recordEvent({
+    // Presentation/telemetry must not replace the receipt of a command the
+    // process owner already admitted, including synchronous hook failures.
+    try{await recordEvent({
       component: "terminal",
       type: state === "running"
         ? "terminal.exec_promoted"
@@ -193,7 +247,7 @@ export function registerTerminalTools({
         stderrTruncated: snapshot.stderrTruncated,
         combinedOutputTruncated: snapshot.combinedOutputTruncated,
       },
-    })).catch(() => {});
+    });}catch{/* terminal outcome is independent of event recording */}
   };
 
   registerTextTool(
@@ -268,11 +322,19 @@ export function registerTerminalTools({
           expectedPorts: [],
         });
 
-        await processManager.waitForExit({
-          processId: processInfo.processId,
-          waitMs: wait_ms,
-        });
-        const snapshot = transportSnapshot(processInfo.processId,max_output_chars,output_mode,detail);
+        let snapshot:ProcessSnapshot;
+        try {
+          await processManager.waitForExit({processId:processInfo.processId,waitMs:wait_ms});
+          snapshot=transportSnapshot(processInfo.processId,max_output_chars,output_mode,detail);
+        }catch(error){
+          // The process is already admitted. An observation failure is not
+          // evidence that the command never ran. Keep the exact recovery ID.
+          return execJsonResult({ok:false,status:"uncertain",projectId,projectName,initialCwd:resolvedCwd,
+            durationMs:Math.max(0,now()-startedAt),processId:processInfo.processId,
+            observationError:error instanceof Error?error.message:String(error),
+            next:"Inspect the existing processId with process_wait/process_logs and verify command effects before deciding whether another command is needed. Do not replay the command just because observation failed.",
+          },detail);
+        }
         const running = snapshot.process.running;
         const durationMs = Math.max(0, now() - startedAt);
         await recordTerminalExecEvent(
@@ -305,26 +367,36 @@ export function registerTerminalTools({
             stdoutDroppedChars: snapshot.stdoutDroppedChars,
             stderrDroppedChars: snapshot.stderrDroppedChars,
             combinedOutputDroppedChars: snapshot.combinedOutputDroppedChars,
-            next: "Sonlu iş için process_wait ile tamamlanmayı bekle; akış çıktısı için process_logs kullan, gerekirse process_stop ile durdur.",
+            next: snapshot.stdoutTruncated||snapshot.stderrTruncated||snapshot.combinedOutputTruncated
+              ? "Use process_wait for completion, or process_logs from cursor 0 to recover omitted preview output. nextCursor skips the preview's omitted region; use it only for later output."
+              : "Use process_wait to wait for completion or process_logs with nextCursor for later output.",
           },detail);
         }
 
         const unchanged=Boolean(if_output_hash&&snapshot.outputHash===if_output_hash&&!snapshot.process.spawnError&&snapshot.process.exitCode===0);
         let comparison:ReturnType<NonNullable<ProcessOwner["compareOutput"]>>|undefined;
         if(compare_to_process_id&&!unchanged&&snapshot.process.exitCode===0&&processManager.compareOutput){
-          let cap=max_output_chars;
-          for(;;){
-            comparison=processManager.compareOutput({processId:snapshot.process.processId,baselineProcessId:compare_to_process_id,maxChars:cap});
-            if(JSON.stringify(comparison).length<=900_000||cap<=1)break;
-            cap=Math.max(1,Math.floor(cap*0.8));
-          }
+          try{
+            let cap=max_output_chars;
+            for(;;){
+              comparison=processManager.compareOutput({processId:snapshot.process.processId,baselineProcessId:compare_to_process_id,maxChars:cap});
+              if(JSON.stringify(comparison).length<=900_000||cap<=1)break;
+              cap=Math.max(1,Math.floor(cap*0.8));
+            }
+          }catch(error){comparison={available:false,reason:error instanceof Error?error.message:String(error)};}
         }
         const shouldRetain = retain_output || Boolean(comparison?.available) || snapshot.stdoutTruncated || snapshot.stderrTruncated || snapshot.combinedOutputTruncated;
-        const outputRef = shouldRetain ? processManager.retainCompletedOutput(snapshot.process.processId) : null;
-        if (!shouldRetain) await processManager.stop({
-          processId: snapshot.process.processId,
-          remove: true,
-        });
+        let outputRef:unknown=null;
+        let outputLifecycleError:string|undefined;
+        try{
+          if(shouldRetain)outputRef=processManager.retainCompletedOutput(snapshot.process.processId);
+          else await processManager.stop({processId:snapshot.process.processId,remove:true});
+        }catch(error){
+          // If retention or record removal fails after observing exit, still
+          // return the known command outcome. Never turn success into a
+          // generic execution failure that could prompt a duplicate command.
+          outputLifecycleError=error instanceof Error?error.message:String(error);
+        }
         return execJsonResult({
           ok: !snapshot.process.spawnError && snapshot.process.exitCode === 0,
           completed: true,
@@ -340,6 +412,7 @@ export function registerTerminalTools({
           ...(unchanged?{unchanged:true}:{}),
           ...(comparison?{comparison}:{}),
           ...(outputRef ? {outputRef,outputHint:"Use process_logs with outputRef.processId, cursor and optional literal query. Retention is bounded; already dropped output cannot be recovered."} : {}),
+          ...(outputLifecycleError?{processId:snapshot.process.processId,outputLifecycleError,outputRetention:"unconfirmed"}:{}),
           exitCode: snapshot.process.exitCode,
           signal: snapshot.process.signal,
           spawnError: snapshot.process.spawnError,
@@ -366,13 +439,14 @@ export function registerTerminalTools({
     "terminal_start",
     {
       description:
-        `Seçilen proje içinde kalıcı bir gerçek PTY terminal oturumu başlatır. Etkileşimli/ön-plan TTY işleri içindir; uzun yaşayan arka plan servisleri process_start kullanır. Bu platformda kullanılabilir kabuklar: ${interactiveShellNames.join(", ")}. Sonraki çağrılar terminal_write, terminal_read, terminal_resize ve terminal_stop ile yapılır.`,
+        `Seçilen proje içinde kalıcı bir gerçek PTY terminal oturumu başlatır. Etkileşimli/ön-plan TTY işleri içindir; uzun yaşayan arka plan servisleri process_start kullanır. Bu platformda kullanılabilir kabuklar: ${interactiveShellNames.join(", ")}. Sonraki çağrılar terminal_write, terminal_read, terminal_resize ve terminal_stop ile yapılır. Optional after:{} returns the initial prompt/output in the same call.`,
       inputSchema: {
         cwd: z.string().default(".").describe("Proje köküne göre göreli başlangıç klasörü"),
         shell: z.enum(interactiveShellNames).default(interactiveShells.defaultShell),
         cols: z.number().int().min(20).max(400).default(120),
         rows: z.number().int().min(5).max(200).default(30),
         label: z.string().min(1).max(80).optional(),
+        after: afterReadSchema,
       },
       annotations: {
         title: "PTY terminali başlat",
@@ -382,7 +456,7 @@ export function registerTerminalTools({
         openWorldHint: true,
       },
     },
-    async ({ cwd, shell, cols, rows, label }) => {
+    async ({ cwd, shell, cols, rows, label, after }) => {
       try {
         if (!agentAccess.terminal) {
           throw new Error("Terminal erişimi Control Center'da kapalı.");
@@ -421,7 +495,8 @@ export function registerTerminalTools({
           ok: true,
           message: "PTY terminal oturumu başlatıldı.",
           session,
-          next: "Çıktıyı terminal_read ile oku; komut göndermek için terminal_write kullan.",
+          ...(after?{startSucceeded:true,...await observeTerminalAfter(session,after,0)}:{}),
+          next: "Use terminal_write to send input or terminal_read to read the same session.",
         });
       } catch (error) {
         return errorResult(error);
@@ -455,7 +530,7 @@ export function registerTerminalTools({
     "terminal_read",
     {
       description:
-        "Bir PTY terminal oturumunun yeni çıktısını kararlı cursor değeriyle okur. İsteğe bağlı olarak kısa süre yeni çıktı bekler ve ANSI kontrol kodlarını temizler.",
+        "Read output from an existing PTY using a raw cursor; optionally wait briefly or strip ANSI codes. Use nextCursor for subsequent reads. cursorWasDropped indicates lost output; cursorWasClamped indicates the provided cursor was ahead of the actual end.",
       inputSchema: {
         session_id: z.string().min(1).max(80),
         cursor: z.number().int().min(0).optional(),
@@ -494,11 +569,12 @@ export function registerTerminalTools({
     "terminal_write",
     {
       description:
-        "Çalışan PTY terminaline metin ve isteğe bağlı özel tuş gönderir. Enter, Ctrl+C, Ctrl+D, Tab, Escape ve ok tuşlarını destekler.",
+        "Write text and/or one special key to the existing PTY. Supports Enter, Ctrl+C, Ctrl+D, Tab, Escape and arrows. Optional after:{cursor,wait_ms,max_chars} returns fresh output from the same session with a bounded settle interval; a failed read does not justify repeating input.",
       inputSchema: {
         session_id: z.string().min(1).max(80),
         data: z.string().max(100_000).default(""),
         key: z.enum(TERMINAL_KEYS).optional(),
+        after: afterReadSchema,
       },
       annotations: {
         title: "PTY terminaline yaz",
@@ -508,14 +584,17 @@ export function registerTerminalTools({
         openWorldHint: true,
       },
     },
-    async ({ session_id, data, key }) => {
+    async ({ session_id, data, key, after }) => {
       try {
         if (!agentAccess.terminal) {
           throw new Error("Terminal erişimi Control Center'da kapalı.");
         }
+        const beforeCursor=after&&after.cursor===undefined?terminalManager.getCursor(session_id):undefined;
+        const session=terminalManager.write({ sessionId:session_id,data,key });
         return terminalJsonResult({
-          ok: true,
-          session: terminalManager.write({ sessionId: session_id, data, key }),
+          ok:true,
+          session,
+          ...(after?{writeSucceeded:true,...await observeTerminalAfter(session,after,beforeCursor??session.cursor)}:{}),
         });
       } catch (error) {
         return errorResult(error);

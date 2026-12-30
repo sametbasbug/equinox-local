@@ -8,6 +8,48 @@ import { extractBrowserPdfText, MAX_BROWSER_PDF_TEXT_CHARS, MAX_BROWSER_PDF_TEXT
 const MAX_BROWSER_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const SAFE_DOWNLOAD_DANGERS = new Set(["safe", "deep_scanned_safe"]);
 const EXPECTED_BROWSER_BRIDGE_PROTOCOL_VERSION = "1";
+// Keep in-band image transport smaller than the on-disk artifact budget.
+const MAX_INLINE_SCREENSHOT_BYTES = 2 * 1024 * 1024;
+const MAX_INLINE_SCREENSHOT_PIXELS = 12_000_000;
+const MAX_INLINE_EDITABLE_VALUE_CHARS = 512;
+// Preserve the compact snapshot's JSON contract and all reference/lifecycle
+// metadata. Only remove a redundant *main-frame* suffix from rendered rows;
+// child-frame markers remain explicit, and full/structured modes stay intact.
+function compactSnapshotRows(value) {
+    if (value?.outputMode !== "compact" || typeof value.text !== "string" ||
+        value.pageKind === "chrome-pdf-viewer" || value.pdfContent ||
+        typeof value.snapshot?.mainFrameId !== "string" || !value.snapshot.mainFrameId)
+        return value;
+    const suffix = ` [frame=${value.snapshot.mainFrameId}]`;
+    const compact = value.text.split("\n").map((line) => line.endsWith(suffix) ? line.slice(0, -suffix.length) : line).join("\n");
+    return compact === value.text ? value : { ...value, text: compact, mainFrameImplicit: true };
+}
+function compactBrowserReceipt(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return value;
+    const projected = compactSnapshotRows(value);
+    const snapshot = value.after?.snapshot;
+    if (!snapshot)
+        return projected;
+    const compact = compactSnapshotRows(snapshot);
+    return compact === snapshot ? projected : { ...projected, after: { ...value.after, snapshot: compact } };
+}
+function compactEditableReceipt(result, mode, expectedFill) {
+    if (mode === "full" || typeof result?.value !== "string" || result.value.length <= MAX_INLINE_EDITABLE_VALUE_CHARS)
+        return result;
+    const { value, ...rest } = result;
+    const matches = expectedFill === undefined ? undefined : value === expectedFill;
+    // Fill already verifies the exact value in the browser. Repeat only a
+    // bounded preview if the value differs or this was append-style input.
+    return {
+        ...rest,
+        valueOmitted: true,
+        valueLength: value.length,
+        ...(matches !== undefined ? { valueMatchesInput: matches } : {}),
+        ...(matches !== true ? { valuePreview: { head: value.slice(0, 160), tail: value.slice(-160) } } : {}),
+        ...(expectedFill === undefined && value.length >= 100_000 ? { valueMayBeClipped: true } : {}),
+    };
+}
 async function sha256File(absolutePath) {
     const hash = createHash("sha256");
     await new Promise((resolve, reject) => {
@@ -135,7 +177,10 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             if (property === "call") {
                 return async (method, args = {}, options = {}) => {
                     const context = browserContextStorage.getStore() ?? "agent";
-                    await ensureBrowserContextReady(context);
+                    if (options.expectedConnectionId !== undefined)
+                        assertBrowserAccess();
+                    else
+                        await ensureBrowserContextReady(context);
                     return target.call(method, args, {
                         ...options,
                         context,
@@ -148,7 +193,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
     });
     const optionalTabId = () => z.number().int().positive().optional()
         .describe("İsteğe bağlı Chrome tab kimliği; verilmezse aktif sekme kullanılır");
-    const jsonText = (value) => textResult(JSON.stringify(value ?? null, null, 2));
+    const jsonText = (value) => textResult(JSON.stringify(compactBrowserReceipt(value) ?? null, null, value?.snapshotVersion && value.outputMode && value.outputMode !== "compact" ? 2 : undefined));
     const canonicalTabMetadata = (value) => {
         if (!value || typeof value !== "object" || Array.isArray(value))
             return value;
@@ -191,6 +236,32 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             throw new Error("after alanında wait_for ve/veya snapshot verilmelidir.");
         }
         return mapped;
+    };
+    // Navigation changes the document, so a fresh observation must be full.
+    // These fields are consumed locally; no extension protocol change is needed.
+    const navigationAfterSchema = () => z.object({
+        wait_for: z.enum(["dom_stable", "network_idle", "semantic_ready"]).optional(),
+        snapshot: z.literal("full").optional(),
+        mode: z.enum(["interactive", "readable", "balanced"]).optional(),
+        scope: z.enum(["viewport", "document"]).optional(),
+        max_nodes: z.number().int().min(1).max(250).optional(),
+        query: z.string().min(1).max(1_000).optional(),
+        roles: z.array(z.string().min(1).max(100)).max(16).optional(),
+        sensitive_text: z.enum(["allow", "redact"]).optional().describe("Optional privacy projection for the full snapshot, matching standalone snapshot."),
+        quiet_ms: z.number().int().min(100).max(5_000).default(500),
+        timeout_ms: z.number().int().min(100).max(30_000).default(10_000),
+    }).optional().describe("One optional bounded wait and/or full snapshot of the exact returned tab; no additional navigation or mutation.");
+    const mapNavigationAfter = (after) => {
+        const mapped = mapBoundedAfter(after);
+        if (mapped && mapped.snapshot !== "full") {
+            if (mapped.snapshotMode || mapped.snapshotScope || mapped.snapshotMaxNodes != null || after?.sensitive_text != null) {
+                throw new Error("Navigation mode, scope, max_nodes and sensitive_text require after.snapshot=full.");
+            }
+            if ((mapped.snapshotQuery || mapped.snapshotRoles?.length) && mapped.waitFor !== "semantic_ready") {
+                throw new Error("Navigation query/roles require after.snapshot=full or wait_for=semantic_ready.");
+            }
+        }
+        return mapped ? { ...mapped, ...(after.sensitive_text === "redact" ? { snapshotSensitiveText: "redact" } : {}) } : null;
     };
     const minimumBrowserCapabilityVersions = Object.freeze({
         snapshot: 9,
@@ -311,6 +382,119 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             };
         }
         return { ...common, frames: value.frames || [], delta: value.delta ?? null, elements: value.elements || [] };
+    };
+    const captureSnapshot = async (snapshotArgs, pdfReadableRequested, maxNodes, callOptions = {}) => {
+        let result = await bridge.call("snapshot", snapshotArgs, callOptions);
+        requireFeatureVersion(result, "snapshotVersion", 9, "Opt-in privacy destekli frame-aware stateful snapshot output için Equinox Browser Snapshot v9 desteği gerekiyor.");
+        if (snapshotArgs.tabId != null && result?.tab?.id !== snapshotArgs.tabId) {
+            throw new Error("Snapshot returned a different tab identity.");
+        }
+        if (pdfReadableRequested && result?.pageKind === "chrome-pdf-viewer" && !result?.deltaOnly) {
+            const message = "Readable PDF content için Equinox Browser pdfContent v1 desteği gerekiyor.";
+            if (callOptions.expectedConnectionId !== undefined) {
+                const context = browserContextStorage.getStore() ?? "agent";
+                if (rawBridge.settingsConnectionId?.(context) !== callOptions.expectedConnectionId) {
+                    throw new Error("Browser connection changed before PDF observation.");
+                }
+                const extension = rawBridge.snapshot().contexts?.[context]?.extension;
+                requireFeatureVersion(extension?.capabilityVersions, "pdfContent", 1, message);
+            }
+            else
+                await requireCapabilityVersion("pdfContent", 1, message);
+            const pdfPayload = await bridge.call("pdf.data", { tabId: result?.tab?.id ?? snapshotArgs.tabId }, { ...callOptions, timeoutMs: 45_000 });
+            requireFeatureVersion(pdfPayload, "pdfContentVersion", 1, "Readable PDF content için Equinox Browser pdfContent v1 desteği gerekiyor.");
+            const pdfBuffer = decodeBrowserPdfData(pdfPayload);
+            const remainingNodes = Math.max(1, maxNodes - (Number(result?.elementCount) || 0));
+            const parsedPdf = await extractPdfText(pdfBuffer, {
+                maxPages: Math.min(MAX_BROWSER_PDF_TEXT_PAGES, remainingNodes),
+                maxChars: MAX_BROWSER_PDF_TEXT_CHARS,
+            });
+            result = augmentSnapshotWithPdfText(result, parsedPdf, maxNodes);
+        }
+        return result;
+    };
+    const navigationError = (error, expectedTab) => {
+        // The extension emits this exact error after an admitted navigation/new
+        // tab action while waiting for the tab to settle. Never treat it as a
+        // pre-dispatch failure, retry the mutation, or guess an active tab.
+        const message = error instanceof Error ? error.message : String(error);
+        const match = /^Timed out waiting for tab (\d+):/u.exec(message);
+        const tabId = match ? Number(match[1]) : null;
+        if (tabId == null || !Number.isSafeInteger(tabId) || tabId < 1 || (expectedTab != null && expectedTab !== tabId))
+            return errorResult(error);
+        return jsonText({ tabId, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
+            reason: "navigation_settle_timeout", next: "Inspect this exact tab with tabs or snapshot; do not repeat the navigation." });
+    };
+    const navigationCallOptions = async (after) => {
+        if (!after)
+            return {};
+        const context = browserContextStorage.getStore() ?? "agent";
+        await ensureBrowserContextReady(context);
+        const connectionId = rawBridge.settingsConnectionId?.(context);
+        if (typeof connectionId !== "string" || !connectionId) {
+            throw new Error("Navigation after requires a verified live Browser connection.");
+        }
+        return { expectedConnectionId: connectionId };
+    };
+    const followNavigation = async (result, after, callOptions, expectedTab) => {
+        if (!after)
+            return result;
+        const tabId = result?.tabId ?? result?.id;
+        const outcomeUncertain = result?.navigationCommitted === false || result?.navigationTimedOut === true || result?.metadataSettled === false;
+        const receipt = { ...result, tabId, actionDispatched: true, primaryActionSucceeded: !outcomeUncertain, outcomeUncertain };
+        const observed = { ok: true, wait: null, snapshot: null };
+        if (!Number.isSafeInteger(tabId) || tabId < 1 || (expectedTab != null && expectedTab !== tabId)) {
+            return { ...result, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
+                after: { ok: false, skipped: true, reason: "exact_navigation_tab_unavailable" } };
+        }
+        // A restricted result is still observable as restricted snapshot metadata;
+        // do not attempt debugger-backed waiting on browser-owned pages.
+        if (after.waitFor && result?.debuggerSupported !== false) {
+            try {
+                const waitArgs = { tabId, quietMs: after.quietMs, timeoutMs: after.timeoutMs,
+                    ...(after.waitFor === "dom_stable" ? { domStable: true } : {}),
+                    ...(after.waitFor === "network_idle" ? { networkIdle: true } : {}),
+                    ...(after.waitFor === "semantic_ready" ? { semanticReady: {
+                            ...(after.snapshotQuery ? { query: after.snapshotQuery } : {}),
+                            ...(after.snapshotRoles?.length ? { roles: after.snapshotRoles } : {}),
+                            minNodes: 1,
+                        } } : {}),
+                };
+                const wait = await bridge.call("wait", waitArgs, { ...callOptions, timeoutMs: after.timeoutMs + 5_000 });
+                requireFeatureVersion(wait, "waitVersion", after.waitFor === "semantic_ready" ? 3 : 2, "This bounded wait requires a current Equinox Browser extension.");
+                if (wait?.tabId !== tabId)
+                    throw new Error("Navigation wait returned a different tab identity.");
+                observed.wait = wait;
+            }
+            catch (error) {
+                return { ...receipt, after: { ...observed, ok: false, failedStage: "wait", error: error instanceof Error ? error.message : String(error) } };
+            }
+        }
+        else if (after.waitFor) {
+            observed.wait = { skipped: true, reason: "restricted_page" };
+            observed.ok = false;
+        }
+        if (after.snapshot === "full") {
+            try {
+                const snapshotArgs = { tabId, output: "compact", includeReadable: true,
+                    ...(after.snapshotMode ? { mode: after.snapshotMode } : {}),
+                    ...(after.snapshotScope ? { scope: after.snapshotScope } : {}),
+                    ...(after.snapshotMaxNodes != null ? { maxNodes: after.snapshotMaxNodes } : {}),
+                    ...(after.snapshotQuery ? { query: after.snapshotQuery } : {}),
+                    ...(after.snapshotRoles?.length ? { roles: after.snapshotRoles } : {}),
+                    ...(after.snapshotSensitiveText === "redact" ? { sensitiveText: "redact" } : {}),
+                };
+                const pdfReadable = after.snapshotMode !== "interactive" && after.snapshotScope !== "viewport" && !after.snapshotQuery && !after.snapshotRoles?.length;
+                const snapshot = await captureSnapshot(snapshotArgs, pdfReadable, after.snapshotMaxNodes ?? 250, callOptions);
+                if (snapshot?.tab?.id !== tabId)
+                    throw new Error("Navigation observation returned a different tab identity.");
+                observed.snapshot = projectSnapshotToolOutput(snapshot, "compact");
+            }
+            catch (error) {
+                return { ...receipt, after: { ...observed, ok: false, failedStage: "snapshot", error: error instanceof Error ? error.message : String(error) } };
+            }
+        }
+        return { ...receipt, after: observed };
     };
     const agentBrowserAvailability = ({ accessEnabled, local }) => {
         const lifecycle = typeof getAgentBrowserStatus === "function" ? getAgentBrowserStatus() : null;
@@ -450,10 +634,11 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_open", {
-        description: "Core navigation: aktif veya seçilen mevcut Chrome sekmesini tab-level basit navigation ile aynı tab kimliğini koruyarak HTTP(S) URL'sine ya da Chrome New Tab'a götürür. Observation continuity veya ignore_cache gerekiyorsa navigate kullan; yeni sekme yaratmaz ve hassas chrome:// / file:// hedefleri reddeder.",
+        description: "Core navigation: aktif veya seçilen mevcut Chrome sekmesini tab-level basit navigation ile aynı tab kimliğini koruyarak HTTP(S) URL'sine ya da Chrome New Tab'a götürür. Observation continuity veya ignore_cache gerekiyorsa navigate kullan; yeni sekme yaratmaz ve hassas chrome:// / file:// hedefleri reddeder. Use after:{snapshot:\"full\"} (optionally wait_for:semantic_ready) to inspect the exact returned tab without another tool call. Observation failures never replay navigation.",
         inputSchema: {
             url: z.string().min(1).max(4_000).describe("Açılacak http(s) URL veya chrome://newtab/"),
             tab_id: optionalTabId(),
+            after: navigationAfterSchema(),
         },
         annotations: {
             title: "Equinox Browser URL aç",
@@ -462,59 +647,69 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             idempotentHint: false,
             openWorldHint: true,
         },
-    }, async ({ url, tab_id }) => {
+    }, async ({ url, tab_id, after }) => {
         try {
-            return await withMutationLocks(["browser:user"], async () => jsonText(await bridge.call("open", { tabId: tab_id, url })));
+            const afterArgs = mapNavigationAfter(after);
+            return await withMutationLocks(["browser:user"], async () => {
+                const callOptions = await navigationCallOptions(afterArgs);
+                return jsonText(await followNavigation(await bridge.call("open", { tabId: tab_id, url }, callOptions), afterArgs, callOptions, tab_id));
+            });
         }
         catch (error) {
-            return errorResult(error);
+            return navigationError(error, tab_id);
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_navigate", {
-        description: "Core navigation: desteklenen web sekmesini CDP Page.navigate ile HTTP(S) URL'sine götürür. open'dan farklı olarak aktif observation session'ını koruyan navigation semantiği ve yalnız bu navigation süresince geçerli ignore_cache seçeneği sunar; Chrome New Tab için open kullan.",
+        description: "Core navigation: desteklenen web sekmesini CDP Page.navigate ile HTTP(S) URL'sine götürür. open'dan farklı olarak aktif observation session'ını koruyan navigation semantiği ve yalnız bu navigation süresince geçerli ignore_cache seçeneği sunar; Chrome New Tab için open kullan. Use after:{snapshot:\"full\"} (optionally wait_for:semantic_ready) to inspect the exact returned tab without another tool call. Observation failures never replay navigation.",
         inputSchema: {
             url: z.string().min(1).max(4_000).describe("Açılacak http(s) URL"),
             ignore_cache: z.boolean().default(false),
             tab_id: optionalTabId(),
+            after: navigationAfterSchema(),
         },
         annotations: { title: "Equinox Browser navigate", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    }, async ({ url, ignore_cache = false, tab_id }) => {
+    }, async ({ url, ignore_cache = false, tab_id, after }) => {
         try {
+            const afterArgs = mapNavigationAfter(after);
             return await withMutationLocks(["browser:user"], async () => {
                 await requireCapabilityVersion("navigation", 1, "Observation-preserving navigate için Equinox Browser uzantısının güncel sürümü gerekiyor.");
-                const result = await bridge.call("navigate", { tabId: tab_id, url, ignoreCache: ignore_cache });
+                const callOptions = await navigationCallOptions(afterArgs);
+                const result = await bridge.call("navigate", { tabId: tab_id, url, ignoreCache: ignore_cache }, callOptions);
                 const version = Number(result?.navigationVersion);
                 if (!Number.isFinite(version) || version < 1) {
                     throw new Error("Observation-preserving navigate için Equinox Browser uzantısının güncel sürümü gerekiyor.");
                 }
-                return jsonText(canonicalTabMetadata(result));
+                return jsonText(await followNavigation(canonicalTabMetadata(result), afterArgs, callOptions, tab_id));
             });
         }
         catch (error) {
-            return errorResult(error);
+            return navigationError(error, tab_id);
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_reload", {
-        description: "Aktif veya seçilen desteklenen web sekmesini CDP Page.reload ile yeniler. İsteğe bağlı ignore_cache cache'i bu reload için atlar ve aktif observation session'ını korur.",
+        description: "Aktif veya seçilen desteklenen web sekmesini CDP Page.reload ile yeniler. İsteğe bağlı ignore_cache cache'i bu reload için atlar ve aktif observation session'ını korur. Use after:{snapshot:\"full\"} (optionally wait_for:semantic_ready) to inspect the exact returned tab without another tool call. Observation failures never replay navigation.",
         inputSchema: {
             ignore_cache: z.boolean().default(false),
             tab_id: optionalTabId(),
+            after: navigationAfterSchema(),
         },
         annotations: { title: "Equinox Browser yenile", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    }, async ({ ignore_cache = false, tab_id }) => {
+    }, async ({ ignore_cache = false, tab_id, after }) => {
         try {
+            const afterArgs = mapNavigationAfter(after);
             return await withMutationLocks(["browser:user"], async () => {
                 await requireCapabilityVersion("navigation", 1, "Browser reload için Equinox Browser uzantısının güncel sürümü gerekiyor.");
-                const result = await bridge.call("reload", { tabId: tab_id, ignoreCache: ignore_cache });
+                const callOptions = await navigationCallOptions(afterArgs);
+                const result = await bridge.call("reload", { tabId: tab_id, ignoreCache: ignore_cache }, callOptions);
                 const version = Number(result?.navigationVersion);
                 if (!Number.isFinite(version) || version < 1) {
                     throw new Error("Browser reload için Equinox Browser uzantısının güncel sürümü gerekiyor.");
                 }
-                return jsonText(canonicalTabMetadata(result));
+                return jsonText(await followNavigation(canonicalTabMetadata(result), afterArgs, callOptions, tab_id));
             });
         }
         catch (error) {
-            return errorResult(error);
+            return navigationError(error, tab_id);
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_emulate", {
@@ -572,11 +767,12 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_new_tab", {
-        description: "Equinox Browser context'inde yeni Chrome sekmesi oluşturur. URL verilmezse Chrome New Tab açılır. Sonuç yeni tabId/windowId bilgisini döndürür; mevcut sekmeyi yeniden kullanmaz.",
+        description: "Equinox Browser context'inde yeni Chrome sekmesi oluşturur. URL verilmezse Chrome New Tab açılır. Sonuç yeni tabId/windowId bilgisini döndürür; mevcut sekmeyi yeniden kullanmaz. Use after:{snapshot:\"full\"} (optionally wait_for:semantic_ready) to inspect the exact returned tab without another tool call. Observation failures never replay navigation.",
         inputSchema: {
             url: z.string().min(1).max(4_000).optional()
                 .describe("İsteğe bağlı http(s) URL; verilmezse chrome://newtab/"),
             active: z.boolean().default(true).describe("Yeni sekmeyi aktif hale getir"),
+            after: navigationAfterSchema(),
         },
         annotations: {
             title: "Equinox Browser yeni sekme",
@@ -585,24 +781,27 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             idempotentHint: false,
             openWorldHint: true,
         },
-    }, async ({ url, active = true }) => {
+    }, async ({ url, active = true, after }) => {
         try {
+            const afterArgs = mapNavigationAfter(after);
             return await withMutationLocks(["browser:user"], async () => {
+                const callOptions = await navigationCallOptions(afterArgs);
                 const result = await bridge.call("tabs.create", {
                     url: url || "chrome://newtab/",
                     active,
-                });
-                return jsonText(canonicalTabMetadata(result));
+                }, callOptions);
+                return jsonText(await followNavigation(canonicalTabMetadata(result), afterArgs, callOptions));
             });
         }
         catch (error) {
-            return errorResult(error);
+            return navigationError(error);
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_back", {
-        description: "Aktif veya seçilen Chrome sekmesini kendi geçmişinde bir adım geri götürür. Navigation v2 commit/URL/document-generation değişimini bounded şekilde bekler ve settle olmuş final tab metadata'sını döndürür; doğrulama timeout olursa navigationCommitted/navigationTimedOut/metadataSettled alanları bunu açıkça belirtir. Context'ler arasında fallback yapmaz.",
+        description: "Aktif veya seçilen Chrome sekmesini kendi geçmişinde bir adım geri götürür. Navigation v2 commit/URL/document-generation değişimini bounded şekilde bekler ve settle olmuş final tab metadata'sını döndürür; doğrulama timeout olursa navigationCommitted/navigationTimedOut/metadataSettled alanları bunu açıkça belirtir. Context'ler arasında fallback yapmaz. Use after:{snapshot:\"full\"} (optionally wait_for:semantic_ready) to inspect the exact returned tab without another tool call. Observation failures never replay navigation.",
         inputSchema: {
             tab_id: optionalTabId(),
+            after: navigationAfterSchema(),
         },
         annotations: {
             title: "Equinox Browser geri",
@@ -611,23 +810,26 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             idempotentHint: false,
             openWorldHint: true,
         },
-    }, async ({ tab_id }) => {
+    }, async ({ tab_id, after }) => {
         try {
+            const afterArgs = mapNavigationAfter(after);
             return await withMutationLocks(["browser:user"], async () => {
                 await requireCapabilityVersion("navigation", 2, "Committed history metadata için Equinox Browser uzantısının navigation v2 desteği gerekiyor.");
-                const result = await bridge.call("history.back", { tabId: tab_id });
+                const callOptions = await navigationCallOptions(afterArgs);
+                const result = await bridge.call("history.back", { tabId: tab_id }, callOptions);
                 requireFeatureVersion(result, "navigationVersion", 2, "Committed history metadata için Equinox Browser uzantısının navigation v2 desteği gerekiyor.");
-                return jsonText(canonicalTabMetadata(result));
+                return jsonText(await followNavigation(canonicalTabMetadata(result), afterArgs, callOptions, tab_id));
             });
         }
         catch (error) {
-            return errorResult(error);
+            return navigationError(error, tab_id);
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_forward", {
-        description: "Aktif veya seçilen Chrome sekmesini kendi geçmişinde bir adım ileri götürür. Navigation v2 commit/URL/document-generation değişimini bounded şekilde bekler ve settle olmuş final tab metadata'sını döndürür; doğrulama timeout olursa navigationCommitted/navigationTimedOut/metadataSettled alanları bunu açıkça belirtir. Context'ler arasında fallback yapmaz.",
+        description: "Aktif veya seçilen Chrome sekmesini kendi geçmişinde bir adım ileri götürür. Navigation v2 commit/URL/document-generation değişimini bounded şekilde bekler ve settle olmuş final tab metadata'sını döndürür; doğrulama timeout olursa navigationCommitted/navigationTimedOut/metadataSettled alanları bunu açıkça belirtir. Context'ler arasında fallback yapmaz. Use after:{snapshot:\"full\"} (optionally wait_for:semantic_ready) to inspect the exact returned tab without another tool call. Observation failures never replay navigation.",
         inputSchema: {
             tab_id: optionalTabId(),
+            after: navigationAfterSchema(),
         },
         annotations: {
             title: "Equinox Browser ileri",
@@ -636,17 +838,19 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             idempotentHint: false,
             openWorldHint: true,
         },
-    }, async ({ tab_id }) => {
+    }, async ({ tab_id, after }) => {
         try {
+            const afterArgs = mapNavigationAfter(after);
             return await withMutationLocks(["browser:user"], async () => {
                 await requireCapabilityVersion("navigation", 2, "Committed history metadata için Equinox Browser uzantısının navigation v2 desteği gerekiyor.");
-                const result = await bridge.call("history.forward", { tabId: tab_id });
+                const callOptions = await navigationCallOptions(afterArgs);
+                const result = await bridge.call("history.forward", { tabId: tab_id }, callOptions);
                 requireFeatureVersion(result, "navigationVersion", 2, "Committed history metadata için Equinox Browser uzantısının navigation v2 desteği gerekiyor.");
-                return jsonText(canonicalTabMetadata(result));
+                return jsonText(await followNavigation(canonicalTabMetadata(result), afterArgs, callOptions, tab_id));
             });
         }
         catch (error) {
-            return errorResult(error);
+            return navigationError(error, tab_id);
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_snapshot", {
@@ -677,7 +881,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             since_snapshot_id: z.string().min(1).max(240).optional()
                 .describe("Aynı sekmedeki bounded snapshot geçmişinden base id; aynı filtrelerle delta snapshot üretir"),
             output: z.enum(["compact", "structured", "text", "both"]).default("compact")
-                .describe("Model çıktısı biçimi. compact varsayılanı duplicate structured veriyi taşımadan @ref metnini ve gerekli metadata'yı döndürür."),
+                .describe("Model çıktısı biçimi. compact varsayılanı duplicate structured veriyi taşımadan @ref metnini ve gerekli metadata'yı döndürür; mainFrameImplicit=true ise etiketsiz satırlar snapshot.mainFrameId içindedir. Child-frame etiketleri korunur."),
         },
         annotations: {
             title: "Equinox Browser snapshot",
@@ -708,23 +912,10 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                 ...(since_snapshot_id ? { sinceSnapshotId: since_snapshot_id } : {}),
                 output,
             };
-            let result = await bridge.call("snapshot", snapshotArgs);
-            requireFeatureVersion(result, "snapshotVersion", 9, "Opt-in privacy destekli frame-aware stateful snapshot output için Equinox Browser Snapshot v9 desteği gerekiyor.");
             const effectiveMode = mode || (include_readable === false ? "interactive" : "balanced");
             const pdfReadableRequested = (effectiveMode !== "interactive" && scope === "document" && !root_ref && !roles?.length && !query &&
                 !main_frame_only && !frame_id && !since_snapshot_id);
-            if (pdfReadableRequested && result?.pageKind === "chrome-pdf-viewer" && !result?.deltaOnly) {
-                await requireCapabilityVersion("pdfContent", 1, "Readable PDF content için Equinox Browser pdfContent v1 desteği gerekiyor.");
-                const pdfPayload = await bridge.call("pdf.data", { tabId: result?.tab?.id ?? tab_id }, { timeoutMs: 45_000 });
-                requireFeatureVersion(pdfPayload, "pdfContentVersion", 1, "Readable PDF content için Equinox Browser pdfContent v1 desteği gerekiyor.");
-                const pdfBuffer = decodeBrowserPdfData(pdfPayload);
-                const remainingNodes = Math.max(1, max_nodes - (Number(result?.elementCount) || 0));
-                const parsedPdf = await extractPdfText(pdfBuffer, {
-                    maxPages: Math.min(MAX_BROWSER_PDF_TEXT_PAGES, remainingNodes),
-                    maxChars: MAX_BROWSER_PDF_TEXT_CHARS,
-                });
-                result = augmentSnapshotWithPdfText(result, parsedPdf, max_nodes);
-            }
+            const result = await captureSnapshot(snapshotArgs, pdfReadableRequested, max_nodes);
             const snapshotVersion = Number(result?.snapshotVersion);
             if (advancedRequested && (!Number.isFinite(snapshotVersion) || snapshotVersion < 2)) {
                 throw new Error("Bu Snapshot v2 filtresi için Equinox Browser uzantısının güncel sürümü gerekiyor. Uzantı güncellendikten sonra tekrar deneyin.");
@@ -746,9 +937,10 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_screenshot", {
-        description: "Seçilen web sekmesinin PNG screenshot'ını first-party Equinox Browser ile CSS-pixel 1x ölçekte alır ve workspace altındaki runtime-owned ephemeral storage'a kaydeder. Varsayılan viewport, full_page, geçerli snapshot ref'i veya page-coordinate clip seçilebilir. Artifact'lar 1 saat retention ve 256 MB / 24 capture hard quota ile otomatik temizlenir.",
+        description: "Seçilen web sekmesinin PNG screenshot'ını first-party Equinox Browser ile CSS-pixel 1x ölçekte alır ve workspace altındaki runtime-owned ephemeral storage'a kaydeder. Varsayılan viewport, full_page, geçerli snapshot ref'i veya page-coordinate clip seçilebilir. Artifact'lar 1 saat retention ve 256 MB / 24 capture hard quota ile otomatik temizlenir. Pass inline:true to see the screenshot directly as a bounded MCP image in the same call; named or unnamed metadata-only captures remain available.",
         inputSchema: {
-            name: z.string().regex(SCREENSHOT_NAME_PATTERN).describe("Çıktı dosya adı; .png eklenir"),
+            name: z.string().regex(SCREENSHOT_NAME_PATTERN).default("screenshot").describe("İsteğe bağlı çıktı dosya adı; .png eklenir"),
+            inline: z.boolean().default(false).describe("Return the validated PNG as MCP image content in the same call when within the inline budget. The normal bounded artifact receipt is always preserved."),
             collection: z.string().regex(SCREENSHOT_NAME_PATTERN).default("captures"),
             full_page: z.boolean().default(false),
             ref: z.string().regex(/^@[ec]\d+$/).optional()
@@ -770,7 +962,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             idempotentHint: false,
             openWorldHint: true,
         },
-    }, async ({ name, collection, full_page = false, ref, clip, annotate_refs = false, tab_id }) => {
+    }, async ({ name = "screenshot", collection = "captures", inline = false, full_page = false, ref, clip, annotate_refs = false, tab_id }) => {
         try {
             validateScreenshotName(name, "Screenshot adı");
             validateScreenshotName(collection, "Screenshot koleksiyonu");
@@ -805,7 +997,8 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                 const createdAtMs = Date.now();
                 const sha256 = createHash("sha256").update(buffer).digest("hex");
                 const cleanupAfter = await pruneScreenshotStorage(screenshotRoot, createdAtMs);
-                return jsonText({
+                const inlineIncluded = inline && buffer.length <= MAX_INLINE_SCREENSHOT_BYTES && png.width * png.height <= MAX_INLINE_SCREENSHOT_PIXELS;
+                const receipt = jsonText({
                     ...captureMetadata,
                     project: screenshotProjectId,
                     storage: "ephemeral",
@@ -816,6 +1009,9 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     height: png.height,
                     retentionMinutes: SCREENSHOT_RETENTION_MS / 60_000,
                     expiresAt: new Date(createdAtMs + SCREENSHOT_RETENTION_MS).toISOString(),
+                    ...(inline ? { inlineImage: inlineIncluded ? { included: true } : { included: false,
+                            reason: "inline_image_budget_exceeded", maxBytes: MAX_INLINE_SCREENSHOT_BYTES, maxPixels: MAX_INLINE_SCREENSHOT_PIXELS,
+                            next: "Use the saved artifact or request a smaller clip/viewport capture." } } : {}),
                     storageQuota: {
                         maxBytes: SCREENSHOT_MAX_TOTAL_BYTES,
                         maxCaptures: SCREENSHOT_MAX_CAPTURE_DIRS,
@@ -826,6 +1022,9 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                         unmeasuredRemovedCaptures: cleanupBefore.unmeasuredRemovedCaptures + cleanupAfter.unmeasuredRemovedCaptures,
                     },
                 });
+                if (!inlineIncluded)
+                    return receipt;
+                return { ...receipt, content: [...receipt.content, { type: "image", data: buffer.toString("base64"), mimeType: "image/png" }] };
             });
         }
         catch (error) {
@@ -1419,6 +1618,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             ref: z.string().regex(/^@e\d+$/).describe("Snapshot referansı"),
             value: z.string().max(100_000).describe("Yazılacak değer"),
             submit: z.enum(["Enter"]).optional().describe("Doldurma ile aynı focused session içinde atomik Enter submit"),
+            value_output: z.enum(["compact", "full"]).default("compact").describe("Long editable values are summarized in compact receipts; full restores the original returned value. The browser input is unchanged."),
             after: boundedAfterSchema(),
             tab_id: optionalTabId(),
         },
@@ -1429,7 +1629,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             idempotentHint: false,
             openWorldHint: true,
         },
-    }, async ({ ref, value, submit, after, tab_id }) => {
+    }, async ({ ref, value, submit, value_output = "compact", after, tab_id }) => {
         try {
             const afterArgs = mapBoundedAfter(after);
             return await withMutationLocks(["browser:user"], async () => {
@@ -1449,7 +1649,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                 if (afterArgs) {
                     requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Fill after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
                 }
-                return jsonText(result);
+                return jsonText(compactEditableReceipt(result, value_output, value));
             });
         }
         catch (error) {
@@ -1509,11 +1709,12 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             delay_ms: z.number().int().min(0).max(200).default(0)
                 .describe("Sequential key event'ler arasındaki bounded gecikme"),
             submit: z.enum(["Enter"]).optional().describe("Yazma ile aynı focused session içinde atomik Enter submit"),
+            value_output: z.enum(["compact", "full"]).default("compact").describe("Long editable values are summarized in compact receipts; full restores the original returned value. The browser input is unchanged."),
             after: boundedAfterSchema(),
             tab_id: optionalTabId(),
         },
         annotations: { title: "Equinox Browser metin yaz", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    }, async ({ ref, text, delay_ms = 0, submit, after, tab_id }) => {
+    }, async ({ ref, text, delay_ms = 0, submit, value_output = "compact", after, tab_id }) => {
         try {
             const afterArgs = mapBoundedAfter(after);
             return await withMutationLocks(["browser:user"], async () => {
@@ -1535,7 +1736,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                 if (afterArgs) {
                     requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Type text after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
                 }
-                return jsonText(result);
+                return jsonText(compactEditableReceipt(result, value_output));
             });
         }
         catch (error) {

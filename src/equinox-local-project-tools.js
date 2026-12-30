@@ -1,8 +1,11 @@
+import * as z from "zod/v4";
 import { prepareReadOnlyGit } from "./workspace-review.js";
 export function registerProjectDiscoveryTools({ registerTextTool, projectIds, projectDefinitions, fileRootIds, fileRootDefinitions, fullFileAccess, defaultProject, resolveProjectContext, resolveFileRootContext, execFileImpl, fsImpl, gitEnv, gitPath, textResult } = {}) {
     registerTextTool("list_projects", {
-        description: "Equinox Local için yapılandırılmış proje/kök kısayollarını ve etkin Agent Access dosya modunu listeler. Full modda home veya erişilebilir mutlak klasör yolu ayrıca doğrudan kullanılabilir.",
-        inputSchema: {},
+        description: "List configured project and file-root shortcuts and the current Agent Access file mode. Compact validates each root and returns IDs/paths without Git subprocesses. Full also checks Git branch, changes and remote; use project_context for one project's current context. Full Agent Access also allows home and accessible absolute directory paths.",
+        inputSchema: {
+            detail: z.enum(["compact", "full"]).default("full").describe("Compact root inventory; full additionally inspects repository Git status."),
+        },
         annotations: {
             title: "Proje ve erişim köklerini listele",
             readOnlyHint: true,
@@ -10,13 +13,30 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
             idempotentHint: true,
             openWorldHint: false,
         },
-    }, async () => {
+    }, async ({ detail = "full" } = {}) => {
+        const compact = detail === "compact";
         const sections = [];
-        const executable = await gitPath();
+        const executable = compact ? null : await gitPath().catch(() => null);
         for (const projectId of projectIds) {
             const definition = projectDefinitions[projectId];
+            let context;
             try {
-                const context = await resolveProjectContext(projectId);
+                context = await resolveProjectContext(projectId);
+            }
+            catch (error) {
+                sections.push([
+                    `${projectId} — ${definition.name}`,
+                    `Kök: ${definition.root}`,
+                    "Durum: Kullanılamıyor",
+                    `Neden: ${error instanceof Error ? error.message : String(error)}`,
+                ].join("\n"));
+                continue;
+            }
+            if (compact) {
+                sections.push(`${projectId} — ${definition.name} | ${context.rootRealPath}`);
+                continue;
+            }
+            try {
                 if (!executable)
                     throw new Error("Git inspection is unavailable on this installation.");
                 const run = await prepareReadOnlyGit({ git: executable, root: context.rootRealPath, projectId, runtimeEnv: gitEnv, exec: execFileImpl, timeout: 15000, defaultMaxBuffer: 1024 * 1024 });
@@ -49,8 +69,8 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
             catch (error) {
                 sections.push([
                     `${projectId} — ${definition.name}`,
-                    `Kök: ${definition.root}`,
-                    "Durum: Kullanılamıyor",
+                    `Kök: ${context.rootRealPath}`,
+                    "Durum: Kök doğrulandı; Git durumu kullanılamıyor",
                     `Neden: ${error instanceof Error ? error.message : String(error)}`,
                 ].join("\n"));
             }
@@ -61,6 +81,10 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
             const definition = fileRootDefinitions[rootId];
             try {
                 const context = await resolveFileRootContext(rootId);
+                if (compact) {
+                    sections.push(`${rootId} — ${definition.name} | ${context.rootRealPath} (dosya kökü)`);
+                    continue;
+                }
                 sections.push([
                     `${rootId} — ${definition.name}`,
                     `Kök: ${context.rootRealPath}`,
@@ -76,6 +100,14 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
                     `Neden: ${error instanceof Error ? error.message : String(error)}`,
                 ].join("\n"));
             }
+        }
+        if (compact) {
+            return textResult([
+                `Dosya erişim modu: ${fullFileAccess ? "FULL" : "SELECTED"} | Varsayılan proje: ${defaultProject}`,
+                fullFileAccess ? "Yapılandırılmış kimlik, home veya erişilebilir mutlak klasör yolu kullanılabilir." : "Yalnız yapılandırılmış kök kimlikleri kullanılabilir.",
+                "Kullanılabilir kökler doğrulandı; Git durumuna bakılmadı. project_context ile tek projeyi incele veya detail:full kullan.",
+                ...sections,
+            ].join("\n"));
         }
         return textResult([
             `Dosya erişim modu: ${fullFileAccess ? "FULL" : "SELECTED"}`,

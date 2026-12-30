@@ -169,10 +169,16 @@ export function normalizeInvocationOutcome(result:unknown,operation:string,input
   if(body.length<980_000){try{const v=JSON.parse(body);if(v&&typeof v==="object"&&!Array.isArray(v))payload=v;}catch{}}
   const browser=operation.startsWith("browser.");
   const terminal=operation==="runtime.terminal_exec"||operation==="runtime.process_wait";
+  const processStart=operation==="runtime.process_start";
+  const pty=operation==="runtime.terminal_start"||operation==="runtime.terminal_write";
   if(operation==="desktop_call"&&/^\[postcondition satisfied; action receipt ambiguous\]/u.test(body)){
     info={state:"partial",next:"Requested state was observed; original action receipt remains ambiguous. Do not replay the action."};
-  }else if(operation==="desktop_call"&&/^\[ambiguous\]/u.test(body)){
+  }else if(operation==="desktop_call"&&/^(?:\[ambiguous\]|Native action outcome may be uncertain:)/u.test(body)){
+    // Both desktop backends explicitly identify dispatched-but-uncertain
+    // actions. Ordinary validation/refusal errors stay reported failures.
     info={state:"uncertain",next:"Observe the exact target before retrying; do not replay the action."};
+  }else if(operation==="desktop_call"&&/^Window focus completed, but the subsequent capture was unavailable\./u.test(body)){
+    info={state:"partial",next:"Focus completed; observe the exact window without repeating focus."};
   }else if(value.isError===true){
     // A transport timeout does not prove a dispatched mutation failed.
     const uncertain=browser&&/^Hata: Equinox Browser command timed out: /u.test(body)&&operation!=="browser.tabs";
@@ -190,22 +196,38 @@ export function normalizeInvocationOutcome(result:unknown,operation:string,input
       }
     }else if(payload.primaryActionSucceeded===true){
       info=payload.after?.ok===false?{state:"partial",next:"The primary action succeeded; only repeat the failed observation, not the action."}:{state:"action_completed"};
+    }else if((operation==="browser.fill"||operation==="browser.type_text")&&payload.primaryActionSucceeded===undefined&&
+      Number.isSafeInteger(payload.inputVersion)&&payload.inputVersion>0&&Number.isSafeInteger(payload.compoundActionVersion)&&payload.compoundActionVersion>0&&
+      Number.isSafeInteger(payload.tabId)&&payload.tabId>0&&typeof payload.ref==="string"&&/^@e[0-9]+$/u.test(payload.ref)&&payload.after?.ok===false){
+      // The extension returns this editable input receipt only after its
+      // input dispatch. A failed observation is not a failed input and is
+      // not evidence of successful submission or final page state.
+      info={state:"partial",next:"Input receipt returned; follow-up observation failed. Observe the same tab; do not repeat input or submission blindly."};
     }
   }
   if(!info&&payload){
     if(payload.autoContinue?.status==="check_saved_state")info={state:"partial",next:"Checkpoint saved; inspect task_read before arming again."};
-    else if(payload.status==="ambiguous"||payload.status==="uncertain")info={state:"uncertain",next:"Verify the existing result before repeating any mutation."};
-    else if(terminal&&payload.completed===false&&payload.ok!==false)info={state:"in_progress",next:"Use process_wait or process_logs for the existing process; preserve its ID in the checkpoint."};
+    else if(payload.status==="ambiguous"||payload.status==="uncertain")info={state:"uncertain",
+      ...((terminal||processStart)&&typeof payload.next==="string"&&payload.next.trim()?{}:{next:"Verify the existing result before repeating any mutation."})};
+    else if(pty&&payload.after?.ok===false&&(payload.writeSucceeded===true||payload.startSucceeded===true))
+      info={state:"partial",...(typeof payload.after.next==="string"&&payload.after.next.trim()?{}:{next:"The action succeeded; read the existing session, do not replay the action."})};
+    else if(terminal&&payload.completed===false&&payload.ok!==false)info={state:"in_progress",
+      ...(typeof payload.next==="string"&&payload.next.trim()?{}:{next:"Use process_wait or process_logs for the existing process; preserve its ID in the checkpoint."})};
     else if(terminal&&payload.completed===true){
       const exit=payload.exitCode??payload.process?.exitCode;
       const failed=payload.ok===false||(typeof exit==="number"&&exit!==0)||Boolean(payload.signal??payload.process?.signal)||Boolean(payload.spawnError??payload.process?.spawnError);
       const retained=payload.outputRef?.processId??payload.process?.processId;
+      // A confirmed zero exit already says the command completed; a second
+      // success marker only repeats it. Keep failure/partial/uncertain state
+      // and the existing explicit guidance on safe recovery.
+      const inputDetail=input as {detail?:unknown;arguments?:{detail?:unknown}}|null;
+      if(!failed&&exit===0&&(inputDetail?.arguments?.detail??inputDetail?.detail)!=="full")return {result,outcome:"returned"};
       info=failed?{state:"reported_failure",next:
-        "Inspect the existing stdout/stderr"+(retained?" (process_logs can recover retained output)":"")+
+        "Inspect stdout/stderr"+(retained?" (process_logs recovers retained output)":"")+
         (payload.spawnError??payload.process?.spawnError
-          ?"; inspect the spawn error and verify the executable/shell and working directory."
-          :"; a nonzero exit code is the command result, not proof of an Equinox Local transport failure.")+
-        " Check the intended files/state before retrying. If a command or library is missing, inspect the installed environment and choose a supported alternative."}:{state:"action_completed"};
+          ?"; verify executable, shell and cwd."
+          :"; nonzero exit is the command result, not proof of transport failure.")+
+        " Check actual state and installed commands/libraries before retrying."}:{state:"action_completed"};
     }
     else if(payload.ok===false||payload.primaryActionSucceeded===false||payload.status==="failed")info={state:"reported_failure"};
   }
@@ -295,9 +317,10 @@ function wrapAtMcpBoundary({
           const value=result as Record<string,unknown>,structured=value.structuredContent;
           const blocks=Array.isArray(value.content)?value.content:[];
           if(structured&&typeof structured==="object"&&Object.keys(structured).length===1&&
-            typeof (structured as {text?:unknown}).text==="string"&&blocks.length&&
-            blocks.every(block=>block?.type==="text"&&typeof block.text==="string")&&
-            blocks.map(block=>block.text).join("\n")===(structured as {text:string}).text){
+            typeof (structured as {text?:unknown}).text==="string"&&
+            blocks.some(block=>block?.type==="text"&&typeof block.text==="string")&&
+            blocks.filter(block=>block?.type==="text"&&typeof block.text==="string")
+              .map(block=>block.text).join("\n")===(structured as {text:string}).text){
             const {structuredContent:_,...rest}=value;result=rest;
           }
         }

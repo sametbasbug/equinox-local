@@ -181,15 +181,15 @@ function clampWaitMs(waitMs: unknown, remainingMs: number) {
 function noticeFor({ stage, cutoffMinutes, warningMinutes,checkpointMinutes,elapsedMs, remainingMs, source, firstNotice }: BudgetNoticeOptions): string | null {
   const elapsedMin = Math.max(0, elapsedMs / 60_000);
   const remainingMin = Math.max(0, remainingMs / 60_000);
-  if (firstNotice) {
-    const origin = source === "native" ? "when this native Assistant tab first observed ChatGPT generation"
-      : source === "browser" ? "when Equinox Browser first observed ChatGPT generation (independent of the first Local tool call)"
-      : "from the first Equinox Local use (fallback mode)";
-    return `[Equinox Local · Turn Budget] This assistant turn has a ${cutoffMinutes}-minute safety cutoff starting ${origin}. At elapsed minute ${warningMinutes}, avoid new long work; at ${checkpointMinutes}, prepare checkpoint; by ${cutoffMinutes}, prioritize final. For unfinished work, save task_checkpoint with auto_continue=true and send a normal final response.`;
+  const timing=source==="fallback"?" (shared fallback estimate, not an identified turn)":"";
+  const prefix="[Equinox Local · Turn Budget] ";
+  if(firstNotice){
+    const origin=source==="native"?"observed native generation":source==="browser"?"observed browser generation":"first uncorrelated tool use";
+    return `${prefix}${cutoffMinutes}m local safety budget from ${origin}${timing}. At ${warningMinutes}m avoid new long work; ${checkpointMinutes}m checkpoint; ${cutoffMinutes}m final. If unfinished: task_checkpoint(auto_continue=true), then normal final.`;
   }
-  if (stage === "checkpoint") return `[Equinox Local · Turn Budget] About ${remainingMin.toFixed(1)} minutes remain before the ${cutoffMinutes}-minute safety cutoff. Avoid starting new long work. Finish the current bounded step; keep any running process ID for the next checkpoint.`;
-  if (stage === "finalize") return `[Equinox Local · Turn Budget] CHECKPOINT WINDOW: about ${remainingMin.toFixed(1)} minutes remain before the ${cutoffMinutes}-minute safety cutoff (${elapsedMin.toFixed(1)}m elapsed). Prepare and save the current safe checkpoint now. Preserve active process IDs; if work remains, arm auto_continue and send a normal final response. Avoid long tool waits.`;
-  if (stage === "overdue") return `[Equinox Local · Turn Budget] SAFETY CUTOFF REACHED (${cutoffMinutes}m). Do not start or continue substantial work. Persist task_checkpoint with auto_continue=true if needed, then send the user a normal final response immediately.`;
+  if(stage==="checkpoint")return `${prefix}About ${remainingMin.toFixed(1)}m remain${timing}. Finish the bounded step; avoid new long work; retain active process IDs.`;
+  if(stage==="finalize")return `${prefix}CHECKPOINT WINDOW: ${remainingMin.toFixed(1)}m remain (${elapsedMin.toFixed(1)}m elapsed)${timing}. Save safe state and process IDs; if unfinished arm auto_continue and send a normal final. Avoid long waits.`;
+  if(stage==="overdue")return `${prefix}SAFETY CUTOFF REACHED (${cutoffMinutes}m)${timing}. Stop substantial work, save task_checkpoint(auto_continue=true) if needed, then send a normal final immediately.`;
   return null;
 }
 
