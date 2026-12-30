@@ -53,7 +53,6 @@ export const CAPABILITY_DOMAIN_NAMES = Object.freeze([
     ...Object.keys(EXTERNAL_CAPABILITY_DOMAINS),
 ]);
 const RETIRED_TERMINAL_FIRST_OPERATION_NAMES = new Set([
-    "apply_patch",
     "copy_between_projects",
     "create_directory",
     "create_file",
