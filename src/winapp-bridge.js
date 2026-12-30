@@ -375,10 +375,15 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
         cachedBinary ??= await resolveBinaryImpl(baseEnvironment, { fsImpl });
         return cachedBinary;
     }
-    async function run(args, { timeoutMs = DEFAULT_TIMEOUT_MS, workflowId = null } = {}) {
+    async function run(args, { timeoutMs = DEFAULT_TIMEOUT_MS, workflowId = null, onAttempt } = {}) {
         const executable = await binary();
         try {
-            const result = await execFileImpl(executable, args, { env: buildSafeWinappEnvironment(baseEnvironment, workflowId), timeout: timeoutMs, maxBuffer: MAX_RESULT_BYTES, windowsHide: true });
+            const options = { env: buildSafeWinappEnvironment(baseEnvironment, workflowId), timeout: timeoutMs, maxBuffer: MAX_RESULT_BYTES, windowsHide: true };
+            // Resolving the pinned executable and building the bounded invocation
+            // are preflight. After the actual transport is attempted we cannot
+            // infer from a lost receipt whether its native side effects occurred.
+            onAttempt?.();
+            const result = await execFileImpl(executable, args, options);
             if (Buffer.byteLength(result.stdout ?? "", "utf8") > MAX_RESULT_BYTES || Buffer.byteLength(result.stderr ?? "", "utf8") > MAX_RESULT_BYTES)
                 throw new Error("Microsoft winapp output exceeded the bounded result limit.");
             return result;
@@ -555,9 +560,11 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                 await fsImpl.mkdir(directory, { recursive: true });
                 screenshotOutput = path.win32.join(directory, `capture-${Date.now()}-${randomUUID()}.png`);
             }
+            let screenshotAttempted = false;
             try {
                 const timeoutMs = toolName === "wait_for" ? Math.min(MAX_WAIT_MS + 5_000, (args.timeout_ms ?? 10_000) + 5_000) : DEFAULT_TIMEOUT_MS;
-                const result = await run(commandArgs(toolName, args, { screenshotOutput }), { timeoutMs, workflowId: args.workflow_id ?? null });
+                const result = await run(commandArgs(toolName, args, { screenshotOutput }), { timeoutMs, workflowId: args.workflow_id ?? null,
+                    ...(toolName === "screenshot" ? { onAttempt: () => { screenshotAttempted = true; } } : {}) });
                 const raw = String(result.stdout ?? "").trim();
                 let parsed;
                 try {
@@ -575,6 +582,14 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                     return { ...image, content: [...image.content, { type: "text", text: screenshotScope(parsed, args) }] };
                 }
                 return { content: [{ type: "text", text: JSON.stringify(parsed, null, 2) }] };
+            }
+            catch (error) {
+                if (toolName !== "screenshot" || !screenshotAttempted)
+                    throw error;
+                // Native screenshot may restore or activate the window even when
+                // requested without focus. A lost JSON/PNG receipt is not evidence
+                // that those effects did not occur. Never retry or capture elsewhere.
+                return { isError: true, content: [{ type: "text", text: "Native action outcome may be uncertain: screenshot invocation was attempted, but a verified image receipt is unavailable. The target may have been restored or foregrounded. Inspect the exact current target before deciding whether to request another screenshot; do not replay blindly. " + boundedError(error).slice(0, 1500) }] };
             }
             finally {
                 if (screenshotOutput)
