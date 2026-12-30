@@ -5,6 +5,8 @@
     "moduleResolution": "Bundler",
     "moduleDetection": "legacy",
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "exactOptionalPropertyTypes": true,
     "noUncheckedIndexedAccess": true,
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
