@@ -6,6 +6,7 @@ import {createWorkspaceReview} from "./workspace-review.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { recordMcpRegistrations, startMcpHttpIngress, MCP_HTTP_TOKEN_ENV } from "./mcp-http-ingress.js";
+import { createMcpLatencyMetrics } from "./mcp-latency-metrics.js";
 import * as z from "zod/v4";
 
 import fs from "node:fs/promises";
@@ -922,6 +923,7 @@ const agentControl =
   });
 
 const capabilityRegistry:RuntimeBoundary = createCapabilityRegistry();
+const mcpLatencyMetrics=createMcpLatencyMetrics();
 // Live calls are transient, owned by the replay-guard execution, and contain
 // only canonical registered names. No argument, command line, or result data.
 const liveInvocations=new Map<number,{tool:string;operation:string;startedAt:number}>();
@@ -969,6 +971,7 @@ const toolRegistrar:RuntimeBoundary = createEquinoxLocalToolRegistrar({
   },
   authorizeMcpInvocation:authorizeAgentInvocation,
   onInvocationStart: beginLiveInvocation,
+  onInvocationTiming: mcpLatencyMetrics.recordExecution,
   onInvocation: (metric:RuntimeBoundary) => runtimeObservability.record({
     component:"harness",type:"harness.invocation",severity:"info",status:metric.outcome,
     message:"MCP invocation measurement",details:{...metric,
@@ -3983,12 +3986,14 @@ registerTextTool("task_recovery_history",{
 },async({task_id,limit}:RuntimeBoundary)=>textResult(JSON.stringify(await getTaskRecoveryHistory(task_id,limit))),{projectAware:false,capabilityDomain:"runtime"});
 
 registerTextTool("harness_metrics",{
-  description:"Read bounded local MCP execution metrics, response payload bytes, replay suppression, continuation events and completed task duration. Optional task_id filters exact observed task associations; unknown or ambiguous calls remain global. Not authenticated caller identity or model tokens.",
-  inputSchema:{window_minutes:z.number().int().min(1).max(10080).default(60),task_id:z.string().regex(/^task-[a-z0-9-]{6,80}$/u).optional()},
+  description:"Read bounded local MCP execution metrics, response payload bytes, replay suppression, continuation events and completed task duration. Optional task_id filters exact observed associations. include_latency:true (global only) adds ephemeral local stage timing, not hosted connector latency. Not authenticated caller identity or model tokens.",
+  inputSchema:{window_minutes:z.number().int().min(1).max(10080).default(60),task_id:z.string().regex(/^task-[a-z0-9-]{6,80}$/u).optional(),include_latency:z.boolean().default(false)},
   annotations:{title:"Harness analytics",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
-},async({window_minutes,task_id}:RuntimeBoundary)=>{
+},async({window_minutes,task_id,include_latency}:RuntimeBoundary)=>{
+  if(task_id&&include_latency)throw new Error("Local stage timings are global only; omit task_id.");
   if(task_id)await taskCapsuleStore.read(task_id);
-  return textResult(JSON.stringify(await getHarnessAnalytics(window_minutes,task_id)));
+  const analytics=await getHarnessAnalytics(window_minutes,task_id);
+  return textResult(JSON.stringify(include_latency?{...analytics,localLatency:mcpLatencyMetrics.summarize(window_minutes*60_000)}:analytics));
 },{projectAware:false});
 
 registerSystemDoctorTool({
@@ -4349,7 +4354,7 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
           severity:legacyProbe?"info":"warn",status:issue.status,
           message:legacyProbe?"Modern MCP discovery rejected; legacy initialization remains available":"Private HTTP MCP response did not complete normally",details:issue,
         });
-      });
+      },mcpLatencyMetrics.recordHttp);
       process.send({type:"equinox-mcp-http-ready",port:httpIngress.port});
     },
     shutdown: shutdownLocalResources,

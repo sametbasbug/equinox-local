@@ -2,6 +2,7 @@ import {createHash} from "node:crypto";
 import {z as schemaZ} from "zod/v4";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { providerRequestIdFromExtra } from "./native-request-correlation.js";
+import type { McpExecutionTiming } from "./mcp-latency-metrics.js";
 
 type ToolAnnotations = {
   readOnlyHint?: boolean;
@@ -60,6 +61,7 @@ type RegistrarDependencies = {
   extractTextContent: (result: unknown) => string;
   authorizeMcpInvocation?:(requestId:string|null,name:string,input:unknown,readOnly:boolean)=>Promise<void>;
   onInvocation?: (metric:InvocationMetric)=>unknown;
+  onInvocationTiming?: (timing:McpExecutionTiming)=>void;
   onInvocationStart?: (entry:Pick<InvocationMetric,"tool"|"operation">)=>void|(()=>void);
   resolveMetricOperation?: (name:string,input:unknown)=>string;
   resolveReplayReadOnly?: (name:string,input:unknown)=>boolean;
@@ -85,6 +87,7 @@ type McpBoundaryOptions = {
   authorizeMcpInvocation?: RegistrarDependencies["authorizeMcpInvocation"];
   errorResult:RegistrarDependencies["errorResult"];
   onInvocation?: RegistrarDependencies["onInvocation"];
+  onInvocationTiming?: RegistrarDependencies["onInvocationTiming"];
   onInvocationStart?: RegistrarDependencies["onInvocationStart"];
   resolveMetricOperation?: RegistrarDependencies["resolveMetricOperation"];
   resolveReplayReadOnly?: RegistrarDependencies["resolveReplayReadOnly"];
@@ -290,6 +293,7 @@ function wrapAtMcpBoundary({
   authorizeMcpInvocation,
   errorResult,
   onInvocation,
+  onInvocationTiming,
   onInvocationStart,
   resolveMetricOperation,
   resolveReplayReadOnly,
@@ -297,11 +301,13 @@ function wrapAtMcpBoundary({
 }: McpBoundaryOptions): InvocationHandler {
   if (!exposeToMcp) return handler;
   return async (...args: unknown[]) => {
+    const entered=performance.now();
     const providerRequestId=providerRequestIdFromExtra(args[1]);
     // Authorize the caller before replay/cache lookup and before any domain
     // gateway can dispatch a command, file mutation or external plugin.
     try{await authorizeMcpInvocation?.(providerRequestId,name,args[0],readOnly);}
     catch(error){return errorResult(error);}
+    const authorizedAt=performance.now();
     return mcpToolReplayGuard.run({
     toolName: name,
     input: args[0],
@@ -309,6 +315,7 @@ function wrapAtMcpBoundary({
     readOnly: readOnly || resolveReplayReadOnly?.(name,args[0]) === true,
     invoke: async () => invocationMetricContext.run({providerRequestId},async()=>{
       const started=performance.now();
+      let handlerStarted=started,handlerFinished=started;
       let outcome:InvocationMetric["outcome"]="uncertain";
       let payloadBytes:number|null=null;
       let recovered:RecoveryReceipt|undefined;
@@ -317,7 +324,10 @@ function wrapAtMcpBoundary({
       let finishLive:void|(()=>void)=undefined;
       try{finishLive=onInvocationStart?.({tool:name,operation});}catch{}
       try{
-        const raw=await handler(...args);
+        handlerStarted=performance.now();
+        let raw:unknown;
+        try{raw=await handler(...args);}
+        finally{handlerFinished=performance.now();}
         const normalized=normalizeInvocationOutcome(raw,operation,args[0]);
         let result=normalized.result;
         if(!hasOutputSchema&&result&&typeof result==="object"){
@@ -339,13 +349,25 @@ function wrapAtMcpBoundary({
         outcome="reported_failure";
         throw error;
       }finally{
+        const receiptStarted=performance.now();
         try{
           await onInvocation?.({tool:name,operation,
-            durationMs:Math.max(0,Math.round(performance.now()-started)),payloadBytes,outcome,
+            durationMs:Math.max(0,Math.round(receiptStarted-started)),payloadBytes,outcome,
             ...(invocationMetricContext.getStore()?.observedTaskId?{observedTaskId:invocationMetricContext.getStore()!.observedTaskId!}:{}),
             ...(recovered?{recoveryReceipt:recovered}:{})});
         }catch{/* observability cannot break an owned invocation */}
-        finally{try{if(typeof finishLive==="function")finishLive();}catch{}}
+        finally{
+          const finished=performance.now();
+          try{onInvocationTiming?.({
+            authorizationMs:Math.max(0,authorizedAt-entered),
+            admissionMs:Math.max(0,handlerStarted-authorizedAt),
+            handlerMs:Math.max(0,handlerFinished-handlerStarted),
+            responsePreparationMs:Math.max(0,receiptStarted-handlerFinished),
+            receiptPersistenceMs:Math.max(0,finished-receiptStarted),
+            totalMs:Math.max(0,finished-entered),
+          });}catch{/* Ephemeral timing never changes an execution receipt. */}
+          try{if(typeof finishLive==="function")finishLive();}catch{}
+        }
       }
     }),
     });
@@ -371,6 +393,7 @@ export function createEquinoxLocalToolRegistrar({
   extractTextContent,
   authorizeMcpInvocation,
   onInvocation,
+  onInvocationTiming,
   onInvocationStart,
   resolveMetricOperation,
   resolveReplayReadOnly,
@@ -521,6 +544,7 @@ export function createEquinoxLocalToolRegistrar({
       authorizeMcpInvocation,
       errorResult,
       onInvocation,
+      onInvocationTiming,
       onInvocationStart,
       resolveMetricOperation,
       resolveReplayReadOnly,
@@ -567,6 +591,7 @@ export function createEquinoxLocalToolRegistrar({
       authorizeMcpInvocation,
       errorResult,
       onInvocation,
+      onInvocationTiming,
       onInvocationStart,
       resolveMetricOperation,
       resolveReplayReadOnly,
