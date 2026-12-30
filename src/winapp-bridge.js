@@ -298,19 +298,18 @@ function desktopPowerShellArgs(mode, args = {}) {
     ];
 }
 async function managedScreenshotResult(filePath, parsed, fsImpl) {
-    // Bind the preflight pathname, descriptor and final bytes to one file.
-    // Windows may follow a replaced path at open; checking the identity
-    // against lstat avoids importing that unrelated file. Read at most the
-    // admitted byte count plus one even if a file grows during capture.
-    const expected = await fsImpl.lstat(filePath);
-    if (!expected.isFile() || expected.isSymbolicLink())
-        throw new Error("Microsoft winapp screenshot output must be a regular PNG file.");
+    // Open once, then validate the descriptor against the current pathname
+    // before reading any image bytes. Windows may follow a symlink at open;
+    // reject a non-regular name or mismatched identity rather than importing
+    // that file. Read at most the admitted byte count plus one and recheck
+    // both the same descriptor and pathname after the read.
     const handle = await fsImpl.open(filePath, "r");
     try {
-        const before = await handle.stat();
-        if (!before.isFile() || before.dev !== expected.dev || before.ino !== expected.ino ||
-            before.size !== expected.size || before.mtimeMs !== expected.mtimeMs || before.ctimeMs !== expected.ctimeMs)
-            throw new Error("Microsoft winapp screenshot changed before image inspection.");
+        const before = await handle.stat(), named = await fsImpl.lstat(filePath);
+        if (!before.isFile() || !named.isFile() || named.isSymbolicLink() ||
+            (before.dev === 0 && before.ino === 0) || before.dev !== named.dev || before.ino !== named.ino ||
+            before.size !== named.size || before.mtimeMs !== named.mtimeMs || before.ctimeMs !== named.ctimeMs)
+            throw new Error("Microsoft winapp screenshot is not a stable regular file; image inspection refused.");
         if (before.size < 1 || before.size > MAX_IMAGE_VIEW_BYTES)
             throw new Error(`Microsoft winapp screenshot must be between 1 byte and ${MAX_IMAGE_VIEW_BYTES / 1024 / 1024} MB.`);
         const bytes = Buffer.alloc(before.size + 1);
