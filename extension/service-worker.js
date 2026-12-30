@@ -23,7 +23,7 @@ const POINTER_DRAG_VERSION = 1;
 const HTML5_DRAG_VERSION = 1;
 const WAIT_VERSION = 4;
 const LINK_EXTRACTION_VERSION = 1;
-const TABLE_EXTRACTION_VERSION = 1;
+const TABLE_EXTRACTION_VERSION = 2;
 const NAVIGATION_VERSION = 2;
 const EMULATION_VERSION = 1;
 const INPUT_VERSION = 3;
@@ -5797,26 +5797,158 @@ async function browserLinks({ tabId, query, scope = "document", maxLinks = 20 },
 }
 const AX_TABLE_ROLES = new Set(["table", "grid", "treegrid"]);
 const AX_CELL_ROLES = new Set(["cell", "gridcell", "rowheader", "columnheader"]);
-const SECRET_TABLE_LABEL = /\b(?:api[ _-]?(?:key|token)|(?:access|refresh|oauth|auth|session)[ _-]?(?:token|key|id|code)|password|passwd|secret|otp|(?:verification|security|recovery|activation)[ _-]?code|magic[ _-]?link)\b/iu;
+// Localized auth-code labels are shared with snapshot redaction. A fresh,
+// non-global expression keeps repeated cell/header checks stateless.
+const SECRET_TABLE_LABEL = new RegExp(String.raw `\b(?:api[ _-]?(?:key|token)|(?:access|refresh|oauth|auth|session)[ _-]?(?:token|key|id|code)|password|passwd|secret|otp|(?:verification|security|recovery|activation)[ _-]?code|magic[ _-]?link)\b` +
+    "|" + AUTH_CODE_LABEL_PATTERN.source, "iu");
+const SECRET_TABLE_ASSIGNMENT = new RegExp(`(?:${SECRET_TABLE_LABEL.source})\\s*[:=]\\s*[^\\s,;]+`, "giu");
+const AX_PRIVATE_TABLE_ROLES = new Set(["textbox", "searchbox", "spinbutton", "combobox", "textfield", "password", "passwordfield"]);
+function tablePrivateAxNode(node) {
+    if (AX_PRIVATE_TABLE_ROLES.has(String(node.role?.value || "").toLowerCase()))
+        return true;
+    // Chrome emits editable as a token (plaintext/richtext), not necessarily
+    // a boolean, on contenteditable and generic/gridcell descendants.
+    return (node.properties || []).some(property => {
+        const name = property.name?.toLowerCase();
+        const value = property.value?.value;
+        return (name === "editable" || name === "protected") && value !== false && value !== "false";
+    });
+}
 function tableSafeText(raw) {
     // Use the same URL protections as link discovery; contextual short
     // credential labels must not bypass text-token redaction.
-    return observedLinkLabel(redactSensitiveSnapshotText(raw).value).replace(/\b(?:api[ _-]?(?:key|token)|(?:access|refresh|oauth|auth|session)[ _-]?(?:token|key|id|code)|password|passwd|secret|otp|(?:verification|security|recovery|activation)[ _-]?code)\s*[:=]\s*[^\s,;]+/giu, match => `${match.slice(0, match.search(/[:=]/u) + 1)} [REDACTED]`);
+    return observedLinkLabel(redactSensitiveSnapshotText(raw).value).replace(SECRET_TABLE_ASSIGNMENT, match => `${match.slice(0, match.search(/[:=]/u) + 1)} [REDACTED]`);
 }
 function boundedTableProjection(nodes, { query, maxTables, maxRows, maxColumns }) {
-    const index = buildAxTreeIndex(nodes);
+    const byId = new Map();
     const role = (node) => String(node.role?.value || "").toLowerCase();
-    const safeText = (raw, max) => tableSafeText(raw).slice(0, max);
-    const tables = nodes.filter(node => !node.ignored && AX_TABLE_ROLES.has(role(node)) &&
-        (!query || String(node.name?.value || "").toLowerCase().includes(query.toLowerCase())));
-    let cells = 0, characters = 0, visits = 0, budgetReached = false;
+    // A global role search alone could find a nested table inside an editable
+    // region. Require an unambiguous native ancestry path to the main AX root,
+    // including ignored nodes. Conflicting/missing relations are not evidence.
+    const incoming = new Map(), ambiguous = new Set(), unprovenChildren = new Set();
+    let relations = 0;
+    for (const node of nodes) {
+        const id = node.nodeId;
+        if (byId.has(id))
+            ambiguous.add(id);
+        byId.set(id, node);
+        for (const childId of node.childIds || []) {
+            if (++relations > 200_000)
+                throw new Error("Native accessibility tree exceeds the bounded table relation budget.");
+            const prior = incoming.get(childId);
+            if (prior != null && prior !== id)
+                ambiguous.add(childId);
+            incoming.set(childId, id);
+        }
+    }
+    // Parent-only relations are incomplete as well. The omitted descendant
+    // must not make the claimed parent's aggregate name appear safe.
+    for (const node of nodes) {
+        const observedParent = incoming.get(node.nodeId);
+        if (node.parentId != null && observedParent !== node.parentId) {
+            unprovenChildren.add(node.parentId);
+            if (observedParent != null)
+                unprovenChildren.add(observedParent);
+        }
+    }
+    const safePathMemo = new Map();
+    let pathVisits = 0;
+    const safePath = (node) => {
+        const path = [], seen = new Set();
+        let current = node, safe = false;
+        while (current?.nodeId != null) {
+            const id = current.nodeId;
+            if (safePathMemo.has(id)) {
+                safe = safePathMemo.get(id);
+                break;
+            }
+            if (++pathVisits > 100_000 || seen.has(id) || path.length >= 256)
+                break;
+            seen.add(id);
+            path.push(id);
+            if (ambiguous.has(id) || tablePrivateAxNode(current))
+                break;
+            const parentId = current.parentId, observedParent = incoming.get(id);
+            if (parentId != null && observedParent != null && parentId !== observedParent)
+                break;
+            if (parentId == null && observedParent == null) {
+                safe = role(current) === "rootwebarea";
+                break;
+            }
+            // Full-tree observations must establish the actual parent edge, not
+            // merely an unresolved parent identifier.
+            if (observedParent == null)
+                break;
+            current = byId.get(observedParent);
+        }
+        for (const id of path)
+            safePathMemo.set(id, safe);
+        return safe;
+    };
+    let cells = 0, characters = 0, visits = 0, nameVisits = 0, budgetReached = false, omittedTables = 0;
     const projected = [];
+    // Table names may themselves aggregate a private subtree. Suppress the
+    // entire name (and never query it) if that subtree cannot be proven safe.
+    // Keep the separately bounded row extraction available for public cells.
+    const safeTableName = (table) => {
+        const children = table.childIds || [], seen = new Set();
+        if (children.length > 2_000 || unprovenChildren.has(table.nodeId))
+            return false;
+        const stack = children.slice();
+        while (stack.length) {
+            const id = stack.pop();
+            if (seen.has(id) || seen.size >= 2_000 || ++nameVisits > 20_000)
+                return false;
+            seen.add(id);
+            const node = byId.get(id);
+            if (!node || !safePath(node) || unprovenChildren.has(id))
+                return false;
+            for (const child of node.childIds || []) {
+                if (stack.length + seen.size >= 2_000)
+                    return false;
+                stack.push(child);
+            }
+        }
+        return true;
+    };
+    const tables = [];
+    let matchedTables = 0;
+    for (const node of nodes) {
+        if (node.ignored || !AX_TABLE_ROLES.has(role(node)))
+            continue;
+        if (!safePath(node)) {
+            omittedTables++;
+            continue;
+        }
+        // An unfiltered count needs no names for tables beyond the result cap.
+        if (!query && matchedTables >= maxTables) {
+            matchedTables++;
+            continue;
+        }
+        const nameSafe = safeTableName(node);
+        if (query && !nameSafe) {
+            omittedTables++;
+            continue;
+        }
+        const rawName = nameSafe ? String(node.name?.value || "") : "";
+        const label = SECRET_TABLE_LABEL.exec(rawName);
+        const name = tableSafeText(label && (rawName.slice(0, label.index ?? 0).trim() || rawName.slice((label.index ?? 0) + label[0].length).trim())
+            ? label[0] + " [REDACTED]" : rawName).slice(0, 300);
+        if (!query || name.toLowerCase().includes(query.toLowerCase())) {
+            matchedTables++;
+            if (tables.length < maxTables)
+                tables.push({ node, name, nameSafe });
+        }
+    }
     // Native AX relations determine order and containment. Stop at another
-    // table or row/cell boundary and never flatten unrelated nested content.
-    const collect = (root, wanted, boundary, max) => {
+    // table or row/cell boundary and at any private (even ignored) region;
+    // never include its name/value or walk through to its descendants.
+    const collect = (root, wanted, boundary, max, staticOnly = false) => {
         const children = root.childIds || [];
         const found = [], stack = children.slice(0, 20_000).reverse(), seen = new Set();
-        let truncated = children.length > stack.length, blocked = false;
+        let truncated = children.length > stack.length, blocked = false, incomplete = unprovenChildren.has(root.nodeId);
+        if (!safePath(root))
+            return { found, truncated, blocked: true, incomplete: true };
         while (stack.length) {
             if (visits >= 20_000) {
                 budgetReached = true;
@@ -5824,13 +5956,16 @@ function boundedTableProjection(nodes, { query, maxTables, maxRows, maxColumns }
                 break;
             }
             const id = stack.pop();
-            if (seen.has(id))
+            if (seen.has(id)) {
+                incomplete = true;
                 continue;
+            }
             seen.add(id);
             visits++;
-            const node = index.byId.get(id);
-            if (!node) {
-                truncated = true;
+            const node = byId.get(id);
+            if (!node || !safePath(node)) {
+                incomplete = true;
+                blocked = true;
                 continue;
             }
             const semanticRole = role(node);
@@ -5838,26 +5973,38 @@ function boundedTableProjection(nodes, { query, maxTables, maxRows, maxColumns }
                 blocked = true;
                 continue;
             }
+            const children = node.childIds || [];
+            if (unprovenChildren.has(id))
+                incomplete = true;
             if (!node.ignored && wanted.has(semanticRole)) {
-                if (found.length >= max) {
-                    truncated = true;
-                    break;
-                }
-                found.push(node);
-                continue;
-            }
-            const children = node.childIds;
-            if (Array.isArray(children))
-                for (let n = children.length - 1; n >= 0; n--) {
-                    if (stack.length >= 20_000) {
+                // A native StaticText leaf may have only InlineTextBox children.
+                // Anything else (including unresolved/private children) cannot
+                // justify returning that node's aggregated accessible name.
+                const safeStaticLeaf = !staticOnly || (!unprovenChildren.has(id) && children.length <= 512 && children.every(child => {
+                    const inline = byId.get(child);
+                    return inline != null && !unprovenChildren.has(child) && safePath(inline) && role(inline) === "inlinetextbox" && !inline.childIds?.length;
+                }));
+                if (safeStaticLeaf) {
+                    if (found.length >= max) {
                         truncated = true;
-                        budgetReached = true;
                         break;
                     }
-                    stack.push(children[n]);
+                    found.push(node);
+                    continue;
                 }
+                blocked = true;
+                incomplete = true;
+            }
+            for (let n = children.length - 1; n >= 0; n--) {
+                if (stack.length >= 20_000) {
+                    truncated = true;
+                    budgetReached = true;
+                    break;
+                }
+                stack.push(children[n]);
+            }
         }
-        return { found, truncated, blocked };
+        return { found, truncated, blocked, incomplete };
     };
     const metadataNumber = (node, key, min) => {
         const v = axProperty(node, key) ?? axProperty(node, key.toLowerCase());
@@ -5865,15 +6012,18 @@ function boundedTableProjection(nodes, { query, maxTables, maxRows, maxColumns }
     };
     const tableBoundaries = new Set(AX_TABLE_ROLES);
     const cellBoundaries = new Set([...AX_TABLE_ROLES, "row"]);
-    for (const table of tables.slice(0, maxTables)) {
+    for (const { node: table, name, nameSafe } of tables.slice(0, maxTables)) {
         if (budgetReached || cells >= 300 || characters >= 24_000) {
             budgetReached = true;
             break;
         }
-        const record = { name: safeText(table.name?.value, 300), role: role(table), rows: [], truncated: false };
+        const record = { name, role: role(table), rows: [], truncated: false,
+            ...(!nameSafe ? { nameOmitted: true } : {}) };
         const tableRows = collect(table, new Set(["row"]), tableBoundaries, maxRows);
         let sensitiveColumn = false;
-        record.truncated = tableRows.truncated;
+        if (!nameSafe || tableRows.incomplete)
+            record.incomplete = true;
+        record.truncated = Boolean(tableRows.truncated || record.incomplete);
         for (const row of tableRows.found) {
             if (budgetReached || cells >= 300 || characters >= 24_000) {
                 record.truncated = true;
@@ -5881,7 +6031,8 @@ function boundedTableProjection(nodes, { query, maxTables, maxRows, maxColumns }
                 break;
             }
             const rowCells = collect(row, AX_CELL_ROLES, cellBoundaries, maxColumns);
-            const rowResult = { cells: [], ...(rowCells.truncated ? { truncated: true } : {}) };
+            const rowResult = { cells: [], ...(rowCells.truncated ? { truncated: true } : {}),
+                ...(rowCells.incomplete ? { incomplete: true } : {}) };
             const metadata = [];
             let sensitiveRow = false;
             for (const cell of rowCells.found) {
@@ -5894,10 +6045,11 @@ function boundedTableProjection(nodes, { query, maxTables, maxRows, maxColumns }
                 // The accessible cell name can aggregate nested-table or editable
                 // descendants. Use only proven static leaves when that hierarchy
                 // is present or incomplete; never pull editable values or nested rows.
-                const textNodes = collect(cell, new Set(["statictext"]), new Set([...cellBoundaries, ...AX_CELL_ROLES,
-                    "textbox", "searchbox", "spinbutton", "combobox"]), 16);
-                if (!rawName || textNodes.blocked || textNodes.truncated)
+                const textNodes = collect(cell, new Set(["statictext"]), new Set([...cellBoundaries, ...AX_CELL_ROLES]), 16, true);
+                if (textNodes.found.length || !rawName || textNodes.blocked || textNodes.truncated || textNodes.incomplete)
                     rawName = textNodes.found.map(node => String(node.name?.value || "").slice(0, 500)).join(" ");
+                if (textNodes.incomplete)
+                    rowResult.incomplete = true;
                 if (textNodes.truncated || (textNodes.blocked && !rawName))
                     rowResult.truncated = true;
                 const cellRole = role(cell);
@@ -5909,9 +6061,9 @@ function boundedTableProjection(nodes, { query, maxTables, maxRows, maxColumns }
                 }
                 const credentialLabel = SECRET_TABLE_LABEL.exec(rawName);
                 // A credential-bearing header may itself include the secret as a
-                // short suffix. Preserve its recognized label, not that suffix.
+                // short prefix or suffix. Preserve only its recognized label.
                 const safeName = credentialLabel && (cellRole === "columnheader" || cellRole === "rowheader" || rowResult.cells.length === 0) &&
-                    rawName.slice((credentialLabel.index ?? 0) + credentialLabel[0].length).trim()
+                    (rawName.slice(0, credentialLabel.index ?? 0).trim() || rawName.slice((credentialLabel.index ?? 0) + credentialLabel[0].length).trim())
                     ? credentialLabel[0] + " [REDACTED]" : rawName;
                 const value = tableSafeText(safeName);
                 const limit = Math.min(500, 24_000 - characters);
@@ -5938,6 +6090,8 @@ function boundedTableProjection(nodes, { query, maxTables, maxRows, maxColumns }
             }
             if (!rowResult.cells.length)
                 rowResult.incomplete = true;
+            if (rowResult.incomplete)
+                record.incomplete = true;
             if (rowResult.truncated || rowResult.incomplete)
                 record.truncated = true;
             record.rows.push(rowResult);
@@ -5954,8 +6108,9 @@ function boundedTableProjection(nodes, { query, maxTables, maxRows, maxColumns }
         }
         projected.push(record);
     }
-    return { tables: projected, matchedTables: tables.length, returnedCells: cells,
-        truncated: budgetReached || tables.length > projected.length || projected.some(table => table.truncated) };
+    return { tables: projected, matchedTables, returnedCells: cells,
+        ...(omittedTables ? { omittedTables } : {}),
+        truncated: budgetReached || omittedTables > 0 || matchedTables > projected.length || projected.some(table => table.truncated) };
 }
 async function browserTableRead({ tabId, query, maxTables = 2, maxRows = 30, maxColumns = 12 }, admission) {
     if (!Number.isSafeInteger(tabId) || tabId < 1 || !liveObservationAdmission(admission) ||

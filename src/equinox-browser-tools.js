@@ -1400,7 +1400,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_table_read", {
-        description: "Read bounded main-frame native accessibility tables/grids in one call: observed rows/cells in hierarchy order, header roles and native spans/indices when present. Query matches table accessibility name; no arbitrary selectors, hidden-page extraction, JavaScript, auto-scroll or invented cells. Data is at-time, virtualized tables only expose currently available rows. Requires Browser tables v1.",
+        description: "Read bounded main-frame native accessibility tables/grids in one call: observed rows/cells in hierarchy order, header roles and native spans/indices when present. Query matches table accessibility name; no arbitrary selectors, hidden-page extraction, JavaScript, auto-scroll or invented cells. Data is at-time, virtualized tables only expose currently available rows. Requires Browser tables v2.",
         inputSchema: {
             tab_id: z.number().int().positive().describe("Exact observed tab ID"),
             query: z.string().min(1).max(1_000).optional().describe("Case-insensitive table accessibility name substring, not cell text or CSS."),
@@ -1419,11 +1419,11 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
             const extension = rawBridge.snapshot().contexts?.[context]?.extension;
             if (typeof connectionId !== "string" || !connectionId)
                 throw new Error("Table read requires a verified live Browser connection.");
-            requireFeatureVersion(extension?.capabilityVersions, "tables", 1, "Native table read requires Browser tables v1; use ordinary snapshot until updated.");
+            requireFeatureVersion(extension?.capabilityVersions, "tables", 2, "Native table read requires Browser tables v2; use ordinary snapshot until updated.");
             const result = await bridge.call("table_read", { tabId: tab_id, ...(query ? { query } : {}),
                 maxTables: max_tables, maxRows: max_rows, maxColumns: max_columns }, { expectedConnectionId: connectionId, timeoutMs: 25_000 });
-            requireFeatureVersion(result, "tablesVersion", 1, "Invalid table read receipt version.");
-            if (result?.tabId !== tab_id || !Array.isArray(result?.tables) || result.tables.length > max_tables ||
+            requireFeatureVersion(result, "tablesVersion", 2, "Invalid table read receipt version.");
+            if (result?.tabId !== tab_id || result.source !== "main_frame_native_accessibility" || !Array.isArray(result?.tables) || result.tables.length > max_tables ||
                 !Number.isSafeInteger(result.documentGeneration) || result.documentGeneration < 1 ||
                 result?.atTime !== true || result?.freshSnapshotRequiredForActions !== true ||
                 typeof result.frameId !== "string" || !result.frameId ||
