@@ -73,6 +73,7 @@ const POINTER_DRAG_VERSION = 1;
 const HTML5_DRAG_VERSION = 1;
 const WAIT_VERSION = 4;
 const LINK_EXTRACTION_VERSION = 1;
+const TABLE_EXTRACTION_VERSION = 1;
 const NAVIGATION_VERSION = 2;
 const EMULATION_VERSION = 1;
 const INPUT_VERSION = 3;
@@ -174,6 +175,7 @@ function browserCapabilityVersions() {
     html5Drag: HTML5_DRAG_VERSION,
     wait: WAIT_VERSION,
     links: LINK_EXTRACTION_VERSION,
+    tables: TABLE_EXTRACTION_VERSION,
     navigation: NAVIGATION_VERSION,
     emulation: EMULATION_VERSION,
     input: INPUT_VERSION,
@@ -6074,6 +6076,184 @@ async function browserLinks({ tabId, query, scope = "document", maxLinks = 20 }:
   };
 }
 
+const AX_TABLE_ROLES = new Set(["table", "grid", "treegrid"]);
+const AX_CELL_ROLES = new Set(["cell", "gridcell", "rowheader", "columnheader"]);
+type TableCellMetadata = { index: number; role?: "rowheader" | "columnheader"; rowSpan?: number; colSpan?: number; rowIndex?: number; colIndex?: number };
+type ObservedTableRow = { cells: string[]; metadata?: TableCellMetadata[]; truncated?: boolean; incomplete?: boolean };
+type ObservedTable = { name: string; role: string; rows: ObservedTableRow[]; truncated: boolean; sensitiveHeaderRedaction?: boolean };
+const SECRET_TABLE_LABEL = /\b(?:api[ _-]?(?:key|token)|(?:access|refresh|oauth|auth|session)[ _-]?(?:token|key|id|code)|password|passwd|secret|otp|(?:verification|security|recovery|activation)[ _-]?code|magic[ _-]?link)\b/iu;
+function tableSafeText(raw: unknown): string {
+  // Use the same URL protections as link discovery; contextual short
+  // credential labels must not bypass text-token redaction.
+  return observedLinkLabel(redactSensitiveSnapshotText(raw).value).replace(
+    /\b(?:api[ _-]?(?:key|token)|(?:access|refresh|oauth|auth|session)[ _-]?(?:token|key|id|code)|password|passwd|secret|otp|(?:verification|security|recovery|activation)[ _-]?code)\s*[:=]\s*[^\s,;]+/giu,
+    match => `${match.slice(0, match.search(/[:=]/u) + 1)} [REDACTED]`);
+}
+function boundedTableProjection(nodes: CdpAxNode[], { query, maxTables, maxRows, maxColumns }: {
+  query?: string; maxTables: number; maxRows: number; maxColumns: number;
+}) {
+  const index = buildAxTreeIndex(nodes);
+  const role = (node: CdpAxNode) => String(node.role?.value || "").toLowerCase();
+  const safeText = (raw: unknown, max: number) => tableSafeText(raw).slice(0, max);
+  const tables = nodes.filter(node => !node.ignored && AX_TABLE_ROLES.has(role(node)) &&
+    (!query || String(node.name?.value || "").toLowerCase().includes(query.toLowerCase())));
+  let cells = 0, characters = 0, visits = 0, budgetReached = false;
+  const projected: ObservedTable[] = [];
+  // Native AX relations determine order and containment. Stop at another
+  // table or row/cell boundary and never flatten unrelated nested content.
+  const collect = (root: CdpAxNode, wanted: Set<string>, boundary: Set<string>, max: number) => {
+    const children = root.childIds || [];
+    const found: CdpAxNode[] = [], stack = children.slice(0, 20_000).reverse(), seen = new Set<string>();
+    let truncated = children.length > stack.length, blocked = false;
+    while (stack.length) {
+      if (visits >= 20_000) { budgetReached = true; truncated = true; break; }
+      const id = stack.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id); visits++;
+      const node = index.byId.get(id);
+      if (!node) { truncated = true; continue; }
+      const semanticRole = role(node);
+      if (boundary.has(semanticRole)) { blocked = true; continue; }
+      if (!node.ignored && wanted.has(semanticRole)) {
+        if (found.length >= max) { truncated = true; break; }
+        found.push(node);
+        continue;
+      }
+      const children = node.childIds;
+      if (Array.isArray(children)) for (let n = children.length - 1; n >= 0; n--) {
+        if (stack.length >= 20_000) { truncated = true; budgetReached = true; break; }
+        stack.push(children[n]!);
+      }
+    }
+    return { found, truncated, blocked };
+  };
+  const metadataNumber = (node: CdpAxNode, key: string, min: number) => {
+    const v = axProperty(node, key) ?? axProperty(node, key.toLowerCase());
+    return typeof v === "number" && Number.isSafeInteger(v) && v >= min && v <= 1_000_000 ? v : undefined;
+  };
+  const tableBoundaries = new Set(AX_TABLE_ROLES);
+  const cellBoundaries = new Set([...AX_TABLE_ROLES, "row"]);
+  for (const table of tables.slice(0, maxTables)) {
+    if (budgetReached || cells >= 300 || characters >= 24_000) { budgetReached = true; break; }
+    const record: ObservedTable = { name: safeText(table.name?.value, 300), role: role(table), rows: [], truncated: false };
+    const tableRows = collect(table, new Set(["row"]), tableBoundaries, maxRows);
+    let sensitiveColumn = false;
+    record.truncated = tableRows.truncated;
+    for (const row of tableRows.found) {
+      if (budgetReached || cells >= 300 || characters >= 24_000) { record.truncated = true; budgetReached = true; break; }
+      const rowCells = collect(row, AX_CELL_ROLES, cellBoundaries, maxColumns);
+      const rowResult: ObservedTableRow = { cells: [], ...(rowCells.truncated ? { truncated: true } : {}) };
+      const metadata: TableCellMetadata[] = [];
+      let sensitiveRow = false;
+      for (const cell of rowCells.found) {
+        if (budgetReached || cells >= 300 || characters >= 24_000) { rowResult.truncated = true; budgetReached = true; break; }
+        let rawName = typeof cell.name?.value === "string" ? cell.name.value : "";
+        // The accessible cell name can aggregate nested-table or editable
+        // descendants. Use only proven static leaves when that hierarchy
+        // is present or incomplete; never pull editable values or nested rows.
+        const textNodes = collect(cell, new Set(["statictext"]), new Set([...cellBoundaries, ...AX_CELL_ROLES,
+          "textbox", "searchbox", "spinbutton", "combobox"]), 16);
+        if (!rawName || textNodes.blocked || textNodes.truncated)
+          rawName = textNodes.found.map(node => String(node.name?.value || "").slice(0, 500)).join(" ");
+        if (textNodes.truncated || (textNodes.blocked && !rawName)) rowResult.truncated = true;
+        const cellRole = role(cell);
+        if (SECRET_TABLE_LABEL.test(rawName)) {
+          if (cellRole === "columnheader") sensitiveColumn = true;
+          if (cellRole === "rowheader" || rowResult.cells.length === 0) sensitiveRow = true;
+        }
+        const credentialLabel = SECRET_TABLE_LABEL.exec(rawName);
+        // A credential-bearing header may itself include the secret as a
+        // short suffix. Preserve its recognized label, not that suffix.
+        const safeName = credentialLabel && (cellRole === "columnheader" || cellRole === "rowheader" || rowResult.cells.length === 0) &&
+          rawName.slice((credentialLabel.index ?? 0) + credentialLabel[0].length).trim()
+          ? credentialLabel[0] + " [REDACTED]" : rawName;
+        const value = tableSafeText(safeName);
+        const limit = Math.min(500, 24_000 - characters);
+        const text = value.slice(0, limit);
+        if (text.length < value.length || rawName.length > 4_000) rowResult.truncated = true;
+        const ix = rowResult.cells.length;
+        rowResult.cells.push(text); cells++; characters += text.length;
+        const rowSpan = metadataNumber(cell, "rowSpan", 1), colSpan = metadataNumber(cell, "colSpan", 1);
+        const rowIndex = metadataNumber(cell, "rowIndex", 0), colIndex = metadataNumber(cell, "colIndex", 0);
+        if (cellRole === "rowheader" || cellRole === "columnheader" || rowSpan || colSpan || rowIndex != null || colIndex != null)
+          metadata.push({ index: ix, ...(cellRole === "rowheader" || cellRole === "columnheader" ? { role: cellRole } : {}),
+            ...(rowSpan ? { rowSpan } : {}), ...(colSpan ? { colSpan } : {}),
+            ...(rowIndex != null ? { rowIndex } : {}), ...(colIndex != null ? { colIndex } : {}) });
+      }
+      if (metadata.length) rowResult.metadata = metadata;
+      if (sensitiveRow) {
+        const headers = new Set(metadata.filter(cell => cell.role).map(cell => cell.index));
+        rowResult.cells = rowResult.cells.map((text, i) => headers.has(i) || i === 0 && SECRET_TABLE_LABEL.test(text) ? text : "[REDACTED]");
+        record.sensitiveHeaderRedaction = true;
+      }
+      if (!rowResult.cells.length) rowResult.incomplete = true;
+      if (rowResult.truncated || rowResult.incomplete) record.truncated = true;
+      record.rows.push(rowResult);
+    }
+    if (sensitiveColumn) {
+      // AX spans/indices are absent on some tables. Do not guess which data
+      // cell aligns with a sensitive credential column: redact data cells
+      // conservatively while keeping the observed header labels/structure.
+      for (const row of record.rows) {
+        const headers = new Set((row.metadata || []).filter(cell => cell.role).map(cell => cell.index));
+        row.cells = row.cells.map((text, i) => headers.has(i) ? text : "[REDACTED]");
+      }
+      record.sensitiveHeaderRedaction = true;
+    }
+    projected.push(record);
+  }
+  return { tables: projected, matchedTables: tables.length, returnedCells: cells,
+    truncated: budgetReached || tables.length > projected.length || projected.some(table => table.truncated) };
+}
+
+async function browserTableRead({ tabId, query, maxTables = 2, maxRows = 30, maxColumns = 12 }: {
+  tabId: number; query?: string; maxTables?: number; maxRows?: number; maxColumns?: number;
+}, admission?: ScopedObservationAdmission) {
+  if (!Number.isSafeInteger(tabId) || tabId < 1 || !liveObservationAdmission(admission) ||
+      !Number.isSafeInteger(maxTables) || maxTables < 1 || maxTables > 3 ||
+      !Number.isSafeInteger(maxRows) || maxRows < 1 || maxRows > 50 ||
+      !Number.isSafeInteger(maxColumns) || maxColumns < 1 || maxColumns > 16 ||
+      (query != null && (typeof query !== "string" || !query.trim() || query.length > 1_000)))
+    throw new Error("table_read requires the exact observed tab, live admission and bounded table/row/column limits");
+  const started = Date.now();
+  const tab = await chooseTab(tabId);
+  const generation = currentDocumentGeneration(tabId);
+  const previousSnapshotId = refStates.get(tabId)?.snapshotId || null;
+  const policy = classifyBrowserPage(tab);
+  const validate = () => {
+    if (!liveObservationAdmission(admission) || currentDocumentGeneration(tabId) !== generation)
+      throw new Error("Observed table document or Browser connection changed");
+  };
+  validate();
+  if (tab.id !== tabId || !policy.debuggerSupported || tab.pendingUrl || tab.status === "loading")
+    throw new Error("Current web table is unavailable on the exact tab");
+  await requireDebuggableTab(tabId);
+  await attachTab(tabId);
+  try {
+    validate();
+    const frames = await collectFrameContexts(tabId);
+    validate();
+    const root = frames.find(frame => !frame.parentId && !frame.sessionId);
+    if (!root || pageKindFromFrames(policy, frames) !== "web")
+      throw new Error("Main-frame web table is unavailable");
+    const tree = await frameAccessibilityTree(tabId, root);
+    validate();
+    const current = await workerTabs().get(tabId);
+    validate();
+    if (current.id !== tabId || current.url !== tab.url || current.pendingUrl || current.status === "loading" ||
+        !classifyBrowserPage(current).debuggerSupported) throw new Error("Observed table tab changed");
+    if (tree.nodes.length > 100_000) throw new Error("Native accessibility tree exceeds the bounded table read budget.");
+    const projected = boundedTableProjection(tree.nodes, { ...(query ? { query } : {}), maxTables, maxRows, maxColumns });
+    // This at-time native AX extraction is not an action snapshot. Never
+    // imply its data carries current refs; only clear the same old context.
+    if (previousSnapshotId && refStates.get(tabId)?.snapshotId === previousSnapshotId) refStates.delete(tabId);
+    const safeSource = observedLinkDestination(tab.url);
+    return { tablesVersion: TABLE_EXTRACTION_VERSION, tabId, documentGeneration: generation,
+      sourceUrl: safeSource.url ?? safeSource.urlPreview, frameId: root.id, source: "main_frame_native_accessibility",
+      atTime: true, freshSnapshotRequiredForActions: true, ...projected, elapsedMs: Date.now() - started };
+  } finally { scheduleDetach(tabId); }
+}
+
 function screenshotAnnotationRect(ref: string, x: number, y: number): ScreenshotAnnotationRect {
   const width = Math.max(34, Math.min(96, 12 + String(ref || "").length * 8));
   const height = 18;
@@ -10451,6 +10631,7 @@ const COMMANDS = {
   "emulation.clear": browserClearEmulation,
   snapshot: browserSnapshot,
   links: browserLinks,
+  table_read: browserTableRead,
   "pdf.data": browserPdfData,
   screenshot: browserScreenshot,
   find: browserFind,
@@ -10508,7 +10689,7 @@ const COMMANDS = {
 
 // These handlers resolve the current tab when no explicit tab id is supplied.
 const DEFAULT_TAB_LEASE_METHODS = new Set([
-  "history.back","history.forward","reload","open","navigate","emulate","emulation.clear","snapshot","links",
+  "history.back","history.forward","reload","open","navigate","emulate","emulation.clear","snapshot","links","table_read",
   "pdf.data","screenshot","find","reacquire","click","tap","swipe","double_click","drag","hover","scroll",
   "scroll_into_view","ref_info","select","check","range_set","wait","fill","form_fill","press","type_text","eval",
   "observe.start","observe.stop","console.read","network.read","dialog","close","upload",
@@ -10522,7 +10703,7 @@ async function handleCommand(message: NativeWorkerMessage, sourcePort: NativeMes
   const admittedGeneration = localBridgeGeneration;
   const admittedConnected = localBridgeConnected;
   const scopedText = cdpObject(message.args?.after)?.waitFor === "text" || (message.method === "wait" && message.args?.textDocument === true);
-  const scopedLinks = message.method === "links";
+  const scopedLinks = message.method === "links" || message.method === "table_read";
   await ensureBrowserEnabledLoaded();
   if ((message.method === "form_fill" || scopedText || scopedLinks) && (!sourcePort || sourcePort !== nativePort || !admittedConnected ||
       !localBridgeConnected || admittedGeneration !== localBridgeGeneration)) {

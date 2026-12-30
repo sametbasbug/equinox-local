@@ -215,6 +215,7 @@ export function capabilityExample(domain, name, platform) {
         "browser.tabs": {},
         "browser.snapshot": {},
         "browser.links": { tab_id: 123, query: "<observed link label>", max_links: 20 },
+        "browser.table_read": { tab_id: 123, max_rows: 30, max_columns: 12 },
         "browser.click": { tab_id: 123, ref: "@e3", after: { wait_for: "text", text: "<expected visible result>", snapshot: "full" } },
         "browser.wait": { tab_id: 123, text: "<expected visible result>", snapshot: "full" },
         "browser.fill": { ref: "<current snapshot ref>", value: "<text>" },

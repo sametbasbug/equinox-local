@@ -1646,6 +1646,50 @@ export async function registerEquinoxBrowserTools({
   );
 
   registerTextTool(
+    "equinox_browser_table_read",
+    {
+      description: "Read bounded main-frame native accessibility tables/grids in one call: observed rows/cells in hierarchy order, header roles and native spans/indices when present. Query matches table accessibility name; no arbitrary selectors, hidden-page extraction, JavaScript, auto-scroll or invented cells. Data is at-time, virtualized tables only expose currently available rows. Requires Browser tables v1.",
+      inputSchema: {
+        tab_id: z.number().int().positive().describe("Exact observed tab ID"),
+        query: z.string().min(1).max(1_000).optional().describe("Case-insensitive table accessibility name substring, not cell text or CSS."),
+        max_tables: z.number().int().min(1).max(3).default(2),
+        max_rows: z.number().int().min(1).max(50).default(30),
+        max_columns: z.number().int().min(1).max(16).default(12),
+      },
+      annotations: { title: "Equinox Browser table read", readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ tab_id, query, max_tables = 2, max_rows = 30, max_columns = 12 }) => {
+      try {
+        if (query != null && !query.trim()) throw new Error("table_read query must be nonblank.");
+        const context = browserContextStorage.getStore() ?? "agent";
+        await ensureBrowserContextReady(context);
+        const connectionId = rawBridge.settingsConnectionId?.(context);
+        const extension = rawBridge.snapshot().contexts?.[context]?.extension;
+        if (typeof connectionId !== "string" || !connectionId) throw new Error("Table read requires a verified live Browser connection.");
+        requireFeatureVersion(extension?.capabilityVersions, "tables", 1, "Native table read requires Browser tables v1; use ordinary snapshot until updated.");
+        const result = await bridge.call("table_read", { tabId: tab_id, ...(query ? { query } : {}),
+          maxTables: max_tables, maxRows: max_rows, maxColumns: max_columns },
+          { expectedConnectionId: connectionId, timeoutMs: 25_000 });
+        requireFeatureVersion(result, "tablesVersion", 1, "Invalid table read receipt version.");
+        if (result?.tabId !== tab_id || !Array.isArray(result?.tables) || result.tables.length > max_tables ||
+            !Number.isSafeInteger(result.documentGeneration) || result.documentGeneration < 1 ||
+            result?.atTime !== true || result?.freshSnapshotRequiredForActions !== true ||
+            typeof result.frameId !== "string" || !result.frameId ||
+            result.tables.some((table:BrowserBoundary) => typeof table?.name !== "string" || table.name.length > 300 ||
+              !Array.isArray(table.rows) || table.rows.length > max_rows ||
+              table.rows.some((row:BrowserBoundary) => !Array.isArray(row?.cells) || row.cells.length > max_columns ||
+                row.cells.some((cell:BrowserBoundary) => typeof cell !== "string" || cell.length > 500) ||
+                (row.metadata != null && (!Array.isArray(row.metadata) || row.metadata.length > max_columns)))))
+          throw new Error("Invalid exact-table receipt.");
+        if (result.tables.reduce((sum:number, table:BrowserBoundary) => sum + table.rows.reduce((n:number, row:BrowserBoundary) => n + row.cells.length, 0), 0) > 300)
+          throw new Error("Native table receipt exceeded the cell budget.");
+        return jsonText(result);
+      } catch (error) { return errorResult(error); }
+    },
+    { projectAware: false },
+  );
+
+  registerTextTool(
     "equinox_browser_click",
     {
       description:
