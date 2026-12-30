@@ -72,7 +72,7 @@ const DOUBLE_CLICK_VERSION = 1;
 const POINTER_DRAG_VERSION = 1;
 const HTML5_DRAG_VERSION = 1;
 const WAIT_VERSION = 5;
-const VIEW_AFTER_VERSION = 1;
+const VIEW_AFTER_VERSION = 2;
 const LINK_EXTRACTION_VERSION = 1;
 const TABLE_EXTRACTION_VERSION = 2;
 const NAVIGATION_VERSION = 2;
@@ -6989,7 +6989,9 @@ function normalizeAgentCursorName(value: unknown): string {
   return normalized || DEFAULT_AGENT_CURSOR_NAME;
 }
 
-async function showAgentCursor(tabId: number, point: { x: number; y: number }, sessionId: string | null, { pulse = false, agentName, beforeDispatch }: { pulse?: boolean; agentName?: string | null | undefined; beforeDispatch?: () => Promise<void> } = {}) {
+type ViewEffect = "foreground" | "scroll_target" | "cursor_overlay" | "mouse_move" | "wheel" | "observe";
+type BeforeViewEffect = (effect: Exclude<ViewEffect, "observe">) => Promise<void>;
+async function showAgentCursor(tabId: number, point: { x: number; y: number }, sessionId: string | null, { pulse = false, agentName, beforeDispatch }: { pulse?: boolean; agentName?: string | null | undefined; beforeDispatch?: BeforeViewEffect } = {}) {
   if (!(await ensureAgentCursorEnabledLoaded())) return false;
   if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return false;
   const resolvedAgentName = agentName == null
@@ -7106,7 +7108,7 @@ async function showAgentCursor(tabId: number, point: { x: number; y: number }, s
     return { duration };
   })()`;
 
-  if (beforeDispatch) await beforeDispatch();
+  if (beforeDispatch) await beforeDispatch("cursor_overlay");
   const result = await send(tabId, "Runtime.evaluate", {
     expression,
     returnByValue: true,
@@ -7117,11 +7119,11 @@ async function showAgentCursor(tabId: number, point: { x: number; y: number }, s
   return Boolean(result);
 }
 
-async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false, agentName, beforeDispatch }: { pulse?: boolean; agentName?: string | null | undefined; beforeDispatch?: () => Promise<void> } = {}) {
+async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false, agentName, beforeDispatch }: { pulse?: boolean; agentName?: string | null | undefined; beforeDispatch?: BeforeViewEffect } = {}) {
   const target = lookupRef(tabId, ref);
-  if (beforeDispatch) await beforeDispatch();
+  if (beforeDispatch) await beforeDispatch("foreground");
   await send(tabId, "Page.bringToFront");
-  if (beforeDispatch) await beforeDispatch();
+  if (beforeDispatch) await beforeDispatch("scroll_target");
   await send(tabId, "DOM.scrollIntoViewIfNeeded", { backendNodeId: target.backendNodeId }, target.sessionId);
   const box = await send(tabId, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId);
   const quad = box?.model?.border || box?.model?.content;
@@ -7137,7 +7139,7 @@ async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false,
     const freshPoint = await verifiedClickablePoint(tabId, target, freshQuad, ref);
     if (Math.abs(freshPoint.x - point.x) > 1 || Math.abs(freshPoint.y - point.y) > 1)
       throw new Error("Observed view target moved before input.");
-    await beforeDispatch();
+    await beforeDispatch("mouse_move");
   }
   await send(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, target.sessionId);
   return {
@@ -8216,12 +8218,12 @@ async function refPoint(tabId: number, ref: string) {
 }
 
 type BrowserRefActionOptions = { tabId?: number; ref: string; agentName?: string | null | undefined };
-async function exactViewMove(tabId: number, ref: string, agentName: string | null | undefined, beforeDispatch: () => Promise<void>) {
+async function exactViewMove(tabId: number, ref: string, agentName: string | null | undefined, beforeDispatch: BeforeViewEffect) {
   return { ...await moveAgentCursorToRef(tabId, ref, { agentName, beforeDispatch }),
     actionabilityRecovered: false, actionabilityReason: "clickable", revalidationAttempted: false,
     revalidatedSnapshotId: null, revalidatedRef: null, revalidationStatus: "not_needed", retryableStale: false };
 }
-async function browserHover({ tabId, ref, agentName }: BrowserRefActionOptions, beforeDispatch?: () => Promise<void>) {
+async function browserHover({ tabId, ref, agentName }: BrowserRefActionOptions, beforeDispatch?: BeforeViewEffect) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
     throw new Error("Hover requires a valid Chrome tab id");
@@ -8259,7 +8261,7 @@ async function browserHover({ tabId, ref, agentName }: BrowserRefActionOptions, 
   };
 }
 
-async function browserScrollIntoView({ tabId, ref, agentName }: BrowserRefActionOptions, beforeDispatch?: () => Promise<void>) {
+async function browserScrollIntoView({ tabId, ref, agentName }: BrowserRefActionOptions, beforeDispatch?: BeforeViewEffect) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
     throw new Error("Scroll into view requires a valid Chrome tab id");
@@ -8381,7 +8383,7 @@ async function browserRefInfo({ tabId, ref }: { tabId?: number; ref: string }) {
 }
 
 type BrowserScrollOptions = { tabId?: number; direction?: string; pixels?: number; ref?: string; agentName?: string | null | undefined };
-async function browserScroll({ tabId, direction = "down", pixels = 600, ref, agentName }: BrowserScrollOptions, beforeDispatch?: () => Promise<void>) {
+async function browserScroll({ tabId, direction = "down", pixels = 600, ref, agentName }: BrowserScrollOptions, beforeDispatch?: BeforeViewEffect) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
     throw new Error("Scroll requires a valid Chrome tab id");
@@ -8391,7 +8393,7 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
   await attachTab(tab.id);
   // A ref move already brings the tab forward. Keep standalone behavior.
   if (!beforeDispatch || !ref) {
-    if (beforeDispatch) await beforeDispatch();
+    if (beforeDispatch) await beforeDispatch("foreground");
     await send(tab.id, "Page.bringToFront");
   }
   const amount = Math.max(1, Math.min(Math.abs(Number(pixels) || 600), 20_000));
@@ -8410,7 +8412,7 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
       point = { x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 };
     else if (beforeDispatch) throw new Error("Exact viewport geometry unavailable.");
     await showAgentCursor(tab.id, point, null, { agentName, ...(beforeDispatch ? { beforeDispatch } : {}) });
-    if (beforeDispatch) await beforeDispatch();
+    if (beforeDispatch) await beforeDispatch("mouse_move");
     await send(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
   }
   const deltas = {
@@ -8433,7 +8435,7 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
       if (Math.abs(nextPoint.x - point.x) > 1 || Math.abs(nextPoint.y - point.y) > 1)
         throw new Error("Observed scroll target moved before wheel input.");
     }
-    await beforeDispatch();
+    await beforeDispatch("wheel");
   }
   await send(tab.id, "Input.dispatchMouseEvent", { type: "mouseWheel", ...point, ...delta }, sessionId);
   refStates.delete(tab.id);
@@ -8448,12 +8450,12 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
 }
 
 const VIEW_ACTION_METHODS = new Set(["hover", "scroll", "scroll_into_view"]);
-type BrowserViewActionArgs = (BrowserRefActionOptions | BrowserScrollOptions) & { after?: unknown };
+type BrowserViewActionArgs = (BrowserRefActionOptions | BrowserScrollOptions) & { after?: unknown; admissionToken?: unknown };
 async function browserViewAction(
   method: "hover" | "scroll" | "scroll_into_view", args: BrowserViewActionArgs,
   admission?: ScopedObservationAdmission,
 ) {
-  const primary = (beforeDispatch?: () => Promise<void>) => method === "hover" ? browserHover(args as BrowserRefActionOptions, beforeDispatch) :
+  const primary = (beforeDispatch?: BeforeViewEffect) => method === "hover" ? browserHover(args as BrowserRefActionOptions, beforeDispatch) :
     method === "scroll_into_view" ? browserScrollIntoView(args as BrowserRefActionOptions, beforeDispatch) : browserScroll(args, beforeDispatch);
   // Standalone worker methods and their historical receipts are unchanged.
   if (args.after == null) return primary();
@@ -8465,8 +8467,9 @@ async function browserViewAction(
   let source: ReturnType<typeof captureRefContextSource>;
   let original: ReturnType<typeof lookupRef> | null = null, dispatched = false;
   try {
-    if (!Number.isSafeInteger(tabId) || typeof tabId !== "number" || tabId < 1 || !liveObservationAdmission(admission))
-      throw new Error("View after requires the exact observed tab and live Browser admission.");
+    if (!Number.isSafeInteger(tabId) || typeof tabId !== "number" || tabId < 1 || !liveObservationAdmission(admission) ||
+        typeof args.admissionToken !== "string" || !/^[a-f0-9-]{36}$/iu.test(args.admissionToken))
+      throw new Error("View after requires the exact observed tab and live Local effect admission.");
     const tab = await chooseTab(tabId);
     if (tab.id !== tabId) throw new Error("View action tab identity changed.");
     scope = scopedDocumentObservation(tab, admission);
@@ -8478,24 +8481,49 @@ async function browserViewAction(
       if (!source.sourceSnapshotId) throw new Error("View action requires a current observed reference.");
       original = lookupRef(tabId, args.ref);
     }
-    if (!args.ref && config?.snapshot !== "delta") source = { ...source, sourceDocumentGeneration: scope.generation };
+    if (!args.ref && config?.snapshot !== "delta" && source.sourceDocumentGeneration !== scope.generation)
+      source = { sourceSnapshotId: null, sourceDocumentGeneration: scope.generation };
     await checkScopedDocument(scope);
   } catch (error) {
     return { ...identity, actionDispatched: false, primaryActionSucceeded: false, outcomeUncertain: false,
       freshSnapshotRequired: true, refContextValid: false,
       after: { ok: false, failedStage: "admission", error: errorText(error) } };
   }
-  const beforeDispatch = async () => {
-    await checkScopedDocument(scope);
+  let effectIndex = 0;
+  const validateTarget = () => {
     if (original && (!args.ref || refStates.get(scope.tabId)?.snapshotId !== source.sourceSnapshotId ||
         !sameFormTarget(original, lookupRef(scope.tabId, args.ref))))
       throw new Error("Observed view target changed; no further UI action taken.");
-    // The immediately following existing UI command may be dispatched.
+  };
+  const admitEffect = async (effect: ViewEffect) => {
+    await checkScopedDocument(scope);
+    if (effect !== "observe") validateTarget();
+    const response = cdpObject(await requestLocalAction("view_action.admit_effect", {
+      token: args.admissionToken, tabId: scope.tabId, method, ref: args.ref ?? null,
+      sourceSnapshotId: source.sourceSnapshotId, documentGeneration: scope.generation, effectIndex, effect,
+    }, { timeoutMs: 2_000 }));
+    if (response?.admitted !== true || response.effectIndex !== effectIndex || response.effect !== effect)
+      throw new Error("Local Browser view effect admission was denied.");
+    effectIndex++;
+    await checkScopedDocument(scope);
+    if (effect !== "observe") validateTarget();
+  };
+  const beforeDispatch: BeforeViewEffect = async (effect) => {
+    // One exact, consumed Local grant per existing UI side effect. Stop,
+    // restart, connection/target drift or loss of the request ends the
+    // invocation. An effect already admitted can finish; no later effect
+    // is granted in that old epoch.
+    await admitEffect(effect);
     dispatched = true;
+  };
+  const invalidateSourceIfDispatched = () => {
+    if (dispatched && source.sourceSnapshotId && refStates.get(scope.tabId)?.snapshotId === source.sourceSnapshotId)
+      refStates.delete(scope.tabId);
   };
   let result: Awaited<ReturnType<typeof primary>>;
   try { result = await primary(beforeDispatch); }
   catch (error) {
+    invalidateSourceIfDispatched();
     return { ...identity, ...source, actionDispatched: dispatched, primaryActionSucceeded: false, outcomeUncertain: dispatched,
       freshSnapshotRequired: true, refContextValid: false,
       after: { ok: false, failedStage: "primary", error: errorText(error) },
@@ -8507,12 +8535,19 @@ async function browserViewAction(
   // another target on that ambiguous primary outcome.
   if (!dispatched || result.tabId !== tabId || ("hovered" in result && result.hovered === false) ||
       ("scrolledIntoView" in result && result.scrolledIntoView === false)) {
+    invalidateSourceIfDispatched();
     return { ...result, ...identity, ...source, actionDispatched: dispatched, primaryActionSucceeded: false, outcomeUncertain: dispatched,
       freshSnapshotRequired: true, refContextValid: false,
       after: { ok: false, skipped: true, failedStage: "primary" },
       next: "Inspect the exact tab; do not replay a possibly dispatched view action." };
   }
-  const afterResult = await runActionAfter(tabId, config, scope);
+  let afterResult: Awaited<ReturnType<typeof runActionAfter>>;
+  try {
+    await admitEffect("observe");
+    afterResult = await runActionAfter(tabId, config, scope);
+  } catch (error) {
+    afterResult = { ok: false, wait: null, snapshot: null, failedStage: "admission", error: errorText(error) };
+  }
   scheduleActionDetach(tabId!, { afterResult });
   return { ...result, ...identity, actionDispatched: true, primaryActionSucceeded: true, outcomeUncertain: false,
     after: afterResult,
@@ -8520,9 +8555,9 @@ async function browserViewAction(
     ...(afterResult?.ok === false ? { refContextValid: false, freshSnapshotRequired: true,
       currentSnapshotId: null, refContextReason: "view_after_unverified" } : {}) };
 }
-const browserHoverCommand = (args: BrowserRefActionOptions & { after?: unknown }, admission?: ScopedObservationAdmission) => browserViewAction("hover", args, admission);
-const browserScrollCommand = (args: BrowserScrollOptions & { after?: unknown }, admission?: ScopedObservationAdmission) => browserViewAction("scroll", args, admission);
-const browserScrollIntoViewCommand = (args: BrowserRefActionOptions & { after?: unknown }, admission?: ScopedObservationAdmission) => browserViewAction("scroll_into_view", args, admission);
+const browserHoverCommand = (args: BrowserRefActionOptions & { after?: unknown; admissionToken?: unknown }, admission?: ScopedObservationAdmission) => browserViewAction("hover", args, admission);
+const browserScrollCommand = (args: BrowserScrollOptions & { after?: unknown; admissionToken?: unknown }, admission?: ScopedObservationAdmission) => browserViewAction("scroll", args, admission);
+const browserScrollIntoViewCommand = (args: BrowserRefActionOptions & { after?: unknown; admissionToken?: unknown }, admission?: ScopedObservationAdmission) => browserViewAction("scroll_into_view", args, admission);
 
 type BrowserSelectOptions = { tabId?: number; ref: string; option: unknown; agentName?: string | null | undefined; after?: unknown };
 async function browserSelect({ tabId, ref, option, agentName, after }: BrowserSelectOptions, guard?: FormDispatchGuard) {

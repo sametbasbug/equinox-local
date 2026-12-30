@@ -70,6 +70,73 @@ export function createBrowserFormAdmission({ assertAllowed, pauseCount, connecti
   return { begin, admit };
 }
 
+type ViewActionMethod = "hover" | "scroll" | "scroll_into_view";
+type ViewActionBinding = { context: BrowserTarget; connectionId: string; tabId: number; method: ViewActionMethod;
+  ref: string | null; pauseCount: number; restartGeneration: number };
+const VIEW_EFFECTS = { foreground: "foreground", scrollTarget: "scroll_target", cursor: "cursor_overlay",
+  move: "mouse_move", wheel: "wheel", observe: "observe" } as const;
+// An invocation captured before its mutation lock cannot acquire a new
+// authorization epoch when the user stops/resumes or a restart is attempted.
+// The worker receives a single-use, ordered grant for only its existing
+// bounded view effects; the token cannot initiate any action on its own.
+export function createBrowserViewAdmission({ assertAllowed, pauseCount, restartGeneration, connectionIdFor }: {
+  assertAllowed: (method: ViewActionMethod) => void; pauseCount: () => number; restartGeneration: () => number;
+  connectionIdFor: (context: BrowserTarget) => string | null;
+}) {
+  type Active = ViewActionBinding & { effects: string[]; nextIndex: number; nextEffect: number; expiresAt: number;
+    sourceSnapshotId?: string | null; documentGeneration?: number };
+  const active = new Map<string, Active>();
+  const assertCurrent = (binding: ViewActionBinding) => {
+    assertAllowed(binding.method);
+    if (pauseCount() !== binding.pauseCount || restartGeneration() !== binding.restartGeneration)
+      throw new Error("Emergency Stop or runtime restart interrupted this view invocation; start from a fresh observation.");
+    if (connectionIdFor(binding.context) !== binding.connectionId)
+      throw new Error("Browser connection changed during view invocation; start from a fresh observation.");
+  };
+  const capture = ({ context, tabId, method, ref }: { context: BrowserTarget; tabId: number; method: ViewActionMethod; ref: string | null }): ViewActionBinding => {
+    assertAllowed(method);
+    const connectionId = connectionIdFor(context);
+    if (!connectionId || !Number.isSafeInteger(tabId) || tabId < 1 ||
+        !["hover", "scroll", "scroll_into_view"].includes(method) ||
+        (ref != null && !/^@e\d+$/u.test(ref)) || (method !== "scroll" && ref == null))
+      throw new Error("View after requires an exact observed tab/ref and live Browser connection; no action taken.");
+    return Object.freeze({ context, connectionId, tabId, method, ref, pauseCount: pauseCount(), restartGeneration: restartGeneration() });
+  };
+  const begin = (binding: ViewActionBinding) => {
+    assertCurrent(binding);
+    const effects = [VIEW_EFFECTS.foreground, ...(binding.ref ? [VIEW_EFFECTS.scrollTarget] : []), VIEW_EFFECTS.cursor,
+      VIEW_EFFECTS.move, ...(binding.method === "scroll" ? [VIEW_EFFECTS.wheel] : []), VIEW_EFFECTS.observe];
+    const token = randomUUID();
+    active.set(token, { ...binding, effects, nextIndex: 0, nextEffect: 0, expiresAt: Date.now() + 80_000 });
+    return { token, revoke: () => active.delete(token) };
+  };
+  const admit = ({ context, connectionId, args }: { context: BrowserTarget; connectionId: string | null; args: Record<string, unknown> }) => {
+    const token = args.token, record = typeof token === "string" ? active.get(token) : null;
+    const sourceSnapshotId = args.sourceSnapshotId, generation = args.documentGeneration, effect = args.effect;
+    if (Object.keys(args).length !== 8 || !record || Date.now() >= record.expiresAt ||
+        !connectionId || record.context !== context || record.connectionId !== connectionId ||
+        record.tabId !== args.tabId || record.method !== args.method || record.ref !== args.ref ||
+        args.effectIndex !== record.nextIndex || typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1 ||
+        (sourceSnapshotId !== null && (typeof sourceSnapshotId !== "string" || sourceSnapshotId.length > 240 ||
+          !sourceSnapshotId.startsWith(`${record.tabId}:${generation}:`))) ||
+        (record.ref != null && sourceSnapshotId == null) ||
+        (record.documentGeneration != null && (record.documentGeneration !== generation || record.sourceSnapshotId !== sourceSnapshotId)))
+      throw new Error("No matching active Browser view effect admission.");
+    let nextEffect = record.nextEffect;
+    // Cursor overlay is optional only when the existing user setting omits
+    // it. Every other effect must appear once in this fixed action order.
+    if (record.effects[nextEffect] === VIEW_EFFECTS.cursor && effect === VIEW_EFFECTS.move) nextEffect++;
+    if (typeof effect !== "string" || record.effects[nextEffect] !== effect)
+      throw new Error("Unexpected Browser view effect order.");
+    assertCurrent(record);
+    record.sourceSnapshotId = sourceSnapshotId as string | null;
+    record.documentGeneration = generation;
+    record.nextEffect = nextEffect + 1;
+    return { admitted: true, effectIndex: record.nextIndex++, effect };
+  };
+  return { capture, assertCurrent, begin, admit };
+}
+
 type BrowserToolOptions={
  registerTextTool:BrowserToolRegister;registerRawTool:BrowserToolRegister;
  z:BrowserBoundary;fileRootSchema:BrowserBoundary;
@@ -77,6 +144,7 @@ type BrowserToolOptions={
  downloadsRoot:string;screenshotRoot:string;screenshotProjectId:string;bridge:BrowserBridge;
  isBrowserAccessEnabled?:()=>boolean;
  formAdmission?:ReturnType<typeof createBrowserFormAdmission>;
+ viewAdmission?:ReturnType<typeof createBrowserViewAdmission>;
  ensureAgentBrowserReady?:(()=>Promise<BrowserBoundary>)|null;
  shutdownAgentBrowser?:(()=>Promise<BrowserBoundary>)|null;
  getAgentBrowserStatus?:(()=>BrowserBoundary)|null;
@@ -243,6 +311,7 @@ export async function registerEquinoxBrowserTools({
   bridge: rawBridge,
   isBrowserAccessEnabled = () => true,
   formAdmission,
+  viewAdmission,
   ensureAgentBrowserReady = null,
   shutdownAgentBrowser = null,
   getAgentBrowserStatus = null,
@@ -712,17 +781,33 @@ export async function registerEquinoxBrowserTools({
   };
   // One existing view action plus one bounded same-document observation.
   // Unlike a generic macro, this never replays the action or retargets a tab.
-  const invokeViewAfter = async (method: "hover" | "scroll" | "scroll_into_view", args: BrowserBoundary, after: BrowserBoundary) => {
+  const captureViewAdmission = (method: ViewActionMethod, tabId: number | undefined, ref?: string) => {
+    assertBrowserAccess();
+    if (!viewAdmission) throw new Error("Browser view admission unavailable; no action taken.");
+    if (!Number.isSafeInteger(tabId) || typeof tabId !== "number" || tabId < 1)
+      throw new Error("View after requires the exact observed tab_id; no action taken.");
+    return viewAdmission.capture({ context: browserContextStorage.getStore() ?? "agent", tabId, method, ref: ref ?? null });
+  };
+  const invokeViewAfter = async (method: ViewActionMethod, args: BrowserBoundary, after: BrowserBoundary, queued?: ViewActionBinding) => {
     if (!after) return bridge.call(method, args);
     const tabId = args.tabId;
     if (!Number.isSafeInteger(tabId) || tabId < 1) throw new Error("View after requires the exact observed tab_id; no action taken.");
     const context = browserContextStorage.getStore() ?? "agent";
+    if (!viewAdmission || !queued || queued.context !== context || queued.tabId !== tabId ||
+        queued.method !== method || queued.ref !== (args.ref ?? null))
+      throw new Error("Browser view invocation admission missing; no action taken.");
+    // Captured before the mutation lock. A resumed or restarted runtime
+    // cannot silently renew an invocation which waited in that queue.
+    viewAdmission.assertCurrent(queued);
     await ensureBrowserContextReady(context);
-    const connectionId = rawBridge.settingsConnectionId?.(context);
+    viewAdmission.assertCurrent(queued);
+    const connectionId = queued.connectionId;
     const extension = rawBridge.snapshot().contexts?.[context]?.extension;
     if (typeof connectionId !== "string" || !connectionId) throw new Error("View after requires an exact Browser connection; no action taken.");
-    requireFeatureVersion(extension?.capabilityVersions, "viewAfter", 1,
-      "View after requires Browser viewAfter v1; use the ordinary action and snapshot separately until updated.");
+    requireFeatureVersion(extension?.capabilityVersions, "viewAfter", 2,
+      "View after requires Browser viewAfter v2; use the ordinary action and snapshot separately until updated.");
+    if (method !== "scroll") requireFeatureVersion(extension?.capabilityVersions, "actionability", 7,
+      "View after requires Browser actionability v7; no action taken.");
     if (after.waitFor === "text") {
       requireFeatureVersion(extension?.capabilityVersions, "wait", 4, "View text after requires Browser wait v4; no action taken.");
     }
@@ -732,21 +817,26 @@ export async function registerEquinoxBrowserTools({
     const uncertain = (reason: string) => ({ ...identity, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
       after: { ok: false, failedStage: "receipt", reason },
       next: "Inspect the exact tab and outcome; do not replay the view action." });
+    // The last synchronous gate precedes the one admitted native command.
+    // Each actual UI effect inside it also requires its own authenticated,
+    // exact, ordered Local grant. Revoke on every terminal/throw path.
+    const admission = viewAdmission.begin(queued);
     let result: BrowserBoundary;
     try {
-      result = await bridge.call(method, { ...args, after }, { expectedConnectionId: connectionId, timeoutMs: after.timeoutMs + 15_000 });
+      result = await bridge.call(method, { ...args, after, admissionToken: admission.token }, { expectedConnectionId: connectionId, timeoutMs: after.timeoutMs + 15_000 });
     } catch {
       return uncertain("view_action_receipt_unavailable");
-    }
+    } finally { admission.revoke(); }
     // Old or malformed workers cannot be treated as if they observed the
     // requested result, even when the one primary action may have happened.
-    if (!(Number(result?.viewAfterVersion) >= 1) || !(Number(result?.compoundActionVersion) >= 4) ||
+    if (!(Number(result?.viewAfterVersion) >= 2) || !(Number(result?.compoundActionVersion) >= 4) ||
         result?.tabId !== tabId || (args.ref && result?.ref !== args.ref) ||
         typeof result.actionDispatched !== "boolean" || typeof result.primaryActionSucceeded !== "boolean" ||
         typeof result.outcomeUncertain !== "boolean" || typeof result?.after?.ok !== "boolean")
       return uncertain("view_action_receipt_unverified");
     if (!result.primaryActionSucceeded) {
-      if (result.after.ok || result.actionDispatched && !result.outcomeUncertain)
+      if (result.after.ok || result.after.snapshot != null || result.after.wait != null ||
+          result.actionDispatched && !result.outcomeUncertain)
         return uncertain("view_primary_outcome_unverified");
       return result;
     }
@@ -758,8 +848,8 @@ export async function registerEquinoxBrowserTools({
       next: "The primary action completed; observe the exact tab without replaying it." });
     try {
       assertBrowserAccess();
-      if (rawBridge.settingsConnectionId?.(context) !== connectionId) return partial("view_after_connection_changed");
-    } catch { return partial("view_after_access_revoked"); }
+      viewAdmission.assertCurrent(queued);
+    } catch { return partial("view_after_admission_revoked"); }
     if (result.after.ok) {
       const generation = result.sourceDocumentGeneration;
       const wait = result.after.wait, snapshot = result.after.snapshot;
@@ -2080,14 +2170,15 @@ export async function registerEquinoxBrowserTools({
     async ({ ref, tab_id, after }) => {
       try {
         const afterArgs = mapBoundedAfter(after, tab_id, true);
+        const queued = afterArgs ? captureViewAdmission("hover", tab_id, ref) : undefined;
         return await withMutationLocks(["browser:user"], async () => {
+          if (afterArgs) return jsonText(await invokeViewAfter("hover", { tabId: tab_id, ref }, afterArgs, queued));
           await requireCapabilityVersion(
             "actionability",
             7,
             "Bounded stale-revalidation hover için Equinox Browser actionability v7 desteği gerekiyor.",
           );
-          const result = await invokeViewAfter("hover", { tabId: tab_id, ref }, afterArgs);
-          if (afterArgs) return jsonText(result);
+          const result = await bridge.call("hover", { tabId: tab_id, ref });
           requireFeatureVersion(
             result,
             "actionabilityVersion",
@@ -2116,14 +2207,15 @@ export async function registerEquinoxBrowserTools({
     async ({ ref, tab_id, after }) => {
       try {
         const afterArgs = mapBoundedAfter(after, tab_id, true);
+        const queued = afterArgs ? captureViewAdmission("scroll_into_view", tab_id, ref) : undefined;
         return await withMutationLocks(["browser:user"], async () => {
+          if (afterArgs) return jsonText(await invokeViewAfter("scroll_into_view", { tabId: tab_id, ref }, afterArgs, queued));
           await requireCapabilityVersion(
             "actionability",
             7,
             "Bounded stale-revalidation scroll_into_view için Equinox Browser actionability v7 desteği gerekiyor.",
           );
-          const result = await invokeViewAfter("scroll_into_view", { tabId: tab_id, ref }, afterArgs);
-          if (afterArgs) return jsonText(result);
+          const result = await bridge.call("scroll_into_view", { tabId: tab_id, ref });
           requireFeatureVersion(
             result,
             "actionabilityVersion",
@@ -2179,8 +2271,9 @@ export async function registerEquinoxBrowserTools({
     async ({ direction, pixels, ref, tab_id, after }) => {
       try {
         const afterArgs = mapBoundedAfter(after, tab_id, true);
+        const queued = afterArgs ? captureViewAdmission("scroll", tab_id, ref) : undefined;
         return await withMutationLocks(["browser:user"], async () =>
-          jsonText(await invokeViewAfter("scroll", { tabId: tab_id, direction, pixels, ref }, afterArgs)));
+          jsonText(await invokeViewAfter("scroll", { tabId: tab_id, direction, pixels, ref }, afterArgs, queued)));
       } catch (error) { return errorResult(error); }
     },
     { projectAware: false },

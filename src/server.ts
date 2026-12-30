@@ -88,6 +88,7 @@ import {
 import {
   registerEquinoxBrowserTools,
   createBrowserFormAdmission,
+  createBrowserViewAdmission,
 } from "./equinox-browser-tools.js";
 import {
   createEquinoxAgentBrowser,
@@ -983,9 +984,11 @@ const { registerTextTool, registerRawTool } = toolRegistrar;
 
 const RUNTIME_RESTART_GUARD_MS = 30_000;
 let runtimeRestartPendingUntil = 0;
+let runtimeRestartGeneration = 0;
 let continuityQuiesced = false;
 let continuityRestartTimer: ReturnType<typeof setTimeout> | undefined;
 function markContinuityRestartPending() {
+  runtimeRestartGeneration++;
   runtimeRestartPendingUntil = Date.now() + RUNTIME_RESTART_GUARD_MS;
   clearTimeout(continuityRestartTimer);
   if (continuityQuiesced) {
@@ -1672,12 +1675,25 @@ const browserFormAdmission = createBrowserFormAdmission({
   pauseCount: () => agentControl.snapshot().pauseCount,
   connectionIdFor: (context) => equinoxBrowserBridge.settingsConnectionId(context),
 });
+const browserViewAdmission = createBrowserViewAdmission({
+  assertAllowed: (method) => {
+    const restart = runtimeRestartGuardError(`browser.${method}`);
+    if (restart) throw restart;
+    if (continuityQuiesced || localShutdownPromise) throw new Error("Runtime restart or shutdown is underway.");
+    if (!AGENT_ACCESS.browser) throw new Error("Browser access is disabled.");
+    agentControl.assertMutationAllowed(`browser.${method}`);
+  },
+  pauseCount: () => agentControl.snapshot().pauseCount,
+  restartGeneration: () => runtimeRestartGeneration,
+  connectionIdFor: (context) => equinoxBrowserBridge.settingsConnectionId(context),
+});
 const equinoxBrowserBridge:RuntimeBoundary = createEquinoxBrowserBridge({
   bridgeEndpoint: equinoxBrowserIpc,
   identifyHostContext:pid=>equinoxAgentBrowser.identifyHostContext(pid),
   recordEvent: recordRuntimeEvent,
   handleExtensionRequest: async ({ context, connectionId, method, args }) => {
     if (method === "form_fill.admit_step") return browserFormAdmission.admit({ context, connectionId, args });
+    if (method === "view_action.admit_effect") return browserViewAdmission.admit({ context, connectionId, args });
     if (method !== "agent_browser.open") {
       throw new Error(`Unsupported extension-initiated Local action: ${method}`);
     }
@@ -2389,6 +2405,7 @@ function quiesceContinuityForRestart() {
     if (localShutdownPromise) throw new Error("Runtime is shutting down.");
     if (continuityQuiesced) return;
     continuityQuiesced = true;
+    runtimeRestartGeneration++;
     await attemptLifecycleSteps([
       () => connectorRefresh.shutdown(),
       () => taskScheduleController.shutdown(),
@@ -2700,6 +2717,7 @@ await registerEquinoxBrowserTools({
   bridge: equinoxBrowserBridge,
   isBrowserAccessEnabled: () => AGENT_ACCESS.browser,
   formAdmission: browserFormAdmission,
+  viewAdmission: browserViewAdmission,
   ensureAgentBrowserReady: () => equinoxAgentBrowser.ensureReady(),
   shutdownAgentBrowser: () => equinoxAgentBrowser.shutdown(),
   getAgentBrowserStatus: () => equinoxAgentBrowser.snapshot(),
