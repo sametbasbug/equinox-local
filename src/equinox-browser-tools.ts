@@ -144,7 +144,8 @@ export function createBrowserViewAdmission({ assertAllowed, pauseCount, restartG
     record.sourceSnapshotId = sourceSnapshotId as string | null;
     record.documentGeneration = generation;
     record.nextEffect = nextEffect + 1;
-    return { admitted: true, effectIndex: record.nextIndex++, effect };
+    return { admitted: true, effectIndex: record.nextIndex++, effect,
+      ...(record.method === "click_known" && effect === VIEW_EFFECTS.press ? { validUntil: Date.now() + 750 } : {}) };
   };
   return { capture, assertCurrent, begin, admit };
 }
@@ -1859,7 +1860,7 @@ export async function registerEquinoxBrowserTools({
   registerTextTool(
     "equinox_browser_click_known",
     {
-      description: "Click one exact known accessibility role/name on an exact tab, then inspect that tab (default full snapshot). Fresh complete native search must find exactly one actionable target; no click for absent, ambiguous, limited or changed identities. No fuzzy text, JS, CSS, retries or arbitrary sequence. Use only a target whose exact role/name you already know. Requires knownClick:1.",
+      description: "Click one exact known accessibility role/name on an exact tab, then inspect that tab (default full snapshot). Fresh complete native search must find exactly one actionable target; no click for absent, ambiguous, limited or changed identities. No fuzzy text, JS, CSS, retries or arbitrary sequence. Use only a target whose exact role/name you already know. Requires knownClick:2.",
       inputSchema: {
         tab_id: z.number().int().positive().describe("Exact known Chrome tab ID; no active-tab fallback"),
         role: z.string().min(1).max(100).refine((v: string) => Boolean(v.trim())).describe("Exact observed accessibility role, case-insensitive"),
@@ -1890,7 +1891,7 @@ export async function registerEquinoxBrowserTools({
         return await withMutationLocks(["browser:user"], async () => {
           viewAdmission.assertCurrent(queued);
           const extension = rawBridge.snapshot().contexts?.[context]?.extension;
-          requireFeatureVersion(extension?.capabilityVersions, "knownClick", 1, "click_known requires Browser knownClick v1; no action taken.");
+          requireFeatureVersion(extension?.capabilityVersions, "knownClick", 2, "click_known requires Browser knownClick v2; no action taken.");
           requireFeatureVersion(extension?.capabilityVersions, "snapshot", 10, "click_known requires complete native frame observations from Snapshot v10; no action taken.");
           const callOptions = { expectedConnectionId: queued.connectionId };
           let selection: BrowserBoundary;
@@ -1935,6 +1936,8 @@ export async function registerEquinoxBrowserTools({
           if (typeof match.ref !== "string" || !/^@e\d+$/u.test(match.ref) || typeof match.frameId !== "string" || !match.frameId ||
               match.disabled === true || match.scopeRef || match.nameSource)
             return jsonText(denied("locator_not_exact_native_actionable", { ...sourceIdentity, matchCount: 1 }));
+          if (match.frameProcess !== "same-process")
+            return jsonText(denied("cross_process_locator_hit_unavailable", { ...sourceIdentity, matchCount: 1, matchedFrameId: match.frameId }));
           const exact = { ...identity, ref: match.ref, ...sourceIdentity, matchedFrameId: match.frameId, matchCount: 1 };
           const uncertain = (reason: string) => ({ ...exact, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
             reason, refContextValid: false, freshSnapshotRequired: true,
@@ -1948,7 +1951,7 @@ export async function registerEquinoxBrowserTools({
               role: exactRole, name, frameId: match.frameId, admissionToken: admission.token }, { ...callOptions, timeoutMs: 30_000 });
           } catch { return jsonText(uncertain("click_receipt_unavailable")); }
           finally { admission.revoke(); }
-          if (receipt?.knownClickVersion !== 1 || receipt.tabId !== tab_id || receipt.ref !== match.ref ||
+          if (receipt?.knownClickVersion !== 2 || receipt.tabId !== tab_id || receipt.ref !== match.ref ||
               receipt.sourceSnapshotId !== base.id || receipt.sourceDocumentGeneration !== base.documentGeneration ||
               receipt.matchedFrameId !== match.frameId || typeof receipt.actionDispatched !== "boolean" ||
               typeof receipt.primaryActionSucceeded !== "boolean" || typeof receipt.outcomeUncertain !== "boolean" ||
