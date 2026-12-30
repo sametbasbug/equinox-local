@@ -46,7 +46,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         return terminalJsonResult(compact);
     };
     const afterReadSchema = z.object({
-        cursor: z.number().int().min(0).optional().describe("Raw nextCursor from the last read; omit to start at the write's current cursor (or zero for a new session)."),
+        cursor: z.number().int().min(0).optional().describe("Raw nextCursor from the last read; omit to start at the cursor immediately before writing (or zero for a new session)."),
         max_chars: z.number().int().min(1).max(120_000).default(8000),
         strip_ansi: z.boolean().default(true),
         wait_ms: z.number().int().min(0).max(5000).default(1000).describe("Total observation wait budget."),
@@ -103,27 +103,32 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
     const recordTerminalExecEvent = async (projectId, state, snapshot, durationMs) => {
         if (typeof recordEvent !== "function")
             return;
-        await Promise.resolve(recordEvent({
-            component: "terminal",
-            type: state === "running"
-                ? "terminal.exec_promoted"
-                : "terminal.exec_completed",
-            severity: "info",
-            status: state === "running" ? "running" : "completed",
-            projectId,
-            message: state === "running"
-                ? "Terminal command continues as a managed process."
-                : "Terminal command completed.",
-            details: {
-                durationMs,
-                exitCode: snapshot.process.exitCode,
-                signal: snapshot.process.signal,
-                promoted: state === "running",
-                stdoutTruncated: snapshot.stdoutTruncated,
-                stderrTruncated: snapshot.stderrTruncated,
-                combinedOutputTruncated: snapshot.combinedOutputTruncated,
-            },
-        })).catch(() => { });
+        // Presentation/telemetry must not replace the receipt of a command the
+        // process owner already admitted, including synchronous hook failures.
+        try {
+            await recordEvent({
+                component: "terminal",
+                type: state === "running"
+                    ? "terminal.exec_promoted"
+                    : "terminal.exec_completed",
+                severity: "info",
+                status: state === "running" ? "running" : "completed",
+                projectId,
+                message: state === "running"
+                    ? "Terminal command continues as a managed process."
+                    : "Terminal command completed.",
+                details: {
+                    durationMs,
+                    exitCode: snapshot.process.exitCode,
+                    signal: snapshot.process.signal,
+                    promoted: state === "running",
+                    stdoutTruncated: snapshot.stdoutTruncated,
+                    stderrTruncated: snapshot.stderrTruncated,
+                    combinedOutputTruncated: snapshot.combinedOutputTruncated,
+                },
+            });
+        }
+        catch { /* terminal outcome is independent of event recording */ }
     };
     registerTextTool("terminal_exec", {
         description: `Seçilen proje içinde sonlu komutu managed process olarak çalıştırır. Varsayılan: ${finiteShell.command}. Kabuklar: ${finiteShellNames.join(", ")}. ${windowsShellGuide} Use this for general local file and document work with installed commands/libraries; project and cwd identify directories, not a document. Etkileşimli TTY için terminal_start kullan. Independent commands may run concurrently; sequence commands that touch the same mutable files or Git state. Use process_wait/process_logs rather than repeating an uncertain delivery. Truncated or explicitly retained completed output is available through process_logs using outputRef.processId; use a literal query to find relevant lines without rerunning the command.`,
@@ -436,11 +441,12 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             if (!agentAccess.terminal) {
                 throw new Error("Terminal erişimi Control Center'da kapalı.");
             }
+            const beforeCursor = after && after.cursor === undefined ? terminalManager.getCursor(session_id) : undefined;
             const session = terminalManager.write({ sessionId: session_id, data, key });
             return terminalJsonResult({
                 ok: true,
                 session,
-                ...(after ? { writeSucceeded: true, ...await observeTerminalAfter(session, after, session.cursor) } : {}),
+                ...(after ? { writeSucceeded: true, ...await observeTerminalAfter(session, after, beforeCursor ?? session.cursor) } : {}),
             });
         }
         catch (error) {

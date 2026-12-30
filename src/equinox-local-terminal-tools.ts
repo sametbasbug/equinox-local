@@ -43,6 +43,7 @@ type TerminalManager = {
     env: Record<string, string>;cols: number;rows: number;label?: string | undefined;
   }) => Promise<TerminalSession>;
   list: () => unknown[];
+  getCursor: (sessionId:string) => number;
   read: (options: {sessionId: string;cursor?: number | undefined;maxChars: number;stripAnsiCodes: boolean;waitMs: number}) => Promise<TerminalRead>;
   write: (options: {sessionId: string;data: string;key?: string | undefined}) => TerminalSession;
   resize: (options: {sessionId: string;cols: number;rows: number}) => unknown;
@@ -170,7 +171,7 @@ export function registerTerminalTools({
     return terminalJsonResult(compact);
   };
   const afterReadSchema=z.object({
-    cursor:z.number().int().min(0).optional().describe("Raw nextCursor from the last read; omit to start at the write's current cursor (or zero for a new session)."),
+    cursor:z.number().int().min(0).optional().describe("Raw nextCursor from the last read; omit to start at the cursor immediately before writing (or zero for a new session)."),
     max_chars:z.number().int().min(1).max(120_000).default(8000),
     strip_ansi:z.boolean().default(true),
     wait_ms:z.number().int().min(0).max(5000).default(1000).describe("Total observation wait budget."),
@@ -224,7 +225,9 @@ export function registerTerminalTools({
   };
   const recordTerminalExecEvent = async (projectId: string, state: "running" | "completed", snapshot: ProcessSnapshot, durationMs: number): Promise<void> => {
     if (typeof recordEvent !== "function") return;
-    await Promise.resolve(recordEvent({
+    // Presentation/telemetry must not replace the receipt of a command the
+    // process owner already admitted, including synchronous hook failures.
+    try{await recordEvent({
       component: "terminal",
       type: state === "running"
         ? "terminal.exec_promoted"
@@ -244,7 +247,7 @@ export function registerTerminalTools({
         stderrTruncated: snapshot.stderrTruncated,
         combinedOutputTruncated: snapshot.combinedOutputTruncated,
       },
-    })).catch(() => {});
+    });}catch{/* terminal outcome is independent of event recording */}
   };
 
   registerTextTool(
@@ -586,11 +589,12 @@ export function registerTerminalTools({
         if (!agentAccess.terminal) {
           throw new Error("Terminal erişimi Control Center'da kapalı.");
         }
+        const beforeCursor=after&&after.cursor===undefined?terminalManager.getCursor(session_id):undefined;
         const session=terminalManager.write({ sessionId:session_id,data,key });
         return terminalJsonResult({
           ok:true,
           session,
-          ...(after?{writeSucceeded:true,...await observeTerminalAfter(session,after,session.cursor)}:{}),
+          ...(after?{writeSucceeded:true,...await observeTerminalAfter(session,after,beforeCursor??session.cursor)}:{}),
         });
       } catch (error) {
         return errorResult(error);

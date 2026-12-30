@@ -1067,6 +1067,10 @@ export function createTerminalManager({
     waitForPendingStarts,
     list,
     read,
+    // Called synchronously immediately before input dispatch when the caller
+    // wants only the newly produced output. This avoids missing synchronous
+    // PTY echo on transports that can emit data within write().
+    getCursor:(sessionId:string)=>getSession(sessionId).totalCursor,
     write,
     resize,
     stop,

@@ -227,10 +227,30 @@ export function registerProcessTools({
     const row=result as Record<string,unknown>;
     return {...row,process:compactProcess(row.process,detail)};
   };
-  const fitProcessRead=async(maxChars:number,read:(cap:number,first:boolean)=>Promise<unknown>)=>{
+  const fitProcessRead=async(maxChars:number,read:(cap:number,first:boolean,retryCursor?:number)=>Promise<unknown>)=>{
     let cap=maxChars;
+    let originalCursor:number|undefined;
+    let retryCursor:number|undefined;
+    let cursorWasClamped=false;
+    let cursorWasDropped=false;
     for(let first=true;;first=false){
-      const result=await read(cap,first);
+      let result=await read(cap,first,retryCursor);
+      if(result&&typeof result==="object"&&!Array.isArray(result)){
+        const value=result as Record<string,unknown>;
+        if(typeof value.requestedCursor==="number"&&Number.isSafeInteger(value.requestedCursor)&&
+          typeof value.effectiveCursor==="number"&&Number.isSafeInteger(value.effectiveCursor)){
+          originalCursor??=value.requestedCursor;
+          // The first read may have clamped an ahead-of-output cursor and
+          // waited for new data. A cap retry must reread that actual window,
+          // not clamp the original future cursor against a newer end and
+          // silently skip the output. Preserve original correction evidence.
+          retryCursor=value.effectiveCursor;
+          cursorWasClamped ||= value.cursorWasClamped===true;
+          cursorWasDropped ||= value.cursorWasDropped===true;
+          if(!first)result={...value,requestedCursor:originalCursor,cursorWasDropped,
+            ...(cursorWasClamped?{cursorWasClamped:true}:{})};
+        }
+      }
       if(JSON.stringify(result).length<=950_000)return result;
       if(result&&typeof result==="object"&&!Array.isArray(result)){
         const value=result as Record<string,unknown>;
@@ -309,9 +329,9 @@ export function registerProcessTools({
         // page must not look like a failed launch. Preserve the process ID and
         // make it explicit that only the observation can be retried.
         try {
-          const receipt=await fitProcessRead(max_chars,async(cap,first)=>{
+          const receipt=await fitProcessRead(max_chars,async(cap,first,retryCursor)=>{
             const initialLogs=await processManager.readLogs({
-              processId:processInfo.processId,cursor:0,maxChars:cap,stripAnsiCodes:true,
+              processId:processInfo.processId,cursor:retryCursor??0,maxChars:cap,stripAnsiCodes:true,
               waitMs:first?startup_wait_ms:0,
             });
             const current=initialLogs.process as ManagedProcess;
@@ -402,8 +422,8 @@ export function registerProcessTools({
     async ({ process_id, cursor, max_chars, strip_ansi, wait_ms, query, max_matches, detail="full" }) => {
       try {
         if (!agentAccess.terminal) throw new Error("Terminal ve süreç erişimi Control Center'da kapalı.");
-        return processJsonResult(await fitProcessRead(max_chars,async(cap,first)=>{
-          const options={processId:process_id,cursor,maxChars:cap,stripAnsiCodes:strip_ansi,waitMs:first?wait_ms:0};
+        return processJsonResult(await fitProcessRead(max_chars,async(cap,first,retryCursor)=>{
+          const options={processId:process_id,cursor:retryCursor??cursor,maxChars:cap,stripAnsiCodes:strip_ansi,waitMs:first?wait_ms:0};
           const result=await (query===undefined?processManager.readLogs(options):processManager.searchLogs({...options,query,maxMatches:max_matches}));
           return compactRead(result,detail);
         }));
@@ -443,12 +463,13 @@ export function registerProcessTools({
         if(until==="change"&&cursor===undefined)throw new Error("process_wait until:change requires a raw cursor.");
         if(until==="exit")await processManager.waitForExit({processId:process_id,waitMs:wait_ms});
         if(cursor!==undefined){
-          return processJsonResult(await fitProcessRead(max_chars,async(cap,first)=>{
-            const delta=await processManager.readLogs({processId:process_id,cursor,maxChars:cap,stripAnsiCodes:strip_ansi,
+          return processJsonResult(await fitProcessRead(max_chars,async(cap,first,retryCursor)=>{
+            const readCursor=retryCursor??cursor;
+            const delta=await processManager.readLogs({processId:process_id,cursor:readCursor,maxChars:cap,stripAnsiCodes:strip_ansi,
               waitMs:first&&until==="change"?wait_ms:0});
             const row=delta.process as ManagedProcess;
             const completed=row.running===false;
-            return {...delta,ok:true,completed,waitExpired:!completed&&wait_ms>0&&(until==="exit"||delta.nextCursor===cursor||delta.cursorWasClamped===true&&delta.nextCursor===delta.effectiveCursor),
+            return {...delta,ok:true,completed,waitExpired:!completed&&wait_ms>0&&(until==="exit"||delta.nextCursor===readCursor||delta.cursorWasClamped===true&&delta.nextCursor===delta.effectiveCursor),
               process:compactProcess(row,detail)};
           }));
         }
