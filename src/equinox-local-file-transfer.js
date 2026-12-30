@@ -146,19 +146,20 @@ function exportMimeType(fileName, data) {
         return mimeType;
     }
 }
-async function configuredRoots(ids, resolver) {
-    const roots = [];
-    for (const id of ids) {
-        try {
-            roots.push((await resolver(id)).rootRealPath);
+// A successful ordinary root admission is sufficient. Avoid resolving every
+// remaining independent configured root for an already-contained transfer.
+async function assertAllowedByConfiguredRoots(targetPath, ids, resolver, label) {
+    if (resolver) {
+        for (const id of ids ?? []) {
+            try {
+                const { rootRealPath } = await resolver(id);
+                if (isPathInside(rootRealPath, targetPath))
+                    return;
+            }
+            catch { /* Unavailable configured roots do not broaden access. */ }
         }
-        catch { /* unavailable roots do not broaden access */ }
     }
-    return roots;
-}
-function assertAllowedByRoots(targetPath, roots, label) {
-    if (!roots.some((root) => isPathInside(root, targetPath)))
-        throw new Error(`${label} is outside the configured Selected Agent Access roots.`);
+    throw new Error(`${label} is outside the configured Selected Agent Access roots.`);
 }
 export async function resolveFileExportPath({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir = os.homedir(), fsImpl = fs } = {}) {
     const candidate = expandUserPath(filePath, homeDir, "file_export path");
@@ -176,13 +177,14 @@ export async function resolveFileExportPath({ filePath, fullFileAccess, fileRoot
     if (isProtectedPath(realCandidate))
         throw new Error("File export resolves into a protected credential or application-data area.");
     if (!fullFileAccess)
-        assertAllowedByRoots(realCandidate, await configuredRoots(fileRootIds, resolveFileRootContext), "File export path");
-    return Object.freeze({ absolutePath: realCandidate, bytes: stats.size });
+        await assertAllowedByConfiguredRoots(realCandidate, fileRootIds, resolveFileRootContext, "File export path");
+    return Object.freeze({ absolutePath: realCandidate, bytes: stats.size, stat: stats });
 }
 export async function createFileExportResult(options = {}) {
     const resolved = await resolveFileExportPath(options);
     const { data, stat } = await readBoundedNormalFile(resolved.absolutePath, {
         fsImpl: options.fsImpl ?? fs, minBytes: 0, maxBytes: MAX_FILE_EXPORT_BYTES, label: "File export",
+        expectedStat: resolved.stat, requireStable: true,
     });
     if (!Buffer.isBuffer(data) || data.length !== stat.size || data.length !== resolved.bytes)
         throw new Error("File changed while it was being exported; retry with a stable file.");
@@ -234,7 +236,7 @@ async function inspectDestination({ destination, sourceFileName, fullFileAccess,
     if (isProtectedPath(target))
         throw new Error("File import destination resolves into a protected credential or application-data area.");
     if (!fullFileAccess)
-        assertAllowedByRoots(target, await configuredRoots(projectIds, resolveProjectContext), "File import destination");
+        await assertAllowedByConfiguredRoots(target, projectIds, resolveProjectContext, "File import destination");
     return Object.freeze({ target, parentReal });
 }
 // Attachment imports are public downloads, not the explicitly configured

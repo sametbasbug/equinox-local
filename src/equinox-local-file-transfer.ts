@@ -181,16 +181,18 @@ function exportMimeType(fileName:string, data:unknown):string {
   }
 }
 
-async function configuredRoots(ids:readonly string[]|undefined, resolver:ResolveRoot|undefined):Promise<string[]> {
-  const roots:string[] = [];
-  for (const id of ids!) {
-    try { roots.push((await resolver!(id)).rootRealPath); } catch { /* unavailable roots do not broaden access */ }
+// A successful ordinary root admission is sufficient. Avoid resolving every
+// remaining independent configured root for an already-contained transfer.
+async function assertAllowedByConfiguredRoots(targetPath:string,ids:readonly string[]|undefined,resolver:ResolveRoot|undefined,label:string):Promise<void>{
+  if(resolver){
+    for(const id of ids??[]){
+      try{
+        const {rootRealPath}=await resolver(id);
+        if(isPathInside(rootRealPath,targetPath))return;
+      }catch{/* Unavailable configured roots do not broaden access. */}
+    }
   }
-  return roots;
-}
-
-function assertAllowedByRoots(targetPath:string, roots:readonly string[], label:string):void {
-  if (!roots.some((root) => isPathInside(root, targetPath))) throw new Error(`${label} is outside the configured Selected Agent Access roots.`);
+  throw new Error(`${label} is outside the configured Selected Agent Access roots.`);
 }
 
 export async function resolveFileExportPath({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir = os.homedir(), fsImpl = fs }:ExportOptions = {}) {
@@ -204,14 +206,15 @@ export async function resolveFileExportPath({ filePath, fullFileAccess, fileRoot
   const realCandidate = await fsImpl.realpath(candidate);
   assertTransferPathParts(realCandidate);
   if (isProtectedPath(realCandidate)) throw new Error("File export resolves into a protected credential or application-data area.");
-  if (!fullFileAccess) assertAllowedByRoots(realCandidate, await configuredRoots(fileRootIds, resolveFileRootContext), "File export path");
-  return Object.freeze({ absolutePath: realCandidate, bytes: stats.size });
+  if (!fullFileAccess) await assertAllowedByConfiguredRoots(realCandidate,fileRootIds,resolveFileRootContext,"File export path");
+  return Object.freeze({ absolutePath: realCandidate, bytes: stats.size, stat:stats });
 }
 
 export async function createFileExportResult(options:ExportOptions = {}):Promise<FileExportToolResult> {
   const resolved = await resolveFileExportPath(options);
   const { data, stat } = await readBoundedNormalFile(resolved.absolutePath, {
     fsImpl: options.fsImpl ?? fs, minBytes: 0, maxBytes: MAX_FILE_EXPORT_BYTES, label: "File export",
+    expectedStat:resolved.stat,requireStable:true,
   });
   if (!Buffer.isBuffer(data) || data.length !== stat.size || data.length !== resolved.bytes) throw new Error("File changed while it was being exported; retry with a stable file.");
   const fileName = path.basename(resolved.absolutePath);
@@ -255,7 +258,7 @@ async function inspectDestination({ destination, sourceFileName, fullFileAccess,
   const target = path.join(parentReal, path.basename(candidate));
   assertTransferPathParts(target);
   if (isProtectedPath(target)) throw new Error("File import destination resolves into a protected credential or application-data area.");
-  if (!fullFileAccess) assertAllowedByRoots(target, await configuredRoots(projectIds, resolveProjectContext), "File import destination");
+  if (!fullFileAccess) await assertAllowedByConfiguredRoots(target,projectIds,resolveProjectContext,"File import destination");
   return Object.freeze({ target, parentReal });
 }
 
