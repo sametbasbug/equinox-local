@@ -62,7 +62,7 @@ const BRIDGE_PROTOCOL_VERSION = 1;
 const DEFAULT_ATTACH_IDLE_MS = 60_000;
 const CONTINUATION_MUTATION_DETACH_MS = 250;
 const MAX_SNAPSHOT_ELEMENTS = 250;
-const SNAPSHOT_VERSION = 9;
+const SNAPSHOT_VERSION = 10;
 const DELTA_SNAPSHOT_VERSION = 2;
 const SCREENSHOT_VERSION = 4;
 const REACQUIRE_VERSION = 2;
@@ -297,9 +297,18 @@ type SnapshotHistoryEntry = {
   url?: string | undefined;
   mutationCounter: number | null;
   filters: Record<string, unknown>;
+  unavailableFrameCount?: number;
   elements: SnapshotHistoryElement[];
 };
 const snapshotHistories = new Map<number, SnapshotHistoryEntry[]>();
+// The warm observation path can complete multiple snapshots in one clock
+// tick. Keep the existing opaque three-part ID shape but never reuse its
+// final stamp inside this worker, even if the wall clock moves backwards.
+let lastSnapshotStamp = 0;
+function nextSnapshotId(tabId: number, generation: number): string {
+  lastSnapshotStamp = Math.max(Date.now(), lastSnapshotStamp + 1);
+  return `${tabId}:${generation}:${lastSnapshotStamp}`;
+}
 const networkWaitStates = new Map<number,Set<{inflight:Set<string>;lastActivityAt:number}>>();
 const networkResponseWaitStates = new Map();
 const observationStates = new Map();
@@ -3775,6 +3784,12 @@ function invalidateRefs(tabId: number, { bumpGeneration = false }: { bumpGenerat
   refStates.delete(tabId);
 }
 
+function snapshotRefLeaseCurrent(tabId: number | undefined, state: { documentGeneration?: number; debuggerLease?: AttachedDebuggerTab; sessionRevision?: number } | null | undefined): boolean {
+  const lease = tabId != null ? attachedTabs.get(tabId) : undefined;
+  return Boolean(state && lease && state.debuggerLease === lease && state.sessionRevision === lease.sessionRevision &&
+    state.documentGeneration === currentDocumentGeneration(tabId));
+}
+
 function refContextMetadata(tabId: number | undefined, { validReason = "current_snapshot", invalidReason = "no_active_snapshot" }: { validReason?: string; invalidReason?: string } = {}) {
   const state = refStates.get(tabId);
   const generation = currentDocumentGeneration(tabId);
@@ -3787,13 +3802,13 @@ function refContextMetadata(tabId: number | undefined, { validReason = "current_
       currentDocumentGeneration: generation,
     };
   }
-  if (state.documentGeneration !== generation) {
+  if (!snapshotRefLeaseCurrent(tabId, state)) {
     refStates.delete(tabId);
     return {
       currentSnapshotId: null,
       refContextValid: false,
       freshSnapshotRequired: true,
-      refContextReason: "document_generation_changed",
+      refContextReason: state.documentGeneration !== generation ? "document_generation_changed" : "frame_topology_changed",
       currentDocumentGeneration: generation,
     };
   }
@@ -3851,6 +3866,9 @@ function registerChildSession(tabId: number, sessionId: string, targetInfo: { ta
   };
   state.sessions.set(sessionId, session);
   state.sessionRevision++;
+  // A reused flattened session id is not the same target/lease. Prior
+  // backend node ids must never become actionable on the replacement.
+  if (prior) invalidateRefs(tabId, { bumpGeneration: true });
   return session;
 }
 
@@ -4483,14 +4501,16 @@ function flattenFrameTree(frameTree: CdpFrameTreeNode | null | undefined, route:
   return output;
 }
 
-async function collectFrameContexts(tabId: number): Promise<CdpFrameContext[]> {
+type FrameObservation = { frames: CdpFrameContext[]; state: AttachedDebuggerTab; revision: number; generation: number };
+async function collectFrameObservation(tabId: number): Promise<FrameObservation> {
   // Re-read actual root/child frame trees each time. A target replacement
   // occurring during enumeration needs one bounded reconciliation; never
   // install a mixed-session frame list or continue endlessly on churn.
+  const state = attachedTabs.get(tabId);
+  if (!state) throw new Error("Browser debugger detached before frame enumeration.");
   for (let attempt = 0; attempt < 2; attempt++) {
     await ensureRecursiveFrameRouting(tabId);
-    const state = attachedTabs.get(tabId);
-    if (!state) throw new Error("Browser debugger detached before frame enumeration.");
+    assertFrameLeaseCurrent(tabId, state);
     const revision = state.sessionRevision, generation = currentDocumentGeneration(tabId);
     const contexts = new Map<string, CdpFrameContext>();
     const rootTree = await send(tabId, "Page.getFrameTree");
@@ -4520,9 +4540,21 @@ async function collectFrameContexts(tabId: number): Promise<CdpFrameContext[]> {
       }
     }
     assertFrameLeaseCurrent(tabId, state);
-    if (revision === state.sessionRevision && generation === currentDocumentGeneration(tabId)) return [...contexts.values()];
+    if (revision === state.sessionRevision && generation === currentDocumentGeneration(tabId))
+      return { frames: [...contexts.values()], state, revision, generation };
   }
   throw new Error("Browser frame topology changed during observation; take a fresh snapshot.");
+}
+async function collectFrameContexts(tabId: number): Promise<CdpFrameContext[]> {
+  return (await collectFrameObservation(tabId)).frames;
+}
+function frameObservationCurrent(tabId: number, observation: FrameObservation): boolean {
+  return attachedTabs.get(tabId) === observation.state && observation.state.sessionRevision === observation.revision &&
+    currentDocumentGeneration(tabId) === observation.generation;
+}
+function assertFrameObservationCurrent(tabId: number, observation: FrameObservation): void {
+  if (!frameObservationCurrent(tabId, observation))
+    throw new Error("Browser document or frame topology changed during observation; take a fresh snapshot.");
 }
 
 async function ensureFrameAccessibility(tabId: number, frame: CdpFrameContext): Promise<void> {
@@ -4560,19 +4592,37 @@ async function ensureFrameAccessibility(tabId: number, frame: CdpFrameContext): 
 }
 
 async function frameAccessibilityTree(tabId: number, frame: CdpFrameContext, { rootBackendNodeId = null }: { rootBackendNodeId?: number|null } = {}): Promise<{ nodes: CdpAxNode[] }> {
+  const state = attachedTabs.get(tabId);
+  if (!state) throw new Error("Browser debugger detached before AX observation.");
+  const session = frame.sessionId ? state.sessions.get(frame.sessionId) : undefined;
+  if (frame.sessionId && (!session || session.targetId !== frame.targetId))
+    throw new Error("Browser accessibility frame identity changed.");
+  const generation = currentDocumentGeneration(tabId), revision = state.sessionRevision;
+  const validate = () => {
+    assertFrameLeaseCurrent(tabId, state, session);
+    if (currentDocumentGeneration(tabId) !== generation || state.sessionRevision !== revision)
+      throw new Error("Browser document or frame topology changed during AX observation.");
+  };
   await ensureFrameAccessibility(tabId, frame);
+  validate();
   if (Number.isInteger(rootBackendNodeId)) {
     await send(tabId, "DOM.enable", {}, frame.sessionId);
-    return checkedAxTreeResponse(await send(tabId, "Accessibility.queryAXTree", {
+    validate();
+    const response = await send(tabId, "Accessibility.queryAXTree", {
       backendNodeId: rootBackendNodeId,
-    }, frame.sessionId));
+    }, frame.sessionId);
+    validate();
+    return checkedAxTreeResponse(response);
   }
-  try {
-    return checkedAxTreeResponse(await send(tabId, "Accessibility.getFullAXTree", { frameId: frame.id }, frame.sessionId));
-  } catch (error) {
+  let response: unknown;
+  try { response = await send(tabId, "Accessibility.getFullAXTree", { frameId: frame.id }, frame.sessionId); }
+  catch (error) {
+    validate();
     if (!frame.sessionId || (frame.targetId && frame.targetId !== frame.id)) throw error;
-    return checkedAxTreeResponse(await send(tabId, "Accessibility.getFullAXTree", {}, frame.sessionId));
+    response = await send(tabId, "Accessibility.getFullAXTree", {}, frame.sessionId);
   }
+  validate();
+  return checkedAxTreeResponse(response);
 }
 
 function normalizeSnapshotMode(mode: unknown, includeReadable: unknown): "interactive" | "readable" | "balanced" {
@@ -4811,23 +4861,59 @@ function coalesceReadableInlineElements<T extends ReadableSnapshotElement>(eleme
       Number(element.axOrder) === Number(previous.axOrder) + 1 &&
       (previous.coalescedInlineCount || 1) < 4
     ) {
-      previous.name = `${previous.name} ${element.name}`.replace(/\s+/gu, " ").trim().slice(0, 320);
-      previous.coalescedInlineCount = (previous.coalescedInlineCount || 1) + 1;
-      if(element.axOrder===undefined)delete previous.axOrder;else previous.axOrder=element.axOrder;
-      continue;
+      const combined = `${previous.name} ${element.name}`.replace(/\s+/gu, " ").trim();
+      // Merge only if the complete original text fits. The old unconditional
+      // 320-character slice silently removed the tail of some inline text.
+      if (combined.length <= 320) {
+        previous.name = combined;
+        previous.coalescedInlineCount = (previous.coalescedInlineCount || 1) + 1;
+        if(element.axOrder===undefined)delete previous.axOrder;else previous.axOrder=element.axOrder;
+        continue;
+      }
     }
     output.push({ ...element });
   }
   return output;
 }
 
-function dedupeReadableSnapshotElements<T extends ReadableSnapshotElement>(elements: T[]): T[] {
-  const seen = new Set();
+// Remove only a provable duplicate of an already emitted native label.
+// Equal strings in unrelated rows/paragraphs are distinct observations.
+function representedStaticText(node: CdpAxNode, index: CdpAxIndex, emittedLabels: Map<string, string>, rawName: string): boolean {
+  if (node.role?.value !== "StaticText" || !rawName || (node.value?.value != null && node.value.value !== "")) return false;
+  if ((node.properties || []).some(property => (property.value?.value != null && property.value.value !== false &&
+      ["focusable", "focused", "checked", "pressed", "selected", "expanded", "required", "disabled", "editable", "protected"].includes(property.name || ""))))
+    return false;
+  const normalized = rawName.replace(/\s+/gu, " ").trim();
+  let child = node;
+  const seen = new Set<string>();
+  for (let depth = 0; depth < 8; depth++) {
+    const childId = child.nodeId;
+    if (!childId || seen.has(childId)) return false;
+    seen.add(childId);
+    const parentId = index.parentById.get(childId);
+    const parent = parentId ? index.byId.get(parentId) : undefined;
+    if (!parentId || !parent || !parent.childIds?.includes(childId) ||
+        (child.parentId != null && child.parentId !== parentId)) return false;
+    const represented = emittedLabels.get(parentId);
+    if (represented != null) return represented === normalized;
+    const role = String(parent.role?.value || "").toLowerCase();
+    // Do not cross another meaningful semantic region, field or control.
+    // Only neutral native wrappers may connect a label to its owner.
+    if (!["generic", "none", "presentation"].includes(role) &&
+        !(parent.ignored && !role)) return false;
+    child = parent;
+  }
+  return false;
+}
+
+function dedupeReadableSnapshotElements<T extends ReadableSnapshotElement & { identity?: string }>(elements: T[]): T[] {
+  const seen = new Set<string>();
   return elements.filter((element) => {
-    if (element.ref) return true;
-    const key = JSON.stringify([element.frameId, element.role, element.name, element.value]);
-    if (seen.has(key)) return false;
-    seen.add(key);
+    if (element.ref || !element.identity) return true;
+    // A repeated native node may appear twice in a malformed AX response,
+    // but a distinct node with the same label is not a duplicate.
+    if (seen.has(element.identity)) return false;
+    seen.add(element.identity);
     return true;
   });
 }
@@ -5285,15 +5371,18 @@ async function semanticProjectionState(tabId: number, { query = "", roles = null
     ? new Set(roles.map((role) => String(role).trim().toLowerCase()).filter(Boolean))
     : null;
   const minimum = Math.max(1, Math.min(Math.floor(Number(minNodes) || 1), MAX_SNAPSHOT_ELEMENTS));
-  const frames = await collectFrameContexts(tabId);
+  const observation = await collectFrameObservation(tabId);
+  const { frames } = observation;
   const semanticRows = [];
   for (const frame of frames) {
     let tree;
     try {
       tree = await frameAccessibilityTree(tabId, frame);
     } catch {
+      assertFrameObservationCurrent(tabId, observation);
       continue;
     }
+    assertFrameObservationCurrent(tabId, observation);
     for (const node of tree?.nodes || []) {
       if (!node || node.ignored) continue;
       const role = String(node?.role?.value || "");
@@ -5308,6 +5397,7 @@ async function semanticProjectionState(tabId: number, { query = "", roles = null
     }
     if (semanticRows.length >= MAX_SNAPSHOT_ELEMENTS) break;
   }
+  assertFrameObservationCurrent(tabId, observation);
   return {
     nodeCount: semanticRows.length,
     minNodes: minimum,
@@ -5559,6 +5649,7 @@ type SnapshotProjectionResponse = {
   elementCount?: number | undefined;
   returnedElementCount?: number | undefined;
   truncated?: boolean;
+  unavailableFrames?: { ids: string[]; count: number };
   deltaOnly?: boolean;
   currentSnapshotId?: string | null | undefined;
   refContextValid?: boolean;
@@ -5588,6 +5679,7 @@ function projectSnapshotOutput(response: SnapshotProjectionResponse, output: unk
     ...(Number.isInteger(response.elementCount) ? { elementCount: response.elementCount } : {}),
     ...(Number.isInteger(response.returnedElementCount) ? { returnedElementCount: response.returnedElementCount } : {}),
     ...(typeof response.truncated === "boolean" ? { truncated: response.truncated } : {}),
+    ...(response.unavailableFrames ? { unavailableFrames: response.unavailableFrames } : {}),
     ...(typeof response.deltaOnly === "boolean" ? { deltaOnly: response.deltaOnly } : {}),
     ...(Object.hasOwn(response, "currentSnapshotId") ? { currentSnapshotId: response.currentSnapshotId } : {}),
     ...(typeof response.refContextValid === "boolean" ? { refContextValid: response.refContextValid } : {}),
@@ -5610,6 +5702,7 @@ function projectSnapshotOutput(response: SnapshotProjectionResponse, output: unk
       ...(response.reason ? { reason: response.reason } : {}),
       ...(response.snapshot ? { snapshot: response.snapshot } : {}),
       ...(response.privacy ? { privacy: response.privacy } : {}),
+      ...(response.unavailableFrames ? { unavailableFrames: response.unavailableFrames, truncated: true } : {}),
       ...(Number.isInteger(response.containerRefCount) ? { containerRefCount: response.containerRefCount } : {}),
       outputMode: mode,
       text: response.text || "",
@@ -5719,6 +5812,8 @@ async function browserSnapshot({
   if (sinceSnapshotId && !baseSnapshot) {
     throw new Error(`Snapshot id is unavailable or outside the bounded history: ${String(sinceSnapshotId)}`);
   }
+  if (baseSnapshot?.unavailableFrameCount)
+    throw new Error("The base snapshot has unavailable native frames; take a fresh full snapshot.");
   if (baseSnapshot && snapshotFilterSignature(baseSnapshot.filters) !== snapshotFilterSignature(filters)) {
     throw new Error("Delta snapshot filters must match the base snapshot filters exactly.");
   }
@@ -5737,14 +5832,20 @@ async function browserSnapshot({
     }
     throw error;
   }
+  const observedLease = attachedTabs.get(tab.id);
+  if (!observedLease) throw new Error("Browser debugger detached before snapshot.");
   const rootTarget = rootRef ? lookupScopeRef(tab.id, String(rootRef)) : null;
-  const frames = await collectFrameContexts(tab.id);
+  const observation = await collectFrameObservation(tab.id);
+  if (observation.state !== observedLease) throw new Error("Browser debugger lease changed before snapshot.");
+  assertFrameObservationCurrent(tab.id, observation);
+  const { frames, generation } = observation;
   const pageKind = pageKindFromFrames(policy, frames);
   if (pageKind === "browser-owned-error") {
     await detachTab(tab.id);
     return restrictedSnapshot(tab, { kind: pageKind, reason: "browser-owned" }, snapshotOutput);
   }
-  const generation = currentDocumentGeneration(tab.id);
+  if (rootTarget && rootTarget.documentGeneration !== generation)
+    throw new Error("Snapshot root changed during frame observation; take a fresh document snapshot.");
   const mainFrameId = frames.find((frame) => !frame.parentId && !frame.sessionId)?.id || frames[0]?.id || null;
   const selectedFrames = selectSnapshotFrames(frames, {
     mainFrameId,
@@ -5758,15 +5859,18 @@ async function browserSnapshot({
   if (rootTarget && selectedFrames.length !== 1) {
     throw new Error(`Snapshot root ref frame is unavailable: ${String(rootRef)}`);
   }
+  if (!selectedFrames.length) throw new Error("No native frame matches this snapshot projection.");
   const selectedFrameIds = new Set(selectedFrames.map((frame) => frame.id));
   const refs = new Map();
   const scopeRefs = new Map();
   const elements = [];
   const broadMailSnapshot = privacyRedactionEnabled && isMailSurfaceUrl(tab.url) && !rootRef && !queryNeedle && !roleFilter && !frameId;
   let sensitiveRedactionCount = 0;
-  let truncated = false;
+  let truncated = false, observedFrameCount = 0;
+  const unavailableFrameIds: string[] = [];
 
   for (const frame of selectedFrames) {
+    assertFrameObservationCurrent(tab.id, observation);
     if (elements.length >= requestedMaxNodes) {
       truncated = true;
       break;
@@ -5777,45 +5881,65 @@ async function browserSnapshot({
         rootBackendNodeId: rootTarget?.backendNodeId ?? null,
       });
     } catch (error) {
+      assertFrameObservationCurrent(tab.id, observation);
       if (rootTarget) throw error;
+      unavailableFrameIds.push(frame.id);
       continue;
     }
-    const viewport = snapshotScope === "viewport" ? await frameViewport(tab.id, frame) : null;
+    assertFrameObservationCurrent(tab.id, observation);
+    let viewport: ViewportBounds | null = null;
+    if (snapshotScope === "viewport") {
+      try { viewport = await frameViewport(tab.id, frame); } catch {}
+      if (!viewport) {
+        if (rootTarget) throw new Error("Scoped native frame viewport is unavailable.");
+        unavailableFrameIds.push(frame.id);
+        continue;
+      }
+    }
+    observedFrameCount++;
     const nodes = tree?.nodes || [];
     const axIndex = buildAxTreeIndex(nodes);
-    const fallbackNames = new Map();
-    for (let candidateIndex = 0; candidateIndex < nodes.length; candidateIndex += 1) {
+    const fallbackNames = new Map<number, NonNullable<Awaited<ReturnType<typeof fallbackInteractiveName>>>>();
+    const fallbackByBackend = new Map<number, Awaited<ReturnType<typeof fallbackInteractiveName>>>();
+    const semanticIdentities = new Map<number, string>();
+    const containerSummaries = new Map<number, string>();
+    const semanticIdentityCounts = new Map<string, number>();
+    const containerIdentityCounts = new Map<string, number>();
+    for (let candidateIndex = 0; candidateIndex < nodes.length; candidateIndex++) {
       const candidateNode = nodes[candidateIndex];
-      if(!candidateNode)continue;
-      const candidateRole = candidateNode?.role?.value || "";
-      if (!INTERACTIVE_ROLES.has(candidateRole) || typeof candidateNode?.backendDOMNodeId !== "number" || !Number.isInteger(candidateNode.backendDOMNodeId)) continue;
-      if (String(candidateNode?.name?.value || "").trim()) continue;
-      const fallback = await fallbackInteractiveName(tab.id, frame, candidateNode.backendDOMNodeId);
-      if (fallback?.name) fallbackNames.set(candidateIndex, fallback);
-    }
-
-    const semanticIdentityCounts = new Map();
-    const containerIdentityCounts = new Map();
-    for (let candidateIndex = 0; candidateIndex < nodes.length; candidateIndex += 1) {
-      const candidateNode = nodes[candidateIndex];
-      if(!candidateNode)continue;
-      const candidateRole = candidateNode?.role?.value || "";
-      const candidateBackendId = candidateNode?.backendDOMNodeId;
-      if (INTERACTIVE_ROLES.has(candidateRole) && Number.isInteger(candidateBackendId)) {
-        const candidateName = fallbackNames.get(candidateIndex)?.name ?? candidateNode?.name?.value ?? "";
+      if (!candidateNode || candidateNode.ignored) continue;
+      const candidateRole = candidateNode.role?.value || "";
+      if (roleFilter && !roleFilter.has(candidateRole.toLowerCase())) continue;
+      const candidateBackendId = candidateNode.backendDOMNodeId;
+      if (!Number.isInteger(candidateBackendId) || typeof candidateBackendId !== "number") continue;
+      if (snapshotMode !== "readable" && INTERACTIVE_ROLES.has(candidateRole)) {
+        let candidateName = candidateNode.name?.value || "";
+        if (!candidateName.trim()) {
+          // A readable-only or role-excluded target cannot contribute an
+          // actionable name in this projection. Don't issue CDP reads for it.
+          if (!fallbackByBackend.has(candidateBackendId))
+            fallbackByBackend.set(candidateBackendId, await fallbackInteractiveName(tab.id, frame, candidateBackendId));
+          const fallback = fallbackByBackend.get(candidateBackendId);
+          if (fallback?.name) { fallbackNames.set(candidateIndex, fallback); candidateName = fallback.name; }
+        }
         const candidateIdentity = semanticInteractiveIdentity(frame, candidateNode, axIndex, candidateName);
-        if (candidateIdentity) semanticIdentityCounts.set(candidateIdentity, (semanticIdentityCounts.get(candidateIdentity) || 0) + 1);
+        if (candidateIdentity) {
+          semanticIdentities.set(candidateIndex, candidateIdentity);
+          semanticIdentityCounts.set(candidateIdentity, (semanticIdentityCounts.get(candidateIdentity) || 0) + 1);
+        }
       }
       const normalizedRole = normalizedIdentityText(candidateRole, 40);
-      if (SEMANTIC_CONTAINER_ROLES.has(normalizedRole) && Number.isInteger(candidateBackendId)) {
+      if (SEMANTIC_CONTAINER_ROLES.has(normalizedRole)) {
         const summary = boundedSemanticContainerSummary(candidateNode, axIndex, null,
           broadMailSnapshot && normalizedRole === "row" ? { maxParts: 2, maxChars: 220 } : { maxParts: 4, maxChars: 260 });
         if (summary) {
+          containerSummaries.set(candidateIndex, summary);
           const identity = `container:${frame.sessionId || "root"}:${frame.id}:${normalizedRole}:${normalizedIdentityText(summary, 260)}`;
           containerIdentityCounts.set(identity, (containerIdentityCounts.get(identity) || 0) + 1);
         }
       }
     }
+    const emittedLabels = new Map<string, string>();
 
     for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex += 1) {
       const node = nodes[nodeIndex];
@@ -5836,8 +5960,7 @@ async function browserSnapshot({
         rawName = (compact || rawName).slice(0, 80);
       }
 
-      const containerName = container ? boundedSemanticContainerSummary(node, axIndex, null,
-        broadMailSnapshot && normalizedRole === "row" ? { maxParts: 2, maxChars: 220 } : { maxParts: 4, maxChars: 260 }) : "";
+      const containerName = container ? containerSummaries.get(nodeIndex) || "" : "";
       const effectiveRawName = container ? containerName : rawName;
       const containerMatched = container && Boolean(containerName);
       const modeMatched = containerMatched || (snapshotMode !== "readable" && interactive) || (snapshotMode !== "interactive" && readable);
@@ -5848,6 +5971,8 @@ async function browserSnapshot({
         const haystack = [role, effectiveRawName, rawValue].filter((part) => part != null).map((part) => String(part).toLowerCase());
         if (!haystack.some((part) => part.includes(queryNeedle))) continue;
       }
+      if (snapshotMode === "balanced" && !roleFilter &&
+          representedStaticText(node, axIndex, emittedLabels, rawName)) continue;
       if (snapshotScope === "viewport") {
         const bounds = await backendNodeBounds(tab.id, frame, backendNodeId);
         if (!boundsIntersectViewport(bounds, viewport)) continue;
@@ -5870,7 +5995,11 @@ async function browserSnapshot({
         identityWithinDocument = containerIdentityCounts.get(semanticContainerIdentity) === 1
           ? semanticContainerIdentity : `container-dom:${frame.sessionId || "root"}:${frame.id}:${backendNodeId}`;
       } else if (interactive) {
-        const semanticIdentity = semanticInteractiveIdentity(frame, node, axIndex, effectiveRawName);
+        // Broad mail may intentionally compact a long label in the emitted
+        // projection; keep its previous distinct identity semantics.
+        const nativeName = fallback?.name ?? node.name?.value ?? "";
+        const semanticIdentity = effectiveRawName === nativeName ? semanticIdentities.get(nodeIndex) :
+          semanticInteractiveIdentity(frame, node, axIndex, effectiveRawName);
         identityWithinDocument = semanticIdentity && semanticIdentityCounts.get(semanticIdentity) === 1
           ? semanticIdentity : `dom:${frame.sessionId || "root"}:${frame.id}:${backendNodeId}`;
       } else {
@@ -5889,6 +6018,12 @@ async function browserSnapshot({
         ...(safeName.redacted || safeValue.redacted ? { sensitiveTextRedacted: true } : {}),
         ...(broadMailSnapshot && normalizedRole === "row" && containerMatched ? { privacyMode: "mail_summary" } : {}),
       };
+      if ((containerMatched || interactive) && !frameObservationCurrent(tab.id, observation)) {
+        // Don't let an old in-flight projection overwrite the stable
+        // registry of a newer document while resolving its ref identities.
+        scheduleDetach(tab.id);
+        throw new Error("Browser document changed during snapshot; take a fresh observation of the exact tab.");
+      }
       if (containerMatched) {
         element.ref = stableContainerRefForIdentity(tab.id, generation, identityWithinDocument);
         scopeRefs.set(element.ref, { backendNodeId, role, name, frameId: frame.id, value, sessionId: frame.sessionId,
@@ -5899,17 +6034,47 @@ async function browserSnapshot({
           targetId: frame.targetId, documentGeneration: generation, kind: "interactive" });
       }
       elements.push(element);
+      // Only an actual emitted native label (not a guessed nearby fallback
+      // or a container summary) can replace its identical StaticText child.
+      if (node.nodeId && !fallback && !containerMatched && effectiveRawName &&
+          (interactive || role === "heading" || role === "paragraph") &&
+          effectiveRawName === node.name?.value) {
+        emittedLabels.set(node.nodeId, effectiveRawName.replace(/\s+/gu, " ").trim());
+      }
     }
     if (truncated) break;
   }
 
+  if (!observedFrameCount || (baseSnapshot && unavailableFrameIds.length)) {
+    // An unavailable frame is not evidence of removal. Do not build a
+    // delta from a partial fresh observation or install empty refs on
+    // failure to read every selected target.
+    scheduleDetach(tab.id);
+    throw new Error("Native accessibility frame observation is incomplete; take a fresh full snapshot.");
+  }
+  if (unavailableFrameIds.length) truncated = true;
   const normalizedElements = dedupeReadableSnapshotElements(coalesceReadableInlineElements(elements));
-  const snapshotId = `${tab.id}:${generation}:${Date.now()}`;
   const mutationCounter = await domMutationCounter(tab.id).catch(() => null);
+  const currentTab = await workerTabs().get(tab.id);
+  if (!frameObservationCurrent(tab.id, observation) || currentTab.id !== tab.id || currentTab.url !== tab.url || currentTab.pendingUrl ||
+      !classifyBrowserPage(currentTab).debuggerSupported) {
+    // A mixed-document tree is not a current observation. Never publish
+    // its refs or replace a concurrent newer document's ref registry.
+    const prior = refStates.get(tab.id);
+    if (prior?.debuggerLease === observedLease && prior.sessionRevision === observation.revision &&
+        prior.documentGeneration === generation && prior.url === tab.url) refStates.delete(tab.id);
+    if (currentDocumentGeneration(tab.id) !== generation && refRegistries.get(tab.id)?.documentGeneration === generation)
+      refRegistries.delete(tab.id);
+    scheduleDetach(tab.id);
+    throw new Error("Browser document changed during snapshot; take a fresh observation of the exact tab.");
+  }
+  const snapshotId = nextSnapshotId(tab.id, generation);
   refStates.set(tab.id, {
     snapshotId,
     createdAt: Date.now(),
     documentGeneration: generation,
+    debuggerLease: observedLease,
+    sessionRevision: observation.revision,
     url: tab.url,
     refs,
     scopeRefs,
@@ -5923,6 +6088,7 @@ async function browserSnapshot({
     url: tab.url,
     mutationCounter,
     filters,
+    ...(unavailableFrameIds.length ? { unavailableFrameCount: unavailableFrameIds.length } : {}),
     elements: historyElements,
   });
   if (delta?.reset) refStates.delete(tab.id);
@@ -5983,6 +6149,7 @@ async function browserSnapshot({
     elementCount: normalizedElements.length,
     returnedElementCount: returnedElements.length,
     truncated,
+    ...(unavailableFrameIds.length ? { unavailableFrames: { ids: unavailableFrameIds.filter(id => id.length <= 200).slice(0, 50), count: unavailableFrameIds.length } } : {}),
     deltaOnly: Boolean(delta),
     delta,
     text: responseText,
@@ -6100,7 +6267,7 @@ async function browserLinks({ tabId, query, scope = "document", maxLinks = 20 }:
   const started = Date.now(), deadline = started + 20_000;
   const validate = (snapshotId?: string) => {
     if (!liveObservationAdmission(admission) || currentDocumentGeneration(tabId) !== generation ||
-        (snapshotId && refStates.get(tabId)?.snapshotId !== snapshotId))
+        (snapshotId && (refStates.get(tabId)?.snapshotId !== snapshotId || !snapshotRefLeaseCurrent(tabId, refStates.get(tabId)))))
       throw new Error("Observed link document or Browser connection changed");
   };
   validate();
@@ -6549,8 +6716,7 @@ function toPageBounds(bounds: PageBounds | null, viewport: ViewportBounds | null
 async function buildScreenshotAnnotations(tabId: number, captureClip: ScreenshotClip, rootViewport: ViewportBounds | null): Promise<ScreenshotAnnotationData> {
   const state = refStates.get(tabId);
   if (!state) throw new Error("annotateRefs requires a current snapshot. Take a new snapshot first.");
-  const generation = currentDocumentGeneration(tabId);
-  if (state.documentGeneration !== generation) {
+  if (!snapshotRefLeaseCurrent(tabId, state)) {
     refStates.delete(tabId);
     throw new Error("annotateRefs snapshot refs are stale after document/frame navigation.");
   }
@@ -6568,7 +6734,14 @@ async function buildScreenshotAnnotations(tabId: number, captureClip: Screenshot
   let intersectingRefs = 0;
   const hasOopifRefs = [...state.refs.values()].some((target) => Boolean(target.sessionId));
   const frameContexts = hasOopifRefs ? await collectFrameContexts(tabId) : null;
+  const validate = () => {
+    if (refStates.get(tabId) !== state || !snapshotRefLeaseCurrent(tabId, state))
+      throw new Error("Screenshot annotation refs changed during observation; take a new snapshot.");
+  };
+  validate();
   for (const [ref, target] of state.refs.entries()) {
+    validate();
+    lookupRef(tabId, ref);
     const bounds = target.sessionId
       ? await rootPageBoundsForTarget(tabId, target, frameContexts)
       : toPageBounds(await backendNodeBounds(
@@ -6596,6 +6769,7 @@ async function buildScreenshotAnnotations(tabId: number, captureClip: Screenshot
     if (placed) labels.push(placed);
     else skippedOverlapRefs.push(ref);
   }
+  validate();
   return {
     labels,
     mappedOopifRefs,
@@ -6815,7 +6989,7 @@ async function browserFind({ tabId, query, role, exact = false }: { tabId?: numb
   const needle = String(query || "").trim().toLocaleLowerCase();
   if (!needle) throw new Error("query is required");
   const roleNeedle = role ? String(role).trim().toLocaleLowerCase() : null;
-  const snapshot = await browserSnapshot({ tabId, includeReadable: true });
+  const snapshot = await browserSnapshot({ tabId, includeReadable: true, ...(roleNeedle ? { roles: [roleNeedle] } : {}) });
   if (snapshot.restricted) return { ...snapshot, query, role: role || null, exact: Boolean(exact), matches: [] };
   if (!Array.isArray(snapshot.elements)) throw new Error("Full snapshot elements are unavailable.");
   const matches = snapshot.elements.filter((element: ReadableSnapshotElement) => {
@@ -6829,6 +7003,12 @@ async function browserFind({ tabId, query, role, exact = false }: { tabId?: numb
     role: role || null,
     exact: Boolean(exact),
     count: matches.length,
+    snapshotId: snapshot.snapshot?.id,
+    documentGeneration: snapshot.snapshot?.documentGeneration,
+    refContextValid: snapshot.refContextValid,
+    freshSnapshotRequired: snapshot.freshSnapshotRequired,
+    truncated: Boolean(snapshot.truncated),
+    ...(snapshot.unavailableFrames ? { unavailableFrames: snapshot.unavailableFrames } : {}),
     matches,
   };
 }
@@ -6942,7 +7122,8 @@ function lookupRef(tabId: number, ref: string) {
   const state = refStates.get(tabId);
   if (!state) throw new Error("No active snapshot refs for this tab. Take a new snapshot first.");
   const generation = currentDocumentGeneration(tabId);
-  if (state.documentGeneration !== generation) {
+  const lease = attachedTabs.get(tabId);
+  if (!snapshotRefLeaseCurrent(tabId, state)) {
     refStates.delete(tabId);
     throw new Error(`Snapshot ref is stale after document/frame navigation: ${ref}`);
   }
@@ -6952,7 +7133,7 @@ function lookupRef(tabId: number, ref: string) {
     refStates.delete(tabId);
     throw new Error(`Snapshot ref is stale after document/frame navigation: ${ref}`);
   }
-  if (item.sessionId && !attachedTabs.get(tabId)?.sessions?.has(item.sessionId)) {
+  if (item.sessionId && (!lease?.sessions.has(item.sessionId) || lease.sessions.get(item.sessionId)?.targetId !== item.targetId)) {
     refStates.delete(tabId);
     throw new Error(`Snapshot ref belongs to a detached frame/session: ${ref}`);
   }
@@ -6963,7 +7144,8 @@ function lookupScopeRef(tabId: number, ref: string) {
   const state = refStates.get(tabId);
   if (!state) throw new Error("No active snapshot refs for this tab. Take a new snapshot first.");
   const generation = currentDocumentGeneration(tabId);
-  if (state.documentGeneration !== generation) {
+  const lease = attachedTabs.get(tabId);
+  if (!snapshotRefLeaseCurrent(tabId, state)) {
     refStates.delete(tabId);
     throw new Error(`Snapshot ref is stale after document/frame navigation: ${ref}`);
   }
@@ -6973,7 +7155,7 @@ function lookupScopeRef(tabId: number, ref: string) {
     refStates.delete(tabId);
     throw new Error(`Snapshot ref is stale after document/frame navigation: ${ref}`);
   }
-  if (item.sessionId && !attachedTabs.get(tabId)?.sessions?.has(item.sessionId)) {
+  if (item.sessionId && (!lease?.sessions.has(item.sessionId) || lease.sessions.get(item.sessionId)?.targetId !== item.targetId)) {
     refStates.delete(tabId);
     throw new Error(`Snapshot ref belongs to a detached frame/session: ${ref}`);
   }
@@ -9655,7 +9837,9 @@ async function browserFormFill({ tabId, snapshotId, documentGeneration, steps: r
   let dispatchUncertain = false;
   const documentStillCurrent = () => Boolean(admission.port && nativePort === admission.port && localBridgeConnected && localBridgeGeneration === admission.generation) &&
     browserEnabled && hasCurrentBrowserControlConsent() &&
-    currentDocumentGeneration(tabId) === documentGeneration && !dialogStates.get(tabId);
+    currentDocumentGeneration(tabId) === documentGeneration && source &&
+    attachedTabs.get(tabId) === source.debuggerLease && attachedTabs.get(tabId)?.sessionRevision === source.sessionRevision &&
+    !dialogStates.get(tabId);
   const stop = (reason: string) => { stoppedReason ??= reason; };
   const observe = async () => {
     if (!documentStillCurrent()) throw new Error("Document, connection, consent, or dialog state changed");

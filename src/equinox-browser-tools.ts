@@ -598,6 +598,7 @@ export async function registerEquinoxBrowserTools({
       ...(Number.isInteger(value.elementCount) ? { elementCount: value.elementCount } : {}),
       ...(Number.isInteger(value.returnedElementCount) ? { returnedElementCount: value.returnedElementCount } : {}),
       ...(typeof value.truncated === "boolean" ? { truncated: value.truncated } : {}),
+      ...(value.unavailableFrames ? { unavailableFrames: value.unavailableFrames } : {}),
       ...(typeof value.deltaOnly === "boolean" ? { deltaOnly: value.deltaOnly } : {}),
       ...lifecycle,
       outputMode: output,
@@ -618,6 +619,7 @@ export async function registerEquinoxBrowserTools({
         ...(value.snapshot ? { snapshot: value.snapshot } : {}),
         ...(value.pdfContent ? { pdfContent: value.pdfContent } : {}),
         ...(value.privacy ? { privacy: value.privacy } : {}),
+        ...(value.unavailableFrames ? { unavailableFrames: value.unavailableFrames, truncated: true } : {}),
         ...lifecycle,
         outputMode: output,
         outputProjectedLocally: true,
@@ -1703,7 +1705,7 @@ export async function registerEquinoxBrowserTools({
   registerTextTool(
     "equinox_browser_find",
     {
-      description: "Advanced/secondary discovery: mevcut Accessibility snapshot/context içinde isim/değer ve isteğe bağlı rolle semantik arama yapıp mevcut @ref'leri döndürür. Sonrasında action yapılacak taze hedef keşfi için snapshot(query, roles) tercih edilmelidir; find yeni actionable snapshot oluşturmaz.",
+      description: "Advanced discovery: takes a fresh capped native AX snapshot (optional role projection), then matches name/value text or exact equality. Returns current refs, snapshot identity and truncation. Prefer snapshot(query,roles) for targeted fresh discovery before acting; find is not a search of the prior snapshot.",
       inputSchema: {
         query: z.string().min(1).max(10_000),
         role: z.string().min(1).max(100).optional(),
