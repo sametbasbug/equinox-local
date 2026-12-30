@@ -942,10 +942,13 @@ export function createTerminalManager({
         ? session.baseCursor
         : cursor;
 
-    await waitForData(session, requestedCursor, waitMs);
+    // Correct a future cursor before waiting, rather than allowing an
+    // incorrect cursor to stay permanently ahead of the actual PTY output.
+    const readCursor = Math.min(requestedCursor, session.totalCursor);
+    await waitForData(session, readCursor, waitMs);
 
     const effectiveCursor = Math.max(
-      requestedCursor,
+      readCursor,
       session.baseCursor,
     );
     const offset = effectiveCursor - session.baseCursor;
@@ -957,7 +960,8 @@ export function createTerminalManager({
       session: publicSession(session),
       requestedCursor,
       effectiveCursor,
-      cursorWasDropped: requestedCursor < session.baseCursor,
+      ...(readCursor<requestedCursor?{cursorWasClamped:true}:{}),
+      cursorWasDropped: readCursor < session.baseCursor,
       nextCursor,
       hasMore: nextCursor < session.totalCursor,
       output: stripAnsiCodes ? stripAnsi(chunk) : chunk,

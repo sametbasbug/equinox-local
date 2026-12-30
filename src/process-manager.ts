@@ -856,11 +856,15 @@ export function createProcessManager({
   }:LogOptions) => {
     const session = getSession(processId);
     const requestedCursor=cursor??(session.archive?.chars?0:session.baseCursor);
-    await waitForData(session,requestedCursor,waitMs);
-    const {effective,chunk,next}=readRaw(session,requestedCursor,maxChars);
+    // Clamp a cursor ahead of this process before waiting, so newly arriving
+    // output isn't skipped. Explicitly tell the caller about the correction.
+    const readCursor=Math.min(requestedCursor,session.totalCursor);
+    await waitForData(session,readCursor,waitMs);
+    const {effective,chunk,next}=readRaw(session,readCursor,maxChars);
     return {
       process:publicProcess(session),requestedCursor,effectiveCursor:effective,
-      cursorWasDropped:effective>requestedCursor,nextCursor:next,
+      ...(readCursor<requestedCursor?{cursorWasClamped:true}:{}),
+      cursorWasDropped:effective>readCursor,nextCursor:next,
       hasMore:next<session.totalCursor,output:stripAnsiCodes?stripAnsi(chunk):chunk,
     };
   };
@@ -887,8 +891,9 @@ export function createProcessManager({
   const searchLogs = async ({processId,cursor,maxChars=8000,stripAnsiCodes=true,waitMs=0,query,maxMatches=20}:LogOptions & {query:string;maxMatches?:number}) => {
     const session=getSession(processId);
     const requestedCursor=cursor??(session.archive?.chars?0:session.baseCursor);
-    await waitForData(session,requestedCursor,waitMs);
-    let position=requestedCursor,remaining=maxChars,skipped=false,effectiveCursor=Math.min(requestedCursor,session.totalCursor);
+    const readCursor=Math.min(requestedCursor,session.totalCursor);
+    await waitForData(session,readCursor,waitMs);
+    let position=readCursor,remaining=maxChars,skipped=false,effectiveCursor=readCursor;
     const matches:Array<{cursor:number;endCursor:number;text:string;textTruncated:boolean}>=[];
     // Search pages instead of loading the entire disk archive. A bounded
     // overlap preserves literal matches at page boundaries, including
@@ -896,7 +901,7 @@ export function createProcessManager({
     let carry="",carryStart=position;
     while(position<session.totalCursor&&matches.length<maxMatches&&remaining>0){
       const part=readRaw(session,position,64*1024);
-      if(part.effective>position){if(position===requestedCursor)effectiveCursor=part.effective;skipped=true;carry="";carryStart=part.effective;}
+      if(part.effective>position){if(position===readCursor)effectiveCursor=part.effective;skipped=true;carry="";carryStart=part.effective;}
       if(!part.chunk.length)break;
       const raw=carry+part.chunk;
       const start=carry.length?carryStart:part.effective;
@@ -930,6 +935,7 @@ export function createProcessManager({
       carry=raw.slice(offset);carryStart=start+offset;position=part.next;
     }
     return {process:publicProcess(session),requestedCursor,effectiveCursor,
+      ...(readCursor<requestedCursor?{cursorWasClamped:true}:{}),
       cursorWasDropped:skipped,nextCursor:position,hasMore:position<session.totalCursor,query,matches};
   };
 

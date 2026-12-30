@@ -74,13 +74,27 @@ export function createLocalPortInspector({ processManager, platform = process.pl
 }
 export function registerProcessTools({ registerTextTool, z, processManager, inspectLocalPort, agentAccess, assertStartAllowed = () => { }, safeResolve, fsImpl = fs, getActiveProjectId, getActiveProjectName, getActiveProjectRoot, runtimeEnv = process.env, buildGenericExecutionEnvironmentImpl = buildGenericExecutionEnvironment, textResult, errorResult, } = {}) {
     const processJsonResult = (value) => textResult(JSON.stringify(value));
-    const compactProcess = (process, detail) => {
+    // Preserve recovery/ownership-relevant identity and all outcome evidence,
+    // including abnormal exit, without repeating a potentially very long argv
+    // or immutable timestamps on every cursor poll. Full callers can still ask
+    // for the complete original process record.
+    const compactProcess = (process, detail, inventory = false) => {
         if (detail === "full" || !process || typeof process !== "object")
             return process;
         const row = process;
-        if (row.spawnError || typeof row.exitCode === "number" && row.exitCode !== 0)
-            return process;
-        return Object.fromEntries(["processId", "pid", "running", "exitCode", "cursor", "baseCursor", "droppedChars", "outputRetainedUntil"].filter(key => row[key] !== undefined).map(key => [key, row[key]]));
+        const keys = ["processId", "projectId", "pid", "running", "exitCode", "cursor", "baseCursor", "droppedChars", "outputRetainedUntil"];
+        if (inventory)
+            keys.push("label", "purpose", "cwd", "expectedPorts");
+        for (const key of ["signal", "spawnError"])
+            if (row[key] !== null && row[key] !== undefined && row[key] !== "")
+                keys.push(key);
+        return Object.fromEntries(keys.filter(key => row[key] !== undefined).map(key => [key, row[key]]));
+    };
+    const compactRead = (result, detail) => {
+        if (detail === "full" || !result || typeof result !== "object" || Array.isArray(result))
+            return result;
+        const row = result;
+        return { ...row, process: compactProcess(row.process, detail) };
     };
     const fitProcessRead = async (maxChars, read) => {
         let cap = maxChars;
@@ -103,7 +117,7 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
         }
     };
     registerTextTool("process_start", {
-        description: "Seçilen proje içinde PTY gerektirmeyen uzun süreli bir arka plan süreci başlatır. npm run dev, preview sunucuları, watcher'lar ve yerel servisler için kullanılır; stdout ve stderr process_logs ile cursor üzerinden okunur.",
+        description: "Start one managed non-PTY background process (e.g. dev server or watcher). Returns initial output and a raw nextCursor; hasMore means additional output is already available. Use max_chars to bound the initial page, detail:compact to avoid repeating command metadata, and process_logs to continue. A failed initial observation does not mean the process failed to start; inspect its existing processId instead of starting again.",
         inputSchema: {
             command: z.string().min(1).max(500),
             args: z.array(z.string().max(2000)).max(100).default([]),
@@ -112,6 +126,8 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
             label: z.string().min(1).max(100).optional(),
             expected_ports: z.array(z.number().int().min(1).max(65535)).max(16).default([]),
             startup_wait_ms: z.number().int().min(0).max(5000).default(500),
+            max_chars: z.number().int().min(1).max(500_000).default(20_000).describe("Initial raw output page limit; use process_logs for more."),
+            detail: z.enum(["compact", "full"]).default("full").describe("Compact preserves process identity, status and recovery cursors; full retains the complete process record."),
         },
         annotations: {
             title: "Arka plan süreci başlat",
@@ -120,15 +136,19 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
             idempotentHint: false,
             openWorldHint: true,
         },
-    }, async ({ command, args, cwd, env, label, expected_ports, startup_wait_ms }) => {
+    }, async ({ command, args, cwd, env, label, expected_ports, startup_wait_ms, max_chars = 20_000, detail = "full" }) => {
         try {
             if (!agentAccess.terminal) {
                 throw new Error("Terminal ve süreç erişimi Control Center'da kapalı.");
             }
             const resolvedCwd = await safeResolve(cwd);
-            const stats = await fsImpl.stat(resolvedCwd);
+            const stats = await fsImpl.stat(resolvedCwd).catch((error) => {
+                if (error?.code === "ENOENT")
+                    throw new Error("Process starting directory does not exist. Select an accessible project and an existing relative cwd; no process was started.");
+                throw error;
+            });
             if (!stats.isDirectory()) {
-                throw new Error("Süreç başlangıç yolu bir klasör değil.");
+                throw new Error("Process starting path must be a directory. Set cwd to its containing directory; no process was started.");
             }
             const projectId = getActiveProjectId();
             assertStartAllowed();
@@ -147,30 +167,53 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
                 label,
                 expectedPorts: expected_ports,
             });
-            const initialLogs = await processManager.readLogs({
-                processId: processInfo.processId,
-                cursor: 0,
-                maxChars: 20_000,
-                stripAnsiCodes: true,
-                waitMs: startup_wait_ms,
-            });
-            return processJsonResult({
-                ok: true,
-                message: "Arka plan süreci başlatıldı.",
-                process: initialLogs.process,
-                initialOutput: initialLogs.output,
-                nextCursor: initialLogs.nextCursor,
-                next: "Yeni çıktıyı process_logs ile nextCursor değerinden okumaya devam et.",
-            });
+            // After the owner admits a process, failures while reading its first
+            // page must not look like a failed launch. Preserve the process ID and
+            // make it explicit that only the observation can be retried.
+            try {
+                const receipt = await fitProcessRead(max_chars, async (cap, first) => {
+                    const initialLogs = await processManager.readLogs({
+                        processId: processInfo.processId, cursor: 0, maxChars: cap, stripAnsiCodes: true,
+                        waitMs: first ? startup_wait_ms : 0,
+                    });
+                    const current = initialLogs.process;
+                    const launchFailed = Boolean(current.spawnError);
+                    return {
+                        ok: !launchFailed,
+                        completed: current.running === false,
+                        message: launchFailed ? "Process launch failed; see spawnError and the existing receipt."
+                            : current.running === false ? "Process started and already exited." : "Arka plan süreci başlatıldı.",
+                        process: compactProcess(initialLogs.process, detail, true),
+                        initialOutput: initialLogs.output,
+                        nextCursor: initialLogs.nextCursor,
+                        requestedCursor: initialLogs.requestedCursor,
+                        effectiveCursor: initialLogs.effectiveCursor,
+                        cursorWasDropped: initialLogs.cursorWasDropped,
+                        ...(initialLogs.cursorWasClamped ? { cursorWasClamped: true } : {}),
+                        hasMore: initialLogs.hasMore,
+                        next: "Use process_logs with nextCursor for additional output.",
+                    };
+                });
+                return processJsonResult(receipt);
+            }
+            catch (error) {
+                return processJsonResult({ ok: true, status: "uncertain",
+                    processId: processInfo.processId, process: compactProcess(processInfo, detail, true),
+                    initialReadError: error instanceof Error ? error.message : String(error),
+                    next: "Process was started; inspect the same processId with process_wait/process_logs. Do not start it again because the initial read failed.",
+                });
+            }
         }
         catch (error) {
             return errorResult(error);
         }
     }, { mutationScopes: [] });
     registerTextTool("process_list", {
-        description: "Equinox Local tarafından başlatılmış çalışan ve yakın zamanda kapanmış arka plan süreçlerini listeler.",
+        description: "List managed background and retained completed processes. Filter by state or exact project_id. Use detail:compact for identity, purpose, cwd, status and recovery cursors without long command metadata.",
         inputSchema: {
             state: z.enum(["all", "running", "exited"]).default("all"),
+            project_id: z.string().min(1).max(1024).optional().describe("Optional exact process project ID."),
+            detail: z.enum(["compact", "full"]).default("full"),
         },
         annotations: {
             title: "Arka plan süreçlerini listele",
@@ -179,14 +222,15 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
             idempotentHint: true,
             openWorldHint: false,
         },
-    }, async ({ state }) => {
+    }, async ({ state, project_id, detail = "full" }) => {
         if (!agentAccess.terminal)
             return errorResult(new Error("Terminal ve süreç erişimi Control Center’da kapalı."));
-        const processes = processManager.list().filter((item) => state === "all" || (state === "running" ? item.running : !item.running));
-        return processJsonResult({ state, count: processes.length, processes });
+        const processes = processManager.list().filter((item) => (project_id === undefined || item.projectId === project_id) &&
+            (state === "all" || (state === "running" ? item.running : !item.running)));
+        return processJsonResult({ state, count: processes.length, processes: processes.map(item => compactProcess(item, detail, true)) });
     }, { projectAware: false });
     registerTextTool("process_logs", {
-        description: "Read retained chronological stdout/stderr using a raw cursor, including truncated completed terminal_exec results. Optional literal query returns matching line previews with raw cursor ranges and explicit truncation; no regex. Use nextCursor to page, cursorWasDropped to detect lost output.",
+        description: "Read retained chronological stdout/stderr using a raw cursor, including truncated completed terminal_exec results. Optional literal query returns matching line previews with raw cursor ranges and explicit truncation; no regex. Use nextCursor to page; cursorWasDropped means lost output, cursorWasClamped means the supplied cursor was ahead of this process. Compact detail preserves identity, cursors and exit/error evidence; full returns the complete process record.",
         inputSchema: {
             process_id: z.string().min(1).max(80),
             cursor: z.number().int().min(0).optional(),
@@ -195,6 +239,7 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
             wait_ms: z.number().int().min(0).max(10_000).default(0),
             query: z.string().min(1).max(256).regex(/^[^\r\n\u0000]+$/u).optional().describe("Case-sensitive literal line search within retained memory and temporary disk output."),
             max_matches: z.number().int().min(1).max(100).default(20).describe("Maximum matching lines when query is supplied."),
+            detail: z.enum(["compact", "full"]).default("full"),
         },
         annotations: {
             title: "Arka plan süreci loglarını oku",
@@ -203,13 +248,14 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
             idempotentHint: true,
             openWorldHint: false,
         },
-    }, async ({ process_id, cursor, max_chars, strip_ansi, wait_ms, query, max_matches }) => {
+    }, async ({ process_id, cursor, max_chars, strip_ansi, wait_ms, query, max_matches, detail = "full" }) => {
         try {
             if (!agentAccess.terminal)
                 throw new Error("Terminal ve süreç erişimi Control Center'da kapalı.");
             return processJsonResult(await fitProcessRead(max_chars, async (cap, first) => {
                 const options = { processId: process_id, cursor, maxChars: cap, stripAnsiCodes: strip_ansi, waitMs: first ? wait_ms : 0 };
-                return query === undefined ? processManager.readLogs(options) : processManager.searchLogs({ ...options, query, maxMatches: max_matches });
+                const result = await (query === undefined ? processManager.readLogs(options) : processManager.searchLogs({ ...options, query, maxMatches: max_matches }));
+                return compactRead(result, detail);
             }));
         }
         catch (error) {
@@ -249,7 +295,7 @@ export function registerProcessTools({ registerTextTool, z, processManager, insp
                         waitMs: first && until === "change" ? wait_ms : 0 });
                     const row = delta.process;
                     const completed = row.running === false;
-                    return { ...delta, ok: true, completed, waitExpired: !completed && wait_ms > 0 && (until === "exit" || delta.nextCursor === cursor),
+                    return { ...delta, ok: true, completed, waitExpired: !completed && wait_ms > 0 && (until === "exit" || delta.nextCursor === cursor || delta.cursorWasClamped === true && delta.nextCursor === delta.effectiveCursor),
                         process: compactProcess(row, detail) };
                 }));
             }
