@@ -111,7 +111,7 @@ export async function createWindowsJobObjectLease({ platform = process.platform,
             failAll(new Error(`Windows Job Object helper exited unexpectedly (${code ?? "null"}/${signal ?? "null"}). ${stderr}`.trim()));
         }
     });
-    child.once("close", (code, signal) => {
+    child.once("close", () => {
         closed = true;
         if (pending.size > 0) {
             failAll(new Error("Windows Job Object helper closed before acknowledging its request."));

@@ -1,12 +1,10 @@
-import { isCanonicalNormalPath } from "./equinox-local-safe-file.js";
-import { execFile as execFileCallback } from "node:child_process";
+import { isCanonicalNormalPath, readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { constants as fsConstants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { bootstrapManagedEquinoxUser, EQUINOX_LOCAL_LAUNCH_AGENT_LABEL, } from "./equinox-local-bootstrap.js";
 import { equinoxLocalUpdateTarget, parseEquinoxVersion, } from "./equinox-local-updater.js";
 import { managedSupervisorPaths } from "./equinox-local-supervisor.js";
@@ -15,7 +13,6 @@ import { readEquinoxLocalMainNativePointer, writeEquinoxLocalMainNativePointer }
 import { createEquinoxLocalMainMacCurrentLinkTransition } from "./equinox-local-main-native-pointer-transition.js";
 import { installEquinoxLocalCli } from "./equinox-local-cli-installation.js";
 import { validateTrustedMainInstallPointer } from "./equinox-local-main-install-pointer.js";
-import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
 import { provisionWindowsGuardianFromRelease } from "./equinox-local-windows-guardian-provision.js";
 import { preserveOriginalSignedWindowsArchive } from "./equinox-local-signed-windows-archive.js";
@@ -27,7 +24,6 @@ import { launchWindowsStableShell, synchronizeFreshWindowsShell, } from "./equin
 import { walkBoundedReleaseTree } from "./equinox-local-release-tree.js";
 export { sameWindowsStableShellTree, snapshotWindowsStableShellTree, stageWindowsStableShellForRelease, synchronizeFreshWindowsShell, } from "./equinox-local-windows-stable-shell.js";
 export { launchWindowsStableShell as launchFreshWindowsShell } from "./equinox-local-windows-stable-shell.js";
-const execFile = promisify(execFileCallback);
 const MAX_RELEASE_METADATA_BYTES = 16 * 1024;
 const FIRST_INSTALL_HEALTH_ATTEMPTS = 120;
 const FIRST_INSTALL_WINDOWS_HEALTH_ATTEMPTS = 180;

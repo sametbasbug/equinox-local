@@ -1,4 +1,3 @@
-type RemoveFileSystem = Pick<typeof fs, "lstat" | "rm" | "realpath" | "readdir"> & Partial<Pick<typeof fs, "open" | "readFile">>;
 type ExecResult = {stdout: string | Buffer; stderr: string | Buffer};
 type Exec = (file: string, argv: string[], options?: Record<string, unknown>) => Promise<ExecResult>;
 type ShellEnv = NodeJS.ProcessEnv;

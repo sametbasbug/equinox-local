@@ -139,7 +139,7 @@ export async function collectManagedReleaseSourceFiles(rootDir: string): Promise
   while (queue.length > 0) {
     const absolute = queue.shift();
     if (!absolute) throw new Error("Release source traversal found an empty queue entry.");
-    const relative = path.relative(root, absolute);
+    const relative = path.relative(root, absolute).split(path.sep).join("/");
     if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
       throw new Error("Release source traversal escaped repository root.");
     }
@@ -173,13 +173,42 @@ export async function collectManagedReleaseSourceFiles(rootDir: string): Promise
   return Object.freeze(files);
 }
 
-async function copyFileTree(rootDir: string, releaseDir: string, files: readonly string[]): Promise<void> {
+/** Shared portable destination map for macOS and Windows Main source files. */
+export function managedReleaseDestinationRelative(relative: string): string {
+  if (typeof relative !== "string" || relative.length === 0) throw new Error("Managed release source path is invalid.");
+  const normalized = relative.replaceAll("\\", "/");
+  if (normalized.startsWith("/") || normalized.includes(":") ||
+      normalized.split("/").some(part => part === ".." || part === "." || part === "")) {
+    throw new Error("Managed release source path is unsafe.");
+  }
+  return normalized.startsWith("src/") ? normalized.slice(4) : normalized;
+}
+
+export async function copyManagedReleaseSources(rootDir: string, releaseDir: string, files: readonly string[]): Promise<void> {
+  const destinations = new Map<string, string>();
+  const copies: {source: string; destination: string}[] = [];
   for (const relative of files) {
-    const source = path.join(rootDir, relative);
-    const releaseRelative = relative.startsWith("src/") ? relative.slice(4) : relative;
-    const destination = path.join(releaseDir, releaseRelative);
-    await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-    await fs.copyFile(source, destination);
+    const mapped = managedReleaseDestinationRelative(relative);
+    const normalized = relative.replaceAll("\\", "/");
+    // Both supported OSes normally use case-insensitive installation paths.
+    // Deduplicate the same explicit source, never two competing sources for a target.
+    const key = mapped.toLowerCase();
+    const previous = destinations.get(key);
+    if (previous === normalized) continue;
+    if (previous !== undefined) throw new Error("Managed release source destinations collide.");
+    destinations.set(key, normalized);
+    copies.push({source: path.join(rootDir, normalized), destination: path.join(releaseDir, mapped)});
+  }
+  // Keep bounded filesystem concurrency and drain each batch before a failed
+  // packaging transaction can be removed by its caller.
+  for (let index = 0; index < copies.length; index += 8) {
+    const settled = await Promise.allSettled(copies.slice(index, index + 8).map(async ({source, destination}) => {
+      const stat = await fs.lstat(source);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Managed release source must be a normal file.");
+      await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+      await fs.copyFile(source, destination, fsConstants.COPYFILE_EXCL);
+    }));
+    for (const result of settled) if (result.status === "rejected") throw result.reason;
   }
 }
 
@@ -579,7 +608,7 @@ export async function packageManagedEquinoxRelease({
     // Each component has a disjoint destination; wait for every sibling
     // before cleaning the transaction even when one component fails.
     const prepared=await Promise.allSettled([
-      component("sources",()=>copyFileTree(rootDir,releaseDir,sourceFiles)),
+      component("sources",()=>copyManagedReleaseSources(rootDir,releaseDir,sourceFiles)),
       component("production-dependencies",()=>copyProductionNodeModules(rootDir,releaseDir)),
       component("node",()=>installPinnedNodeBinary(admittedTarget,releaseDir,{fetchImpl})),
       component("tunnel",()=>installPinnedTunnelRuntime(admittedTarget,releaseDir,{fetchImpl})),

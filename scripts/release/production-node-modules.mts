@@ -16,7 +16,7 @@ function packageDirectory(relative: string): string | null {
 
 /**
  * Only production packages from the exact npm lockfile may enter a signed
- * Stable release. Development tools such as TypeScript must not be shipped.
+ * Main release. Development tools such as TypeScript must not be shipped.
  * This deliberately operates on an already-installed, target-native tree:
  * node-pty prebuilds survive unchanged and no npm install is run in staging.
  */
