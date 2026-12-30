@@ -1,3 +1,4 @@
+import "./equinox-local-agent-result-projections.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {Stats} from "node:fs";

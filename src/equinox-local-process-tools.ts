@@ -1,3 +1,4 @@
+import "./equinox-local-agent-result-projections.js";
 import path from "node:path";
 import type * as zod from "zod/v4";
 
@@ -16,6 +17,7 @@ type ToolInput = {
   until?: "exit" | "change";
   detail?: "compact" | "full";
   output_mode?:"head_tail"|"head"|"tail";
+  view?:"output"|"status";
   max_chars: number;
   strip_ansi: boolean;
   query?: string;
@@ -45,6 +47,7 @@ type RegisterTool = (
   options?: { projectAware?: boolean; mutationScopes?: string[] },
 ) => unknown;
 type ManagedProcess = { processId: string; running: boolean; [key: string]: unknown };
+type LogRead={process:unknown;nextCursor:number;requestedCursor?:number;effectiveCursor?:number;cursorWasDropped?:boolean;cursorWasClamped?:boolean;hasMore?:boolean};
 type ProcessManager = {
   findByPort: (port: number) => unknown[];
   start: (input: Record<string, unknown>) => Promise<{processId: string}>;
@@ -54,9 +57,8 @@ type ProcessManager = {
     maxChars: number;
     stripAnsiCodes: boolean;
     waitMs: number;
-  }) => Promise<{process: unknown; output: string; nextCursor: number;
-    requestedCursor?:number;effectiveCursor?:number;cursorWasDropped?:boolean;cursorWasClamped?:boolean;hasMore?:boolean}>;
-  searchLogs: (input: {processId:string;cursor?:number|undefined;maxChars:number;stripAnsiCodes:boolean;waitMs:number;query:string;maxMatches:number}) => Promise<unknown>;
+  }) => Promise<LogRead & {output:string}>;
+  searchLogs: (input: {processId:string;cursor?:number|undefined;maxChars:number;stripAnsiCodes:boolean;waitMs:number;query:string;maxMatches:number}) => Promise<LogRead & {query:string;matches:unknown[]}>;
   list: () => ManagedProcess[];
   waitForExit: (input: {processId: string; waitMs: number}) => Promise<unknown>;
   snapshotOutput: (input: {processId: string; maxChars: number; stripAnsiCodes: boolean;preview?:"head_tail"|"head"|"tail"}) => {
@@ -265,11 +267,22 @@ export function registerProcessTools({
     }
   };
 
+  const literalQuery=z.string().min(1).max(256).regex(/^[^\r\n\u0000]+$/u).optional()
+    .describe("Case-sensitive literal line search within retained memory and temporary disk output.");
+  const literalMatches=z.number().int().min(1).max(100).default(20)
+    .describe("Maximum matching lines when query is supplied.");
+  // One observation path: a wait-for-exit may return the same filtered output
+  // as a separate log call, without another agent round trip or command replay.
+  const readManagedOutput=(options:{processId:string;cursor?:number|undefined;maxChars:number;stripAnsiCodes:boolean;waitMs:number;query?:string|undefined;maxMatches:number})=>{
+    const {query,maxMatches,...read}=options;
+    return query===undefined?processManager.readLogs(read):processManager.searchLogs({...read,query,maxMatches});
+  };
+
   registerTextTool(
     "process_start",
     {
       description:
-        "Start one managed non-PTY background process (e.g. dev server or watcher). Returns initial output and a raw nextCursor; hasMore means additional output is already available. Use max_chars to bound the initial page, detail:compact to avoid repeating command metadata, and process_logs to continue. A failed initial observation does not mean the process failed to start; inspect its existing processId instead of starting again.",
+        "Start one managed non-PTY service or watcher. Returns processId, initial output, raw nextCursor and hasMore. Use process_wait (query optional) or process_logs on the same ID. A failed first observation is not proof the launch failed; do not launch again blindly.",
       inputSchema: {
         command: z.string().min(1).max(500),
         args: z.array(z.string().max(2000)).max(100).default([]),
@@ -400,15 +413,15 @@ export function registerProcessTools({
     "process_logs",
     {
       description:
-        "Read retained chronological stdout/stderr using a raw cursor, including truncated completed terminal_exec results. Optional literal query returns matching line previews with raw cursor ranges and explicit truncation; no regex. Use nextCursor to page; cursorWasDropped means lost output, cursorWasClamped means the supplied cursor was ahead of this process. Compact detail preserves identity, cursors and exit/error evidence; full returns the complete process record.",
+        "Read retained chronological stdout/stderr by processId and raw cursor. query finds literal line previews with raw ranges, not regex. Use nextCursor to page; cursorWasDropped means data loss, cursorWasClamped means an ahead-of-output cursor. Model view keeps exact status and cursor evidence; detail:full returns full metadata.",
       inputSchema: {
         process_id: z.string().min(1).max(80),
         cursor: z.number().int().min(0).optional(),
         max_chars: z.number().int().min(1).max(500_000).default(8000),
         strip_ansi: z.boolean().default(true),
         wait_ms: z.number().int().min(0).max(10_000).default(0),
-        query: z.string().min(1).max(256).regex(/^[^\r\n\u0000]+$/u).optional().describe("Case-sensitive literal line search within retained memory and temporary disk output."),
-        max_matches: z.number().int().min(1).max(100).default(20).describe("Maximum matching lines when query is supplied."),
+        query: literalQuery,
+        max_matches: literalMatches,
         detail: z.enum(["compact","full"]).default("full"),
       },
       annotations: {
@@ -423,8 +436,8 @@ export function registerProcessTools({
       try {
         if (!agentAccess.terminal) throw new Error("Terminal ve süreç erişimi Control Center'da kapalı.");
         return processJsonResult(await fitProcessRead(max_chars,async(cap,first,retryCursor)=>{
-          const options={processId:process_id,cursor:retryCursor??cursor,maxChars:cap,stripAnsiCodes:strip_ansi,waitMs:first?wait_ms:0};
-          const result=await (query===undefined?processManager.readLogs(options):processManager.searchLogs({...options,query,maxMatches:max_matches}));
+          const result=await readManagedOutput({processId:process_id,cursor:retryCursor??cursor,maxChars:cap,
+            stripAnsiCodes:strip_ansi,waitMs:first?wait_ms:0,query,maxMatches:max_matches});
           return compactRead(result,detail);
         }));
       } catch (error) {
@@ -438,7 +451,7 @@ export function registerProcessTools({
     "process_wait",
     {
       description:
-        "Yönetilen sonlu bir sürecin tamamlanmasını bounded süre bekler. Bekleme süresi dolarsa süreci öldürmez veya yeniden başlatmaz; aynı process kimliğiyle çalışan durumu ve bounded çıktı snapshot'ını döndürür. Optional cursor returns only unread output; until:change waits for new output or exit. Use nextCursor for successive reads, detail:full for routine process metadata.",
+        "Wait for the existing managed process to exit, or for new output with until:change and a raw cursor. Returns exact completion/exit evidence even if still running when the bounded wait expires. Pass query (and max_matches) to wait AND find relevant retained log lines in the same call; cursor selects unread output, never advances implicitly. Use view:status to wait for exit without reading output, or omit it for the normal bounded output. No command is rerun.",
       inputSchema: {
         process_id: z.string().min(1).max(80),
         wait_ms: z.number().int().min(0).max(120_000).default(30_000),
@@ -447,7 +460,10 @@ export function registerProcessTools({
         cursor:z.number().int().min(0).optional().describe("Only return output after this raw cursor."),
         until:z.enum(["exit","change"]).default("exit").describe("Wait for exit or for new output/exit; change requires cursor."),
         detail:z.enum(["compact","full"]).default("compact"),
-        output_mode:z.enum(["head_tail","head","tail"]).default("head_tail").describe("Snapshot preview mode when no cursor is supplied."),
+        query:literalQuery,
+        max_matches:literalMatches,
+        view:z.enum(["output","status"]).default("output").describe("Status waits for exit without consuming/reading output; omit cursor/query and use until:exit. Output returns literal matches, unread cursor page or the default snapshot."),
+        output_mode:z.enum(["head_tail","head","tail"]).default("head_tail").describe("Snapshot preview mode when no cursor or query is supplied."),
       },
       annotations: {
         title: "Yönetilen sürecin tamamlanmasını bekle",
@@ -457,16 +473,25 @@ export function registerProcessTools({
         openWorldHint: false,
       },
     },
-    async ({ process_id, wait_ms, max_chars, strip_ansi,cursor,until="exit",detail="compact",output_mode="head_tail" }) => {
+    async ({ process_id, wait_ms, max_chars, strip_ansi,cursor,until="exit",detail="compact",output_mode="head_tail",view="output",query,max_matches=20 }) => {
       try {
         if (!agentAccess.terminal) throw new Error("Terminal ve süreç erişimi Control Center'da kapalı.");
         if(until==="change"&&cursor===undefined)throw new Error("process_wait until:change requires a raw cursor.");
+        if(view==="status"){
+          if(until!=="exit"||cursor!==undefined||query!==undefined)throw new Error("Status-only wait requires until:exit and no cursor or query. Use view:output to observe logs.");
+          const row=await processManager.waitForExit({processId:process_id,waitMs:wait_ms}) as ManagedProcess;
+          const completed=row.running===false;
+          // No page was read. In particular, do not advertise a consumed
+          // nextCursor; the process record's cursor is the available end.
+          return processJsonResult({ok:true,completed,waitExpired:!completed&&wait_ms>0,
+            outputOmitted:true,process:compactProcess(row,detail)});
+        }
         if(until==="exit")await processManager.waitForExit({processId:process_id,waitMs:wait_ms});
-        if(cursor!==undefined){
+        if(cursor!==undefined||query!==undefined){
           return processJsonResult(await fitProcessRead(max_chars,async(cap,first,retryCursor)=>{
             const readCursor=retryCursor??cursor;
-            const delta=await processManager.readLogs({processId:process_id,cursor:readCursor,maxChars:cap,stripAnsiCodes:strip_ansi,
-              waitMs:first&&until==="change"?wait_ms:0});
+            const delta=await readManagedOutput({processId:process_id,cursor:readCursor,maxChars:cap,stripAnsiCodes:strip_ansi,
+              waitMs:first&&until==="change"?wait_ms:0,query,maxMatches:max_matches});
             const row=delta.process as ManagedProcess;
             const completed=row.running===false;
             return {...delta,ok:true,completed,waitExpired:!completed&&wait_ms>0&&(until==="exit"||delta.nextCursor===readCursor||delta.cursorWasClamped===true&&delta.nextCursor===delta.effectiveCursor),
@@ -491,7 +516,7 @@ export function registerProcessTools({
     "process_stop",
     {
       description:
-        "Equinox Local tarafından başlatılmış arka plan sürecini ve onun süreç grubunu durdurur. Önce SIGTERM, gerekirse SIGKILL kullanır; kapanan kayıt isteğe bağlı silinebilir.",
+        "Stop only the existing managed process group (TERM, then KILL when needed). remove:true removes a verified exited record. If exit or stop delivery is unverified, the exact process receipt is uncertain; inspect it rather than starting again.",
       inputSchema: {
         process_id: z.string().min(1).max(80),
         force: z.boolean().default(false),
@@ -506,17 +531,20 @@ export function registerProcessTools({
       },
     },
     async ({ process_id, force, remove }) => {
+      if (!agentAccess.terminal) return errorResult(new Error("Terminal ve süreç erişimi Control Center’da kapalı."));
       try {
-        if (!agentAccess.terminal) throw new Error("Terminal ve süreç erişimi Control Center’da kapalı.");
-        return processJsonResult({
-          ok: true,
-          process: await processManager.stop({
-            processId: process_id,
-            force,
-            remove,
-          }),
-        });
+        const process=await processManager.stop({processId:process_id,force,remove}) as ManagedProcess;
+        if(process.running!==false)return processJsonResult({ok:false,status:"uncertain",process,
+          next:"Stop was attempted but process exit was not verified. Inspect this exact process before another action."});
+        return processJsonResult({ok:true,process});
       } catch (error) {
+        // An admitted stop may throw after signaling. Do not let a transport
+        // error erase the exact owned record or imply no signal was sent.
+        let current:ManagedProcess|undefined;
+        try{current=processManager.list().find(row=>row.processId===process_id);}catch{}
+        if(current)return processJsonResult({ok:false,status:"uncertain",
+          process:compactProcess(current,"compact",true),stopError:error instanceof Error?error.message:String(error),
+          next:"Inspect the existing process; stop delivery or cleanup was not verified."});
         return errorResult(error);
       }
     },
