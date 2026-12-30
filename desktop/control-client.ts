@@ -61,9 +61,9 @@ export function isNativeStatusRoute(route:unknown):boolean {
 }
 
 /** Never retry an uncertain native mutation. */
-export async function mutateControl(route: string): Promise<void> {
+export async function mutateControl(route: string, expectedOwner?: string): Promise<void> {
   if (!MUTATION_PATHS.has(route)) throw new Error("Unsupported Control Center shell mutation.");
-  const result = await callAuthenticatedControlSocket({method: "POST", path: route, body: "{}", backgroundRefresh: false});
+  const result = await callOwnerCheckedControl({method: "POST", path: route, body: "{}", backgroundRefresh: false}, expectedOwner);
   if (![200, 202].includes(result.status) || result.body.ok !== true) {
     throw new Error("Control Center native operation could not be confirmed.");
   }
@@ -83,7 +83,7 @@ export async function requestBrainWeb(action:"open"|"stop") {
   return result.body;
 }
 type UiControlRequest = { path?: unknown; method?: unknown; body?: unknown; backgroundRefresh?: unknown };
-export async function requestUiControlJson(value: UiControlRequest, developmentCompatibility = false): Promise<{ status: number; body: Record<string, any> }> {
+export async function requestUiControlJson(value: UiControlRequest, developmentCompatibility = false, expectedOwner?: string): Promise<{ status: number; body: Record<string, any> }> {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       Object.keys(value).some(key => !["path", "method", "body", "backgroundRefresh"].includes(key))) {
     throw new Error("Invalid desktop control request.");
@@ -96,9 +96,9 @@ export async function requestUiControlJson(value: UiControlRequest, developmentC
       (method !== "GET" && (typeof body !== "string" || Buffer.byteLength(body, "utf8") > MAX_REQUEST_BYTES))) {
     throw new Error("Unsupported desktop control operation.");
   }
-  return await callControlPresentation({
-    method, path: route, ...(method === "GET" ? {} : { body: body as string }), backgroundRefresh,
-  }, developmentCompatibility, true);
+  const request = { method, path: route, ...(method === "GET" ? {} : { body: body as string }), backgroundRefresh };
+  if (isAgentControlMutation(request)) return callOwnerCheckedControl(request, expectedOwner);
+  return await callControlPresentation(request, developmentCompatibility, true);
 }
 
 /** The runtime owner refuses a second backend even after the HTTP listener is retired. */
@@ -135,7 +135,7 @@ export async function assertNoOtherLocalRuntime(): Promise<void> {
 // Electron main is the only reader of the credential-bearing, mode-bounded
 // discovery descriptor. Reuse these checks for both IPC requests and the
 // single-owner startup guard; no endpoint or token reaches the renderer.
-type PrivateControlDescriptor = {endpoint: string; token: string; generation: string};
+type PrivateControlDescriptor = {endpoint: string; token: string; generation: string; pid: number};
 async function readPrivateControlDescriptor({ownershipProbe=false}={}): Promise<PrivateControlDescriptor> {
   const stateRoot = process.platform === "darwin"
     ? path.join(os.homedir(), "Library", "Application Support", "Equinox Local")
@@ -189,7 +189,7 @@ async function readPrivateControlDescriptor({ownershipProbe=false}={}): Promise<
   } else if (!/^\\\\\.\\pipe\\equinox-local-cli-[a-f0-9]{32}$/u.test(endpoint)) {
     throw new Error("Desktop control IPC endpoint is untrusted.");
   }
-  return { endpoint, token: descriptor.token, generation: JSON.stringify([identity, descriptor.pid, endpoint]) };
+  return { endpoint, token: descriptor.token, generation: JSON.stringify([identity, descriptor.pid, endpoint]), pid:Number(descriptor.pid) };
 }
 
 // Reuse the already-running, private current-user CLI bridge. Main alone reads
@@ -215,6 +215,30 @@ export async function returnToTaskConversation(taskId:string,checkpointRevision:
 
 type ControlRequest = {method:string;path:string;body?:string;backgroundRefresh:boolean};
 type ControlReply = {status:number;body:Record<string,any>};
+// Exact descriptor generation remains main-process-only and is never placed
+// in the structured-clone reply returned to the renderer or native UI.
+const observedOwners = new WeakMap<object,string>();
+function recordOwner(reply: ControlReply, descriptor: PrivateControlDescriptor): ControlReply {
+  if (reply.status === 200 && reply.body.ok === true && reply.body.status && typeof reply.body.status === "object" && reply.body.status.server?.pid === descriptor.pid) {
+    observedOwners.set(reply, descriptor.generation);
+    observedOwners.set(reply.body.status, descriptor.generation);
+  }
+  return reply;
+}
+export function observedControlOwner(status: object): string | null { return observedOwners.get(status) ?? null; }
+function isAgentControlMutation(request:ControlRequest):boolean {
+  return request.method === "POST" && ["/api/v1/agent/pause", "/api/v1/agent/resume"].includes(request.path);
+}
+async function callOwnerCheckedControl(request:ControlRequest, expectedOwner?:string): Promise<ControlReply> {
+  if (!isAgentControlMutation(request)) return callAuthenticatedControlSocket(request);
+  if (!expectedOwner) throw new Error("No confirmed runtime owner. Refresh Control Center before changing agent access.");
+  const descriptor = await readPrivateControlDescriptor();
+  if (descriptor.generation !== expectedOwner) throw new Error("The runtime owner changed. Refresh Control Center before changing agent access.");
+  // Authenticate against the exact admitted descriptor, not a freshly looked
+  // up replacement between the check and the mutating request.
+  return callAuthenticatedControlSocket(request, descriptor);
+}
+
 type DevProjectionAdmission = {generation:string;legacy?:boolean;pending?:Promise<void>};
 let devProjectionAdmission: DevProjectionAdmission | null = null;
 
@@ -254,9 +278,9 @@ async function callControlPresentation(request:ControlRequest, developmentCompat
   ]);
   if(status.status !== 200 || status.body.ok !== true) return status;
   if(controlCenter && (!health || health.status !== 200 || health.body.ok !== true)) throw new Error("Older runtime control status unavailable.");
-  return {status:200, body:{...status.body, ...(health ? {controlCenter:health.body.controlCenter} : {}),
+  return recordOwner({status:200, body:{...status.body, ...(health ? {controlCenter:health.body.controlCenter} : {}),
     ...(extra?.status === 200 && extra.body.ok === true ? view === "tasks" ? {tasks:extra.body.tasks} : {activity:extra.body.events} : {}),
-    compatibility:"legacy-development-runtime"}};
+    compatibility:"legacy-development-runtime"}}, descriptor);
 }
 
 async function callAuthenticatedControlSocket(request: ControlRequest | {nativeExchange: unknown} | {nativeWorkerExchange:unknown} | {taskReturn:{taskId:string;checkpointRevision:number}}, admitted?:PrivateControlDescriptor): Promise<ControlReply> {
@@ -308,7 +332,8 @@ async function callAuthenticatedControlSocket(request: ControlRequest | {nativeE
         }
         settled = true;
         socket.end();
-        resolve({ status: result.status, body: result.body });
+        const reply = { status: result.status, body: result.body };
+        resolve("path" in request && request.method === "GET" && isNativeStatusRoute(request.path) ? recordOwner(reply, descriptor) : reply);
       } catch (error) { fail(error instanceof Error ? error : new Error("Invalid desktop control reply.")); }
     });
     socket.once("error", (error) => fail(error));

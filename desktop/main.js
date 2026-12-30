@@ -6,7 +6,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { configureDevelopmentControlAclVerifier, configurePrivateControlAclHelper, isNativeStatusRoute, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
+import { configureDevelopmentControlAclVerifier, configurePrivateControlAclHelper, isNativeStatusRoute, mutateControl, observedControlOwner, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
 import { controlPageURL, installControlAssets, isControlDocument, registerControlScheme } from "./control-assets.js";
 import { createRuntimeOwner } from "./runtime-owner.js";
 import { createNativeStatusRefresh } from "./native-status-refresh.js";
@@ -69,6 +69,8 @@ let tray = null;
 let quitting = false;
 let navigating = false;
 let connected = false;
+let confirmedAgentOwner = null;
+let rendererPausedReceipt = null;
 let rendererFailed = false;
 let rendererRecoveryAttempts = 0;
 let pendingCompanionWorkspace = null;
@@ -109,6 +111,12 @@ const nativeStatus = createNativeStatusRefresh({
     onStatus: value => {
         status = value;
         connected = true;
+        const generation = observedControlOwner(value);
+        if (generation !== confirmedAgentOwner?.generation) {
+            confirmedAgentOwner = generation ? { generation, receipt: randomUUID() } : null;
+            rendererPausedReceipt = null;
+            menuSignature = null; // handlers must capture the replacement owner's receipt
+        }
         observeNativeNotification(status.presentation?.notification);
         updateMenus();
     },
@@ -322,16 +330,38 @@ function observeNativeNotification(value) {
     }
     catch { /* Optional native notification failure must not stop the runtime. */ }
 }
-async function runMutation(route) {
-    if (!connected || mutationPending || quitting)
+function invalidateAgentSafetyStatus() {
+    nativeStatus.invalidate();
+    connected = false;
+    status = null;
+    rendererPausedReceipt = null;
+    updateMenus();
+}
+async function runMutation(route, ownerReceipt) {
+    const safety = route === "/api/v1/agent/pause" || route === "/api/v1/agent/resume";
+    const pause = route === "/api/v1/agent/pause";
+    const owner = safety && confirmedAgentOwner?.receipt === ownerReceipt ? confirmedAgentOwner : null;
+    if (mutationPending || quitting || controlLost || (!connected && !pause))
         return;
+    if (safety && (!owner || (!development && runtimeState !== "running") || (!pause && status?.agentControl?.paused !== true))) {
+        updateMenus();
+        return;
+    }
     mutationPending = true;
     updateMenus();
     try {
-        await mutateControl(route);
+        if (safety)
+            invalidateAgentSafetyStatus();
+        await mutateControl(route, owner?.generation);
+        if (safety)
+            invalidateAgentSafetyStatus();
         await nativeStatus.refresh();
     }
     catch {
+        if (safety) {
+            invalidateAgentSafetyStatus();
+            void nativeStatus.refresh();
+        }
         // A lost reply can follow a committed mutation. Never automatically repeat it.
         if (window && !window.isDestroyed())
             await dialog.showMessageBox(window, {
@@ -467,6 +497,9 @@ async function changeLoginPreference(enabled) {
 }
 function loseLifecycleOwnership() {
     controlLost = true;
+    confirmedAgentOwner = null;
+    rendererPausedReceipt = null;
+    menuSignature = null;
     restartPending = false;
     if (restartTimer) {
         clearTimeout(restartTimer);
@@ -953,7 +986,9 @@ function updateMenus() {
         companion?.update({ connected, presentation: status?.presentation, language: language === "tr" ? "tr" : "en" });
     }
     catch { /* Optional presentation cannot block the core status/lifecycle. */ }
-    const paused = status?.agentControl?.paused === true;
+    const paused = connected && status?.agentControl?.paused === true;
+    const safetyOwner = confirmedAgentOwner?.receipt;
+    const safetyAvailable = Boolean(safetyOwner && !controlLost && !quitting && (development || runtimeState === "running"));
     const label = !development && (controlLost || runtimeState === "attention")
         ? text("Runtime needs attention", "Çalışma zamanı ilgilenmenizi gerektiriyor")
         : rendererFailed
@@ -987,8 +1022,8 @@ function updateMenus() {
                     updateMenus();
                 }, })) },
         { label: paused ? text("Resume agent", "Ajanı sürdür") : text("Emergency Stop", "Acil durdur"),
-            enabled: connected && !mutationPending,
-            click: () => { void runMutation(paused ? "/api/v1/agent/resume" : "/api/v1/agent/pause"); } },
+            enabled: safetyAvailable && !mutationPending,
+            click: () => { void runMutation(paused ? "/api/v1/agent/resume" : "/api/v1/agent/pause", safetyOwner); } },
         { label: text("Open Agent Browser", "Ajan Tarayıcısını aç"), enabled: connected && !mutationPending,
             click: () => { void runMutation("/api/v1/browser/agent/open"); } },
         { label: text("Restart runtime", "Çalışma zamanını yeniden başlat"),
@@ -1049,6 +1084,9 @@ function setRuntimeState(next) {
         // An old IPC response must not reconnect an owner that has stopped or
         // been replaced. Recovery after a crash must restart the native poll.
         nativeStatus.invalidate();
+        confirmedAgentOwner = null;
+        rendererPausedReceipt = null;
+        menuSignature = null;
         if (next !== "running") {
             connected = false;
             status = null;
@@ -1139,7 +1177,7 @@ function createWindow() {
         deliverCompanionWorkspace();
     });
     contents.on("page-title-updated", (event) => { event.preventDefault(); window?.setTitle("Equinox Local"); });
-    contents.on("did-start-loading", () => { assistantBounds = null; embeddedChat?.setBounds(null); });
+    contents.on("did-start-loading", () => { rendererPausedReceipt = null; assistantBounds = null; embeddedChat?.setBounds(null); });
     contents.on("render-process-gone", () => {
         embeddedChat?.setBounds(null);
         rendererFailed = true;
@@ -1482,16 +1520,50 @@ ipcMain.handle("equinox-shell:control-request", async (event, value) => {
     }
     if (request && isNativeStatusRoute(request.path) && (request.method === undefined || request.method === "GET")) {
         const read = nativeStatus.beginRead();
-        const result = await requestUiControlJson(request, development);
-        // Only a completed, authenticated, trusted-document response contributes
-        // to shell state. No renderer-supplied status object is accepted.
-        if (result.status === 200 && trustedSender(event) && !quitting) {
-            try {
-                nativeStatus.observe(read, result.body);
+        try {
+            const result = await requestUiControlJson(request, development);
+            if (result.status === 200 && trustedSender(event) && !quitting) {
+                let accepted = false;
+                try {
+                    accepted = nativeStatus.observe(read, result.body);
+                }
+                catch { /* Presentation cannot interfere with the authenticated renderer reply. */ }
+                const generation = observedControlOwner(result.body.status);
+                const owner = confirmedAgentOwner;
+                if (owner && generation === owner.generation && (development || runtimeState === "running") && !controlLost) {
+                    rendererPausedReceipt = accepted && result.body.status?.agentControl?.paused === true ? owner.receipt : null;
+                    // An opaque UI receipt is not an IPC credential or file identity.
+                    // A retired status response may identify the same owner for Stop,
+                    // but cannot authorize a Resume based on obsolete paused state.
+                    return { ...result, body: { ...result.body, agentOwnerReceipt: owner.receipt, agentStatusKnown: accepted } };
+                }
             }
-            catch { /* Presentation cannot interfere with the authenticated renderer reply. */ }
+            rendererPausedReceipt = null;
+            return result;
         }
-        return result;
+        catch (error) {
+            rendererPausedReceipt = null; // Unknown renderer state can offer Stop, never Resume.
+            throw error;
+        }
+    }
+    if (request && request.method === "POST" && (request.path === "/api/v1/agent/pause" || request.path === "/api/v1/agent/resume")) {
+        const { ownerReceipt, ...controlRequest } = value;
+        const owner = confirmedAgentOwner;
+        if (!owner || ownerReceipt !== owner.receipt || controlLost || (!development && runtimeState !== "running")) {
+            throw new Error("The runtime owner is not confirmed. Refresh Control Center before changing agent access.");
+        }
+        if (request.path === "/api/v1/agent/resume" && (!connected || status?.agentControl?.paused !== true || rendererPausedReceipt !== owner.receipt)) {
+            throw new Error("Agent pause status is not confirmed. Refresh Control Center before resuming.");
+        }
+        invalidateAgentSafetyStatus();
+        try {
+            return await requestUiControlJson(controlRequest, false, owner.generation);
+        }
+        finally {
+            invalidateAgentSafetyStatus();
+            if (!quitting && !controlLost)
+                void nativeStatus.refresh();
+        }
     }
     if (request?.path !== "/api/v1/assistant-task")
         return await requestUiControlJson(request);

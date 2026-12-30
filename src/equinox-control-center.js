@@ -209,6 +209,8 @@ const state = {
 let liveViewEpoch = 0;
 let browserViewReady = false;
 let liveStatusAvailable = false;
+let agentOwnerReceipt = null;
+let agentStatusKnown = false;
 let legacyDevelopmentRuntime = false;
 const AUTO_REFRESH_LIVE_MS = 3_000;
 const AUTO_REFRESH_MEDIUM_MS = 60_000;
@@ -413,6 +415,7 @@ async function requestJson(path, options = {}) {
         method: options.method || "GET",
         backgroundRefresh: options.backgroundRefresh === true,
         ...(options.body !== undefined ? { body: options.body } : {}),
+        ...(options.ownerReceipt !== undefined ? { ownerReceipt: options.ownerReceipt } : {}),
     });
     if (![200, 202].includes(result.status) || result.body?.ok === false) {
         throw new Error(result.body?.error || `${path} failed with status ${result.status}.`);
@@ -2473,10 +2476,11 @@ function renderTurnBudget() {
 function renderAgentControl() {
     const control = state.status?.agentControl || {};
     const paused = control.paused === true || control.state === "PAUSED";
+    const known = liveStatusAvailable && agentStatusKnown;
     const activeWork = control.activeWork || {};
     $("agent-pause-banner").hidden = !paused;
-    setBadge("agent-control-badge", !liveStatusAvailable ? "Unavailable" : paused ? "Paused" : "Active", !liveStatusAvailable ? "warn" : paused ? "warn" : "good");
-    setText("agent-control-copy", !liveStatusAvailable ? "Agent status unavailable." : paused
+    setBadge("agent-control-badge", !known ? "Unavailable" : paused ? "Paused" : "Active", !known ? "warn" : paused ? "warn" : "good");
+    setText("agent-control-copy", !known ? "Agent status unavailable." : paused
         ? "Agent mutations are paused. Read-only status remains available until you resume."
         : "Agent mutations are active. Emergency Stop is available in Settings.");
     setText("active-terminal-count", String(activeWork.terminals ?? 0));
@@ -2484,15 +2488,15 @@ function renderAgentControl() {
     setText("active-work-count", String(activeWork.total ?? 0));
     if (state.activeSection === "permissions")
         renderTurnBudget();
-    setText("settings-agent-state", !liveStatusAvailable ? "Agent status unavailable." : paused ? "Agent mutations are paused." : "Agent mutations are active.");
+    setText("settings-agent-state", !known ? "Agent status unavailable." : paused ? "Agent mutations are paused." : "Agent mutations are active.");
     const button = $("agent-control-button");
     if (!button)
         return;
-    button.disabled = !liveStatusAvailable || state.agentControlBusy || !state.status?.server?.pid;
-    button.className = paused ? "button primary compact" : "button danger compact";
-    button.textContent = localizeUiText(!liveStatusAvailable ? "Unavailable" : state.agentControlBusy
-        ? (paused ? "Resuming agent…" : "Stopping agent…")
-        : (paused ? "Resume agent" : "Emergency stop"));
+    const canResume = known && paused;
+    button.disabled = !agentOwnerReceipt || state.agentControlBusy;
+    button.className = canResume ? "button primary compact" : "button danger compact";
+    button.textContent = localizeUiText(state.agentControlBusy ? (canResume ? "Resuming agent…" : "Stopping agent…")
+        : (canResume ? "Resume agent" : "Emergency stop"));
     button.title = button.textContent || "";
     button.setAttribute("aria-label", button.title);
 }
@@ -5469,6 +5473,8 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
         const initialTelegramRead = setupNeedsTelegram ? readTelegram() : undefined;
         state.health = health;
         state.status = status.status;
+        agentOwnerReceipt = typeof status.agentOwnerReceipt === "string" ? status.agentOwnerReceipt : null;
+        agentStatusKnown = status.agentStatusKnown === true;
         liveStatusAvailable = true;
         browserViewReady = true;
         state.turnBudget = status.status?.turnBudget || null;
@@ -5637,6 +5643,8 @@ async function refreshLiveState() {
         if (!response.status || !response.controlCenter)
             throw new Error("Presentation projection unavailable.");
         liveStatusAvailable = true;
+        agentOwnerReceipt = typeof response.agentOwnerReceipt === "string" ? response.agentOwnerReceipt : null;
+        agentStatusKnown = response.agentStatusKnown === true;
         legacyDevelopmentRuntime = response.compatibility === "legacy-development-runtime";
         state.health = { ok: true, controlCenter: response.controlCenter };
         const previousStatus = state.status || {};
@@ -5700,6 +5708,7 @@ async function refreshLiveState() {
             // Keep a last confirmed pause banner, but do not advertise stale active
             // permissions or an enabled control while the owner cannot be observed.
             liveStatusAvailable = false;
+            agentStatusKnown = false;
             browserViewReady = false;
             renderAgentControl();
             renderRuntimeRestartControl();
@@ -6677,6 +6686,8 @@ async function pollOnboardingReconnect(attempt = 0, previousServerPid = null) {
         if (status.status) {
             browserViewReady = true;
             liveStatusAvailable = true;
+            agentOwnerReceipt = typeof status.agentOwnerReceipt === "string" ? status.agentOwnerReceipt : null;
+            agentStatusKnown = status.agentStatusKnown === true;
         }
         state.health = health;
         state.doctor = doctor.doctor || state.doctor;
@@ -6820,26 +6831,31 @@ async function pollRuntimeRestart(previousPid, attempt = 0) {
     }, 1_000);
 }
 async function toggleAgentControl() {
-    if (!liveStatusAvailable || state.agentControlBusy || !state.status?.server?.pid)
+    if (!agentOwnerReceipt || state.agentControlBusy)
         return;
+    const ownerReceipt = agentOwnerReceipt;
     clearError();
-    const paused = state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED";
+    const paused = liveStatusAvailable && agentStatusKnown && (state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED");
     state.agentControlBusy = true;
     ++liveViewEpoch;
     renderAgentControl();
     try {
         const endpoint = paused ? "/api/v1/agent/resume" : "/api/v1/agent/pause";
-        const response = await mutationJson(endpoint, "POST", {});
+        const response = await requestJson(endpoint, { method: "POST", body: "{}", ownerReceipt });
         state.status = {
             ...(state.status || {}),
             agentControl: response.agentControl || {},
         };
+        liveStatusAvailable = false;
+        agentStatusKnown = false; // A fresh status, not the mutation receipt alone, permits Resume.
         showToast(paused ? "Agent resumed." : "Emergency Stop activated. Agent mutations are paused.");
         const refreshedStatus = await requestJson("/api/v1/status").catch(() => null);
         if (refreshedStatus?.status) {
             state.status = refreshedStatus.status;
             browserViewReady = true;
             liveStatusAvailable = true;
+            agentOwnerReceipt = typeof refreshedStatus.agentOwnerReceipt === "string" ? refreshedStatus.agentOwnerReceipt : null;
+            agentStatusKnown = refreshedStatus.agentStatusKnown === true;
         }
         const activity = await requestJson("/api/v1/activity").catch(() => null);
         if (activity?.events)
@@ -6849,6 +6865,8 @@ async function toggleAgentControl() {
         await reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
     }
     catch (error) {
+        liveStatusAvailable = false;
+        agentStatusKnown = false;
         showError(error);
     }
     finally {

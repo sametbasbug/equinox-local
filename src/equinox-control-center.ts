@@ -21,7 +21,7 @@ type AssistantDraftSelection = {
 };
 declare global {
   interface Window {
-    equinoxShell?: {assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<boolean>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<boolean>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:()=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean})=>Promise<{status:number;body:UiRemoteData}>};
+    equinoxShell?: {assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<boolean>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<boolean>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:()=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
   }
 }
 const $ = (id:string) => document.getElementById(id) as UiDomControl;
@@ -228,6 +228,8 @@ const state:UiState = {
 let liveViewEpoch = 0;
 let browserViewReady = false;
 let liveStatusAvailable = false;
+let agentOwnerReceipt: string | null = null;
+let agentStatusKnown = false;
 let legacyDevelopmentRuntime = false;
 const AUTO_REFRESH_LIVE_MS = 3_000;
 const AUTO_REFRESH_MEDIUM_MS = 60_000;
@@ -436,6 +438,7 @@ async function requestJson(path: UiRemoteData, options: UiRemoteData = {}) {
     method: options.method || "GET",
     backgroundRefresh: options.backgroundRefresh === true,
     ...(options.body !== undefined ? { body: options.body } : {}),
+    ...(options.ownerReceipt !== undefined ? { ownerReceipt: options.ownerReceipt } : {}),
   });
   if (![200, 202].includes(result.status) || result.body?.ok === false) {
     throw new Error(result.body?.error || `${path} failed with status ${result.status}.`);
@@ -2490,12 +2493,13 @@ function renderTurnBudget() {
 function renderAgentControl() {
   const control = state.status?.agentControl || {};
   const paused = control.paused === true || control.state === "PAUSED";
+  const known = liveStatusAvailable && agentStatusKnown;
   const activeWork = control.activeWork || {};
   $("agent-pause-banner").hidden = !paused;
-  setBadge("agent-control-badge", !liveStatusAvailable ? "Unavailable" : paused ? "Paused" : "Active", !liveStatusAvailable ? "warn" : paused ? "warn" : "good");
+  setBadge("agent-control-badge", !known ? "Unavailable" : paused ? "Paused" : "Active", !known ? "warn" : paused ? "warn" : "good");
   setText(
     "agent-control-copy",
-    !liveStatusAvailable ? "Agent status unavailable." : paused
+    !known ? "Agent status unavailable." : paused
       ? "Agent mutations are paused. Read-only status remains available until you resume."
       : "Agent mutations are active. Emergency Stop is available in Settings.",
   );
@@ -2504,15 +2508,15 @@ function renderAgentControl() {
   setText("active-work-count", String(activeWork.total ?? 0));
   if (state.activeSection === "permissions") renderTurnBudget();
 
-  setText("settings-agent-state", !liveStatusAvailable ? "Agent status unavailable." : paused ? "Agent mutations are paused." : "Agent mutations are active.");
+  setText("settings-agent-state", !known ? "Agent status unavailable." : paused ? "Agent mutations are paused." : "Agent mutations are active.");
   const button = $("agent-control-button");
   if (!button) return;
-  button.disabled = !liveStatusAvailable || state.agentControlBusy || !state.status?.server?.pid;
-  button.className = paused ? "button primary compact" : "button danger compact";
+  const canResume = known && paused;
+  button.disabled = !agentOwnerReceipt || state.agentControlBusy;
+  button.className = canResume ? "button primary compact" : "button danger compact";
   button.textContent = localizeUiText(
-    !liveStatusAvailable ? "Unavailable" : state.agentControlBusy
-      ? (paused ? "Resuming agent…" : "Stopping agent…")
-      : (paused ? "Resume agent" : "Emergency stop"),
+    state.agentControlBusy ? (canResume ? "Resuming agent…" : "Stopping agent…")
+      : (canResume ? "Resume agent" : "Emergency stop"),
   );
   button.title = button.textContent || "";
   button.setAttribute("aria-label", button.title);
@@ -4645,6 +4649,8 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
     const initialTelegramRead = setupNeedsTelegram ? readTelegram() : undefined;
     state.health = health;
     state.status = status.status;
+    agentOwnerReceipt = typeof status.agentOwnerReceipt === "string" ? status.agentOwnerReceipt : null;
+    agentStatusKnown = status.agentStatusKnown === true;
     liveStatusAvailable = true;
     browserViewReady = true;
     state.turnBudget = status.status?.turnBudget || null;
@@ -4791,6 +4797,8 @@ async function refreshLiveState() {
     if (epoch !== liveViewEpoch || section !== state.activeSection) return;
     if (!response.status || !response.controlCenter) throw new Error("Presentation projection unavailable.");
     liveStatusAvailable = true;
+    agentOwnerReceipt = typeof response.agentOwnerReceipt === "string" ? response.agentOwnerReceipt : null;
+    agentStatusKnown = response.agentStatusKnown === true;
     legacyDevelopmentRuntime = response.compatibility === "legacy-development-runtime";
     state.health = { ok: true, controlCenter: response.controlCenter };
     const previousStatus = state.status || {};
@@ -4842,6 +4850,7 @@ async function refreshLiveState() {
       // Keep a last confirmed pause banner, but do not advertise stale active
       // permissions or an enabled control while the owner cannot be observed.
       liveStatusAvailable = false;
+      agentStatusKnown = false;
       browserViewReady = false;
       renderAgentControl();
       renderRuntimeRestartControl();
@@ -5661,7 +5670,7 @@ async function pollOnboardingReconnect(attempt = 0, previousServerPid = null) {
     controlCenterResponded = true;
     state.onboarding = onboarding.onboarding || state.onboarding;
     state.status = status.status || state.status;
-    if (status.status) { browserViewReady = true; liveStatusAvailable = true; }
+    if (status.status) { browserViewReady = true; liveStatusAvailable = true; agentOwnerReceipt = typeof status.agentOwnerReceipt === "string" ? status.agentOwnerReceipt : null; agentStatusKnown = status.agentStatusKnown === true; }
     state.health = health;
     state.doctor = doctor.doctor || state.doctor;
     if (state.onboarding?.connectedThroughTunnel) {
@@ -5810,28 +5819,32 @@ async function pollRuntimeRestart(previousPid: UiRemoteData, attempt = 0) {
 }
 
 async function toggleAgentControl() {
-  if (!liveStatusAvailable || state.agentControlBusy || !state.status?.server?.pid) return;
+  if (!agentOwnerReceipt || state.agentControlBusy) return;
+  const ownerReceipt = agentOwnerReceipt;
   clearError();
-  const paused = state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED";
+  const paused = liveStatusAvailable && agentStatusKnown && (state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED");
   state.agentControlBusy = true;
   ++liveViewEpoch;
   renderAgentControl();
   try {
     const endpoint = paused ? "/api/v1/agent/resume" : "/api/v1/agent/pause";
-    const response = await mutationJson(endpoint, "POST", {});
+    const response = await requestJson(endpoint, {method:"POST", body:"{}", ownerReceipt});
     state.status = {
       ...(state.status || {}),
       agentControl: response.agentControl || {},
     };
+    liveStatusAvailable = false; agentStatusKnown = false; // A fresh status, not the mutation receipt alone, permits Resume.
     showToast(paused ? "Agent resumed." : "Emergency Stop activated. Agent mutations are paused.");
     const refreshedStatus = await requestJson("/api/v1/status").catch(() => null);
-    if (refreshedStatus?.status) { state.status = refreshedStatus.status; browserViewReady = true; liveStatusAvailable = true; }
+    if (refreshedStatus?.status) { state.status = refreshedStatus.status; browserViewReady = true; liveStatusAvailable = true; agentOwnerReceipt = typeof refreshedStatus.agentOwnerReceipt === "string" ? refreshedStatus.agentOwnerReceipt : null; agentStatusKnown = refreshedStatus.agentStatusKnown === true; }
     const activity = await requestJson("/api/v1/activity").catch(() => null);
     if (activity?.events) state.activity = activity.events;
     const taskReadGeneration = state.taskReadGeneration;
     const tasks = await requestJson("/api/v1/tasks").catch(() => null);
     await reconcileLiveTasks(tasks?.tasks, taskReadGeneration);
   } catch (error) {
+    liveStatusAvailable = false;
+    agentStatusKnown = false;
     showError(error);
   } finally {
     state.agentControlBusy = false;
