@@ -1,6 +1,18 @@
 ## [Unreleased]
 
-- Update the reviewed Brain engine to 3.28.0, retain older compatible vaults, apply live index exclusions to remote delivery and rebuild the index after upgrades; refresh tar, Peekaboo and npm lockfiles.
+## [8.2.0] - 2026-12-30
+
+- Redesign agent-facing MCP receipts, compact operation discovery and typed parallel batches while retaining canonical full execution results. Preserve authorized replay with explicit invocation keys and indicate suppressed deliveries rather than reporting them as new executions.
+- Add bounded project search, multi-range file excerpts, checked text patches, compact terminal and process receipts, initial PTY input, combined wait/log searches and bounded output with exact file identities and permission checks.
+- Prepare Equinox Browser 1.4.0 for separate Chrome Web Store review: introduce exact role/name clicks with fresh unique native evidence, checked form filling, compound download verification, native table/link reads, compact snapshots and deltas, scoped waits, and debugger-session reuse with exact target validation. Retain extension identity and permissions.
+- Improve native macOS and Windows desktop acquisition, screenshot and exact-window follow-up receipts, bundled Peekaboo ownership, and Stop/admission safeguards. Windows screenshots may foreground the requested target.
+- Streamline Task Capsule receipts, revision-checked checkpoints and Auto Continue, paged task and worker summaries, capacity accounting, human steering and Stop epochs. Telegram returns confirmed paired-chat message IDs and partial delivery outcomes without blind replay; Brain and skill reads provide compact source-aware records.
+- Preserve chronological Assistant command activity, portraits, menu and selection safety, and coherent status; reduce hidden companion and timeline overhead.
+- Reduce managed distribution size with target-specific dependency archives and required binary staging. Reclaim obsolete runtime read receipts and browser snapshot memory, and retain current and rollback Source caches.
+- Move the primary website, install links and contact address to sametbasbug.com. Preserve the signed Main channel with origin-bound selectors, legacy direct machine endpoints, verifier pins and native product identity.
+- Harden Windows private-state ACL verification and pinned winapp archive sizes; track Guardian NuGet updates with Dependabot. Refresh Node 26.15.1, Electron 46.0.0-beta.8, Peekaboo 4.11.1, winapp 0.9.0, Dugite 2.56.1-1, MCP SDK 1.32.3, Brain 3.45.2, tar 8.2.3, TypeScript 7.1.2, Astro 7.5.5 and Wrangler 4.177.0; synchronize lockfiles. Keep the tunnel-client at the reviewed 0.0.23 pin.
+
+- Retain older compatible Brain vaults, apply live index exclusions to remote delivery and rebuild the index after upgrades.
 
 - Allow up to five minutes for the macOS Swift window capture helper to compile on slow CI runners, and report compiler termination details without changing native validation or signing.
 
