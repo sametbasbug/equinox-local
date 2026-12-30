@@ -19,7 +19,7 @@ import { EQUINOX_LOCAL_NATIVE_APP_SHELL_VERSION } from "../../src/equinox-local-
 import {
   EQUINOX_LOCAL_NODE_VERSION, EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION, EQUINOX_LOCAL_PEEKABOO_VERSION,
 } from "../../src/equinox-local-runtime-versions.js";
-import { readBoundedNormalFile } from "../../src/equinox-local-safe-file.js";
+import { readBoundedNormalFile, sameStableFile } from "../../src/equinox-local-safe-file.js";
 import { retireOwnedSourceRuntimeVersions } from "./source-runtime-retention.mjs";
 import { readSourceRuntimeConfig } from "../../src/equinox-local-source-runtime.js";
 import { readLegacyMacShellPreferences, retainLegacyMacShellPending } from "../../src/equinox-local-macos-installer.js";
@@ -236,22 +236,58 @@ async function admittedExactSourceFile(target: string, contents: readonly string
   } finally { await handle.close(); }
 }
 
+function sameSourceReference(a: Stats,b: Stats): boolean {
+  if (!a.isSymbolicLink()) return sameStableFile(a,b);
+  return b.isSymbolicLink() && a.dev===b.dev && a.ino===b.ino && a.uid===b.uid && a.gid===b.gid &&
+    a.mode===b.mode && a.nlink===b.nlink && a.size===b.size && a.mtimeMs===b.mtimeMs && a.ctimeMs===b.ctimeMs;
+}
+
 // Read only known generated product launcher files. An unexpected or
 // inaccessible identity means retention must skip, not reinterpret it.
-async function sourceRetentionReference(file: string, fsImpl: typeof fs): Promise<string[]> {
+async function sourceRetentionReference(file: string, fsImpl: typeof fs, expectedLink?: string): Promise<string[]> {
   let stat;
   try { stat = await fsImpl.lstat(file); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
-  const uid=process.getuid!();
-  if (stat.uid !== uid) throw new Error("Unexpected Source reference owner.");
-  const target = await fsImpl.realpath(file);
+  const uid = process.getuid!();
+  if (!path.isAbsolute(file) || stat.uid !== uid || await fsImpl.realpath(path.dirname(file)) !== path.dirname(file))
+    throw new Error("Unexpected Source reference identity.");
+  // Only the known product CLI alias may be followed, and only to its exact
+  // generated launcher. All other references must be normal canonical files.
+  const alias = stat.isSymbolicLink();
+  if (alias && (!expectedLink || await fsImpl.readlink(file) !== expectedLink))
+    throw new Error("Unexpected Source reference alias.");
+  const target = alias ? expectedLink! : file;
+  if (await fsImpl.realpath(file) !== target) throw new Error("Unadmitted Source reference target.");
   const actual = await fsImpl.lstat(target);
   if (!actual.isFile() || actual.isSymbolicLink() || actual.uid !== uid || actual.nlink !== 1 ||
       (actual.mode & 0o022) !== 0) throw new Error("Unadmitted Source reference.");
-  // Node launcher points to a large executable, not a text file.
-  if (file.endsWith("/equinox-local-developer/bin/node")) return [target];
-  const {data}=await readBoundedNormalFile(target, {fsImpl,maxBytes:256*1024,encoding:"utf8",requireSingleLink:true,requireStable:true,expectedStat:actual});
+  const {data} = await readBoundedNormalFile(target, {fsImpl,maxBytes:256*1024,encoding:"utf8",requireSingleLink:true,requireStable:true,expectedStat:actual});
+  if (!sameSourceReference(stat,await fsImpl.lstat(file)) || !sameStableFile(actual,await fsImpl.lstat(target)) ||
+      await fsImpl.realpath(file) !== target ||
+      alias && await fsImpl.readlink(file) !== expectedLink) throw new Error("Source reference changed.");
   return [target,data];
+}
+
+// Resolve Node only through the known generated alias or an exact canonical
+// version executable path. Never read the executable or follow another alias.
+async function sourceRetentionNodeReference(file: string, launcher: string, nodeRoot: string, fsImpl: typeof fs): Promise<string> {
+  if (!path.isAbsolute(file) || await fsImpl.realpath(path.dirname(file)) !== path.dirname(file))
+    throw new Error("Unadmitted Source Node reference.");
+  const stat = await fsImpl.lstat(file), uid = process.getuid!();
+  const alias = stat.isSymbolicLink();
+  if (stat.uid !== uid || alias && (file !== launcher || await fsImpl.readlink(file) !== path.join(nodeRoot,"current","bin","node")))
+    throw new Error("Unexpected Source Node alias.");
+  const target = await fsImpl.realpath(file);
+  const rel = path.relative(path.join(nodeRoot,"versions"),target);
+  if (!new RegExp("^\\d+\\.\\d+\\.\\d+-darwin-"+process.arch+"/bin/node$","u").test(rel) ||
+      !alias && target !== file) throw new Error("Unadmitted versioned Source Node reference.");
+  const actual = await fsImpl.lstat(target);
+  if (!actual.isFile() || actual.isSymbolicLink() || actual.uid !== uid || actual.nlink !== 1 ||
+      (actual.mode & 0o022) !== 0 || (actual.mode & 0o111) === 0 ||
+      !sameSourceReference(stat,await fsImpl.lstat(file)) || !sameStableFile(actual,await fsImpl.lstat(target)) ||
+      await fsImpl.realpath(file) !== target || alias && await fsImpl.readlink(file) !== path.join(nodeRoot,"current","bin","node"))
+    throw new Error("Source Node reference changed.");
+  return target;
 }
 
 // Electron's Source owner restarts its wrapper without the old LaunchAgent
@@ -330,14 +366,18 @@ export async function synchronizeSourceDesktopRuntimes({
               await fsImpl.realpath(pointer)!==selected.node ||
               loaded.config.tunnelClient!==path.join(selected.tunnel,"tunnel-client") ||
               loaded.config.peekabooPath!==path.join(selected.peekaboo,"peekaboo")) throw new Error("Source references changed.");
-          const known = [
-            path.join(homeDir,".local","bin","eqlocal"),
-            path.join(homeDir,".local","share","equinox-local-developer","bin","node"),
-            path.join(homeDir,"Library","Logs","Equinox Local Source Restart","equinox-local-source-restart-helper.plist"),
-            loaded.config.sourceLauncher,
-          ];
-          const refs = await Promise.all(known.map(file=>sourceRetentionReference(file,fsImpl)));
-          return [nextContent,JSON.stringify(loaded.config),await fsImpl.realpath(nodePath),...refs.flat()];
+          await assertSourceLauncher(loaded.config.sourceLauncher,{fsImpl});
+          const nodeLauncher=path.join(homeDir,".local","share","equinox-local-developer","bin","node");
+          const cli=path.join(homeDir,".local","bin","eqlocal");
+          const expectedCli=path.join(homeDir,"Library","Application Support","Equinox Local","bin","eqlocal");
+          const refs=await Promise.all([
+            sourceRetentionReference(cli,fsImpl,expectedCli),
+            sourceRetentionReference(path.join(homeDir,"Library","Logs","Equinox Local Source Restart","equinox-local-source-restart-helper.plist"),fsImpl),
+            sourceRetentionReference(loaded.config.sourceLauncher,fsImpl),
+            sourceRetentionNodeReference(nodeLauncher,nodeLauncher,nodeRoot,fsImpl),
+            sourceRetentionNodeReference(nodePath,nodeLauncher,nodeRoot,fsImpl),
+          ]);
+          return [nextContent,JSON.stringify(loaded.config),...refs.flat()];
         },
       });
     } catch {retention.skipped++;}
