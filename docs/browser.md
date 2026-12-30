@@ -53,6 +53,9 @@ Agent
 
 The transport endpoint belongs to the signed-in user: a private Unix socket on macOS or a randomized per-runtime named pipe on Windows. Windows native hosts discover the session through a private current-user ACL-protected descriptor and perform mutual HMAC challenge-response before forwarding extension traffic; the session secret never travels over the pipe. The bridge authenticates the expected native-host origin and extension identity before routing commands.
 
+Within an existing native debugger lease, Page/auto-attach setup is shared for the exact root or child session; Accessibility enablement is shared for the exact document generation. Frame trees and AX trees are still freshly queried. New/detached/replaced child sessions and document changes trigger bounded routing convergence; a topology change during enumeration causes one fresh reconciliation, not an unbounded loop or use of a cached frame tree. Stale debugger leases never inherit readiness from another session.
+
+
 ## Agent interaction and compact receipts
 
 Invoke known browser operations directly; exact schemas remain available through `capabilities`. For a new isolated Agent Browser tab, navigation and an optional fresh observation can be combined:

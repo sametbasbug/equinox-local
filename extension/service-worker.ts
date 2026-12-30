@@ -241,19 +241,32 @@ const SEMANTIC_CONTEXT_TEXT_ROLES = new Set([
   "gridcell",
 ]);
 
-type DebuggerChildSession = {
+// Native domain setup belongs to the exact debugger lease, not to every
+// snapshot/semantic poll. No page data or frame tree is cached here.
+type DebuggerRoutingLease = {
+  pageEnabled: boolean;
+  pagePending?: Promise<void>;
+  frameRoutingReady: boolean;
+  frameRoutingPending?: Promise<void>;
+  accessibilityGeneration?: number;
+  accessibilityPending?: { generation: number; task: Promise<void> };
+};
+type DebuggerChildSession = DebuggerRoutingLease & {
   sessionId: string;
   targetId: string | null;
   type: string | null;
   url: string;
   title: string;
 };
-type AttachedDebuggerTab = {
+type AttachedDebuggerTab = DebuggerRoutingLease & {
   attachedAt: number;
   timer: ReturnType<typeof setTimeout> | null;
   persistent: boolean;
-  frameRoutingReady: boolean;
   sessions: Map<string, DebuggerChildSession>;
+  sessionRevision: number;
+  settledSessionRevision?: number;
+  settledDocumentGeneration?: number;
+  recursiveRoutingPending?: Promise<void>;
 };
 const attachedTabs = new Map<number, AttachedDebuggerTab>();
 const attachingTabs = new Map<number, Promise<void>>();
@@ -2841,7 +2854,7 @@ async function stageChatBridgeNewComposer({
     if (focusResult?.exceptionDetails || cdpObject(focusResult?.result?.value)?.focused !== true) {
       throw new Error(focusResult?.exceptionDetails?.exception?.description || focusResult?.exceptionDetails?.text || "Chat Bridge could not focus the ChatGPT composer.");
     }
-    if(String(text).trim())await send(id,"Input.insertText",{text:String(text).trim()});
+    if(message)await send(id,"Input.insertText",{text:message});
     const confirmed=await send(id,"Runtime.evaluate",{
       expression:`(() => {
         if(location.origin!=='https://chatgpt.com'||location.pathname!=='/'
@@ -2882,7 +2895,7 @@ async function stageChatBridgeNewComposer({
         const exactText=paragraphs.length&&paragraphs.every(node=>node.tagName==='P')
           ?paragraphs.map(node=>String(node.textContent||'')).join('\\n').trim()
           :String(clone.textContent||'').trim();
-        return{ready:exactText===${JSON.stringify(String(text).trim())}};
+        return{ready:exactText===${JSON.stringify(message)}};
       })()`,returnByValue:true,silent:true});
     if(confirmed?.exceptionDetails||cdpObject(confirmed?.result?.value)?.ready!==true)
       throw new Error("The provider first message text or tool mark changed.");
@@ -3823,22 +3836,28 @@ function scheduleActionDetach(tabId: number, {
   scheduleDetach(tabId, preserveRefContext || hasFreshSnapshot ? DEFAULT_ATTACH_IDLE_MS : idleMs);
 }
 
-function registerChildSession(tabId: number, sessionId: string, targetInfo: { targetId?: string; type?: string; url?: string; title?: string } = {}): void {
+function registerChildSession(tabId: number, sessionId: string, targetInfo: { targetId?: string; type?: string; url?: string; title?: string } = {}): DebuggerChildSession | null {
   const state = attachedTabs.get(tabId);
-  if (!state || !sessionId) return;
-  state.sessions.set(sessionId, {
-    sessionId,
-    targetId: targetInfo.targetId || null,
-    type: targetInfo.type || null,
-    url: targetInfo.url || "",
-    title: targetInfo.title || "",
-  });
+  if (!state || !sessionId) return null;
+  const prior = state.sessions.get(sessionId);
+  const targetId = targetInfo.targetId || null, type = targetInfo.type || null;
+  if (prior && prior.targetId === targetId && prior.type === type) {
+    prior.url = targetInfo.url || ""; prior.title = targetInfo.title || "";
+    return prior;
+  }
+  const session: DebuggerChildSession = {
+    sessionId, targetId, type, url: targetInfo.url || "", title: targetInfo.title || "",
+    pageEnabled: false, frameRoutingReady: false,
+  };
+  state.sessions.set(sessionId, session);
+  state.sessionRevision++;
+  return session;
 }
 
 function unregisterChildSession(tabId: number, sessionId: string): void {
   const state = attachedTabs.get(tabId);
   if (!state || !sessionId) return;
-  state.sessions.delete(sessionId);
+  if (state.sessions.delete(sessionId)) state.sessionRevision++;
   invalidateRefs(tabId, { bumpGeneration: true });
 }
 
@@ -3848,29 +3867,86 @@ const FRAME_AUTO_ATTACH_OPTIONS = Object.freeze({
   flatten: true,
 });
 
-async function ensureFrameRouting(tabId: number): Promise<void> {
-  const state = attachedTabs.get(tabId);
-  if (!state || state.frameRoutingReady) return;
-  await sendFrameRoutingCommand(tabId, { method: "Page.enable", params: {} });
-  await sendFrameRoutingCommand(tabId, { method: "Target.setAutoAttach", params: FRAME_AUTO_ATTACH_OPTIONS });
-  state.frameRoutingReady = true;
+function frameLeaseCurrent(tabId: number, state: AttachedDebuggerTab, session?: DebuggerChildSession): boolean {
+  return attachedTabs.get(tabId) === state && (!session || state.sessions.get(session.sessionId) === session);
+}
+function assertFrameLeaseCurrent(tabId: number, state: AttachedDebuggerTab, session?: DebuggerChildSession): void {
+  if (!frameLeaseCurrent(tabId, state, session)) throw new Error("Browser debugger frame lease changed.");
+}
+const isFrameSession = (session: DebuggerChildSession) => !session.type || session.type === "iframe";
+
+async function ensureFramePageEnabled(tabId: number, state: AttachedDebuggerTab, session?: DebuggerChildSession): Promise<void> {
+  assertFrameLeaseCurrent(tabId, state, session);
+  const lease = session ?? state;
+  if (lease.pageEnabled) return;
+  if (!lease.pagePending) {
+    lease.pagePending = (async () => {
+      await sendFrameRoutingCommand(tabId, { method: "Page.enable", params: {} }, session?.sessionId);
+      assertFrameLeaseCurrent(tabId, state, session);
+      lease.pageEnabled = true;
+    })();
+  }
+  const pending = lease.pagePending;
+  try { await pending; }
+  finally { if (lease.pagePending === pending) delete lease.pagePending; }
+}
+
+async function ensureFrameRouting(tabId: number, state: AttachedDebuggerTab, session?: DebuggerChildSession): Promise<void> {
+  assertFrameLeaseCurrent(tabId, state, session);
+  const lease = session ?? state;
+  if (lease.frameRoutingReady) return;
+  if (!lease.frameRoutingPending) {
+    lease.frameRoutingPending = (async () => {
+      await ensureFramePageEnabled(tabId, state, session);
+      assertFrameLeaseCurrent(tabId, state, session);
+      await sendFrameRoutingCommand(tabId, { method: "Target.setAutoAttach", params: FRAME_AUTO_ATTACH_OPTIONS }, session?.sessionId);
+      assertFrameLeaseCurrent(tabId, state, session);
+      lease.frameRoutingReady = true;
+    })();
+  }
+  const pending = lease.frameRoutingPending;
+  try { await pending; }
+  finally { if (lease.frameRoutingPending === pending) delete lease.frameRoutingPending; }
 }
 
 async function ensureRecursiveFrameRouting(tabId: number): Promise<void> {
-  await ensureFrameRouting(tabId);
   const state = attachedTabs.get(tabId);
-  if (!state) return;
-  let previousSessionCount = -1;
-  for (let round = 0; round < 4; round += 1) {
-    const sessions = [...state.sessions.values()].filter((session) => !session.type || session.type === "iframe");
-    if (sessions.length === previousSessionCount && round > 0) break;
-    previousSessionCount = sessions.length;
-    await Promise.all(sessions.map(async (session) => {
-      await sendFrameRoutingCommand(tabId, { method: "Page.enable", params: {} }, session.sessionId).catch(() => {});
-      await sendFrameRoutingCommand(tabId, { method: "Target.setAutoAttach", params: FRAME_AUTO_ATTACH_OPTIONS }, session.sessionId).catch(() => {});
-    }));
-    await sleep(25);
+  if (!state) throw new Error("Browser debugger detached before frame routing.");
+  if (!state.recursiveRoutingPending) {
+    state.recursiveRoutingPending = (async () => {
+      await ensureFrameRouting(tabId, state);
+      assertFrameLeaseCurrent(tabId, state);
+      const settled = () => state.settledSessionRevision === state.sessionRevision &&
+        state.settledDocumentGeneration === currentDocumentGeneration(tabId) &&
+        [...state.sessions.values()].filter(isFrameSession).every(session => session.frameRoutingReady);
+      // The warm path uses no timer and no repeated domain setup.
+      if (settled()) return;
+      const attempted = new Set<DebuggerChildSession>();
+      for (let round = 0; round < 4; round++) {
+        const revision = state.sessionRevision, generation = currentDocumentGeneration(tabId);
+        const unrouted = [...state.sessions.values()].filter(session =>
+          isFrameSession(session) && !session.frameRoutingReady && !attempted.has(session));
+        for (const session of unrouted) attempted.add(session);
+        await Promise.all(unrouted.map(session => ensureFrameRouting(tabId, state, session).catch(() => {})));
+        // Auto-attach notifications may arrive after the command resolves.
+        // Keep the prior bounded convergence window on cold/topology changes,
+        // comparing exact session revisions rather than merely their count.
+        await sleep(25);
+        assertFrameLeaseCurrent(tabId, state);
+        if (revision === state.sessionRevision && generation === currentDocumentGeneration(tabId) &&
+            [...state.sessions.values()].filter(isFrameSession).every(session => session.frameRoutingReady || attempted.has(session))) {
+          if ([...state.sessions.values()].filter(isFrameSession).every(session => session.frameRoutingReady)) {
+            state.settledSessionRevision = revision;
+            state.settledDocumentGeneration = generation;
+          }
+          break;
+        }
+      }
+    })();
   }
+  const pending = state.recursiveRoutingPending;
+  try { await pending; }
+  finally { if (state.recursiveRoutingPending === pending) delete state.recursiveRoutingPending; }
 }
 
 function scheduleDetach(tabId: number | undefined, idleMs: number | null = DEFAULT_ATTACH_IDLE_MS) {
@@ -3936,8 +4012,10 @@ async function attachTab(tabId: number | undefined, idleMs = DEFAULT_ATTACH_IDLE
           attachedAt: Date.now(),
           timer: null,
           persistent: false,
+          pageEnabled: false,
           frameRoutingReady: false,
           sessions: new Map(),
+          sessionRevision: 0,
         });
       })();
       attachingTabs.set(tabId,pending);
@@ -4406,40 +4484,83 @@ function flattenFrameTree(frameTree: CdpFrameTreeNode | null | undefined, route:
 }
 
 async function collectFrameContexts(tabId: number): Promise<CdpFrameContext[]> {
-  await ensureRecursiveFrameRouting(tabId);
-  const contexts = new Map<string, CdpFrameContext>();
-  const rootTree = await send(tabId, "Page.getFrameTree");
-  for (const frame of flattenFrameTree(rootTree?.frameTree, { sessionId: null, targetId: null, isOopif: false })) {
-    contexts.set(frame.id, frame);
-  }
-
-  const state = attachedTabs.get(tabId);
-  for (const session of state?.sessions?.values() || []) {
-    if (session.type && session.type !== "iframe") continue;
-    try {
-      await send(tabId, "Page.enable", {}, session.sessionId);
-      const childTree = await send(tabId, "Page.getFrameTree", {}, session.sessionId);
-      for (const frame of flattenFrameTree(childTree?.frameTree, {
-        sessionId: session.sessionId,
-        targetId: session.targetId,
-        isOopif: true,
-      })) {
-        const existing = contexts.get(frame.id);
-        contexts.set(frame.id, {
-          ...existing,
-          ...frame,
-          parentId: frame.parentId || existing?.parentId || null,
-        });
-      }
-    } catch {
-      // A child target may disappear between auto-attach and enumeration.
+  // Re-read actual root/child frame trees each time. A target replacement
+  // occurring during enumeration needs one bounded reconciliation; never
+  // install a mixed-session frame list or continue endlessly on churn.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await ensureRecursiveFrameRouting(tabId);
+    const state = attachedTabs.get(tabId);
+    if (!state) throw new Error("Browser debugger detached before frame enumeration.");
+    const revision = state.sessionRevision, generation = currentDocumentGeneration(tabId);
+    const contexts = new Map<string, CdpFrameContext>();
+    const rootTree = await send(tabId, "Page.getFrameTree");
+    assertFrameLeaseCurrent(tabId, state);
+    for (const frame of flattenFrameTree(rootTree?.frameTree, { sessionId: null, targetId: null, isOopif: false })) {
+      contexts.set(frame.id, frame);
     }
+    for (const session of [...state.sessions.values()].filter(isFrameSession)) {
+      try {
+        // A transient setup failure may leave Page usable; retain the old
+        // read attempt, but never repeat successful Page.enable on a lease.
+        await ensureFrameRouting(tabId, state, session).catch(() => {});
+        assertFrameLeaseCurrent(tabId, state, session);
+        if (!session.pageEnabled) continue;
+        const childTree = await send(tabId, "Page.getFrameTree", {}, session.sessionId);
+        assertFrameLeaseCurrent(tabId, state, session);
+        for (const frame of flattenFrameTree(childTree?.frameTree, {
+          sessionId: session.sessionId,
+          targetId: session.targetId,
+          isOopif: true,
+        })) {
+          const existing = contexts.get(frame.id);
+          contexts.set(frame.id, { ...existing, ...frame, parentId: frame.parentId || existing?.parentId || null });
+        }
+      } catch {
+        // A child target may disappear between auto-attach and enumeration.
+      }
+    }
+    assertFrameLeaseCurrent(tabId, state);
+    if (revision === state.sessionRevision && generation === currentDocumentGeneration(tabId)) return [...contexts.values()];
   }
-  return [...contexts.values()];
+  throw new Error("Browser frame topology changed during observation; take a fresh snapshot.");
+}
+
+async function ensureFrameAccessibility(tabId: number, frame: CdpFrameContext): Promise<void> {
+  const state = attachedTabs.get(tabId);
+  if (!state) throw new Error("Browser debugger detached before AX observation.");
+  const session = frame.sessionId ? state.sessions.get(frame.sessionId) : undefined;
+  if (frame.sessionId && (!session || session.targetId !== frame.targetId))
+    throw new Error("Browser accessibility frame lease changed.");
+  assertFrameLeaseCurrent(tabId, state, session);
+  const lease = session ?? state;
+  const generation = currentDocumentGeneration(tabId);
+  // Re-enable once per exact document generation (and debugger lease).
+  // The AX tree itself is always read freshly below.
+  if (lease.accessibilityGeneration === generation) return;
+  if (lease.accessibilityPending) {
+    const pending = lease.accessibilityPending;
+    try { await pending.task; }
+    finally { if (lease.accessibilityPending === pending) delete lease.accessibilityPending; }
+    assertFrameLeaseCurrent(tabId, state, session);
+    if (currentDocumentGeneration(tabId) !== generation)
+      throw new Error("Browser document changed before AX observation.");
+    if (lease.accessibilityGeneration === generation) return;
+  }
+  const task = (async () => {
+    await send(tabId, "Accessibility.enable", {}, frame.sessionId);
+    assertFrameLeaseCurrent(tabId, state, session);
+    if (currentDocumentGeneration(tabId) !== generation)
+      throw new Error("Browser document changed before AX observation.");
+    lease.accessibilityGeneration = generation;
+  })();
+  const pending = { generation, task };
+  lease.accessibilityPending = pending;
+  try { await task; }
+  finally { if (lease.accessibilityPending === pending) delete lease.accessibilityPending; }
 }
 
 async function frameAccessibilityTree(tabId: number, frame: CdpFrameContext, { rootBackendNodeId = null }: { rootBackendNodeId?: number|null } = {}): Promise<{ nodes: CdpAxNode[] }> {
-  await send(tabId, "Accessibility.enable", {}, frame.sessionId);
+  await ensureFrameAccessibility(tabId, frame);
   if (Number.isInteger(rootBackendNodeId)) {
     await send(tabId, "DOM.enable", {}, frame.sessionId);
     return checkedAxTreeResponse(await send(tabId, "Accessibility.queryAXTree", {
@@ -10773,7 +10894,9 @@ async function browserDialog({ tabId, action = "status", promptText }: BrowserDi
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) throw new Error("Dialog action requires a valid Chrome tab id");
   await requireDebuggableTab(tab.id);
   await attachTab(tab.id);
-  await ensureFrameRouting(tab.id);
+  const state = attachedTabs.get(tab.id);
+  if (!state) throw new Error("Browser debugger detached before dialog inspection.");
+  await ensureFrameRouting(tab.id, state);
   if (!currentDialogRecord(tab.id)) await sleep(40);
   const record = currentDialogRecord(tab.id);
   if (action === "status") {
@@ -11253,9 +11376,10 @@ workerDebuggerEvents().onEvent.addListener((source, method, params = {}) => {
 
   if (method === "Target.attachedToTarget") {
     if (typeof params.sessionId !== "string" || !params.sessionId) return;
-    registerChildSession(tabId, params.sessionId, params.targetInfo || {});
-    if (params.sessionId) {
-      void send(tabId, "Page.enable", {}, params.sessionId).catch(() => {});
+    const session = registerChildSession(tabId, params.sessionId, params.targetInfo || {});
+    const state = attachedTabs.get(tabId);
+    if (session && state) {
+      void ensureFramePageEnabled(tabId, state, session).catch(() => {});
       if (observationStates.has(tabId)) {
         void Promise.all([
           send(tabId, "Runtime.enable", {}, params.sessionId),
