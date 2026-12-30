@@ -4,6 +4,7 @@ import path from "node:path";
 import { createInflate } from "node:zlib";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 // @ts-expect-error: pngjs v7 has no bundled declarations; use the existing runtime dependency.
 import { PNG } from "pngjs";
 import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName, } from "./equinox-local-agent-path-policy.js";
@@ -183,6 +184,91 @@ export function inspectImageBuffer(buffer) {
     }
     return Object.freeze(metadata);
 }
+const PNG_REGION_WORKER_TIMEOUT_MS = 30_000;
+// A large decode can occupy the event loop for hundreds of milliseconds. Keep
+// only one large CPU-heavy crop active at a time, not unrelated MCP calls.
+let largeRegionTail = Promise.resolve();
+async function renderPngRegion(buffer, { sourceWidth, sourceHeight, region, zoom }) {
+    const { x, y, width, height } = region;
+    const outWidth = width * zoom, outHeight = height * zoom;
+    await validatePngDecode(buffer, sourceWidth, sourceHeight);
+    const source = PNG.sync.read(buffer, { checkCRC: true });
+    if (source.width !== sourceWidth || source.height !== sourceHeight)
+        throw new Error("PNG dimensions changed during decoding.");
+    const output = new PNG({ width: outWidth, height: outHeight });
+    for (let row = 0; row < height; row++) {
+        const srcStart = ((y + row) * source.width + x) * 4;
+        const dstStart = row * zoom * outWidth * 4;
+        if (zoom === 1)
+            source.data.copy(output.data, dstStart, srcStart, srcStart + width * 4);
+        else {
+            for (let col = 0; col < width; col++) {
+                const src = srcStart + col * 4;
+                for (let repeat = 0; repeat < zoom; repeat++) {
+                    const dst = dstStart + (col * zoom + repeat) * 4;
+                    output.data[dst] = source.data[src];
+                    output.data[dst + 1] = source.data[src + 1];
+                    output.data[dst + 2] = source.data[src + 2];
+                    output.data[dst + 3] = source.data[src + 3];
+                }
+            }
+            for (let repeat = 1; repeat < zoom; repeat++)
+                output.data.copy(output.data, dstStart + repeat * outWidth * 4, dstStart, dstStart + outWidth * 4);
+        }
+    }
+    const encoded = PNG.sync.write(output);
+    if (encoded.length > MAX_IMAGE_VIEW_BYTES)
+        throw new Error("Encoded region exceeds image output budget.");
+    return encoded;
+}
+function runLargePngRegion(buffer, request) {
+    const run = () => new Promise((resolve, reject) => {
+        // Copy the known bounded source once, then transfer ownership of the copy;
+        // neither a local path nor a new file read is sent to the worker.
+        const bytes = new Uint8Array(buffer);
+        const worker = new Worker(new URL(import.meta.url), {
+            workerData: { kind: "equinox-png-region", bytes, request },
+            transferList: [bytes.buffer], execArgv: [],
+            resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 32 },
+        });
+        let settled = false;
+        const finish = (error, result) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timer);
+            // Release the CPU slot only after the worker has exited, including on
+            // timeout/failure. Do not retry a decode on the MCP event loop.
+            void worker.terminate().catch(() => { }).then(() => {
+                if (error)
+                    reject(error);
+                else
+                    resolve(result);
+            });
+        };
+        const timer = setTimeout(() => finish(new Error("PNG region processing exceeded its time budget.")), PNG_REGION_WORKER_TIMEOUT_MS);
+        worker.once("message", (message) => {
+            const output = message?.bytes;
+            if (message?.ok && output instanceof Uint8Array && output.byteLength > 0 && output.byteLength <= MAX_IMAGE_VIEW_BYTES) {
+                finish(null, Buffer.from(output.buffer, output.byteOffset, output.byteLength));
+            }
+            else
+                finish(new Error(message?.error || "PNG region processing failed."));
+        });
+        worker.once("error", error => finish(error instanceof Error ? error : new Error(String(error))));
+        worker.once("exit", code => finish(new Error(`PNG region worker exited before returning a result (${code}).`)));
+    });
+    const result = largeRegionTail.then(run);
+    largeRegionTail = result.then(() => { }, () => { });
+    return result;
+}
+if (!isMainThread && workerData?.kind === "equinox-png-region") {
+    const source = workerData.bytes;
+    void renderPngRegion(Buffer.from(source.buffer, source.byteOffset, source.byteLength), workerData.request).then(encoded => {
+        const bytes = new Uint8Array(encoded);
+        parentPort?.postMessage({ ok: true, bytes }, [bytes.buffer]);
+    }, error => parentPort?.postMessage({ ok: false, error: error instanceof Error ? error.message.slice(0, 1000) : "PNG region processing failed." }));
+}
 // The desktop gateway writes its own temporary screenshots inside the
 // Workspace, which public installations put under protected app data.
 // Admit only known image artifacts in a canonical owned capture directory.
@@ -326,32 +412,12 @@ export function registerImageViewTools({ registerRawTool, z, fullFileAccess, fil
             // Bound decoded source and enlarged output separately, before allocating.
             if (metadata.width * metadata.height > 32_000_000 || outWidth * outHeight > 8_000_000 || outWidth > 8192 || outHeight > 8192)
                 throw new Error("PNG region exceeds the decode or output pixel budget; select a smaller region.");
-            await validatePngDecode(buffer, metadata.width, metadata.height);
-            const source = PNG.sync.read(buffer, { checkCRC: true });
-            const output = new PNG({ width: outWidth, height: outHeight });
-            for (let row = 0; row < height; row++) {
-                const srcStart = ((y + row) * source.width + x) * 4;
-                const dstStart = row * zoom * outWidth * 4;
-                if (zoom === 1)
-                    source.data.copy(output.data, dstStart, srcStart, srcStart + width * 4);
-                else {
-                    for (let col = 0; col < width; col++) {
-                        const src = srcStart + col * 4;
-                        for (let repeat = 0; repeat < zoom; repeat++) {
-                            const dst = dstStart + (col * zoom + repeat) * 4;
-                            output.data[dst] = source.data[src];
-                            output.data[dst + 1] = source.data[src + 1];
-                            output.data[dst + 2] = source.data[src + 2];
-                            output.data[dst + 3] = source.data[src + 3];
-                        }
-                    }
-                    for (let repeat = 1; repeat < zoom; repeat++)
-                        output.data.copy(output.data, dstStart + repeat * outWidth * 4, dstStart, dstStart + outWidth * 4);
-                }
-            }
-            const encoded = PNG.sync.write(output);
-            if (encoded.length > MAX_IMAGE_VIEW_BYTES)
-                throw new Error("Encoded region exceeds image output budget.");
+            const request = { sourceWidth: metadata.width, sourceHeight: metadata.height, region, zoom };
+            // Small crops stay on the direct fast path; source decode size, not just
+            // output dimensions, determines whether a crop can stall the runtime.
+            const encoded = metadata.width * metadata.height >= 4_000_000 || outWidth * outHeight >= 2_000_000
+                ? await runLargePngRegion(buffer, request)
+                : await renderPngRegion(buffer, request);
             return { content: [
                     { type: "text", text: `PNG region: x=${x}, y=${y}, ${width}x${height}; ${zoom}x; source ${metadata.width}x${metadata.height}; output ${outWidth}x${outHeight}. Original file unchanged.` },
                     { type: "image", data: encoded.toString("base64"), mimeType: "image/png" },
