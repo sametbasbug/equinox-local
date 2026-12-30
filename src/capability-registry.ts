@@ -134,13 +134,13 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     label: "Projects & assets",
     callTool: "files_call",
     openWorldHint: false,
-    usageHint: "For general local file search, editing and structured documents (DOCX/XLSX/PDF), use terminal_exec with suitable installed tools; file_excerpt is plain text only. Use file_import/file_export for ChatGPT attachments. For a PNG, JPEG or WebP that already exists on this computer, prefer image_view when the task is visual inspection. Do not use file_export or copy the image into ChatGPT/container merely to inspect it; file_export is for intentional file transfer. If you already have a local path, use it directly; for an existing PNG screenshot, image_view region and zoom inspect pixels without recapture. For opaque Task Capsule attachment references, use the exact task-scoped attachment reader only when the task actually needs file contents.",
+    usageHint: "Use terminal_exec with installed tools for general files and structured documents; file_excerpt reads plain text. Inspect local PNG/JPEG/WebP directly with image_view (region/zoom), not file_export or container copies. file_export is intentional file transfer. file_import uses an actual ChatGPT attachment. Use task-scoped attachment readers for opaque Task Capsule references only when contents are needed.",
   }),
   browser: Object.freeze({
     label: "Equinox Browser",
     callTool: "browser_call",
     openWorldHint: true,
-    usageHint: "Core arguments: open(url), tabs(), snapshot(tab_id?, mode?, max_nodes?), click(ref), fill(ref,value), press, screenshot(), shutdown(). In click/fill use after:{snapshot: \"delta\"} (or \"full\") for a fresh snapshot in one call. Reuse current snapshot references. Default to isolated Agent Browser; target=user only when personal Chrome is explicitly required. Never silently switch contexts.",
+    usageHint: "Use exact tab and current snapshot refs. new_tab/open(url,after:{snapshot:\"full\"}) or click/fill(after:{snapshot:\"delta\"}) can return fresh state with the action; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Never silently switch contexts.",
   }),
   integrations: Object.freeze({
     label: "Integrations",
@@ -255,6 +255,7 @@ const RETIRED_TERMINAL_FIRST_OPERATION_NAMES = new Set([
 ]);
 
 const FILE_OPERATION_NAMES = new Set([
+  "file_excerpt",
   "file_export",
   "file_import",
   "image_view",
@@ -323,7 +324,9 @@ function cloneJson(value: unknown): unknown {
 
 function serializeInputSchema(schema: z.ZodType): unknown {
   try {
-    return cloneJson(z.toJSONSchema(schema));
+    // Advertise inputs accepted by Zod, not the post-parse object. Fields
+    // filled by defaults are optional to the caller.
+    return cloneJson(z.toJSONSchema(schema,{io:"input"}));
   } catch (error) {
     return {
       type: "object",
@@ -565,19 +568,17 @@ function normalizeGatewayInvocationResult(result: GatewayResult | null | undefin
 
 // A small, typed MCP surface for common workflows. The existing gateways and
 // CLI continue to invoke the same validated records; no second backend.
+// Some MCP hosts repeat the initialize instructions in *every* tool
+// description and truncate them. Keep this cross-tool quick start short;
+// detailed arguments and recovery rules belong to the relevant operation.
 export const HARNESS_INSTRUCTIONS =
-  "Equinox Local is the local execution harness. Use terminal_exec for commands on the user's computer. Output previews default to head/tail; increase max_output_chars as needed or use process_logs with the existing outputRef/processId and cursor or literal query instead of re-running. Use if_output_hash for optional unchanged successful receipts or compare_to_process_id against an explicitly retained baseline; use list_projects when a project is unknown, and project_context for an optional single-call briefing on unfamiliar project work. " +
-  "For long tasks, save a task_checkpoint with objective, completed work and next steps. If more work remains at the end of a turn, set auto_continue=true on the checkpoint, then send a normal final response. " +
-  "Update existing tasks with mode=delta and expected_revision, a maintained working context and only newly completed items. On continuation read task_read; use view=full when older detail is needed; use task_resume_fresh when the current conversation needs a fresh chat, and task_finish when done. " +
-  "If Brain is connected, use brain_context or brain_search before relevant work and brain_create only for durable authorized facts. " +
-  "Use browser_call for isolated Agent Browser (snapshot, click, fill, open, wait, shutdown) and desktop_call for native UI. Prefer inspect_ui for semantic-only reads, exact-window see with roi for visual regions, macOS capture for short visual transitions, and macOS click after for explicit verification or bounded follow-up without replay. Ambiguous macOS actions with exact pid/window_id return an automatic fresh tree. Never silently switch to personal Chrome. " +
-  "Use runtime_call parallel_batch for independent operations (including terminal commands and mutations) across local capability domains. Keep dependent operations sequential; existing permissions and resource-specific locks apply. Use separate calls for runtime restart/update; connection_diagnosis distinguishes local runtime/tunnel/bridge evidence from reported external HTTP failures. A 429 or timeout does not establish device power. Use capabilities with query for cross-domain ranked intent search (English/Turkish), or operation for exact live schemas and example routes. No catalog call is required before a known valid call. Dynamic *_call gateways use current schemas even when a client's typed schema is stale. Respect runtime permissions, task bindings and Turn Budget.";
+  "Known calls need no discovery; capabilities finds live schemas. terminal_exec runs local commands; process_logs recovers output. browser_call defaults to isolated Agent Browser; personal Chrome only explicitly. Use brain_context for recall. If unfinished: task_checkpoint(auto_continue=true), normal final; task_read to resume. Verify uncertain effects; respect permissions.";
 
 const CORE_DIRECT_OPERATIONS = [
   ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"],
   ["runtime", "task_checkpoint"], ["runtime", "task_read"], ["runtime", "task_plan_update"], ["runtime", "task_finish"],
   ["runtime", "continuation_arm"], ["runtime", "task_resume_fresh"],
-  ["files", "list_projects"], ["files", "project_context"], ["integrations", "brain_context"],
+  ["files", "list_projects"], ["files", "project_context"], ["files", "file_excerpt"], ["integrations", "brain_context"],
   ["integrations", "brain_search"], ["integrations", "brain_create"],
 ] as const;
 
@@ -649,6 +650,15 @@ export function registerStableCapabilityGateways({
     start_line:z.number().int().min(1).max(1000000).default(1),
     line_count:z.number().int().min(1).max(1000).default(80),
   }).strict();
+  // Make the same guarded, bounded excerpt used by batches a first-class
+  // read. The registry, permission checks and read implementation are shared;
+  // existing batch callers keep their original receipt and argument format.
+  if(readFileExcerpt)registerTextTool("file_excerpt",{
+    description:"Read plain UTF-8 file lines from an accessible project; default 80 lines. Uses the existing bounded ordinary-file path checks. Not a document/PDF parser.",
+    inputSchema:excerptSchema.shape,
+    annotations:{title:"Read file lines",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async input=>textResult(await readFileExcerpt(excerptSchema.parse(input))),
+  {projectAware:false,mutationScopes:[],mcpExposed:false,capability:true,pauseGuard:false});
   const batchOptions={
     concurrency:z.number().int().min(1).max(12).default(6),
     max_chars_per_result:z.number().int().min(500).max(500_000).default(8000),
@@ -848,7 +858,7 @@ export function registerStableCapabilityGateways({
   }
   const batchAnnotations={title:"Parallel operations",readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true};
   registerTextTool("parallel_batch",{
-    description:"Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. Batch-only file_excerpt supports a bounded UTF-8 line range in a project. Default concurrency 6, up to 12. Choose per-item and total output budgets; head/tail previews preserve omitted counts and terminal process IDs. Use batch_result for omitted receipt text and process_logs for raw terminal output. Optional per-item if_result_hash compares a newly executed successful result, never skips execution.",
+    description:"Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. file_excerpt reads a bounded UTF-8 line range in a project and can also be called directly. Default concurrency 6, up to 12. Choose per-item and total output budgets; head/tail previews preserve omitted counts and terminal process IDs. Use batch_result for omitted receipt text and process_logs for raw terminal output. Optional per-item if_result_hash compares a newly executed successful result, never skips execution.",
     inputSchema:{calls:batchCalls,...batchOptions},annotations:batchAnnotations,
   },async(input)=>{
     const {calls,concurrency,max_chars_per_result,max_total_chars}=z.object({calls:batchCalls,...batchOptions}).parse(input);
@@ -874,11 +884,11 @@ export function registerStableCapabilityGateways({
       : result;
   };
 
-  const gatewayName=(domain:string,name?:string)=>domain==="desktop"?"desktop_call":
-    domain==="files"&&name==="file_excerpt"?"runtime_call":stableDomainDefinitions[domain]?.callTool;
-  const brief=(operation:PublicOperation)=>({
+  const gatewayName=(domain:string)=>domain==="desktop"?"desktop_call":stableDomainDefinitions[domain]?.callTool;
+  const directName=(domain:string,name:string)=>CORE_DIRECT_OPERATIONS.some(([d,n])=>d===domain&&n===name)?name:undefined;
+  const brief=(operation:PublicOperation,maxDescription=240)=>({
     name:operation.name,title:operation.title,
-    description:operation.description.length>240?operation.description.slice(0,237)+"...":operation.description,
+    description:operation.description.length>maxDescription?operation.description.slice(0,maxDescription-3)+"...":operation.description,
     readOnly:operation.readOnly,destructive:operation.destructive,
   });
   async function domainCatalog(domain:string):Promise<PublicCatalog>{
@@ -887,32 +897,46 @@ export function registerStableCapabilityGateways({
       if(!provider)throw new Error("Desktop capability provider unavailable.");
       return provider.catalog();
     }
-    const catalog=registry.catalog(domain);
-    // file_excerpt is a batch-only operation, not a standalone file tool.
-    // Its real invocation route must also be discoverable.
-    if(domain==="files"&&readFileExcerpt){
-      const operation={name:"file_excerpt",title:"Read file lines",description:"Read a bounded plain-text UTF-8 line range in an accessible project file through runtime parallel_batch; not a DOCX, XLSX or PDF parser.",readOnly:true,destructive:false,idempotent:true,openWorld:false};
-      return {...catalog,count:catalog.count+1,operations:[...catalog.operations,operation]};
-    }
-    return catalog;
+    return registry.catalog(domain);
   }
   async function describeLive(domain:string,name:string):Promise<Record<string,unknown>>{
-    if(domain==="files"&&name==="file_excerpt"&&readFileExcerpt){
-      return {domain,name,title:"Read file lines",description:"Bounded plain-text UTF-8 file excerpt, not a structured document parser. Use as a parallel_batch item, including a single item.",readOnly:true,
-        callTool:"runtime_call",route:"batch-only",schemaSource:"live",platform:process.platform,inputSchema:z.toJSONSchema(excerptSchema),
-        example:{operation:"parallel_batch",arguments:{calls:[{domain:"files",operation:name,arguments:{project:"<project>",path:"<relative path>",start_line:1,line_count:80}}]}}};
-    }
     const descriptor=(domain==="desktop"?await externalDomains.desktop!.describe(name):registry.describe(domain,name)) as Record<string,unknown>;
     const canonical=typeof descriptor.name==="string"?descriptor.name:name;
     const args=capabilityExample(domain,canonical,process.platform);
-    return {...descriptor,domain,callTool:gatewayName(domain,canonical),schemaSource:"live",platform:process.platform,
-      ...(args?{example:{operation:canonical,arguments:args},exampleNote:"Illustrative arguments; replace placeholder paths, IDs and targets with observed values."}:{})};
+    // Surface the compact compound routes only when the live schema
+    // actually supports them; do not advertise newer arguments to stale
+    // or platform-specific operation definitions.
+    const properties=(descriptor.inputSchema as {properties?:Record<string,unknown>}|undefined)?.properties;
+    if(args&&domain==="browser"&&["open","new_tab"].includes(canonical)&&properties?.after)args.after={snapshot:"full"};
+    const exampleArgs=domain==="browser"&&canonical==="screenshot"&&properties?.inline?{tab_id:123,inline:true}:args;
+    const directTool=directName(domain,canonical);
+    return {...descriptor,domain,callTool:gatewayName(domain),...(directTool?{directTool}:{}),schemaSource:"live",platform:process.platform,
+      ...(domain==="files"&&canonical==="file_import"?{attachmentHint:"With ChatGPT's native attachment bridge, pass the actual uploaded attachment through files_call's top-level file field; arguments only need destination/collision if used. arguments.file requires a genuine bridge-supplied download_url/file_id object. Never guess these values."}:{}),
+      ...(exampleArgs?{example:{operation:canonical,arguments:exampleArgs},exampleNote:"Illustrative arguments; replace placeholder paths, IDs and targets with observed values."}:{})};
   }
   async function discovery(domain:string|undefined,query:string|undefined,operation:string|undefined,view:"core"|"all"="core"){
     // Exact scoped lookups need no catalog inventory on the happy path.
-    if(domain&&operation){
-      try{return await describeLive(domain,operation);}
-      catch{/* Rank alternatives from the live catalog instead. */}
+    if(operation){
+      const normalized=operation.trim().toLowerCase();
+      const separator=normalized.indexOf(".");
+      const prefix=separator>0?normalized.slice(0,separator):"";
+      const qualified=CAPABILITY_DOMAIN_NAMES.includes(prefix)&&(!domain||domain===prefix);
+      if(qualified||domain){
+        try{return await describeLive(qualified?prefix:domain!,qualified?normalized.slice(separator+1):normalized);}
+        catch{/* Rank alternatives from the live catalog instead. */}
+      }
+    }
+    if(query&&view==="core"){
+      const qualified=query.trim().toLowerCase();
+      const separator=qualified.indexOf(".");
+      const prefix=separator>0?qualified.slice(0,separator):"";
+      if(CAPABILITY_DOMAIN_NAMES.includes(prefix)&&(!domain||domain===prefix)){
+        try{
+          const exact=await describeLive(prefix,qualified.slice(separator+1));
+          return {query,platform:process.platform,schemaSource:"live",count:1,totalMatches:1,operations:[exact],
+            note:"Use directTool when available, or callTool with operation and arguments."};
+        }catch{/* Unknown qualified query falls back to ranked alternatives. */}
+      }
     }
     const domains=domain?[domain]:[...CAPABILITY_DOMAIN_NAMES];
     // Optional desktop failure must not break discovery of local commands.
@@ -928,16 +952,24 @@ export function registerStableCapabilityGateways({
       query=operation;
     }
     if(query){
-      const exactQuery=candidates.some(c=>c.operation.name===query.trim().toLowerCase()||c.domain+"."+c.operation.name===query.trim().toLowerCase());
-      const taskGuidance=!exactQuery&&(!domain||domain==="files"||domain==="runtime")?capabilityTaskGuidance(query,process.platform):undefined;
-      const ranked=taskGuidance
-        ?taskGuidance.routes.flatMap(route=>candidates.filter(c=>c.domain+"."+c.operation.name===route))
-        :rankCapabilities(candidates,query);
+      const normalizedQuery=query.trim().toLowerCase();
+      const exactMatches=candidates.filter(c=>c.operation.name===normalizedQuery||c.domain+"."+c.operation.name===normalizedQuery);
+      const taskGuidance=!exactMatches.length&&(!domain||domain==="files"||domain==="runtime")?capabilityTaskGuidance(query,process.platform):undefined;
+      // A qualified or underscored operation name is an exact lookup intent
+      // in the compact view. Plain words remain cross-domain intent searches
+      // (e.g. screenshot can mean either browser or native UI).
+      const exactIdentifier=view==="core"&&/[._]/u.test(normalizedQuery)&&exactMatches.length>0;
+      const ranked=exactIdentifier
+        ?exactMatches
+        :taskGuidance
+          ?taskGuidance.routes.flatMap(route=>candidates.filter(c=>c.domain+"."+c.operation.name===route))
+          :rankCapabilities(candidates,query);
       const top=view==="all"?ranked:ranked.slice(0,5);
+      const schemaCount=view==="all"||taskGuidance?3:2;
       const operations=await Promise.all(top.map(async(c,i)=>{
-        const summary={...brief(c.operation),domain:c.domain,callTool:gatewayName(c.domain,c.operation.name),
-          ...(c.domain==="files"&&c.operation.name==="file_excerpt"?{route:"batch-only"}:{})};
-        if(i>=3)return summary;
+        const directTool=directName(c.domain,c.operation.name);
+        const summary={...brief(c.operation),domain:c.domain,callTool:gatewayName(c.domain),...(directTool?{directTool}:{})};
+        if(i>=schemaCount)return summary;
         try{return {...summary,...await describeLive(c.domain,c.operation.name),description:summary.description};}
         catch{return {...summary,schemaUnavailable:true};}
       }));
@@ -955,27 +987,29 @@ export function registerStableCapabilityGateways({
         note:taskGuidance
           ?taskGuidance.note+(operations.length?" Use the returned callTool and live schema.":"")+
             (fallback.length?" The fallback field contains live alternatives outside the requested domain.":!operations.length?" No matching operation; try searching without the domain filter.":"")
-          :operations.length?"Use the listed callTool with operation and arguments, or the example route for batch-only items. First three matches include current schemas when available; no lookup is required before a known call."
+          :operations.length?"Use directTool when available, or callTool with operation and arguments. Leading matches include live schemas; look up other exact operations if needed. Known calls need no discovery."
           :"No matching operation was found; nothing was executed. Try the underlying action or an exact operation name."+(!domain||domain==="files"||domain==="runtime"?" For general local file or application CLI work, check capabilities({operation:\"terminal_exec\"}); a dedicated operation is not required.":" Remove the domain filter to search other available capabilities.")};
     }
     if(domain){
       const catalog=catalogs[0];
       if(!catalog)throw new Error("Capability catalog unavailable: "+domain);
       const core=CORE_CATALOG_OPERATIONS[domain];
-      const operations=catalog.operations.filter(o=>view==="all"||!core||core.has(o.name)).map(o=>({...brief(o),
-        ...(domain==="files"&&o.name==="file_excerpt"?{callTool:"runtime_call",route:"batch-only"}:{})}));
+      const operations=catalog.operations.filter(o=>view==="all"||!core||core.has(o.name)).map(o=>{
+        const directTool=directName(domain,o.name);
+        return {...brief(o,view==="all"?240:160),...(directTool?{directTool}:{})};
+      });
       return {domain,label:catalog.label,usageHint:catalog.usageHint??null,count:operations.length,totalCount:catalog.count,view,operations,
         ...(operations.length<catalog.count?{more:"Use view=all, query or operation for additional operations."}:{})};
     }
     const summary=catalogs.map(c=>({domain:c.domain,label:c.label,count:c.count,callTool:gatewayName(c.domain),usageHint:c.usageHint??null,
-      ...(view==="all"?{operations:c.operations.map(o=>({...brief(o),callTool:gatewayName(c.domain,o.name),...(c.domain==="files"&&o.name==="file_excerpt"?{route:"batch-only"}:{})}))}:{})}));
+      ...(view==="all"?{operations:c.operations.map(o=>{const directTool=directName(c.domain,o.name);return {...brief(o),callTool:gatewayName(c.domain),...(directTool?{directTool}:{})};})}:{})}));
     return {operationCount:summary.reduce((sum,c)=>sum+c.count,0),domains:summary,platform:process.platform,
       ...(unavailable.length?{unavailableDomains:unavailable}:{}),
       discoveryHint:"Search any domain by query, or look up an exact operation by name. Current schemas and example routes are returned. Known operations need no lookup; use dynamic gateways when typed connector schemas are stale."};
   }
 
   registerTextTool("capabilities",{
-    description:"Find current Equinox Local operations. Search all domains by intent (English/Turkish), including local file/document tasks and general terminal routes, or narrow by domain. Exact operation lookup returns its live schema, route and example; no domain required if unique. Known operations can be called directly without discovery. Use dynamic gateways for current parameters when typed client schemas are stale.",
+    description:"Find live operations by English/Turkish intent (query) or exact name (operation, optionally domain-qualified). Returns schema and route; compact default, view=all expands results. Known calls need no lookup. Dynamic gateways accept current schemas even when typed clients cache older versions.",
     inputSchema:{
       domain:z.enum(CAPABILITY_DOMAIN_NAMES).optional().describe("Optional domain filter"),
       query:z.string().min(1).max(160).optional().describe("Search by intent, synonym or operation name across all domains"),
@@ -989,6 +1023,7 @@ export function registerStableCapabilityGateways({
   }),{projectAware:false,mutationScopes:[],mcpExposed:true,capability:false,pauseGuard:false});
 
   for (const [domain, operation] of CORE_DIRECT_OPERATIONS) {
+    if(operation==="file_excerpt"&&!readFileExcerpt)continue;
     const config = registry.directDefinition(domain, operation);
     // Keep the original validation and range, but use a smaller default for
     // direct model-facing terminal output. Explicit requests retain the range.
@@ -998,8 +1033,14 @@ export function registerStableCapabilityGateways({
     if (operation === "process_wait" || operation === "process_logs") config.inputSchema = {
       ...config.inputSchema, max_chars: config.inputSchema.max_chars!.default(8000),
     };
-    if (operation === "task_read" || operation === "task_checkpoint") config.inputSchema = {
+    if (operation === "task_read") config.inputSchema = {
       ...config.inputSchema, view: config.inputSchema.view!.default("context"),
+    };
+    if (operation === "task_checkpoint") config.inputSchema = {
+      ...config.inputSchema, view: config.inputSchema.view!.default("receipt"),
+    };
+    if (["brain_context","brain_search","process_logs","list_projects"].includes(operation)&&config.inputSchema.detail) config.inputSchema = {
+      ...config.inputSchema,detail:config.inputSchema.detail.default("compact"),
     };
     const toolMeta = operation === "terminal_exec" ? {
       ui: { resourceUri: INLINE_RUN_URI },
@@ -1052,6 +1093,7 @@ export function registerStableCapabilityGateways({
           `Call known operations directly. For unfamiliar operations use capabilities({query:"..."}) or capabilities({domain:"${domain}",operation:"..."}). This gateway accepts the live schema without a connector refresh. ` +
           (domain === "runtime" ? " Common operations: terminal_exec, process_wait, process_logs, parallel_batch, batch_result, task_checkpoint, task_read, task_finish, system_doctor, update_runtime. Native worker control/result require the calling root conversation; discover their live schemas only when needed. For unfinished long tasks, checkpoint with auto_continue=true and send a normal final." : "") +
           (domain === "integrations" ? " Use skills_list/skill_read for reviewed skills, brain_context/brain_search for shared memory, brain_read/brain_edit for exact records, brain_create for durable authorized notes, telegram_send_message for human updates." : "") +
+          (domain === "files" ? " For file_import select the real attachment in the top-level file field; never invent a download URL or file ID." : "") +
           (stableDomainDefinitions[domain]!.usageHint ? ` ${stableDomainDefinitions[domain]!.usageHint}` : ""),
         inputSchema: callInputSchema,
         annotations: {

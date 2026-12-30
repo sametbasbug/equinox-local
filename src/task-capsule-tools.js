@@ -51,6 +51,24 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         }
         return { ...projected, view: "bounded", omittedSections, historyHint: "Response exceeded transport budget. Read task_read(section=completed/next/references,offset=0,limit=16) to retrieve each omitted section; stored data is unchanged." };
     };
+    const checkpointViewSchema = z.enum(["receipt", "context", "full"]).default("full")
+        .describe("Receipt avoids echoing just-saved history; context/full retrieve stored detail.");
+    const checkpointView = (value, view = "full") => {
+        if (view !== "receipt")
+            return projectView(value, view);
+        if (!value || typeof value !== "object" || Array.isArray(value))
+            return value;
+        const task = value;
+        // Only omit the submitted work/history fields. In particular, keep
+        // revisions, exact continuation/binding/resume states, goal/plan state,
+        // and new humanInput/steering evidence. Storage and delivery are unchanged.
+        const { objective: _, context: __, completed, next, references, ...receipt } = task;
+        return { ...receipt,
+            completedCount: Array.isArray(completed) ? completed.length : 0,
+            nextCount: Array.isArray(next) ? next.length : 0,
+            referencesCount: Array.isArray(references) ? references.length : 0,
+            view: "receipt", historyHint: "Use task_read for the stored working context and full history." };
+    };
     // Keep continuation identity before potentially large task history so
     // the caller can verify the new revision even when a client clips text.
     const continuationFirst = (value) => {
@@ -89,8 +107,8 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
             nextOffset: start + selected.length < items.length ? start + selected.length : null };
     };
     registerRawTool("task_checkpoint", {
-        description: "Save a durable checkpoint for long-running work. For existing tasks use mode=delta, task_id, expected_revision, newly completed items, updated context and next steps; do not resend old history. If work remains when ending this turn, set auto_continue=true to arm the next hop on the exact task/chat binding, then send a normal final response. With active Goal Mode, saving remaining work queues the next goal turn automatically. If blocked or uncertain, save with no next steps. Updating invalidates older pending continuations. The saved checkpoint survives a failed arm. Confirm continuation.status is armed for the returned checkpointRevision before reporting Auto Continue armed. If autoContinue.status is check_saved_state, read its error; when the task was manually resumed in a different conversation in the same context, explicitly task_rebind_chat while that conversation is generating, then arm again.",
-        inputSchema: { task_id: taskIdSchema.optional(), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Use native inside Equinox Local Assistant, user in Your Browser, agent in Agent Browser; checkpointing never transfers an existing task to another context."), ...snapshotSchema, view: viewSchema, auto_continue: z.boolean().default(false).describe("Arm one bounded Auto Continue hop after saving this checkpoint; use only when work remains at turn end.") },
+        description: "Save durable work. Existing task: mode=delta, task_id, expected_revision, updated context/next and newly completed items only. Set auto_continue=true if ending the turn with work remaining, then normal final. Active Goal Mode automatically queues remaining work; blocked/uncertain: no next steps. Updating invalidates older pending continuations. Verify continuation.status=armed for returned checkpointRevision; saved work survives arm failure. On check_saved_state, inspect the error and task_read; after manual resume in a different same-context conversation, explicitly task_rebind_chat while it is generating before arming again.",
+        inputSchema: { task_id: taskIdSchema.optional(), chat_context: z.enum(["agent", "user", "native"]).optional().describe("Use native inside Equinox Local Assistant, user in Your Browser, agent in Agent Browser; checkpointing never transfers an existing task to another context."), ...snapshotSchema, view: checkpointViewSchema, auto_continue: z.boolean().default(false).describe("Arm one bounded Auto Continue hop after saving this checkpoint; use only when work remains at turn end.") },
         annotations: { title: "Save task checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     }, async (input) => {
         const { auto_continue, view, ...snapshot } = input;
@@ -102,12 +120,12 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         const goalTask = bound;
         const goalDirected = Boolean(goalTask.goal?.status === "running" && !goalExhausted(goalTask.goal, Date.now(), getGoalTurnLimit()) && goalTask.next?.length);
         if (!auto_continue && !goalDirected)
-            return jsonResult(projectView(bound, view));
+            return jsonResult(checkpointView(bound, view));
         try {
-            return jsonResult(continuationFirst(projectView(await autoContinueController.armBound({ taskId: task.taskId, ttlMinutes: 15, ...(goalDirected ? { goalDirected, expectedRevision: goalTask.checkpointRevision } : {}), ...(snapshot.chat_context ? { preferredContext: snapshot.chat_context } : {}) }), view)));
+            return jsonResult(continuationFirst(checkpointView(await autoContinueController.armBound({ taskId: task.taskId, ttlMinutes: 15, ...(goalDirected ? { goalDirected, expectedRevision: goalTask.checkpointRevision } : {}), ...(snapshot.chat_context ? { preferredContext: snapshot.chat_context } : {}) }), view)));
         }
         catch (error) {
-            return jsonResult({ autoContinue: { status: "check_saved_state", error: (error instanceof Error ? error.message : String(error)).slice(0, 500) }, checkpoint: continuationFirst(projectView(await store.read(task.taskId), view)) });
+            return jsonResult({ autoContinue: { status: "check_saved_state", error: (error instanceof Error ? error.message : String(error)).slice(0, 500) }, checkpoint: continuationFirst(checkpointView(await store.read(task.taskId), view)) });
         }
     }, { capabilityDomain: "runtime" });
     registerRawTool("task_read", {
