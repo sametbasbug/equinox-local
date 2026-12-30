@@ -143,7 +143,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     label: "Equinox Browser",
     callTool: "browser_call",
     openWorldHint: true,
-    usageHint: "Use exact tab and current snapshot refs. new_tab/open(url,after:{snapshot:\"full\"}) or click/fill(after:{snapshot:\"delta\"}) can return fresh state with the action; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Never silently switch contexts.",
+    usageHint: "Use exact tab and current snapshot refs. form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill(after:{snapshot:\"delta\"}) can return fresh state with the action; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Never silently switch contexts.",
   }),
   integrations: Object.freeze({
     label: "Integrations",
@@ -607,7 +607,7 @@ const CORE_CATALOG_OPERATIONS: Record<string, ReadonlySet<string>> = {
     "terminal_start", "terminal_write", "terminal_read", "terminal_stop",
     "task_checkpoint", "task_read", "task_plan_update", "task_goal_report", "task_human_step_request", "task_worker_request", "task_workers", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
     "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "connection_diagnosis", "parallel_batch", "read_batch", "batch_result", "restart_runtime", "update_runtime"]),
-  browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill",
+  browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "click", "fill", "form_fill",
     "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
   integrations: new Set(["skills_list","skill_read","brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
     "telegram_send_message", "telegram_send_file", "http_profiles", "authenticated_http_request"]),

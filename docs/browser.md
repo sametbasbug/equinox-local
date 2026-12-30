@@ -65,6 +65,19 @@ Invoke known browser operations directly; exact schemas remain available through
 
 For subsequent interactions, use the current snapshot's refs and existing bounded `after` on `click`, `fill` and supported actions (e.g. `after:{snapshot:"delta"}` in the same projection). Compact snapshots retain their JSON metadata and reference/generation/delta information; browser tool receipts use compact JSON. In compact ordinary web snapshots, `mainFrameImplicit:true` means repeated main-frame tags were omitted from rendered rows; explicit child-frame tags are unchanged. `output:"both"`, `"structured"` and `"text"` are available for detailed projections. Native PDF text is left as-is. A stale or reset delta still requires a fresh full snapshot. Long `fill` and `type_text` receipts omit an editable value longer than 512 UTF-16 code units by default and report `valueOmitted`, `valueLength` and an exact fill comparison or bounded value preview. The input operation is unchanged. Request `value_output:"full"` as part of the original action when the full receipt value is needed; inspect the field rather than repeating a mutation solely to retrieve its value. An explicitly requested post-action snapshot may separately display the current value according to that snapshot's projection.
 
+For several already-observed fields on one page, use `form_fill` instead of independent connector calls (requires Equinox Browser capability `formFill:1`):
+
+```json
+{"operation":"form_fill","arguments":{"tab_id":123,"snapshot_id":"123:2:1700000000000","document_generation":2,"steps":[{"action":"fill","ref":"@e3","value":"Project A"},{"action":"select","ref":"@e4","option":"Urgent"},{"action":"check","ref":"@e5","checked":true}]}}
+```
+
+Use the **actual** current `snapshot.id` and `snapshot.documentGeneration`, not the illustrative IDs. All 1–10 distinct refs must be in that snapshot; the total value length is limited to 100,000 characters. Only text-like fields, a native select (the `option` field accepts its value or visible label), and native checkbox/radio controls are supported. Root-scoped snapshots are not accepted; use a current document-level snapshot with the needed fields. There is no click, press, submit, navigation, arbitrary JavaScript, or new permission inside the form batch. Ordinary input/change handlers can still change or save page state, so the same action and consent rules apply. Do not hide a consequential action in a batch. Inspect the result and perform any required submission separately.
+
+The extension prepares the steps within one existing Native Messaging invocation. It refreshes the same snapshot projection between steps, requires the same document generation and exact backend node, frame/session, role/name, and stops instead of rebinding to a replacement or navigating. Successful steps have checked postconditions. The final same-document compact snapshot shows resulting state when available. Per-step `completed`, `not_dispatched`, `uncertain`, and `not_attempted` distinguish partial preparation and unknown effects. This is not a transaction: previously completed steps are not rolled back. Inspect the same tab before continuing, and never replay the whole batch after a partial or uncertain outcome. If the document, consent, connection or target changes, the remaining steps are not dispatched. Older installed Store extensions return a clear no-action capability error; individual existing actions are still available and no automatic fallback occurs.
+
+For settling after an ordinary action, `after.wait_for` accepts only `semantic_ready`, `dom_stable`, or `network_idle`; use `query`/roles to constrain semantic readiness when appropriate. For specific text not covered by that projection, use the standalone bounded `wait({tab_id,text})` and then inspect the same tab. Do not assume "stable" means your application-level result occurred.
+
+
 To inspect a screenshot visually in the same tool call:
 
 ```json

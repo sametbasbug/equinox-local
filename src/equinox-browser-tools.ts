@@ -293,7 +293,7 @@ export async function registerEquinoxBrowserTools({
     };
   };
   const boundedAfterSchema = () => z.object({
-    wait_for: z.enum(["dom_stable", "network_idle", "semantic_ready"]).optional(),
+    wait_for: z.enum(["dom_stable", "network_idle", "semantic_ready"]).optional().describe("Bounded settling condition only; for specific text use wait({tab_id,text}) after the action."),
     snapshot: z.enum(["delta", "full"]).optional(),
     mode: z.enum(["interactive", "readable", "balanced"]).optional(),
     scope: z.enum(["viewport", "document"]).optional(),
@@ -324,7 +324,7 @@ export async function registerEquinoxBrowserTools({
   // Navigation changes the document, so a fresh observation must be full.
   // These fields are consumed locally; no extension protocol change is needed.
   const navigationAfterSchema = () => z.object({
-    wait_for: z.enum(["dom_stable", "network_idle", "semantic_ready"]).optional(),
+    wait_for: z.enum(["dom_stable", "network_idle", "semantic_ready"]).optional().describe("Bounded settling condition only; for specific text use wait({tab_id,text}) after the action."),
     snapshot: z.literal("full").optional(),
     mode: z.enum(["interactive", "readable", "balanced"]).optional(),
     scope: z.enum(["viewport", "document"]).optional(),
@@ -1780,10 +1780,10 @@ export async function registerEquinoxBrowserTools({
   registerTextTool(
     "equinox_browser_select",
     {
-      description: "Son snapshot'taki select/combobox @ref üzerinde option value veya görünen label ile seçim yapar.",
+      description: "Select a native select/combobox using {ref,option:\"visible label or option value\",tab_id}; option is the field name (not label).",
       inputSchema: {
         ref: z.string().regex(/^@e\d+$/),
-        option: z.string().min(1).max(10_000).describe("Option value veya görünen label"),
+        option: z.string().min(1).max(10_000).describe("Option value or exact visible label; use this option field, not label"),
         after: boundedAfterSchema(),
         tab_id: optionalTabId(),
       },
@@ -2060,6 +2060,58 @@ export async function registerEquinoxBrowserTools({
       } catch (error) {
         return errorResult(error);
       }
+    },
+    { projectAware: false },
+  );
+
+  registerTextTool(
+    "equinox_browser_form_fill",
+    {
+      description: "Prepare 1–10 already observed form fields on one exact current snapshot: fill, select (option value/label) or native checkbox/radio check. No submit/click/key/JS. Verify the final snapshot; stop on target changes or uncertain outcomes, never replay the batch. Requires Equinox Browser formFill v1.",
+      inputSchema: {
+        tab_id: z.number().int().positive().describe("Exact observed tab ID"),
+        snapshot_id: z.string().min(1).max(240).describe("Current snapshot.id (do not use an older snapshot)"),
+        document_generation: z.number().int().positive().describe("Current snapshot.documentGeneration"),
+        steps: z.array(z.discriminatedUnion("action", [
+          z.object({ action: z.literal("fill"), ref: z.string().regex(/^@e\d+$/), value: z.string().max(100_000) }).strict(),
+          z.object({ action: z.literal("select"), ref: z.string().regex(/^@e\d+$/), option: z.string().min(1).max(10_000) }).strict(),
+          z.object({ action: z.literal("check"), ref: z.string().regex(/^@e\d+$/), checked: z.boolean() }).strict(),
+        ])).min(1).max(10).describe("Distinct exact refs in the same current snapshot; total input ≤100,000 characters"),
+      },
+      annotations: { title: "Equinox Browser form fill", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ tab_id, snapshot_id, document_generation, steps }) => {
+      try {
+        if (new Set(steps.map((step: BrowserBoundary) => step.ref)).size !== steps.length ||
+            steps.reduce((sum: number, step: BrowserBoundary) => sum + (step.value?.length ?? step.option?.length ?? 0), 0) > 100_000) {
+          throw new Error("form_fill requires distinct observed refs and at most 100,000 total input characters; no action taken.");
+        }
+        return await withMutationLocks(["browser:user"], async () => {
+          const context = browserContextStorage.getStore() ?? "agent";
+          await ensureBrowserContextReady(context);
+          const connectionId = rawBridge.settingsConnectionId?.(context);
+          const extension = rawBridge.snapshot().contexts?.[context]?.extension;
+          if (typeof connectionId !== "string" || !connectionId) throw new Error("form_fill requires a verified live Browser connection; no action taken.");
+          requireFeatureVersion(extension?.capabilityVersions, "formFill", 1,
+            "form_fill requires Equinox Browser formFill v1. No action taken. Use individual fill/select/check with current refs until the extension updates.");
+          try {
+            const result = await bridge.call("form_fill", {
+              tabId: tab_id, snapshotId: snapshot_id, documentGeneration: document_generation, steps,
+            }, { expectedConnectionId: connectionId, timeoutMs: 60_000 });
+            requireFeatureVersion(result, "formFillVersion", 1, "Unexpected form_fill receipt version.");
+            if (result?.tabId !== tab_id || result?.sourceSnapshotId !== snapshot_id || result?.sourceDocumentGeneration !== document_generation ||
+                result?.requested !== steps.length || !Array.isArray(result?.steps) || result.steps.length !== steps.length ||
+                (result.after?.snapshot && result.after.snapshot?.tab?.id !== tab_id)) throw new Error("Invalid exact-tab form_fill receipt.");
+            return jsonText(result);
+          } catch {
+            // Transport or malformed receipt cannot establish whether any
+            // steps were dispatched. Never retry as a batch or switch contexts.
+            return jsonText({ tabId: tab_id, sourceSnapshotId: snapshot_id, sourceDocumentGeneration: document_generation,
+              requested: steps.length, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
+              next: "The form batch receipt is unavailable. Inspect the exact tab and each field; do not replay the whole batch." });
+          }
+        });
+      } catch (error) { return errorResult(error); }
     },
     { projectAware: false },
   );

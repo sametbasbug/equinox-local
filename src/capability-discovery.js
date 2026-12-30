@@ -204,6 +204,8 @@ export function capabilityExample(domain, name, platform) {
         "browser.snapshot": {},
         "browser.click": { ref: "<current snapshot ref>" },
         "browser.fill": { ref: "<current snapshot ref>", value: "<text>" },
+        "browser.select": { tab_id: 123, ref: "@e3", option: "<visible label or value>" },
+        "browser.form_fill": { tab_id: 123, snapshot_id: "<current snapshot.id>", document_generation: 2, steps: [{ action: "fill", ref: "@e3", value: "<text>" }, { action: "select", ref: "@e4", option: "<visible label or value>" }] },
         "desktop.capture": windows ? { window: "<HWND>", duration_seconds: 3, sample_fps: 10 } : { sampling: "fixed", pid: 1234, window_id: 5678, duration_seconds: 3, sample_fps: 12 },
         "desktop.see": { app_target: "PID:1234", window_id: 5678 },
         "desktop.screenshot": { window: "<HWND>" },

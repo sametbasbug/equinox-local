@@ -85,6 +85,10 @@ export function normalizeInvocationOutcome(result, operation, input) {
         if (payload.outcomeUncertain === true || payload.actionDispatched === true && payload.primaryActionSucceeded === false && payload.outcomeUncertain !== false) {
             info = { state: "uncertain", next: "Observe the exact tab/target; never repeat a dispatched action without verifying its effect." };
         }
+        else if (operation === "browser.form_fill" && payload.primaryActionSucceeded === false && payload.actionDispatched === true &&
+            payload.outcomeUncertain === false && Number.isSafeInteger(payload.completed) && payload.completed > 0) {
+            info = { state: "partial", next: "Some form fields were completed. Inspect remaining fields in the exact tab; never replay the whole batch." };
+        }
         else if (payload.primaryActionSucceeded === false && payload.actionDispatched === false) {
             info = { state: "not_dispatched", next: payload.blockedByDialog ? "Inspect the dialog on the same tab." : payload.freshSnapshotRequired ? "Take a fresh snapshot of the same tab and target; choose a new ref only after checking its identity." : "Inspect the failure and target state before another action." };
             // Offer an exact bounded read, not an automatic second action or a
