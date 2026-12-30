@@ -7,9 +7,10 @@ import { execFile as execFileCallback } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { configureDevelopmentControlAclVerifier, configurePrivateControlAclHelper, CONTROL_ORIGIN, isControlDocument, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
-import { controlPageURL, installControlAssets, registerControlScheme } from "./control-assets.js";
+import { configureDevelopmentControlAclVerifier, configurePrivateControlAclHelper, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
+import { controlPageURL, installControlAssets, isControlDocument, registerControlScheme } from "./control-assets.js";
 import { createRuntimeOwner } from "./runtime-owner.js";
+import { createNativeStatusRefresh } from "./native-status-refresh.js";
 import type { RuntimeLaunch, RuntimeOwnerState } from "./runtime-owner.js";
 import { resolveInstalledRuntime } from "./runtime-installation.js";
 import type { InstalledRuntimeIdentity } from "./runtime-installation.js";
@@ -72,11 +73,9 @@ let connected = false;
 let rendererFailed = false;
 let rendererRecoveryAttempts = 0;
 let pendingCompanionWorkspace: "chat" | "control-center" | null = null;
-let refreshInFlight = false;
-let refreshRequested = false;
+let menuSignature: string | null = null;
 let mutationPending = false;
 let pickerPending = false;
-let timer: ReturnType<typeof setTimeout> | null = null;
 let language = "en";
 let shellPreferences: ShellPreferenceStore | null = null;
 let activityHistory: NativeActivityHistory | undefined;
@@ -95,6 +94,8 @@ let systemCleanupFailure: Error | null = null;
 let uninstallLaunch: RuntimeLaunch | null = null;
 let loginEnabled = false;
 let loginAvailable = false;
+let loginReadEpoch = 0;
+let backgroundLoginRead: Promise<void> | null = null;
 let allowQuit = false;
 let shutdownPromise: Promise<void> | null = null;
 let restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -102,6 +103,19 @@ let restartPending = false;
 let notificationBaselineEstablished = false;
 let lastNotificationId: string | null = null;
 const visibleNotifications = new Set<DesktopNotification>();
+const nativeStatus = createNativeStatusRefresh({
+  enabled: () => !quitting && (development || (runtimeState === "running" && !controlLost)),
+  connected: () => connected,
+  read: () => readControlJson("/api/v1/status"),
+  onStatus: value => {
+    status = value; connected = true;
+    observeNativeNotification(status.presentation?.notification);
+    updateMenus();
+  },
+  onOffline: () => { connected = false; status = null; },
+  onConnected: recoverControlWindow,
+  onSettled: updateMenus,
+});
 
 // Validate finite maintenance before any Chromium profile selection or readiness.
 const installerLoginModes = process.argv.filter(value => value.startsWith("--installer-login="));
@@ -212,7 +226,7 @@ function showControlCenter(): void {
   if (!window || window.isDestroyed() || quitting) return;
   if (rendererFailed) {
     rendererRecoveryAttempts = 0;
-    void refresh();
+    void nativeStatus.refresh();
   }
   if (window.isMinimized()) window.restore();
   window.show();
@@ -288,7 +302,7 @@ async function runMutation(route: string): Promise<void> {
   updateMenus();
   try {
     await mutateControl(route);
-    await refresh();
+    await nativeStatus.refresh();
   } catch {
     // A lost reply can follow a committed mutation. Never automatically repeat it.
     if (window && !window.isDestroyed()) await dialog.showMessageBox(window, {
@@ -328,11 +342,10 @@ async function runOwnerAction(action: "start" | "stop" | "restart"): Promise<voi
     await runtimeOwner[action]();
     if (action === "stop") { connected = false; status = null; }
   } catch { await reportLifecycleFailure(); }
-  finally { lifecycleBusy = false; updateMenus(); drainRestart(); if (!quitting) void refresh(); }
+  finally { lifecycleBusy = false; updateMenus(); drainRestart(); }
 }
 
-async function readLoginPreference(): Promise<void> {
-  if (development) return;
+async function queryLoginPreference(): Promise<boolean> {
   if (process.platform === "win32") {
     if (!uninstallLaunch?.windowsMaintenance) throw new Error("Admitted runtime required for Windows startup ownership.");
     const {node, helper} = uninstallLaunch.windowsMaintenance;
@@ -344,12 +357,39 @@ async function readLoginPreference(): Promise<void> {
     const value = JSON.parse(stdout) as { enabled?: unknown };
     if (typeof value.enabled !== "boolean") throw new Error("Invalid Windows startup ownership response.");
     const settings = app.getLoginItemSettings({ path: process.execPath, args: ["--startup"] });
-    loginEnabled = value.enabled && settings.executableWillLaunchAtLogin;
+    return value.enabled && settings.executableWillLaunchAtLogin;
   } else {
     const settings = app.getLoginItemSettings();
-    loginEnabled = settings.openAtLogin && settings.status === "enabled";
+    return settings.openAtLogin && settings.status === "enabled";
   }
-  loginAvailable = true;
+}
+
+async function readLoginPreference(): Promise<void> {
+  if (development) return;
+  const epoch = ++loginReadEpoch;
+  try {
+    const enabled = await queryLoginPreference();
+    // A passive OS query started before an explicit preference change must
+    // never overwrite the authoritative ownership/readback of that change.
+    if (epoch !== loginReadEpoch || quitting || controlLost) return;
+    loginEnabled = enabled;
+    loginAvailable = true;
+  } catch (error) {
+    if (epoch === loginReadEpoch) loginAvailable = false;
+    throw error;
+  }
+}
+
+function refreshLoginPreference(): void {
+  // macOS activation / second-instance events can arrive in a burst. On
+  // Windows each query may spawn nested native registry helpers. Coalesce
+  // passive reads only; mutations still perform their own fresh checks.
+  if (development || quitting || controlLost || systemOperationBusy || backgroundLoginRead) return;
+  const pending = readLoginPreference().catch(() => {}).finally(() => {
+    if (backgroundLoginRead === pending) backgroundLoginRead = null;
+    if (!quitting && !controlLost) updateMenus();
+  });
+  backgroundLoginRead = pending;
 }
 
 async function changeLoginPreference(enabled: boolean): Promise<void> {
@@ -372,9 +412,8 @@ function loseLifecycleOwnership(): void {
   controlLost = true;
   restartPending = false;
   if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
-  runtimeState = "attention";
-  if (runtimeOwner) void runtimeOwner.stop().catch(() => { runtimeState = "attention"; updateMenus(); });
-  updateMenus();
+  setRuntimeState("attention");
+  if (runtimeOwner) void runtimeOwner.stop().catch(() => setRuntimeState("attention"));
 }
 
 function retainUninstallCleanupFailure(error: unknown): void {
@@ -444,7 +483,7 @@ async function initializeOwner(): Promise<void> {
     const next=await resolveInstalledRuntime(installedIdentity,process.resourcesPath);
     configurePrivateControlAclHelper(next.controlHelper);
     return next;
-  }, (state) => { runtimeState = state; updateMenus(); });
+  }, setRuntimeState);
   lifecycleControl = await openLifecycleControl({
     ...(initial.controlHelper ? { helperPath: initial.controlHelper } : {}),
     onReopen: showControlCenter,
@@ -499,9 +538,7 @@ async function initializeOwner(): Promise<void> {
     // Startup registration is presentation state, not a runtime admission
     // condition. Do not serialize a Windows Node/PowerShell registry probe
     // ahead of the owned backend. Mutation paths still verify ownership.
-    void readLoginPreference().catch(() => { loginAvailable = false; }).finally(() => {
-      if (!controlLost && !quitting) updateMenus();
-    });
+    refreshLoginPreference();
   }
   if (controlLost || quitting) throw new Error("Application lifecycle ownership was lost during initialization.");
 }
@@ -684,7 +721,7 @@ function cleanupPresentation(): void {
   disposeAssistantTabs();
   companion = null;
   restartPending = false;
-  if (timer) { clearTimeout(timer); timer = null; }
+  nativeStatus.invalidate();
   if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
   for (const notification of visibleNotifications) {
     try { notification.close(); } catch { /* Presentation cleanup is best effort. */ }
@@ -698,7 +735,7 @@ function beginQuit(): void {
   if (shutdownPromise) return;
   quitting = true;
   restartPending = false;
-  if (timer) { clearTimeout(timer); timer = null; }
+  nativeStatus.invalidate();
   if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
   shutdownPromise = (async () => {
     await runtimeOwner?.stop();
@@ -710,10 +747,10 @@ function beginQuit(): void {
     cleanupPresentation();
     app.quit();
   })().catch(async () => {
-    quitting = false; shutdownPromise = null; runtimeState = "attention";
-    updateMenus();
+    quitting = false; shutdownPromise = null;
+    setRuntimeState("attention");
     await reportLifecycleFailure();
-    if(!quitting)void refresh();
+    if(!quitting)void nativeStatus.refresh();
   });
 }
 
@@ -764,54 +801,51 @@ function updateMenus(): void {
     { label: development ? text("Close development shell", "Geliştirme kabuğunu kapat") : text("Quit Equinox Local", "Equinox Local'dan çık"),
       click: () => app.quit() },
   ];
-  tray?.setContextMenu(Menu.buildFromTemplate(items));
-  tray?.setToolTip(`Equinox Local · ${label}`.slice(0, 127));
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: "Equinox Local", submenu: items },
-    { role: "editMenu" },
-    { label: text("View", "Görünüm"), submenu: [
-      { role: "reload" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" },
-    ] },
-    { role: "windowMenu" },
-  ]));
+  // The native menu widgets are expensive to reconstruct on every passive
+  // status observation. The template contains only presentation values and
+  // fixed handlers; JSON omits the handlers (the captured paused value is
+  // represented by the corresponding label/action).
+  const signature = JSON.stringify(items);
+  if (signature === menuSignature) return;
+  try {
+    tray?.setContextMenu(Menu.buildFromTemplate(items));
+    tray?.setToolTip(`Equinox Local · ${label}`.slice(0, 127));
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { label: "Equinox Local", submenu: items },
+      { role: "editMenu" },
+      { label: text("View", "Görünüm"), submenu: [
+        { role: "reload" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" },
+      ] },
+      { role: "windowMenu" },
+    ]));
+    menuSignature = signature;
+  } catch { /* Native presentation failure is retried on the next observation. */ }
 }
 
-async function refresh(): Promise<void> {
-  if (quitting) return;
-  if (!development && (runtimeState !== "running" || controlLost)) {
-    connected = false; status = null; updateMenus(); return;
+function setRuntimeState(next: RuntimeOwnerState): void {
+  if (runtimeState !== next) {
+    runtimeState = next;
+    // An old IPC response must not reconnect an owner that has stopped or
+    // been replaced. Recovery after a crash must restart the native poll.
+    nativeStatus.invalidate();
+    if (next !== "running") { connected = false; status = null; }
+    else if (!quitting && !controlLost) void nativeStatus.refresh();
   }
-  if (refreshInFlight) { refreshRequested = true; return; }
-  refreshInFlight = true;
-  if (timer) { clearTimeout(timer); timer = null; }
-  try {
-    const payload = await readControlJson("/api/v1/status");
-    if (!development && (runtimeState !== "running" || controlLost)) return;
-    if (payload.ok !== true || !payload.status || typeof payload.status !== "object") throw new Error("Invalid runtime status.");
-    status = payload.status;
-    connected = true;
-    observeNativeNotification(status?.presentation?.notification);
-    if (window && !window.isDestroyed() && !navigating
-      && (rendererFailed || !isControlDocument(window.webContents.getURL()))
-      && rendererRecoveryAttempts < 3) {
-      navigating = true;
-      if (rendererFailed) rendererRecoveryAttempts += 1;
-      try {
-        await window.loadURL(controlPageURL());
-        rendererFailed = false;
-      } catch {
-        rendererFailed = true;
-      } finally { navigating = false; }
-    }
-  } catch {
-    connected = false;
-    status = null;
-  } finally {
-    refreshInFlight = false;
-    updateMenus();
-    const delay = refreshRequested ? 0 : connected ? 8_000 : 3_000;
-    refreshRequested = false;
-    if (!quitting) timer = setTimeout(() => { void refresh(); }, delay);
+  updateMenus();
+}
+
+async function recoverControlWindow(): Promise<void> {
+  if (window && !window.isDestroyed() && !navigating
+    && (rendererFailed || !isControlDocument(window.webContents.getURL()))
+    && rendererRecoveryAttempts < 3) {
+    navigating = true;
+    if (rendererFailed) rendererRecoveryAttempts += 1;
+    try {
+      await window.loadURL(controlPageURL());
+      rendererFailed = false;
+    } catch {
+      rendererFailed = true;
+    } finally { navigating = false; }
   }
 }
 
@@ -873,7 +907,7 @@ function createWindow(): void {
     embeddedChat?.setBounds(null);
     rendererFailed = true;
     updateMenus();
-    void refresh();
+    void nativeStatus.refresh();
   });
   window.on("close", (event) => {
     if (quitting) return;
@@ -887,6 +921,7 @@ function createWindow(): void {
     ? nativeImage.createEmpty()
     : nativeImage.createFromPath(path.join(root, "app", "EquinoxLocal.png")).resize({ width: 32, height: 32 });
   tray = new Tray(trayImage);
+  menuSignature = null;
   if (process.platform === "darwin") tray.setTitle("EL");
   tray.on("double-click", showControlCenter);
   updateMenus();
@@ -1145,11 +1180,21 @@ ipcMain.handle("equinox-shell:assistant-draft-cancel",event=>{if(trustedSender(e
 ipcMain.handle("equinox-shell:control-request", async (event, value: unknown) => {
   if (!trustedSender(event) || quitting) throw new Error("Untrusted desktop control request.");
   const request=value as Parameters<typeof requestUiControlJson>[0];
-  // The window is deliberately visible while Guardian admits the Windows
+  // The window is deliberately visible while the shell admits the Windows
   // runtime. Initial hydration is read-only and must wait for that admission,
   // not treat the not-yet-configured ACL verifier as a permanent fault.
   if(process.platform==="win32"&&!development&&!initializationComplete&&!controlLost&&runtimeState!=="attention"&&(request?.method===undefined||request.method==="GET")){
     throw new Error("EQUINOX_IPC_STARTING: Windows runtime admission is in progress.");
+  }
+  if (request?.path === "/api/v1/status" && (request.method === undefined || request.method === "GET")) {
+    const read = nativeStatus.beginRead();
+    const result = await requestUiControlJson(request);
+    // Only a completed, authenticated, trusted-document response contributes
+    // to shell state. No renderer-supplied status object is accepted.
+    if (result.status === 200 && trustedSender(event) && !quitting) {
+      try { nativeStatus.observe(read, result.body); } catch { /* Presentation cannot interfere with the authenticated renderer reply. */ }
+    }
+    return result;
   }
   if(request?.path!=="/api/v1/assistant-task")return await requestUiControlJson(request);
   const before=embeddedChat?.currentTaskIdentity()??null;
@@ -1378,7 +1423,7 @@ if (installerProfile) {
     if (initializationComplete) {
       importLegacyShellPreferences();
       // The finite installer helper may just have applied startup intent.
-      void readLoginPreference().then(updateMenus).catch(() => { loginAvailable = false; updateMenus(); });
+      refreshLoginPreference();
     }
     if (argv.includes("--uninstall")) {
       if (systemOperationBusy || quitting || controlLost) return;
@@ -1389,7 +1434,7 @@ if (installerProfile) {
   app.on("activate", () => {
     if (initializationComplete) {
       importLegacyShellPreferences();
-      void readLoginPreference().then(updateMenus).catch(() => { loginAvailable = false; updateMenus(); });
+      refreshLoginPreference();
     }
     showControlCenter();
   });
@@ -1464,10 +1509,9 @@ if (installerProfile) {
       });
       updateMenus();
       drainRestart();
-      void refresh();
+      if (development) void nativeStatus.refresh();
     } catch {
-      runtimeState = "attention";
-      updateMenus();
+      setRuntimeState("attention");
       if (!quitting && !backgroundLaunch) await reportLifecycleFailure();
     }
   }).catch(() => {

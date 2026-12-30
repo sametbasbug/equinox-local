@@ -10,6 +10,7 @@ const record = (value) => value && typeof value === "object" && !Array.isArray(v
 export function createCompanionController(options) {
     const windows = new Map();
     const ready = new Set();
+    const published = new Map();
     const urls = new Map();
     for (const surface of ["pet", "actions", "speech"])
         urls.set(surface, `${pathToFileURL(path.join(options.directory, "companion.html")).href}?surface=${surface}`);
@@ -58,10 +59,15 @@ export function createCompanionController(options) {
     function publish(surface) {
         for (const [kind, window] of windows) {
             if ((!surface || surface === kind) && ready.has(kind) && !window.isDestroyed()) {
-                window.webContents.send("equinox-companion:snapshot", {
+                const snapshot = {
                     ...(kind === "pet" ? { state, paused: !visible } : {}), language, companionId,
                     ...(kind === "speech" ? { speech, speechId, maxWidth: speechMaxWidth, tailBottom: speechTailBottom, tailX: speechTailX } : {}),
-                });
+                };
+                const signature = JSON.stringify(snapshot);
+                if (published.get(kind) === signature)
+                    continue;
+                window.webContents.send("equinox-companion:snapshot", snapshot);
+                published.set(kind, signature);
             }
         }
     }
@@ -125,6 +131,7 @@ export function createCompanionController(options) {
         if (surface === "pet")
             flushBounds();
         ready.delete(surface);
+        published.delete(surface);
         windows.delete(surface);
         if (!window.isDestroyed())
             window.destroy();
@@ -164,6 +171,8 @@ export function createCompanionController(options) {
             if (surface === "speech")
                 window.setIgnoreMouseEvents(true);
             if (surface === "pet") {
+                if (state === "emergency_stopped")
+                    window.setOpacity(0.72);
                 const area = screen.getPrimaryDisplay().workArea;
                 const saved = options.preferences.read().companionBounds;
                 const candidate = { ...size, x: saved?.x ?? area.x + area.width - size.width - 28, y: saved?.y ?? area.y + area.height - size.height - 44 };
@@ -186,6 +195,7 @@ export function createCompanionController(options) {
             window.on("closed", () => {
                 if (windows.get(surface) === window) {
                     ready.delete(surface);
+                    published.delete(surface);
                     windows.delete(surface);
                     if (surface === "pet" && !disposed) {
                         visible = false;
@@ -451,8 +461,11 @@ export function createCompanionController(options) {
             hidePopups();
         }
         const presentation = record(snapshot.presentation);
-        state = snapshot.connected && states.has(presentation.state) ? presentation.state : "offline";
-        windows.get("pet")?.setOpacity(state === "emergency_stopped" ? 0.72 : 1);
+        const nextState = snapshot.connected && states.has(presentation.state) ? presentation.state : "offline";
+        if ((state === "emergency_stopped") !== (nextState === "emergency_stopped")) {
+            windows.get("pet")?.setOpacity(nextState === "emergency_stopped" ? 0.72 : 1);
+        }
+        state = nextState;
         publish();
         if (!snapshot.connected)
             return;
