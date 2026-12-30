@@ -53,6 +53,26 @@ Agent
 
 The transport endpoint belongs to the signed-in user: a private Unix socket on macOS or a randomized per-runtime named pipe on Windows. Windows native hosts discover the session through a private current-user ACL-protected descriptor and perform mutual HMAC challenge-response before forwarding extension traffic; the session secret never travels over the pipe. The bridge authenticates the expected native-host origin and extension identity before routing commands.
 
+## Agent interaction and compact receipts
+
+Invoke known browser operations directly; exact schemas remain available through `capabilities`. For a new isolated Agent Browser tab, navigation and an optional fresh observation can be combined:
+
+```json
+{"operation":"new_tab","arguments":{"url":"https://example.org/","after":{"snapshot":"full","wait_for":"semantic_ready"}}}
+```
+
+`open`, `navigate`, `reload`, `back` and `forward` also accept `after`. Navigation preserves the normal receipt and performs only the requested bounded wait and/or full snapshot on the returned tab and the **same live Browser connection**. `after.snapshot="full"` can be used without a wait; `wait_for` supports `semantic_ready`, `dom_stable` and `network_idle`. Optional `mode`, `scope`, `max_nodes`, `query`, `roles` and `sensitive_text` constrain the snapshot (query/roles may also constrain a semantic-ready-only wait). Do not use a delta across document navigation. If the observation fails, the receipt reports the original action and the failed stage; inspect that exact tab, not another active tab, and never repeat the navigation merely because a follow-up failed. A navigation settlement timeout is uncertain, not proof no action occurred. The `primaryActionSucceeded` flag on a compound navigation is the primary action receipt, not proof of an expected page's content. Inspect `after.snapshot` to establish that. Restricted pages remain restricted; the optional step never opens a different context or bypasses a browser warning.
+
+For subsequent interactions, use the current snapshot's refs and existing bounded `after` on `click`, `fill` and supported actions (e.g. `after:{snapshot:"delta"}` in the same projection). Compact snapshots retain their JSON metadata and reference/generation/delta information; browser tool receipts use compact JSON. In compact ordinary web snapshots, `mainFrameImplicit:true` means repeated main-frame tags were omitted from rendered rows; explicit child-frame tags are unchanged. `output:"both"`, `"structured"` and `"text"` are available for detailed projections. Native PDF text is left as-is. A stale or reset delta still requires a fresh full snapshot. Long `fill` and `type_text` receipts omit an editable value longer than 512 UTF-16 code units by default and report `valueOmitted`, `valueLength` and an exact fill comparison or bounded value preview. The input operation is unchanged. Request `value_output:"full"` as part of the original action when the full receipt value is needed; inspect the field rather than repeating a mutation solely to retrieve its value. An explicitly requested post-action snapshot may separately display the current value according to that snapshot's projection.
+
+To inspect a screenshot visually in the same tool call:
+
+```json
+{"operation":"screenshot","arguments":{"tab_id":123,"inline":true}}
+```
+
+Use the actual returned tab ID. The normal verified ephemeral PNG artifact, relative path and SHA-256 receipt are preserved; an explicit `name` is optional (defaults to `screenshot`, with unique capture directory). `inline:true` adds real MCP PNG content only for captures up to 2 MiB and 12 million pixels. Larger captures return their normal artifact and `inlineImage.included:false` with the limiting budget; use an appropriate smaller clip or viewport capture. The default metadata-only path is unchanged for existing named captures. This does not add image output to ordinary action or snapshot calls. No new Chrome permissions, extension protocol or alternate browser transport is involved.
+
 ## Chrome Web Store updates
 
 Equinox Browser is distributed and updated by the Chrome Web Store. Equinox Local's own updater does **not** overwrite, sideload or replace the extension package.
