@@ -59,7 +59,7 @@ export const WINAPP_TOOL_DEFINITIONS = Object.freeze({
     get_value: Object.freeze({ name: "get_value", description: "Read the current value/text of a selected Windows control.", readOnly: true, inputSchema: withTarget({ selector, root: selector, type: string("Optional UIA control type filter.", 80), class_name: string("Optional exact UIA ClassName filter.", 200) }, ["selector"]) }),
     get_focused: Object.freeze({ name: "get_focused", description: "Report the focused UI Automation element for the selected Windows app/window.", readOnly: true, inputSchema: withTarget() }),
     wait_for: Object.freeze({ name: "wait_for", description: "Wait boundedly for a Windows UI element to appear/disappear or reach a property/value.", readOnly: true, inputSchema: withTarget({ selector, value: Object.freeze({ type: "string", maxLength: MAX_TEXT_INPUT }), property: string("Optional case-sensitive UI Automation property to compare.", 120), gone: bool("Wait for the selector to disappear."), contains: bool("Use substring matching for value."), timeout_ms: integer("Maximum wait in milliseconds.", 100, MAX_WAIT_MS), root: selector, type: string("Optional UIA control type filter.", 80), class_name: string("Optional exact UIA ClassName filter.", 200) }, ["selector"]) }),
-    screenshot: Object.freeze({ name: "screenshot", description: "Capture a Windows app/window/control as PNG through winapp and return native MCP image content directly. An optional output path additionally saves the PNG at the requested location.", readOnly: true, inputSchema: withTarget({ selector, output: string("Optional saved output PNG path. The same capture also returns model-visible image content.", MAX_PATH_LENGTH), capture_screen: bool("Capture the live foreground screen region so visible overlays/popups are included."), focus: bool("Foreground the target before ordinary capture.") }) }),
+    screenshot: Object.freeze({ name: "screenshot", description: "Capture a Windows app/window/control as PNG through winapp and return native MCP image content directly. Native background capture can include owned dialogs in a composite even when targeted by an exact HWND; receipt identifies scope. An optional output path additionally saves the PNG.", readOnly: true, inputSchema: withTarget({ selector, output: string("Optional saved output PNG path. The same capture also returns model-visible image content.", MAX_PATH_LENGTH), capture_screen: bool("Capture the live foreground screen region so visible overlays/popups are included."), focus: bool("Foreground the target before ordinary capture.") }) }),
     capture: Object.freeze({ name: "capture", description: "Sample a short exact Windows HWND capture in one native loop, retaining changed PNG frames, timestamps and a contact sheet. Background PrintWindow can be stale; foreground explicitly activates the window and samples its visible screen region, stopping if foreground ownership changes. Not continuous video. Omit output_dir for temporary managed capture.", readOnly: false, inputSchema: objectSchema({
             window: targetProperties.window, mode: enumeration("Exact-window capture only.", ["window"]),
             duration_seconds: integer("Capture duration in seconds (default 3).", 1, 10),
@@ -297,6 +297,29 @@ function desktopPowerShellArgs(mode, args = {}) {
             ...(args.capture_focus === "foreground" ? ["-CaptureForeground"] : []),
         ] : []),
     ];
+}
+function screenshotScope(parsed, args) {
+    const result = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    if (Array.isArray(result?.windows)) {
+        const captured = result.windows.filter(item => item && typeof item === "object" && item.captured === true).length;
+        return `Native screenshot composite: ${captured}/${result.windows.length} window(s) captured. Exact HWND selection does not restrict this native image to one window; owned dialogs may be included. Use the per-window receipt. Do not infer exact-window input coordinates from a composite.`;
+    }
+    if (!result || Object.hasOwn(result, "windows") && result.windows !== null ||
+        !Number.isSafeInteger(result.hwnd) || Number(result.hwnd) <= 0)
+        return "Native single-window capture scope could not be confirmed from the receipt.";
+    const handle = String(result.hwnd);
+    if (args.capture_screen === true)
+        return `Native screen-region screenshot for HWND ${handle}; visible overlays may be included.`;
+    if (args.window !== undefined) {
+        try {
+            if (BigInt(args.window) !== BigInt(handle))
+                return "Native screenshot HWND did not match the requested exact HWND; inspect the actual receipt.";
+        }
+        catch {
+            return "Native screenshot target could not be confirmed from the receipt.";
+        }
+    }
+    return `Native single-window/element screenshot for HWND ${handle}; background pixels may be stale.`;
 }
 async function managedScreenshotResult(filePath, parsed, fsImpl, maxBytes = MAX_IMAGE_VIEW_BYTES) {
     // Open once, then validate the descriptor against the current pathname
@@ -545,7 +568,8 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                     // become image content. Explicit saves keep their path AND return the
                     // same bounded PNG preview instead of requiring a second image_view.
                     const imagePath = screenshotOutput ?? args.output;
-                    return await managedScreenshotResult(imagePath, parsed, fsImpl);
+                    const image = await managedScreenshotResult(imagePath, parsed, fsImpl);
+                    return { ...image, content: [...image.content, { type: "text", text: screenshotScope(parsed, args) }] };
                 }
                 return { content: [{ type: "text", text: JSON.stringify(parsed, null, 2) }] };
             }

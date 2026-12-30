@@ -1556,6 +1556,7 @@ registerTerminalTools({
   processManager,
   agentAccess: AGENT_ACCESS,
   assertStartAllowed:()=>agentControl.assertMutationAllowed("terminal_start"),
+  assertInputAllowed:()=>agentControl.assertMutationAllowed("terminal_write"),
   safeResolve,
   getActiveProjectId,
   getActiveProjectName,

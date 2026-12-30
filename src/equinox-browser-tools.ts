@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { constants as fileConstants, createReadStream, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isCanonicalNormalPath, sameStableFile } from "./equinox-local-safe-file.js";
 
 import {
   augmentSnapshotWithPdfText,
@@ -153,35 +154,81 @@ export async function inspectBrowserDownloadFile({
   if (typeof absolutePath !== "string" || !path.isAbsolute(absolutePath)) {
     throw new Error("Chrome download dosya yolu geçersiz.");
   }
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid download byte limit.");
+  const limit = Math.min(maxBytes, MAX_BROWSER_DOWNLOAD_BYTES);
+  if (expectedSize != null && (!Number.isSafeInteger(expectedSize) || expectedSize < 0))
+    throw new Error("Invalid Chrome download byte count.");
   const rootPath = path.resolve(downloadsRoot);
   const candidate = path.resolve(absolutePath);
-  if (!isInside(rootPath, candidate)) {
-    throw new Error("Chrome download dosyası izinli Downloads kökünün dışında.");
+  if (!isInside(rootPath, candidate)) throw new Error("Chrome download dosyası izinli Downloads kökünün dışında.");
+  const changed = () => new Error("Download file identity, root or size changed during verification.");
+  const validFileIdentity = (stat: Stats) => stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 &&
+    Number.isFinite(stat.dev) && Number.isFinite(stat.ino) && (stat.dev !== 0 || stat.ino !== 0);
+  const readError = () => new Error("Download file is unavailable for safe verification.");
+  // Bind the lexical Downloads root to its real directory and the requested
+  // path to a normal contained file. No reopened-path hashing or hardlinks.
+  const rootRealPath = await fs.realpath(rootPath).catch(() => { throw readError(); });
+  const rootStat = await fs.lstat(rootRealPath).catch(() => { throw readError(); });
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || (rootStat.dev === 0 && rootStat.ino === 0))
+    throw new Error("Downloads root is not a verified normal directory.");
+  const namedBefore = await fs.lstat(candidate).catch(() => { throw readError(); });
+  if (!validFileIdentity(namedBefore)) throw new Error("Download must be a single-link normal non-symlink file.");
+  const realCandidate = await fs.realpath(candidate).catch(() => { throw readError(); });
+  const expectedCanonical = path.resolve(rootRealPath, path.relative(rootPath, candidate));
+  if (!isInside(rootRealPath, realCandidate) ||
+      !await isCanonicalNormalPath(expectedCanonical, realCandidate).catch(() => false))
+    throw new Error("Download path is outside the canonical Downloads root or uses an unverified link.");
+  if (process.platform !== "win32" && !Number.isInteger(fileConstants.O_NOFOLLOW))
+    throw new Error("Safe non-following file open is unavailable.");
+  const flags = fileConstants.O_RDONLY | (process.platform === "win32" ? 0 : fileConstants.O_NOFOLLOW | (fileConstants.O_NONBLOCK ?? 0));
+  const handle = await fs.open(realCandidate, flags).catch(() => { throw readError(); });
+  try {
+    const opened = await handle.stat();
+    if (!validFileIdentity(opened) || !sameStableFile(namedBefore, opened)) throw changed();
+    if (!Number.isSafeInteger(opened.size) || opened.size < 0 || opened.size > limit)
+      throw new Error("Download exceeds the allowed byte limit.");
+    if (expectedSize != null && opened.size !== expectedSize)
+      throw new Error("Chrome download tamamlanma boyutu ile diskteki dosya boyutu uyuşmuyor.");
+
+    const verifyPath = async (stat: Stats) => {
+      const currentRoot = await fs.realpath(rootPath).catch(() => { throw changed(); });
+      const currentRootStat = await fs.lstat(currentRoot).catch(() => { throw changed(); });
+      const currentReal = await fs.realpath(candidate).catch(() => { throw changed(); });
+      const named = await fs.lstat(candidate).catch(() => { throw changed(); });
+      const canonical = await fs.lstat(realCandidate).catch(() => { throw changed(); });
+      if (currentRoot !== rootRealPath || !currentRootStat.isDirectory() || currentRootStat.isSymbolicLink() ||
+          rootStat.dev !== currentRootStat.dev || rootStat.ino !== currentRootStat.ino ||
+          currentReal !== realCandidate || !isInside(rootRealPath, currentReal) ||
+          !validFileIdentity(named) || !validFileIdentity(canonical) ||
+          !sameStableFile(opened, stat) || !sameStableFile(stat, named) || !sameStableFile(stat, canonical) ||
+          !await isCanonicalNormalPath(expectedCanonical, currentReal).catch(() => false)) throw changed();
+    };
+    await verifyPath(opened);
+    // Read only from the admitted descriptor; stream a bounded hash in
+    // fixed memory, and detect growth/shrink/replacement before exposing it.
+    const hash = createHash("sha256");
+    const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(64 * 1024, opened.size)));
+    let position = 0;
+    while (position < opened.size) {
+      const length = Math.min(buffer.length, opened.size - position);
+      const read = await handle.read(buffer, 0, length, position);
+      if (read.bytesRead < 1 || read.bytesRead > length) throw changed();
+      hash.update(buffer.subarray(0, read.bytesRead));
+      position += read.bytesRead;
+    }
+    const extra = await handle.read(buffer, 0, 1, position);
+    if (extra.bytesRead !== 0) throw changed();
+    await verifyPath(await handle.stat());
+    return {
+      absolutePath: realCandidate,
+      name: path.basename(realCandidate),
+      relativePath: path.relative(rootRealPath, realCandidate),
+      bytes: position,
+      sha256: hash.digest("hex"),
+    };
+  } finally {
+    await handle.close().catch(() => {});
   }
-  const lstat = await fs.lstat(candidate);
-  if (!lstat.isFile() || lstat.isSymbolicLink()) {
-    throw new Error("Chrome download çıktısı normal ve symlink olmayan bir dosya olmalı.");
-  }
-  const rootRealPath = await fs.realpath(rootPath);
-  const realCandidate = await fs.realpath(candidate);
-  if (!isInside(rootRealPath, realCandidate)) {
-    throw new Error("Chrome download dosyası sembolik bağlantı üzerinden Downloads kökünün dışına çıkıyor.");
-  }
-  const stat = await fs.stat(realCandidate);
-  const limit = Math.max(1, Number(maxBytes) || MAX_BROWSER_DOWNLOAD_BYTES);
-  if (stat.size > limit) {
-    throw new Error(`Chrome download dosyası ${Math.floor(limit / 1024 / 1024)} MB güvenlik sınırını aşıyor.`);
-  }
-  if (expectedSize !== undefined && Number.isFinite(expectedSize) && expectedSize >= 0 && stat.size !== expectedSize) {
-    throw new Error("Chrome download tamamlanma boyutu ile diskteki dosya boyutu uyuşmuyor.");
-  }
-  return {
-    absolutePath: realCandidate,
-    name: path.basename(realCandidate),
-    relativePath: path.relative(rootRealPath, realCandidate),
-    bytes: stat.size,
-    sha256: await sha256File(realCandidate),
-  };
 }
 
 export async function registerEquinoxBrowserTools({
@@ -663,6 +710,99 @@ export async function registerEquinoxBrowserTools({
     }
     return result;
   };
+  const validateDownloadBasename = (name: unknown): string => {
+    if (typeof name !== "string" || !name.trim() || name.length > 255 || name === "." || name === ".." ||
+        /[\/\\\u0000-\u001f\u007f]/u.test(name) || path.posix.basename(name) !== name || path.win32.basename(name) !== name)
+      throw new Error("after_download.expected_name must be the exact filename, not a path; no action taken.");
+    return name;
+  };
+  const assertDownloadConnection = (connectionId: string) => {
+    assertBrowserAccess();
+    if (browserContextStorage.getStore() !== "agent" || rawBridge.settingsConnectionId?.("agent") !== connectionId)
+      throw new Error("The admitted isolated Browser connection changed.");
+  };
+  // Share the same filesystem and Chrome safety checks with the existing
+  // explicit download_wait. Only the compound caller adds exact filename,
+  // event identity and stricter complete-size verification.
+  const verifiedDownload = async (download: BrowserBoundary, expectedName?: string) => {
+    if (download.state === "interrupted") throw new Error(`Chrome download kesildi${download.error ? ` (${download.error})` : ""}.`);
+    if (download.state !== "complete") throw new Error(`Chrome download terminal durumda değil: ${download.state || "unknown"}.`);
+    if (!SAFE_DOWNLOAD_DANGERS.has(String(download.danger || "")))
+      throw new Error(`Chrome download güvenli kabul edilmedi (danger=${download.danger || "unknown"}).`);
+    if (download.exists === false) throw new Error("Chrome download tamamlandı ancak dosya artık diskte bulunmuyor.");
+    const expectedSize = Number.isFinite(download.fileSize) && download.fileSize >= 0 ? download.fileSize : undefined;
+    if (expectedName !== undefined && (download.exists !== true || !Number.isSafeInteger(expectedSize) ||
+        download.name !== expectedName || typeof download.filename !== "string" || path.basename(download.filename) !== expectedName))
+      throw new Error("The observed download's completed filename or byte count does not match the requested file.");
+    const inspected = await inspectBrowserDownloadFile({ downloadsRoot, absolutePath: download.filename, ...(expectedSize != null ? { expectedSize } : {}) });
+    if (expectedName !== undefined && inspected.name !== expectedName)
+      throw new Error("The verified file identity does not match the requested download name.");
+    return {
+      downloadId: download.id,
+      name: inspected.name,
+      mimeType: download.mimeType || null,
+      bytes: inspected.bytes,
+      sha256: inspected.sha256,
+      state: download.state,
+      danger: download.danger,
+      startTime: download.startTime || null,
+      endTime: download.endTime || null,
+      sourceRoot: "downloads",
+    };
+  };
+  // Click already returned the actual creation records. Never infer an ID
+  // from the next global sequence event, or repeat the gesture to find one.
+  const followClickDownload = async (receipt: BrowserBoundary, expectedName: string, timeoutMs: number, connectionId: string) => {
+    const after = (ok: boolean, fields: BrowserBoundary = {}) => ({ ...receipt, after: { kind: "download", ok, ...fields } });
+    const partial = (reason: string, downloadId?: number) => after(false, { reason,
+      ...(downloadId != null ? { downloadId } : {}),
+      next: "Inspect the recorded download or exact tab; do not repeat the click." });
+    if (receipt?.actionDispatched !== true || receipt?.primaryActionSucceeded !== true ||
+        receipt?.outcomeUncertain !== false || receipt?.dialogOpened)
+      return partial("primary_click_not_verified");
+    if (receipt.revalidatedRef && receipt.revalidatedRef !== receipt.ref)
+      return partial("click_target_reacquired_review_required");
+    const downloads = receipt.downloadsStarted;
+    const before = receipt.downloadCreationSequenceBefore, last = receipt.downloadCreationSequenceAfter;
+    if (!Array.isArray(downloads) || downloads.length !== 1 || receipt.downloadsStartedTruncated !== false ||
+        receipt.downloadCreationsObserved !== 1 || !Number.isSafeInteger(before) || before < 0 ||
+        !Number.isSafeInteger(last) || last !== before + 1) return partial("no_unambiguous_observed_download");
+    const observed = downloads[0];
+    const id = observed?.id;
+    if (!Number.isSafeInteger(id) || id < 0 || observed?.createdSequence !== last ||
+        typeof observed.createdAt !== "string" || !Number.isFinite(Date.parse(observed.createdAt)))
+      return partial("invalid_observed_download_identity");
+    // A known complete mismatch/unsafe item never needs filesystem access.
+    if (observed.state === "interrupted") return partial("download_interrupted", id);
+    if (observed.state === "complete" && (observed.name !== expectedName ||
+        !SAFE_DOWNLOAD_DANGERS.has(String(observed.danger ?? "")))) return partial("unexpected_or_unsafe_download", id);
+    let stage = "connection_changed";
+    try {
+      assertDownloadConnection(connectionId);
+      stage = "download_wait_failed";
+      const terminal = await bridge.call("downloads.wait", { downloadId: id, timeoutMs },
+        { expectedConnectionId: connectionId, timeoutMs: Math.min(timeoutMs + 5_000, 65_000) });
+      stage = "connection_changed";
+      assertDownloadConnection(connectionId);
+      stage = "download_identity_unverified";
+      requireFeatureVersion(terminal, "downloadLifecycleVersion", 1, "Download receipt version unavailable.");
+      const download = terminal?.download;
+      if (!download || download.id !== id || download.createdSequence !== observed.createdSequence ||
+          download.createdAt !== observed.createdAt)
+        throw new Error("Exact observed download identity changed.");
+      // Refuse mismatched name/danger/size before inspecting any path.
+      stage = "download_file_unverified";
+      const verified = await verifiedDownload(download, expectedName);
+      stage = "connection_changed";
+      assertDownloadConnection(connectionId);
+      return after(true, { association: "sole_observed_after_click", download: verified });
+    } catch {
+      // An unrelated error/path must never leak through this partial receipt.
+      // Primary click outcome remains intact and no fallback/retry is made.
+      return partial(stage, id);
+    }
+  };
+
   const agentBrowserAvailability = ({accessEnabled,local}:{accessEnabled:boolean;local:BrowserBoundary}) => {
     const lifecycle = typeof getAgentBrowserStatus === "function" ? getAgentBrowserStatus() : null;
     const localAgent = local?.contexts?.agent ?? null;
@@ -1506,10 +1646,54 @@ export async function registerEquinoxBrowserTools({
   );
 
   registerTextTool(
+    "equinox_browser_table_read",
+    {
+      description: "Read bounded main-frame native accessibility tables/grids in one call: observed rows/cells in hierarchy order, header roles and native spans/indices when present. Query matches table accessibility name; no arbitrary selectors, hidden-page extraction, JavaScript, auto-scroll or invented cells. Data is at-time, virtualized tables only expose currently available rows. Requires Browser tables v2.",
+      inputSchema: {
+        tab_id: z.number().int().positive().describe("Exact observed tab ID"),
+        query: z.string().min(1).max(1_000).optional().describe("Case-insensitive table accessibility name substring, not cell text or CSS."),
+        max_tables: z.number().int().min(1).max(3).default(2),
+        max_rows: z.number().int().min(1).max(50).default(30),
+        max_columns: z.number().int().min(1).max(16).default(12),
+      },
+      annotations: { title: "Equinox Browser table read", readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ tab_id, query, max_tables = 2, max_rows = 30, max_columns = 12 }) => {
+      try {
+        if (query != null && !query.trim()) throw new Error("table_read query must be nonblank.");
+        const context = browserContextStorage.getStore() ?? "agent";
+        await ensureBrowserContextReady(context);
+        const connectionId = rawBridge.settingsConnectionId?.(context);
+        const extension = rawBridge.snapshot().contexts?.[context]?.extension;
+        if (typeof connectionId !== "string" || !connectionId) throw new Error("Table read requires a verified live Browser connection.");
+        requireFeatureVersion(extension?.capabilityVersions, "tables", 2, "Native table read requires Browser tables v2; use ordinary snapshot until updated.");
+        const result = await bridge.call("table_read", { tabId: tab_id, ...(query ? { query } : {}),
+          maxTables: max_tables, maxRows: max_rows, maxColumns: max_columns },
+          { expectedConnectionId: connectionId, timeoutMs: 25_000 });
+        requireFeatureVersion(result, "tablesVersion", 2, "Invalid table read receipt version.");
+        if (result?.tabId !== tab_id || result.source !== "main_frame_native_accessibility" || !Array.isArray(result?.tables) || result.tables.length > max_tables ||
+            !Number.isSafeInteger(result.documentGeneration) || result.documentGeneration < 1 ||
+            result?.atTime !== true || result?.freshSnapshotRequiredForActions !== true ||
+            typeof result.frameId !== "string" || !result.frameId ||
+            result.tables.some((table:BrowserBoundary) => typeof table?.name !== "string" || table.name.length > 300 ||
+              !Array.isArray(table.rows) || table.rows.length > max_rows ||
+              table.rows.some((row:BrowserBoundary) => !Array.isArray(row?.cells) || row.cells.length > max_columns ||
+                row.cells.some((cell:BrowserBoundary) => typeof cell !== "string" || cell.length > 500) ||
+                (row.metadata != null && (!Array.isArray(row.metadata) || row.metadata.length > max_columns)))))
+          throw new Error("Invalid exact-table receipt.");
+        if (result.tables.reduce((sum:number, table:BrowserBoundary) => sum + table.rows.reduce((n:number, row:BrowserBoundary) => n + row.cells.length, 0), 0) > 300)
+          throw new Error("Native table receipt exceeded the cell budget.");
+        return jsonText(result);
+      } catch (error) { return errorResult(error); }
+    },
+    { projectAware: false },
+  );
+
+  registerTextTool(
     "equinox_browser_click",
     {
       description:
-        "Son Equinox Browser snapshot'ındaki @eN referansına Chrome Input domainiyle gerçek mouse click gönderir. left/right/middle button, bounded modifier ve press-release delay semantiğini destekler. İsteğe bağlı bounded after yalnız tek wait ve full/delta snapshot zinciri kurabilir; uzun macro çalıştırmaz. Aynı user gesture sırasında açılan tab/popup ve başlayan Chrome download kayıtlarını bounded metadata olarak döndürür.",
+        "Son Equinox Browser snapshot'ındaki @eN referansına Chrome Input domainiyle gerçek mouse click gönderir. left/right/middle button, bounded modifier ve press-release delay semantiğini destekler. İsteğe bağlı bounded after yalnız tek wait ve full/delta snapshot zinciri kurabilir; uzun macro çalıştırmaz. Returns bounded opened-tab/download metadata. For an expected single download in isolated Agent Browser, after_download waits for the exact observed ID and verifies its expected filename and file SHA-256; no replay or sequence guessing.",
       inputSchema: {
         ref: z.string().regex(/^@e\d+$/).describe("Snapshot referansı; örneğin @e3"),
         button: z.enum(["left", "right", "middle"]).default("left"),
@@ -1517,6 +1701,10 @@ export async function registerEquinoxBrowserTools({
         delay_ms: z.number().int().min(0).max(1_000).default(0)
           .describe("Mouse press ile release arasındaki bounded gecikme"),
         after: boundedAfterSchema(),
+        after_download: z.object({
+          expected_name: z.string().min(1).max(255).describe("Exact expected download basename, not a path."),
+          timeout_ms: z.number().int().min(100).max(60_000).default(30_000),
+        }).strict().optional().describe("Isolated Agent Browser only; exact observed tab, one ordinary left click, no ordinary after. Wait for one unambiguous observed ID and verify the expected complete file."),
         tab_id: optionalTabId(),
       },
       annotations: {
@@ -1527,11 +1715,16 @@ export async function registerEquinoxBrowserTools({
         openWorldHint: true,
       },
     },
-    async ({ ref, button = "left", modifiers = [], delay_ms = 0, after, tab_id }) => {
+    async ({ ref, button = "left", modifiers = [], delay_ms = 0, after, after_download, tab_id }) => {
       try {
         const afterArgs = mapBoundedAfter(after, tab_id, true);
         const richRequested = button !== "left" || modifiers.length > 0 || delay_ms > 0;
-        return await withMutationLocks(["browser:user"], async () => {
+        const downloadName = after_download ? validateDownloadBasename(after_download.expected_name) : undefined;
+        if (after_download && ((browserContextStorage.getStore() ?? "agent") !== "agent" || !Number.isSafeInteger(tab_id) ||
+            tab_id < 1 || richRequested || afterArgs))
+          throw new Error("after_download requires isolated Agent Browser, exact tab_id, one ordinary left click and no other after; no action taken.");
+        let downloadConnectionId: string | undefined;
+        const resultOutsideLock = await withMutationLocks(["browser:user"], async () => {
           await requireCapabilityVersion("actionability", 7, "Phase-aware click stale recovery için Equinox Browser actionability v7 desteği gerekiyor.");
           if (richRequested) {
             await requireCapabilityVersion(
@@ -1547,12 +1740,44 @@ export async function registerEquinoxBrowserTools({
               "Compound after requires Browser compoundAction v4; text requires v5. No action taken.",
             );
           }
-          let result = await bridge.call("click", {
-            tabId: tab_id,
-            ref,
-            ...(richRequested ? { button, modifiers, delayMs: delay_ms } : {}),
-            ...(afterArgs ? { after: afterArgs } : {}),
-          }, await compoundCallOptions(afterArgs));
+          let callOptions: BrowserBoundary = await compoundCallOptions(afterArgs);
+          if (after_download) {
+            const connectionId = rawBridge.settingsConnectionId?.("agent");
+            const extension = rawBridge.snapshot().contexts?.agent?.extension;
+            if (typeof connectionId !== "string" || !connectionId)
+              throw new Error("A live isolated Browser connection is required; no action taken.");
+            requireFeatureVersion(extension?.capabilityVersions, "click", 2, "after_download requires Browser click v2; no action taken.");
+            requireFeatureVersion(extension?.capabilityVersions, "actionability", 7, "after_download requires Browser actionability v7; no action taken.");
+            requireFeatureVersion(extension?.capabilityVersions, "downloadLifecycle", 1, "after_download requires Browser downloadLifecycle v1; no action taken.");
+            downloadConnectionId = connectionId;
+            callOptions = { expectedConnectionId: connectionId };
+          }
+          let result;
+          try {
+            result = await bridge.call("click", {
+              tabId: tab_id,
+              ref,
+              ...(richRequested ? { button, modifiers, delayMs: delay_ms } : {}),
+              ...(afterArgs ? { after: afterArgs } : {}),
+            }, callOptions);
+          } catch (error) {
+            if (!after_download) throw error;
+            // Any transport rejection after attempting the click may have
+            // occurred after dispatch. Preserve this uncertainty rather
+            // than encouraging replay, including on stream/host loss.
+            return { tabId: tab_id, ref, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
+              after: { kind: "download", ok: false, reason: "click_receipt_unavailable" },
+              next: "Inspect the exact tab and existing downloads; do not replay the click." };
+          }
+          if (after_download) {
+            if (result?.tabId !== tab_id || result?.ref !== ref || !(Number(result?.clickVersion) >= 2) ||
+                !(Number(result?.actionabilityVersion) >= 7) || typeof result?.actionDispatched !== "boolean" ||
+                typeof result?.primaryActionSucceeded !== "boolean" || typeof result?.outcomeUncertain !== "boolean")
+              return { tabId: tab_id, ref, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
+                after: { kind: "download", ok: false, reason: "click_receipt_unverified" },
+                next: "Inspect the exact tab and existing downloads; do not replay the click." };
+            return result;
+          }
           requireFeatureVersion(result, "actionabilityVersion", 7, "Phase-aware click stale recovery için Equinox Browser actionability v7 desteği gerekiyor.");
           if (richRequested) {
             requireFeatureVersion(
@@ -1565,8 +1790,14 @@ export async function registerEquinoxBrowserTools({
           if (afterArgs) {
             result = verifyCompoundAfter(result, afterArgs, tab_id);
           }
-          return jsonText(result);
+          return result;
         });
+        if (after_download && downloadConnectionId && downloadName && resultOutsideLock?.primaryActionSucceeded === true) {
+          return jsonText(await followClickDownload(resultOutsideLock, downloadName, after_download.timeout_ms ?? 30_000, downloadConnectionId));
+        }
+        if (after_download && !resultOutsideLock?.after)
+          return jsonText({ ...resultOutsideLock, after: { kind: "download", ok: false, reason: "primary_click_not_verified" } });
+        return jsonText(resultOutsideLock);
       } catch (error) {
         return errorResult(error);
       }
@@ -2802,37 +3033,7 @@ export async function registerEquinoxBrowserTools({
         if (!hasDownloadId && !(Number.isInteger(download.createdSequence) && download.createdSequence > since_sequence)) {
           throw new Error("Chrome download sequence kaydı doğrulanamadı.");
         }
-        if (download.state === "interrupted") {
-          throw new Error(`Chrome download kesildi${download.error ? ` (${download.error})` : ""}.`);
-        }
-        if (download.state !== "complete") {
-          throw new Error(`Chrome download terminal durumda değil: ${download.state || "unknown"}.`);
-        }
-        if (!SAFE_DOWNLOAD_DANGERS.has(String(download.danger || ""))) {
-          throw new Error(`Chrome download güvenli kabul edilmedi (danger=${download.danger || "unknown"}).`);
-        }
-        if (download.exists === false) {
-          throw new Error("Chrome download tamamlandı ancak dosya artık diskte bulunmuyor.");
-        }
-        const inspected = await inspectBrowserDownloadFile({
-          downloadsRoot,
-          absolutePath: download.filename,
-          expectedSize: Number.isFinite(download.fileSize) && download.fileSize >= 0
-            ? download.fileSize
-            : undefined,
-        });
-        return jsonText({
-          downloadId: download.id,
-          name: inspected.name,
-          mimeType: download.mimeType || null,
-          bytes: inspected.bytes,
-          sha256: inspected.sha256,
-          state: download.state,
-          danger: download.danger,
-          startTime: download.startTime || null,
-          endTime: download.endTime || null,
-          sourceRoot: "downloads",
-        });
+        return jsonText(await verifiedDownload(download));
       } catch (error) {
         return errorResult(error);
       }

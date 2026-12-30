@@ -89,6 +89,17 @@ This returns the primary action receipt, bounded literal rendered body-text matc
 
 Text-conditioned ordinary actions require `compoundAction:5` and `wait:4`; text after navigation requires `wait:4`, and older workers deny these new conditions before primary dispatch. Ordinary existing `dom_stable`, `network_idle`, and `semantic_ready` options remain compatible. For a separate asynchronous read, `browser_call({operation:"wait",arguments:{tab_id:123,text:"Draft saved",snapshot:"full"}})` combines the literal text wait with a same-document full snapshot, defaulting that new snapshot's `sensitive_text` to `redact` (explicit `allow` is available). This is still a read-only wait + snapshot, not a transaction. No new arbitrary execution surface is exposed.
 
+For a known download filename in the **isolated Agent Browser**, combine one ordinary click with verification of its single observed download:
+
+```json
+{"operation":"click","arguments":{"tab_id":123,"ref":"@e4","after_download":{"expected_name":"report.pdf","timeout_ms":30000}}}
+```
+
+Use the actual observed tab/ref and expected filename, never an absolute path or guessed destination. `after_download` cannot be combined with another `after`, modifier click or personal Chrome. Equinox Local sends the primary click once on the admitted isolated connection; only a single unambiguous, non-truncated download ID in that click's receipt is eligible. It then releases the mutation lock and waits for **that exact ID**, not the next download sequence event. A complete record must match the expected basename and reported byte size, be accepted as safe by Chrome, and refer to a normal single-link contained Downloads file. The SHA-256 is calculated in bounded memory through one verified open file descriptor, with before/after identity and path checks. This establishes the verified file bytes, not publisher authenticity. Chrome's download events are profile-global, so `association:"sole_observed_after_click"` means exactly that; it is not proof of causal tab ownership.
+
+The primary click receipt is retained when verification fails. Missing/multiple/truncated records, name or identity mismatch, interrupted or unsafe download, timeout, replaced connection or changed file result in a partial observation (or preserve primary action uncertainty). Use a known recorded ID with the existing standalone `download_wait` when appropriate; never replay the click because its observation failed. The new shortcut uses existing Browser click v2 and downloadLifecycle v1, with no additional Chrome permission or worker operation.
+
+
 For browsing/search-result discovery, `links` combines a fresh link-only AX projection and bounded native DOM metadata reads in one call:
 
 ```json
@@ -96,6 +107,15 @@ For browsing/search-result discovery, `links` combines a fresh link-only AX proj
 ```
 
 It reads only observed native anchor/area destinations via Chrome DOM metadata, no caller-provided selectors, getters, page scripts, or coordinates. Query applies to accessibility names/values, not CSS; the maximum is 50 links. Relative hrefs become exact destinations only if the matching frame/document's native base URL is verified, including a valid HTML base; otherwise no URL is guessed. Each row identifies its observed ref/label and child frame when relevant, with source snapshot ID and document generation. Exact clean HTTP(S) URLs are actionable destinations; non-HTTP(S), oversize, unproven relative bases and missing native anchors return no URL. Query strings, fragments, userinfo and recognized sensitive paths are omitted/masked in `urlPreview`, never represented as exact destinations. The labels use redaction and also mask known displayed credentials from their href. Redaction is conservative and heuristic, not a universal secret detector. To follow a redacted destination, use its observed ref only after checking identity/authorization; do not navigate the preview. A root-document mutation or any child-frame row (whose freshness is not covered by the root mutation counter) clears current action refs and requests fresh observation; at-time destination data remains available. Connection/document drift discards the collection. Requires `links:1`; existing snapshots remain unchanged and older workers return a capability error without guessing.
+
+For a native accessible table or grid, `table_read` is a structured alternative to reading many flat snapshot rows:
+
+```json
+{"operation":"table_read","arguments":{"tab_id":123,"query":"Sales","max_tables":2,"max_rows":30,"max_columns":12}}
+```
+
+It reads the exact tab's **main-frame native accessibility tree** once and follows the native table/grid → row → cell hierarchy. Query matches the table's safely observed accessibility name rather than a selector or arbitrary cell content; unnamed tables are included without a query. It preserves observed column/row-header roles and native indices/spans when present, stops at nested-table boundaries (nested tables can appear as separate results), and does not invent missing cells. Up to three tables, 50 rows/table, 16 columns/row, 300 cells total, and bounded cell text are returned; limits and incomplete/truncated observations are explicit. This is at-time observed accessibility data, not the complete server-side table or a promise of rows outside a virtualized view. No page scripts, automatic scrolling, hidden DOM scraping, or data-changing actions run. URL and contextual credential redaction is applied, including conservative masking of data beneath observed credential headers. Redaction is heuristic. Results are not action refs; take a fresh snapshot before interacting. Native editable/protected AX regions, including their descendants and nested tables, are omitted; incomplete observations are explicit and table names may be suppressed when their subtree cannot be safely verified. Requires Browser `tables:2`; older workers can continue using ordinary snapshots.
+
 
 
 To inspect a screenshot visually in the same tool call:

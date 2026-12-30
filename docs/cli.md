@@ -78,6 +78,31 @@ Use enough unchanged context for each `before` string to match exactly once. Pro
 
 This narrow operation edits existing UTF-8 ordinary files only (8 files, 12 hunks/file, 128 KiB hunk text, 256 KiB/file and 1 MiB aggregate file bounds). On Windows, this checked replacement currently refuses before opening a file because its security metadata preservation is not yet verified. It preserves a UTF-8 BOM and uniform LF or CRLF line endings. It rejects mixed line endings, binary files, symlinks, hard links, special permission bits, protected paths, ambiguous or overlapping matches, and missing files. It is not a general file creation, deletion, move, document editor, or arbitrary command endpoint. Existing project permission, Emergency Stop and project mutation locks apply. Atomic replacement preserves ordinary POSIX mode and owner/group, refuses ACLs, file flags and unrecognized extended attributes, and only accepts the macOS provenance attribute when its opaque bytes are identical on the original, private temporary file and published replacement. A parent with ACLs/flags is refused before staging. Stable descriptor and path metadata checks (including size, mtime and ctime) accompany SHA checks, and the published hash is re-read; detected post-publication differences are uncertain. All files are validated before writes, but publication is atomic per file, not an OS-level atomic compare-and-swap against unrelated external writers or a cross-file transaction. Inspect the patch's own `ok`, `status` and `filesChanged`: a preflight rejection changes nothing, while a partial or uncertain receipt identifies confirmed changes and a failed path. Never replay an uncertain write blindly.
 
+### Minimal completed command receipts
+
+For a short command where the known project/cwd and retained output or comparison hash are not needed, optionally use `detail:"minimal"` with `runtime.terminal_exec`. It returns the untruncated stdout and nonempty stderr of a confirmed completed exit-0 command, with explicit completion, exit code and duration. This is an opt-in presentation only, not a different execution or retention path. Truncated, retained, promoted, nonzero, signaled, comparison/hash-based, or uncertain/lifecycle-error results use the existing compact receipt and preserve recovery identity, exit/error evidence and cursor/truncation metadata. The existing compact default and full detail are unchanged; request compact/full when you need a whole-output hash or explicit project metadata. In a batch, use compact for `if_result_hash` comparisons: a minimal receipt omits `outputHash`, so its generic result hash can vary with the duration even when stdout matches.
+
+### Start a PTY and send explicit initial input
+
+Use `terminal_start` with optional `initial_input` when starting an interactive stdin-driven command and then answering it. This can replace a separate initial `terminal_write` round trip. On macOS this requires explicit `clean_shell:true`: the selected zsh/bash skips user startup files/hooks and history persistence, and an internal randomized clean-shell prompt must be observed before any requested input is sent. The unchanged normal login shell remains the default when initial input is omitted. A clean shell keeps the generic runtime environment but may not have login-profile PATH additions or customizations. Windows uses the existing controlled PowerShell gate after its owned Job Object and inner readiness marker; physical Windows acceptance is separate.
+
+```json
+{
+  "project": "my-project",
+  "shell": "zsh",
+  "initial_input": {
+    "clean_shell": true,
+    "data": "printf 'START\\n'; IFS= read -r word; printf 'RESULT:%s\\n' \"$word\"",
+    "key": "enter"
+  },
+  "after": {"wait_ms": 1500, "settle_ms": 250}
+}
+```
+
+Send the next literal answer using the returned exact session ID and, if needed, the observation's `nextCursor`. No Enter/newline is inferred; use an explicit key or literal characters in data. The Mac readiness wait is bounded by optional `ready_wait_ms` (default 2,000 ms); if the signal is not observed, the started session is returned and initial input is not sent. The internal prompt marker is never user input or a hidden shell command. Normal concurrent writes cannot target the session while its initial input admission is pending; Emergency Stop is rechecked immediately before each input dispatch.
+
+Check both `startSucceeded` and `initialInput.status`. `sent` means the requested PTY writes returned (not proof the command completed), `not_sent` means no requested input was dispatched, `partial` identifies known accepted data/key portions, and `uncertain` means a transport write may have occurred. A failure after start does not destroy the session identity or justify starting again. A failed `after` read does not undo input; read the same terminal rather than replaying it. Standalone `terminal_write` also reports explicit partial/uncertain receipts. Stop the exact session when finished.
+
 ## Tasks & Chat
 
 Finish/cancel operations return compact lifecycle receipts. Read the task or request `view: "full"` through the generic runtime capability for preserved history.

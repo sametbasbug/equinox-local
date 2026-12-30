@@ -118,9 +118,12 @@ export function normalizeInvocationOutcome(result, operation, input) {
             // later prepublication failure is not a whole-operation failure.
             info = { state: "partial", ...(typeof payload.next === "string" && payload.next.trim() ? {} : { next: "Inspect the changed file receipts and failed path; do not repeat the whole patch." }) };
         }
+        else if (pty && payload.status === "partial" && (payload.startSucceeded === true || payload.input?.status === "partial")) {
+            info = { state: "partial", ...(typeof payload.next === "string" && payload.next.trim() ? {} : { next: "Inspect the existing PTY session; do not replay partially accepted input or start." }) };
+        }
         else if (payload.status === "ambiguous" || payload.status === "uncertain")
             info = { state: "uncertain",
-                ...((terminal || processStart || operation === "files.apply_patch") && typeof payload.next === "string" && payload.next.trim() ? {} : { next: "Verify the existing result before repeating any mutation." }) };
+                ...((terminal || processStart || pty || operation === "files.apply_patch") && typeof payload.next === "string" && payload.next.trim() ? {} : { next: "Verify the existing result before repeating any mutation." }) };
         else if (pty && payload.after?.ok === false && (payload.writeSucceeded === true || payload.startSucceeded === true))
             info = { state: "partial", ...(typeof payload.after.next === "string" && payload.after.next.trim() ? {} : { next: "The action succeeded; read the existing session, do not replay the action." }) };
         else if (terminal && payload.completed === false && payload.ok !== false)

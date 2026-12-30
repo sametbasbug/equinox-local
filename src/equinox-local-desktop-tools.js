@@ -187,6 +187,25 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
     const windowsCompactObservations = new Set(["inspect_ui", "search", "list_windows", "get_property"]);
     const exactWindowsHandle = (value) => typeof value === "string" && /^(?:0x[0-9a-f]{1,16}|[1-9][0-9]{0,18})$/iu.test(value);
     const exactWindowsTarget = (args) => exactWindowsHandle(args.window) && args.app === undefined && args.pid === undefined;
+    const windowsAcquireSchema = z.object({
+        target_title: z.string().min(1).max(300).refine(value => Boolean(value.trim()) && !/\p{Cc}/u.test(value)).optional(),
+        window: z.string().refine(exactWindowsHandle, "Provide the exact observed HWND.").optional(),
+        depth: z.number().int().min(1).max(50).optional(),
+        interactive: z.boolean().optional(),
+        hide_disabled: z.boolean().optional(),
+        hide_offscreen: z.boolean().optional(),
+        max_chars: z.number().int().min(1000).max(100_000).optional(),
+    }).strict().refine(value => !(value.target_title !== undefined && value.window !== undefined), "Choose either the exact title or HWND, not both.");
+    // Pinned winapp v0.9.0 emits HWND as JSON long, not a string. Never
+    // silently round an unsafe native number into a different target.
+    const nativeHwnd = (value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : null;
+    const exactHwndNumber = (value) => { try {
+        const n = BigInt(value);
+        return n > 0n && n <= BigInt(Number.MAX_SAFE_INTEGER) ? n.toString() : null;
+    }
+    catch {
+        return null;
+    } };
     const exactMacTarget = (args) => Number.isSafeInteger(args.pid) && Number(args.pid) >= 1 && Number(args.pid) <= 2147483647 &&
         Number.isSafeInteger(args.window_id) && Number(args.window_id) >= 1 && Number(args.window_id) <= 4294967295 &&
         args.app === undefined && args.window_title === undefined && args.window_index === undefined ?
@@ -349,13 +368,13 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         threshold_percent: z.number().min(0).max(100).default(0.2),
         capture_focus: z.literal("background").default("background"),
     }).strict();
-    function assertNativeCaptureAllowed(operation) {
+    function assertDesktopAdmission(operation) {
         if (!agentAccess.desktop)
             throw new Error("Desktop automation access is disabled in Control Center.");
         assertMutationAllowed(operation);
     }
     async function invokeInstalledWindowCapture(args, timeout, operation) {
-        assertNativeCaptureAllowed(operation);
+        assertDesktopAdmission(operation);
         // The helper is bundled and signed with the same installed desktop
         // package. No caller-supplied executable, TCC request or screen fallback.
         if (process.platform !== "darwin" || process.env.EQUINOX_LOCAL_DESKTOP_OWNER !== "1")
@@ -372,7 +391,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         // The desktop lock can queue and the installed-helper identity check
         // awaits filesystem reads. Revalidate current admission immediately
         // before spawn, without another await or permission request.
-        assertNativeCaptureAllowed(operation);
+        assertDesktopAdmission(operation);
         try {
             return (await execFile(helper, args, { timeout, maxBuffer: 64 * 1024, env: { ...env, PATH: "/usr/bin:/bin" } })).stdout;
         }
@@ -400,7 +419,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         resolution_cap: z.number().int().min(320).max(1440).default(960),
     }).strict().refine(value => (value.window_id !== undefined) !== (value.target_title !== undefined), "Pixel-only capture requires one exact window_id or target_title.");
     async function captureExactStill(input) {
-        assertNativeCaptureAllowed("desktop.see");
+        assertDesktopAdmission("desktop.see");
         const pid = Number(input.app_target.slice(4));
         await assertDesktopScreenshotRoot(desktopScreenshotRoot);
         const directory = path.join(desktopScreenshotRoot, `capture-${Date.now()}-${randomUUID()}`);
@@ -609,9 +628,15 @@ Managed capture: ${file}
         if (!isPeekaboo && windowsCompactObservations.has(tool.name)) {
             const schema = result.inputSchema, properties = (schema.properties ?? {});
             result = { ...result, description: result.description + " Compact JSON is lossless and omits pretty-print whitespace; view:full retains formatted JSON." +
-                    (tool.name === "inspect_ui" ? " Set include_screenshot:true with only an exact HWND target to also receive the background window image in this call (no implicit focus)." : ""),
+                    (tool.name === "inspect_ui" ? " Set include_screenshot:true with only an exact HWND target to also receive the native background image in this call (no implicit focus; it may composite owned dialogs)." : ""),
                 inputSchema: { ...schema, properties: { ...properties, view: { type: "string", enum: ["compact", "full"], default: "compact" },
-                        ...(tool.name === "inspect_ui" ? { include_screenshot: { type: "boolean", default: false, description: "Also observe the same exact HWND via a background screenshot; omit selector/ancestors. Tree and pixels are separate observations, not an atomic snapshot." } } : {}) } } };
+                        ...(tool.name === "inspect_ui" ? { include_screenshot: { type: "boolean", default: false, description: "Also request a background screenshot for this HWND; native capture can composite owned dialogs. Omit selector/ancestors. Tree and pixels are separate observations, not an atomic snapshot." } } : {}) } } };
+        }
+        if (!isPeekaboo && tool.name === "list_windows") {
+            const schema = result.inputSchema, properties = (schema.properties ?? {});
+            const { $schema: _, ...definition } = z.toJSONSchema(windowsAcquireSchema, { io: "input" });
+            result = { ...result, description: result.description + " With exact pid, optional after:true acquires the first bounded UIA tree only for one unique native-visible same-PID window. after.target_title or after.window can select one exact row. No foreground/largest-window guessing, no launch, no owned-frame substitution. The native owner inventory is rechecked after observation.",
+                inputSchema: { ...schema, properties: { ...properties, after: { oneOf: [{ const: true, type: "boolean" }, definition] } } } };
         }
         if (!isPeekaboo && windowsFollowupOperations.has(tool.name)) {
             const schema = result.inputSchema, properties = (schema.properties ?? {});
@@ -816,8 +841,95 @@ Managed capture: ${file}
         }
         return combined;
     }
+    function parseWindowsInventory(result) {
+        if (result.isError === true || result.content?.length !== 1 || result.content[0]?.type !== "text")
+            return null;
+        try {
+            const parsed = JSON.parse(result.content[0].text ?? "");
+            if (!Array.isArray(parsed) || parsed.length > 5000)
+                return null;
+            const rows = [];
+            const handles = new Set();
+            for (const row of parsed) {
+                const hwnd = nativeHwnd(row?.hwnd);
+                if (!hwnd || handles.has(hwnd) || !Number.isSafeInteger(row?.processId) || row.processId < 1 || row.processId > 2147483647 ||
+                    !Number.isSafeInteger(row.width) || !Number.isSafeInteger(row.height) || row.width < 0 || row.height < 0 ||
+                    (row.title !== undefined && row.title !== null && typeof row.title !== "string"))
+                    return null;
+                handles.add(hwnd);
+                rows.push({ hwnd, pid: row.processId, title: row.title ?? null, width: row.width, height: row.height });
+            }
+            return rows;
+        }
+        catch {
+            return null;
+        }
+    }
+    function chooseWindowsAcquisition(rows, pid, after) {
+        // A hosted ApplicationFrameHost row can be returned for the requested
+        // packaged-app PID. That is useful inventory but not same-PID ownership;
+        // do not silently select it or a subset of a mixed-owner inventory.
+        if (!rows || rows.some(row => row.pid !== pid))
+            return null;
+        const exact = after.window === undefined ? undefined : exactHwndNumber(after.window);
+        if (after.window !== undefined && !exact)
+            return null;
+        const matches = rows.filter(row => row.width > 0 && row.height > 0 &&
+            (after.target_title === undefined || row.title === after.target_title) &&
+            (exact === undefined || row.hwnd === exact));
+        return matches.length === 1 ? matches[0] : null;
+    }
+    async function observeWindowsAcquisition(primary, args, after, view) {
+        const pid = Number(args.pid);
+        const unavailable = (reason) => ({
+            isError: true, content: [{ type: "text", text: "No verified exact-HWND acquisition: " + reason + " Choose an explicit exact target from the inventory; no action was taken.\n" + boundedObservationText(extractTextContent(primary), 6000) }],
+        });
+        const row = chooseWindowsAcquisition(parseWindowsInventory(primary), pid, after);
+        if (!row)
+            return unavailable("A unique native-visible same-PID window was not established.");
+        const workflow = typeof args.workflow_id === "string" ? { workflow_id: args.workflow_id } : {};
+        try {
+            assertDesktopAdmission("desktop.inspect_ui");
+            const observation = normalizeChromeToolResult(await callDesktop("inspect_ui", {
+                window: row.hwnd, ...workflow, depth: after.depth ?? 6, interactive: after.interactive ?? true,
+                ...(after.hide_disabled !== undefined ? { hide_disabled: after.hide_disabled } : {}),
+                ...(after.hide_offscreen !== undefined ? { hide_offscreen: after.hide_offscreen } : {}),
+            }));
+            if (observation.isError === true)
+                return unavailable("Native exact-window UIA read was unavailable.");
+            const treeText = extractTextContent(observation);
+            let tree;
+            try {
+                tree = JSON.parse(treeText);
+            }
+            catch {
+                return unavailable("Native inspection did not provide a recognized window tree.");
+            }
+            const treeWindows = tree && typeof tree === "object" && !Array.isArray(tree) ? tree.windows : null;
+            if (!Array.isArray(treeWindows) || treeWindows.length !== 1 || nativeHwnd(treeWindows[0]?.hwnd) !== row.hwnd ||
+                (typeof treeWindows[0]?.title === "string" && treeWindows[0].title.length ? treeWindows[0].title : null) !== row.title ||
+                !Array.isArray(treeWindows[0]?.elements) || treeWindows[0].elements.length === 0)
+                return unavailable("The inspection did not identify one nonempty tree for the selected exact HWND.");
+            // The native exact-HWND inspector resolves owner at dispatch, but its
+            // tree JSON has HWND only. Confirm the same-PID visible selection and
+            // title again, and withhold a changed or unverifiable tree. This is
+            // read-only observed identity, not atomic/process-generation authority.
+            assertDesktopAdmission("desktop.list_windows");
+            const confirmation = normalizeChromeToolResult(await callDesktop("list_windows", { pid, ...workflow }));
+            const confirmed = chooseWindowsAcquisition(parseWindowsInventory(confirmation), pid, after);
+            if (!confirmed || confirmed.hwnd !== row.hwnd || confirmed.title !== row.title)
+                return unavailable("The exact HWND, title or owner inventory changed during observation.");
+            assertDesktopAdmission("desktop.list_windows");
+            const evidence = view === "full" ? treeText : JSON.stringify(tree);
+            return { content: [{ type: "text", text: `Exact target: PID:${pid}, window="${row.hwnd}". Native visible owner inventory matched before and after this separate UIA observation; not an atomic snapshot or new input authority. Use exact selectors with this HWND.\n` +
+                            boundedObservationText(evidence, after.max_chars ?? 16_000) }] };
+        }
+        catch (error) {
+            return unavailable((error instanceof Error ? error.message : String(error)).slice(0, 1000));
+        }
+    }
     async function appendWindowsScreenshot(primary, window, workflowId) {
-        const note = "Background screenshot of the same exact HWND, observed separately; pixels may be stale.";
+        const note = "Background screenshot requested for the same HWND, observed separately. Native capture may composite owned windows; see scope receipt. Pixels may be stale.";
         let content = [...(primary.content ?? [])];
         try {
             const screenshot = normalizeChromeToolResult(await callDesktop("screenshot", {
@@ -995,6 +1107,16 @@ Managed capture: ${file}
                             throw new Error("Windows include_screenshot requires only an exact HWND target, without selector or ancestors.");
                     }
                 }
+                let windowsAcquire;
+                if (!isPeekaboo && operation === "list_windows" && Object.hasOwn(args, "after")) {
+                    if (!Number.isSafeInteger(args.pid) || Number(args.pid) < 1 || Number(args.pid) > 2147483647 ||
+                        args.app !== undefined || args.window !== undefined || args.show_hidden === true)
+                        throw new Error("Windows list_windows after requires an exact numeric PID and visible inventory; omit app/window aliases and show_hidden.");
+                    windowsAcquire = windowsAcquireSchema.parse(args.after === true ? {} : args.after);
+                    if (windowsAcquire.window !== undefined && !exactHwndNumber(windowsAcquire.window))
+                        throw new Error("Exact HWND exceeds safe native numeric identity.");
+                    delete args.after;
+                }
                 let appAfter;
                 if (isPeekaboo && operation === "app" && Object.hasOwn(args, "after")) {
                     if (args.action !== "launch" || args.waitForWindow === false || args.all === true ||
@@ -1067,6 +1189,8 @@ Managed capture: ${file}
                         if (focusReceipt.isError === true || !/^\[ok\] Focused window /u.test(extractTextContent(focusReceipt)))
                             return { ...focusReceipt, isError: true, structuredContent: { text: extractTextContent(focusReceipt) + "\n\nExact window focus was not confirmed; capture was not taken. Do not blindly retry the focus." }, content: [...(focusReceipt.content ?? []), { type: "text", text: "Exact window focus was not confirmed; capture was not taken. Do not blindly retry the focus." }] };
                     }
+                    if (windowsAcquire)
+                        assertDesktopAdmission("desktop.list_windows");
                     let normalized;
                     try {
                         normalized = normalizeChromeToolResult(await callDesktop(operation, args));
@@ -1094,6 +1218,8 @@ Managed capture: ${file}
                             normalized = { ...normalized, content: [...(normalized.content ?? []), { type: "text", text: "Launch receipt retained. First AX observation could not be packaged; launch was not replayed." }] };
                         }
                     }
+                    if (windowsAcquire)
+                        return observeWindowsAcquisition(normalized, args, windowsAcquire, windowsView);
                     if (!isPeekaboo && windowsCompactObservations.has(operation) && windowsView === "compact")
                         normalized = compactDesktopJson(normalized);
                     if (!isPeekaboo && windowsIncludeScreenshot && normalized.isError !== true && exactWindowsHandle(args.window))

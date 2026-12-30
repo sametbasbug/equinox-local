@@ -19,7 +19,7 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         expected_revision: z.number().int().min(1).optional().describe("Required for delta: checkpointRevision from the current task read. Rejects stale edits."),
     };
     const jsonResult = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
-    const viewSchema = z.enum(["full", "context"]).default("full").describe("Context view includes maintained summary, at least five recent completed items and all work not yet covered by the summary; full requests every detail, with explicit section pagination for oversized capsules.");
+    const viewSchema = z.enum(["full", "context", "receipt"]).default("full").describe("Receipt is status/control state for a known task, not resume context. Context includes maintained summary, at least five recent completed items and all uncovered work. Full requests every detail; section pages oversized history.");
     const projectView = (value, view = "full") => {
         if (!value || typeof value !== "object" || Array.isArray(value))
             return value;
@@ -67,7 +67,7 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
             completedCount: Array.isArray(completed) ? completed.length : 0,
             nextCount: Array.isArray(next) ? next.length : 0,
             referencesCount: Array.isArray(references) ? references.length : 0,
-            view: "receipt", historyHint: "Use task_read for the stored working context and full history." };
+            view: "receipt", historyHint: "Use task_read(view=context) to resume; view=full for stored history." };
     };
     // Keep continuation identity before potentially large task history so
     // the caller can verify the new revision even when a client clips text.
@@ -129,13 +129,18 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
         }
     }, { capabilityDomain: "runtime" });
     registerRawTool("task_read", {
-        description: "Read a durable Task Capsule. Context view includes the maintained working summary, current next steps, human input, references, recent completed work and bounded recovery evidence for active tasks. Use full for all stored details.",
+        description: "Read a durable Task Capsule. Use context when resuming (working summary, next steps, human input, references, recent completed work and bounded active-task recovery evidence). Use receipt only to poll a known task's status, revisions, and control state without history or recovery scans. Full requests all stored details.",
         inputSchema: { task_id: taskIdSchema, view: viewSchema, section: z.enum(["completed", "next", "references"]).optional().describe("Page one exact stored section, including older history."), offset: z.number().int().min(0).max(128).default(0), limit: z.number().int().min(1).max(16).default(16) },
         annotations: { title: "Read task checkpoint", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async ({ task_id, view, section, offset, limit }) => {
         const value = await store.read(task_id);
         if (section)
             return jsonResult(sectionView(value, section, offset, limit));
+        // Reuse the saved checkpoint receipt projection for status polling;
+        // it retains current continuation, plan, goal, steering and human
+        // evidence without implying that the omitted working context is known.
+        if (view === "receipt")
+            return jsonResult(checkpointView(value, "receipt"));
         const projected = projectView(value, view);
         if (view === "context" && value && typeof value === "object" && value.status === "active" && recoverySummary) {
             try {
