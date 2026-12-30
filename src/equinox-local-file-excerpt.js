@@ -214,20 +214,29 @@ export async function readProjectFileExcerpts(input, options) {
     }
     // Recheck all contributed paths and scope before delivery. This uses the
     // admitted project policy, not a separate live permission authority.
-    const invalidated = new Set();
+    const invalidatedSnapshots = new Set(), invalidatedPaths = new Set();
     for (const relative of new Set(rows.filter(row => row.ok && row.path).map(row => row.path))) {
         const snapshot = byPath.get(relative);
+        if (snapshot && invalidatedSnapshots.has(snapshot))
+            continue;
         try {
             if (!snapshot)
                 throw new Error("Missing snapshot.");
             await verifySnapshot(relative, snapshot, options);
         }
         catch {
-            invalidated.add(relative);
+            // Different relative spellings can share a canonical snapshot. If any
+            // spelling loses access or changes, all rows from that snapshot are
+            // unverified; do not retain a stale row checked earlier under an alias.
+            if (snapshot)
+                invalidatedSnapshots.add(snapshot);
+            else
+                invalidatedPaths.add(relative);
         }
     }
     for (const [index, row] of rows.entries()) {
-        if (row.ok && row.path && invalidated.has(row.path)) {
+        const snapshot = row.path ? byPath.get(row.path) : undefined;
+        if (row.ok && row.path && (invalidatedPaths.has(row.path) || (snapshot && invalidatedSnapshots.has(snapshot)))) {
             rows[index] = { index, ok: false, reason: "changed_before_delivery" };
         }
     }

@@ -620,7 +620,26 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
                     const excerpt = domain === "files" && operation === "file_excerpt" && Boolean(readFileExcerpt);
                     await authorizeBatchItem?.(domain, operation, item.arguments, excerpt);
                     if (domain === "files" && operation === "file_excerpt" && readFileExcerpt) {
-                        const value = await readFileExcerpt(excerptSchema.parse(item.arguments));
+                        const request = excerptSchema.parse(item.arguments);
+                        const value = await readFileExcerpt(request);
+                        if (request.ranges) {
+                            let receipt;
+                            try {
+                                receipt = JSON.parse(value);
+                            }
+                            catch { /* Preserve the original unverified receipt below. */ }
+                            if (receipt?.complete !== true) {
+                                // A partial or unavailable range is not a successful
+                                // unchanged receipt. Preserve valid subranges and explicit
+                                // failures (including batch_result recovery if truncated).
+                                originals.set(index, value);
+                                const preview = previewOutput(value, cap);
+                                const partial = Array.isArray(receipt?.ranges) && receipt.ranges.some(row => row?.ok === true);
+                                rows[index] = { ...base, ok: false, outcome: partial ? "partial" : "reported_failure", output: preview.value,
+                                    ...(preview.omittedChars ? { truncated: true, omittedChars: preview.omittedChars } : {}) };
+                                continue;
+                            }
+                        }
                         rows[index] = { ...base, ok: true, ...projectResult(index, value) };
                         continue;
                     }
