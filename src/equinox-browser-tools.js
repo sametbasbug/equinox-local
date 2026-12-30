@@ -1686,7 +1686,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
         }
     }, { projectAware: false });
     registerTextTool("equinox_browser_form_fill", {
-        description: "Prepare 1–10 already observed form fields on one exact current snapshot: fill, select (option value/label) or native checkbox/radio check. No submit/click/key/JS. Verify the final snapshot; stop on target changes or uncertain outcomes, never replay the batch. Requires Equinox Browser formFill v1.",
+        description: "Prepare 1–10 already observed form fields on one exact current snapshot: fill, select (option value/label) or native checkbox/radio check. No submit/click/key/JS. Verify the final snapshot; stop on target changes or uncertain outcomes, never replay the batch. Requires Equinox Browser formFill v2 (per-field Local admission).",
         inputSchema: {
             tab_id: z.number().int().positive().describe("Exact observed tab ID"),
             snapshot_id: z.string().min(1).max(240).describe("Current snapshot.id (do not use an older snapshot)"),
@@ -1711,7 +1711,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                 const extension = rawBridge.snapshot().contexts?.[context]?.extension;
                 if (typeof connectionId !== "string" || !connectionId)
                     throw new Error("form_fill requires a verified live Browser connection; no action taken.");
-                requireFeatureVersion(extension?.capabilityVersions, "formFill", 1, "form_fill requires Equinox Browser formFill v1. No action taken. Use individual fill/select/check with current refs until the extension updates.");
+                requireFeatureVersion(extension?.capabilityVersions, "formFill", 2, "form_fill requires Equinox Browser formFill v2 (per-field Local admission). No action taken. Use individual fill/select/check with current refs until the extension updates.");
                 if (!formAdmission)
                     throw new Error("Form step admission is unavailable; no action taken.");
                 const admission = formAdmission.begin({ context, connectionId, tabId: tab_id, snapshotId: snapshot_id,
@@ -1720,7 +1720,7 @@ export async function registerEquinoxBrowserTools({ registerTextTool, registerRa
                     const result = await bridge.call("form_fill", {
                         tabId: tab_id, snapshotId: snapshot_id, documentGeneration: document_generation, steps, admissionToken: admission.token,
                     }, { expectedConnectionId: connectionId, timeoutMs: 60_000 });
-                    requireFeatureVersion(result, "formFillVersion", 1, "Unexpected form_fill receipt version.");
+                    requireFeatureVersion(result, "formFillVersion", 2, "Unexpected form_fill receipt version.");
                     if (result?.tabId !== tab_id || result?.sourceSnapshotId !== snapshot_id || result?.sourceDocumentGeneration !== document_generation ||
                         result?.requested !== steps.length || !Array.isArray(result?.steps) || result.steps.length !== steps.length ||
                         (result.after?.snapshot && result.after.snapshot?.tab?.id !== tab_id))
