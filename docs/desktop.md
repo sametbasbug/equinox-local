@@ -20,6 +20,25 @@ screenshot for layout, visible overlays or unavailable semantic evidence.
 | Combined read | `see` includes a semantic snapshot | `inspect_ui` with `include_screenshot:true` (exact HWND, no selector/ancestors) |
 | Post-action read | `after:true` on supported exact-target operations | `after:true` on supported exact-HWND operations |
 
+On macOS, acquire a running app and its first semantic observation in one
+agent call:
+
+```json
+{"operation":"app","arguments":{"action":"launch","name":"PID:<id>","waitUntilReady":true,"after":true}}
+```
+
+The native launch/readiness operation keeps its existing foreground and
+permission rules; `after` requests window readiness and a bounded fresh
+AX tree only after a successful exact-PID launch receipt. The gateway
+uses a fresh complete inventory and selects exactly one on-screen
+semantic window. For multiple windows, use
+`"after":{"target_title":"Exact window title"}`; if no unique window is
+confirmed, the launch receipt and available inventory are retained. No
+additional launch, focus or screenshot is attempted. A cold launch that
+can activate an app still requires the native explicit foreground
+admission. Local paths and file URIs in `openTargets` are subject to
+the existing agent file access policy.
+
 For example, after an explicit macOS exact-window inspection:
 
 ```json

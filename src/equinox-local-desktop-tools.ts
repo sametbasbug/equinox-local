@@ -315,6 +315,28 @@ export function registerDesktopGatewayTools({
     return authorizeExplicitPath(target,{output:true});
   }
   async function authorizeDesktopFileArguments(operation:string,args:Record<string,unknown>){
+    if(isPeekaboo&&operation==="app"&&["launch","open"].includes(String(args.action))&&Array.isArray(args.openTargets)){
+      const targets:string[]=[];
+      for(const value of args.openTargets){
+        if(typeof value!=="string"||!value.trim())throw new Error("Desktop open target must be a nonempty URL or file path.");
+        const target=value.trim();
+        if(/^file:/iu.test(target))targets.push(await authorizeExplicitPath(fileURLToPath(target)));
+        else if(/^[a-z][a-z0-9+.-]*:/iu.test(target)){
+          // Only keep a URL the gateway can also parse as a URL; otherwise
+          // the native engine might interpret it as a filesystem path.
+          try{if(!new URL(target).protocol)throw new Error();}
+          catch{throw new Error("Invalid desktop open URL. Use an explicit authorized file path or valid URL.");}
+          targets.push(target);
+        }else{
+          // Peekaboo interprets every non-URL open target as a local path.
+          // Avoid ambiguous named-user tilde expansion in the native engine.
+          if(target.startsWith("~")&&target!=="~"&&!target.startsWith("~/"))
+            throw new Error("Use an explicit file path instead of a named-user tilde path.");
+          targets.push(await authorizeExplicitPath(target));
+        }
+      }
+      args.openTargets=targets;
+    }
     if(isPeekaboo&&operation==="clipboard"&&typeof args.file_path==="string"){
       args.file_path=await authorizeExplicitPath(args.file_path,{output:args.action==="save"});
     }
@@ -523,6 +545,14 @@ export function registerDesktopGatewayTools({
     }else if(value.roi!==undefined)ctx.addIssue({code:"custom",message:"ROI is only valid with region observation."});
   });
   type Followup = ReturnType<typeof afterSchema.parse>;
+  const appAfterSchema=z.object({
+    target_title:z.string().min(1).max(300).refine(title=>Boolean(title.trim())&&!/[\r\n"]/u.test(title)).optional(),
+    max_depth:z.number().int().min(1).max(50).optional(),
+    max_elements:z.number().int().min(1).max(5000).optional(),
+    max_children:z.number().int().min(1).max(2000).optional(),
+  }).strict();
+  type AppAfter=ReturnType<typeof appAfterSchema.parse>;
+
   const describeTool = (tool:DesktopTool):DesktopOperation => {
     let result=publicDesktopTool(tool);
     const field=outputField(tool.name);
@@ -531,6 +561,12 @@ export function registerDesktopGatewayTools({
       const properties=(schema.properties??{}) as Record<string,Record<string,unknown>>;
       if(properties[field])result={...result,description:result.description+" Omit the output path for a managed temporary Workspace capture (one-hour retention); use an explicit path outside desktop-screenshots to keep it.",
         inputSchema:{...schema,properties:{...properties,[field]:{...properties[field],description:"Optional explicit durable output path outside desktop-screenshots. Omit for an automatic Workspace capture eligible for cleanup after one hour."}}}};
+    }
+    if(isPeekaboo&&tool.name==="app"){
+      const schema=result.inputSchema,properties=(schema.properties??{}) as Record<string,unknown>;
+      const {$schema:_,...definition}=z.toJSONSchema(appAfterSchema,{io:"input"});
+      result={...result,description:result.description+" Optional after:true for launch waits for a window and returns its first bounded fresh AX tree if one on-screen semantic window is uniquely resolved. after.target_title selects one exact title; ambiguity returns the launch receipt and inventory. No extra focus, screenshot or replay.",
+        inputSchema:{...schema,properties:{...properties,after:{oneOf:[{const:true,type:"boolean"},definition]}}}};
     }
     if(isPeekaboo&&tool.name==="window")result={...result,description:result.description+" A pixels_only/no_matching_accessibility_window row is not proof of visible or actionable UI, even if the native inventory says ON-SCREEN. For a hidden app, explicitly reopen it before refreshing the inventory. Use the app bundle ID or PID if its display name is unavailable."};
     if(isPeekaboo&&(tool.name==="see"||tool.name==="inspect_ui")){
@@ -617,6 +653,70 @@ export function registerDesktopGatewayTools({
       return { domain: "desktop", ...describeTool(tool) };
     },
   });
+
+  async function observeLaunchedApp(primary:DesktopMcpResult,after:AppAfter,args:Record<string,unknown>):Promise<DesktopMcpResult>{
+    const original=extractTextContent(primary);
+    const {structuredContent:_,content:oldContent,...primaryMetadata}=primary;
+    const append=(note:string,observation?:DesktopMcpResult):DesktopMcpResult=>({
+      ...primaryMetadata,content:[...(oldContent??[{type:"text",text:original}]),{type:"text",text:note},...(observation?.content??[])],
+      ...(observation?._meta?{_meta:{...(typeof primaryMetadata._meta==="object"&&primaryMetadata._meta?primaryMetadata._meta:{}),followupObservation:observation._meta}}:{}),
+    });
+    const unavailable=(reason:string)=>append("First AX observation unavailable: "+reason+" Launch was not replayed.");
+    // Match only the engine's pinned successful launch/readiness receipt
+    // forms, never an ambiguous/missing PID or arbitrary foreground app.
+    const receipt=original.match(/^\[ok\] ([^\r\n]+) was already running \(PID: ([1-9]\d{0,9})\); no launch was needed \([^\r\n]+\)$/u)??
+      original.match(/^\[ok\] Launched ([^\r\n]+) \(PID: ([1-9]\d{0,9})\) in [^\r\n]+$/u);
+    const pid=Number(receipt?.[2]);
+    if(primary.isError===true||!receipt||!Number.isSafeInteger(pid)||pid>2147483647)
+      return unavailable("An exact successful launch PID was not confirmed. Observe the intended app separately.");
+    if(typeof args.name==="string"&&/^PID:/u.test(args.name)&&args.name!=="PID:"+pid)
+      return unavailable("The launch receipt PID conflicts with the requested PID.");
+    const appName=receipt[1]!;
+    const meta=typeof primary._meta==="object"&&primary._meta?primary._meta as Record<string,unknown>:{};
+    if((typeof meta.process_id==="number"&&meta.process_id!==pid)||(typeof meta.app_name==="string"&&meta.app_name!==appName)||
+        (typeof args.bundleId==="string"&&typeof meta.bundle_id==="string"&&meta.bundle_id!==args.bundleId))
+      return unavailable("The launch receipt conflicts with native application identity metadata.");
+    try{
+      const inventory=normalizeChromeToolResult(await bridge.callTool("window",{action:"list",app:"PID:"+pid}));
+      const raw=extractTextContent(inventory),header=raw.split("\n")[0]??"";
+      const identity=header.match(/^\[ok\] Found [1-9]\d* windows? for (.+) - PID: ([1-9]\d{0,9})$/u);
+      const bundle=typeof args.bundleId==="string"?args.bundleId:typeof meta.bundle_id==="string"?meta.bundle_id:undefined;
+      const owner=identity?.[1];
+      if(inventory.isError===true||Number(identity?.[2])!==pid||
+          (bundle?owner!==appName+" ("+bundle+")":owner!==appName&&!(owner?.startsWith(appName+" (")&&owner.endsWith(")"))))
+        return unavailable("A matching exact-PID window inventory was not confirmed.");
+      // Partial inventory cannot establish uniqueness. The native complete
+      // inventory header count must match all rendered native identity rows.
+      const lines=raw.split("\n");
+      const start=lines.indexOf("Windows:");
+      const allRows=start<1?[]:lines.slice(start+1);
+      const count=Number(header.match(/^\[ok\] Found ([1-9]\d*) windows? /u)?.[1]);
+      const parsedRows=allRows.map((line,index)=>{
+        const row=line.match(/^(\d+)\. "([^"\r\n]*)" \[ID: ([1-9]\d{0,9}), (ON-SCREEN|OFF-SCREEN), Bounds: [^\r\n]+?, Observation: (.+)\]$/u);
+        return row&&Number(row[1])===index+1&&Number(row[3])<=4294967295?
+          {title:row[2],id:Number(row[3]),visible:row[4]==="ON-SCREEN",eligible:row[5]==="combined_eligible"}:null;
+      });
+      const inventoryMeta=typeof inventory._meta==="object"&&inventory._meta?inventory._meta as Record<string,unknown>:{};
+      const nativeRows=inventoryMeta.windows;
+      const metadataMatches=!Array.isArray(nativeRows)||nativeRows.length===count&&nativeRows.every((row,index)=>
+        row&&typeof row==="object"&&row.window_id===parsedRows[index]?.id&&
+        (row.observation_capability==="combined_eligible")===parsedRows[index]?.eligible);
+      const matches=parsedRows.filter(row=>row?.visible&&row.eligible&&(after.target_title===undefined||row.title===after.target_title));
+      if(count!==allRows.length||parsedRows.some(row=>!row)||new Set(parsedRows.map(row=>row?.id)).size!==count||!metadataMatches||
+          (typeof inventoryMeta.inventory_status==="string"&&inventoryMeta.inventory_status!=="success")||matches.length!==1)
+        return unavailable("No unique on-screen semantic window was confirmed; choose an exact window ID or title.\n"+boundedObservationText(raw,6000));
+      const target={app_target:"PID:"+pid,window_id:matches[0]!.id,fresh:true,max_depth:after.max_depth??24,max_elements:after.max_elements??160,
+        ...(after.max_children!==undefined?{max_children:after.max_children}:{})};
+      const observation=normalizeChromeToolResult(await callDesktop("inspect_ui",target));
+      if(observation.isError===true)return unavailable("Exact window "+target.window_id+" could not be observed. "+boundedObservationText(extractTextContent(observation),2000));
+      rememberSnapshot(observation,target);
+      const combined=append("First fresh AX observation. Exact target: "+target.app_target+", window_id="+target.window_id+". Reuse its snapshot; after:true requests another fresh tree. No extra focus or replay.",observation);
+      if(Buffer.byteLength(JSON.stringify(combined),"utf8")>2*1024*1024)return unavailable("Exact window "+target.window_id+" observation exceeded the output cap; request a smaller tree. "+boundedObservationText(extractTextContent(observation),12000));
+      return combined;
+    }catch(error){
+      return unavailable((error instanceof Error?error.message:String(error)).slice(0,1000));
+    }
+  }
 
   async function observeAfterAction(primary:DesktopMcpResult,after:Followup):Promise<DesktopMcpResult>{
     const original=extractTextContent(primary);
@@ -842,6 +942,15 @@ export function registerDesktopGatewayTools({
                 throw new Error("Windows include_screenshot requires only an exact HWND target, without selector or ancestors.");
             }
           }
+          let appAfter:AppAfter|undefined;
+          if(isPeekaboo&&operation==="app"&&Object.hasOwn(args,"after")){
+            if(args.action!=="launch"||args.waitForWindow===false||args.all===true||
+                [args.name,args.bundleId].filter(value=>typeof value==="string"&&value.trim()).length!==1)
+              throw new Error("Desktop app after requires launch with one app selector and waitForWindow not false.");
+            appAfter=appAfterSchema.parse(args.after===true?{}:args.after);
+            delete args.after;
+            args.waitForWindow=true;
+          }
           let after:Followup|undefined;
           let windowsAfter:WindowsAfter|undefined;
           const directMacTarget=isPeekaboo?exactMacTarget(args):undefined;
@@ -917,6 +1026,10 @@ export function registerDesktopGatewayTools({
                 ?"\n"+unavailableWindowGuidance:"";
               const note="Window focus completed, but the subsequent capture was unavailable. Observe the window separately; focus was not repeated.\nCapture error: "+message+guidance;
               return {...focusReceipt,isError:true,content:[{type:"text",text:note},...(focusReceipt.content??[])],structuredContent:{text:note+"\n\n"+extractTextContent(focusReceipt)}};
+            }
+            if(appAfter){
+              try{normalized=await observeLaunchedApp(normalized,appAfter,args);}
+              catch{normalized={...normalized,content:[...(normalized.content??[]),{type:"text",text:"Launch receipt retained. First AX observation could not be packaged; launch was not replayed."}]};}
             }
             if(!isPeekaboo&&windowsCompactObservations.has(operation)&&windowsView==="compact")
               normalized=compactDesktopJson(normalized);

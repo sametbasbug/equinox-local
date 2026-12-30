@@ -417,6 +417,11 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
     let starting = null;
     let toolCache = null;
     let permissionCache = null;
+    let cacheGeneration = 0;
+    let lifecycleGeneration = 0;
+    let recoveryFlight = null;
+    let toolFlight = null;
+    let permissionFlight = null;
     let reconnectCount = 0;
     let lastReconnectAt = null;
     let unexpectedCloseCount = 0;
@@ -432,10 +437,15 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         void Promise.resolve(onEvent(event)).catch(() => { });
     };
     const clearCaches = () => {
+        cacheGeneration += 1;
         toolCache = null;
         permissionCache = null;
+        toolFlight = null;
+        permissionFlight = null;
     };
-    const close = async () => {
+    const close = async (recovering = false) => {
+        if (!recovering)
+            lifecycleGeneration += 1;
         const active = state;
         const pending = starting;
         state = null;
@@ -457,7 +467,7 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
             }
         }
     };
-    const start = async () => {
+    const start = async (generation) => {
         const binary = await resolvePeekabooBinary(baseEnvironment);
         const client = new Client({
             name: "equinox-local-peekaboo-bridge",
@@ -547,6 +557,11 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
             await (nextState.framingClose ?? client.close()).catch(() => { });
             throw nextState.framingClose ? new Error(PEEKABOO_FRAMING_ERROR) : error;
         }
+        if (generation !== lifecycleGeneration) {
+            nextState.intentionalClose = true;
+            await client.close().catch(() => { });
+            throw new Error("Peekaboo bridge was explicitly closed while connecting.");
+        }
         state = nextState;
         emitEvent({
             component: "peekaboo",
@@ -568,9 +583,11 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
             return state;
         }
         if (!starting) {
-            starting = start().finally(() => {
-                starting = null;
+            const pending = start(lifecycleGeneration).finally(() => {
+                if (starting === pending)
+                    starting = null;
             });
+            starting = pending;
         }
         return starting;
     };
@@ -582,27 +599,47 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         });
         return String(versionResult.stdout || versionResult.stderr).trim();
     };
-    const recoverBridge = async (error) => {
-        lastTransportError = error instanceof Error ? error.message : String(error);
-        lastTransportErrorAt = now();
-        await close();
-        await getBridge();
-        reconnectCount += 1;
-        lastReconnectAt = now();
-        emitEvent({
-            component: "peekaboo",
-            type: "peekaboo.reconnected",
-            severity: "info",
-            status: "recovered",
-            message: "Peekaboo MCP transport connection recovered.",
-            details: {
-                reconnectCount,
-                previousError: lastTransportError,
-            },
-        });
+    const recoverBridge = async (error, lifecycle = lifecycleGeneration, failedBridge) => {
+        if (lifecycle !== lifecycleGeneration)
+            throw new Error("Peekaboo bridge was explicitly closed.");
+        if (recoveryFlight?.generation === lifecycle)
+            return recoveryFlight.promise;
+        if (failedBridge && state && state !== failedBridge)
+            return;
+        const recover = async () => {
+            lastTransportError = error instanceof Error ? error.message : String(error);
+            lastTransportErrorAt = now();
+            await close(true);
+            if (lifecycle !== lifecycleGeneration)
+                throw new Error("Peekaboo bridge was explicitly closed.");
+            await getBridge();
+            if (lifecycle !== lifecycleGeneration)
+                throw new Error("Peekaboo bridge was explicitly closed.");
+            reconnectCount += 1;
+            lastReconnectAt = now();
+            emitEvent({
+                component: "peekaboo",
+                type: "peekaboo.reconnected",
+                severity: "info",
+                status: "recovered",
+                message: "Peekaboo MCP transport connection recovered.",
+                details: {
+                    reconnectCount,
+                    previousError: lastTransportError,
+                },
+            });
+        };
+        const flight = { generation: lifecycle, promise: recover() };
+        recoveryFlight = flight;
+        try {
+            await flight.promise;
+        }
+        finally {
+            if (recoveryFlight === flight)
+                recoveryFlight = null;
+        }
     };
-    const collectTools = async () => {
-        const bridge = await getBridge();
+    const collectTools = async (bridge) => {
         const tools = [];
         let cursor;
         do {
@@ -614,27 +651,29 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         } while (cursor);
         return tools;
     };
-    const listTools = async (refresh = false) => {
-        const timestamp = now();
-        if (!refresh &&
-            toolCache &&
-            timestamp - toolCache.fetchedAt < PEEKABOO_TOOL_CACHE_MS) {
-            return toolCache.tools;
-        }
-        let tools;
+    const fetchTools = async (generation, lifecycle, timestamp, allowRecovery) => {
+        let tools, bridge;
         try {
-            tools = await collectTools();
+            bridge = await getBridge();
+            if (generation !== cacheGeneration)
+                throw new Error("Peekaboo transport changed during tool discovery.");
+            tools = await collectTools(bridge);
         }
         catch (error) {
-            if (!isPeekabooTransportError(error)) {
+            if (!allowRecovery || !isPeekabooTransportError(error))
                 throw error;
-            }
-            await recoverBridge(error);
-            tools = await collectTools();
+            // A different in-flight operation may already have replaced this
+            // connection; do not close its successor. The replacement generation
+            // owns its own single-flight retry.
+            if (lifecycle !== lifecycleGeneration)
+                throw error;
+            await recoverBridge(error, lifecycle, bridge);
+            return listTools(true, false);
         }
         const filtered = tools.filter((tool) => PEEKABOO_ALLOWED_TOOL_SET.has(tool.name));
-        const bridge = await getBridge();
         const versionText = await readVersion(bridge.binary);
+        if (generation !== cacheGeneration || state !== bridge || bridge.framingClose)
+            throw new Error("Peekaboo transport changed during tool discovery; refresh the current catalog.");
         const compatibility = inspectPeekabooCompatibility(filtered, versionText);
         if (!compatibility.ok) {
             lastCompatibilityEventFingerprint = null;
@@ -680,8 +719,26 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         };
         return filtered;
     };
-    const rawCallTool = async (toolName, args) => {
-        const bridge = await getBridge();
+    const listTools = async (refresh = false, allowRecovery = true) => {
+        const timestamp = now();
+        const generation = cacheGeneration;
+        if (!refresh && toolCache && state && !state.framingClose && timestamp - toolCache.fetchedAt < PEEKABOO_TOOL_CACHE_MS)
+            return toolCache.tools;
+        if (toolFlight?.generation === generation)
+            return toolFlight.promise;
+        const flight = { generation, promise: fetchTools(generation, lifecycleGeneration, timestamp, allowRecovery) };
+        toolFlight = flight;
+        try {
+            return await flight.promise;
+        }
+        finally {
+            if (toolFlight === flight)
+                toolFlight = null;
+        }
+    };
+    const rawCallTool = async (toolName, args, bridge) => {
+        if (state !== bridge || bridge.framingClose)
+            throw new Error("Peekaboo transport changed before dispatch.");
         let result;
         try {
             result = await bridge.client.callTool({ name: toolName, arguments: args });
@@ -693,25 +750,31 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
             throw new Error(PEEKABOO_FRAMING_ERROR);
         return guardPeekabooResult(result);
     };
-    const readPermissions = async (refresh = false) => {
-        const timestamp = now();
-        // Permission grants can change while the helper remains connected.
-        if (!refresh && permissionCache && timestamp - permissionCache.fetchedAt < 15_000) {
-            return permissionCache;
-        }
+    const fetchPermissions = async (generation, lifecycle, timestamp, allowRecovery) => {
         await listTools();
+        // Catalog refresh may have recovered a dead connection. Join a new
+        // generation's permission probe instead of mixing their evidence.
+        if (lifecycle !== lifecycleGeneration)
+            throw new Error("Peekaboo bridge was explicitly closed.");
+        if (generation !== cacheGeneration)
+            return readPermissions(true, allowRecovery);
+        const bridge = await getBridge();
         let result;
         try {
-            result = await rawCallTool("permissions", {});
+            if (generation !== cacheGeneration)
+                throw new Error("Peekaboo transport changed before permission probe.");
+            result = await rawCallTool("permissions", {}, bridge);
         }
         catch (error) {
-            if (!isPeekabooTransportError(error)) {
+            if (!allowRecovery || !isPeekabooTransportError(error))
                 throw error;
-            }
-            await recoverBridge(error);
-            await listTools(true);
-            result = await rawCallTool("permissions", {});
+            if (lifecycle !== lifecycleGeneration)
+                throw error;
+            await recoverBridge(error, lifecycle, bridge);
+            return readPermissions(true, false);
         }
+        if (generation !== cacheGeneration || state !== bridge || bridge.framingClose)
+            throw new Error("Peekaboo transport changed during permission probe; observe current permissions.");
         const text = extractTextContent(result);
         const parsed = parsePeekabooPermissions(text);
         if (result?.isError && parsed.screenRecording === null && parsed.accessibility === null) {
@@ -745,6 +808,25 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         };
         return permissionCache;
     };
+    const readPermissions = async (refresh = false, allowRecovery = true) => {
+        const timestamp = now();
+        const generation = cacheGeneration;
+        // Keep the existing 15-second freshness budget; only simultaneous
+        // requests share a probe, never a result from a closed generation.
+        if (!refresh && permissionCache && state && !state.framingClose && timestamp - permissionCache.fetchedAt < 15_000)
+            return permissionCache;
+        if (permissionFlight?.generation === generation)
+            return permissionFlight.promise;
+        const flight = { generation, promise: fetchPermissions(generation, lifecycleGeneration, timestamp, allowRecovery) };
+        permissionFlight = flight;
+        try {
+            return await flight.promise;
+        }
+        finally {
+            if (permissionFlight === flight)
+                permissionFlight = null;
+        }
+    };
     const ensurePermissions = async (toolName) => {
         const required = requiredPermissionsForTool(toolName);
         if (required.length === 0) {
@@ -753,8 +835,8 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         const permissions = await readPermissions();
         assertPermissionState(toolName, permissions);
     };
-    const executeToolOnce = async (toolName, args) => {
-        const result = await rawCallTool(toolName, args);
+    const executeToolOnce = async (toolName, args, bridge) => {
+        const result = await rawCallTool(toolName, args, bridge);
         if (result?.isError) {
             if (isPeekabooAmbiguousOutcomeResult(result)) {
                 return normalizePeekabooAmbiguousOutcomeResult(result);
@@ -764,6 +846,7 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         return result;
     };
     const callTool = async (toolName, rawArguments = {}) => {
+        const lifecycle = lifecycleGeneration;
         const args = normalizePeekabooArguments(toolName, rawArguments);
         const tools = await listTools();
         const tool = tools.find((candidate) => candidate.name === toolName);
@@ -773,8 +856,13 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         if (toolName !== "permissions") {
             await ensurePermissions(toolName);
         }
+        if (lifecycle !== lifecycleGeneration)
+            throw new Error("Peekaboo bridge was explicitly closed before dispatch.");
+        const admittedBridge = state;
+        if (!admittedBridge)
+            throw new Error("Peekaboo transport changed before dispatch; no action was taken.");
         try {
-            return await executeToolOnce(toolName, args);
+            return await executeToolOnce(toolName, args, admittedBridge);
         }
         catch (error) {
             if (!isPeekabooTransportError(error)) {
@@ -785,7 +873,7 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
                 // for later observations, but never replay the original mutation.
                 let recovered = false;
                 try {
-                    await recoverBridge(error);
+                    await recoverBridge(error, lifecycle, admittedBridge);
                     await listTools(true);
                     recovered = true;
                 }
@@ -797,12 +885,18 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
                     content: [{ type: "text", text: `[ambiguous] Peekaboo transport disconnected during ${toolName}. ${recovered ? "Bridge reconnected." : "Bridge recovery is unavailable."} The action may have been dispatched; it was not replayed. Observe the exact target before deciding whether another mutation is needed.` }],
                 };
             }
-            await recoverBridge(error);
+            await recoverBridge(error, lifecycle, admittedBridge);
             await listTools(true);
+            if (lifecycle !== lifecycleGeneration)
+                throw new Error("Peekaboo bridge was explicitly closed before redispatch.");
             if (toolName !== "permissions") {
                 await ensurePermissions(toolName);
             }
-            return executeToolOnce(toolName, args);
+            if (lifecycle !== lifecycleGeneration)
+                throw new Error("Peekaboo bridge was explicitly closed before redispatch.");
+            if (!state)
+                throw new Error("Peekaboo transport changed before redispatch.");
+            return executeToolOnce(toolName, args, state);
         }
     };
     const status = async ({ probePermissions = true } = {}) => {
@@ -889,7 +983,7 @@ export function createPeekabooBridge({ serverVersion, listRoots, baseEnvironment
         listTools,
         callTool,
         status,
-        close,
+        close: () => close(),
         restart: async () => {
             await close();
             await getBridge();
