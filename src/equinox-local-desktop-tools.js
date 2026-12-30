@@ -82,6 +82,33 @@ function publicDesktopTool(tool) {
         inputSchema: tool.inputSchema ?? { type: "object", additionalProperties: false },
     };
 }
+// winapp already parses its native JSON before returning it; remove only
+// presentation whitespace, not fields, selector IDs, text or state. Never
+// reinterpret native errors or non-JSON receipts.
+function compactDesktopJson(result) {
+    const block = result.content?.[0];
+    if (result.isError === true || result.content?.length !== 1 || block?.type !== "text" ||
+        typeof block.text !== "string" || result.structuredContent !== undefined)
+        return result;
+    try {
+        const parsed = JSON.parse(block.text);
+        if (!parsed || typeof parsed !== "object")
+            return result;
+        const text = JSON.stringify(parsed);
+        return text.length < block.text.length ? { ...result, content: [{ ...block, text }] } : result;
+    }
+    catch {
+        return result;
+    }
+}
+function boundedObservationText(text, limit) {
+    if (text.length <= limit)
+        return text;
+    // Keep both ends (including trailing native diagnostics), with an explicit
+    // count. A shortened tree is never proof that a control is absent.
+    const head = Math.floor(limit * 0.75), tail = limit - head;
+    return text.slice(0, head) + "\n[Observation truncated: " + (text.length - limit) + " characters omitted; use a narrower tree/selector.]\n" + text.slice(-tail);
+}
 export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, desktopBridge = null, peekabooBridge = null, desktopLabel = null, desktopScreenshotRoot, authorizeFilePath, withMutationLocks, normalizeChromeToolResult, extractTextContent, textResult, errorResult, assertMutationAllowed = () => { }, turnBudgetController = null, }) {
     const bridge = (desktopBridge ?? peekabooBridge);
     if (!bridge)
@@ -92,7 +119,11 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
     // In the pinned engine the list may still report ON-SCREEN. Activation alone
     // does not reopen a close-to-tray window; do not retry an impossible focus.
     const unavailableWindowGuidance = "If the window is hidden or closed to tray, reopen the exact application/window using its normal reopen action (for an installed macOS app, open -a with its verified bundle path), then refresh the window inventory. App focus alone may not reopen it. Do not restart the bridge or retry a mutation merely because AX evidence is missing.";
-    const followupOperations = new Set(["click", "type", "press", "scroll"]);
+    // Keep the wrapper's target rules separate from native argument schemas.
+    // Background type/press are already pinned by their snapshot; supplying a
+    // redundant process target changes the native dispatch contract.
+    const followupOperations = new Set(["click", "type", "press", "scroll", "action", "set_value", "drag", "paste"]);
+    const snapshotOnlyActions = new Set(["action", "set_value", "drag"]);
     const snapshotTargets = new Map();
     const snapshotPattern = /^ps1_[0-9a-f]{32}$/u;
     function snapshotTarget(value) {
@@ -117,17 +148,33 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         while (snapshotTargets.size > 64)
             snapshotTargets.delete(snapshotTargets.keys().next().value);
     }
-    const windowsFollowupOperations = new Set(["click", "invoke", "set_value", "paste", "send_keys", "scroll", "scroll_into_view"]);
+    const windowsFollowupOperations = new Set(["click", "invoke", "set_value", "paste", "send_keys", "scroll", "scroll_into_view", "drag", "hover", "focus"]);
+    const windowsCompactObservations = new Set(["inspect_ui", "search", "list_windows", "get_property"]);
     const exactWindowsHandle = (value) => typeof value === "string" && /^(?:0x[0-9a-f]{1,16}|[1-9][0-9]{0,18})$/iu.test(value);
+    const exactWindowsTarget = (args) => exactWindowsHandle(args.window) && args.app === undefined && args.pid === undefined;
+    const exactMacTarget = (args) => Number.isSafeInteger(args.pid) && Number(args.pid) >= 1 && Number(args.pid) <= 2147483647 &&
+        Number.isSafeInteger(args.window_id) && Number(args.window_id) >= 1 && Number(args.window_id) <= 4294967295 &&
+        args.app === undefined && args.window_title === undefined && args.window_index === undefined ?
+        { pid: Number(args.pid), window_id: Number(args.window_id) } : undefined;
     const windowsAfterSchema = z.object({
-        observation: z.enum(["tree", "value"]).default("tree"),
+        observation: z.enum(["tree", "value", "screenshot", "both"]).default("tree"),
         selector: z.string().min(1).max(1000).optional(),
         expected_value: z.string().max(1000).optional(),
+        depth: z.number().int().min(1).max(50).optional(),
+        interactive: z.boolean().optional(),
+        hide_disabled: z.boolean().optional(),
+        hide_offscreen: z.boolean().optional(),
+        max_chars: z.number().int().min(1000).max(100_000).optional(),
     }).strict().superRefine((value, ctx) => {
         if (value.observation === "value" && !value.selector)
             ctx.addIssue({ code: "custom", message: "Value observation requires an exact UIA selector." });
-        if (value.observation === "tree" && (value.selector || value.expected_value !== undefined))
+        if (value.observation !== "value" && (value.selector || value.expected_value !== undefined))
             ctx.addIssue({ code: "custom", message: "Selector and expected_value are only valid for value observation." });
+        if (value.observation !== "tree" && value.observation !== "both" &&
+            (value.depth !== undefined || value.interactive !== undefined || value.hide_disabled !== undefined || value.hide_offscreen !== undefined))
+            ctx.addIssue({ code: "custom", message: "Tree filters are only valid for tree or both observations." });
+        if (value.observation === "screenshot" && value.max_chars !== undefined)
+            ctx.addIssue({ code: "custom", message: "max_chars is only valid for a text observation." });
     });
     const outputField = (operation) => operation === "capture" ? "output_dir" : isPeekaboo ? (operation === "see" ? "path" : null) : operation === "screenshot" ? "output" : null;
     const isWithin = (root, target) => {
@@ -180,6 +227,19 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
     async function authorizeDesktopFileArguments(operation, args) {
         if (isPeekaboo && operation === "clipboard" && typeof args.file_path === "string") {
             args.file_path = await authorizeExplicitPath(args.file_path, { output: args.action === "save" });
+        }
+        // Native paste accepts these two file-source aliases, not clipboard's
+        // file_path spelling. Both read local bytes; apply the same file policy
+        // before the engine receives either path.
+        if (isPeekaboo && operation === "paste") {
+            for (const field of ["filePath", "imagePath"]) {
+                if (typeof args[field] === "string") {
+                    const canonical = await authorizeExplicitPath(args[field]);
+                    if (!(await fs.lstat(canonical)).isFile())
+                        throw new Error("Desktop paste source must be an existing regular file.");
+                    args[field] = canonical;
+                }
+            }
         }
         if (isPeekaboo && operation === "dialog" && args.action === "file") {
             if (typeof args.name === "string" && (!args.name || args.name === "." || args.name === ".." || args.name.includes("\0") ||
@@ -392,9 +452,14 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         predicates: z.array(predicateSchema).min(1).max(8).optional(),
         observation: z.enum(["tree", "region", "window", "none"]).default("tree"),
         roi: z.string().max(100).optional().describe("Exact window-local x,y,width,height in logical points; required for region."),
+        max_depth: z.number().int().min(1).max(50).optional(),
+        max_elements: z.number().int().min(1).max(5000).optional(),
+        max_children: z.number().int().min(1).max(2000).optional(),
     }).strict().superRefine((value, ctx) => {
         if (value.observation === "none" && !value.predicates)
             ctx.addIssue({ code: "custom", message: "Provide predicates or an observation." });
+        if (value.observation === "none" && (value.max_depth !== undefined || value.max_elements !== undefined || value.max_children !== undefined))
+            ctx.addIssue({ code: "custom", message: "Traversal limits require an observation." });
         if (value.observation === "region") {
             const parts = value.roi?.split(",").map(part => part.trim());
             if (parts?.length !== 4 || parts.some(part => !/^\d+(?:\.\d+)?$/u.test(part)) ||
@@ -432,22 +497,31 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             result = { ...result, description: result.description + " Background window pixels may be stale even with fresh=true (which refreshes the AX tree only). For layout-sensitive validation, foreground=true explicitly focuses the exact PID/window before a new capture. No implicit focus or retry.",
                 inputSchema: { ...schema, properties: { ...properties, foreground: { type: "boolean", default: false, description: "Focus the exact app_target PID:<number> and window_id once before capturing. Requires a new snapshot; do not reuse an existing snapshot. Changes the foreground window only when true." } } } };
         }
+        if (!isPeekaboo && windowsCompactObservations.has(tool.name)) {
+            const schema = result.inputSchema, properties = (schema.properties ?? {});
+            result = { ...result, description: result.description + " Compact JSON is lossless and omits pretty-print whitespace; view:full retains formatted JSON." +
+                    (tool.name === "inspect_ui" ? " Set include_screenshot:true with only an exact HWND target to also receive the background window image in this call (no implicit focus)." : ""),
+                inputSchema: { ...schema, properties: { ...properties, view: { type: "string", enum: ["compact", "full"], default: "compact" },
+                        ...(tool.name === "inspect_ui" ? { include_screenshot: { type: "boolean", default: false, description: "Also observe the same exact HWND via a background screenshot; omit selector/ancestors. Tree and pixels are separate observations, not an atomic snapshot." } } : {}) } } };
+        }
         if (!isPeekaboo && windowsFollowupOperations.has(tool.name)) {
             const schema = result.inputSchema, properties = (schema.properties ?? {});
-            const { $schema: _, ...definition } = z.toJSONSchema(windowsAfterSchema);
-            return { ...result, description: result.description + " Optional after observes the same exact HWND via a bounded UIA tree or exact selector value. Native dispatch errors on exact HWNDs automatically include a fresh tree when available; never replay the action.",
-                inputSchema: { ...schema, properties: { ...properties, after: definition } } };
+            const { $schema: _, ...definition } = z.toJSONSchema(windowsAfterSchema, { io: "input" });
+            return { ...result, description: result.description + " Optional after:true observes a bounded UIA tree for the same exact HWND. An after object can choose tree, exact selector value, screenshot or both, with explicit tree limits. No implicit focus or action replay.",
+                inputSchema: { ...schema, properties: { ...properties, after: { oneOf: [{ const: true, type: "boolean" }, definition] } } } };
         }
         if (isPeekaboo && followupOperations.has(tool.name)) {
             const schema = result.inputSchema;
             const properties = (schema.properties ?? {});
-            const after = z.toJSONSchema(afterSchema);
+            const after = z.toJSONSchema(afterSchema, { io: "input" });
             if (Array.isArray(after.required))
                 after.required = after.required.filter(key => key !== "pid" && key !== "window_id");
             // This is Local's optional wrapper field, not a new native tool.
             const { $schema: _, ...definition } = after;
-            return { ...result, description: result.description + " Optional after verifies postconditions or observes the exact PID/window. For an unexpired snapshot obtained by inspect_ui/see with explicit PID and window_id, missing pid/window_id in after can be resolved from that snapshot, and supported actions may omit duplicate pid. Explicit conflicts are rejected. Native snapshot admission remains authoritative; no foreground fallback or replay.",
-                inputSchema: { ...schema, properties: { ...properties, after: definition } } };
+            const extra = tool.name === "paste" ? " Paste requires an exact numeric PID and window_id for after." :
+                snapshotOnlyActions.has(tool.name) ? " Requires an explicit unexpired exact-window snapshot; drag must be background and within that window." : "";
+            return { ...result, description: result.description + " Optional after:true observes a bounded fresh text tree; an after object supports explicit predicates/limits or region/window images. The exact PID/window can be inferred from a known unexpired snapshot or explicit exact target." + extra + " Native admission remains authoritative; no foreground fallback or replay.",
+                inputSchema: { ...schema, properties: { ...properties, after: { oneOf: [{ const: true, type: "boolean" }, definition] } } } };
         }
         return result;
     };
@@ -514,7 +588,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                     after.predicates[0].expected === false && evidence.split("\n").includes(`Reason: Window ${after.window_id} is absent from the complete inventory for PID ${after.pid}`);
                 verificationSatisfied = verification.isError !== true && /^Verification satisfied after [1-9]\d* sample\(s\)/u.test(evidence) &&
                     new RegExp("\\(PID " + after.pid + "\\)", "u").test(evidence) && (windowPresent || windowAbsent);
-                notes.push("Requested postcondition on exact PID/window:\n" + evidence.slice(0, 6000));
+                notes.push("Requested postcondition on exact PID/window:\n" + boundedObservationText(evidence, 6000));
             }
             catch (error) {
                 notes.push("Postcondition verification unavailable: " + (error instanceof Error ? error.message : String(error)).slice(0, 1000));
@@ -525,7 +599,9 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         // the requested state. Explicit visual observations remain visual.
         if (after.observation !== "none" && (!verificationSatisfied || after.observation !== "tree")) {
             try {
-                const target = { app_target: "PID:" + after.pid, window_id: after.window_id, fresh: true, max_depth: 24, max_elements: 160 };
+                const target = { app_target: "PID:" + after.pid, window_id: after.window_id, fresh: true,
+                    max_depth: after.max_depth ?? 24, max_elements: after.max_elements ?? 160,
+                    ...(after.max_children !== undefined ? { max_children: after.max_children } : {}) };
                 observation = normalizeChromeToolResult(await callDesktop(after.observation === "tree" ? "inspect_ui" : "see", {
                     ...target, ...(after.observation === "region" ? { roi: after.roi } : {}),
                 }));
@@ -556,12 +632,47 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                 ...(observation?._meta ? { followupObservation: observation._meta } : {}),
             };
         if (Buffer.byteLength(JSON.stringify(combined), "utf8") > 2 * 1024 * 1024) {
-            return { ...primaryMetadata, content: [{ type: "text", text: content[0].text + "\nFollow-up observation exceeded the output cap; request a smaller region or tree. The action was not replayed." }] };
+            // Keep a bounded text receipt (including any managed capture path at
+            // the end), rather than forcing a second UI capture after the action.
+            const receipt = observation ? boundedObservationText(extractTextContent(observation), 12_000) : "";
+            const hasImage = observation?.content?.some(part => part.type === "image");
+            return { ...primaryMetadata, content: [{ type: "text", text: content[0].text + "\nFollow-up observation exceeded the output cap; " + (hasImage ?
+                            "inline pixels were omitted. If a managed path is present, use image_view on that exact retained PNG, or request a smaller region." :
+                            "only bounded text evidence is returned. Request a smaller tree if needed.") + " The action was not replayed." + (receipt ? "\n" + receipt : "") }] };
         }
         return combined;
     }
+    async function appendWindowsScreenshot(primary, window, workflowId) {
+        const note = "Background screenshot of the same exact HWND, observed separately; pixels may be stale.";
+        let content = [...(primary.content ?? [])];
+        try {
+            const screenshot = normalizeChromeToolResult(await callDesktop("screenshot", {
+                window, ...(typeof workflowId === "string" ? { workflow_id: workflowId } : {}),
+            }));
+            const receipt = extractTextContent(screenshot);
+            if (screenshot.isError === true || !screenshot.content?.some(part => part.type === "image")) {
+                content.push({ type: "text", text: "Requested screenshot unavailable: " + boundedObservationText(receipt || "Native response contained no image.", 4000) });
+                return { ...primary, content };
+            }
+            content.push({ type: "text", text: note }, ...screenshot.content);
+            const combined = { ...primary, content };
+            if (Buffer.byteLength(JSON.stringify(combined), "utf8") <= 2 * 1024 * 1024)
+                return combined;
+            // Preserve the managed path and native receipt if inline media would
+            // exceed the combined budget. The existing image_view tool can inspect
+            // the exact retained PNG without recapture, even after the action.
+            content = [...(primary.content ?? []), { type: "text", text: note + " Inline image exceeds the combined result cap; inspect the retained capture with image_view, not by repeating the action.\n" + boundedObservationText(receipt, 6000) }];
+            return { ...primary, content };
+        }
+        catch (error) {
+            content.push({ type: "text", text: "Requested screenshot unavailable: " + (error instanceof Error ? error.message : String(error)).slice(0, 1000) + ". Observe the target separately; no action was replayed." });
+            return { ...primary, content };
+        }
+    }
     async function observeWindowsAction(primary, window, after, workflowId) {
         const note = "Original action was not replayed. Fresh UIA evidence is an observation, not proof that the action caused it.";
+        if (after.observation === "screenshot")
+            return appendWindowsScreenshot({ ...primary, content: [...(primary.content ?? []), { type: "text", text: note }] }, window, workflowId);
         let evidence;
         try {
             const target = { window, ...(typeof workflowId === "string" ? { workflow_id: workflowId } : {}) };
@@ -569,12 +680,17 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             // the accessible Name when Value is empty. A postcondition must
             // compare the actual UIA Value property, not that fallback.
             const compareValue = after.observation === "value" && after.expected_value !== undefined;
-            const result = normalizeChromeToolResult(await callDesktop(after.observation === "value" ? (compareValue ? "get_property" : "get_value") : "inspect_ui", {
-                ...target, ...(after.observation === "value" ? { selector: after.selector, ...(compareValue ? { property: "Value" } : {}) } : { depth: 6, interactive: true }),
+            const nativeResult = normalizeChromeToolResult(await callDesktop(after.observation === "value" ? (compareValue ? "get_property" : "get_value") : "inspect_ui", {
+                ...target, ...(after.observation === "value" ? { selector: after.selector, ...(compareValue ? { property: "Value" } : {}) } : {
+                    depth: after.depth ?? 6, interactive: after.interactive ?? true,
+                    ...(after.hide_disabled !== undefined ? { hide_disabled: after.hide_disabled } : {}),
+                    ...(after.hide_offscreen !== undefined ? { hide_offscreen: after.hide_offscreen } : {}),
+                }),
             }));
-            const raw = extractTextContent(result);
-            evidence = result.isError === true ? "Follow-up observation failed: " + raw.slice(0, 2000) :
-                "Fresh exact-HWND " + after.observation + " observation:\n" + raw.slice(0, 16000) + (raw.length > 16000 ? "\n[Observation truncated]" : "");
+            const raw = extractTextContent(nativeResult);
+            const compact = extractTextContent(compactDesktopJson(nativeResult));
+            evidence = nativeResult.isError === true ? "Follow-up observation failed: " + boundedObservationText(raw, 2000) :
+                "Fresh exact-HWND " + (after.observation === "value" ? "value" : "tree") + " observation:\n" + boundedObservationText(compact, after.max_chars ?? 16_000);
             if (after.expected_value !== undefined) {
                 let value;
                 try {
@@ -589,16 +705,17 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                         value = parsed.properties.Value;
                 }
                 catch { /* unrecognized native response */ }
-                evidence += "\nRequested value postcondition: " + (result.isError === true || typeof value !== "string" ? "unknown" : value === after.expected_value ? "satisfied" : "not satisfied") + ".";
+                evidence += "\nRequested value postcondition: " + (nativeResult.isError === true || typeof value !== "string" ? "unknown" : value === after.expected_value ? "satisfied" : "not satisfied") + ".";
             }
         }
         catch (error) {
             evidence = "Follow-up observation unavailable: " + (error instanceof Error ? error.message : String(error)).slice(0, 1000);
         }
-        return { ...primary, content: [...(primary.content ?? []), { type: "text", text: note + "\n" + evidence }] };
+        const observed = { ...primary, content: [...(primary.content ?? []), { type: "text", text: note + "\n" + evidence }] };
+        return after.observation === "both" ? appendWindowsScreenshot(observed, window, workflowId) : observed;
     }
     registerRawTool("desktop_call", {
-        description: "Call known native UI operations directly: app, window, inspect_ui, capture, click, scroll. macOS uses see/press/type; Windows uses screenshot/send_keys/set_value. Find current platform operations and schemas with capabilities({query:...}). Use exact observed window/snapshot identities; optional after verifies supported actions without replay. Prefer browser_call for web content. Omit screenshot paths for temporary managed Workspace captures; explicit paths remain caller-owned.",
+        description: "Call known native UI operations directly: app, window, inspect_ui, capture, click, scroll. macOS uses see/press/type; Windows uses screenshot/send_keys/set_value. Use exact observed window/snapshot IDs. On supported exact-target actions, after:true returns a fresh bounded tree in one call; choose after object for explicit visual/postcondition evidence. Windows inspect_ui can include_screenshot:true for an exact HWND. Find unfamiliar schemas with capabilities({query:...}). Prefer browser_call for web. Omit output paths for temporary managed captures; explicit paths remain caller-owned.",
         inputSchema: {
             operation: z.string().min(1).max(160).describe("Çağrılacak desktop operation adı"),
             arguments: z.record(z.string(), z.unknown()).default({}).describe("Seçilen operation'ın güncel giriş şemasına uyan argümanlar"),
@@ -664,37 +781,63 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                     if (args.pid !== undefined && args.pid !== knownSnapshot.pid ||
                         args.window_id !== undefined && args.window_id !== knownSnapshot.window_id)
                         throw new Error("Explicit target conflicts with the observed snapshot.");
-                    if (operation !== "scroll" && args.pid === undefined)
+                    // Unlike click's consistency-check PID, the native type/press
+                    // schemas treat process targeting as an alternative dispatch
+                    // path. Do not add it to a background snapshot operation.
+                    if (operation === "click" && args.pid === undefined)
                         args.pid = knownSnapshot.pid;
+                }
+                let windowsView = "compact";
+                let windowsIncludeScreenshot = false;
+                if (!isPeekaboo && windowsCompactObservations.has(operation)) {
+                    if (Object.hasOwn(args, "view")) {
+                        if (args.view !== "compact" && args.view !== "full")
+                            throw new Error("Windows desktop view must be compact or full.");
+                        windowsView = args.view;
+                        delete args.view;
+                    }
+                    if (operation === "inspect_ui" && Object.hasOwn(args, "include_screenshot")) {
+                        if (typeof args.include_screenshot !== "boolean")
+                            throw new Error("Windows include_screenshot must be a boolean.");
+                        windowsIncludeScreenshot = args.include_screenshot;
+                        delete args.include_screenshot;
+                        if (windowsIncludeScreenshot && (!exactWindowsTarget(args) || args.selector !== undefined || args.ancestors !== undefined))
+                            throw new Error("Windows include_screenshot requires only an exact HWND target, without selector or ancestors.");
+                    }
                 }
                 let after;
                 let windowsAfter;
+                const directMacTarget = isPeekaboo ? exactMacTarget(args) : undefined;
+                const sameWindowSnapshotAction = Boolean(knownSnapshot) && (operation !== "drag" || (args.foreground !== true && args.to_app === undefined));
                 if (!isPeekaboo && Object.hasOwn(args, "after")) {
-                    if (!windowsFollowupOperations.has(operation) || !exactWindowsHandle(args.window) || args.app !== undefined || args.pid !== undefined)
+                    if (!windowsFollowupOperations.has(operation) || !exactWindowsTarget(args))
                         throw new Error("Windows after requires a supported action and exact HWND, without app or pid aliases.");
-                    windowsAfter = windowsAfterSchema.parse(args.after);
+                    windowsAfter = windowsAfterSchema.parse(args.after === true ? {} : args.after);
                     delete args.after;
                 }
                 if (Object.hasOwn(args, "after")) {
                     if (!isPeekaboo || !followupOperations.has(operation))
-                        throw new Error("Desktop after is supported only for macOS click, type, press and scroll.");
-                    const supplied = args.after;
+                        throw new Error("Desktop after requires a supported exact-target action.");
+                    const supplied = args.after === true ? {} : args.after;
                     if (!supplied || typeof supplied !== "object" || Array.isArray(supplied))
-                        throw new Error("Desktop after requires an object.");
+                        throw new Error("Desktop after requires true or an object.");
+                    const inferredTarget = knownSnapshot ?? directMacTarget;
                     after = afterSchema.parse({
-                        ...(knownSnapshot ? { pid: knownSnapshot.pid, window_id: knownSnapshot.window_id } : {}),
+                        ...(inferredTarget ? { pid: inferredTarget.pid, window_id: inferredTarget.window_id } : {}),
                         ...supplied,
                     });
                     if (knownSnapshot && (after.pid !== knownSnapshot.pid || after.window_id !== knownSnapshot.window_id))
                         throw new Error("Follow-up target conflicts with the observed snapshot.");
                     delete args.after;
                     const hasReference = [args.snapshot, args.coordinate_reference].some(value => typeof value === "string" && value.trim());
-                    const matchingPid = args.pid === after.pid;
+                    const matchingPid = (args.pid ?? knownSnapshot?.pid) === after.pid;
                     const matchingWindow = args.window_id === after.window_id;
                     if ((operation === "click" && (!matchingPid || !hasReference)) ||
                         ((operation === "type" || operation === "press") && (!matchingPid || (!hasReference && !matchingWindow) || (args.window_id !== undefined && !matchingWindow))) ||
-                        (operation === "scroll" && !hasReference))
-                        throw new Error("Desktop after requires an explicit matching target (PID/window or snapshot/reference as supported by the operation).");
+                        (operation === "scroll" && !hasReference) ||
+                        (snapshotOnlyActions.has(operation) && !sameWindowSnapshotAction) ||
+                        (operation === "paste" && (!directMacTarget || directMacTarget.pid !== after.pid || directMacTarget.window_id !== after.window_id)))
+                        throw new Error("Desktop after requires an explicit matching target (PID/window or known exact-window snapshot as supported by the operation).");
                 }
                 result = await withMutationLocks(["desktop"], async () => {
                     // Validate wrapper before any mutation. The native operation owns
@@ -744,6 +887,10 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                         const note = "Window focus completed, but the subsequent capture was unavailable. Observe the window separately; focus was not repeated.\nCapture error: " + message + guidance;
                         return { ...focusReceipt, isError: true, content: [{ type: "text", text: note }, ...(focusReceipt.content ?? [])], structuredContent: { text: note + "\n\n" + extractTextContent(focusReceipt) } };
                     }
+                    if (!isPeekaboo && windowsCompactObservations.has(operation) && windowsView === "compact")
+                        normalized = compactDesktopJson(normalized);
+                    if (!isPeekaboo && windowsIncludeScreenshot && normalized.isError !== true && exactWindowsHandle(args.window))
+                        normalized = await appendWindowsScreenshot(normalized, args.window, args.workflow_id);
                     if (!isPeekaboo && windowsAfter && exactWindowsHandle(args.window)) {
                         normalized = await observeWindowsAction(normalized, args.window, windowsAfter, args.workflow_id);
                     }
@@ -759,8 +906,8 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                     // an explicit after target to obtain the same behavior.
                     const ambiguous = /^\[ambiguous\]/u.test(extractTextContent(normalized));
                     if (!after && isPeekaboo && followupOperations.has(operation) && ambiguous &&
-                        (knownSnapshot || typeof args.pid === "number" && typeof args.window_id === "number")) {
-                        const exact = afterSchema.safeParse({ pid: knownSnapshot?.pid ?? args.pid, window_id: knownSnapshot?.window_id ?? args.window_id, observation: "tree" });
+                        (snapshotOnlyActions.has(operation) ? sameWindowSnapshotAction : knownSnapshot || directMacTarget)) {
+                        const exact = afterSchema.safeParse({ pid: knownSnapshot?.pid ?? directMacTarget?.pid, window_id: knownSnapshot?.window_id ?? directMacTarget?.window_id, observation: "tree" });
                         if (exact.success)
                             after = exact.data;
                     }
@@ -777,7 +924,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                     if (isPeekaboo && (operation === "see" || operation === "inspect_ui")) {
                         rememberSnapshot(normalized, args);
                         if (normalized.isError !== true && typeof args.app_target === "string" && /^PID:[1-9]\d*$/u.test(args.app_target) && Number.isSafeInteger(args.window_id))
-                            normalized = { ...normalized, content: [...(normalized.content ?? []), { type: "text", text: "Exact observed target: " + args.app_target + ", window_id=" + args.window_id + ". Reuse its snapshot for bounded actions and follow-up." }] };
+                            normalized = { ...normalized, content: [...(normalized.content ?? []), { type: "text", text: "Exact target: " + args.app_target + ", window_id=" + args.window_id + ". Reuse its snapshot; after:true requests a fresh tree." }] };
                     }
                     // Preserve native image blocks as the canonical MCP response.
                     // A parallel text-only structuredContent caused the actual
