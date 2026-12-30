@@ -133,11 +133,27 @@ preview is bounded at 16,000 characters; `max_chars` can request up to
 that a control is absent. An expected value is compared only against the
 actual UIA Value property, not an accessible Name fallback.
 
-Windows `inspect_ui`, `search`, `list_windows` and `get_property`
-return compact, lossless JSON by default. Set `view:"full"` to retain the
-native JSON's formatted representation. The compact representation does
-not remove control IDs, properties or state, and neither representation
-changes UIA selectors.
+Agent MCP desktop observations are concise by default. macOS semantic
+`inspect_ui` shows current snapshot and element IDs, accessible labels, values,
+and meaningful state; routine element bounds are omitted. `see` keeps native
+geometry and the image coordinate reference. Windows semantic UIA results
+show one exact HWND and an indented control tree with native selectors, labels,
+values, meaningful disabled/offscreen/invokable/editable state, incomplete-tree
+markers and ancestor/alternate action references. Routine selector-based
+bounds/class/DPI and redundant ancestor details are not echoed. Selectorless
+rows, explicit visual combinations and class-filter queries retain geometry;
+actual requested UIA property values remain exact. This is a presentation, not
+a new source of input authority.
+
+Use top-level `presentation:"full"` when direct native output, coordinate
+evidence or detailed diagnostics are needed; Windows read operations also
+accept `arguments.view:"full"` for formatted native JSON. Full requests do not
+perform an extra observation. Canonical target/ownership checks and replay
+evidence are unchanged; unknown, malformed, failed or uncertain receipts
+remain prominent. The existing compound text budget applies to complete
+semantic lines when native JSON would otherwise be clipped; missing rows
+remain explicit and never establish absence. CLI and internal batch receipts
+retain their canonical representation.
 
 ## Evidence and visual payloads
 
