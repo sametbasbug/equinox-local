@@ -19,9 +19,15 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
     // A compact successful receipt keeps the actual stdout/stderr, recovery ID
     // and cursor, but omits the redundant interleaved copy and empty flags.
     // Full stream diagnostics remain available explicitly; compact failures retain stderr, exit and error evidence without duplicate combined text.
-    const execJsonResult = (value, detail) => {
+    const execJsonResult = (value, detail, minimalEligible = false) => {
         if (detail === "full")
             return terminalJsonResult(value);
+        if (detail === "minimal" && minimalEligible) {
+            // The caller explicitly opted out of routine identity/hash metadata
+            // for a confirmed complete exit-0 result with all streams intact.
+            return terminalJsonResult({ ok: true, completed: true, exitCode: 0, durationMs: value.durationMs,
+                stdout: value.stdout, ...(value.stderr ? { stderr: value.stderr } : {}) });
+        }
         const compact = { ...value };
         // Known running/completed states and numeric exits already convey the
         // routine prose message; uncertain outcomes and non-numeric exits retain
@@ -150,7 +156,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             output_mode: z.enum(["head_tail", "head", "tail"]).default("head_tail").describe("Preview both ends by default, or request only the beginning or end. Use process_logs to recover omitted output."),
             compare_to_process_id: z.string().min(1).max(80).optional().describe("Execute normally and return changed contiguous spans against a completed retained baseline. If the baseline or complete streams are unavailable, return the normal preview instead."),
             if_output_hash: z.string().regex(/^[a-f0-9]{64}$/u).optional().describe("Execute normally; if the completed successful output and exit status match a previous outputHash, return only an unchanged receipt. Never skip command execution."),
-            detail: z.enum(["compact", "full"]).default("compact").describe("Compact receipts omit duplicate stream output and routine metadata; full includes interleaved and separate previews."),
+            detail: z.enum(["compact", "full", "minimal"]).default("compact").describe("Compact is unchanged; full includes interleaved and separate previews. Minimal is explicit: only confirmed complete exit-0 output without retention, truncation, hash/compare, or lifecycle uncertainty omits routine project/hash metadata; other results fall back to compact with recovery evidence."),
         },
         annotations: {
             title: "Terminal komutu çalıştır",
@@ -280,8 +286,14 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                 // If retention or record removal fails after observing exit, still
                 // return the known command outcome. Never turn success into a
                 // generic execution failure that could prompt a duplicate command.
-                outputLifecycleError = error instanceof Error ? error.message : String(error);
+                outputLifecycleError = (error instanceof Error ? error.message : String(error)) || "Could not verify completed output retention or removal.";
             }
+            const minimalEligible = detail === "minimal" && !retain_output && !if_output_hash && !compare_to_process_id &&
+                !shouldRetain && !outputRef && !outputLifecycleError && !unchanged && !comparison &&
+                snapshot.process.running === false && snapshot.process.exitCode === 0 && !snapshot.process.signal && !snapshot.process.spawnError &&
+                snapshot.stdoutTruncated === false && snapshot.stderrTruncated === false && snapshot.combinedOutputTruncated === false &&
+                snapshot.stdoutDroppedChars === 0 && snapshot.stderrDroppedChars === 0 && snapshot.combinedOutputDroppedChars === 0 &&
+                typeof snapshot.stdout === "string" && typeof snapshot.stderr === "string";
             return execJsonResult({
                 ok: !snapshot.process.spawnError && snapshot.process.exitCode === 0,
                 completed: true,
@@ -312,7 +324,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                     stderrDroppedChars: snapshot.stderrDroppedChars,
                     combinedOutputDroppedChars: snapshot.combinedOutputDroppedChars,
                 } : {}),
-            }, detail);
+            }, detail, minimalEligible);
         }
         catch (error) {
             return errorResult(error);
