@@ -74,6 +74,8 @@ type WrapperOptions = {
   nodePath?: string; configPath?: string; tunnelClient?: string; tunnelRuntime?: string;
   privateCompositionModule?: string; privateCompositionRoot?: string;
   sourceLauncherOwnsLifecycle?: boolean;
+  // Exact predecessor renderer only; do not enable a second daemon in new wrappers.
+  legacyManualPeekabooDaemon?: boolean;
 };
 
 export function sourceAppRuntimeWrapper(sourceLauncher: string, peekabooPath = "", {
@@ -84,6 +86,7 @@ export function sourceAppRuntimeWrapper(sourceLauncher: string, peekabooPath = "
   privateCompositionModule = "",
   privateCompositionRoot = "",
   sourceLauncherOwnsLifecycle = false,
+  legacyManualPeekabooDaemon = false,
 }: WrapperOptions = {}): string {
   const watchdogPath = fileURLToPath(new URL("./watch-source-runtime.mjs", import.meta.url));
   const watchdogCommand = `${shellQuote(nodePath)} ${shellQuote(watchdogPath)} ${shellQuote(configPath)}`;
@@ -101,7 +104,15 @@ export function sourceAppRuntimeWrapper(sourceLauncher: string, peekabooPath = "
     stdoutName: "Equinox Local Source.log",
     stderrName: "Equinox Local Source.error.log",
   });
-  return `#!/bin/bash\nset -euo pipefail\numask 077\n${logMaintenance}exec >>\"$HOME/Library/Logs/Equinox Local Source.log\" 2>>\"$HOME/Library/Logs/Equinox Local Source.error.log\"\nRUNTIME_HOST_PID=$PPID\nPEEKABOO=${pinnedPeekaboo}\nPEEKABOO_DAEMON_PID=\"\"\nRUNTIME_WATCHDOG_PID=\"\"\nPARENT_WATCHDOG_PID=\"\"\n\ncleanup() {\n  if [ -n \"$RUNTIME_WATCHDOG_PID\" ]; then\n    kill \"$RUNTIME_WATCHDOG_PID\" >/dev/null 2>&1 || true\n    wait \"$RUNTIME_WATCHDOG_PID\" 2>/dev/null || true\n  fi\n  if [ -n \"$PARENT_WATCHDOG_PID\" ]; then\n    kill \"$PARENT_WATCHDOG_PID\" >/dev/null 2>&1 || true\n    wait \"$PARENT_WATCHDOG_PID\" 2>/dev/null || true\n  fi\n  ${stopTunnelRuntime}\n  if [ -n \"$PEEKABOO_DAEMON_PID\" ]; then\n    kill \"$PEEKABOO_DAEMON_PID\" >/dev/null 2>&1 || true\n    wait \"$PEEKABOO_DAEMON_PID\" 2>/dev/null || true\n  fi\n}\nshutdown() {\n  exit 0\n}\ntrap cleanup EXIT\ntrap shutdown INT TERM HUP\n\nwatch_runtime_host() {\n  local log_check_ticks=0\n  while kill -0 \"$RUNTIME_HOST_PID\" >/dev/null 2>&1; do\n    sleep 1\n    log_check_ticks=$((log_check_ticks + 1))\n    if [ \"$log_check_ticks\" -ge \"$LAUNCH_LOG_CHECK_INTERVAL_SECONDS\" ]; then\n      maintain_launch_logs\n      log_check_ticks=0\n    fi\n  done\n  kill -TERM \"$$\" >/dev/null 2>&1 || true\n}\nwatch_runtime_host &\nPARENT_WATCHDOG_PID=$!\n\nif [ -n \"$PEEKABOO\" ] && [ -x \"$PEEKABOO\" ]; then\n  export EQUINOX_PEEKABOO_PATH=\"$PEEKABOO\"\n  \"$PEEKABOO\" daemon run --mode manual --no-remote --log-level warning &\n  PEEKABOO_DAEMON_PID=$!\nfi\n${privateCompositionEnvironment}${sourceLifecycleCommand}\n`;
+  // The pinned MCP process runs --no-remote with its own in-process
+  // daemon. The old standalone manual Bridge listener was not used by EL.
+  // Retain its exact shell text only to recognize pre-update Source files.
+  const legacyDaemonState = legacyManualPeekabooDaemon ? 'PEEKABOO_DAEMON_PID=""\n' : "";
+  const legacyDaemonCleanup = legacyManualPeekabooDaemon
+    ? `\n  if [ -n "$PEEKABOO_DAEMON_PID" ]; then\n    kill "$PEEKABOO_DAEMON_PID" >/dev/null 2>&1 || true\n    wait "$PEEKABOO_DAEMON_PID" 2>/dev/null || true\n  fi` : "";
+  const legacyDaemonLaunch = legacyManualPeekabooDaemon
+    ? `\n  "$PEEKABOO" daemon run --mode manual --no-remote --log-level warning &\n  PEEKABOO_DAEMON_PID=$!` : "";
+  return `#!/bin/bash\nset -euo pipefail\numask 077\n${logMaintenance}exec >>\"$HOME/Library/Logs/Equinox Local Source.log\" 2>>\"$HOME/Library/Logs/Equinox Local Source.error.log\"\nRUNTIME_HOST_PID=$PPID\nPEEKABOO=${pinnedPeekaboo}\n${legacyDaemonState}RUNTIME_WATCHDOG_PID=\"\"\nPARENT_WATCHDOG_PID=\"\"\n\ncleanup() {\n  if [ -n \"$RUNTIME_WATCHDOG_PID\" ]; then\n    kill \"$RUNTIME_WATCHDOG_PID\" >/dev/null 2>&1 || true\n    wait \"$RUNTIME_WATCHDOG_PID\" 2>/dev/null || true\n  fi\n  if [ -n \"$PARENT_WATCHDOG_PID\" ]; then\n    kill \"$PARENT_WATCHDOG_PID\" >/dev/null 2>&1 || true\n    wait \"$PARENT_WATCHDOG_PID\" 2>/dev/null || true\n  fi\n  ${stopTunnelRuntime}${legacyDaemonCleanup}\n}\nshutdown() {\n  exit 0\n}\ntrap cleanup EXIT\ntrap shutdown INT TERM HUP\n\nwatch_runtime_host() {\n  local log_check_ticks=0\n  while kill -0 \"$RUNTIME_HOST_PID\" >/dev/null 2>&1; do\n    sleep 1\n    log_check_ticks=$((log_check_ticks + 1))\n    if [ \"$log_check_ticks\" -ge \"$LAUNCH_LOG_CHECK_INTERVAL_SECONDS\" ]; then\n      maintain_launch_logs\n      log_check_ticks=0\n    fi\n  done\n  kill -TERM \"$$\" >/dev/null 2>&1 || true\n}\nwatch_runtime_host &\nPARENT_WATCHDOG_PID=$!\n\nif [ -n \"$PEEKABOO\" ] && [ -x \"$PEEKABOO\" ]; then\n  export EQUINOX_PEEKABOO_PATH=\"$PEEKABOO\"${legacyDaemonLaunch}\nfi\n${privateCompositionEnvironment}${sourceLifecycleCommand}\n`;
 }
 
 export function sourceLaunchAgentPlist({ homeDir, label }: { homeDir: string; label: string }): string {
@@ -175,11 +186,13 @@ async function assertNoManagedPlist(homeDir: string, sourceLabel: string, fsImpl
   throw new Error("Canonical managed LaunchAgent conflicts with Source preparation.");
 }
 
-// Older Source wrappers joined the two log maintenance calls with a literal
-// backslash-n. Admit only that exact generated predecessor during migration.
-function sourceWrapperPredecessors(content: string): readonly string[] {
-  const legacy = content.replace(/(  cap_launch_log [^\n]+)\n(  cap_launch_log [^\n]+)/u, "$1\\n$2");
-  return legacy === content ? [content] : [content, legacy];
+// Admit only exact generated wrapper variants: current, standalone-daemon
+// predecessor, and their historical literal-backslash-n log separator.
+function sourceWrapperPredecessors(...contents: string[]): readonly string[] {
+  return [...new Set(contents.flatMap(content => {
+    const legacy = content.replace(/(  cap_launch_log [^\n]+)\n(  cap_launch_log [^\n]+)/u, "$1\\n$2");
+    return legacy === content ? [content] : [content, legacy];
+  }))];
 }
 
 async function admittedExactSourceFile(target: string, contents: readonly string[], fsImpl: typeof fs) {
@@ -234,15 +247,17 @@ export async function synchronizeSourceDesktopRuntimes({
 } = {}) {
   const before = await readSourceRuntimeConfig({ configPath, fsImpl });
   if (!before.configured) throw new Error("Developer runtime config is missing.");
-  const render = (config: typeof before.config) => sourceAppRuntimeWrapper(config.sourceLauncher, config.peekabooPath, {
+  const render = (config: typeof before.config, legacyManualPeekabooDaemon = false) => sourceAppRuntimeWrapper(config.sourceLauncher, config.peekabooPath, {
     nodePath, configPath: before.configPath, tunnelClient: config.tunnelClient,
     tunnelRuntime: config.tunnelRuntime, privateCompositionModule: config.privateCompositionModule,
     privateCompositionRoot: config.privateCompositionRoot,
     sourceLauncherOwnsLifecycle: config.sourceLauncherOwnsLifecycle,
+    legacyManualPeekabooDaemon,
   });
   const wrapperPath = equinoxLocalAppRuntimeWrapperPath(homeDir);
   const previousContent = render(before.config);
-  const predecessor = await admittedExactSourceFile(wrapperPath, sourceWrapperPredecessors(previousContent), fsImpl);
+  const previousPredecessors = sourceWrapperPredecessors(previousContent, render(before.config, true));
+  const predecessor = await admittedExactSourceFile(wrapperPath, previousPredecessors, fsImpl);
   if (!predecessor) throw new Error("Existing Source Electron wrapper is missing or differs from the admitted runtime config.");
 
   const [{ syncSourceTunnelRuntime }, { syncSourcePeekabooRuntime }, { syncSourceNodeRuntime }] = await Promise.all([
@@ -255,7 +270,7 @@ export async function synchronizeSourceDesktopRuntimes({
   await syncSourcePeekabooRuntime({ configPath: before.configPath });
   const after = await readSourceRuntimeConfig({ configPath: before.configPath, fsImpl });
   if (!after.configured) throw new Error("Developer runtime config disappeared during synchronization.");
-  const current = await admittedExactSourceFile(wrapperPath, sourceWrapperPredecessors(previousContent), fsImpl);
+  const current = await admittedExactSourceFile(wrapperPath, previousPredecessors, fsImpl);
   if (!current || JSON.stringify(current) !== JSON.stringify(predecessor)) {
     throw new Error("Source Electron wrapper changed during runtime synchronization.");
   }
@@ -297,14 +312,18 @@ export async function prepareSourceAppHost({
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(launchAgentLabel)) throw new Error("Developer launch-agent label is invalid.");
   await assertSourceLauncher(sourceLauncher, { fsImpl });
   const runtimeWrapperPath = equinoxLocalAppRuntimeWrapperPath(homeDir);
-  const wrapperContent = sourceAppRuntimeWrapper(sourceLauncher, peekabooPath, {
+  const wrapperOptions = {
     nodePath, configPath: loaded.configPath, tunnelClient: loaded.config.tunnelClient,
     tunnelRuntime: loaded.config.tunnelRuntime, privateCompositionModule,
     privateCompositionRoot, sourceLauncherOwnsLifecycle,
+  };
+  const wrapperContent = sourceAppRuntimeWrapper(sourceLauncher, peekabooPath, wrapperOptions);
+  const standaloneDaemonPredecessor = sourceAppRuntimeWrapper(sourceLauncher, peekabooPath, {
+    ...wrapperOptions, legacyManualPeekabooDaemon: true,
   });
   // The legacy Source producer predates these two additive hardening headers.
   // Admit that exact generated body too, never a prefix or arbitrary script.
-  const legacyWrapperContent = wrapperContent.replace("set -euo pipefail\numask 077\n", "set -euo pipefail\n")
+  const legacyWrapperContent = standaloneDaemonPredecessor.replace("set -euo pipefail\numask 077\n", "set -euo pipefail\n")
     .replace('exec >>"$HOME/Library/Logs/Equinox Local Source.log" 2>>"$HOME/Library/Logs/Equinox Local Source.error.log"\n', "");
   let predecessorWrapper: Awaited<ReturnType<typeof admittedExactSourceFile>> = null;
   const installedPlist = path.join(path.dirname(path.dirname(equinoxLocalAppExecutablePath(homeDir))), "Info.plist");
@@ -323,7 +342,10 @@ export async function prepareSourceAppHost({
   await assertNoManagedPlist(homeDir, launchAgentLabel, fsImpl);
   const retired = await admittedRetiredSourcePlist(homeDir, launchAgentLabel, fsImpl);
   if (installedInfo && ((installedElectron && installedInfo.EquinoxLocalRuntimeRole !== "source") || (!installedElectron && !retired))) throw new Error("Existing application is not an admitted legacy Source job or Source Electron host; profile conversion refused.");
-  predecessorWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? sourceWrapperPredecessors(wrapperContent) : [...sourceWrapperPredecessors(wrapperContent), ...sourceWrapperPredecessors(legacyWrapperContent)], fsImpl);
+  const wrapperPredecessors = installedElectron
+    ? sourceWrapperPredecessors(wrapperContent, standaloneDaemonPredecessor)
+    : sourceWrapperPredecessors(wrapperContent, standaloneDaemonPredecessor, legacyWrapperContent);
+  predecessorWrapper = await admittedExactSourceFile(runtimeWrapperPath, wrapperPredecessors, fsImpl);
   if (installedInfo && !predecessorWrapper) throw new Error("Existing Source application requires its exact private Source wrapper.");
   if (retired && installedInfo && !installedElectron) await retainLegacyMacShellPending(await readLegacyMacShellPreferences());
   const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -336,7 +358,7 @@ export async function prepareSourceAppHost({
     await buildSourceMacDesktopPayload({ rootDir: repositoryRoot, releaseDir, target, sourceSha: String(head.stdout).trim() });
     await assertSourceOwnersStopped(homeDir, launchAgentLabel);
     await assertNoManagedPlist(homeDir, launchAgentLabel, fsImpl);
-    const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? sourceWrapperPredecessors(wrapperContent) : [...sourceWrapperPredecessors(wrapperContent), ...sourceWrapperPredecessors(legacyWrapperContent)], fsImpl);
+    const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, wrapperPredecessors, fsImpl);
     if (JSON.stringify(currentWrapper) !== JSON.stringify(predecessorWrapper)) throw new Error("Source predecessor wrapper changed during preparation.");
     const current = await admittedRetiredSourcePlist(homeDir, launchAgentLabel, fsImpl);
     if (current?.dev !== retired?.dev || current?.ino !== retired?.ino) throw new Error("Retired source plist changed during preparation.");
@@ -352,7 +374,7 @@ export async function prepareSourceAppHost({
     }
   } finally { await fsImpl.rm(stage, { recursive: true, force: true }); }
   await assertNoManagedPlist(homeDir, launchAgentLabel, fsImpl);
-  const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, installedElectron ? sourceWrapperPredecessors(wrapperContent) : [...sourceWrapperPredecessors(wrapperContent), ...sourceWrapperPredecessors(legacyWrapperContent)], fsImpl);
+  const currentWrapper = await admittedExactSourceFile(runtimeWrapperPath, wrapperPredecessors, fsImpl);
   if (JSON.stringify(currentWrapper) !== JSON.stringify(predecessorWrapper)) throw new Error("Source predecessor wrapper changed before replacement.");
   await atomicWrite(runtimeWrapperPath, wrapperContent, 0o700, { fsImpl });
 

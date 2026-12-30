@@ -88,6 +88,15 @@ Legacy QA-browser repair recipes were retired with that backend; the public prod
 
 Desktop control is optional on macOS and required on Windows; a missing Windows pinned winapp runtime is surfaced as Attention so users can repair it without disabling diagnostics. On macOS, Equinox Local runs its pinned Peekaboo 4.11.1 MCP child with explicit foreground authority and exposes the native desktop automation subset needed for effective UI work, including coordinate/pointer input, keyboard input, lifecycle controls, dialogs, paste, clipboard mutation, capture, and state verification. Peekaboo's duplicate AI/analyze/image/browser stacks stay outside the Desktop gateway. The retained macOS boundaries are local pinned execution (`--no-remote`), credential stripping, permission preflight, live version/schema compatibility checks, and bounded input/output. On Windows the separate pinned Microsoft winapp CLI integration provides a bounded UI automation subset; it is not presented as a macOS Peekaboo capability. Its short capture uses the existing local Windows helper, requires an exact HWND, rechecks process/window identity during sampling and bounds duration, resolution and frame count. Explicit foreground short capture may include visible overlays and stops if the foreground changes; background short capture does not silently fall back to the screen. The separate native winapp `screenshot` operation, including compound screenshot observations, may composite owned dialogs, restore a minimized target or foreground it during capture fallback even if explicit activation was not requested. It is not strict background-only capture. Post-action observations do not replay uncertain inputs or assert causality. Only exact native request ownership permits projection of a promoted process's final status to its originating Assistant tab; no general process subscription is exposed to provider content.
 
+The macOS Source Factory exports the same pinned Peekaboo path and uses
+the MCP child under the existing stable application owner. It does not
+start an additional standalone Peekaboo manual daemon or Bridge socket:
+the pinned `--no-remote` MCP runtime has its own embedded daemon without
+Bridge hosting. Exact older Source wrappers remain admitted as migration
+predecessors, and their existing shutdown traps own their old process
+cleanup. An external Peekaboo CLI installation has its own independent
+lifecycle; Equinox Local does not start or stop it.
+
 ## Security regression rule
 
 A change that weakens one of these boundaries should be treated as a product-security change and requires appropriate existing static, native build and manual verification plus documentation updates (do not add new automated tests).
