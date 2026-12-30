@@ -155,10 +155,6 @@ export function explicitCapabilityIntent(query, domain) {
         return { routes: ["browser.reload"], note: "Reload the exact observed web tab; this does not refresh the extension worker, native Local runtime, or host connector tools." };
     }
     const runtime = /\b(?:equinox local|local runtime|el yi|el runtime)\b/u.test(q);
-    if (runtime && update)
-        return { routes: ["runtime.update_runtime"], note: "Update the Equinox Local runtime only; not the Browser extension or ChatGPT connector. Respect the runtime update handoff and verify in a fresh turn." };
-    if (runtime && /\b(?:restart\w*|yeniden baslat\w*)\b/u.test(q))
-        return { routes: ["runtime.restart_runtime"], note: "Restart the Equinox Local runtime only; not a browser tab, extension worker or host connector." };
     // Workflow-specific read/write and recovery choices are not synonyms for
     // each other. Return registered routes with prerequisites, never dispatch.
     const brainNamed = /\b(?:brain|memory|vault|beyin\w*|hafiza\w*)\b/u.test(q);
@@ -191,8 +187,11 @@ export function explicitCapabilityIntent(query, domain) {
         return { routes: ["runtime.task_worker_result", "runtime.task_workers"], note: "Read the exact native worker's result only from the verified owning root conversation. Use task_workers for current worker and task revisions if needed. A task ID alone does not establish ownership; waiting is not a reason to send another message." };
     if (!brainNamed && worker && (list || /\b(?:status|revisions?|durum\w*)\b/u.test(q)))
         return { routes: ["runtime.task_workers"], note: "List native worker proposals/status for the exact root task and inspect current revisions. A task ID is not launch or messaging authorization." };
-    if (!brainNamed && task && /\b(?:plan\w*)\b/u.test(q) && !update && !/\b(?:edit|set|create|duzenle\w*|olustur\w*)\b/u.test(q))
+    if (!brainNamed && task && /\bplan\w*\b/u.test(q)) {
+        if (!read && !cancel && (update || /\b(?:edit|set|create|duzenle\w*|olustur\w*)\b/u.test(q)))
+            return { routes: ["runtime.task_plan_update", "runtime.task_read"], note: "Update the exact task's display plan with current task/plan revisions from task_read and complete ordered steps. This does not update the Local runtime or execute/advance task work." };
         return { routes: ["runtime.task_read", "runtime.task_plan_update"], note: "Read the exact task to inspect its current plan. Update only if requested, with current task/plan revisions and the complete ordered steps; the plan does not execute or advance work." };
+    }
     if (!brainNamed && task && list && !worker && !/\b(?:history|references?|completed items|gecmis|referans\w*)\b/u.test(q))
         return { routes: ["runtime.task_list"], note: "Find the exact local Task Capsule using task_list(view:summary); use status:active if appropriate. Read that task's context before resuming, or receipt for control state." };
     if (!brainNamed && task && cancel)
@@ -201,6 +200,17 @@ export function explicitCapabilityIntent(query, domain) {
         return { routes: ["runtime.task_human_step_request"], note: "For a legitimate necessary manual step on an exact active Task Capsule, request the human step; no execution occurs. Do not route refused actions, bypass restrictions or ask for secrets. Check task_read for resolution." };
     if (/\b(?:repair local runtime|repair equinox local|yerel calisma sorununu onar|yerel sistemi onar)\b/u.test(q))
         return { routes: ["runtime.diagnose_issue", "runtime.incident_report", "runtime.repair_issue"], note: "Diagnose first, inspect the exact incident and its evidence, then only an appropriate authorized fixed repair recipe. Never guess an incident, reset the runtime blindly, or interpret discovery as repair." };
+    // Naming the product before another object (EL task plan, EL Brain note,
+    // worker or HTTP profile) is not an instruction to replace the application.
+    const scopedWorkflow = brainNamed || task || worker || /\b(?:plan\w*|skill\w*|beceri\w*|profile\w*|profil\w*|continuation|checkpoint|otomatik devam\w*)\b/u.test(q);
+    const explicitRuntimeTarget = /\b(?:(?:update|upgrade|restart) (?:the )?(?:equinox local )?runtime|(?:equinox local |local |el )runtime (?:update|upgrade|restart)|runtime (?:guncelle\w*|yeniden baslat\w*))\b/u.test(q);
+    const restart = /\b(?:restart\w*|yeniden baslat\w*)\b/u.test(q);
+    if (runtime && (!scopedWorkflow || explicitRuntimeTarget) && update)
+        return { routes: ["runtime.update_runtime"], note: "Update the Equinox Local runtime only; not the Browser extension or ChatGPT connector. Respect the runtime update handoff and verify in a fresh turn." };
+    if (runtime && (!scopedWorkflow || explicitRuntimeTarget) && restart)
+        return { routes: ["runtime.restart_runtime"], note: "Restart the Equinox Local runtime only; not a browser tab, extension worker or host connector." };
+    if (runtime && scopedWorkflow && (update || restart))
+        return { routes: [], note: "The product name alone does not specify an application update or restart when a task, memory, worker, skill or profile is mentioned. Search for the exact workflow operation; no runtime mutation was selected." };
     return undefined;
 }
 // A task may be feasible through the general terminal even when there is
