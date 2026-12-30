@@ -259,6 +259,30 @@ export async function recordManagedAgentCommand({ installation, homeDir = proces
         return Object.freeze({ recorded: true, firstAgentCommandAt });
     });
 }
+// The first-command milestone is write-once within an admitted runtime.
+// Once recorded (or an older, already-complete installation is identified),
+// subsequent tool calls need not reopen the onboarding state or verify the
+// tunnel key solely to record that milestone. This is not MCP authentication:
+// the transport still authenticates every request. Missing configuration and
+// failed writes remain retryable; a new runtime gets a fresh recorder.
+export function createManagedAgentCommandRecorder(options) {
+    let pending;
+    return () => {
+        if (pending)
+            return pending;
+        const attempt = recordManagedAgentCommand(options);
+        pending = attempt;
+        void attempt.then(result => {
+            if (!result.recorded && result.reason === "transport-not-configured" && pending === attempt) {
+                pending = undefined;
+            }
+        }, () => {
+            if (pending === attempt)
+                pending = undefined;
+        });
+        return attempt;
+    };
+}
 export async function configureManagedTunnel({ installation, homeDir = process.env.HOME, tunnelId, runtimeKey, } = {}) {
     assertManagedInstallation(installation);
     const input = validateTunnelOnboardingInput({ tunnelId, runtimeKey });

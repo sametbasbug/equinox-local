@@ -122,7 +122,7 @@ function normalize(value:string):string{
   return value.toLocaleLowerCase("tr").replace(/ı/g,"i").normalize("NFKD").replace(/\p{M}/gu,"").replace(/[^a-z0-9]+/g," ").trim();
 }
 const ignored=new Set(["a","an","the","to","for","of","in","on","my","i","want","please","bir","ve","icin","istiyorum","nasil","yap","yapmak","bana","ile"]);
-function words(value:string){return normalize(value).split(" ").filter(x=>x&&!ignored.has(x));}
+function normalizedWords(value:string){return value.split(/ +/u).filter(x=>x&&!ignored.has(x));}
 // A named target plus a refresh/restart action is a high-precision intent.
 // Distinguish these before generic update/restart synonym ranking, never
 // translate a provider refresh or Store update into a Local mutation.
@@ -247,18 +247,30 @@ export function capabilityTaskGuidance(query:string,platform:string):{routes:str
   }
   return undefined;
 }
-function distance(a:string,b:string){
-  if(Math.abs(a.length-b.length)>3)return 99;
-  let prev=Array.from({length:b.length+1},(_,i)=>i);
-  for(let i=0;i<a.length;i++){
-    const row=[i+1];
-    for(let j=0;j<b.length;j++)row.push(Math.min(row[j]!+1,prev[j+1]!+1,prev[j]!+(a[i]===b[j]?0:1)));
-    prev=row;
+// Ranking only distinguishes distances at or below the typo threshold.
+// Evaluate the narrow edit band, retaining the exact distance within it.
+function distance(a:string,b:string,threshold:number){
+  if(Math.abs(a.length-b.length)>threshold)return threshold+1;
+  const outside=threshold+1;
+  let previous=new Uint8Array(b.length+1).fill(outside);
+  let current=new Uint8Array(b.length+1).fill(outside);
+  for(let j=0;j<=Math.min(b.length,threshold);j++)previous[j]=j;
+  for(let i=1;i<=a.length;i++){
+    const from=Math.max(1,i-threshold),to=Math.min(b.length,i+threshold);
+    current[from-1]=from===1?Math.min(i,outside):outside;
+    let rowMin=current[from-1]!;
+    for(let j=from;j<=to;j++){
+      current[j]=Math.min(outside,current[j-1]!+1,previous[j]!+1,previous[j-1]!+(a[i-1]===b[j-1]?0:1));
+      rowMin=Math.min(rowMin,current[j]!);
+    }
+    if(to<b.length)current[to+1]=outside;
+    if(rowMin>threshold)return outside;
+    [previous,current]=[current,previous];
   }
-  return prev[b.length]!;
+  return previous[b.length]!;
 }
 export function rankCapabilities<T extends Candidate>(candidates:T[],query:string){
-  const q=normalize(query),tokens=words(query),compact=q.replace(/ /g,"");
+  const q=normalize(query),tokens=normalizedWords(q),compact=q.replace(/ /g,"");
   if(!q||!tokens.length)return [];
   return candidates.map(candidate=>{
     const {domain,operation}=candidate;
@@ -273,7 +285,7 @@ export function rankCapabilities<T extends Candidate>(candidates:T[],query:strin
     else if(aliases.some(a=>(" "+a+" ").includes(" "+q+" ")))score=450;
     else if(title.includes(q))score=350;
     else if(description.includes(q))score=200;
-    const strong=new Set(words([name,title,domain,...aliases].join(" "))),weak=new Set(words(description));
+    const strong=new Set(normalizedWords([name,title,normalize(domain),...aliases].join(" "))),weak=new Set(normalizedWords(description));
     const hit=tokens.filter(t=>strong.has(t)).length;
     const textHit=tokens.filter(t=>strong.has(t)||weak.has(t)).length;
     if(hit&&textHit===tokens.length)score=Math.max(score,100+hit*28+textHit*5);
@@ -281,11 +293,11 @@ export function rankCapabilities<T extends Candidate>(candidates:T[],query:strin
     else if(tokens.length===1&&hit)score=Math.max(score,110);
     if(compact.length>=4&&compact.length<=80){
       const threshold=Math.min(3,Math.floor(compact.length/4));
-      const d=Math.min(...[name,full].map(n=>distance(compact,n.replace(/ /g,""))));
+      const d=Math.min(...[name,full].map(n=>distance(compact,n.replace(/ /g,""),threshold)));
       if(d<=threshold)score=Math.max(score,400-d*30);
       // A platform synonym can be misspelled even when its real operation
       // name is entirely different (e.g. screenshoot -> macOS see).
-      const aliasDistance=Math.min(...aliases.map(a=>distance(compact,a.replace(/ /g,""))));
+      const aliasDistance=Math.min(...aliases.map(a=>distance(compact,a.replace(/ /g,""),threshold)));
       if(aliasDistance<=threshold)score=Math.max(score,380-aliasDistance*30);
     }
     return {candidate,score};

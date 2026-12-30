@@ -42,7 +42,9 @@ const DEFAULT_MAX_RECORDS = 256;
 function canonicalize(value:unknown):unknown {
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(canonicalize);
-  const output:Record<string,unknown> = {};
+  // Preserve every own JSON key, including "__proto__". A normal object's
+  // inherited setter would silently drop that key from the fingerprint.
+  const output:Record<string,unknown> = Object.create(null);
   const obj=value as Record<string,unknown>;
   for (const key of Object.keys(obj).sort()) {
     if (obj[key] !== undefined) output[key] = canonicalize(obj[key]);

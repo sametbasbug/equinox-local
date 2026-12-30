@@ -189,21 +189,18 @@ export function inferCapabilityDomain(name) {
     }
     return "runtime";
 }
-function cloneJson(value) {
-    return JSON.parse(JSON.stringify(value));
-}
 function serializeInputSchema(schema) {
     try {
         // Advertise inputs accepted by Zod, not the post-parse object. Fields
         // filled by defaults are optional to the caller.
-        return cloneJson(z.toJSONSchema(schema, { io: "input" }));
+        return JSON.stringify(z.toJSONSchema(schema, { io: "input" }));
     }
     catch (error) {
-        return {
+        return JSON.stringify({
             type: "object",
             additionalProperties: false,
             schemaSerializationError: error instanceof Error ? error.message : String(error),
-        };
+        });
     }
 }
 function normalizeAnnotations(annotations = {}) {
@@ -235,15 +232,12 @@ function publicSummary(record) {
         openWorld: record.annotations.openWorld,
     };
 }
-function publicDescriptor(record) {
-    return {
-        ...publicSummary(record),
-        domain: record.domain,
-        inputSchema: serializeInputSchema(record.inputObjectSchema),
-    };
-}
 export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain } = {}) {
     const records = new Map();
+    // Static registrations are immutable for one runtime. Domain-qualified
+    // aliases must be exact and remain separate across domains.
+    const aliasIndexes = new Map();
+    const descriptorSchemas = new WeakMap();
     function register({ name, config = {}, inputSchema, invoke, domain } = {}) {
         if (typeof name !== "string" || !/^[a-z][a-z0-9_.-]{0,159}$/.test(name)) {
             throw new Error(`Capability operation adı geçersiz: ${String(name)}`);
@@ -274,16 +268,26 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
             invoke,
         });
         records.set(name, record);
+        const aliases = aliasIndexes.get(resolvedDomain) ?? new Map();
+        // Preserve the original first-registered alias behavior. A raw-name
+        // match within the requested domain still takes precedence.
+        const alias = publicOperationName(record);
+        if (!aliases.has(alias))
+            aliases.set(alias, record);
+        aliasIndexes.set(resolvedDomain, aliases);
         return { registered: true, name, domain: resolvedDomain };
+    }
+    function findRecord(domain, name) {
+        if (typeof name !== "string")
+            return undefined;
+        const direct = records.get(name);
+        return direct?.domain === domain ? direct : aliasIndexes.get(domain)?.get(name);
     }
     function getRecord(domain, name) {
         if (!Object.hasOwn(STABLE_CAPABILITY_DOMAINS, domain)) {
             throw new Error(`Bilinmeyen capability domain: ${domain}`);
         }
-        const direct = records.get(name);
-        if (direct?.domain === domain)
-            return direct;
-        const aliased = [...records.values()].find((record) => record.domain === domain && publicOperationName(record) === name);
+        const aliased = findRecord(domain, name);
         if (!aliased) {
             const alternatives = suggestCapabilityNames(domain, catalog(domain).operations, name);
             const exactElsewhere = [...records.values()].filter(r => r.domain !== domain && publicOperationName(r) === name)
@@ -314,17 +318,24 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
             operations,
         };
     }
+    function invocationMetadata(domain, name) {
+        const record = findRecord(domain, name);
+        return record ? { operation: record.domain + "." + publicOperationName(record), readOnly: record.annotations.readOnly } : null;
+    }
     function metricOperation(name, domain) {
-        try {
-            const record = domain ? getRecord(domain, name) : records.get(name);
-            return record ? record.domain + "." + publicOperationName(record) : null;
-        }
-        catch {
-            return null;
-        }
+        const record = domain ? findRecord(domain, name) : records.get(name);
+        return record ? record.domain + "." + publicOperationName(record) : null;
     }
     function describe(domain, name) {
-        return publicDescriptor(getRecord(domain, name));
+        const record = getRecord(domain, name);
+        let schema = descriptorSchemas.get(record);
+        if (schema === undefined) {
+            schema = serializeInputSchema(record.inputObjectSchema);
+            descriptorSchemas.set(record, schema);
+        }
+        // Retain the immutable serialized descriptor, not a shared mutable
+        // object. Callers get a fresh JSON projection; dispatch uses live Zod.
+        return { ...publicSummary(record), domain: record.domain, inputSchema: JSON.parse(schema) };
     }
     function directDefinition(domain, name) {
         const record = getRecord(domain, name);
@@ -390,6 +401,7 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
         register,
         catalog,
         describe,
+        invocationMetadata,
         metricOperation,
         directDefinition,
         invoke,
@@ -440,6 +452,7 @@ const DIRECT_INPUT_DEFAULTS = {
     process_wait: { max_chars: 8000 },
     process_logs: { max_chars: 8000, detail: "compact" },
     task_checkpoint: { view: "receipt" },
+    continuation_arm: { view: "receipt" },
     task_read: { view: "context" },
     brain_context: { detail: "compact" },
     brain_search: { detail: "compact" },
@@ -959,7 +972,15 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
                 catch { /* Unknown qualified query falls back to ranked alternatives. */ }
             }
         }
-        const domains = domain ? [domain] : [...CAPABILITY_DOMAIN_NAMES];
+        // A high-precision natural-language intent already supplies its routes.
+        // For a multiword query, it cannot be an exact registered operation
+        // identifier. Do not spin up or wait for an unrelated Desktop provider.
+        // Keep exhaustive/ambiguous name matching and explicit domain filters.
+        const routedIntent = !operation && query && /\s/u.test(query.trim())
+            ? explicitCapabilityIntent(query, domain) : undefined;
+        const domains = domain ? [domain] : routedIntent
+            ? CAPABILITY_DOMAIN_NAMES.filter(candidate => routedIntent.routes.some(route => route.startsWith(candidate + ".")))
+            : [...CAPABILITY_DOMAIN_NAMES];
         // Optional desktop failure must not break discovery of local commands.
         const settled = await Promise.allSettled(domains.map(domainCatalog));
         const catalogs = settled.flatMap(r => r.status === "fulfilled" ? [r.value] : []);
@@ -984,7 +1005,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             const normalizedQuery = query.trim().toLowerCase();
             const exactMatches = candidates.filter(c => c.operation.name === normalizedQuery || c.domain + "." + c.operation.name === normalizedQuery);
             const taskGuidance = !exactMatches.length
-                ? (explicitCapabilityIntent(query, domain) ?? (!domain || domain === "files" || domain === "runtime" ? capabilityTaskGuidance(query, process.platform) : undefined))
+                ? (routedIntent ?? explicitCapabilityIntent(query, domain) ?? (!domain || domain === "files" || domain === "runtime" ? capabilityTaskGuidance(query, process.platform) : undefined))
                 : undefined;
             // A qualified or underscored operation name is an exact lookup intent
             // in the compact view. Plain words remain cross-domain intent searches

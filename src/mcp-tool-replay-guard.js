@@ -7,7 +7,9 @@ function canonicalize(value) {
         return value;
     if (Array.isArray(value))
         return value.map(canonicalize);
-    const output = {};
+    // Preserve every own JSON key, including "__proto__". A normal object's
+    // inherited setter would silently drop that key from the fingerprint.
+    const output = Object.create(null);
     const obj = value;
     for (const key of Object.keys(obj).sort()) {
         if (obj[key] !== undefined)
