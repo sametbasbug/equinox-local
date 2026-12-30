@@ -1,3 +1,4 @@
+import { RetainedText, stripOutputAnsi as stripAnsi } from "./equinox-local-output-buffer.js";
 import { randomUUID } from "node:crypto";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -96,15 +97,6 @@ function defaultPidExists(pid) {
             return true;
         throw error;
     }
-}
-function stripAnsi(value) {
-    return value
-        .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/gu, "")
-        .replace(/\u001bP.*?\u001b\\/gsu, "")
-        .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
-        .replace(/\u001b[@-_]/gu, "")
-        .replace(/\r\n/gu, "\n")
-        .replace(/\r/gu, "\n");
 }
 function toIso(value) {
     return value === null || value === undefined
@@ -482,12 +474,10 @@ export function createTerminalManager({ platform = process.platform, arch = proc
         if (!text) {
             return;
         }
-        session.buffer += text;
+        const { overflow } = session.buffer.append(text, maxBufferChars);
         session.totalCursor += text.length;
         session.lastActivityAt = now();
-        if (session.buffer.length > maxBufferChars) {
-            const overflow = session.buffer.length - maxBufferChars;
-            session.buffer = session.buffer.slice(overflow);
+        if (overflow > 0) {
             session.baseCursor += overflow;
             session.droppedChars += overflow;
             if (!session.bufferDropNotified) {
@@ -714,7 +704,7 @@ export function createTerminalManager({ platform = process.platform, arch = proc
             exitedAt: null,
             exitCode: null,
             signal: null,
-            buffer: "",
+            buffer: new RetainedText(),
             baseCursor: 0,
             totalCursor: 0,
             droppedChars: 0,
@@ -890,8 +880,7 @@ export function createTerminalManager({ platform = process.platform, arch = proc
         await waitForData(session, readCursor, waitMs);
         const effectiveCursor = Math.max(readCursor, session.baseCursor);
         const offset = effectiveCursor - session.baseCursor;
-        const available = session.buffer.slice(offset);
-        const chunk = available.slice(0, maxChars);
+        const chunk = session.buffer.slice(offset, offset + maxChars);
         const nextCursor = effectiveCursor + chunk.length;
         return {
             session: publicSession(session),

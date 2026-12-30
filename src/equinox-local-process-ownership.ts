@@ -37,16 +37,8 @@ const WINDOWS_GATE_PATH = path.join(path.dirname(fileURLToPath(import.meta.url))
 const WINDOWS_PTY_GATE_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "equinox-local-windows-pty-gate.ps1");
 const WINDOWS_PTY_INNER_READY_MARKER = "__EQUINOX_INNER_PTY_READY__";
 
-function encodeWindowsOwnedProcess(command: string, args: readonly string[]): string {
+function encodeWindowsOwnedCommand(command: string, args: readonly string[]): string {
   return Buffer.from(JSON.stringify({ command, args }), "utf8").toString("base64");
-}
-
-function encodeWindowsOwnedPty(command: string, args: readonly string[]): string {
-  return Buffer.from(JSON.stringify({ command, args }), "utf8").toString("base64");
-}
-
-function unsupported(kind: string, platform: string) {
-  return ownershipError(`Equinox Local ${kind} process ownership is not implemented on ${platform}.`, "EQUINOX_PROCESS_OWNERSHIP_UNIMPLEMENTED");
 }
 
 export function createBackgroundProcessOwnershipAdapter({
@@ -93,7 +85,7 @@ export function createBackgroundProcessOwnershipAdapter({
         ]),
         env: Object.freeze({
           ...env,
-          EQUINOX_LOCAL_OWNED_PROCESS_SPEC: encodeWindowsOwnedProcess(command, args),
+          EQUINOX_LOCAL_OWNED_PROCESS_SPEC: encodeWindowsOwnedCommand(command, args),
         }),
         stdin: "pipe",
       });
@@ -167,7 +159,7 @@ export function createTerminalProcessOwnershipAdapter({
         ]),
         env: Object.freeze({
           ...env,
-          EQUINOX_LOCAL_OWNED_PTY_SPEC: encodeWindowsOwnedPty(command, args),
+          EQUINOX_LOCAL_OWNED_PTY_SPEC: encodeWindowsOwnedCommand(command, args),
           EQUINOX_LOCAL_PTY_READY_MARKER: WINDOWS_PTY_INNER_READY_MARKER,
         }),
         readyMarker: WINDOWS_PTY_INNER_READY_MARKER,

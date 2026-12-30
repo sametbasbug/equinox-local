@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
+import { RetainedText, stripOutputAnsi as stripAnsi } from "./equinox-local-output-buffer.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,15 +19,6 @@ const MAX_PREVIEW_HEAD_CHARS = 500_000;
 // UTF-16LE makes positions identical to the existing JavaScript cursor.
 const DEFAULT_MAX_ARCHIVE_CHARS = 32 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_ARCHIVE_CHARS = 128 * 1024 * 1024;
-function stripAnsi(value) {
-    return value
-        .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/gu, "")
-        .replace(/\u001bP.*?\u001b\\/gsu, "")
-        .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
-        .replace(/\u001b[@-_]/gu, "")
-        .replace(/\r\n/gu, "\n")
-        .replace(/\r/gu, "\n");
-}
 function toIso(value) {
     return value === null || value === undefined
         ? null
@@ -79,25 +71,28 @@ function normalizeChunk(stream, chunk) {
 function appendBoundedTail(state, text, maxChars) {
     if (!text)
         return;
-    const combined = state.value + text;
-    if (combined.length > maxChars && state.droppedChars === 0)
-        state.head = combined.slice(0, MAX_PREVIEW_HEAD_CHARS);
-    if (combined.length <= maxChars) {
-        state.value = combined;
-        return;
-    }
-    const overflow = combined.length - maxChars;
-    state.value = combined.slice(overflow);
-    state.droppedChars += overflow;
+    if (state.value.length + text.length > maxChars && state.droppedChars === 0)
+        state.head = state.value.prefixWith(text, MAX_PREVIEW_HEAD_CHARS);
+    state.droppedChars += state.value.append(text, maxChars).overflow;
 }
 export function previewOutput(value, maxChars, mode = "head_tail", head = "", priorChars = 0) {
     const total = priorChars + value.length;
+    // If the saved head covers all evicted content, expose a virtual joined
+    // view and copy only the requested range (including before-tail bytes).
     if (priorChars > 0 && head.length >= priorChars) {
-        value = head.slice(0, priorChars) + value;
+        const tail = value, prefix = head.slice(0, priorChars), length = total;
+        value = { length, slice: (start = 0, end = length) => {
+                start = start < 0 ? Math.max(0, length + start) : Math.min(length, start);
+                end = end < 0 ? Math.max(0, length + end) : Math.min(length, end);
+                if (end <= start)
+                    return "";
+                return (start < prefix.length ? prefix.slice(start, Math.min(end, prefix.length)) : "") +
+                    (end > prefix.length ? tail.slice(Math.max(0, start - prefix.length), end - prefix.length) : "");
+            } };
         priorChars = 0;
     }
     if (priorChars === 0 && total <= maxChars)
-        return { value, omittedChars: 0 };
+        return { value: value.slice(), omittedChars: 0 };
     if (mode === "tail")
         return { value: value.slice(-maxChars), omittedChars: total - Math.min(maxChars, value.length) };
     const beginning = priorChars ? head : value;
@@ -369,15 +364,13 @@ export function createProcessManager({ platform = process.platform, arch = proce
         session.lastStream = stream;
         appendBoundedTail(stream === "stderr" ? session.stderrState : session.stdoutState, rawText, maxBufferChars);
         (stream === "stderr" ? session.stderrHash : session.stdoutHash).update(rawText, "utf16le");
-        session.buffer += text;
+        if (session.baseCursor === 0 && session.buffer.length + text.length > maxBufferChars)
+            session.head = session.buffer.prefixWith(text, MAX_PREVIEW_HEAD_CHARS);
+        const { overflow, evicted } = session.buffer.append(text, maxBufferChars, !session.archiveUnavailable);
         session.totalCursor += text.length;
         session.lastActivityAt = now();
-        if (session.buffer.length > maxBufferChars) {
-            const overflow = session.buffer.length - maxBufferChars;
-            if (session.baseCursor === 0)
-                session.head = session.buffer.slice(0, MAX_PREVIEW_HEAD_CHARS);
-            spillOutput(session, session.buffer.slice(0, overflow));
-            session.buffer = session.buffer.slice(overflow);
+        if (overflow > 0) {
+            spillOutput(session, evicted);
             session.baseCursor += overflow;
             session.droppedChars = session.baseCursor - (session.archive?.chars ?? 0);
             if (session.droppedChars > 0 && !session.bufferDropNotified) {
@@ -636,14 +629,14 @@ export function createProcessManager({ platform = process.platform, arch = proce
             exitCode: null,
             signal: null,
             spawnError: null,
-            buffer: "",
+            buffer: new RetainedText(),
             head: "",
             stdoutHash: createHash("sha256"), stderrHash: createHash("sha256"),
             baseCursor: 0,
             totalCursor: 0,
             droppedChars: 0,
-            stdoutState: { value: "", droppedChars: 0 },
-            stderrState: { value: "", droppedChars: 0 },
+            stdoutState: { value: new RetainedText(), droppedChars: 0 },
+            stderrState: { value: new RetainedText(), droppedChars: 0 },
             bufferDropNotified: false,
             stopRequested: false,
             waiters: new Set(),
@@ -918,8 +911,8 @@ export function createProcessManager({ platform = process.platform, arch = proce
                 removedOmittedChars: oldPreview.omittedChars, addedOmittedChars: newPreview.omittedChars };
         };
         return { available: true, baselineProcessId, baselineExitCode: baseline.exitCode, exitCode: current.exitCode,
-            stdout: span(baseline.stdoutState.value, current.stdoutState.value),
-            stderr: span(baseline.stderrState.value, current.stderrState.value) };
+            stdout: span(baseline.stdoutState.value.slice(), current.stdoutState.value.slice()),
+            stderr: span(baseline.stderrState.value.slice(), current.stderrState.value.slice()) };
     };
     const snapshotOutput = ({ processId, maxChars = DEFAULT_READ_MAX_CHARS, stripAnsiCodes = true, preview = "head_tail", }) => {
         const session = getSession(processId);

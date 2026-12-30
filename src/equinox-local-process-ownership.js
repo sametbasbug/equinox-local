@@ -8,14 +8,8 @@ function ownershipError(message, code) {
 const WINDOWS_GATE_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "equinox-local-windows-process-gate.ps1");
 const WINDOWS_PTY_GATE_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "equinox-local-windows-pty-gate.ps1");
 const WINDOWS_PTY_INNER_READY_MARKER = "__EQUINOX_INNER_PTY_READY__";
-function encodeWindowsOwnedProcess(command, args) {
+function encodeWindowsOwnedCommand(command, args) {
     return Buffer.from(JSON.stringify({ command, args }), "utf8").toString("base64");
-}
-function encodeWindowsOwnedPty(command, args) {
-    return Buffer.from(JSON.stringify({ command, args }), "utf8").toString("base64");
-}
-function unsupported(kind, platform) {
-    return ownershipError(`Equinox Local ${kind} process ownership is not implemented on ${platform}.`, "EQUINOX_PROCESS_OWNERSHIP_UNIMPLEMENTED");
 }
 export function createBackgroundProcessOwnershipAdapter({ platform = process.platform, arch = process.arch, groupExists, signalGroup, } = {}) {
     equinoxLocalReleaseTarget({ platform, arch });
@@ -57,7 +51,7 @@ export function createBackgroundProcessOwnershipAdapter({ platform = process.pla
                 ]),
                 env: Object.freeze({
                     ...env,
-                    EQUINOX_LOCAL_OWNED_PROCESS_SPEC: encodeWindowsOwnedProcess(command, args),
+                    EQUINOX_LOCAL_OWNED_PROCESS_SPEC: encodeWindowsOwnedCommand(command, args),
                 }),
                 stdin: "pipe",
             });
@@ -130,7 +124,7 @@ export function createTerminalProcessOwnershipAdapter({ platform = process.platf
                 ]),
                 env: Object.freeze({
                     ...env,
-                    EQUINOX_LOCAL_OWNED_PTY_SPEC: encodeWindowsOwnedPty(command, args),
+                    EQUINOX_LOCAL_OWNED_PTY_SPEC: encodeWindowsOwnedCommand(command, args),
                     EQUINOX_LOCAL_PTY_READY_MARKER: WINDOWS_PTY_INNER_READY_MARKER,
                 }),
                 readyMarker: WINDOWS_PTY_INNER_READY_MARKER,
