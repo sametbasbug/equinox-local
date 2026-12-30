@@ -349,7 +349,13 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         threshold_percent: z.number().min(0).max(100).default(0.2),
         capture_focus: z.literal("background").default("background"),
     }).strict();
-    async function invokeInstalledWindowCapture(args, timeout) {
+    function assertNativeCaptureAllowed(operation) {
+        if (!agentAccess.desktop)
+            throw new Error("Desktop automation access is disabled in Control Center.");
+        assertMutationAllowed(operation);
+    }
+    async function invokeInstalledWindowCapture(args, timeout, operation) {
+        assertNativeCaptureAllowed(operation);
         // The helper is bundled and signed with the same installed desktop
         // package. No caller-supplied executable, TCC request or screen fallback.
         if (process.platform !== "darwin" || process.env.EQUINOX_LOCAL_DESKTOP_OWNER !== "1")
@@ -362,8 +368,12 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.uid !== process.getuid?.() ||
             (stat.mode & 0o022) !== 0 || await fs.realpath(helper) !== helper)
             throw new Error("Installed capture helper identity is invalid.");
+        const env = Object.fromEntries(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"].flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
+        // The desktop lock can queue and the installed-helper identity check
+        // awaits filesystem reads. Revalidate current admission immediately
+        // before spawn, without another await or permission request.
+        assertNativeCaptureAllowed(operation);
         try {
-            const env = Object.fromEntries(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"].flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
             return (await execFile(helper, args, { timeout, maxBuffer: 64 * 1024, env: { ...env, PATH: "/usr/bin:/bin" } })).stdout;
         }
         catch (error) {
@@ -374,7 +384,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
     }
     async function captureExactWindow(input, destination) {
         const stdout = await invokeInstalledWindowCapture([input.pid, input.window_id, input.duration_seconds, input.sample_fps,
-            input.resolution_cap, input.max_frames, input.threshold_percent].map(String).concat(destination), (input.duration_seconds + 12) * 1000);
+            input.resolution_cap, input.max_frames, input.threshold_percent].map(String).concat(destination), (input.duration_seconds + 12) * 1000, "desktop.capture");
         const receipt = JSON.parse(stdout);
         if (receipt?.engine !== "screen-capture-kit-window-stream" || receipt.pid !== input.pid || receipt.windowId !== input.window_id ||
             !Array.isArray(receipt.frames) || receipt.frames.length < 1 || receipt.frames.length > input.max_frames)
@@ -390,6 +400,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         resolution_cap: z.number().int().min(320).max(1440).default(960),
     }).strict().refine(value => (value.window_id !== undefined) !== (value.target_title !== undefined), "Pixel-only capture requires one exact window_id or target_title.");
     async function captureExactStill(input) {
+        assertNativeCaptureAllowed("desktop.see");
         const pid = Number(input.app_target.slice(4));
         await assertDesktopScreenshotRoot(desktopScreenshotRoot);
         const directory = path.join(desktopScreenshotRoot, `capture-${Date.now()}-${randomUUID()}`);
@@ -399,7 +410,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             const frames = path.join(directory, "frames");
             await fs.mkdir(frames, { mode: 0o700 });
             const selector = input.window_id !== undefined ? ["--still", String(pid), String(input.window_id)] : ["--still-title", String(pid), input.target_title];
-            const stdout = await invokeInstalledWindowCapture([...selector, String(input.resolution_cap), frames], 12_000);
+            const stdout = await invokeInstalledWindowCapture([...selector, String(input.resolution_cap), frames], 12_000, "desktop.see");
             const receipt = JSON.parse(stdout);
             if (receipt?.engine !== "screen-capture-kit-window-still" || receipt.pid !== pid || !Number.isSafeInteger(receipt.windowId) || receipt.windowId < 1 || receipt.windowId > 4294967295 ||
                 (input.window_id !== undefined ? receipt.windowId !== input.window_id : receipt.requestedTitle !== input.target_title) ||
