@@ -895,7 +895,7 @@ export async function registerEquinoxBrowserTools({
     "equinox_browser_reload_extension",
     {
       description:
-        "Development/diagnostics: Equinox Browser unpacked extension service worker'ına kendini güvenli biçimde reload etmesini söyler. Normal web otomasyonu için gerekmez; extension geliştirme sırasında chrome://extensions üzerinde manuel Reload ihtiyacını kaldırır.",
+        "Development/diagnostics: request self-reload of the selected Equinox Browser extension worker, intended for an unpacked development install. Check status.extensionInstallType (development) and use the exact intended browser context; this is not ordinary page reload or a Chrome Web Store package update. It schedules a reload; verify status after reconnect instead of repeating an uncertain request.",
       inputSchema: {},
       annotations: {
         title: "Equinox Browser extension reload",
