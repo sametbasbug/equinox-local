@@ -16,7 +16,7 @@ screenshot for layout, visible overlays or unavailable semantic evidence.
 | --- | --- | --- |
 | Window inventory | `window`, `action:"list"` | `list_windows` |
 | Semantic read | `inspect_ui`, exact `app_target:"PID:<id>"` and `window_id` | `inspect_ui`, exact `window:"<HWND>"` |
-| Visual read | `see`, exact window; `pixels_only:true` for visual-only read without AX, or optional window-local `roi` for combined read | `screenshot`, exact window/control |
+| Visual read | `see`, exact window; `pixels_only:true` for visual-only read without AX, or optional window-local `roi` for combined read | `screenshot`, exact target; native can composite owned dialogs |
 | Combined read | `see` includes a semantic snapshot | `inspect_ui` with `include_screenshot:true` (exact HWND, no selector/ancestors) |
 | Post-action read | `after:true` on supported exact-target operations | `after:true` on supported exact-HWND operations |
 
@@ -65,6 +65,24 @@ An object is useful when the default tree is not sufficient. macOS
 predicates. Region requires an exact window-local ROI; none requires
 predicates.
 
+For Windows when the exact PID is already known, acquire a window and
+its first bounded semantic tree in one agent call without launching or
+focusing an app:
+
+```json
+{"operation":"list_windows","arguments":{"pid":1234,"after":{"target_title":"Exact window title"}}}
+```
+
+Use `after:true` for exactly one native-visible same-PID window, or use
+`after.window` with an exact observed HWND to select that row. The gateway
+matches the native window inventory, requests an exact-HWND UIA tree and
+checks the owner inventory again before returning the tree. Missing,
+multiple, differently owned (including hosted app frames), unsafe numeric
+handles or changed identity fail with available inventory; there is no
+largest-window or foreground guessing. It is a read-only observation
+with matching before/after owner evidence, not an atomic process-generation
+binding or an input reference. Existing app launch behavior is unchanged.
+
 For example, after an exact Windows HWND and selector have been observed:
 
 ```json
@@ -72,7 +90,8 @@ For example, after an exact Windows HWND and selector have been observed:
 ```
 
 Windows `after` supports a UIA tree, exact selector value, background
-screenshot or both. Tree follow-up defaults to depth 6 and interactive
+screenshot or both. The native background screenshot may composite owned
+dialogs even when requested for an exact HWND; inspect its scope receipt. Tree follow-up defaults to depth 6 and interactive
 elements; supply `depth`, `interactive`, `hide_disabled` or
 `hide_offscreen` when the task needs a different scope. The default text
 preview is bounded at 16,000 characters; `max_chars` can request up to
@@ -122,7 +141,9 @@ option is macOS-specific; on Windows use the existing `screenshot` for
 an exact observed HWND.
 
 Screenshots are separate observations from text; background pixels can be
-stale. A capture does not silently focus a different window or fall back
+stale. Windows native screenshots may include a composite of the selected
+window and owned dialogs; they are explicitly labeled from native metadata.
+Do not interpret composite pixels as a single exact-window input coordinate. A capture does not silently focus a different window or fall back
 to recording the screen. Explicit user-authorized foreground capture is
 a distinct operation. No screenshots are added to semantic-only reads or
 normal post-action trees.

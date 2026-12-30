@@ -23,6 +23,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
+# Simple app lifecycle modes do not touch HWND/Win32 functions. Avoid
+# compiling the P/Invoke class in their short-lived PowerShell process.
+if ($Mode -eq 'AppFocus' -or $Mode.StartsWith('Window', [StringComparison]::OrdinalIgnoreCase)) {
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -40,6 +43,7 @@ public static class EquinoxDesktopWin32 {
   [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 }
 "@
+}
 
 function Write-Json($Value) {
   [Console]::Out.Write(($Value | ConvertTo-Json -Compress -Depth 5))
