@@ -4062,6 +4062,7 @@ async function detachTab(tabId: number | undefined) {
     const state = attachedTabs.get(tabId);
     if (state?.timer) clearTimeout(state.timer);
     attachedTabs.delete(tabId);
+    if (state) invalidateRefs(tabId, { bumpGeneration: true });
     refStates.delete(tabId);
     observationStates.delete(tabId);
     dialogStates.delete(tabId);
@@ -4188,9 +4189,9 @@ function clearDialogState(tabId: number | undefined) {
   if (observation) observation.dialog = null;
 }
 
-async function waitForNewDialog(tabId: number, afterSequence: number, timeoutMs: number = 1_000) {
+async function waitForNewDialog(tabId: number, afterSequence: number, cancelled: () => boolean, timeoutMs: number = 1_000) {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  while (!cancelled() && Date.now() < deadline) {
     const record = currentDialogRecord(tabId);
     if (record && record.sequence > afterSequence) return record.dialog;
     await sleep(20);
@@ -4199,16 +4200,23 @@ async function waitForNewDialog(tabId: number, afterSequence: number, timeoutMs:
 }
 
 async function settleCommandOrDialog(tabId: number, commandPromise: Promise<unknown>, afterSequence: number) {
-  const dialog = await Promise.race([
-    commandPromise.then(() => null),
-    waitForNewDialog(tabId, afterSequence),
-  ]);
-  if (dialog) {
-    void commandPromise.catch(() => {});
-    return dialog;
-  }
-  await commandPromise;
-  return null;
+  let finished = false;
+  try {
+    const dialog = await Promise.race([
+      commandPromise.then(() => {
+        const record = currentDialogRecord(tabId);
+        return record && record.sequence > afterSequence ? record.dialog : null;
+      }),
+      waitForNewDialog(tabId, afterSequence, () => finished),
+    ]);
+    if (dialog) {
+      void commandPromise.catch(() => {});
+      return dialog;
+    }
+    await commandPromise;
+    const record = currentDialogRecord(tabId);
+    return record && record.sequence > afterSequence ? record.dialog : null;
+  } finally { finished = true; }
 }
 
 function remoteValue(arg: unknown): unknown {
@@ -4501,7 +4509,8 @@ function flattenFrameTree(frameTree: CdpFrameTreeNode | null | undefined, route:
   return output;
 }
 
-type FrameObservation = { frames: CdpFrameContext[]; state: AttachedDebuggerTab; revision: number; generation: number };
+type FrameObservation = { frames: CdpFrameContext[]; state: AttachedDebuggerTab; revision: number; generation: number;
+  unresolvedSessions: { frameId: string | null; sessionId: string }[] };
 async function collectFrameObservation(tabId: number): Promise<FrameObservation> {
   // Re-read actual root/child frame trees each time. A target replacement
   // occurring during enumeration needs one bounded reconciliation; never
@@ -4513,35 +4522,58 @@ async function collectFrameObservation(tabId: number): Promise<FrameObservation>
     assertFrameLeaseCurrent(tabId, state);
     const revision = state.sessionRevision, generation = currentDocumentGeneration(tabId);
     const contexts = new Map<string, CdpFrameContext>();
+    const unresolvedSessions: FrameObservation["unresolvedSessions"] = [];
+    const unresolved = (session: DebuggerChildSession) => {
+      if (frameLeaseCurrent(tabId, state, session)) unresolvedSessions.push({ frameId: session.targetId, sessionId: session.sessionId });
+    };
     const rootTree = await send(tabId, "Page.getFrameTree");
     assertFrameLeaseCurrent(tabId, state);
-    for (const frame of flattenFrameTree(rootTree?.frameTree, { sessionId: null, targetId: null, isOopif: false })) {
-      contexts.set(frame.id, frame);
-    }
+    const rootFrames = flattenFrameTree(rootTree?.frameTree, { sessionId: null, targetId: null, isOopif: false });
+    if (!rootFrames.some(frame => !frame.parentId)) throw new Error("Native main frame tree unavailable.");
+    for (const frame of rootFrames) contexts.set(frame.id, frame);
     for (const session of [...state.sessions.values()].filter(isFrameSession)) {
       try {
         // A transient setup failure may leave Page usable; retain the old
         // read attempt, but never repeat successful Page.enable on a lease.
         await ensureFrameRouting(tabId, state, session).catch(() => {});
         assertFrameLeaseCurrent(tabId, state, session);
-        if (!session.pageEnabled) continue;
+        if (!session.pageEnabled || !session.frameRoutingReady) { unresolved(session); continue; }
         const childTree = await send(tabId, "Page.getFrameTree", {}, session.sessionId);
         assertFrameLeaseCurrent(tabId, state, session);
-        for (const frame of flattenFrameTree(childTree?.frameTree, {
-          sessionId: session.sessionId,
-          targetId: session.targetId,
-          isOopif: true,
-        })) {
+        const childFrames = flattenFrameTree(childTree?.frameTree, {
+          sessionId: session.sessionId, targetId: session.targetId, isOopif: true,
+        });
+        if (!childFrames.length) { unresolved(session); continue; }
+        for (const frame of childFrames) {
           const existing = contexts.get(frame.id);
           contexts.set(frame.id, { ...existing, ...frame, parentId: frame.parentId || existing?.parentId || null });
         }
       } catch {
-        // A child target may disappear between auto-attach and enumeration.
+        // A still-known child that cannot return its native tree is
+        // incomplete, not proof of an empty or absent frame.
+        unresolved(session);
       }
     }
     assertFrameLeaseCurrent(tabId, state);
-    if (revision === state.sessionRevision && generation === currentDocumentGeneration(tabId))
-      return { frames: [...contexts.values()], state, revision, generation };
+    if (revision === state.sessionRevision && generation === currentDocumentGeneration(tabId)) {
+      const missingIds = new Set(unresolvedSessions.flatMap(item => item.frameId ? [item.frameId] : []));
+      const unknownChild = unresolvedSessions.some(item => !item.frameId);
+      const frames = [...contexts.values()].filter(frame => {
+        // Do not silently address an unresolved OOPIF via the root route.
+        // Follow only verified native frame ownership; its partial evidence
+        // is carried separately for broader snapshot projections.
+        if (unknownChild && frame.parentId && !frame.sessionId) return false;
+        let current: CdpFrameContext | undefined = frame;
+        const seen = new Set<string>();
+        while (current) {
+          if (missingIds.has(current.id) || seen.has(current.id)) return false;
+          seen.add(current.id);
+          current = current.parentId ? contexts.get(current.parentId) : undefined;
+        }
+        return true;
+      });
+      return { frames, state, revision, generation, unresolvedSessions };
+    }
   }
   throw new Error("Browser frame topology changed during observation; take a fresh snapshot.");
 }
@@ -5867,7 +5899,14 @@ async function browserSnapshot({
   const broadMailSnapshot = privacyRedactionEnabled && isMailSurfaceUrl(tab.url) && !rootRef && !queryNeedle && !roleFilter && !frameId;
   let sensitiveRedactionCount = 0;
   let truncated = false, observedFrameCount = 0;
-  const unavailableFrameIds: string[] = [];
+  const exactMainProjection = Boolean(mainFrameId && (mainFrameOnly || frameId === mainFrameId ||
+    (rootTarget && rootTarget.frameId === mainFrameId && !rootTarget.sessionId)));
+  const unresolved = exactMainProjection ? [] : observation.unresolvedSessions;
+  const unavailableFrameIds = new Set<string>(unresolved.flatMap(item => item.frameId ? [item.frameId] : []));
+  let unavailableFrameCount = unresolved.length;
+  const noteUnavailable = (id: string) => {
+    if (!unavailableFrameIds.has(id)) { unavailableFrameIds.add(id); unavailableFrameCount++; }
+  };
 
   for (const frame of selectedFrames) {
     assertFrameObservationCurrent(tab.id, observation);
@@ -5883,7 +5922,7 @@ async function browserSnapshot({
     } catch (error) {
       assertFrameObservationCurrent(tab.id, observation);
       if (rootTarget) throw error;
-      unavailableFrameIds.push(frame.id);
+      noteUnavailable(frame.id);
       continue;
     }
     assertFrameObservationCurrent(tab.id, observation);
@@ -5892,7 +5931,7 @@ async function browserSnapshot({
       try { viewport = await frameViewport(tab.id, frame); } catch {}
       if (!viewport) {
         if (rootTarget) throw new Error("Scoped native frame viewport is unavailable.");
-        unavailableFrameIds.push(frame.id);
+        noteUnavailable(frame.id);
         continue;
       }
     }
@@ -6045,14 +6084,14 @@ async function browserSnapshot({
     if (truncated) break;
   }
 
-  if (!observedFrameCount || (baseSnapshot && unavailableFrameIds.length)) {
+  if (!observedFrameCount || (baseSnapshot && unavailableFrameCount)) {
     // An unavailable frame is not evidence of removal. Do not build a
     // delta from a partial fresh observation or install empty refs on
     // failure to read every selected target.
     scheduleDetach(tab.id);
     throw new Error("Native accessibility frame observation is incomplete; take a fresh full snapshot.");
   }
-  if (unavailableFrameIds.length) truncated = true;
+  if (unavailableFrameCount) truncated = true;
   const normalizedElements = dedupeReadableSnapshotElements(coalesceReadableInlineElements(elements));
   const mutationCounter = await domMutationCounter(tab.id).catch(() => null);
   const currentTab = await workerTabs().get(tab.id);
@@ -6088,7 +6127,7 @@ async function browserSnapshot({
     url: tab.url,
     mutationCounter,
     filters,
-    ...(unavailableFrameIds.length ? { unavailableFrameCount: unavailableFrameIds.length } : {}),
+    ...(unavailableFrameCount ? { unavailableFrameCount: unavailableFrameCount } : {}),
     elements: historyElements,
   });
   if (delta?.reset) refStates.delete(tab.id);
@@ -6149,7 +6188,7 @@ async function browserSnapshot({
     elementCount: normalizedElements.length,
     returnedElementCount: returnedElements.length,
     truncated,
-    ...(unavailableFrameIds.length ? { unavailableFrames: { ids: unavailableFrameIds.filter(id => id.length <= 200).slice(0, 50), count: unavailableFrameIds.length } } : {}),
+    ...(unavailableFrameCount ? { unavailableFrames: { ids: [...unavailableFrameIds].filter(id => id.length <= 200).slice(0, 50), count: unavailableFrameCount } } : {}),
     deltaOnly: Boolean(delta),
     delta,
     text: responseText,
@@ -7422,17 +7461,35 @@ async function showAgentCursor(tabId: number, point: { x: number; y: number }, s
   return Boolean(result);
 }
 
-async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false, agentName, beforeDispatch }: { pulse?: boolean; agentName?: string | null | undefined; beforeDispatch?: BeforeViewEffect } = {}) {
+class PreparationDialogError extends Error {
+  constructor(readonly dialog: NonNullable<ReturnType<typeof currentDialogRecord>>["dialog"], readonly snapshotId: string | null) {
+    super("JavaScript dialog opened during click preparation; no click was sent.");
+  }
+}
+async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false, agentName, beforeDispatch, dialogAfterSequence }: {
+  pulse?: boolean; agentName?: string | null | undefined; beforeDispatch?: BeforeViewEffect; dialogAfterSequence?: number;
+} = {}) {
   const target = lookupRef(tabId, ref);
+  const preparationSnapshotId = refStates.get(tabId)?.snapshotId || null;
+  // Only mouse click preparation elects this dialog-aware path. A hover
+  // or scroll event can open a modal before the primary press. Never send
+  // the press just because an earlier preparation command settled.
+  const prepare = async <T>(command: Promise<T>): Promise<T> => {
+    if (dialogAfterSequence != null) {
+      const dialog = await settleCommandOrDialog(tabId, command, dialogAfterSequence);
+      if (dialog) throw new PreparationDialogError(dialog, preparationSnapshotId);
+    }
+    return command;
+  };
   if (beforeDispatch) await beforeDispatch("foreground");
-  await send(tabId, "Page.bringToFront");
+  await prepare(send(tabId, "Page.bringToFront"));
   if (beforeDispatch) await beforeDispatch("scroll_target");
-  await send(tabId, "DOM.scrollIntoViewIfNeeded", { backendNodeId: target.backendNodeId }, target.sessionId);
-  const box = await send(tabId, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId);
+  await prepare(send(tabId, "DOM.scrollIntoViewIfNeeded", { backendNodeId: target.backendNodeId }, target.sessionId));
+  const box = await prepare(send(tabId, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId));
   const quad = box?.model?.border || box?.model?.content;
   if (!Array.isArray(quad) || quad.length < 8) throw new Error(`Element has no visible box: ${ref}`);
-  const point = await verifiedClickablePoint(tabId, target, quad, ref);
-  await showAgentCursor(tabId, point, target.sessionId, { pulse, agentName, ...(beforeDispatch ? { beforeDispatch } : {}) });
+  const point = await prepare(verifiedClickablePoint(tabId, target, quad, ref));
+  await prepare(showAgentCursor(tabId, point, target.sessionId, { pulse, agentName, ...(beforeDispatch ? { beforeDispatch } : {}) }));
   if (beforeDispatch) {
     // A page can re-render during cursor animation. Re-prove the same
     // backend node and hit-test point before a scoped real mouse move.
@@ -7444,7 +7501,7 @@ async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false,
       throw new Error("Observed view target moved before input.");
     await beforeDispatch("mouse_move");
   }
-  await send(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, target.sessionId);
+  await prepare(send(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, target.sessionId));
   return {
     target,
     point,
@@ -7483,7 +7540,9 @@ function isTransientRefActionabilityError(error: unknown) {
     || /Could not compute box model|box model|Element has no visible box|No node with given id|Could not find node|Node with given id|Cannot find context|object.*not found/i.test(message);
 }
 
-async function moveAgentCursorToRefWithRevalidation(tabId: number, ref: string, { pulse = false, agentName }: { pulse?: boolean; agentName?: string | null | undefined } = {}) {
+async function moveAgentCursorToRefWithRevalidation(tabId: number, ref: string, { pulse = false, agentName, dialogAfterSequence }: {
+  pulse?: boolean; agentName?: string | null | undefined; dialogAfterSequence?: number;
+} = {}) {
   const sourceState = refStates.get(tabId) || null;
   const sourceSnapshotId = sourceState?.snapshotId || null;
   const sourceSnapshot = sourceSnapshotId ? snapshotStateById(tabId, sourceSnapshotId) : null;
@@ -7508,7 +7567,7 @@ async function moveAgentCursorToRefWithRevalidation(tabId: number, ref: string, 
     };
   }
   const attempt = async (candidateRef = ref) => ({
-    ...(await moveAgentCursorToRef(tabId, candidateRef, { pulse, agentName })),
+    ...(await moveAgentCursorToRef(tabId, candidateRef, { pulse, agentName, ...(dialogAfterSequence != null ? { dialogAfterSequence } : {}) })),
     effectiveRef: candidateRef,
   });
 
@@ -7981,7 +8040,42 @@ async function browserClick({
     };
   }
   const dialogSequenceBefore = dialogSequence;
-  const moved = await moveAgentCursorToRefWithRevalidation(tab.id, ref, { pulse: true, agentName });
+  const preparationBlocked = async (dialog: NonNullable<ReturnType<typeof currentDialogRecord>>["dialog"], preparationSnapshotId: string | null) => {
+    // A hover/scroll preparation can have UI effects, but no mouse press
+    // was sent. Invalidate only the exact preparation observation.
+    if (preparationSnapshotId && refStates.get(tab.id!)?.snapshotId === preparationSnapshotId) refStates.delete(tab.id!);
+    const [openedTabs, downloadsStarted] = await Promise.all([
+      discoverNewTabs(tabCreationSequenceBefore, tab.id!),
+      discoverNewDownloads(downloadCreationSequenceBefore),
+    ]);
+    scheduleDetach(tab.id);
+    return {
+      clickVersion: CLICK_VERSION, actionabilityVersion: ACTIONABILITY_VERSION, tabId: tab.id, ref,
+      actionDispatched: false, primaryActionSucceeded: false, outcomeUncertain: false, blockedByDialog: true,
+      preparationDispatched: true, preparationOutcome: "dialog_opened_before_click", dialogOpened: dialog,
+      button: requestedButton, modifiers: modifierInfo.values, delayMs: boundedDelayMs,
+      compoundActionVersion: COMPOUND_ACTION_VERSION, after: afterConfig ? { ok: false, skipped: true, reason: "blocked_by_dialog" } : null,
+      ...refOperationMetadata(tab.id, sourceContext, { invalidReason: "dialog_during_click_preparation" }),
+      freshSnapshotRequired: true, refContextValid: false, currentSnapshotId: null,
+      tabCreationSequenceBefore, tabCreationSequenceAfter: tabCreationSequence, openedTabs,
+      downloadCreationSequenceBefore, downloadCreationSequenceAfter: downloadCreationSequence,
+      downloadCreationsObserved: Math.max(0, downloadCreationSequence - downloadCreationSequenceBefore),
+      downloadsStartedTruncated: Math.max(0, downloadCreationSequence - downloadCreationSequenceBefore) > downloadsStarted.length,
+      downloadsStarted,
+    };
+  };
+  let moved: Awaited<ReturnType<typeof moveAgentCursorToRefWithRevalidation>>;
+  try {
+    moved = await moveAgentCursorToRefWithRevalidation(tab.id, ref, { pulse: true, agentName, dialogAfterSequence: dialogSequenceBefore });
+  } catch (error) {
+    if (error instanceof PreparationDialogError) return preparationBlocked(error.dialog, error.snapshotId);
+    const record = currentDialogRecord(tab.id);
+    if (record && record.sequence > dialogSequenceBefore) return preparationBlocked(record.dialog, sourceContext.sourceSnapshotId);
+    throw error;
+  }
+  const beforePressDialog = currentDialogRecord(tab.id);
+  if (beforePressDialog && beforePressDialog.sequence > dialogSequenceBefore)
+    return preparationBlocked(beforePressDialog.dialog, moved.revalidatedSnapshotId || sourceContext.sourceSnapshotId);
   if (!moved.target || !moved.point) {
     scheduleDetach(tab.id);
     return {
@@ -11746,6 +11840,7 @@ workerDebuggerEvents().onDetach.addListener((source) => {
   const state = attachedTabs.get(tabId);
   if (state?.timer) clearTimeout(state.timer);
   attachedTabs.delete(tabId);
+  if (state) invalidateRefs(tabId, { bumpGeneration: true });
   refStates.delete(tabId);
   networkWaitStates.delete(tabId);
   networkResponseWaitStates.delete(tabId);
