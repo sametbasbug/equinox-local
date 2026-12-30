@@ -29,6 +29,23 @@ Measure from the new baseline before further optimization:
 - Record exact Local commit, client/schema freshness, platform, configuration relevant to the fixture and whether a check was static, isolated, or actually performed through the installed connector. Report Mac and Windows independently. A passing package build or a connector error does not prove equivalent installed behavior.
 - Use owned temporary fixtures and remove them after verification. Follow the existing static/type/generated-source/security/native-package gates. Do not add an automated test or acceptance suite.
 
+### Installed macOS source baseline (after the second round of changes)
+
+At source revision `73d17b36`, a warm alternating 10-pair comparison of identical short, successful commands produced matching output and exit status in every run. Native invocation wall times were 214–231 ms (median 216 ms); Local connector wall times were 1,747–4,862 ms (median 2,407 ms), with the managed process reporting 35 ms per run. Complete tool response envelopes were approximately 129 B and 415 B. Other development activity was concurrent; these samples do not establish a transport-only cause or a tail-latency guarantee. This makes eliminating connector round trips a higher-value optimization than shaving a few milliseconds off the command engine.
+
+Additional actual installed connector checks used owned disposable fixtures:
+
+| Workflow | Observed result |
+| --- | --- |
+| Checked patch | Native and Local two-file read/patch/verify each required 3 calls; sampled wall time 1.96 s vs 5.33 s. Exact expected hashes and final bytes matched. A stale second file guard rejected the entire change; BOM/CRLF preserved, symlink/hard-link mutations refused. macOS only; Windows still fails closed. |
+| Compact independent batch | Identical two-command stdout/exit/hash receipts: 1,719 B full vs 1,232 B compact (-28.3%). A mixed batch retained exact failure, omitted character count and result reference; `batch_result` recovered the original receipt without re-execution. |
+| Browser form preparation | Installed browser protocol v2, three fields completed and verified in one call (2.08 s wall, 466 ms reported action time); separate page text confirmation matched. Prior comparable field preparation required 4 calls and 17.36 s; not a same-run full-task latency comparison. No form submission. |
+| Browser download | Single exact observed download ID, followed by verified receipt with expected name, 37 bytes, SHA-256 and safe terminal state. Click 2.16 s, verification 2.37 s. |
+| Finite async / PTY | Finite delayed command needed 2 Local calls, 7.23 s, with unread output only and exact exit 7; native 2 calls, 3.24 s. Interactive prompt/answer needed 3 Local calls, 10.50 s (native 2 calls, 1.03 s); no duplicate input or lost cursor. An optional explicit initial write may remove the extra Local call, subject to admission and uncertain-delivery handling. |
+| Image observation | Same full PNG (768×512) returned byte-identically by native and Local, 607,469 B vs 607,623 B response wrappers, 439 ms vs 6.09 s. Explicit 128×96 region enlarged 2× returned pixel-exact expected crop (256×192), 30,428 B in 2.13 s; different requested pixels, not a full-image compression comparison. |
+
+The remote connector's cached typed catalog lagged the running source; the exact schema lookup and dynamic gateways used the current contracts. None of these results establish installed Windows behavior, public release availability, or parity with host-only features.
+
 ### Acceptance goals
 
 For supported, familiar equivalent workflows, target the native task's model-facing call count, allowing one extra round trip when an unavoidable remote/context-transfer boundary requires it. For cold work, one targeted current-schema or project lookup is reasonable; repeated full catalog lookups are not. When a native persistent code session combines operations that Local deliberately keeps separate for safety, document that limitation rather than emulating unrestricted execution.
