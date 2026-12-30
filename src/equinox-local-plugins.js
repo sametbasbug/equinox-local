@@ -58,7 +58,7 @@ export function compactBrainSearchResult(value) {
         return value;
     const result = value;
     const { records, citations } = result;
-    if (!Array.isArray(records) || !records.length || !Array.isArray(citations) || citations.length !== records.length ||
+    if (!Array.isArray(records) || !Array.isArray(citations) || citations.length !== records.length ||
         !citations.every((citation, i) => {
             const record = records[i];
             return citation && typeof citation === "object" && !Array.isArray(citation) && Object.keys(citation).length === 2 &&
@@ -67,6 +67,19 @@ export function compactBrainSearchResult(value) {
         return value;
     const { citations: _, ...rest } = result;
     return { ...rest, citationsInRecords: true };
+}
+export function compactBrainReadResult(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return value;
+    const result = value, record = result.record, citation = result.citation;
+    if (result.found !== true || !record || typeof record !== "object" || Array.isArray(record) || !citation || typeof citation !== "object" || Array.isArray(citation) ||
+        Object.keys(citation).length !== 2)
+        return value;
+    const r = record, c = citation;
+    if (typeof c.id !== "string" || typeof c.source !== "string" || r.id !== c.id || r.source !== c.source)
+        return value;
+    const { citation: _, ...rest } = result;
+    return { ...rest, citationInRecord: true };
 }
 export function createPluginCatalog(stateRoot) {
     const file = path.join(stateRoot, "plugins.json");
@@ -308,10 +321,11 @@ export function createPluginCatalog(stateRoot) {
             const brain = await read();
             if (!brain?.searchEnabled)
                 throw invalid("Equinox Brain memory access is disabled.");
-            const { id, project, budget } = input;
-            if (typeof id !== "string" || !id.trim() || id.length > 200 || (project !== undefined && (typeof project !== "string" || !project.trim() || project.length > 160)) || !Number.isInteger(budget) || budget < 1000 || budget > 8000)
+            const { id, project, budget, detail } = input;
+            if (typeof id !== "string" || !id.trim() || id.length > 200 || (project !== undefined && (typeof project !== "string" || !project.trim() || project.length > 160)) || !Number.isInteger(budget) || budget < 1000 || budget > 8000 || detail !== undefined && detail !== "compact" && detail !== "full")
                 throw invalid("Invalid memory read request.");
-            return runBrainMemory(stateRoot, { action: "read", ...await engineConnection(brain), id, budget, ...(project === undefined ? {} : { project }) });
+            const result = await runBrainMemory(stateRoot, { action: "read", ...await engineConnection(brain), id, budget, ...(project === undefined ? {} : { project }) });
+            return detail === "compact" ? compactBrainReadResult(result) : result;
         }, async createMemory(input) {
             const brain = await read();
             if (!brain?.searchEnabled || !brain.writeEnabled)

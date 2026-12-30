@@ -1,3 +1,4 @@
+import "./equinox-local-agent-result-projections.js";
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { TERMINAL_KEYS } from "./terminal-manager.js";
@@ -144,7 +145,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         catch { /* terminal outcome is independent of event recording */ }
     };
     registerTextTool("terminal_exec", {
-        description: `Seçilen proje içinde sonlu komutu managed process olarak çalıştırır. Varsayılan: ${finiteShell.command}. Kabuklar: ${finiteShellNames.join(", ")}. ${windowsShellGuide} Use this for general local file and document work with installed commands/libraries; project and cwd identify directories, not a document. Etkileşimli TTY için terminal_start kullan. Independent commands may run concurrently; sequence commands that touch the same mutable files or Git state. Use process_wait/process_logs rather than repeating an uncertain delivery. Truncated or explicitly retained completed output is available through process_logs using outputRef.processId; use a literal query to find relevant lines without rerunning the command.`,
+        description: `Run one finite shell command in an accessible project/cwd. Default: ${finiteShell.command}; shells: ${finiteShellNames.join(", ")}.${windowsShellGuide} Use installed commands for general files/documents, terminal_start for interactive TTY. Independent commands can run concurrently; sequence shared mutations. If promoted or retained, use process_wait(query optional) or process_logs on the returned processId, not another execution. Default model success is concise; detail:full returns hash and complete receipt metadata.`,
         inputSchema: {
             command: z.string().min(1).max(20_000),
             shell: z.enum(finiteShellNames).default(finiteDefaultShell).describe(platform === "win32" ? "Windows: powershell (5.1, default), optional pwsh (PowerShell 7), or cmd (native CMD syntax; finite only)." : "macOS: zsh (default)."),
@@ -155,8 +156,8 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             retain_output: z.boolean().default(false).describe("Retain completed output by process ID even if the preview fits. Truncated output is retained automatically."),
             output_mode: z.enum(["head_tail", "head", "tail"]).default("head_tail").describe("Preview both ends by default, or request only the beginning or end. Use process_logs to recover omitted output."),
             compare_to_process_id: z.string().min(1).max(80).optional().describe("Execute normally and return changed contiguous spans against a completed retained baseline. If the baseline or complete streams are unavailable, return the normal preview instead."),
-            if_output_hash: z.string().regex(/^[a-f0-9]{64}$/u).optional().describe("Execute normally; if the completed successful output and exit status match a previous outputHash, return only an unchanged receipt. Never skip command execution."),
-            detail: z.enum(["compact", "full", "minimal"]).default("compact").describe("Compact is unchanged; full includes interleaved and separate previews. Minimal is explicit: only confirmed complete exit-0 output without retention, truncation, hash/compare, or lifecycle uncertainty omits routine project/hash metadata; other results fall back to compact with recovery evidence."),
+            if_output_hash: z.string().regex(/^[a-f0-9]{64}$/u).optional().describe("Execute normally; return unchanged only for matching successful output/exit. Obtain the baseline outputHash with detail:full (or retain_output); never skip execution."),
+            detail: z.enum(["compact", "full", "minimal"]).default("compact").describe("Canonical compact preserves its routine metadata; the model view projects successful output. Full bypasses projection and includes outputHash, separate/interleaved previews and metadata. Explicit minimal omits routine metadata only on confirmed complete exit-0 with no retention, truncation or comparison."),
         },
         annotations: {
             title: "Terminal komutu çalıştır",
@@ -360,7 +361,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         return sameSession + "Inspect the exact session; some input may already have been accepted. Do not repeat the entire input blindly.";
     }
     registerTextTool("terminal_start", {
-        description: `Seçilen proje içinde kalıcı bir gerçek PTY terminal oturumu başlatır. Etkileşimli/ön-plan TTY işleri içindir; uzun yaşayan arka plan servisleri process_start kullanır. Bu platformda kullanılabilir kabuklar: ${interactiveShellNames.join(", ")}. Sonraki çağrılar terminal_write, terminal_read, terminal_resize ve terminal_stop ile yapılır. Optional initial_input sends literal text/key once after verified readiness; Mac requires explicit clean_shell:true. Omit it for the unchanged normal login shell. Optional after:{} returns the prompt/new output in the same call.`,
+        description: `Start a real persistent PTY for interactive work; use process_start for background services. Shells: ${interactiveShellNames.join(", ")}. initial_input sends exact text/explicit key once after verified readiness (macOS requires clean_shell:true); omit it for the normal login shell. after:{} observes the same session. Use returned sessionId with terminal_write/read/resize/stop.`,
         inputSchema: {
             cwd: z.string().default(".").describe("Proje köküne göre göreli başlangıç klasörü"),
             shell: z.enum(interactiveShellNames).default(interactiveShells.defaultShell),

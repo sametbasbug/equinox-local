@@ -259,7 +259,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             if (inspected?.conversationId !== binding.conversationId)
                 throw new Error("The reacquired ChatGPT tab no longer contains the expected conversation.");
             if (!scheduledOccurrenceId)
-                await store.bindChat({ taskId, binding: {
+                await store.bindChat({ taskId, expectedBinding: task.chatBinding, expectedRevision: task.checkpointRevision, binding: {
                         browserContext: binding.browserContext,
                         browserInstanceId: instanceId,
                         tabId,
@@ -294,9 +294,11 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             autoContinueVersion,
         };
     };
-    const captureBinding = async (taskId, preferredContext) => {
+    const captureBinding = async (taskId, preferredContext, expectedRevision) => {
         try {
             const task = await store.readInternal(taskId);
+            if (expectedRevision !== undefined && task.checkpointRevision !== expectedRevision)
+                return store.read(taskId);
             const existing = task.chatBinding || task.continuation?.target || null;
             // Checkpoints must not silently transfer a live Chrome task to another
             // native/account context, or vice versa.
@@ -305,7 +307,7 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             const target = await resolveTarget(existing?.browserContext || preferredContext);
             if (existing && (target.browserContext !== existing.browserContext || target.conversationId !== existing.conversationId))
                 return store.read(taskId);
-            return await store.bindChat({ taskId, binding: { browserContext: target.browserContext, browserInstanceId: target.browserInstanceId, tabId: target.tabId, conversationId: target.conversationId, canonicalUrl: target.canonicalUrl } });
+            return await store.bindChat({ taskId, expectedBinding: task.chatBinding, expectedRevision: task.checkpointRevision, binding: { browserContext: target.browserContext, browserInstanceId: target.browserInstanceId, tabId: target.tabId, conversationId: target.conversationId, canonicalUrl: target.canonicalUrl } });
         }
         catch {
             return store.read(taskId);
@@ -637,8 +639,14 @@ export function createAutoContinueController({ store, browserBridge, agentContro
             activeDeliveries.delete(target.browserInstanceId);
         }
     };
-    const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision, steeringOnly = false, goalDirected = false, scheduledOccurrenceId }) => {
+    const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision, steeringOnly = false, goalDirected = false, scheduledOccurrenceId, allowInitialBinding = false }) => {
         agentControl.assertMutationAllowed("continuation_arm");
+        const stopEpoch = agentControl.snapshot().pauseCount;
+        const assertSameAdmission = () => {
+            if (stopped || stopEpoch !== undefined && agentControl.snapshot().pauseCount !== stopEpoch)
+                throw new Error("Auto Continue arm was interrupted by Emergency Stop or shutdown.");
+            agentControl.assertMutationAllowed("continuation_arm");
+        };
         const task = await store.readInternal(taskId);
         if (task.status !== "active")
             throw new Error("Only an active Task Capsule can arm Auto Continue.");
@@ -653,17 +661,15 @@ export function createAutoContinueController({ store, browserBridge, agentContro
         if (hop > maxChainHops)
             throw new Error(`Auto Continue chain reached the ${maxChainHops}-turn safety limit. Arm a new task/checkpoint chain explicitly.`);
         const target = await resolver(taskId);
-        if (stopped)
-            throw new Error("Auto Continue is stopped.");
-        agentControl.assertMutationAllowed("continuation_arm");
-        const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision, steeringOnly, goalDirected, scheduledOccurrenceId });
+        assertSameAdmission();
+        const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision: task.checkpointRevision, steeringOnly, goalDirected, scheduledOccurrenceId, assertAllowed: assertSameAdmission, allowInitialBinding: allowInitialBinding && !task.chatBinding && !task.continuation?.target });
         schedule(taskId, armed.continuation.continuationId);
         return armed;
     };
-    const arm = async ({ taskId, ttlMinutes = 15 } = {}) => armWithResolver({ taskId, ttlMinutes, resolver: async () => resolveTarget() });
-    const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, expectedBinding, steeringOnly = false, goalDirected = false, scheduledOccurrenceId }) => {
-        const exact = expectedRevision !== undefined || steeringOnly || goalDirected;
-        return armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, goalDirected, scheduledOccurrenceId, resolver: async (id) => {
+    const arm = async ({ taskId, ttlMinutes = 15 } = {}) => armWithResolver({ taskId, ttlMinutes, resolver: async () => resolveTarget(), allowInitialBinding: true });
+    const armBound = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, expectedBinding, allowCurrentTargetSelection = false, steeringOnly = false, goalDirected = false, scheduledOccurrenceId }) => {
+        const exact = expectedBinding !== undefined || (!allowCurrentTargetSelection && expectedRevision !== undefined) || steeringOnly || goalDirected;
+        return armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, goalDirected, scheduledOccurrenceId, allowInitialBinding: !exact, resolver: async (id) => {
                 const target = await resolveBoundTarget(id, preferredContext, exact, exact && !goalDirected && !scheduledOccurrenceId, Boolean(scheduledOccurrenceId), scheduledOccurrenceId);
                 if (expectedBinding && (target.browserContext !== expectedBinding.browserContext || target.browserInstanceId !== expectedBinding.browserInstanceId ||
                     target.tabId !== expectedBinding.tabId || target.conversationId !== expectedBinding.conversationId || target.canonicalUrl !== expectedBinding.canonicalUrl))

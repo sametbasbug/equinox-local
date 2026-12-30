@@ -81,6 +81,8 @@ const INPUT_VERSION = 3;
 const ACTIONABILITY_VERSION = 7;
 const REF_LIFECYCLE_VERSION = 1;
 const CLICK_VERSION = 2;
+const KNOWN_CLICK_VERSION = 3;
+const KNOWN_CLICK_EFFECT_GRANT_MS = 750;
 const OBSERVATION_VERSION = 2;
 const TOUCH_GESTURE_VERSION = 1;
 const BOOKMARKS_VERSION = (globalThis as typeof globalThis & { EquinoxBrowserBookmarks: { BOOKMARKS_VERSION: number } }).EquinoxBrowserBookmarks.BOOKMARKS_VERSION;
@@ -184,6 +186,7 @@ function browserCapabilityVersions() {
     actionability: ACTIONABILITY_VERSION,
     refLifecycle: REF_LIFECYCLE_VERSION,
     click: CLICK_VERSION,
+    knownClick: KNOWN_CLICK_VERSION,
     observation: OBSERVATION_VERSION,
     touchGesture: TOUCH_GESTURE_VERSION,
     bookmarks: BOOKMARKS_VERSION,
@@ -5783,6 +5786,7 @@ type BrowserSnapshotOptions = {
   sensitiveText?: string;
   sinceSnapshotId?: string | null;
   output?: string;
+  knownLocator?: unknown; // private exact-match proof for Local click_known
 };
 async function browserSnapshot({
   tabId,
@@ -5801,6 +5805,7 @@ async function browserSnapshot({
   sensitiveText = "allow",
   sinceSnapshotId,
   output = "both",
+  knownLocator,
 }: BrowserSnapshotOptions = {}) {
   const snapshotMode = normalizeSnapshotMode(mode, includeReadable);
   const snapshotScope = normalizeSnapshotScope(scope);
@@ -5816,6 +5821,15 @@ async function browserSnapshot({
   ));
   const roleFilter = normalizeSnapshotRoles(roles);
   const queryNeedle = String(query || "").trim().toLowerCase();
+  const locator = knownLocator === undefined ? null : cdpObject(knownLocator);
+  if (knownLocator !== undefined && (!locator || Object.keys(locator).length !== 2 ||
+      typeof locator.role !== "string" || !locator.role || locator.role.length > 100 ||
+      typeof locator.name !== "string" || !locator.name.trim() || locator.name.length > 500 ||
+      rootRef || sinceSnapshotId || mainFrameOnly || excludeAuxiliaryFrames || activeLayerOnly || pruneUnnamedRefs ||
+      snapshotMode !== "interactive" || snapshotScope !== "document" || snapshotOutput !== "both" ||
+      requestedMaxNodes !== MAX_SNAPSHOT_ELEMENTS || sensitiveTextMode !== "allow" ||
+      roleFilter?.size !== 1 || !roleFilter.has(locator.role) || queryNeedle !== locator.name.trim().toLowerCase()))
+    throw new Error("Known locator proof requires an exact complete native projection.");
   if (rootRef && (mainFrameOnly || activeLayerOnly || frameId)) {
     throw new Error("root_ref cannot be combined with main_frame_only, active_layer_only or frame_id.");
   }
@@ -5898,7 +5912,7 @@ async function browserSnapshot({
   const elements = [];
   const broadMailSnapshot = privacyRedactionEnabled && isMailSurfaceUrl(tab.url) && !rootRef && !queryNeedle && !roleFilter && !frameId;
   let sensitiveRedactionCount = 0;
-  let truncated = false, observedFrameCount = 0;
+  let truncated = false, observedFrameCount = 0, nativeLocatorMatchCount = 0;
   const exactMainProjection = Boolean(mainFrameId && (mainFrameOnly || frameId === mainFrameId ||
     (rootTarget && rootTarget.frameId === mainFrameId && !rootTarget.sessionId)));
   const unresolved = exactMainProjection ? [] : observation.unresolvedSessions;
@@ -5937,6 +5951,12 @@ async function browserSnapshot({
     }
     observedFrameCount++;
     const nodes = tree?.nodes || [];
+    // Count raw native matches before dropping unaddressable/disabled or
+    // deduplicated rows: ambiguity is not resolved by projection.
+    if (locator) for (const candidate of nodes) {
+      if (!candidate.ignored && candidate.role?.value?.toLowerCase() === locator.role &&
+          candidate.name?.value === locator.name) nativeLocatorMatchCount++;
+    }
     const axIndex = buildAxTreeIndex(nodes);
     const fallbackNames = new Map<number, NonNullable<Awaited<ReturnType<typeof fallbackInteractiveName>>>>();
     const fallbackByBackend = new Map<number, Awaited<ReturnType<typeof fallbackInteractiveName>>>();
@@ -6108,6 +6128,8 @@ async function browserSnapshot({
     throw new Error("Browser document changed during snapshot; take a fresh observation of the exact tab.");
   }
   const snapshotId = nextSnapshotId(tab.id, generation);
+  const locatorProof = locator ? { role: locator.role, name: locator.name, frameId: frameId ?? null,
+    nativeMatchCount: nativeLocatorMatchCount, complete: !truncated && !unavailableFrameCount } : null;
   refStates.set(tab.id, {
     snapshotId,
     createdAt: Date.now(),
@@ -6117,6 +6139,7 @@ async function browserSnapshot({
     url: tab.url,
     refs,
     scopeRefs,
+    ...(locatorProof ? { knownLocatorProof: locatorProof } : {}),
   });
   const historyElements = normalizedElements.map((element) => ({ ...element }));
   const delta = baseSnapshot ? buildSnapshotDelta(baseSnapshot, historyElements, snapshotId, generation) : null;
@@ -6190,6 +6213,7 @@ async function browserSnapshot({
     truncated,
     ...(unavailableFrameCount ? { unavailableFrames: { ids: [...unavailableFrameIds].filter(id => id.length <= 200).slice(0, 50), count: unavailableFrameCount } } : {}),
     deltaOnly: Boolean(delta),
+    ...(locatorProof ? { knownLocatorProof: locatorProof } : {}),
     delta,
     text: responseText,
     elements: returnedElements,
@@ -7246,7 +7270,7 @@ function clickCandidatePoints(quad: readonly number[]): Array<{ x: number; y: nu
   return candidates.map(({ x, y }) => ({ x, y }));
 }
 
-async function verifiedClickablePoint(tabId: number, target: { backendNodeId: number; sessionId: string | null }, quad: readonly number[], ref: string, exactPoint?: { x: number; y: number }): Promise<{ x: number; y: number }> {
+async function verifiedClickablePoint(tabId: number, target: { backendNodeId: number; sessionId: string | null }, quad: readonly number[], ref: string, exactPoint?: { x: number; y: number }, options: { requireTopAncestry?: boolean; deferRelease?: (objectId:string,sessionId:string|null)=>void } = {}): Promise<{ x: number; y: number }> {
   let objectId = null;
   try {
     const resolved = await send(
@@ -7259,7 +7283,7 @@ async function verifiedClickablePoint(tabId: number, target: { backendNodeId: nu
     if (!objectId) throw new Error(`Element cannot be resolved for hit testing: ${ref}`);
     const result = await send(tabId, "Runtime.callFunctionOn", {
       objectId,
-      functionDeclaration: `function(candidates, exact) {
+      functionDeclaration: `function(candidates, exact, requireTopAncestry) {
         if (exact && !this.isConnected) return null;
         const composedContains = (root, node) => {
           let current = node;
@@ -7283,6 +7307,9 @@ async function verifiedClickablePoint(tabId: number, target: { backendNodeId: nu
           frames.unshift(frame);
           doc = frame.ownerDocument;
         }
+        // A cross-origin frameElement can be null before reaching the
+        // top-level viewport. That is not proof of an unobscured hit.
+        if (requireTopAncestry && (!doc.defaultView || doc.defaultView !== doc.defaultView.top)) return null;
         for (const point of candidates) {
           let x = point.x, y = point.y, unobscured = true;
           for (const frame of frames) {
@@ -7318,7 +7345,7 @@ async function verifiedClickablePoint(tabId: number, target: { backendNodeId: nu
         }
         return null;
       }`,
-      arguments: [{ value: exactPoint ? [exactPoint] : clickCandidatePoints(quad) }, { value: Boolean(exactPoint) }],
+      arguments: [{ value: exactPoint ? [exactPoint] : clickCandidatePoints(quad) }, { value: Boolean(exactPoint) }, { value: Boolean(options.requireTopAncestry) }],
       returnByValue: true,
       silent: true,
     }, target.sessionId);
@@ -7327,7 +7354,8 @@ async function verifiedClickablePoint(tabId: number, target: { backendNodeId: nu
     throw new Error(`Element has no unobscured clickable point: ${ref}`);
   } finally {
     if (objectId) {
-      await send(tabId, "Runtime.releaseObject", { objectId }, target.sessionId).catch(() => {});
+      if (options.deferRelease) options.deferRelease(objectId, target.sessionId);
+      else await send(tabId, "Runtime.releaseObject", { objectId }, target.sessionId).catch(() => {});
     }
   }
 }
@@ -7476,8 +7504,8 @@ class PreparationDialogError extends Error {
     super("JavaScript dialog opened during click preparation; no click was sent.");
   }
 }
-async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false, agentName, beforeDispatch, dialogAfterSequence }: {
-  pulse?: boolean; agentName?: string | null | undefined; beforeDispatch?: BeforeViewEffect; dialogAfterSequence?: number;
+async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false, agentName, beforeDispatch, dialogAfterSequence, requireTopAncestry = false, knownGuard }: {
+  pulse?: boolean; agentName?: string | null | undefined; beforeDispatch?: BeforeViewEffect; dialogAfterSequence?: number; requireTopAncestry?: boolean; knownGuard?: KnownClickGuard;
 } = {}) {
   const target = lookupRef(tabId, ref);
   const preparationSnapshotId = refStates.get(tabId)?.snapshotId || null;
@@ -7498,15 +7526,25 @@ async function moveAgentCursorToRef(tabId: number, ref: string, { pulse = false,
   const box = await prepare(send(tabId, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId));
   const quad = box?.model?.border || box?.model?.content;
   if (!Array.isArray(quad) || quad.length < 8) throw new Error(`Element has no visible box: ${ref}`);
-  const point = await prepare(verifiedClickablePoint(tabId, target, quad, ref));
+  const point = await prepare(verifiedClickablePoint(tabId, target, quad, ref, undefined, { requireTopAncestry }));
   await prepare(showAgentCursor(tabId, point, target.sessionId, { pulse, agentName, ...(beforeDispatch ? { beforeDispatch } : {}) }));
-  if (beforeDispatch) {
+  if (knownGuard) {
+    // A delayed mouse-move grant can change the hover surface without
+    // changing the document or ref. The one granted move must be preceded
+    // by fresh native AX and exact point evidence, not a guessed coordinate.
+    await knownGuard.beforeEffect("mouse_move");
+    await prepare(knownGuard.verifyName());
+    const hit = await prepare(verifiedClickablePoint(tabId, target, [], ref, point,
+      { requireTopAncestry: true, deferRelease: knownGuard.deferRelease }));
+    if (hit.x !== point.x || hit.y !== point.y) throw new Error("Known-click hover target changed.");
+    knownGuard.markMoveAttempt();
+  } else if (beforeDispatch) {
     // A page can re-render during cursor animation. Re-prove the same
     // backend node and hit-test point before a scoped real mouse move.
     const fresh = await send(tabId, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId);
     const freshQuad = fresh?.model?.border || fresh?.model?.content;
     if (!Array.isArray(freshQuad) || freshQuad.length < 8) throw new Error("Observed view target geometry changed.");
-    const freshPoint = await verifiedClickablePoint(tabId, target, freshQuad, ref);
+    const freshPoint = await verifiedClickablePoint(tabId, target, freshQuad, ref, undefined, { requireTopAncestry });
     if (Math.abs(freshPoint.x - point.x) > 1 || Math.abs(freshPoint.y - point.y) > 1)
       throw new Error("Observed view target moved before input.");
     await beforeDispatch("mouse_move");
@@ -7998,6 +8036,17 @@ type BrowserClickOptions = {
   modifiers?: unknown;
   delayMs?: number;
 };
+type KnownClickGuard = {
+  validate: () => void;
+  beforeEffect: (effect: Exclude<ViewEffect, "observe"> | "press") => Promise<void>;
+  verifyName: () => Promise<void>;
+  deferRelease: (objectId: string, sessionId: string | null) => void;
+  markMoveAttempt: () => void;
+  markPrimaryAttempt: () => void;
+};
+class KnownClickPreDispatchError extends Error {
+  constructor(readonly reason: string) { super(reason); }
+}
 async function browserClick({
   tabId,
   ref,
@@ -8007,7 +8056,7 @@ async function browserClick({
   button = "left",
   modifiers = [],
   delayMs = 0,
-}: BrowserClickOptions = {}) {
+}: BrowserClickOptions = {}, guard?: KnownClickGuard) {
   const tab = await chooseTab(tabId);
   if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
     throw new Error("Click requires a valid Chrome tab id");
@@ -8078,7 +8127,16 @@ async function browserClick({
   };
   let moved: Awaited<ReturnType<typeof moveAgentCursorToRefWithRevalidation>>;
   try {
-    moved = await moveAgentCursorToRefWithRevalidation(tab.id, ref, { pulse: true, agentName, dialogAfterSequence: dialogSequenceBefore });
+    if (guard) {
+      guard.validate();
+      // A known locator is a single exact native match, never a fuzzy
+      // retry/reacquire after preparation. Local permits each UI effect.
+      moved = { ...(await moveAgentCursorToRef(tab.id, ref, { pulse: true, agentName,
+        beforeDispatch: guard.beforeEffect, dialogAfterSequence: dialogSequenceBefore, requireTopAncestry: true, knownGuard: guard })),
+        effectiveRef: ref, actionabilityRecovered: false, actionabilityReason: "exact_known_locator",
+        revalidationAttempted: false, revalidatedSnapshotId: null, revalidatedRef: null,
+        revalidationStatus: "not_needed", retryableStale: false };
+    } else moved = await moveAgentCursorToRefWithRevalidation(tab.id, ref, { pulse: true, agentName, dialogAfterSequence: dialogSequenceBefore });
   } catch (error) {
     if (error instanceof PreparationDialogError) return preparationBlocked(error.dialog, error.snapshotId);
     const record = currentDialogRecord(tab.id);
@@ -8138,8 +8196,20 @@ async function browserClick({
       state.refs.get(moved.effectiveRef) === target);
   };
   if (!exactPreparationCurrent()) return preparationBlocked(null, preparationSnapshotId);
+  // Obtain the one short press grant FIRST. A delayed Local grant can let
+  // the DOM shift or an overlay appear without a navigation event. The final
+  // native AX identity and exact point proof must come *after* that grant.
+  if (guard) await guard.beforeEffect("press");
   try {
-    const hit = verifiedClickablePoint(tab.id, target, [], ref, point);
+    if (guard) {
+      guard.validate();
+      const nameCheck = guard.verifyName();
+      const observedDialog = await settleCommandOrDialog(tab.id, nameCheck, dialogSequenceBefore);
+      if (observedDialog) return preparationBlocked(observedDialog, preparationSnapshotId);
+      await nameCheck;
+      guard.validate();
+    }
+    const hit = verifiedClickablePoint(tab.id, target, [], ref, point, guard ? { requireTopAncestry: true, deferRelease: guard.deferRelease } : {});
     const prepDialog = await settleCommandOrDialog(tab.id, hit, dialogSequenceBefore);
     if (prepDialog) return preparationBlocked(prepDialog, preparationSnapshotId);
     const verified = await hit;
@@ -8152,10 +8222,13 @@ async function browserClick({
   const finalDialog = currentDialogRecord(tab.id);
   if (finalDialog && finalDialog.sequence > dialogSequenceBefore) return preparationBlocked(finalDialog.dialog, preparationSnapshotId);
   if (!exactPreparationCurrent()) return preparationBlocked(null, preparationSnapshotId);
-  // No await between this exact lease/ref check and the primary press.
+  // No awaited Local grant or object-release RPC after the final point.
+  // The short already-admitted press grant and exact live source are checked
+  // synchronously by markPrimaryAttempt immediately before native dispatch.
   let dialog = null;
   let dispatchStarted = false;
   let dispatchFailure = null;
+  guard?.markPrimaryAttempt();
   try {
     dispatchStarted = true;
     const dispatched = await dispatchNormalizedSemanticClick(tab.id, target, point, {
@@ -8265,6 +8338,170 @@ async function browserClick({
     downloadsStartedTruncated: Math.max(0, downloadCreationSequence - downloadCreationSequenceBefore) > downloadsStarted.length,
     downloadsStarted,
   };
+}
+
+// The public Local tool obtains a fresh complete unique native match
+// first. This private command accepts only that exact ref/snapshot and one
+// fixed sequence of existing pointer effects, with single-use Local grants.
+// No locator search, semantic reacquisition, submit chain or arbitrary
+// command is available through this admitted route.
+type KnownClickRequest = { tabId: number; ref: string; snapshotId: string; documentGeneration: number;
+  role: string; name: string; frameId: string; admissionToken: string };
+async function browserClickKnown(args: KnownClickRequest, admission: ScopedObservationAdmission) {
+  const { tabId, ref, snapshotId, documentGeneration, role, name, frameId, admissionToken } = args;
+  const identity = { knownClickVersion: KNOWN_CLICK_VERSION, tabId, ref, sourceSnapshotId: snapshotId,
+    sourceDocumentGeneration: documentGeneration, matchedFrameId: frameId };
+  let preparationAttempted = false, primaryAttempted = false, source: ReturnType<typeof refStates.get>;
+  const tabSequence = tabCreationSequence, downloadSequence = downloadCreationSequence;
+  let scope: ScopedDocumentObservation, target: ReturnType<typeof lookupRef>;
+  const denied = async (reason: string) => {
+    if (preparationAttempted && refStates.get(tabId)?.snapshotId === snapshotId) refStates.delete(tabId);
+    const [openedTabs, downloadsStarted] = preparationAttempted || primaryAttempted
+      ? await Promise.all([discoverNewTabs(tabSequence, tabId), discoverNewDownloads(downloadSequence)]) : [[], []];
+    const dialog = currentDialogRecord(tabId)?.dialog || null;
+    scheduleDetach(tabId);
+    return { ...identity, actionDispatched: primaryAttempted, primaryActionSucceeded: false, outcomeUncertain: primaryAttempted,
+      preparationDispatched: preparationAttempted, preparationOutcome: reason,
+      blockedByDialog: Boolean(dialog && !primaryAttempted), dialogOpened: dialog, retryableStale: false,
+      ...refOperationMetadata(tabId, { sourceSnapshotId: snapshotId, sourceDocumentGeneration: documentGeneration }, { invalidReason: reason }),
+      currentSnapshotId: null, refContextValid: false, freshSnapshotRequired: true,
+      tabCreationSequenceBefore: tabSequence, tabCreationSequenceAfter: tabCreationSequence, openedTabs,
+      downloadCreationSequenceBefore: downloadSequence, downloadCreationSequenceAfter: downloadCreationSequence,
+      downloadCreationsObserved: Math.max(0, downloadCreationSequence - downloadSequence),
+      downloadsStartedTruncated: Math.max(0, downloadCreationSequence - downloadSequence) > downloadsStarted.length, downloadsStarted,
+      next: primaryAttempted ? "Inspect the exact tab; do not replay the possibly dispatched click." :
+        "Inspect the exact tab or dialog; the primary click was not sent." };
+  };
+  const validate = () => {
+    if (!liveObservationAdmission(admission) || !source || attachedTabs.get(tabId) !== source.debuggerLease ||
+        source.sessionRevision !== attachedTabs.get(tabId)?.sessionRevision ||
+        currentDocumentGeneration(tabId) !== documentGeneration || refStates.get(tabId) !== source ||
+        source.snapshotId !== snapshotId || source.refs.get(ref) !== target || lookupRef(tabId, ref) !== target)
+      throw new Error("Exact known-click observation changed.");
+  };
+  const verifyName = async () => {
+    validate();
+    const result = await send(tabId, "Accessibility.queryAXTree", { backendNodeId: target.backendNodeId, accessibleName: name }, target.sessionId);
+    validate();
+    const native = result.nodes.filter(node => node.ignored === false && node.backendDOMNodeId === target.backendNodeId &&
+      node.name?.value === name && typeof node.role?.value === "string" && node.role.value.toLowerCase() === role);
+    if (native.length !== 1 || axProperty(native[0]!, "disabled") === true)
+      throw new Error("Exact native accessibility identity changed.");
+  };
+  try {
+    if (Object.keys(args).length !== 8 || !Number.isSafeInteger(tabId) || tabId < 1 ||
+        !Number.isSafeInteger(documentGeneration) || documentGeneration < 1 ||
+        typeof snapshotId !== "string" || snapshotId.length > 240 || !snapshotId.startsWith(`${tabId}:${documentGeneration}:`) ||
+        typeof ref !== "string" || !/^@e\d+$/u.test(ref) ||
+        typeof role !== "string" || !role || role.length > 100 || role !== role.trim().toLowerCase() ||
+        typeof name !== "string" || !name.trim() || name.length > 500 ||
+        typeof frameId !== "string" || !frameId || frameId.length > 200 ||
+        typeof admissionToken !== "string" || !/^[a-f0-9-]{36}$/iu.test(admissionToken) ||
+        !liveObservationAdmission(admission)) return denied("known_click_admission_invalid");
+    const tab = await chooseTab(tabId);
+    scope = scopedDocumentObservation(tab, admission);
+    if (scope.generation !== documentGeneration || tab.id !== tabId) return denied("source_document_changed");
+    source = refStates.get(tabId);
+    target = lookupRef(tabId, ref);
+    const proof = source?.knownLocatorProof;
+    if (source?.snapshotId !== snapshotId || source.documentGeneration !== documentGeneration ||
+        proof?.complete !== true || proof.nativeMatchCount !== 1 || proof.role !== role || proof.name !== name ||
+        (proof.frameId != null && proof.frameId !== frameId) ||
+        target.role.toLowerCase() !== role || target.name !== name || target.frameId !== frameId)
+      return denied("source_snapshot_or_locator_changed");
+    // The OOPIF session viewport cannot prove all ancestor compositor
+    // hit surfaces in the root. Do not approximate the cross-origin hit.
+    if (target.sessionId) return denied("cross_process_locator_hit_unavailable");
+    await checkScopedDocument(scope);
+    validate();
+    // Native AX proof before any UI; fixed exact backend, not page eval.
+    if (currentDialogRecord(tabId)) return denied("blocked_by_dialog");
+    const initialDialogSequence = dialogSequence;
+    const enableDom = send(tabId, "DOM.enable", {}, target.sessionId);
+    if (await settleCommandOrDialog(tabId, enableDom, initialDialogSequence)) return denied("blocked_by_dialog");
+    await enableDom;
+    validate();
+    const nameCheck = verifyName();
+    if (await settleCommandOrDialog(tabId, nameCheck, initialDialogSequence)) return denied("blocked_by_dialog");
+    await nameCheck;
+  } catch {
+    return denied("source_snapshot_or_locator_changed");
+  }
+  let effectIndex = 0;
+  type PointGrant = { expiresAt: number; deadline: number };
+  const pointGrants: Partial<Record<"mouse_move" | "press", PointGrant>> = {};
+  const consumePointGrant = (effect: "mouse_move" | "press") => {
+    validate();
+    const grant = pointGrants[effect];
+    if (!grant || Date.now() >= grant.expiresAt || performance.now() >= grant.deadline || currentDialogRecord(tabId))
+      throw new KnownClickPreDispatchError(`known_click_${effect}_grant_expired_or_target_changed`);
+    delete pointGrants[effect];
+  };
+  const deferredHitReleases: { objectId: string; sessionId: string | null }[] = [];
+  let releaseStarted = false;
+  const releaseHitObject = async (objectId: string, sessionId: string | null) => {
+    if (source && attachedTabs.get(tabId) === source.debuggerLease && liveObservationAdmission(admission))
+      await send(tabId, "Runtime.releaseObject", { objectId }, sessionId).catch(() => {});
+  };
+  const beforeEffect: KnownClickGuard["beforeEffect"] = async effect => {
+    await checkScopedDocument(scope);
+    validate();
+    if (currentDialogRecord(tabId)) throw new Error("Dialog blocks known-click preparation.");
+    const response = cdpObject(await requestLocalAction("view_action.admit_effect", {
+      token: admissionToken, tabId, method: "click_known", ref, sourceSnapshotId: snapshotId,
+      documentGeneration, effectIndex, effect,
+    }, { timeoutMs: 2_000 }));
+    if (response?.admitted !== true || response.effectIndex !== effectIndex || response.effect !== effect)
+      throw new Error("Local known-click effect admission denied.");
+    effectIndex++;
+    // Revalidate synchronously after the one-time Local grant. In-flight
+    // old connection/identity cannot inherit a new authorization.
+    validate();
+    if (currentDialogRecord(tabId)) throw new Error("Dialog blocks known-click preparation.");
+    if (effect === "mouse_move" || effect === "press") {
+      const now = Date.now();
+      const expiry = response.validUntil;
+      if (typeof expiry !== "number" || !Number.isSafeInteger(expiry) || expiry <= now || expiry > now + KNOWN_CLICK_EFFECT_GRANT_MS)
+        throw new KnownClickPreDispatchError(`known_click_${effect}_grant_expired_or_invalid`);
+      pointGrants[effect] = { expiresAt: expiry, deadline: performance.now() + (expiry - now) };
+    } else preparationAttempted = true;
+  };
+  try {
+    const result = await browserClick({ tabId, ref }, { validate, beforeEffect, verifyName,
+      deferRelease: (objectId, sessionId) => {
+        // A modal may settle the outer operation before the native read
+        // itself returns. Release late objects on the same surviving lease.
+        if (releaseStarted) void releaseHitObject(objectId, sessionId);
+        else deferredHitReleases.push({objectId, sessionId});
+      },
+      markMoveAttempt: () => {
+        consumePointGrant("mouse_move");
+        preparationAttempted = true;
+      },
+      markPrimaryAttempt: () => {
+        if (primaryAttempted) throw new KnownClickPreDispatchError("known_click_press_already_attempted");
+        consumePointGrant("press");
+        primaryAttempted = true;
+      } });
+    // Never overwrite a contradictory actual dispatch identity with the
+    // requested one. The primary attempt is already an uncertain effect.
+    if (result.actionDispatched !== primaryAttempted ||
+        (primaryAttempted && (result.sourceSnapshotId !== snapshotId || result.sourceDocumentGeneration !== documentGeneration)))
+      return denied("known_click_receipt_identity_changed");
+    // browserClick's existing dialog receipt may not carry outcomeUncertain
+    // when nothing was sent. This wrapper knows the primary attempt flag.
+    return { ...result, ...identity,
+      outcomeUncertain: "outcomeUncertain" in result ? result.outcomeUncertain : primaryAttempted,
+      ...(preparationAttempted ? { preparationDispatched: true } : {}) };
+  } catch (error) { return denied(error instanceof KnownClickPreDispatchError ? error.reason : "known_click_effect_or_target_changed"); }
+  finally {
+    // Temporary hit-test objects are best-effort cleanup on the same
+    // surviving lease, not part of the action receipt. A hung CDP release
+    // must not delay or turn a known outcome into a transport timeout.
+    releaseStarted = true;
+    for (const {objectId, sessionId} of deferredHitReleases)
+      void releaseHitObject(objectId, sessionId);
+  }
 }
 
 async function browserDoubleClick(args = {}) {
@@ -11395,6 +11632,7 @@ const COMMANDS = {
   find: browserFind,
   reacquire: browserReacquire,
   click: browserClick,
+  click_known: browserClickKnown,
   tap: browserTap,
   swipe: browserSwipe,
   double_click: browserDoubleClick,
@@ -11448,7 +11686,7 @@ const COMMANDS = {
 // These handlers resolve the current tab when no explicit tab id is supplied.
 const DEFAULT_TAB_LEASE_METHODS = new Set([
   "history.back","history.forward","reload","open","navigate","emulate","emulation.clear","snapshot","links","table_read",
-  "pdf.data","screenshot","find","reacquire","click","tap","swipe","double_click","drag","hover","scroll",
+  "pdf.data","screenshot","find","reacquire","click","click_known","tap","swipe","double_click","drag","hover","scroll",
   "scroll_into_view","ref_info","select","check","range_set","wait","fill","form_fill","press","type_text","eval",
   "observe.start","observe.stop","console.read","network.read","dialog","close","upload",
 ]);
@@ -11464,8 +11702,9 @@ async function handleCommand(message: NativeWorkerMessage, sourcePort: NativeMes
   const scopedSemantic = message.method === "wait" && message.args?.semanticDocument === true;
   const scopedView = VIEW_ACTION_METHODS.has(message.method || "") && message.args?.after != null;
   const scopedLinks = message.method === "links" || message.method === "table_read";
+  const scopedKnownClick = message.method === "click_known";
   await ensureBrowserEnabledLoaded();
-  if ((message.method === "form_fill" || scopedText || scopedSemantic || scopedView || scopedLinks) && (!sourcePort || sourcePort !== nativePort || !admittedConnected ||
+  if ((message.method === "form_fill" || scopedText || scopedSemantic || scopedView || scopedLinks || scopedKnownClick) && (!sourcePort || sourcePort !== nativePort || !admittedConnected ||
       !localBridgeConnected || admittedGeneration !== localBridgeGeneration)) {
     postNativeResponseForPort(sourcePort, { type: "response", id: message.id, ok: false,
       error: { message: "The admitted Browser connection is no longer available; no action was taken." } });
@@ -11502,7 +11741,7 @@ async function handleCommand(message: NativeWorkerMessage, sourcePort: NativeMes
     let args=message.args||{};
     let tabId=args.tabId;
     const method=message.method||"";
-    if((method==="form_fill" || scopedText || scopedSemantic || scopedView || scopedLinks) && (typeof tabId!=="number" || !Number.isSafeInteger(tabId) || tabId<1))
+    if((method==="form_fill" || scopedText || scopedSemantic || scopedView || scopedLinks || scopedKnownClick) && (typeof tabId!=="number" || !Number.isSafeInteger(tabId) || tabId<1))
       throw new Error("This operation requires the exact observed tab ID");
     const admission = { port: sourcePort, generation: admittedGeneration };
     if (scopedText && args.after && typeof args.after === "object" && !Array.isArray(args.after))
@@ -11518,7 +11757,7 @@ async function handleCommand(message: NativeWorkerMessage, sourcePort: NativeMes
       leasedTabId=tabId;
       beginTabOperation(tabId);
     }
-    const result: unknown = await Reflect.apply(handler, undefined, method === "form_fill" || scopedLinks || scopedView || (method === "wait" && (scopedText || scopedSemantic)) ? [args, admission] : [args]);
+    const result: unknown = await Reflect.apply(handler, undefined, method === "form_fill" || scopedLinks || scopedView || scopedKnownClick || (method === "wait" && (scopedText || scopedSemantic)) ? [args, admission] : [args]);
     postSuccessfulResponse(message.id, result, sourcePort);
     if (message.method === "self.reload") {
       setTimeout(() => workerRuntime().reload(), SELF_RELOAD_DELAY_MS);

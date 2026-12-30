@@ -33,7 +33,7 @@ export function createNativeStatusRefresh(options) {
         }
         appliedSequence = read.sequence;
         options.onStatus(payload.status);
-        // Control Center already reads this same status endpoint every 3s when
+        // Control Center already reads a coherent status projection every 3s when
         // visible. Reuse its authenticated observations for tray/notifications,
         // with an independent 8s fallback when the renderer stops polling.
         // Explicit API reads and mutations are never cached or suppressed.

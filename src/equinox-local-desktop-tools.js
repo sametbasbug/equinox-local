@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { constants as fileConstants } from "node:fs";
 import { suggestCapabilityNames } from "./capability-discovery.js";
+import { boundSemanticLines, projectWindowsSemanticText } from "./equinox-local-desktop-presentation.js";
+import { activeAgentExecution } from "./agent-presentation.js";
 import { inspectImageBuffer } from "./equinox-local-image-tools.js";
 import path from "node:path";
 import os from "node:os";
@@ -632,7 +634,7 @@ Managed capture: ${file}
         }
         if (!isPeekaboo && windowsCompactObservations.has(tool.name)) {
             const schema = result.inputSchema, properties = (schema.properties ?? {});
-            result = { ...result, description: result.description + " Compact JSON is lossless and omits pretty-print whitespace; view:full retains formatted JSON." +
+            result = { ...result, description: result.description + " Recognized UIA agent results use a compact semantic presentation; view:full retains native formatted JSON." +
                     (tool.name === "inspect_ui" ? " Set include_screenshot:true with only an exact HWND to receive the native image. It may composite owned dialogs or restore/foreground the target on native fallback; not a strict background capture." : ""),
                 inputSchema: { ...schema, properties: { ...properties, view: { type: "string", enum: ["compact", "full"], default: "compact" },
                         ...(tool.name === "inspect_ui" ? { include_screenshot: { type: "boolean", default: false, description: "Also request a native screenshot for this HWND; it may composite owned dialogs, restore a minimized window or foreground on fallback. Omit selector/ancestors. Tree and pixels are separate observations, not an atomic snapshot." } } : {}) } } };
@@ -646,8 +648,8 @@ Managed capture: ${file}
         if (!isPeekaboo && windowsFollowupOperations.has(tool.name)) {
             const schema = result.inputSchema, properties = (schema.properties ?? {});
             const { $schema: _, ...definition } = z.toJSONSchema(windowsAfterSchema, { io: "input" });
-            return { ...result, description: result.description + " Optional after:true observes a bounded UIA tree for the same exact HWND. An after object can choose tree, exact selector value, screenshot or both, with explicit tree limits. No action replay; native screenshot may restore/foreground on fallback even without explicit focus.",
-                inputSchema: { ...schema, properties: { ...properties, after: { oneOf: [{ const: true, type: "boolean" }, definition] } } } };
+            return { ...result, description: result.description + " Optional after:true observes a bounded UIA tree for the same exact HWND. An after object can choose tree, exact selector value, screenshot or both, with explicit tree limits. Select view:full up front for native bounded JSON. No action replay; native screenshot may restore/foreground on fallback even without explicit focus.",
+                inputSchema: { ...schema, properties: { ...properties, view: { type: "string", enum: ["compact", "full"], default: "compact" }, after: { oneOf: [{ const: true, type: "boolean" }, definition] } } } };
         }
         if (isPeekaboo && followupOperations.has(tool.name)) {
             const schema = result.inputSchema;
@@ -940,7 +942,7 @@ Managed capture: ${file}
             (exact === undefined || row.hwnd === exact));
         return matches.length === 1 ? matches[0] : null;
     }
-    async function observeWindowsAcquisition(primary, args, after, view) {
+    async function observeWindowsAcquisition(primary, args, after, view, mcpExecution = false) {
         const pid = Number(args.pid);
         const unavailable = (reason) => ({
             isError: true, content: [{ type: "text", text: "No verified exact-HWND acquisition: " + reason + " Choose an explicit exact target from the inventory; no action was taken.\n" + boundedObservationText(extractTextContent(primary), 6000) }],
@@ -981,9 +983,14 @@ Managed capture: ${file}
             if (!confirmed || confirmed.hwnd !== row.hwnd || confirmed.title !== row.title)
                 return unavailable("The exact HWND, title or owner inventory changed during observation.");
             assertDesktopAdmission("desktop.list_windows");
-            const evidence = treeText;
-            return { content: [{ type: "text", text: `Exact target: PID:${pid}, window="${row.hwnd}". Native visible owner inventory matched before and after this separate UIA observation; not an atomic snapshot or new input authority. Use exact selectors with this HWND.\n` +
-                            boundedObservationText(evidence, after.max_chars ?? 16_000) }] };
+            const cap = after.max_chars ?? 16_000;
+            // Canonical target/owner checks above remain unchanged. Render only
+            // before clipping if the existing cap would split a native JSON tree.
+            // This is the selected operation view, independent of the outer
+            // presentation preference (which may change on an exact retry).
+            const compact = mcpExecution && view === "compact" && treeText.length > cap ? projectWindowsSemanticText(treeText) : null;
+            const evidence = compact ? boundSemanticLines(compact, cap) : boundedObservationText(treeText, cap);
+            return { content: [{ type: "text", text: `Exact target: PID:${pid}, window="${row.hwnd}". Native visible owner inventory matched before and after this separate UIA observation; not an atomic snapshot or new input authority. Use exact selectors with this HWND.\n` + evidence }] };
         }
         catch (error) {
             return unavailable((error instanceof Error ? error.message : String(error)).slice(0, 1000));
@@ -1016,7 +1023,7 @@ Managed capture: ${file}
             return { ...primary, content };
         }
     }
-    async function observeWindowsAction(primary, window, after, workflowId) {
+    async function observeWindowsAction(primary, window, after, workflowId, view = "compact", mcpExecution = false) {
         const note = "Original action was not replayed. Fresh UIA evidence is an observation, not proof that the action caused it.";
         if (after.observation === "screenshot")
             return appendWindowsScreenshot({ ...primary, content: [...(primary.content ?? []), { type: "text", text: note }] }, window, workflowId);
@@ -1033,10 +1040,12 @@ Managed capture: ${file}
                     ...(after.hide_disabled !== undefined ? { hide_disabled: after.hide_disabled } : {}),
                     ...(after.hide_offscreen !== undefined ? { hide_offscreen: after.hide_offscreen } : {}),
                 }),
-            }, true));
+            }, view === "compact"));
             const raw = extractTextContent(nativeResult);
+            const cap = after.max_chars ?? 16_000;
+            const compact = mcpExecution && view === "compact" && after.observation !== "value" && primary.isError !== true && nativeResult.isError !== true && raw.length > cap ? projectWindowsSemanticText(raw, after.observation === "both") : null;
             evidence = nativeResult.isError === true ? "Follow-up observation failed: " + boundedObservationText(raw, 2000) :
-                "Fresh exact-HWND " + (after.observation === "value" ? "value" : "tree") + " observation:\n" + boundedObservationText(raw, after.max_chars ?? 16_000);
+                "Fresh exact-HWND " + (after.observation === "value" ? "value" : "tree") + " observation:\n" + (compact ? boundSemanticLines(compact, cap) : boundedObservationText(raw, cap));
             if (after.expected_value !== undefined) {
                 let value;
                 try {
@@ -1061,7 +1070,7 @@ Managed capture: ${file}
         return after.observation === "both" ? appendWindowsScreenshot(observed, window, workflowId) : observed;
     }
     registerRawTool("desktop_call", {
-        description: "Call known native UI operations directly: app, window, inspect_ui, capture, click, scroll. Bridge maintenance: status, refresh, restart (native engine, not host connector). macOS uses see/press/type; Windows uses screenshot/send_keys/set_value. Use exact observed window/snapshot IDs. On supported exact-target actions, after:true returns a fresh bounded tree in one call; choose after object for explicit visual/postcondition evidence. Windows inspect_ui can include_screenshot:true for an exact HWND. Find complete live native names with capabilities({domain:\"desktop\",view:\"names\"}) and unfamiliar schemas by exact operation. Prefer browser_call for web. Omit output paths for temporary managed captures; explicit paths remain caller-owned.",
+        description: "Call known native UI operations directly: app, window, inspect_ui, capture, click, scroll. Bridge maintenance: status, refresh, restart (native engine, not host connector). macOS uses see/press/type; Windows uses screenshot/send_keys/set_value. Use exact observed window/snapshot IDs. Agent semantic reads show usable IDs/selectors and state; request presentation:full for native diagnostics or exact geometry. On supported exact-target actions, after:true returns a fresh bounded tree in one call; choose after object for explicit visual/postcondition evidence. Windows inspect_ui can include_screenshot:true for an exact HWND. Find complete live native names with capabilities({domain:\"desktop\",view:\"names\"}) and unfamiliar schemas by exact operation. Prefer browser_call for web. Omit output paths for temporary managed captures; explicit paths remain caller-owned.",
         inputSchema: {
             operation: z.string().min(1).max(160).describe("Çağrılacak desktop operation adı"),
             arguments: z.record(z.string(), z.unknown()).default({}).describe("Seçilen operation'ın güncel giriş şemasına uyan argümanlar"),
@@ -1154,7 +1163,7 @@ Managed capture: ${file}
                 }
                 let windowsView = "compact";
                 let windowsIncludeScreenshot = false;
-                if (!isPeekaboo && windowsCompactObservations.has(operation)) {
+                if (!isPeekaboo && (windowsCompactObservations.has(operation) || windowsFollowupOperations.has(operation))) {
                     if (Object.hasOwn(args, "view")) {
                         if (args.view !== "compact" && args.view !== "full")
                             throw new Error("Windows desktop view must be compact or full.");
@@ -1272,7 +1281,7 @@ Managed capture: ${file}
                         if (!isPeekaboo && windowsFollowupOperations.has(operation) && exactWindowsHandle(args.window) && args.app === undefined && args.pid === undefined &&
                             error instanceof Error && /^(?:Microsoft winapp failed:|Microsoft winapp returned invalid JSON|Clipboard text was set, but paste input failed:)/u.test(error.message)) {
                             // Native dispatch may already have occurred. Do not resend.
-                            normalized = await observeWindowsAction({ isError: true, content: [{ type: "text", text: "Native action outcome may be uncertain: " + error.message.slice(0, 2000) }] }, args.window, windowsAfter ?? { observation: "tree" }, args.workflow_id);
+                            normalized = await observeWindowsAction({ isError: true, content: [{ type: "text", text: "Native action outcome may be uncertain: " + error.message.slice(0, 2000) }] }, args.window, windowsAfter ?? { observation: "tree" }, args.workflow_id, windowsView);
                             return normalized;
                         }
                         if (!focusReceipt)
@@ -1294,11 +1303,11 @@ Managed capture: ${file}
                         }
                     }
                     if (windowsAcquire)
-                        return observeWindowsAcquisition(normalized, args, windowsAcquire, windowsView);
+                        return observeWindowsAcquisition(normalized, args, windowsAcquire, windowsView, activeAgentExecution() === "mcp");
                     if (!isPeekaboo && windowsIncludeScreenshot && normalized.isError !== true && exactWindowsHandle(args.window))
                         normalized = await appendWindowsScreenshot(normalized, args.window, args.workflow_id);
                     if (!isPeekaboo && windowsAfter && exactWindowsHandle(args.window)) {
-                        normalized = await observeWindowsAction(normalized, args.window, windowsAfter, args.workflow_id);
+                        normalized = await observeWindowsAction(normalized, args.window, windowsAfter, args.workflow_id, windowsView, activeAgentExecution() === "mcp");
                     }
                     if (isPeekaboo && operation === "window" && args.action === "list" && extractTextContent(normalized).includes("pixels_only (no_matching_accessibility_window")) {
                         normalized = { ...normalized, content: [...(normalized.content ?? []), { type: "text", text: "Window inventory caveat: ON-SCREEN on a pixels_only/no_matching_accessibility_window row does not establish current visibility or AX eligibility. For an exact visual read without AX use see with pixels_only:true, app_target:\"PID:<id>\" and the observed window_id. " + unavailableWindowGuidance }] };

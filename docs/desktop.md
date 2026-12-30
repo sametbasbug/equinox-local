@@ -133,11 +133,30 @@ preview is bounded at 16,000 characters; `max_chars` can request up to
 that a control is absent. An expected value is compared only against the
 actual UIA Value property, not an accessible Name fallback.
 
-Windows `inspect_ui`, `search`, `list_windows` and `get_property`
-return compact, lossless JSON by default. Set `view:"full"` to retain the
-native JSON's formatted representation. The compact representation does
-not remove control IDs, properties or state, and neither representation
-changes UIA selectors.
+Agent MCP desktop observations are concise by default. macOS semantic
+`inspect_ui` shows current snapshot and element IDs, accessible labels, values,
+and meaningful state; routine element bounds are omitted. `see` keeps native
+geometry and the image coordinate reference. Windows semantic UIA results
+show one exact HWND and an indented control tree with native selectors, labels,
+values, meaningful disabled/offscreen/invokable/editable state, incomplete-tree
+markers and ancestor/alternate action references. Routine selector-based
+bounds/class/DPI and redundant ancestor details are not echoed. Selectorless
+rows, explicit visual combinations and class-filter queries retain geometry;
+actual requested UIA property values remain exact. This is a presentation, not
+a new source of input authority.
+
+Top-level `presentation:"full"` suppresses the agent projection of the
+selected operation receipt; it does not select a different execution or
+expand a receipt already bounded by the operation. On macOS it retains
+native observation text and geometry. On Windows set `arguments.view:"full"`
+up front for native formatted JSON and bounded raw follow-up data, including
+when a supported action requests a UIA follow-up. Full requests do not
+perform an extra observation. The compact Windows compound view applies
+its existing text budget to complete semantic lines when native JSON would
+otherwise be clipped. Missing rows remain explicit and never establish
+absence. Canonical target/ownership checks and replay evidence are unchanged;
+unknown, malformed, failed or uncertain receipts remain prominent. CLI and
+internal batch receipts retain their canonical representation.
 
 ## Evidence and visual payloads
 

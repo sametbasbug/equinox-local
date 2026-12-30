@@ -64,10 +64,10 @@ type InspectedTurn = {
 type CapsuleStore = {
   readInternal: (taskId: string) => Promise<Task>;
   read: (taskId: string) => Promise<unknown>;
-  bindChat: (args: {taskId: string; binding: BoundChat}) => Promise<unknown>;
+  bindChat: (args: {taskId: string; binding: BoundChat;expectedBinding?:BoundChat|null;expectedRevision?:number}) => Promise<unknown>;
   rebindChat: (args: {taskId: string; expectedBinding: BoundChat | null; binding: BoundChat}) => Promise<unknown>;
   reacquireScheduledChat: (args: {taskId:string;expectedBinding:BoundChat;binding:BoundChat;occurrenceId:string}) => Promise<unknown>;
-  armContinuation: (args: {taskId: string; ttlMinutes: number; chainId: string | null; hop: number; target: BrowserTarget; expectedRevision?: number|undefined; steeringOnly?:boolean;goalDirected?:boolean;scheduledOccurrenceId?:string|undefined}) => Promise<Task>;
+  armContinuation: (args: {taskId: string; ttlMinutes: number; chainId: string | null; hop: number; target: BrowserTarget; expectedRevision?: number|undefined; steeringOnly?:boolean;goalDirected?:boolean;scheduledOccurrenceId?:string|undefined;assertAllowed?:()=>void;allowInitialBinding?:boolean}) => Promise<Task>;
   queuedSteeringTasks: () => Promise<string[]>;
   cancelContinuation: (taskId: string, reason: string, expectedContinuationId?: string) => Promise<unknown>;
   expireContinuation: (taskId: string, continuationId: string) => Promise<unknown>;
@@ -81,7 +81,7 @@ type BrowserBridge = {
   call: (method: string, args: object, opts: {context: string; timeoutMs: number}) => Promise<unknown>;
 };
 type AgentControl = {
-  snapshot: () => {paused: boolean};
+  snapshot: () => {paused: boolean;pauseCount?:number};
   assertMutationAllowed: (reason: string) => void;
 };
 type AutoContinueEvent = {
@@ -103,14 +103,14 @@ type ControllerOptions = {
 };
 type AutoContinueController = {
   arm: (args: {taskId: string; ttlMinutes?: number}) => Promise<Task>;
-  armBound: (args: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext; expectedRevision?: number|undefined; expectedBinding?: BoundChat; steeringOnly?:boolean; goalDirected?:boolean; scheduledOccurrenceId?:string}) => Promise<Task>;
+  armBound: (args: {taskId: string; ttlMinutes?: number; preferredContext?: BrowserContext; expectedRevision?: number|undefined; expectedBinding?: BoundChat; allowCurrentTargetSelection?:boolean; steeringOnly?:boolean; goalDirected?:boolean; scheduledOccurrenceId?:string}) => Promise<Task>;
   cancel: (taskId: string, reason?: string) => Promise<unknown>;
   pollSteering: () => Promise<void>;
   start: () => Promise<{resumed: number; retired: number}>;
   shutdown: () => Promise<void>;
   resolveTarget: (preferredContext?: BrowserContext) => Promise<BrowserTarget>;
   resolveBoundTarget: (taskId: string, preferredContext?: BrowserContext) => Promise<BrowserTarget>;
-  captureBinding: (taskId: string, preferredContext?: BrowserContext) => Promise<unknown>;
+  captureBinding: (taskId: string, preferredContext?: BrowserContext,expectedRevision?:number) => Promise<unknown>;
   rebindCurrent: (taskId: string, preferredContext?: BrowserContext) => Promise<unknown>;
 };
 
@@ -365,7 +365,7 @@ export function createAutoContinueController({
       canonicalUrl = reacquired.canonicalUrl || canonicalUrl;
       inspected = await callContext(binding.browserContext, "continuation.inspect", { tabId }) as InspectedTurn;
       if (inspected?.conversationId !== binding.conversationId) throw new Error("The reacquired ChatGPT tab no longer contains the expected conversation.");
-      if(!scheduledOccurrenceId)await store.bindChat({ taskId, binding: {
+      if(!scheduledOccurrenceId)await store.bindChat({ taskId,expectedBinding:task.chatBinding,expectedRevision:task.checkpointRevision,binding: {
         browserContext: binding.browserContext,
         browserInstanceId: instanceId,
         tabId,
@@ -400,16 +400,17 @@ export function createAutoContinueController({
     };
   };
 
-  const captureBinding = async (taskId: string, preferredContext?: BrowserContext): Promise<unknown> => {
+  const captureBinding = async (taskId: string, preferredContext?: BrowserContext,expectedRevision?:number): Promise<unknown> => {
     try {
       const task = await store.readInternal(taskId);
+      if(expectedRevision!==undefined&&task.checkpointRevision!==expectedRevision)return store.read(taskId);
       const existing = task.chatBinding || task.continuation?.target || null;
       // Checkpoints must not silently transfer a live Chrome task to another
       // native/account context, or vice versa.
       if (existing && preferredContext && existing.browserContext !== preferredContext) return store.read(taskId);
       const target = await resolveTarget(existing?.browserContext || preferredContext);
       if (existing && (target.browserContext !== existing.browserContext || target.conversationId !== existing.conversationId)) return store.read(taskId);
-      return await store.bindChat({ taskId, binding: { browserContext: target.browserContext, browserInstanceId: target.browserInstanceId, tabId: target.tabId, conversationId: target.conversationId, canonicalUrl: target.canonicalUrl } });
+      return await store.bindChat({ taskId,expectedBinding:task.chatBinding,expectedRevision:task.checkpointRevision,binding: { browserContext: target.browserContext, browserInstanceId: target.browserInstanceId, tabId: target.tabId, conversationId: target.conversationId, canonicalUrl: target.canonicalUrl } });
     } catch {
       return store.read(taskId);
     }
@@ -713,8 +714,14 @@ export function createAutoContinueController({
     }
   };
 
-  const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision, steeringOnly=false, goalDirected=false, scheduledOccurrenceId }: {taskId: string; ttlMinutes?: number; resolver: (taskId: string) => Promise<BrowserTarget>; expectedRevision?:number|undefined;steeringOnly?:boolean;goalDirected?:boolean;scheduledOccurrenceId?:string|undefined}): Promise<Task> => {
+  const armWithResolver = async ({ taskId, ttlMinutes = 15, resolver, expectedRevision, steeringOnly=false, goalDirected=false, scheduledOccurrenceId,allowInitialBinding=false }: {taskId: string; ttlMinutes?: number; resolver: (taskId: string) => Promise<BrowserTarget>; expectedRevision?:number|undefined;steeringOnly?:boolean;goalDirected?:boolean;scheduledOccurrenceId?:string|undefined;allowInitialBinding?:boolean}): Promise<Task> => {
     agentControl.assertMutationAllowed("continuation_arm");
+    const stopEpoch=agentControl.snapshot().pauseCount;
+    const assertSameAdmission=()=>{
+      if(stopped||stopEpoch!==undefined&&agentControl.snapshot().pauseCount!==stopEpoch)
+        throw new Error("Auto Continue arm was interrupted by Emergency Stop or shutdown.");
+      agentControl.assertMutationAllowed("continuation_arm");
+    };
     const task = await store.readInternal(taskId);
     if (task.status !== "active") throw new Error("Only an active Task Capsule can arm Auto Continue.");
     if(expectedRevision!==undefined&&task.checkpointRevision!==expectedRevision)throw new Error("The checkpoint changed before continuation was armed.");
@@ -725,16 +732,15 @@ export function createAutoContinueController({
     if (!Number.isInteger(maxChainHops) || maxChainHops < 1 || maxChainHops > 100) throw new Error("Auto Continue max-hop setting is invalid.");
     if (hop > maxChainHops) throw new Error(`Auto Continue chain reached the ${maxChainHops}-turn safety limit. Arm a new task/checkpoint chain explicitly.`);
     const target = await resolver(taskId);
-    if(stopped)throw new Error("Auto Continue is stopped.");
-    agentControl.assertMutationAllowed("continuation_arm");
-    const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision, steeringOnly, goalDirected, scheduledOccurrenceId });
+    assertSameAdmission();
+    const armed = await store.armContinuation({ taskId, ttlMinutes, chainId: continuingChain ? previous.chainId : null, hop, target, expectedRevision:task.checkpointRevision, steeringOnly, goalDirected, scheduledOccurrenceId,assertAllowed:assertSameAdmission,allowInitialBinding:allowInitialBinding&&!task.chatBinding&&!task.continuation?.target });
     schedule(taskId, armed.continuation!.continuationId);
     return armed;
   };
-  const arm = async ({ taskId, ttlMinutes = 15 }: {taskId: string; ttlMinutes?: number} = {} as {taskId:string}) => armWithResolver({ taskId, ttlMinutes, resolver: async () => resolveTarget() });
-  const armBound: AutoContinueController["armBound"] = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, expectedBinding, steeringOnly=false, goalDirected=false, scheduledOccurrenceId }) => {
-    const exact=expectedRevision!==undefined||steeringOnly||goalDirected;
-    return armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, goalDirected, scheduledOccurrenceId, resolver: async id=>{
+  const arm = async ({ taskId, ttlMinutes = 15 }: {taskId: string; ttlMinutes?: number} = {} as {taskId:string}) => armWithResolver({ taskId, ttlMinutes, resolver: async () => resolveTarget(),allowInitialBinding:true });
+  const armBound: AutoContinueController["armBound"] = async ({ taskId, ttlMinutes = 15, preferredContext, expectedRevision, expectedBinding, allowCurrentTargetSelection=false, steeringOnly=false, goalDirected=false, scheduledOccurrenceId }) => {
+    const exact=expectedBinding!==undefined||(!allowCurrentTargetSelection&&expectedRevision!==undefined)||steeringOnly||goalDirected;
+    return armWithResolver({ taskId, ttlMinutes, expectedRevision, steeringOnly, goalDirected, scheduledOccurrenceId,allowInitialBinding:!exact,resolver: async id=>{
       const target=await resolveBoundTarget(id,preferredContext,exact,exact&&!goalDirected&&!scheduledOccurrenceId,Boolean(scheduledOccurrenceId),scheduledOccurrenceId);
       if(expectedBinding&&(target.browserContext!==expectedBinding.browserContext||target.browserInstanceId!==expectedBinding.browserInstanceId||
           target.tabId!==expectedBinding.tabId||target.conversationId!==expectedBinding.conversationId||target.canonicalUrl!==expectedBinding.canonicalUrl))

@@ -1,6 +1,16 @@
 // Pure shared IPC route policy; the renderer and authenticated backend use
 // the same table. Native-only Brain web lifecycle actions stay separate.
+// Explicit finite status projections. Paths cannot select arbitrary resources
+// or fields, and are read-only under the existing authenticated IPC guard.
+const PRESENTATION_VIEWS = new Map([
+  ["/api/v1/presentation", "summary"], ["/api/v1/presentation/overview", "overview"],
+  ["/api/v1/presentation/browser", "browser"], ["/api/v1/presentation/setup", "setup"],
+  ["/api/v1/presentation/tasks", "tasks"], ["/api/v1/presentation/activity", "activity"],
+  ["/api/v1/presentation/permissions", "permissions"],
+]);
+export function controlPresentationView(route) { return PRESENTATION_VIEWS.get(route) ?? null; }
 const UI_READ_PATHS = new Set([
+  ...PRESENTATION_VIEWS.keys(),
   "/api/v1/health", "/api/v1/status", "/api/v1/activity", "/api/v1/tasks", "/api/v1/assistant-task", "/api/v1/workspace/terminals", "/api/v1/workspace/skills", "/api/v1/workspace/connector-refresh",
   "/api/v1/onboarding", "/api/v1/doctor", "/api/v1/doctor/repairs",
   "/api/v1/config", "/api/v1/update", "/api/v1/turn-budget",

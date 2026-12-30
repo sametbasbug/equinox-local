@@ -5,6 +5,7 @@ import { previewOutput } from "./process-manager.js";
 import { rankCapabilities, suggestCapabilityNames, capabilityExample, capabilityTaskGuidance, explicitCapabilityIntent } from "./capability-discovery.js";
 import { INLINE_RUN_URI } from "./equinox-inline-run.js";
 import { normalizeInvocationOutcome, recoveryReceipt } from "./equinox-local-tool-registration.js";
+import { activeAgentExecution, agentOperationDefaults, withAgentExecution } from "./agent-presentation.js";
 import { fileExcerptSchema as excerptSchema } from "./equinox-local-file-excerpt.js";
 export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     files: Object.freeze({
@@ -17,7 +18,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
         label: "Equinox Browser",
         callTool: "browser_call",
         openWorldHint: true,
-        usageHint: "Use exact tab and current snapshot refs. links returns observed destinations; table_read returns native AX rows; form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill/hover/scroll(after:{snapshot:\"delta\"}) can return fresh state with the action; wait(semantic_ready,snapshot:\"full\") waits and reads; find filters a fresh capped snapshot and replaces refs; snapshot(query,roles) is preferred for targeted discovery; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Dev/diagnostics: reload_extension reloads an unpacked worker, not a page or Store update; status({}) shows both contexts. Never silently switch contexts.",
+        usageHint: "Use exact tab/current refs. click_known(tab_id,role,name) requires one exact known native accessible match and reads the result; no fuzzy retry. links returns observed destinations; table_read returns AX rows; form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill/hover/scroll(after:{snapshot:\"delta\"}) can return fresh state with the action; wait(semantic_ready,snapshot:\"full\") waits and reads; find filters a fresh capped snapshot and replaces refs; snapshot(query,roles) is preferred for targeted discovery; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Dev/diagnostics: reload_extension reloads an unpacked worker, not a page or Store update; status({}) shows both contexts. Never silently switch contexts.",
     }),
     integrations: Object.freeze({
         label: "Integrations",
@@ -411,22 +412,20 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
 function normalizeGatewayInvocationResult(result, textResult) {
     if (!result || result.isError)
         return result;
-    const content = Array.isArray(result.content) ? result.content : [];
-    const text = content
-        .filter((item) => item && item.type === "text" && typeof item.text === "string")
-        .map((item) => item.text)
-        .join("\n");
-    const hasNonTextContent = content.some((item) => item && item.type !== "text");
-    if (hasNonTextContent) {
-        return {
-            ...result,
-            content,
-        };
+    if (result.structuredContent === null) {
+        // A null placeholder is not a second structured result contract.
+        const { structuredContent: _, ...rest } = result;
+        result = rest;
     }
-    if (text)
-        return textResult(text);
+    const content = Array.isArray(result.content) ? result.content : [];
+    // Canonical gateway delivery keeps existing content blocks and distinct
+    // structured/metadata fields. Presentation happens only at the admitted
+    // public MCP boundary, never while executing a registry or batch item.
+    if (content.length)
+        return result;
     if (result.structuredContent !== undefined) {
-        return textResult(JSON.stringify(result.structuredContent, null, 2));
+        const rendered = textResult(JSON.stringify(result.structuredContent, null, 2));
+        return { ...result, content: rendered.content };
     }
     return textResult(JSON.stringify(result, null, 2));
 }
@@ -435,7 +434,7 @@ function normalizeGatewayInvocationResult(result, textResult) {
 // Some MCP hosts repeat the initialize instructions in *every* tool
 // description and truncate them. Keep this cross-tool quick start short;
 // detailed arguments and recovery rules belong to the relevant operation.
-export const HARNESS_INSTRUCTIONS = "Known calls need no discovery; capabilities finds live schemas. Use brain_context for recall. Browser defaults to isolated Agent Browser; personal Chrome only explicitly. Verify uncertain effects; respect permissions. Unfinished: task_checkpoint(auto_continue=true), normal final; task_read to resume.";
+export const HARNESS_INSTRUCTIONS = "Known calls direct; capabilities for live schemas. Recall: brain_context. Browser isolated; personal Chrome explicit. Respect permissions; verify uncertainty. Unfinished: task_checkpoint(auto_continue=true), normal final; task_read resumes.";
 const CORE_DIRECT_OPERATIONS = [
     ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"], ["runtime", "parallel_batch"],
     ["runtime", "task_checkpoint"], ["runtime", "task_read"], ["runtime", "task_plan_update"], ["runtime", "task_finish"],
@@ -451,13 +450,8 @@ const DIRECT_INPUT_DEFAULTS = {
     parallel_batch: { view: "compact" },
     process_wait: { max_chars: 8000 },
     process_logs: { max_chars: 8000, detail: "compact" },
-    task_checkpoint: { view: "receipt" },
-    continuation_arm: { view: "receipt" },
-    task_read: { view: "context" },
-    brain_context: { detail: "compact" },
-    brain_search: { detail: "compact" },
-    list_projects: { detail: "compact" },
 };
+const directInputDefaults = (domain, operation) => ({ ...agentOperationDefaults(domain, operation), ...DIRECT_INPUT_DEFAULTS[operation] });
 // Default discovery favors everyday agent workflows; exact lookups and
 // queries always search the full catalog, including advanced diagnostics.
 const CORE_CATALOG_OPERATIONS = {
@@ -465,7 +459,7 @@ const CORE_CATALOG_OPERATIONS = {
         "terminal_start", "terminal_write", "terminal_read", "terminal_stop",
         "task_checkpoint", "task_read", "task_plan_update", "task_goal_report", "task_human_step_request", "task_worker_request", "task_workers", "task_worker_control", "task_worker_result", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
         "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "connection_diagnosis", "parallel_batch", "batch_result", "restart_runtime", "update_runtime"]),
-    browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "links", "table_read", "click", "fill", "form_fill",
+    browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "links", "table_read", "click", "click_known", "fill", "form_fill",
         "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
     integrations: new Set(["skills_list", "skill_read", "brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
         "telegram_send_message", "telegram_send_file", "http_profiles", "authenticated_http_request"]),
@@ -667,9 +661,11 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
                         if (args.retain_output === undefined)
                             args.retain_output = true;
                     }
-                    const native = (domain === "desktop" ?
-                        await externalDomains.desktop?.invoke?.(operation, args) :
-                        await registry.invoke(domain, operation, args));
+                    // A batch hashes and retains the existing canonical operation
+                    // result. Domain-local agent presentation cannot affect that value.
+                    const native = await withAgentExecution("canonical", () => domain === "desktop" ?
+                        externalDomains.desktop?.invoke?.(operation, args) :
+                        registry.invoke(domain, operation, args));
                     const compacted = domain === "runtime" && ["terminal_exec", "process_wait", "process_logs"].includes(operation) ?
                         compactDirectResult(operation, native, textResult, args.detail) : native;
                     const canonical = domain === "desktop" ? "desktop_call" : registry.metricOperation(operation, domain) ?? domain + "." + operation;
@@ -718,7 +714,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
                         mediaByIndex.set(index, retainedMedia);
                     const ok = Boolean(result) && result.isError !== true && payload?.ok !== false && payload?.primaryActionSucceeded !== false && normalized.outcome !== "uncertain" && normalized.outcome !== "reported_failure";
                     const hash = domain === "runtime" && operation === "terminal_exec" && payload?.completed === true && typeof payload.outputHash === "string" ? payload.outputHash : undefined;
-                    const projected = ok && !media.length && normalized.outcome !== "in_progress" ? projectResult(index, value, hash) : (() => {
+                    const projected = ok && !media.length && normalized.outcome === "returned" ? projectResult(index, value, hash) : (() => {
                         originals.set(index, value);
                         const p = previewOutput(value, cap);
                         return { output: p.value, ...(p.omittedChars ? { truncated: true, omittedChars: p.omittedChars } : {}) };
@@ -896,12 +892,16 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             args.after = { snapshot: "full" };
         const exampleArgs = domain === "browser" && canonical === "screenshot" && properties?.inline ? { tab_id: 123, inline: true } : args;
         const directTool = directName(domain, canonical);
-        const directDefaults = Object.fromEntries(Object.entries(directTool ? DIRECT_INPUT_DEFAULTS[canonical] ?? {} : {}).filter(([key, value]) => {
+        const agentDefaults = Object.fromEntries(Object.entries(agentOperationDefaults(domain, canonical)).filter(([key, value]) => {
+            const property = properties?.[key];
+            return property && property.default !== value;
+        }));
+        const directDefaults = Object.fromEntries(Object.entries(directTool ? directInputDefaults(domain, canonical) : {}).filter(([key, value]) => {
             const property = properties?.[key];
             return property && property.default !== value;
         }));
         return { ...descriptor, domain, callTool: gatewayName(domain), ...(directTool ? { directTool } : {}),
-            ...(Object.keys(directDefaults).length ? { directDefaults } : {}), schemaSource: "live", platform: process.platform,
+            ...(Object.keys(directDefaults).length ? { directDefaults } : {}), ...(Object.keys(agentDefaults).length ? { agentDefaults } : {}), schemaSource: "live", platform: process.platform,
             ...(domain === "runtime" && canonical === "read_batch" ? { deprecated: true, replacement: { operation: "parallel_batch", callTool: "runtime_call", renameArgument: { reads: "calls" } }, compatibilityNote: "Legacy alias remains executable with the original schema and defaults; use parallel_batch for new calls. Both may mutate state." } : {}),
             ...(domain === "files" && canonical === "apply_patch" ? {
                 supportedPlatforms: ["darwin"], available: process.platform === "darwin",
@@ -1074,7 +1074,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             discoveryHint: "Complete registered names above; listed does not mean enabled, supported or authorized. Use view=names for just the names, or query, one exact operation, or up to 8 qualified names in operations. Current schemas and example routes are returned. Known operations need no lookup; use dynamic gateways when typed connector schemas are stale." };
     }
     registerTextTool("capabilities", {
-        description: "Find live operations by English/Turkish intent (query), exact name (operation), or up to 8 domain-qualified exact names (operations) in one call. Returns schemas and routes; view=names lists complete operation names without descriptions; view=all expands catalog/search results. Known calls need no lookup. Dynamic gateways accept current schemas even when typed clients cache older versions.",
+        description: "Find operations by English/Turkish intent (query), exact name (operation), or up to 8 qualified names (operations). Returns live routes and schemas. view=names lists names; view=all expands results. Known calls need no lookup; use dynamic gateways when typed schemas are stale.",
         inputSchema: {
             domain: z.enum(CAPABILITY_DOMAIN_NAMES).optional().describe("Optional domain filter"),
             query: z.string().min(1).max(160).optional().describe("Search by intent, synonym or operation name across all domains"),
@@ -1102,7 +1102,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
         if (operation === "parallel_batch")
             config.description = "Run independent known Local operations in one call with ordered compact JSON receipts. Each item uses domain, operation and normal arguments; discover unfamiliar schemas first. Do not batch dependent/conflicting actions or runtime restart/update. Inspect uncertain effects; batch_result recovers omitted receipts and process_logs retained raw output. For known short commands needing no separate raw log, explicitly use terminal_exec retain_output:false; terminal_exec raw truncation still auto-retains; batch_result recovers batch receipt truncation. Use compact terminal detail for if_result_hash comparisons.";
         // Keep the gateway validation/range and apply only the direct defaults.
-        for (const [key, value] of Object.entries(DIRECT_INPUT_DEFAULTS[operation] ?? {})) {
+        for (const [key, value] of Object.entries(directInputDefaults(domain, operation))) {
             const input = config.inputSchema[key];
             if (input)
                 config.inputSchema = { ...config.inputSchema, [key]: input.default(value) };
@@ -1150,13 +1150,12 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
         const registerGateway = domain === "files" ? rawGatewayRegister : registerTextTool;
         const operationNames = registry.catalog(domain).operations.map(o => o.name).join(", ");
         registerGateway(definition.callTool, {
-            description: `${definition.label} domain'indeki tek bir operation'ı çağırır. ` +
-                `Call known operations directly. For unfamiliar operations use capabilities({query:"..."}) or capabilities({domain:"${domain}",operation:"..."}). This gateway accepts the live schema without a connector refresh. ` +
-                (domain === "runtime" ? " parallel_batch view:compact for independent calls (read_batch legacy alias). task_list view:summary finds task IDs; task_read exact task. Native worker control/result require the calling root conversation; discover their live schemas only when needed. If unfinished, task_checkpoint(auto_continue=true), then normal final." : "") +
-                (domain === "integrations" ? " Use skills_list/skill_read for reviewed skills, brain_context/brain_search for shared memory, brain_read/brain_edit for exact records, brain_create for durable authorized notes, telegram_send_message for human updates." : "") +
+            description: `${definition.label}. Live schema: capabilities({domain:"${domain}",operation:"..."}). ` +
+                (domain === "runtime" ? " parallel_batch runs independent calls (read_batch legacy). task_list finds exact IDs; task_read resumes. Native worker control/result require the owning root conversation." : "") +
+                (domain === "integrations" ? " Skills: skills_list/skill_read. Recall: brain_context/brain_search; exact record: brain_read/brain_edit; durable note: brain_create. Telegram: human updates." : "") +
                 (domain === "files" ? " For file_import select the real attachment in the top-level file field; never invent a download URL or file ID." : "") +
                 (stableDomainDefinitions[domain].usageHint ? ` ${stableDomainDefinitions[domain].usageHint}` : "") +
-                ` Exact registered operation names (schemas on demand): ${operationNames}.`,
+                ` Operations: ${operationNames}.`,
             inputSchema: callInputSchema,
             annotations: {
                 title: `${definition.label} capability çağrısı`,
@@ -1167,9 +1166,24 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             },
             _meta: callMeta,
         }, async (input) => runBudgeted(definition.callTool, input, async ({ operation, arguments: operationArguments, file }) => {
-            const invocationArguments = domain === "files" && file !== undefined
+            let invocationArguments = domain === "files" && file !== undefined
                 ? { ...operationArguments, file }
                 : operationArguments;
+            // Select agent-friendly existing view defaults before expensive
+            // operation-specific reads, but leave explicit arguments, CLI and
+            // batch execution alone. Resolve only exact registered fields.
+            if (activeAgentExecution() === "mcp") {
+                const canonical = registry.metricOperation(operation, domain);
+                const defaults = canonical ? agentOperationDefaults(domain, canonical.slice(domain.length + 1)) : {};
+                if (Object.keys(defaults).some(key => invocationArguments?.[key] === undefined)) {
+                    const shape = registry.directDefinition(domain, operation).inputSchema;
+                    invocationArguments = { ...invocationArguments };
+                    for (const [key, value] of Object.entries(defaults)) {
+                        if (Object.hasOwn(shape, key) && invocationArguments[key] === undefined)
+                            invocationArguments[key] = value;
+                    }
+                }
+            }
             const result = await registry.invoke(domain, operation, invocationArguments);
             return normalizeGatewayInvocationResult(result, textResult);
         }), {

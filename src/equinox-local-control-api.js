@@ -1,4 +1,4 @@
-import { allowedDesktopUiOperation } from "./equinox-local-control-routes.mjs";
+import { allowedDesktopUiOperation, controlPresentationView } from "./equinox-local-control-routes.mjs";
 import path from "node:path";
 import { sanitizeWorkflowOutput } from "./workflow-security.js";
 import { EQUINOX_LOCAL_CONFIG_ERROR_CODES } from "./equinox-local-config.js";
@@ -251,7 +251,7 @@ function validateTaskUpdateRequest(body) {
     }
     return body;
 }
-export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getConnectorRefresh = null, configureConnectorRefresh = null, disableConnectorRefresh = null, getWorkspaceSkills = null, previewWorkspaceSkill = null, readWorkspaceSkill = null, importWorkspaceSkill = null, enableWorkspaceSkill = null, removeWorkspaceSkill = null, getAssistantProjectContext = null, getWorkspaceReview = null, getTerminalDock = null, readTerminalDock = null, stopTerminalDock = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskSchedule = null, updateTaskAdmission = null, updateTaskWorker = null, updateTaskGoal = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
+export function createEquinoxLocalControlApi({ configManager, getStatus = async () => ({}), getPresentation = null, getTurnBudget = null, updateTurnBudget = null, getDoctorStatus = async () => ({}), getDoctorRepairs = null, applyDoctorRepair = null, getConnectorRefresh = null, configureConnectorRefresh = null, disableConnectorRefresh = null, getWorkspaceSkills = null, previewWorkspaceSkill = null, readWorkspaceSkill = null, importWorkspaceSkill = null, enableWorkspaceSkill = null, removeWorkspaceSkill = null, getAssistantProjectContext = null, getWorkspaceReview = null, getTerminalDock = null, readTerminalDock = null, stopTerminalDock = null, getActivity = async () => [], getAssistantTask = null, getUpdateStatus = async () => ({}), getOnboardingStatus = async () => ({ available: false }), getTasks = null, getTask = null, updateTask = null, resolveTaskHumanStep = null, updateTaskSteering = null, updateTaskSchedule = null, updateTaskAdmission = null, updateTaskWorker = null, updateTaskGoal = null, completeTask = null, cancelTask = null, deleteTask = null, cancelTaskContinuation = null, cancelTaskFreshResume = null, abandonTaskFreshResume = null, checkForUpdates = null, applyUpdate = null, configureTunnel = null, pauseAgent = null, resumeAgent = null, restartRuntime = null, scheduleUninstall = null, chooseFolder = null, updateBrowserSettings = null, openAgentBrowser = null, getPeekabooStatus = null, getTelegramStatus = null, getWebImportSettings = null, updateWebImportDownloads = null, updateTelegramRemoteControl = null, updateTelegramDownloads = null, configureTelegram = null, startTelegramPairing = null, pollTelegramPairing = null, confirmTelegramPairing = null, cancelTelegramPairing = null, testTelegram = null, disconnectTelegram = null, getHttpProfiles = null, getPlugins = null, connectBrain = null, installBrain = null, disconnectBrain = null, setBrainSearch = null, setBrainWrite = null, setBrainLifecycle = null, setBrainBrowserLifecycle = null, syncBrain = null, brainPreferences = null, brainDiagnostics = null, brainPlanUpdate = null, brainApplyUpdate = null, brainContextReview = null, openBrainWeb = null, stopBrainWeb = null, setHttpProfileManagement = null, upsertHttpProfile = null, testHttpProfile = null, deleteHttpProfile = null, recordInternalError = null, } = {}) {
     if (!configManager?.snapshot || !configManager?.replacePersisted) {
         throw new Error("Control Center API için configManager gerekli.");
     }
@@ -400,6 +400,13 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
             }
             if (method === "GET" && pathname === "/api/v1/status") {
                 send(200, { ok: true, status: await getStatus() });
+                return;
+            }
+            const presentationView = controlPresentationView(pathname);
+            if (method === "GET" && presentationView) {
+                if (typeof getPresentation !== "function")
+                    throw Object.assign(new Error("Presentation projection unavailable."), { statusCode: 503 });
+                send(200, { ok: true, ...await getPresentation(presentationView), controlCenter: snapshot() });
                 return;
             }
             if (method === "GET" && pathname === "/api/v1/turn-budget") {
@@ -1170,7 +1177,7 @@ export function createEquinoxLocalControlApi({ configManager, getStatus = async 
             (method === "GET" ? body !== undefined : typeof body !== "string" || Buffer.byteLength(body, "utf8") > MAX_REQUEST_BYTES)) {
             throw badRequest("Invalid desktop operation arguments.");
         }
-        if (!(backgroundRefresh && (CONTROL_CENTER_BACKGROUND_REFRESH_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))))
+        if (!(backgroundRefresh && (CONTROL_CENTER_BACKGROUND_REFRESH_PATHS.has(route) || controlPresentationView(route) !== null || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route))))
             state.requestCount += 1;
         let response;
         const readBody = async () => {

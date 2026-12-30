@@ -1297,16 +1297,20 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         return publicTask(updated);
     });
     const read = async (taskId) => { await initialize(); return publicTask(readRecord(taskId)); };
-    const orderedRecords = async ({ status = null, limit = 50 } = {}) => {
+    const orderedPage = async ({ status = null, limit = 50, offset = 0 } = {}) => {
         await initialize();
         if (status !== null && !STATUS_SET.has(status))
             throw new Error("Task status filter is invalid.");
         if (!Number.isInteger(limit) || limit < 1 || limit > 100)
             throw new Error("Task list limit must be between 1 and 100.");
-        return [...records.values()].filter((record) => status === null || record.status === status).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, limit);
+        if (!Number.isInteger(offset) || offset < 0 || offset > 10000)
+            throw new Error("Task list offset is invalid.");
+        const rows = [...records.values()].filter(record => status === null || record.status === status).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+        return { rows: rows.slice(offset, offset + limit), totalCount: rows.length };
     };
+    const orderedRecords = async (query) => (await orderedPage(query)).rows;
     const list = async (query) => (await orderedRecords(query)).map(publicTask);
-    const listSummary = async (query) => (await orderedRecords(query)).map(record => ({
+    const summarizeRecord = (record) => ({
         taskId: record.taskId, title: record.title, status: record.status, checkpointRevision: record.checkpointRevision, updatedAt: record.updatedAt,
         ...(record.worker ? { worker: { parentTaskId: record.worker.parentTaskId, revision: record.worker.revision } } : {}), chatBound: Boolean(record.chatBinding),
         continuationStatus: record.continuation?.status ?? null, freshResumeStatus: record.freshResume?.status ?? null, goalStatus: record.goal?.status ?? null,
@@ -1314,7 +1318,28 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             bridgeStatus: record.admission.bridge?.status ?? null, lastUncertainBridgeStatus: record.admission.lastUncertainBridge?.status ?? null } : {}),
         ...(record.schedule ? { schedule: { enabled: record.schedule.enabled, paused: record.schedule.paused === true, nextDueAt: record.schedule.nextDueAt,
                 lastOccurrenceStatus: record.schedule.last?.status ?? null } } : {}), humanStepStatus: record.humanStep?.status ?? null, hasHumanInput: Boolean(record.humanInput),
-    }));
+    });
+    const listSummary = async (query) => (await orderedRecords(query)).map(summarizeRecord);
+    const listSummaryPage = async (query) => {
+        const result = await orderedPage(query);
+        return { tasks: result.rows.map(summarizeRecord), totalCount: result.totalCount };
+    };
+    // Read only the facts that drive native status/notifications and optionally
+    // the existing Control Center index. No checkpoint/context/reference clone.
+    const listPresentation = async ({ includeIndex = false, limit = 50 } = {}) => {
+        const rows = await orderedRecords({ limit });
+        const facts = rows.map(record => ({ taskId: record.taskId, title: record.title, status: record.status,
+            checkpointRevision: record.checkpointRevision, updatedAt: record.updatedAt, completedAt: record.completedAt,
+            continuation: record.continuation ? { status: record.continuation.status } : null,
+            freshResume: record.freshResume ? { status: record.freshResume.status, resumeId: record.freshResume.resumeId } : null,
+            ...(record.schedule?.last ? { schedule: { last: { id: record.schedule.last.id, status: record.schedule.last.status, settledAt: record.schedule.last.settledAt } } } : {}) }));
+        const index = includeIndex ? rows.map(record => ({ taskId: record.taskId, title: record.title, status: record.status,
+            checkpointRevision: record.checkpointRevision, updatedAt: record.updatedAt,
+            continuation: publicContinuation(record.continuation), freshResume: publicFreshResume(record.freshResume),
+            admission: normalizeAdmission(record.admission), chatBinding: publicChatBinding(record.chatBinding),
+            ...(record.worker ? { worker: { parentTaskId: record.worker.parentTaskId, title: record.worker.title, reviewer: record.worker.reviewer } } : {}) })) : undefined;
+        return { facts, ...(index ? { index } : {}) };
+    };
     const terminateRecord = async (record, status) => {
         const reason = "task_" + status;
         const continuationCancelled = clearContinuation(record, reason);
@@ -1367,7 +1392,7 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         emit({ component: "task-capsule", type: "task.deleted", severity: "info", status: "deleted", message: "Terminal Task Capsule was deleted.", details: { taskId: record.taskId, previousStatus: record.status } });
         return Object.freeze({ taskId: record.taskId, status: record.status, deleted: true });
     });
-    const bindChat = ({ taskId, binding } = {}) => withMutation(async () => {
+    const bindChat = ({ taskId, binding, expectedBinding, expectedRevision } = {}) => withMutation(async () => {
         await initialize();
         const record = requireTask(taskId);
         if (record.status !== "active")
@@ -1376,6 +1401,10 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         if (!normalized)
             throw new Error("Task chat binding is required.");
         const current = record.chatBinding;
+        if (expectedRevision !== undefined && record.checkpointRevision !== expectedRevision)
+            throw revisionConflict(expectedRevision, record.checkpointRevision);
+        if (expectedBinding !== undefined && JSON.stringify(current) !== JSON.stringify(normalizeChatBinding(expectedBinding)))
+            throw new Error("Task chat binding changed during observation.");
         if (record.worker && (!current || current.conversationId !== normalized.conversationId || current.browserContext !== normalized.browserContext))
             throw new Error("Worker chat ownership is set only by its confirmed start receipt.");
         if (record.admission?.bridge?.status === "reserved")
@@ -1475,8 +1504,9 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         emit({ component: "task-capsule", type: "task.human_input", severity: "info", status: "updated", message: "Task Capsule received bounded human input.", details: { taskId: record.taskId, source: normalizedSource, checkpointRevision: record.checkpointRevision } });
         return publicTask(record);
     });
-    const armContinuation = ({ taskId, ttlMinutes = 15, chainId = null, hop = 1, target = null, expectedRevision, steeringOnly = false, goalDirected = false, scheduledOccurrenceId } = {}) => withMutation(async () => {
+    const armContinuation = ({ taskId, ttlMinutes = 15, chainId = null, hop = 1, target = null, expectedRevision, steeringOnly = false, goalDirected = false, scheduledOccurrenceId, assertAllowed, allowInitialBinding = false } = {}) => withMutation(async () => {
         await initialize();
+        assertAllowed?.();
         const record = requireTask(taskId);
         if (record.status !== "active")
             throw new Error("Only active Task Capsules can arm Auto Continue.");
@@ -1490,8 +1520,12 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
             if (record.checkpointRevision !== expectedRevision)
                 throw revisionConflict(expectedRevision, record.checkpointRevision);
             const binding = record.chatBinding;
-            if (!binding || !target || binding.browserContext !== target.browserContext || binding.browserInstanceId !== target.browserInstanceId ||
-                binding.tabId !== target.tabId || binding.conversationId !== target.conversationId || binding.canonicalUrl !== target.canonicalUrl)
+            // An initial arm may bind an observed generating conversation and save
+            // the arm in the same mutation. It is not permission to replace any
+            // existing binding or a retained continuation's target.
+            if (!target || (!binding ? (!allowInitialBinding || Boolean(record.continuation?.target)) :
+                binding.browserContext !== target.browserContext || binding.browserInstanceId !== target.browserInstanceId ||
+                    binding.tabId !== target.tabId || binding.conversationId !== target.conversationId || binding.canonicalUrl !== target.canonicalUrl))
                 throw new Error("The saved task conversation binding changed before continuation was armed.");
             if (record.continuation?.status === "armed" && !mergeSteering)
                 throw new Error("A continuation is already armed for this checkpoint.");
@@ -1962,5 +1996,5 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         return { resumable, retired };
     });
-    return Object.freeze({ initialize, checkpoint, updateGoal, updateGoalReview, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, queuedSteeringTasks, configureSchedule, cancelSchedule, pauseSchedule, resumeSchedule, reacquireScheduledChat, queueScheduledOccurrence, dueScheduledTaskIds, admissionSnapshot, sleepWorker, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, listSummary, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, settleScheduledBeforeDispatch, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+    return Object.freeze({ initialize, checkpoint, updateGoal, updateGoalReview, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, queuedSteeringTasks, configureSchedule, cancelSchedule, pauseSchedule, resumeSchedule, reacquireScheduledChat, queueScheduledOccurrence, dueScheduledTaskIds, admissionSnapshot, sleepWorker, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, listSummary, listSummaryPage, listPresentation, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, settleScheduledBeforeDispatch, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

@@ -10,7 +10,7 @@ type ReplayExtra = Readonly<{
 }>;
 type ReplayEvent = Readonly<{
   toolName:string;
-  mode:"request_id";
+  mode:"request_id"|"invocation_key";
   ageMs:number;
   settled:boolean;
 }>;
@@ -24,6 +24,9 @@ type ReplayRecord = {
   fingerprint:string;
   requestKeys:Set<string>;
   signal:ReplaySignal|null;
+  // Digest only for equality diagnostics; never retain the raw header or
+  // infer a new authorization/delivery identity from its suffix.
+  deliveryHeaderDigest:string|null;
   createdAt:number;
   settledAt:number|null;
   promise:Promise<unknown>|null;
@@ -33,6 +36,8 @@ type Invocation<T> = Readonly<{
   input:unknown;
   extra?:ReplayExtra|null;
   readOnly?:boolean;
+  invocationKey?:string;
+  onSuppressed?:(mode:ReplayEvent["mode"])=>void;
   invoke:()=>T|Promise<T>;
 }>;
 
@@ -63,11 +68,15 @@ function normalizeRequestId(value:unknown):string|null {
   return null;
 }
 
-function requestKey(toolName:string,extra:ReplayExtra|null|undefined):string|null {
-  const requestId = normalizeRequestId(extra?.requestId);
-  if (!requestId) return null;
-  const sessionId = typeof extra?.sessionId === "string" ? extra.sessionId : "";
-  return `${toolName}\0${sessionId}\0${providerRequestIdFromExtra(extra)??""}\0${requestId}`;
+function deliveryHeaderEvidence(extra:ReplayExtra|null|undefined,providerId:string|null):{kind:"missing"|"prefix"|"suffix";digest:string|null} {
+  const header=extra?.requestInfo?.headers?.["x-request-id"];
+  if(!providerId||typeof header!=="string"||header.length>256||!/^[\x21-\x7e]+$/u.test(header))
+    return {kind:"missing",digest:null};
+  return {kind:header===providerId?"prefix":"suffix",digest:createHash("sha256").update(header).digest("hex")};
+}
+
+export class McpInvocationKeyConflict extends Error {
+  constructor(message="This invocation_key already belongs to different arguments in the current tool/workflow. No action was taken. Use a new key only for an intentional new operation."){super(message);}
 }
 
 export function createMcpToolReplayGuard({
@@ -78,6 +87,23 @@ export function createMcpToolReplayGuard({
 }:ReplayConfig = {}) {
   const records = new Set<ReplayRecord>();
   const byRequest = new Map<string,ReplayRecord>();
+  type IdentitySample={at:number;header:"missing"|"prefix"|"suffix";match:"none"|"same"|"different"|"unavailable";explicit:boolean;suppressed:boolean};
+  const identitySamples:Array<IdentitySample|undefined>=new Array(256);
+  let identityCursor=0;
+  function recordIdentity(sample:Omit<IdentitySample,"at">){
+    identitySamples[identityCursor]={at:now(),...sample};identityCursor=(identityCursor+1)%identitySamples.length;
+  }
+  function identitySummary(windowMs:number){
+    const end=now(),start=end-windowMs;
+    const samples=identitySamples.filter((sample):sample is IdentitySample=>Boolean(sample&&sample.at>=start&&sample.at<=end));
+    return {
+      samples:samples.length,
+      headers:{missing:samples.filter(x=>x.header==="missing").length,prefixOnly:samples.filter(x=>x.header==="prefix").length,suffixPresent:samples.filter(x=>x.header==="suffix").length},
+      suppressed:{total:samples.filter(x=>x.suppressed).length,sameHeader:samples.filter(x=>x.suppressed&&x.match==="same").length,differentHeader:samples.filter(x=>x.suppressed&&x.match==="different").length,unavailable:samples.filter(x=>x.suppressed&&x.match==="unavailable").length,explicitKey:samples.filter(x=>x.suppressed&&x.explicit).length},
+      scope:"Runtime-local recent 256 decisions; header presence/equality only, never header values. Differing original HTTP request headers do not by themselves establish different logical invocations.",
+    };
+  }
+
 
   const removeRecord = (record:ReplayRecord) => {
     records.delete(record);
@@ -117,21 +143,37 @@ export function createMcpToolReplayGuard({
     }
   };
 
-  const run = <T>({toolName,input,extra,readOnly=false,invoke}:Invocation<T>):T|Promise<T> => {
+  const run = <T>({toolName,input,extra,readOnly=false,invocationKey,onSuppressed,invoke}:Invocation<T>):T|Promise<T> => {
     if (typeof invoke !== "function") throw new Error("MCP replay guard invoke callback is required.");
-    const key = requestKey(toolName, extra);
-    // Stateless HTTP has no SDK session identity. When the authenticated
-    // tunnel did not supply a usable provider workflow ID, unrelated calls
-    // must not collide on JSON-RPC IDs or identical arguments.
-    if (!key || (extra?.requestInfo && !providerRequestIdFromExtra(extra) && !extra.sessionId)) return invoke();
+    const requestId=normalizeRequestId(extra?.requestId);
+    const providerId=providerRequestIdFromExtra(extra);
+    const sessionId=typeof extra?.sessionId==="string"?extra.sessionId:"";
+    const {kind:headerKind,digest:headerDigest}=deliveryHeaderEvidence(extra,providerId);
+    // Verified scope is required on stateless HTTP. A caller-chosen key
+    // distinguishes intended invocations within that scope; it grants no
+    // authorization and is never a substitute for authenticated identity.
+    if(!requestId||(extra?.requestInfo&&!providerId&&!sessionId)){
+      recordIdentity({header:headerKind,match:"none",explicit:Boolean(invocationKey),suppressed:false});
+      if(invocationKey)throw new McpInvocationKeyConflict("An authenticated invocation scope is unavailable for invocation_key. No action was taken; inspect any prior outcome before retrying.");
+      return invoke();
+    }
+    const explicit=typeof invocationKey==="string"&&invocationKey.length>0;
+    const scope=providerId??sessionId;
+    // Same explicit key means the same logical invocation within this
+    // authenticated workflow (or single stdio session), even if JSON-RPC
+    // IDs change. Preserve conservative legacy delivery matching otherwise.
+    const key=JSON.stringify([toolName,sessionId,scope,explicit?"invocation_key":"request_id",explicit?invocationKey:requestId]);
 
     cleanup();
     // Identical calls in unrelated HTTP workflows must never share a
     // result (or a mutation) merely because their arguments match.
-    const scope=providerRequestIdFromExtra(extra)??(typeof extra?.sessionId==="string"?extra.sessionId:"");
     const inputFingerprint = fingerprint(toolName+"\0"+scope, input);
     const exact = byRequest.get(key);
     const sameFingerprint = exact?.fingerprint === inputFingerprint;
+    if(explicit&&exact&&!sameFingerprint){
+      recordIdentity({header:headerKind,match:"none",explicit:true,suppressed:false});
+      throw new McpInvocationKeyConflict();
+    }
     const sameSignal = Boolean(
       exact &&
       exact.signal &&
@@ -142,10 +184,14 @@ export function createMcpToolReplayGuard({
     // Polling clients can reuse a JSON-RPC ID inside one provider workflow.
     // A settled read with a new SDK signal must observe current state. Keep
     // exact/in-flight replay and all uncertain mutation receipts unchanged.
-    if (sameFingerprint && (sameSignal || exactStillInFlight || (!readOnly && scope !== ""))) {
-      noteReplay(exact, toolName, "request_id");
+    if (sameFingerprint && (explicit || sameSignal || exactStillInFlight || (!readOnly && scope !== ""))) {
+      const mode=explicit?"invocation_key":"request_id";
+      recordIdentity({header:headerKind,match:headerDigest&&exact.deliveryHeaderDigest?(headerDigest===exact.deliveryHeaderDigest?"same":"different"):"unavailable",explicit,suppressed:true});
+      try{onSuppressed?.(mode);}catch{/* Presentation must not change replay. */}
+      noteReplay(exact, toolName, mode);
       return exact.promise as Promise<T>;
     }
+    recordIdentity({header:headerKind,match:"none",explicit,suppressed:false});
 
     // Distinct request IDs are distinct invocations even when their
     // arguments match. Only exact owned delivery replay is suppressed.
@@ -153,6 +199,7 @@ export function createMcpToolReplayGuard({
       fingerprint: inputFingerprint,
       requestKeys: new Set([key]),
       signal: extra?.signal ?? null,
+      deliveryHeaderDigest:headerDigest,
       createdAt: now(),
       settledAt: null,
       promise: null,
@@ -176,6 +223,7 @@ export function createMcpToolReplayGuard({
 
   return Object.freeze({
     run,
+    identitySummary,
     snapshot: () => ({
       records: records.size,
       requestKeys: byRequest.size,
