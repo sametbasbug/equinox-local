@@ -3,12 +3,13 @@ import CoreGraphics
 import CoreImage
 import CoreMedia
 import CoreVideo
+import CryptoKit
 import ScreenCaptureKit
 import ImageIO
 import UniformTypeIdentifiers
 
 // Internal bundled helper. It has no UI, audio, arbitrary screen selection,
-// or permission-request path. Only the admitted exact window is streamed.
+// or permission-request path. Only the admitted exact window is captured.
 private struct CaptureError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
@@ -36,7 +37,24 @@ private struct Metadata: Encodable {
     let contactSheet: String
     let warnings: [String]
 }
-private func png(_ image: CGImage, to file: URL) throws {
+private struct StillMetadata: Encodable {
+    let engine = "screen-capture-kit-window-still"
+    let pid: Int32
+    let windowId: UInt32
+    let requestedTitle: String?
+    let file = "window.png"
+    let width: Int
+    let height: Int
+    let bytes: Int
+    let sha256: String
+    let durationMs: Int
+}
+private struct EncodedPNG {
+    let bytes: Int
+    let sha256: String?
+}
+@discardableResult
+private func png(_ image: CGImage, to file: URL, fingerprint: Bool = false) throws -> EncodedPNG {
     let buffer = NSMutableData()
     guard let writer = CGImageDestinationCreateWithData(buffer, UTType.png.identifier as CFString, 1, nil) else {
         throw fail("PNG encoder unavailable.")
@@ -45,7 +63,10 @@ private func png(_ image: CGImage, to file: URL) throws {
     guard CGImageDestinationFinalize(writer), buffer.length <= 8 * 1024 * 1024 else {
         throw fail("PNG encoding exceeded the frame budget.")
     }
-    try (buffer as Data).write(to: file, options: .withoutOverwriting)
+    let data = buffer as Data
+    let digest = fingerprint ? SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() : nil
+    try data.write(to: file, options: .withoutOverwriting)
+    return EncodedPNG(bytes: buffer.length, sha256: digest)
 }
 private func canvas(_ width: Int, _ height: Int) -> CGContext? {
     CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
@@ -145,11 +166,136 @@ private final class Sampler: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         }
     }
 }
+private func validatedDirectory(_ value: String) throws -> URL {
+    guard value.hasPrefix("/") else { throw fail("Invalid output directory.") }
+    let directory = URL(fileURLWithPath: value, isDirectory: true).standardizedFileURL
+    let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+    guard values.isDirectory == true, values.isSymbolicLink != true,
+          directory.resolvingSymlinksInPath().path == directory.path,
+          try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty
+    else { throw fail("Output must be an empty canonical private directory.") }
+    return directory
+}
+
+// Capture and retain just the first complete frame from the exact-window
+// stream. No duration wait, contact sheet, AX traversal or screen fallback.
+// SCScreenshotManager's CLI initialization is not reliable on every host;
+// use the same ScreenCaptureKit stream API as the existing capture engine.
+private final class StillSampler: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    let queue = DispatchQueue(label: "dev.equinox.local.still")
+    private let ci = CIContext(options: [.cacheIntermediates: false])
+    private var image: CGImage?
+    private var failed = false
+    func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        autoreleasepool {
+            guard type == .screen, image == nil, !failed, CMSampleBufferIsValid(buffer),
+                  let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+                  let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
+                  let pixels = CMSampleBufferGetImageBuffer(buffer)
+            else { return }
+            guard (1...1440).contains(CVPixelBufferGetWidth(pixels)),
+                  (1...1440).contains(CVPixelBufferGetHeight(pixels))
+            else { failed = true; return }
+            let source = CIImage(cvPixelBuffer: pixels)
+            image = ci.createCGImage(source, from: source.extent)
+            if image == nil { failed = true }
+        }
+    }
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        queue.async { self.failed = true }
+    }
+    func finished() -> Bool { queue.sync { image != nil || failed } }
+    func firstImage() throws -> CGImage {
+        try queue.sync {
+            guard !failed, let image else { throw fail("No complete exact-window frame was delivered.") }
+            return image
+        }
+    }
+}
+private func captureStill(_ args: [String]) async throws {
+    guard args.count == 6, let pid = Int32(args[2]), pid > 0,
+          let resolution = Int(args[4]), (320...1440).contains(resolution)
+    else { throw fail("Invalid exact-window still parameters.") }
+    let requestedTitle = args[1] == "--still-title" ? args[3] : nil
+    let requestedID = requestedTitle == nil ? UInt32(args[3]) : nil
+    if let title = requestedTitle {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              title.utf16.count <= 300, title.rangeOfCharacter(from: .controlCharacters) == nil
+        else { throw fail("Invalid exact-window title.") }
+    } else {
+        guard let requestedID, requestedID > 0 else { throw fail("Invalid exact-window ID.") }
+    }
+    let directory = try validatedDirectory(args[5])
+    guard CGPreflightScreenCaptureAccess() else {
+        throw fail("Existing Equinox Local Screen Recording permission is unavailable; no new permission was requested.")
+    }
+    let start = DispatchTime.now().uptimeNanoseconds
+    guard let launch = NSRunningApplication(processIdentifier: pid)?.launchDate else { throw fail("Target process unavailable.") }
+    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    let matches = content.windows.filter { candidate in
+        candidate.owningApplication?.processID == pid && candidate.isOnScreen &&
+        (requestedTitle.map { title in candidate.title == title } ?? (candidate.windowID == requestedID))
+    }
+    guard matches.count == 1, let window = matches.first, window.windowID > 0,
+          window.frame.width.isFinite, window.frame.height.isFinite,
+          window.frame.width > 0, window.frame.height > 0
+    else { throw fail("Unique exact visible window unavailable.") }
+    let id = window.windowID
+    let scale = min(Double(resolution) / Double(max(window.frame.width,window.frame.height)), 2)
+    let config = SCStreamConfiguration()
+    config.width = max(2, Int(Double(window.frame.width)*scale) / 2 * 2)
+    config.height = max(2, Int(Double(window.frame.height)*scale) / 2 * 2)
+    config.showsCursor = false
+    config.capturesAudio = false
+    config.minimumFrameInterval = CMTime(value: 1, timescale: 15)
+    config.queueDepth = 3
+    config.pixelFormat = kCVPixelFormatType_32BGRA
+    if #available(macOS 14.0, *) { config.ignoreShadowsSingleWindow = true }
+    let sampler = StillSampler()
+    let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: config, delegate: sampler)
+    try stream.addStreamOutput(sampler, type: .screen, sampleHandlerQueue: sampler.queue)
+    try await stream.startCapture()
+    do {
+        let deadline = DispatchTime.now().uptimeNanoseconds + 3_000_000_000
+        while !sampler.finished() {
+            let now = DispatchTime.now().uptimeNanoseconds
+            if now >= deadline { throw fail("No complete exact-window frame within three seconds.") }
+            try await Task.sleep(nanoseconds: min(deadline - now, 20_000_000))
+        }
+        try await stream.stopCapture()
+    } catch {
+        try? await stream.stopCapture()
+        throw error
+    }
+    let image = try sampler.firstImage()
+    guard image.width > 0, image.height > 0,
+          image.width <= resolution, image.height <= resolution
+    else { throw fail("Invalid captured still geometry.") }
+    guard NSRunningApplication(processIdentifier: pid)?.launchDate == launch else { throw fail("Capture process identity changed.") }
+    let final = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    guard let confirmed = final.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == pid }),
+          confirmed.isOnScreen, confirmed.frame.size == window.frame.size,
+          requestedTitle.map({ confirmed.title == $0 }) ?? true,
+          NSRunningApplication(processIdentifier: pid)?.launchDate == launch
+    else { throw fail("Capture window identity or size changed.") }
+    // No pixels are retained before the final identity observation.
+    let encoded = try png(image, to: directory.appendingPathComponent("window.png"), fingerprint: true)
+    guard let digest = encoded.sha256 else { throw fail("Capture fingerprint unavailable.") }
+    let metadata = StillMetadata(pid: pid, windowId: id, requestedTitle: requestedTitle, width: image.width,
+                                 height: image.height, bytes: encoded.bytes, sha256: digest,
+                                 durationMs: Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000))
+    print(String(decoding: try JSONEncoder().encode(metadata), as: UTF8.self))
+}
+
 @main
 private struct WindowCapture {
     static func main() async {
         do {
             let args = CommandLine.arguments
+            if args.count > 1 && (args[1] == "--still" || args[1] == "--still-title") {
+                try await captureStill(args)
+                return
+            }
             guard args.count == 9, let pid = Int32(args[1]), pid > 0,
                   let id = UInt32(args[2]), id > 0,
                   let seconds = Int(args[3]), (1...10).contains(seconds),
@@ -158,13 +304,7 @@ private struct WindowCapture {
                   let count = Int(args[6]), (2...12).contains(count),
                   let threshold = Double(args[7]), threshold.isFinite, (0...100).contains(threshold)
             else { throw fail("Invalid exact-window capture parameters.") }
-            guard args[8].hasPrefix("/") else { throw fail("Invalid output directory.") }
-            let directory = URL(fileURLWithPath: args[8], isDirectory: true).standardizedFileURL
-            let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard values.isDirectory == true, values.isSymbolicLink != true,
-                  directory.resolvingSymlinksInPath().path == directory.path,
-                  try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty
-            else { throw fail("Output must be an empty canonical private directory.") }
+            let directory = try validatedDirectory(args[8])
             guard CGPreflightScreenCaptureAccess() else { throw fail("Existing Equinox Local Screen Recording permission is unavailable; no new permission was requested.") }
             guard let launch = NSRunningApplication(processIdentifier: pid)?.launchDate else { throw fail("Target process unavailable.") }
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)

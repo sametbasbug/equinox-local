@@ -16,7 +16,7 @@ screenshot for layout, visible overlays or unavailable semantic evidence.
 | --- | --- | --- |
 | Window inventory | `window`, `action:"list"` | `list_windows` |
 | Semantic read | `inspect_ui`, exact `app_target:"PID:<id>"` and `window_id` | `inspect_ui`, exact `window:"<HWND>"` |
-| Visual read | `see`, exact window; optional window-local `roi` | `screenshot`, exact window/control |
+| Visual read | `see`, exact window; `pixels_only:true` for visual-only read without AX, or optional window-local `roi` for combined read | `screenshot`, exact window/control |
 | Combined read | `see` includes a semantic snapshot | `inspect_ui` with `include_screenshot:true` (exact HWND, no selector/ancestors) |
 | Post-action read | `after:true` on supported exact-target operations | `after:true` on supported exact-HWND operations |
 
@@ -94,6 +94,32 @@ merely because its follow-up failed or its native action receipt was
 ambiguous. An observed state does not prove what caused it. The wrapper
 does not clear the native completion-evidence debt or infer successful
 dispatch.
+
+For a macOS window with unavailable or unnecessary AX evidence, request an
+exact pixels-only observation directly:
+
+```json
+{"operation":"see","arguments":{"pixels_only":true,"app_target":"PID:<id>","window_id":1234,"resolution_cap":960}}
+```
+
+If the exact PID and unique exact on-screen title are already known, use
+`target_title` instead of `window_id`. The bundled ScreenCaptureKit helper
+resolves the title only within that PID and refuses missing or multiple
+matches. A permitted screen recording of that specific window stops at the
+first complete frame; it does not wait a recording duration, generate a
+contact sheet, touch Accessibility, focus an app, capture the display, or
+request new permissions. It verifies the owner, process launch identity,
+window identity and dimensions before retaining a single managed PNG.
+Pixels-only reads do not create an AX snapshot or an input coordinate
+reference. Use the separate native action admission workflow before input.
+
+The resolution cap defaults to 960 pixels on the long side (320–1,440).
+A bounded image is returned inline; oversized images retain their verified
+PNG in the managed capture directory for an explicit `image_view` read.
+Omit `path`, `roi`, `snapshot`, and semantic traversal options for this mode.
+For a combined AX and image observation, use normal `see` instead. This
+option is macOS-specific; on Windows use the existing `screenshot` for
+an exact observed HWND.
 
 Screenshots are separate observations from text; background pixels can be
 stale. A capture does not silently focus a different window or fall back
