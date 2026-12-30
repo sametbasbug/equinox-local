@@ -3,6 +3,8 @@ import {z as schemaZ} from "zod/v4";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 import type { McpExecutionTiming } from "./mcp-latency-metrics.js";
+import { projectAgentResult, withAgentExecution } from "./agent-presentation.js";
+import { McpInvocationKeyConflict } from "./mcp-tool-replay-guard.js";
 
 type ToolAnnotations = {
   readOnlyHint?: boolean;
@@ -31,6 +33,8 @@ type ReplayGuard = {
     input: unknown;
     extra: unknown;
     readOnly?: boolean;
+    invocationKey?:string;
+    onSuppressed?:(mode:"request_id"|"invocation_key")=>void;
     invoke: () => unknown | Promise<unknown>;
   }) => unknown | Promise<unknown>;
 };
@@ -171,6 +175,7 @@ export function normalizeInvocationOutcome(result:unknown,operation:string,input
   const browser=operation.startsWith("browser.");
   const terminal=operation==="runtime.terminal_exec"||operation==="runtime.process_wait";
   const processStart=operation==="runtime.process_start";
+  const processStop=operation==="runtime.process_stop";
   const pty=operation==="runtime.terminal_start"||operation==="runtime.terminal_write";
   if(operation==="desktop_call"&&/^\[postcondition satisfied; action receipt ambiguous\]/u.test(body)){
     info={state:"partial",next:"Requested state was observed; original action receipt remains ambiguous. Do not replay the action."};
@@ -180,6 +185,20 @@ export function normalizeInvocationOutcome(result:unknown,operation:string,input
     info={state:"uncertain",next:"Observe the exact target before retrying; do not replay the action."};
   }else if(operation==="desktop_call"&&/^Window focus completed, but the subsequent capture was unavailable\./u.test(body)){
     info={state:"partial",next:"Focus completed; observe the exact window without repeating focus."};
+  }else if(value.isError===true&&["integrations.telegram_send_message","integrations.telegram_send_file"].includes(operation)&&
+    (payload?.ok===false&&(payload.status==="partial"||payload.status==="uncertain")||
+     /^Hata: Telegram (?:message delivery incomplete:|file upload outcome is unconfirmed:)/u.test(body))){
+    // The Telegram adapter provides observed acknowledgements and an
+    // unknown delivery tail. Neither a partial send nor an absent ack
+    // permits repeating the complete external communication.
+    let telegram=payload;
+    if(!telegram){
+      const legacy=/^Hata: Telegram (?:message delivery incomplete:|file upload outcome is unconfirmed:)\s*(.*)$/su.exec(body);
+      if(legacy?.[1])try{const value=JSON.parse(legacy[1]);if(value&&typeof value==="object"&&!Array.isArray(value))telegram=value;}catch{}
+    }
+    const partial=telegram?.status==="partial"&&Number.isSafeInteger(telegram.confirmed)&&telegram.confirmed>0;
+    info={state:partial?"partial":"uncertain",...(typeof telegram?.next==="string"&&telegram.next.trim()?{}:{
+      next:"Inspect the confirmed messages and uncertain delivery before any further send. Do not replay the original communication."})};
   }else if(value.isError===true){
     // A transport timeout does not prove a dispatched mutation failed.
     const uncertain=browser&&/^Hata: Equinox Browser command timed out: /u.test(body)&&operation!=="browser.tabs";
@@ -210,7 +229,7 @@ export function normalizeInvocationOutcome(result:unknown,operation:string,input
     }
   }
   if(!info&&payload){
-    if(payload.autoContinue?.status==="check_saved_state")info={state:"partial",next:"Checkpoint saved; inspect task_read before arming again."};
+    if(payload.autoContinue?.status==="check_saved_state")info={state:"partial",next:"Checkpoint saved; use the returned checkpoint ID/revision/control state and inspect the specific error. Read task_read only if more context is needed; do not re-arm blindly."};
     else if(operation==="files.apply_patch"&&payload.ok===false&&payload.status==="partial"&&Array.isArray(payload.filesChanged)&&payload.filesChanged.length>0){
       // The guarded patch reports already published files explicitly. A
       // later prepublication failure is not a whole-operation failure.
@@ -218,7 +237,7 @@ export function normalizeInvocationOutcome(result:unknown,operation:string,input
     }else if(pty&&payload.status==="partial"&&(payload.startSucceeded===true||payload.input?.status==="partial")){
       info={state:"partial",...(typeof payload.next==="string"&&payload.next.trim()?{}:{next:"Inspect the existing PTY session; do not replay partially accepted input or start."})};
     }else if(payload.status==="ambiguous"||payload.status==="uncertain")info={state:"uncertain",
-      ...((terminal||processStart||pty||operation==="files.apply_patch")&&typeof payload.next==="string"&&payload.next.trim()?{}:{next:"Verify the existing result before repeating any mutation."})};
+      ...((terminal||processStart||processStop||pty||operation==="files.apply_patch")&&typeof payload.next==="string"&&payload.next.trim()?{}:{next:"Verify the existing result before repeating any mutation."})};
     else if(pty&&payload.after?.ok===false&&(payload.writeSucceeded===true||payload.startSucceeded===true))
       info={state:"partial",...(typeof payload.after.next==="string"&&payload.after.next.trim()?{}:{next:"The action succeeded; read the existing session, do not replay the action."})};
     else if(terminal&&payload.completed===false&&payload.ok!==false)info={state:"in_progress",
@@ -284,6 +303,54 @@ export function recoveryReceipt(result:unknown,operation:string):RecoveryReceipt
   }catch{return;}
 }
 
+const invocationKeyPattern=/^[\p{L}\p{N}][\p{L}\p{N} ._:-]{0,79}$/u;
+const dynamicMcpGateways=new Set(["runtime_call","files_call","browser_call","desktop_call","integrations_call"]);
+function mcpDeliveryInput(name:string,input:unknown) {
+  let canonicalInput=input;
+  let presentation:"agent"|"full"="agent";
+  let invocationKey:string|undefined;
+  if(input&&typeof input==="object"&&!Array.isArray(input)){
+    const {presentation:topPresentation,invocation_key:topKey,...clean}=input as Record<string,unknown>;
+    let chosenPresentation=topPresentation,chosenKey=topKey;
+    if(dynamicMcpGateways.has(name)&&clean.arguments&&typeof clean.arguments==="object"&&!Array.isArray(clean.arguments)){
+      // Older cached gateway schemas already accept operation argument
+      // objects. Reserve these two delivery-only fields there as a fallback,
+      // and remove them before the live operation's strict validation.
+      const {presentation:nestedPresentation,invocation_key:nestedKey,...operationArguments}=clean.arguments as Record<string,unknown>;
+      if(topPresentation!==undefined&&nestedPresentation!==undefined&&topPresentation!==nestedPresentation)
+        throw new Error("Conflicting presentation options. No action was taken.");
+      if(topKey!==undefined&&nestedKey!==undefined&&topKey!==nestedKey)
+        throw new Error("Conflicting invocation_key options. No action was taken.");
+      chosenPresentation??=nestedPresentation;
+      chosenKey??=nestedKey;
+      clean.arguments=operationArguments;
+    }
+    if(chosenPresentation!==undefined&&chosenPresentation!=="agent"&&chosenPresentation!=="full")
+      throw new Error("presentation must be agent or full. No action was taken.");
+    if(chosenPresentation==="full")presentation="full";
+    if(chosenKey!==undefined){
+      if(typeof chosenKey!=="string"||!invocationKeyPattern.test(chosenKey.trim()))
+        throw new Error("invocation_key must be a nonempty label (up to 80 letters, digits, spaces, period, underscore, colon or hyphen). No action was taken.");
+      invocationKey=chosenKey.trim();
+    }
+    canonicalInput=clean;
+  }
+  const projectionInput=canonicalInput&&typeof canonicalInput==="object"&&!Array.isArray(canonicalInput)
+    ?{...canonicalInput,presentation}:canonicalInput;
+  return {canonicalInput,projectionInput,presentation,invocationKey};
+}
+function replayPresentation(result:unknown,mode:"request_id"|"invocation_key"):unknown {
+  if(!result||typeof result!=="object")return result;
+  const value=result as Record<string,unknown>;
+  const prior=Array.isArray(value.content)?value.content:[];
+  const text=mode==="invocation_key"
+    ?"Replay: this invocation_key already ran; the prior receipt is returned, with no new execution."
+    :"Replay: the provider reused a delivery identity; the prior receipt is returned, with no new execution. For an intentionally new identical operation use a distinct invocation_key. Do not change the key to retry an uncertain action.";
+  // Keep the original text/structured/media receipt intact. The separate
+  // block makes conservative reuse visible even on an explicit full view.
+  return {...value,content:[...prior,{type:"text",text}]};
+}
+
 function wrapAtMcpBoundary({
   name,
   readOnly,
@@ -303,74 +370,108 @@ function wrapAtMcpBoundary({
   return async (...args: unknown[]) => {
     const entered=performance.now();
     const providerRequestId=providerRequestIdFromExtra(args[1]);
-    // Authorize the caller before replay/cache lookup and before any domain
-    // gateway can dispatch a command, file mutation or external plugin.
-    try{await authorizeMcpInvocation?.(providerRequestId,name,args[0],readOnly);}
+    let delivery:ReturnType<typeof mcpDeliveryInput>;
+    try{delivery=mcpDeliveryInput(name,args[0]);}
+    catch(error){return errorResult(error);}
+    const canonicalInput=delivery.canonicalInput;
+    // Authorize before replay lookup or any gateway execution. Delivery
+    // options never grant operations or contaminate canonical execution.
+    try{await authorizeMcpInvocation?.(providerRequestId,name,canonicalInput,readOnly);}
     catch(error){return errorResult(error);}
     const authorizedAt=performance.now();
-    return mcpToolReplayGuard.run({
-    toolName: name,
-    input: args[0],
-    extra: args[1],
-    readOnly: readOnly || resolveReplayReadOnly?.(name,args[0]) === true,
-    invoke: async () => invocationMetricContext.run({providerRequestId},async()=>{
-      const started=performance.now();
-      let handlerStarted=started,handlerFinished=started;
-      let outcome:InvocationMetric["outcome"]="uncertain";
-      let payloadBytes:number|null=null;
-      let recovered:RecoveryReceipt|undefined;
-      let operation=name;
-      try{operation=resolveMetricOperation?.(name,args[0])??name;}catch{}
-      let finishLive:void|(()=>void)=undefined;
-      try{finishLive=onInvocationStart?.({tool:name,operation});}catch{}
-      try{
-        handlerStarted=performance.now();
-        let raw:unknown;
-        try{raw=await handler(...args);}
-        finally{handlerFinished=performance.now();}
-        const normalized=normalizeInvocationOutcome(raw,operation,args[0]);
-        let result=normalized.result;
-        if(!hasOutputSchema&&result&&typeof result==="object"){
-          const value=result as Record<string,unknown>,structured=value.structuredContent;
-          const blocks=Array.isArray(value.content)?value.content:[];
-          if(structured&&typeof structured==="object"&&Object.keys(structured).length===1&&
-            typeof (structured as {text?:unknown}).text==="string"&&
-            blocks.some(block=>block?.type==="text"&&typeof block.text==="string")&&
-            blocks.filter(block=>block?.type==="text"&&typeof block.text==="string")
-              .map(block=>block.text).join("\n")===(structured as {text:string}).text){
-            const {structuredContent:_,...rest}=value;result=rest;
+    type OwnedReceipt={result:unknown;outcome:Outcome;operation:string};
+    let ownedPresentation:{value:unknown}|null=null;
+    let suppressed:"request_id"|"invocation_key"|undefined;
+    const present=(receipt:OwnedReceipt)=>{
+      if(hasOutputSchema)return receipt.result;
+      try{return projectAgentResult(receipt.result,name,receipt.operation,delivery.projectionInput,receipt.outcome);}
+      catch{return receipt.result;}
+    };
+    let canonical:OwnedReceipt;
+    try{
+      canonical=await mcpToolReplayGuard.run({
+        toolName:name,
+        // Changing presentation alone is not a fresh operation. Retain
+        // canonical execution input and the original normalized receipt in
+        // the existing replay guard, not the agent-facing representation.
+        input:canonicalInput,
+        extra:args[1],
+        ...(delivery.invocationKey?{invocationKey:delivery.invocationKey}:{}),
+        onSuppressed:mode=>{suppressed=mode;},
+        readOnly:readOnly||resolveReplayReadOnly?.(name,canonicalInput)===true,
+        invoke:async()=>invocationMetricContext.run({providerRequestId},async()=>{
+          const started=performance.now();
+          let handlerStarted=started,handlerFinished=started;
+          let outcome:Outcome="uncertain";
+          let payloadBytes:number|null=null;
+          let recovered:RecoveryReceipt|undefined;
+          let operation=name;
+          try{operation=resolveMetricOperation?.(name,canonicalInput)??name;}catch{}
+          let finishLive:void|(()=>void)=undefined;
+          try{finishLive=onInvocationStart?.({tool:name,operation});}catch{}
+          try{
+            handlerStarted=performance.now();
+            let raw:unknown;
+            try{raw=await withAgentExecution("mcp",()=>handler(canonicalInput,...args.slice(1)));}
+            finally{handlerFinished=performance.now();}
+            const normalized=normalizeInvocationOutcome(raw,operation,canonicalInput);
+            let result=normalized.result;
+            if(!hasOutputSchema&&result&&typeof result==="object"){
+              const value=result as Record<string,unknown>,structured=value.structuredContent;
+              const blocks=Array.isArray(value.content)?value.content:[];
+              if(structured===null){
+                const {structuredContent:_,...rest}=value;result=rest;
+              }else if(structured&&typeof structured==="object"&&Object.keys(structured).length===1&&
+                typeof (structured as {text?:unknown}).text==="string"&&
+                blocks.some(block=>block?.type==="text"&&typeof block.text==="string")&&
+                blocks.filter(block=>block?.type==="text"&&typeof block.text==="string")
+                  .map(block=>block.text).join("\n")===(structured as {text:string}).text){
+                const {structuredContent:_,...rest}=value;result=rest;
+              }
+            }
+            outcome=normalized.outcome;
+            if(invocationMetricContext.getStore()?.observedTaskId)recovered=recoveryReceipt(result,operation);
+            const receipt:OwnedReceipt={result,outcome,operation};
+            // The first delivery's actual outward payload size is measured
+            // without caching a second private projection. This closure
+            // belongs only to the owning call; replay callers re-project.
+            const outward=present(receipt);
+            ownedPresentation={value:outward};
+            try{const encoded=JSON.stringify(outward);if(typeof encoded==="string")payloadBytes=Buffer.byteLength(encoded,"utf8");}catch{}
+            return receipt;
+          }catch(error){
+            outcome="reported_failure";
+            throw error;
+          }finally{
+            const receiptStarted=performance.now();
+            try{
+              await onInvocation?.({tool:name,operation,
+                durationMs:Math.max(0,Math.round(receiptStarted-started)),payloadBytes,outcome,
+                ...(invocationMetricContext.getStore()?.observedTaskId?{observedTaskId:invocationMetricContext.getStore()!.observedTaskId!}:{}),
+                ...(recovered?{recoveryReceipt:recovered}:{})});
+            }catch{/* observability cannot break an owned invocation */}
+            finally{
+              const finished=performance.now();
+              try{onInvocationTiming?.({
+                authorizationMs:Math.max(0,authorizedAt-entered),
+                admissionMs:Math.max(0,handlerStarted-authorizedAt),
+                handlerMs:Math.max(0,handlerFinished-handlerStarted),
+                responsePreparationMs:Math.max(0,receiptStarted-handlerFinished),
+                receiptPersistenceMs:Math.max(0,finished-receiptStarted),
+                totalMs:Math.max(0,finished-entered),
+              });}catch{/* Ephemeral timing never changes an execution receipt. */}
+              try{if(typeof finishLive==="function")finishLive();}catch{}
+            }
           }
-        }
-        outcome=normalized.outcome;
-        if(invocationMetricContext.getStore()?.observedTaskId)recovered=recoveryReceipt(result,operation);
-        try{const encoded=JSON.stringify(result);if(typeof encoded==="string")payloadBytes=Buffer.byteLength(encoded,"utf8");}catch{}
-        return result;
-      }catch(error){
-        outcome="reported_failure";
-        throw error;
-      }finally{
-        const receiptStarted=performance.now();
-        try{
-          await onInvocation?.({tool:name,operation,
-            durationMs:Math.max(0,Math.round(receiptStarted-started)),payloadBytes,outcome,
-            ...(invocationMetricContext.getStore()?.observedTaskId?{observedTaskId:invocationMetricContext.getStore()!.observedTaskId!}:{}),
-            ...(recovered?{recoveryReceipt:recovered}:{})});
-        }catch{/* observability cannot break an owned invocation */}
-        finally{
-          const finished=performance.now();
-          try{onInvocationTiming?.({
-            authorizationMs:Math.max(0,authorizedAt-entered),
-            admissionMs:Math.max(0,handlerStarted-authorizedAt),
-            handlerMs:Math.max(0,handlerFinished-handlerStarted),
-            responsePreparationMs:Math.max(0,receiptStarted-handlerFinished),
-            receiptPersistenceMs:Math.max(0,finished-receiptStarted),
-            totalMs:Math.max(0,finished-entered),
-          });}catch{/* Ephemeral timing never changes an execution receipt. */}
-          try{if(typeof finishLive==="function")finishLive();}catch{}
-        }
-      }
-    }),
-    });
+        }),
+      }) as OwnedReceipt;
+    }catch(error){
+      if(error instanceof McpInvocationKeyConflict)return errorResult(error);
+      throw error;
+    }
+    const initial=ownedPresentation as {value:unknown}|null;
+    const outward=initial?initial.value:present(canonical);
+    return suppressed?replayPresentation(outward,suppressed):outward;
   };
 }
 
@@ -419,14 +520,24 @@ export function createEquinoxLocalToolRegistrar({
   }: RegisterBoundaryOptions) => {
     const exposeToMcp = options.mcpExposed ?? false;
     const registerCapability = options.capability ?? true;
+    // The canonical registry and CLI keep their own operation schemas. Only
+    // the actually published MCP surface advertises the presentation option.
+    // Omission remains compatible with old connector catalogs.
+    const mcpConfig: ToolConfig = {
+      ...registeredConfig,
+      inputSchema:{...registeredConfig.inputSchema,presentation:schemaZ.enum(["agent","full"]).optional()
+        .describe("Agent text or full chosen receipt; data view is separate."),
+        invocation_key:schemaZ.string().trim().min(1).max(80).refine(value=>invocationKeyPattern.test(value)).optional()
+          .describe("Intentional repeat: new label; retry: same tool/workflow key (bounded 10 min).")},
+    };
     const registration = exposeToMcp
-      ? server.registerTool(name, registeredConfig, wrappedHandler)
+      ? server.registerTool(name, mcpConfig, wrappedHandler)
       : null;
 
     if (exposeToMcp) {
       registeredToolCount += 1;
       try{
-        const {inputSchema,outputSchema,title,description,annotations,execution,_meta}=registeredConfig;
+        const {inputSchema,outputSchema,title,description,annotations,execution,_meta}=mcpConfig;
         const schema=(shape:unknown,io:"input"|"output")=>schemaZ.toJSONSchema(schemaZ.object((shape??{}) as never),{io});
         publishedTools.set(name,{name,title,description,annotations,execution,_meta,inputSchema:schema(inputSchema,"input"),...(outputSchema?{outputSchema:schema(outputSchema,"output")}:{})});
       }catch{publicationUnsupported=true;}

@@ -3803,7 +3803,8 @@ registerTextTool("harness_metrics",{
   if(task_id&&include_latency)throw new Error("Local stage timings are global only; omit task_id.");
   if(task_id)await taskCapsuleStore.read(task_id);
   const analytics=await getHarnessAnalytics(window_minutes,task_id);
-  return textResult(JSON.stringify(include_latency?{...analytics,localLatency:mcpLatencyMetrics.summarize(window_minutes*60_000)}:analytics));
+  return textResult(JSON.stringify(include_latency?{...analytics,localLatency:{...mcpLatencyMetrics.summarize(window_minutes*60_000),
+    replayIdentity:mcpToolReplayGuard.identitySummary(window_minutes*60_000)}}:analytics));
 },{projectAware:false});
 
 registerSystemDoctorTool({
