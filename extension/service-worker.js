@@ -21,7 +21,8 @@ const FORM_FILL_VERSION = 2;
 const DOUBLE_CLICK_VERSION = 1;
 const POINTER_DRAG_VERSION = 1;
 const HTML5_DRAG_VERSION = 1;
-const WAIT_VERSION = 4;
+const WAIT_VERSION = 5;
+const VIEW_AFTER_VERSION = 1;
 const LINK_EXTRACTION_VERSION = 1;
 const TABLE_EXTRACTION_VERSION = 2;
 const NAVIGATION_VERSION = 2;
@@ -123,6 +124,7 @@ function browserCapabilityVersions() {
         pointerDrag: POINTER_DRAG_VERSION,
         html5Drag: HTML5_DRAG_VERSION,
         wait: WAIT_VERSION,
+        viewAfter: VIEW_AFTER_VERSION,
         links: LINK_EXTRACTION_VERSION,
         tables: TABLE_EXTRACTION_VERSION,
         navigation: NAVIGATION_VERSION,
@@ -256,6 +258,23 @@ function setLocalBridgeConnected(connected) {
     }
 }
 const scopedObservationAdmissions = new WeakMap();
+function scopedDocumentObservation(tab, admission) {
+    if (!Number.isSafeInteger(tab.id) || typeof tab.id !== "number" || tab.id < 1 || !admission ||
+        !liveObservationAdmission(admission) || !classifyBrowserPage(tab).debuggerSupported ||
+        tab.status === "loading" || tab.pendingUrl)
+        throw new Error("Exact Browser document or connection unavailable.");
+    return { tabId: tab.id, generation: currentDocumentGeneration(tab.id), url: tab.url, admission };
+}
+function assertScopedDocument(scope, current) {
+    if (!liveObservationAdmission(scope.admission) || current.id !== scope.tabId ||
+        currentDocumentGeneration(scope.tabId) !== scope.generation || current.url !== scope.url ||
+        !classifyBrowserPage(current).debuggerSupported || current.pendingUrl || current.status === "loading")
+        throw new Error("Scoped observation stopped: document or Browser connection changed.");
+}
+async function checkScopedDocument(scope) {
+    if (scope)
+        assertScopedDocument(scope, await workerTabs().get(scope.tabId));
+}
 function liveObservationAdmission(admission) {
     return Boolean(admission?.port && nativePort === admission.port && localBridgeConnected &&
         localBridgeGeneration === admission.generation && browserEnabled && hasCurrentBrowserControlConsent());
@@ -6723,7 +6742,7 @@ function normalizeAgentCursorName(value) {
         .slice(0, 32);
     return normalized || DEFAULT_AGENT_CURSOR_NAME;
 }
-async function showAgentCursor(tabId, point, sessionId, { pulse = false, agentName } = {}) {
+async function showAgentCursor(tabId, point, sessionId, { pulse = false, agentName, beforeDispatch } = {}) {
     if (!(await ensureAgentCursorEnabledLoaded()))
         return false;
     if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y))
@@ -6840,6 +6859,8 @@ async function showAgentCursor(tabId, point, sessionId, { pulse = false, agentNa
     }, duration + data.idleMs);
     return { duration };
   })()`;
+    if (beforeDispatch)
+        await beforeDispatch();
     const result = await send(tabId, "Runtime.evaluate", {
         expression,
         returnByValue: true,
@@ -6850,16 +6871,32 @@ async function showAgentCursor(tabId, point, sessionId, { pulse = false, agentNa
         await sleep(Math.min(duration, 260));
     return Boolean(result);
 }
-async function moveAgentCursorToRef(tabId, ref, { pulse = false, agentName } = {}) {
+async function moveAgentCursorToRef(tabId, ref, { pulse = false, agentName, beforeDispatch } = {}) {
     const target = lookupRef(tabId, ref);
+    if (beforeDispatch)
+        await beforeDispatch();
     await send(tabId, "Page.bringToFront");
+    if (beforeDispatch)
+        await beforeDispatch();
     await send(tabId, "DOM.scrollIntoViewIfNeeded", { backendNodeId: target.backendNodeId }, target.sessionId);
     const box = await send(tabId, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId);
     const quad = box?.model?.border || box?.model?.content;
     if (!Array.isArray(quad) || quad.length < 8)
         throw new Error(`Element has no visible box: ${ref}`);
     const point = await verifiedClickablePoint(tabId, target, quad, ref);
-    await showAgentCursor(tabId, point, target.sessionId, { pulse, agentName });
+    await showAgentCursor(tabId, point, target.sessionId, { pulse, agentName, ...(beforeDispatch ? { beforeDispatch } : {}) });
+    if (beforeDispatch) {
+        // A page can re-render during cursor animation. Re-prove the same
+        // backend node and hit-test point before a scoped real mouse move.
+        const fresh = await send(tabId, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId);
+        const freshQuad = fresh?.model?.border || fresh?.model?.content;
+        if (!Array.isArray(freshQuad) || freshQuad.length < 8)
+            throw new Error("Observed view target geometry changed.");
+        const freshPoint = await verifiedClickablePoint(tabId, target, freshQuad, ref);
+        if (Math.abs(freshPoint.x - point.x) > 1 || Math.abs(freshPoint.y - point.y) > 1)
+            throw new Error("Observed view target moved before input.");
+        await beforeDispatch();
+    }
     await send(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, target.sessionId);
     return {
         target,
@@ -7152,7 +7189,7 @@ function snapshotArgsFromBase(baseSnapshot, { delta = false, projection = {} } =
         ...(delta && baseSnapshot?.id ? { sinceSnapshotId: baseSnapshot.id } : {}),
     };
 }
-async function runActionAfter(tabId, config) {
+async function runActionAfter(tabId, config, scope) {
     if (!config)
         return null;
     if (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 1) {
@@ -7160,11 +7197,13 @@ async function runActionAfter(tabId, config) {
     }
     const result = { ok: true, wait: null, snapshot: null };
     try {
+        if (scope)
+            await checkScopedDocument(scope);
         if (config.waitFor === "text") {
             if (!config.waitText || !config.textDocumentGeneration || !liveObservationAdmission(config.textAdmission))
                 throw new Error("Exact text observation context unavailable");
             result.wait = await browserWait({ tabId, text: config.waitText, timeoutMs: config.timeoutMs,
-                textDocument: true, expectedDocumentGeneration: config.textDocumentGeneration }, config.textAdmission);
+                textDocument: true, expectedDocumentGeneration: config.textDocumentGeneration }, config.textAdmission, scope);
         }
         else if (config.waitFor === "dom_stable") {
             const waitRequest = {
@@ -7173,7 +7212,7 @@ async function runActionAfter(tabId, config) {
                 quietMs: config.quietMs,
                 timeoutMs: config.timeoutMs,
             };
-            result.wait = await browserWait(waitRequest);
+            result.wait = await browserWait(waitRequest, undefined, scope);
         }
         else if (config.waitFor === "network_idle") {
             const waitRequest = {
@@ -7182,7 +7221,7 @@ async function runActionAfter(tabId, config) {
                 quietMs: config.quietMs,
                 timeoutMs: config.timeoutMs,
             };
-            result.wait = await browserWait(waitRequest);
+            result.wait = await browserWait(waitRequest, undefined, scope);
         }
         else if (config.waitFor === "semantic_ready") {
             const semanticProjection = snapshotArgsFromBase(config.baseSnapshot, { projection: config.projection });
@@ -7198,18 +7237,28 @@ async function runActionAfter(tabId, config) {
                 quietMs: config.quietMs,
                 timeoutMs: config.timeoutMs,
             };
-            result.wait = await browserWait(waitRequest);
+            result.wait = await browserWait(waitRequest, undefined, scope);
+        }
+        if (scope)
+            await checkScopedDocument(scope);
+        if (scope && result.wait) {
+            if (cdpObject(result.wait)?.tabId !== scope.tabId)
+                throw new Error("Scoped wait returned a different tab.");
+            result.wait = { ...cdpObject(result.wait), sameDocument: true, documentGeneration: scope.generation };
         }
     }
     catch (error) {
         return {
             ...result,
+            ...(scope ? { wait: null } : {}),
             ok: false,
             failedStage: "wait",
             error: error instanceof Error ? error.message : String(error),
         };
     }
     try {
+        if (scope)
+            await checkScopedDocument(scope);
         if (config.waitFor === "text" && config.snapshot &&
             (!liveObservationAdmission(config.textAdmission) || currentDocumentGeneration(tabId) !== config.textDocumentGeneration))
             throw new Error("Document or connection changed after the matched text");
@@ -7229,11 +7278,24 @@ async function runActionAfter(tabId, config) {
             (!liveObservationAdmission(config.textAdmission) || result.snapshot.tab?.id !== tabId ||
                 result.snapshot.restricted || result.snapshot.delta?.reset || result.snapshot.snapshot?.documentGeneration !== config.textDocumentGeneration ||
                 currentDocumentGeneration(tabId) !== config.textDocumentGeneration)) {
+            if (scope && refStates.get(scope.tabId)?.snapshotId === result.snapshot.snapshot?.id)
+                refStates.delete(scope.tabId);
             result.snapshot = null;
             throw new Error("Exact document snapshot unavailable after matched text");
         }
+        if (scope)
+            await checkScopedDocument(scope);
+        if (scope && result.snapshot &&
+            (result.snapshot.tab?.id !== scope.tabId || result.snapshot.restricted || result.snapshot.delta?.reset ||
+                result.snapshot.snapshot?.documentGeneration !== scope.generation))
+            throw new Error("Exact document snapshot unavailable after view action.");
     }
     catch (error) {
+        if (scope && result.snapshot) {
+            if (refStates.get(scope.tabId)?.snapshotId === result.snapshot.snapshot?.id)
+                refStates.delete(scope.tabId);
+            result.snapshot = null;
+        }
         return {
             ...result,
             ok: false,
@@ -7868,7 +7930,12 @@ async function refPoint(tabId, ref) {
     }
     return { point: await verifiedClickablePoint(tabId, target, quad, ref), sessionId: target.sessionId || null, frameId: target.frameId };
 }
-async function browserHover({ tabId, ref, agentName }) {
+async function exactViewMove(tabId, ref, agentName, beforeDispatch) {
+    return { ...await moveAgentCursorToRef(tabId, ref, { agentName, beforeDispatch }),
+        actionabilityRecovered: false, actionabilityReason: "clickable", revalidationAttempted: false,
+        revalidatedSnapshotId: null, revalidatedRef: null, revalidationStatus: "not_needed", retryableStale: false };
+}
+async function browserHover({ tabId, ref, agentName }, beforeDispatch) {
     const tab = await chooseTab(tabId);
     if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
         throw new Error("Hover requires a valid Chrome tab id");
@@ -7878,7 +7945,8 @@ async function browserHover({ tabId, ref, agentName }) {
     const sourceContext = captureRefContextSource(tab.id);
     await requireDebuggableTab(tab.id);
     await attachTab(tab.id);
-    const moved = await moveAgentCursorToRefWithRevalidation(tab.id, ref, { agentName });
+    const moved = beforeDispatch ? await exactViewMove(tab.id, ref, agentName, beforeDispatch) :
+        await moveAgentCursorToRefWithRevalidation(tab.id, ref, { agentName });
     if (!moved.target) {
         scheduleDetach(tab.id);
         return {
@@ -7905,7 +7973,7 @@ async function browserHover({ tabId, ref, agentName }) {
         ...refOperationMetadata(tab.id, sourceContext, { invalidReason: "hover_invalidated_snapshot" }),
     };
 }
-async function browserScrollIntoView({ tabId, ref, agentName }) {
+async function browserScrollIntoView({ tabId, ref, agentName }, beforeDispatch) {
     const tab = await chooseTab(tabId);
     if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
         throw new Error("Scroll into view requires a valid Chrome tab id");
@@ -7915,7 +7983,8 @@ async function browserScrollIntoView({ tabId, ref, agentName }) {
     const sourceContext = captureRefContextSource(tab.id);
     await requireDebuggableTab(tab.id);
     await attachTab(tab.id);
-    const moved = await moveAgentCursorToRefWithRevalidation(tab.id, ref, { agentName });
+    const moved = beforeDispatch ? await exactViewMove(tab.id, ref, agentName, beforeDispatch) :
+        await moveAgentCursorToRefWithRevalidation(tab.id, ref, { agentName });
     if (!moved.target) {
         scheduleDetach(tab.id);
         return {
@@ -8026,7 +8095,7 @@ async function browserRefInfo({ tabId, ref }) {
         ...refOperationMetadata(tab.id, sourceContext, { validReason: "ref_inspected" }),
     };
 }
-async function browserScroll({ tabId, direction = "down", pixels = 600, ref, agentName }) {
+async function browserScroll({ tabId, direction = "down", pixels = 600, ref, agentName }, beforeDispatch) {
     const tab = await chooseTab(tabId);
     if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
         throw new Error("Scroll requires a valid Chrome tab id");
@@ -8034,12 +8103,17 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
     const sourceContext = ref ? captureRefContextSource(tab.id) : null;
     await requireDebuggableTab(tab.id);
     await attachTab(tab.id);
-    await send(tab.id, "Page.bringToFront");
+    // A ref move already brings the tab forward. Keep standalone behavior.
+    if (!beforeDispatch || !ref) {
+        if (beforeDispatch)
+            await beforeDispatch();
+        await send(tab.id, "Page.bringToFront");
+    }
     const amount = Math.max(1, Math.min(Math.abs(Number(pixels) || 600), 20_000));
     let point = { x: 500, y: 400 };
     let sessionId = null;
     if (ref) {
-        const moved = await moveAgentCursorToRef(tab.id, ref, { agentName });
+        const moved = await moveAgentCursorToRef(tab.id, ref, { agentName, ...(beforeDispatch ? { beforeDispatch } : {}) });
         if (!moved.point)
             throw new Error(`Scroll ref has no actionable point: ${ref}`);
         point = moved.point;
@@ -8048,9 +8122,14 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
     else {
         const metrics = await send(tab.id, "Page.getLayoutMetrics");
         const viewport = metrics?.cssLayoutViewport || metrics?.layoutViewport;
-        if (viewport && typeof viewport.clientWidth === "number" && typeof viewport.clientHeight === "number")
+        if (viewport && typeof viewport.clientWidth === "number" && typeof viewport.clientHeight === "number" &&
+            Number.isFinite(viewport.clientWidth) && Number.isFinite(viewport.clientHeight) && viewport.clientWidth > 0 && viewport.clientHeight > 0)
             point = { x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 };
-        await showAgentCursor(tab.id, point, null, { agentName });
+        else if (beforeDispatch)
+            throw new Error("Exact viewport geometry unavailable.");
+        await showAgentCursor(tab.id, point, null, { agentName, ...(beforeDispatch ? { beforeDispatch } : {}) });
+        if (beforeDispatch)
+            await beforeDispatch();
         await send(tab.id, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
     }
     const deltas = {
@@ -8062,6 +8141,21 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
     const delta = deltas[String(direction).toLowerCase()];
     if (!delta)
         throw new Error(`Unsupported scroll direction: ${direction}`);
+    if (beforeDispatch) {
+        // Mouse movement can itself reveal a menu or re-render a scroll target.
+        // For ref-scoped wheel input, do not send to a newly obscured point.
+        if (ref) {
+            const target = lookupRef(tab.id, ref);
+            const fresh = await send(tab.id, "DOM.getBoxModel", { backendNodeId: target.backendNodeId }, target.sessionId);
+            const quad = fresh?.model?.border || fresh?.model?.content;
+            if (!Array.isArray(quad) || quad.length < 8)
+                throw new Error("Observed scroll target geometry changed.");
+            const nextPoint = await verifiedClickablePoint(tab.id, target, quad, ref);
+            if (Math.abs(nextPoint.x - point.x) > 1 || Math.abs(nextPoint.y - point.y) > 1)
+                throw new Error("Observed scroll target moved before wheel input.");
+        }
+        await beforeDispatch();
+    }
     await send(tab.id, "Input.dispatchMouseEvent", { type: "mouseWheel", ...point, ...delta }, sessionId);
     refStates.delete(tab.id);
     scheduleDetach(tab.id);
@@ -8073,6 +8167,85 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
         ...(ref ? refOperationMetadata(tab.id, sourceContext, { invalidReason: "scroll_invalidated_snapshot" }) : {}),
     };
 }
+const VIEW_ACTION_METHODS = new Set(["hover", "scroll", "scroll_into_view"]);
+async function browserViewAction(method, args, admission) {
+    const primary = (beforeDispatch) => method === "hover" ? browserHover(args, beforeDispatch) :
+        method === "scroll_into_view" ? browserScrollIntoView(args, beforeDispatch) : browserScroll(args, beforeDispatch);
+    // Standalone worker methods and their historical receipts are unchanged.
+    if (args.after == null)
+        return primary();
+    const tabId = args.tabId;
+    const identity = { viewAfterVersion: VIEW_AFTER_VERSION, compoundActionVersion: COMPOUND_ACTION_VERSION,
+        tabId, ...(args.ref ? { ref: args.ref } : {}) };
+    const errorText = (error) => error instanceof Error ? error.message : String(error);
+    let scope, config;
+    let source;
+    let original = null, dispatched = false;
+    try {
+        if (!Number.isSafeInteger(tabId) || typeof tabId !== "number" || tabId < 1 || !liveObservationAdmission(admission))
+            throw new Error("View after requires the exact observed tab and live Browser admission.");
+        const tab = await chooseTab(tabId);
+        if (tab.id !== tabId)
+            throw new Error("View action tab identity changed.");
+        scope = scopedDocumentObservation(tab, admission);
+        config = normalizeActionAfter(args.after, tabId, method);
+        source = captureRefContextSource(tabId);
+        if (source.sourceDocumentGeneration !== scope.generation && (args.ref || config?.snapshot === "delta"))
+            throw new Error("View action source document changed; take a fresh snapshot.");
+        if (args.ref) {
+            if (!source.sourceSnapshotId)
+                throw new Error("View action requires a current observed reference.");
+            original = lookupRef(tabId, args.ref);
+        }
+        if (!args.ref && config?.snapshot !== "delta")
+            source = { ...source, sourceDocumentGeneration: scope.generation };
+        await checkScopedDocument(scope);
+    }
+    catch (error) {
+        return { ...identity, actionDispatched: false, primaryActionSucceeded: false, outcomeUncertain: false,
+            freshSnapshotRequired: true, refContextValid: false,
+            after: { ok: false, failedStage: "admission", error: errorText(error) } };
+    }
+    const beforeDispatch = async () => {
+        await checkScopedDocument(scope);
+        if (original && (!args.ref || refStates.get(scope.tabId)?.snapshotId !== source.sourceSnapshotId ||
+            !sameFormTarget(original, lookupRef(scope.tabId, args.ref))))
+            throw new Error("Observed view target changed; no further UI action taken.");
+        // The immediately following existing UI command may be dispatched.
+        dispatched = true;
+    };
+    let result;
+    try {
+        result = await primary(beforeDispatch);
+    }
+    catch (error) {
+        return { ...identity, ...source, actionDispatched: dispatched, primaryActionSucceeded: false, outcomeUncertain: dispatched,
+            freshSnapshotRequired: true, refContextValid: false,
+            after: { ok: false, failedStage: "primary", error: errorText(error) },
+            next: dispatched ? "Inspect the exact tab; do not replay a possibly dispatched view action." :
+                "Take a fresh observation before choosing the next action." };
+    }
+    // Failure to obtain an actionable point does not prove that earlier
+    // scrolling or mouse movement had no effect. Do not replay or observe
+    // another target on that ambiguous primary outcome.
+    if (!dispatched || result.tabId !== tabId || ("hovered" in result && result.hovered === false) ||
+        ("scrolledIntoView" in result && result.scrolledIntoView === false)) {
+        return { ...result, ...identity, ...source, actionDispatched: dispatched, primaryActionSucceeded: false, outcomeUncertain: dispatched,
+            freshSnapshotRequired: true, refContextValid: false,
+            after: { ok: false, skipped: true, failedStage: "primary" },
+            next: "Inspect the exact tab; do not replay a possibly dispatched view action." };
+    }
+    const afterResult = await runActionAfter(tabId, config, scope);
+    scheduleActionDetach(tabId, { afterResult });
+    return { ...result, ...identity, actionDispatched: true, primaryActionSucceeded: true, outcomeUncertain: false,
+        after: afterResult,
+        ...refOperationMetadata(tabId, source, { validReason: "compound_snapshot_created", invalidReason: "view_action_invalidated_snapshot" }),
+        ...(afterResult?.ok === false ? { refContextValid: false, freshSnapshotRequired: true,
+            currentSnapshotId: null, refContextReason: "view_after_unverified" } : {}) };
+}
+const browserHoverCommand = (args, admission) => browserViewAction("hover", args, admission);
+const browserScrollCommand = (args, admission) => browserViewAction("scroll", args, admission);
+const browserScrollIntoViewCommand = (args, admission) => browserViewAction("scroll_into_view", args, admission);
 async function browserSelect({ tabId, ref, option, agentName, after }, guard) {
     const tab = await chooseTab(tabId);
     if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
@@ -8625,7 +8798,9 @@ async function browserCheck({ tabId, ref, checked = true, agentName, after }, gu
         ...refContext,
     };
 }
-async function browserWait({ tabId, milliseconds, text, textDocument = false, expectedDocumentGeneration, urlContains, refVisible, refHidden, refExists, refEnabled, networkResponse, networkIdle = false, domStable = false, semanticReady, snapshotChanged, quietMs = 500, timeoutMs = 10_000, } = {}, admission) {
+async function browserWait({ tabId, milliseconds, text, textDocument = false, semanticDocument = false, expectedDocumentGeneration, urlContains, refVisible, refHidden, refExists, refEnabled, networkResponse, networkIdle = false, domStable = false, semanticReady, snapshotChanged, quietMs = 500, timeoutMs = 10_000, } = {}, admission, scope) {
+    if (semanticDocument && (!semanticReady || textDocument || !Number.isSafeInteger(tabId) || !liveObservationAdmission(admission)))
+        throw new Error("Document semantic wait requires exact tab, semantic condition and live admission.");
     if (textDocument && (typeof text !== "string" || !text.trim() || text.length > 1_000 ||
         !Number.isSafeInteger(tabId) || !liveObservationAdmission(admission)))
         throw new Error("Document text wait requires an exact tab, bounded nonblank text and live admission");
@@ -8635,6 +8810,13 @@ async function browserWait({ tabId, milliseconds, text, textDocument = false, ex
     if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
         throw new Error("Wait requires a valid Chrome tab id");
     }
+    if (semanticDocument) {
+        if (tab.id !== tabId)
+            throw new Error("Semantic wait returned a different exact tab.");
+        scope = scopedDocumentObservation(tab, admission);
+    }
+    if (scope)
+        assertScopedDocument(scope, tab);
     const textGeneration = textDocument ? expectedDocumentGeneration ?? currentDocumentGeneration(tab.id) : null;
     const assertTextDocument = (current) => {
         if (!textDocument)
@@ -8686,6 +8868,8 @@ async function browserWait({ tabId, milliseconds, text, textDocument = false, ex
     let semanticGeneration = currentDocumentGeneration(tab.id);
     let baseSnapshot = null;
     try {
+        if (scope)
+            await checkScopedDocument(scope);
         if (networkIdle) {
             networkState = {
                 inflight: new Set(),
@@ -8726,6 +8910,8 @@ async function browserWait({ tabId, milliseconds, text, textDocument = false, ex
         const deadline = Date.now() + timeout;
         while (Date.now() < deadline) {
             const current = await workerTabs().get(tab.id);
+            if (scope)
+                assertScopedDocument(scope, current);
             if (urlContains && String(current.url || "").includes(String(urlContains))) {
                 return { waitVersion: WAIT_VERSION, tabId: tab.id, matched: "url", url: redactTabUrl(current.url) };
             }
@@ -8816,6 +9002,8 @@ async function browserWait({ tabId, milliseconds, text, textDocument = false, ex
                 else {
                     semanticState = nextSemantic;
                     if (semanticState.matched && current.status === "complete" && Date.now() - semanticSince >= quiet) {
+                        if (scope)
+                            await checkScopedDocument(scope);
                         return {
                             waitVersion: WAIT_VERSION,
                             tabId: tab.id,
@@ -8824,6 +9012,7 @@ async function browserWait({ tabId, milliseconds, text, textDocument = false, ex
                             nodeCount: semanticState.nodeCount,
                             minNodes: semanticState.minNodes,
                             documentGeneration: generation,
+                            ...(semanticDocument ? { sameDocument: true } : {}),
                         };
                     }
                 }
@@ -10441,9 +10630,9 @@ const COMMANDS = {
     swipe: browserSwipe,
     double_click: browserDoubleClick,
     drag: browserDrag,
-    hover: browserHover,
-    scroll: browserScroll,
-    scroll_into_view: browserScrollIntoView,
+    hover: browserHoverCommand,
+    scroll: browserScrollCommand,
+    scroll_into_view: browserScrollIntoViewCommand,
     ref_info: browserRefInfo,
     select: browserSelect,
     check: browserCheck,
@@ -10502,9 +10691,11 @@ async function handleCommand(message, sourcePort = nativePort) {
     const admittedGeneration = localBridgeGeneration;
     const admittedConnected = localBridgeConnected;
     const scopedText = cdpObject(message.args?.after)?.waitFor === "text" || (message.method === "wait" && message.args?.textDocument === true);
+    const scopedSemantic = message.method === "wait" && message.args?.semanticDocument === true;
+    const scopedView = VIEW_ACTION_METHODS.has(message.method || "") && message.args?.after != null;
     const scopedLinks = message.method === "links" || message.method === "table_read";
     await ensureBrowserEnabledLoaded();
-    if ((message.method === "form_fill" || scopedText || scopedLinks) && (!sourcePort || sourcePort !== nativePort || !admittedConnected ||
+    if ((message.method === "form_fill" || scopedText || scopedSemantic || scopedView || scopedLinks) && (!sourcePort || sourcePort !== nativePort || !admittedConnected ||
         !localBridgeConnected || admittedGeneration !== localBridgeGeneration)) {
         postNativeResponseForPort(sourcePort, { type: "response", id: message.id, ok: false,
             error: { message: "The admitted Browser connection is no longer available; no action was taken." } });
@@ -10541,7 +10732,7 @@ async function handleCommand(message, sourcePort = nativePort) {
         let args = message.args || {};
         let tabId = args.tabId;
         const method = message.method || "";
-        if ((method === "form_fill" || scopedText || scopedLinks) && (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 1))
+        if ((method === "form_fill" || scopedText || scopedSemantic || scopedView || scopedLinks) && (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 1))
             throw new Error("This operation requires the exact observed tab ID");
         const admission = { port: sourcePort, generation: admittedGeneration };
         if (scopedText && args.after && typeof args.after === "object" && !Array.isArray(args.after))
@@ -10557,7 +10748,7 @@ async function handleCommand(message, sourcePort = nativePort) {
             leasedTabId = tabId;
             beginTabOperation(tabId);
         }
-        const result = await Reflect.apply(handler, undefined, method === "form_fill" || scopedLinks || (method === "wait" && scopedText) ? [args, admission] : [args]);
+        const result = await Reflect.apply(handler, undefined, method === "form_fill" || scopedLinks || scopedView || (method === "wait" && (scopedText || scopedSemantic)) ? [args, admission] : [args]);
         postSuccessfulResponse(message.id, result, sourcePort);
         if (message.method === "self.reload") {
             setTimeout(() => workerRuntime().reload(), SELF_RELOAD_DELAY_MS);

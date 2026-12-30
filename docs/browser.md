@@ -126,6 +126,21 @@ To inspect a screenshot visually in the same tool call:
 
 Use the actual returned tab ID. The normal verified ephemeral PNG artifact, relative path and SHA-256 receipt are preserved; an explicit `name` is optional (defaults to `screenshot`, with unique capture directory). `inline:true` adds real MCP PNG content only for captures up to 2 MiB and 12 million pixels. Larger captures return their normal artifact and `inlineImage.included:false` with the limiting budget; use an appropriate smaller clip or viewport capture. The default metadata-only path is unchanged for existing named captures. This does not add image output to ordinary action or snapshot calls. No new Chrome permissions, extension protocol or alternate browser transport is involved.
 
+### Revealing menus, lists and asynchronously available controls
+
+Hover/scroll frequently change what the next snapshot can see. Instead of a second connector call, request one existing view action with a bounded observation:
+
+```jsonl
+{"operation":"hover","arguments":{"tab_id":123,"ref":"@e3","after":{"snapshot":"delta"}}}
+{"operation":"scroll","arguments":{"tab_id":123,"direction":"down","pixels":600,"after":{"snapshot":"full","scope":"viewport"}}}
+{"operation":"scroll_into_view","arguments":{"tab_id":123,"ref":"@e3","after":{"snapshot":"full","scope":"viewport"}}}
+{"operation":"wait","arguments":{"tab_id":123,"semantic_ready":{"query":"Results","roles":["heading"]},"snapshot":"full"}}
+```
+
+Use the exact returned tab ID and current observed ref. View `after` requires Browser `viewAfter:1`; it supports the existing full/delta and bounded wait options, never a second mutation. A delta must use the current matching snapshot projection. Compound view actions require the exact ref and same document; they do not use the standalone hover/scroll-into-view stale-rebinding path. The existing UI action may itself affect page state (including foreground, scrolling and hover events). A post-action wait/snapshot failure preserves the primary receipt; observe the exact tab instead of replaying it. If no current action receipt is available, treat the outcome as uncertain. On connection, consent or document change, stop further input or observation; an already dispatched native action may finish. Full semantic-ready wait plus snapshot requires Browser `wait:5` and matches the exact same document; text wait plus snapshot remains `wait:4`. Older workers can continue using the separate standalone operations.
+
+Inventory guidance: `find` searches existing observed refs, while `snapshot(query,roles)` refreshes discovery; normal click already handles scroll-to-target when appropriate. `open` is ordinary tab navigation; `navigate` preserves observation and supports the per-navigation cache override. `reload` reloads a web page; `reload_extension` is the explicit unpacked-extension developer operation, never a Store update.
+
 ## Chrome Web Store updates
 
 Equinox Browser is distributed and updated by the Chrome Web Store. Equinox Local's own updater does **not** overwrite, sideload or replace the extension package.

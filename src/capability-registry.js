@@ -16,7 +16,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
         label: "Equinox Browser",
         callTool: "browser_call",
         openWorldHint: true,
-        usageHint: "Use exact tab and current snapshot refs. links returns observed destinations; table_read returns native AX rows; form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill(after:{snapshot:\"delta\"}) can return fresh state with the action; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Dev/diagnostics: reload_extension reloads an unpacked worker, not a page or Store update; status({}) shows both contexts. Never silently switch contexts.",
+        usageHint: "Use exact tab and current snapshot refs. links returns observed destinations; table_read returns native AX rows; form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill/hover/scroll(after:{snapshot:\"delta\"}) can return fresh state with the action; wait(semantic_ready,snapshot:\"full\") waits and reads; find searches existing refs, snapshot(query,roles) refreshes; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Dev/diagnostics: reload_extension reloads an unpacked worker, not a page or Store update; status({}) shows both contexts. Never silently switch contexts.",
     }),
     integrations: Object.freeze({
         label: "Integrations",

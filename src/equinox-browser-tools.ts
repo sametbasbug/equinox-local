@@ -710,6 +710,69 @@ export async function registerEquinoxBrowserTools({
     }
     return result;
   };
+  // One existing view action plus one bounded same-document observation.
+  // Unlike a generic macro, this never replays the action or retargets a tab.
+  const invokeViewAfter = async (method: "hover" | "scroll" | "scroll_into_view", args: BrowserBoundary, after: BrowserBoundary) => {
+    if (!after) return bridge.call(method, args);
+    const tabId = args.tabId;
+    if (!Number.isSafeInteger(tabId) || tabId < 1) throw new Error("View after requires the exact observed tab_id; no action taken.");
+    const context = browserContextStorage.getStore() ?? "agent";
+    await ensureBrowserContextReady(context);
+    const connectionId = rawBridge.settingsConnectionId?.(context);
+    const extension = rawBridge.snapshot().contexts?.[context]?.extension;
+    if (typeof connectionId !== "string" || !connectionId) throw new Error("View after requires an exact Browser connection; no action taken.");
+    requireFeatureVersion(extension?.capabilityVersions, "viewAfter", 1,
+      "View after requires Browser viewAfter v1; use the ordinary action and snapshot separately until updated.");
+    if (after.waitFor === "text") {
+      requireFeatureVersion(extension?.capabilityVersions, "wait", 4, "View text after requires Browser wait v4; no action taken.");
+    }
+    if (!after.snapshot && (after.snapshotMode || after.snapshotScope || after.snapshotMaxNodes != null ||
+        after.snapshotQuery || after.snapshotRoles?.length)) throw new Error("View projection requires after.snapshot; no action taken.");
+    const identity = { tabId, ...(args.ref ? { ref: args.ref } : {}) };
+    const uncertain = (reason: string) => ({ ...identity, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
+      after: { ok: false, failedStage: "receipt", reason },
+      next: "Inspect the exact tab and outcome; do not replay the view action." });
+    let result: BrowserBoundary;
+    try {
+      result = await bridge.call(method, { ...args, after }, { expectedConnectionId: connectionId, timeoutMs: after.timeoutMs + 15_000 });
+    } catch {
+      return uncertain("view_action_receipt_unavailable");
+    }
+    // Old or malformed workers cannot be treated as if they observed the
+    // requested result, even when the one primary action may have happened.
+    if (!(Number(result?.viewAfterVersion) >= 1) || !(Number(result?.compoundActionVersion) >= 4) ||
+        result?.tabId !== tabId || (args.ref && result?.ref !== args.ref) ||
+        typeof result.actionDispatched !== "boolean" || typeof result.primaryActionSucceeded !== "boolean" ||
+        typeof result.outcomeUncertain !== "boolean" || typeof result?.after?.ok !== "boolean")
+      return uncertain("view_action_receipt_unverified");
+    if (!result.primaryActionSucceeded) {
+      if (result.after.ok || result.actionDispatched && !result.outcomeUncertain)
+        return uncertain("view_primary_outcome_unverified");
+      return result;
+    }
+    if (!result.actionDispatched || result.outcomeUncertain || !Number.isSafeInteger(result.sourceDocumentGeneration) ||
+        result.sourceDocumentGeneration < 1) return uncertain("view_primary_outcome_unverified");
+    const partial = (reason: string) => ({ ...result, currentSnapshotId: null, refContextValid: false, freshSnapshotRequired: true,
+      refContextReason: "view_after_unverified",
+      after: { ok: false, failedStage: "receipt", reason },
+      next: "The primary action completed; observe the exact tab without replaying it." });
+    try {
+      assertBrowserAccess();
+      if (rawBridge.settingsConnectionId?.(context) !== connectionId) return partial("view_after_connection_changed");
+    } catch { return partial("view_after_access_revoked"); }
+    if (result.after.ok) {
+      const generation = result.sourceDocumentGeneration;
+      const wait = result.after.wait, snapshot = result.after.snapshot;
+      if (result.currentDocumentGeneration !== generation ||
+          (after.waitFor && (wait?.tabId !== tabId || wait.matched !== after.waitFor || wait.sameDocument !== true ||
+            wait.documentGeneration !== generation)) ||
+          (after.snapshot && (!snapshot || snapshot.tab?.id !== tabId || snapshot.restricted || snapshot.delta?.reset ||
+            snapshot.snapshot?.documentGeneration !== generation || snapshot.snapshot?.id !== result.currentSnapshotId ||
+            result.refContextValid !== true)))
+        return partial("view_after_identity_unverified");
+    } else if (result.after.snapshot != null) return partial("view_after_snapshot_unverified");
+    return result;
+  };
   const validateDownloadBasename = (name: unknown): string => {
     if (typeof name !== "string" || !name.trim() || name.length > 255 || name === "." || name === ".." ||
         /[\/\\\u0000-\u001f\u007f]/u.test(name) || path.posix.basename(name) !== name || path.win32.basename(name) !== name)
@@ -2006,22 +2069,25 @@ export async function registerEquinoxBrowserTools({
   registerTextTool(
     "equinox_browser_hover",
     {
-      description: "Advanced interaction: son snapshot'taki @eN referansının üzerine Chrome Input domainiyle mouse taşır; bounded same-document stale revalidation uygular ve hover sonrası yeni snapshot alınmalıdır.",
+      description: "Advanced interaction: son snapshot'taki @eN referansının üzerine Chrome Input domainiyle mouse taşır; standalone mode supports bounded stale revalidation. Use after:{snapshot:\"delta\"} or after:{snapshot:\"full\",wait_for:\"semantic_ready\"} with exact tab_id to observe the revealed menu without another call. Compound mode requires the current exact ref, never semantically rebinds a stale ref.",
       inputSchema: {
         ref: z.string().regex(/^@e\d+$/).describe("Snapshot referansı"),
+        after: boundedAfterSchema(),
         tab_id: optionalTabId(),
       },
       annotations: { title: "Equinox Browser hover", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ ref, tab_id }) => {
+    async ({ ref, tab_id, after }) => {
       try {
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () => {
           await requireCapabilityVersion(
             "actionability",
             7,
             "Bounded stale-revalidation hover için Equinox Browser actionability v7 desteği gerekiyor.",
           );
-          const result = await bridge.call("hover", { tabId: tab_id, ref });
+          const result = await invokeViewAfter("hover", { tabId: tab_id, ref }, afterArgs);
+          if (afterArgs) return jsonText(result);
           requireFeatureVersion(
             result,
             "actionabilityVersion",
@@ -2039,22 +2105,25 @@ export async function registerEquinoxBrowserTools({
     "equinox_browser_scroll_into_view",
     {
       description:
-        "Advanced interaction/diagnostics: güncel snapshot @ref'ini semantic olarak viewport içine getirir ve gerçek hit-test ile etkileşilebilir bir nokta doğrular. Normal click/check bunu gerektiğinde kendi actionability hattında yapar; koordinat fallback yapmaz.",
+        "Advanced interaction/diagnostics: güncel snapshot @ref'ini semantic olarak viewport içine getirir ve gerçek hit-test ile etkileşilebilir bir nokta doğrular. Normal click/check bunu gerektiğinde kendi actionability hattında yapar; koordinat fallback yapmaz. Optional after returns a same-document observation using exact tab_id/current ref; no stale rebinding.",
       inputSchema: {
         ref: z.string().regex(/^@e\d+$/),
+        after: boundedAfterSchema(),
         tab_id: optionalTabId(),
       },
       annotations: { title: "Equinox Browser görünür alana getir", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ ref, tab_id }) => {
+    async ({ ref, tab_id, after }) => {
       try {
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () => {
           await requireCapabilityVersion(
             "actionability",
             7,
             "Bounded stale-revalidation scroll_into_view için Equinox Browser actionability v7 desteği gerekiyor.",
           );
-          const result = await bridge.call("scroll_into_view", { tabId: tab_id, ref });
+          const result = await invokeViewAfter("scroll_into_view", { tabId: tab_id, ref }, afterArgs);
+          if (afterArgs) return jsonText(result);
           requireFeatureVersion(
             result,
             "actionabilityVersion",
@@ -2097,19 +2166,21 @@ export async function registerEquinoxBrowserTools({
   registerTextTool(
     "equinox_browser_scroll",
     {
-      description: "Web sekmesini Chrome Input mouseWheel ile kaydırır. İsteğe bağlı @ref verilirse kaydırma o öğe üzerinde yapılır.",
+      description: "Web sekmesini Chrome Input mouseWheel ile kaydırır. İsteğe bağlı @ref verilirse kaydırma o öğe üzerinde yapılır. Use after:{snapshot:\"full\",scope:\"viewport\"} or matching delta with exact tab_id to inspect newly visible content without another call.",
       inputSchema: {
         direction: z.enum(["up", "down", "left", "right"]).default("down"),
         pixels: z.number().int().positive().max(20_000).default(600),
         ref: z.string().regex(/^@e\d+$/).optional(),
+        after: boundedAfterSchema(),
         tab_id: optionalTabId(),
       },
       annotations: { title: "Equinox Browser kaydır", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ direction, pixels, ref, tab_id }) => {
+    async ({ direction, pixels, ref, tab_id, after }) => {
       try {
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () =>
-          jsonText(await bridge.call("scroll", { tabId: tab_id, direction, pixels, ref })));
+          jsonText(await invokeViewAfter("scroll", { tabId: tab_id, direction, pixels, ref }, afterArgs)));
       } catch (error) { return errorResult(error); }
     },
     { projectAware: false },
@@ -2257,7 +2328,7 @@ export async function registerEquinoxBrowserTools({
           .describe("Daha önce bu sekmeden alınmış bounded snapshot id; document generation, URL veya anlamlı DOM mutation değişince tamamlanır."),
         quiet_ms: z.number().int().min(100).max(5_000).default(500)
           .describe("dom_stable, network_idle ve semantic_ready için sessizlik penceresi"),
-        snapshot: z.literal("full").optional().describe("For literal text + exact tab_id: return a fresh same-document snapshot after the match (requires wait v4)."),
+        snapshot: z.literal("full").optional().describe("For literal text (wait v4) or semantic_ready (wait v5) + exact tab_id: return a fresh same-document snapshot after the match."),
         sensitive_text: z.enum(["allow", "redact"]).optional().describe("Privacy projection for wait.snapshot; defaults to redact."),
         timeout_ms: z.number().int().min(100).max(60_000).default(10_000),
         tab_id: optionalTabId(),
@@ -2304,9 +2375,14 @@ export async function registerEquinoxBrowserTools({
           );
         }
         if (!snapshot && sensitive_text != null) throw new Error("wait.sensitive_text requires snapshot=full.");
-        if (snapshot && (typeof text !== "string" || !text.trim() || text.length > 1_000 || !Number.isSafeInteger(tab_id) || tab_id < 1))
-          throw new Error("wait.snapshot=full requires literal text (max 1000 chars) and exact tab_id.");
-        const pinned = snapshot ? await navigationCallOptions({ waitFor: "text" }) : {};
+        if (snapshot && ((!semantic_ready && (typeof text !== "string" || !text.trim() || text.length > 1_000)) || !Number.isSafeInteger(tab_id) || tab_id < 1))
+          throw new Error("wait.snapshot=full requires literal text (max 1000 chars) or semantic_ready and exact tab_id.");
+        const pinned = snapshot ? await navigationCallOptions({ waitFor: text ? "text" : "semantic_ready" }) : {};
+        if (snapshot && semantic_ready) {
+          const context = browserContextStorage.getStore() ?? "agent";
+          requireFeatureVersion(rawBridge.snapshot().contexts?.[context]?.extension?.capabilityVersions, "wait", 5,
+            "Document-scoped semantic wait requires Browser wait v5.");
+        }
         const smartRequested = Boolean(
           ref_visible || ref_hidden || ref_exists || ref_enabled || network_response || network_idle || dom_stable || semantic_ready || snapshot_changed,
         );
@@ -2318,7 +2394,7 @@ export async function registerEquinoxBrowserTools({
           text,
           urlContains: url_contains,
           timeoutMs: timeout_ms,
-          ...(snapshot ? { textDocument: true } : {}),
+          ...(snapshot ? (text ? { textDocument: true } : { semanticDocument: true }) : {}),
           ...(ref_visible ? { refVisible: ref_visible } : {}),
           ...(ref_hidden ? { refHidden: ref_hidden } : {}),
           ...(ref_exists ? { refExists: ref_exists } : {}),
@@ -2356,14 +2432,17 @@ export async function registerEquinoxBrowserTools({
           requireFeatureVersion(result, "waitVersion", 3, "Semantic ready wait için Equinox Browser uzantısının güncel sürümü gerekiyor.");
         }
         if (snapshot) {
-          requireFeatureVersion(result, "waitVersion", 4, "Document-scoped text wait requires wait v4.");
-          if (result?.tabId !== tab_id || result?.matched !== "text" || result?.sameDocument !== true ||
+          requireFeatureVersion(result, "waitVersion", text ? 4 : 5, "Document-scoped text/semantic wait requires a current Browser worker.");
+          if (result?.tabId !== tab_id || result?.matched !== (text ? "text" : "semantic_ready") || result?.sameDocument !== true ||
               !Number.isSafeInteger(result?.documentGeneration) || result.documentGeneration < 1)
-            throw new Error("Exact document text match unavailable.");
+            throw new Error("Exact document match unavailable.");
           try {
             const fresh = await captureSnapshot({ tabId: tab_id, output: "compact", includeReadable: true, sensitiveText: sensitive_text ?? "redact" }, false, 250, pinned);
-            if (fresh?.tab?.id !== tab_id || fresh?.restricted || fresh?.snapshot?.documentGeneration !== result.documentGeneration)
-              throw new Error("Exact tab or document changed after text match.");
+            assertBrowserAccess();
+            const context = browserContextStorage.getStore() ?? "agent";
+            if (rawBridge.settingsConnectionId?.(context) !== pinned.expectedConnectionId ||
+                fresh?.tab?.id !== tab_id || fresh?.restricted || fresh?.snapshot?.documentGeneration !== result.documentGeneration)
+              throw new Error("Exact tab, document or Browser connection changed after match.");
             return jsonText({ ...result, after: { ok: true, snapshot: projectSnapshotToolOutput(fresh, "compact") } });
           } catch (error) {
             return jsonText({ ...result, after: { ok: false, failedStage: "snapshot", error: error instanceof Error ? error.message : String(error) } });
