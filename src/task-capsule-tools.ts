@@ -28,7 +28,7 @@ type TerminalTaskView = ReceiptTaskView;
 type ToolInputs = {
   task_checkpoint: TaskSnapshot & {auto_continue?: boolean;view?:ReceiptTaskView};
   task_read: CancelInput & {view?:ReceiptTaskView;section?:"completed"|"next"|"references";offset:number;limit:number};
-  task_list: TaskListing;
+  task_list: TaskListing & {view:"full"|"summary"};
   task_goal_report:{task_id:TaskId;expected_revision:number;expected_goal_revision:number;decision:"continue"|"met"|"blocked"|"uncertain";next:string};
   task_worker_request:{parent_task_id:TaskId;expected_revision:number;request_id:string;title:string;brief:string;model_choice?:string|undefined;effort_level?:number|undefined};
   task_workers:{parent_task_id:TaskId;offset:number;limit:number};
@@ -278,11 +278,33 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
     return jsonResult({totalCount:rows.length,nextOffset:offset+limit<rows.length?offset+limit:null,workers:rows.slice(offset,offset+limit).map(w=>({taskId:w.taskId,title:w.title,status:w.status,checkpointRevision:w.checkpointRevision,worker:w.worker,admission:w.admission??null,chatBound:Boolean(w.chatBinding)}))});
   },{capabilityDomain:"runtime"});
 
+  const taskListSummary=(value:Record<string,unknown>)=>{
+    const object=(key:string)=>value[key]&&typeof value[key]==="object"&&!Array.isArray(value[key])?value[key] as Record<string,unknown>:null;
+    const status=(key:string)=>object(key)?.status??null;
+    const worker=object("worker"),admission=object("admission"),schedule=object("schedule");
+    return {taskId:value.taskId,title:value.title,status:value.status,checkpointRevision:value.checkpointRevision,updatedAt:value.updatedAt,
+      ...(worker?{worker:{parentTaskId:worker.parentTaskId,revision:worker.revision}}:{}),chatBound:Boolean(value.chatBinding),
+      continuationStatus:status("continuation"),freshResumeStatus:status("freshResume"),goalStatus:status("goal"),
+      admissionStatus:status("admission"),...(admission?{admissionRevision:admission.revision,
+        bridgeStatus:(admission.bridge as {status?:unknown}|undefined)?.status??null,
+        lastUncertainBridgeStatus:(admission.lastUncertainBridge as {status?:unknown}|undefined)?.status??null}:{}),
+      ...(schedule?{schedule:{enabled:schedule.enabled,paused:schedule.paused===true,nextDueAt:schedule.nextDueAt,
+        lastOccurrenceStatus:(schedule.last as {status?:unknown}|undefined)?.status??null}}:{}),
+      humanStepStatus:status("humanStep"),hasHumanInput:Boolean(value.humanInput)};
+  };
   registerRawTool("task_list", {
-    description: "List bounded recent Task Capsules, newest first.",
-    inputSchema: { status: z.enum(["active", "completed", "cancelled"]).optional(), limit: z.number().int().min(1).max(100).default(50) },
-    annotations: { title: "List tasks", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async (input) => jsonResult(await store.list(input)), { capabilityDomain: "runtime" });
+    description: "List recent local Task Capsules, newest first. Prefer view:summary for task ID, title, status, revisions and control-state indicators without every checkpoint's objective, history, plan, human input or worker brief. Select the exact task_id and call task_read(view:context) to resume, receipt to inspect full control state. Full preserves the legacy list of complete tasks. This is not the shared Brain task inventory.",
+    inputSchema: { status: z.enum(["active", "completed", "cancelled"]).optional(), limit: z.number().int().min(1).max(100).default(50),
+      view:z.enum(["full","summary"]).default("full").describe("Summary is a bounded identity/status directory, not resume or admission evidence. Full retains the original array of task objects.") },
+    annotations: { title: "List local Task Capsules", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async ({status,limit,view}) => {
+    const tasks=await store.list({...(status?{status}:{}),limit});
+    if(view!=="summary")return jsonResult(tasks);
+    if(!Array.isArray(tasks))throw new Error("Task list unavailable.");
+    return jsonResult({view:"summary",count:tasks.length,limit,limitReached:tasks.length===limit,
+      ...(status?{status}:{}),tasks:tasks.map(taskListSummary),
+      note:"Newest first; a reached limit may omit older tasks. Read the exact task_id before resuming or changing control state. Summary does not establish ownership or permission."});
+  }, { capabilityDomain: "runtime" });
 
   registerRawTool("task_finish", {
     description: "Mark a Task Capsule completed and cancel any pending Auto Continue arm. Returns a compact terminal receipt; use view=full or task_read for preserved history.",

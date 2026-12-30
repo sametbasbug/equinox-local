@@ -449,8 +449,8 @@ const DIRECT_INPUT_DEFAULTS = {
 const CORE_CATALOG_OPERATIONS = {
     runtime: new Set(["terminal_exec", "process_wait", "process_logs", "process_stop", "process_start", "process_list",
         "terminal_start", "terminal_write", "terminal_read", "terminal_stop",
-        "task_checkpoint", "task_read", "task_plan_update", "task_goal_report", "task_human_step_request", "task_worker_request", "task_workers", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
-        "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "connection_diagnosis", "parallel_batch", "read_batch", "batch_result", "restart_runtime", "update_runtime"]),
+        "task_checkpoint", "task_read", "task_plan_update", "task_goal_report", "task_human_step_request", "task_worker_request", "task_workers", "task_worker_control", "task_worker_result", "task_list", "task_finish", "task_cancel", "continuation_arm", "continuation_cancel", "task_resume_fresh", "task_resume_cancel",
+        "system_doctor", "runtime_health", "harness_metrics", "task_recovery_history", "connection_diagnosis", "parallel_batch", "batch_result", "restart_runtime", "update_runtime"]),
     browser: new Set(["status", "tabs", "open", "new_tab", "close", "shutdown", "snapshot", "links", "table_read", "click", "fill", "form_fill",
         "press", "select", "check", "scroll", "wait", "screenshot", "screenshot_delete", "upload_file", "download_wait", "bookmarks_search", "bookmark_add"]),
     integrations: new Set(["skills_list", "skill_read", "brain_context", "brain_search", "brain_read", "brain_create", "brain_edit",
@@ -817,7 +817,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
     }, { projectAware: false, mutationScopes: [], mcpExposed: false, capability: true, pauseGuard: false });
     // Keep old clients working without maintaining a second execution path.
     registerTextTool("read_batch", {
-        description: "Compatibility alias of parallel_batch using reads instead of calls. Same permissions, concurrency and operation support; prefer parallel_batch.",
+        description: "Legacy compatibility alias of parallel_batch: rename reads to calls and prefer parallel_batch. Despite its name, can mutate state; same permissions, concurrency, operation support and legacy full default.",
         inputSchema: { reads: batchCalls, ...batchOptions }, annotations: batchAnnotations,
     }, async (input) => {
         const { reads, concurrency, max_chars_per_result, max_total_chars, view } = z.object({ reads: batchCalls, ...batchOptions }).parse(input);
@@ -876,6 +876,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
         }));
         return { ...descriptor, domain, callTool: gatewayName(domain), ...(directTool ? { directTool } : {}),
             ...(Object.keys(directDefaults).length ? { directDefaults } : {}), schemaSource: "live", platform: process.platform,
+            ...(domain === "runtime" && canonical === "read_batch" ? { deprecated: true, replacement: { operation: "parallel_batch", callTool: "runtime_call", renameArgument: { reads: "calls" } }, compatibilityNote: "Legacy alias remains executable with the original schema and defaults; use parallel_batch for new calls. Both may mutate state." } : {}),
             ...(domain === "files" && canonical === "apply_patch" ? {
                 supportedPlatforms: ["darwin"], available: process.platform === "darwin",
                 ...(process.platform !== "darwin" ? { unavailableReason: "Checked text replacement is macOS-only until Windows security metadata preservation is verified. Use authorized terminal_exec instead." } : {}),
@@ -1117,7 +1118,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
         registerGateway(definition.callTool, {
             description: `${definition.label} domain'indeki tek bir operation'ı çağırır. ` +
                 `Call known operations directly. For unfamiliar operations use capabilities({query:"..."}) or capabilities({domain:"${domain}",operation:"..."}). This gateway accepts the live schema without a connector refresh. ` +
-                (domain === "runtime" ? " parallel_batch view:compact for independent calls. Native worker control/result require the calling root conversation; discover their live schemas only when needed. If unfinished, task_checkpoint(auto_continue=true), then normal final." : "") +
+                (domain === "runtime" ? " parallel_batch view:compact for independent calls (read_batch legacy alias). task_list view:summary finds task IDs; task_read exact task. Native worker control/result require the calling root conversation; discover their live schemas only when needed. If unfinished, task_checkpoint(auto_continue=true), then normal final." : "") +
                 (domain === "integrations" ? " Use skills_list/skill_read for reviewed skills, brain_context/brain_search for shared memory, brain_read/brain_edit for exact records, brain_create for durable authorized notes, telegram_send_message for human updates." : "") +
                 (domain === "files" ? " For file_import select the real attachment in the top-level file field; never invent a download URL or file ID." : "") +
                 (stableDomainDefinitions[domain].usageHint ? ` ${stableDomainDefinitions[domain].usageHint}` : "") +
