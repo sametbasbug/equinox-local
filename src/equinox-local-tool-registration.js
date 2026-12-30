@@ -308,7 +308,7 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
         });
     };
 }
-export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, authorizeMcpInvocation, onInvocation, onInvocationTiming, onInvocationStart, resolveMetricOperation, resolveReplayReadOnly, } = {}) {
+export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, extractTextContent, authorizeMcpInvocation, onInvocation, onInvocationTiming, onInvocationStart, resolveMetricOperation, resolveReplayReadOnly, } = {}) {
     let registeredToolCount = 0;
     const publishedTools = new Map();
     let publicationUnsupported = false;
@@ -324,7 +324,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
         }
         return createHash("sha256").update(JSON.stringify(ordered({ instructions, tools: [...publishedTools.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, v]) => v) }))).digest("hex");
     }
-    const registerBoundary = ({ name, config, inputSchema, registeredConfig, options, wrappedHandler, }) => {
+    const registerBoundary = ({ name, inputSchema, registeredConfig, options, wrappedHandler, }) => {
         const exposeToMcp = options.mcpExposed ?? false;
         const registerCapability = options.capability ?? true;
         const registration = exposeToMcp
@@ -352,121 +352,16 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
         }
         return registration;
     };
-    function registerTextTool(name, config, handler, options = {}) {
-        const projectAware = options.projectAware ?? true;
+    // Both registration forms enter the same authorization/replay/receipt
+    // boundary. Only their local dispatch adapters differ (text/project locking
+    // versus raw multimodal/domain-owned admission).
+    function wrapRegisteredInvocation(name, config, handler, options, beforeHandler) {
         const exposeToMcp = options.mcpExposed ?? false;
-        const projectSchema = options.projectSchema ?? projectIdSchema;
-        const resolveContext = options.resolveContext ?? resolveProjectContext;
-        const inputSchema = projectAware
-            ? {
-                project: projectSchema,
-                ...(config.inputSchema ?? {}),
-            }
-            : (config.inputSchema ?? {});
-        const mutationScopes = getToolMutationScopes(name, config, options, projectAware);
-        const registeredConfig = {
-            ...config,
-            inputSchema,
-            ...(config.outputSchema ? { outputSchema: config.outputSchema } : {}),
-        };
         const guardedHandler = createGuardedInvocation({
-            name,
-            config: registeredConfig,
-            handler,
-            options,
-            exposeToMcp,
-            errorResult,
-            runtimeRestartGuardError,
-            agentControl,
-            noteManagedAgentCommand,
-            beforeHandler: async (args, targetHandler) => {
-                const executeHandler = async (forwardedArgs) => {
-                    // A queued action may have been admitted before the user pressed
-                    // Emergency Stop. Recheck the actual user state at dispatch.
-                    if (options.pauseGuard !== false && config.annotations?.readOnlyHint !== true)
-                        agentControl.assertMutationAllowed(name);
-                    const result = await targetHandler(...forwardedArgs);
-                    if (!registeredConfig.outputSchema || !result || result.isError || result.structuredContent) {
-                        return result;
-                    }
-                    return {
-                        ...result,
-                        structuredContent: {
-                            text: extractTextContent(result),
-                        },
-                    };
-                };
-                if (!projectAware) {
-                    try {
-                        const lockPlan = getMutationLockPlan(mutationScopes, undefined, args[0]);
-                        return await withMutationLockPlan(lockPlan, () => executeHandler(args));
-                    }
-                    catch (error) {
-                        return errorResult(error);
-                    }
-                }
-                const [rawInput = {}, ...rest] = args;
-                const input = rawInput && typeof rawInput === "object"
-                    ? rawInput
-                    : {};
-                const { project = defaultProject, ...handlerInput } = input;
-                try {
-                    const context = await resolveContext(project);
-                    const lockPlan = getMutationLockPlan(mutationScopes, context, handlerInput);
-                    return await projectContextStorage.run(context, () => withMutationLockPlan(lockPlan, () => executeHandler([handlerInput, ...rest])));
-                }
-                catch (error) {
-                    return errorResult(error);
-                }
-            },
+            name, config, handler, options, exposeToMcp, beforeHandler,
+            errorResult, runtimeRestartGuardError, agentControl, noteManagedAgentCommand,
         });
-        const wrappedHandler = wrapAtMcpBoundary({
-            name,
-            readOnly: config.annotations?.readOnlyHint === true,
-            exposeToMcp,
-            handler: guardedHandler,
-            mcpToolReplayGuard,
-            authorizeMcpInvocation,
-            errorResult,
-            onInvocation,
-            onInvocationTiming,
-            onInvocationStart,
-            resolveMetricOperation,
-            resolveReplayReadOnly,
-            hasOutputSchema: Boolean(registeredConfig.outputSchema),
-        });
-        return registerBoundary({
-            name,
-            config,
-            inputSchema,
-            registeredConfig,
-            options,
-            wrappedHandler,
-        });
-    }
-    function registerRawTool(name, config, handler, options = {}) {
-        const exposeToMcp = options.mcpExposed ?? false;
-        const inputSchema = config.inputSchema ?? {};
-        const guardedHandler = createGuardedInvocation({
-            name,
-            config,
-            handler,
-            options,
-            exposeToMcp,
-            errorResult,
-            runtimeRestartGuardError,
-            agentControl,
-            noteManagedAgentCommand,
-            beforeHandler: async (args, targetHandler) => {
-                try {
-                    return await targetHandler(...args);
-                }
-                catch (error) {
-                    return errorResult(error);
-                }
-            },
-        });
-        const wrappedHandler = wrapAtMcpBoundary({
+        return wrapAtMcpBoundary({
             name,
             readOnly: config.annotations?.readOnlyHint === true,
             exposeToMcp,
@@ -481,9 +376,79 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             resolveReplayReadOnly,
             hasOutputSchema: Boolean(config.outputSchema),
         });
+    }
+    function registerTextTool(name, config, handler, options = {}) {
+        const projectAware = options.projectAware ?? true;
+        const projectSchema = options.projectSchema ?? projectIdSchema;
+        const resolveContext = options.resolveContext ?? resolveProjectContext;
+        const inputSchema = projectAware
+            ? {
+                project: projectSchema,
+                ...(config.inputSchema ?? {}),
+            }
+            : (config.inputSchema ?? {});
+        const mutationScopes = getToolMutationScopes(config, options, projectAware);
+        const registeredConfig = { ...config, inputSchema };
+        const wrappedHandler = wrapRegisteredInvocation(name, registeredConfig, handler, options, async (args, targetHandler) => {
+            const executeHandler = async (forwardedArgs) => {
+                // A queued action may have been admitted before the user pressed
+                // Emergency Stop. Recheck the actual user state at dispatch.
+                if (options.pauseGuard !== false && config.annotations?.readOnlyHint !== true)
+                    agentControl.assertMutationAllowed(name);
+                const result = await targetHandler(...forwardedArgs);
+                if (!registeredConfig.outputSchema || !result || result.isError || result.structuredContent) {
+                    return result;
+                }
+                return {
+                    ...result,
+                    structuredContent: {
+                        text: extractTextContent(result),
+                    },
+                };
+            };
+            if (!projectAware) {
+                try {
+                    const lockPlan = getMutationLockPlan(mutationScopes, undefined, args[0]);
+                    return await withMutationLockPlan(lockPlan, () => executeHandler(args));
+                }
+                catch (error) {
+                    return errorResult(error);
+                }
+            }
+            const [rawInput = {}, ...rest] = args;
+            const input = rawInput && typeof rawInput === "object"
+                ? rawInput
+                : {};
+            const { project = defaultProject, ...handlerInput } = input;
+            try {
+                const context = await resolveContext(project);
+                const lockPlan = getMutationLockPlan(mutationScopes, context, handlerInput);
+                return await projectContextStorage.run(context, () => withMutationLockPlan(lockPlan, () => executeHandler([handlerInput, ...rest])));
+            }
+            catch (error) {
+                return errorResult(error);
+            }
+        });
         return registerBoundary({
             name,
-            config,
+            inputSchema,
+            registeredConfig,
+            options,
+            wrappedHandler,
+        });
+    }
+    function registerRawTool(name, config, handler, options = {}) {
+        const inputSchema = config.inputSchema ?? {};
+        const wrappedHandler = wrapRegisteredInvocation(name, config, handler, options, async (args, targetHandler) => {
+            try {
+                return await targetHandler(...args);
+            }
+            catch (error) {
+                return errorResult(error);
+            }
+        });
+        return registerBoundary({
+            name,
             inputSchema,
             registeredConfig: config,
             options,

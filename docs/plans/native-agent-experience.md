@@ -158,3 +158,26 @@ Use fixture goals and outcomes rather than prescribing identical call names. Sug
 - Do not relax Agent Access, protected paths, content/secret screening, size limits without evidence, exact browser/app/window/task identity, signed updates, native bridge permissions, Emergency Stop or replay semantics. Keep isolated Agent Browser as default and personal browser use explicit. Do not substitute another automation transport or execute arbitrary host JavaScript/commands outside existing permissions.
 - Verify the installed development source and the actual connector with appropriate fresh-schema checks. Record Windows live evidence separately when authorized and available; do not weaken endpoint security or bypass security software to obtain a benchmark. Preserve platform-native input, supervision and shell semantics.
 - Each stage must have a measured task-level outcome or a documented constraint before claiming completion. Integrate focused improvements through existing review and validation; public signed Main, releases and extension distribution are separate maintainer-authorized actions.
+
+## Cross-layer refactor and local performance evidence
+
+The next cross-layer review used `6e4ce123` as the baseline. It removed unused internal declarations and consolidated actual duplicated work across capability dispatch, terminal/file I/O, Browser observation, desktop preflight, task admission, optional Brain integration, and the native shell. Compiler unused-declaration checks now prevent the same class of local dead code from accumulating. Compatibility aliases, signed update paths, and supported legacy migrations remain if they have live consumers; generated JavaScript is not duplicate product code to remove.
+
+| Controlled scenario | Before | After |
+| --- | ---: | ---: |
+| Isolated SDK/private HTTP gateway, median / p95 | 0.944 / 2.018 ms | 0.610 / 1.314 ms |
+| Seven exact workflow-intent queries with injected 150 ms desktop-catalog latency | 158–161 ms each, 7 catalog probes | 1–3 ms each, no irrelevant catalog probes |
+| Managed child emitting 25,165,833 UTF-16 code units, median / peak RSS sample median | 385 ms / 429 MiB | 91 ms / 214 MiB |
+| Nine isolated real Git repository inventory rows, median | 181 ms | 73 ms |
+| Literal search over 150 fixture files (11.7 MB), median | 53 ms | 37 ms |
+| Large PNG crop/zoom, local median total / maximum event-loop gap | 181 ms / 178 ms | 185 ms / 2 ms |
+| 24 task capsules, 75 summary reads with identical results | 83.4 ms | 2.4 ms |
+| Auto-continue arm response, equivalent fixture | 51,585 B full | 909 B receipt (full gateway default retained) |
+| Delayed 250 ms browser admission observation, unrelated checkpoint / Stop | ~253 ms blocked | 0.3 / 0.7 ms |
+| Warm generated Browser snapshot with nested simulated OOPIFs | 28 ms; 9 repeated setup commands | <1 ms; 0 repeated setup commands, fresh native trees |
+| Eight non-probing desktop status polls with injected native engine | 16 version launches + 8 catalog calls | 0 additional launches/calls within bounded cache |
+| 20 native shell observations, unchanged companion presentation | repeated presentation writes | initial snapshots only |
+
+These are representative isolated before/after measurements, not remote connector timings or general throughput guarantees. PNG receipt bytes were identical (including Adam7 interlaced fixtures); the large-crop CPU slot admits at most four bounded inputs, accounts for queue time in its deadline, and leaves other MCP work responsive. Terminal raw offsets, previews, archive gaps, independent hashes and Unicode code-unit semantics were compared. Selected transfer roots short-circuit only after canonical containment, and file export/Telegram outbound use the admitted file identity and stable read rather than accepting a same-sized replacement.
+
+The exact task/owner/Stop epoch guards and explicit uncertain/partial results remain mandatory. Observation no longer holds the durable task mutation lock while awaiting the Browser; reservations revalidate current identity, capacity and epoch. Exact workflow discovery no longer waits for an unrelated optional desktop engine catalog. The two pinned native desktop engines remain unchanged. Added in-memory, content-free timing fields distinguish local turn-identity and Browser identity-probe cost; they do not measure model processing or the unobservable remote connector portion. Do not attribute the seconds-scale hosted latency to the sub-millisecond loopback measurement or claim native-tool parity from it.

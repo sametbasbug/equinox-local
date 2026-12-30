@@ -22,6 +22,7 @@ const record = (value: unknown): Presentation => value && typeof value === "obje
 export function createCompanionController(options: CompanionOptions) {
   const windows = new Map<Surface, BrowserWindow>();
   const ready = new Set<Surface>();
+  const published = new Map<Surface, string>();
   const urls = new Map<Surface, string>();
   for (const surface of ["pet", "actions", "speech"] as const) urls.set(surface, `${pathToFileURL(path.join(options.directory, "companion.html")).href}?surface=${surface}`);
   const allowedAssets = new Set([
@@ -65,10 +66,14 @@ export function createCompanionController(options: CompanionOptions) {
   function publish(surface?: Surface) {
     for (const [kind, window] of windows) {
       if ((!surface || surface === kind) && ready.has(kind) && !window.isDestroyed()) {
-        window.webContents.send("equinox-companion:snapshot", {
+        const snapshot = {
           ...(kind === "pet" ? { state, paused: !visible } : {}), language, companionId,
           ...(kind === "speech" ? { speech, speechId, maxWidth: speechMaxWidth, tailBottom: speechTailBottom, tailX: speechTailX } : {}),
-        });
+        };
+        const signature = JSON.stringify(snapshot);
+        if (published.get(kind) === signature) continue;
+        window.webContents.send("equinox-companion:snapshot", snapshot);
+        published.set(kind, signature);
       }
     }
   }
@@ -115,7 +120,7 @@ export function createCompanionController(options: CompanionOptions) {
   function fail(surface: Surface, window: BrowserWindow) {
     if (windows.get(surface) !== window) return;
     if (surface === "pet") flushBounds();
-    ready.delete(surface); windows.delete(surface);
+    ready.delete(surface); published.delete(surface); windows.delete(surface);
     if (!window.isDestroyed()) window.destroy();
     if (surface === "actions") actionsRequested = false;
     if (surface === "pet") { visible = false; drag = null; actionsRequested = false; hidePopups(); notify(); }
@@ -142,6 +147,7 @@ export function createCompanionController(options: CompanionOptions) {
       if (process.platform === "darwin") window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
       if (surface === "speech") window.setIgnoreMouseEvents(true);
       if (surface === "pet") {
+        if (state === "emergency_stopped") window.setOpacity(0.72);
         const area = screen.getPrimaryDisplay().workArea;
         const saved = options.preferences.read().companionBounds;
         const candidate = { ...size, x: saved?.x ?? area.x + area.width - size.width - 28, y: saved?.y ?? area.y + area.height - size.height - 44 };
@@ -158,10 +164,26 @@ export function createCompanionController(options: CompanionOptions) {
       contents.on("will-redirect", event => event.preventDefault());
       contents.on("will-frame-navigate", event => event.preventDefault());
       contents.on("will-attach-webview", event => event.preventDefault());
+      contents.on("did-start-loading", () => {
+        if (windows.get(surface) !== window) return;
+        ready.delete(surface);
+        published.delete(surface);
+      });
+      contents.on("did-finish-load", () => {
+        if (disposed || window.isDestroyed() || windows.get(surface) !== window || contents.getURL() !== urls.get(surface)) return;
+        // Each admitted document generation (including a reload) needs its
+        // current snapshot even when its presentation values never changed.
+        try {
+          published.delete(surface);
+          ready.add(surface);
+          publish(surface);
+          reveal(surface);
+        } catch { fail(surface, window); }
+      });
       contents.on("render-process-gone", () => fail(surface, window));
       contents.on("did-fail-load", (_event, _code, _description, _url, mainFrame) => { if (mainFrame) fail(surface, window); });
       window.on("closed", () => { if (windows.get(surface) === window) {
-        ready.delete(surface); windows.delete(surface);
+        ready.delete(surface); published.delete(surface); windows.delete(surface);
         if(surface === "pet" && !disposed) { visible = false; drag = null; actionsRequested = false; hidePopups(); notify(); }
         else if(surface === "actions") actionsRequested = false;
       } });
@@ -173,13 +195,7 @@ export function createCompanionController(options: CompanionOptions) {
           else { actionsRequested = false; window.hide(); }
         }
       });
-      void window.loadURL(urls.get(surface)!).then(() => {
-        if (disposed || window.isDestroyed() || windows.get(surface) !== window) return;
-        ready.add(surface); publish(surface);
-        // Exactly one completion per created document; consult current intent,
-        // so dismissed or replaced requests cannot retain/reveal stale callbacks.
-        reveal(surface);
-      }).catch(() => fail(surface, window));
+      void window.loadURL(urls.get(surface)!).catch(() => fail(surface, window));
       return window;
     } catch (error) { fail(surface, window); throw error; }
   }
@@ -317,8 +333,11 @@ export function createCompanionController(options: CompanionOptions) {
     if (disposed) return;
     if (snapshot.language !== language) { language = snapshot.language; actionsRequested = false; hidePopups(); }
     const presentation = record(snapshot.presentation);
-    state = snapshot.connected && states.has(presentation.state) ? presentation.state : "offline";
-    windows.get("pet")?.setOpacity(state === "emergency_stopped" ? 0.72 : 1);
+    const nextState = snapshot.connected && states.has(presentation.state) ? presentation.state : "offline";
+    if ((state === "emergency_stopped") !== (nextState === "emergency_stopped")) {
+      windows.get("pet")?.setOpacity(nextState === "emergency_stopped" ? 0.72 : 1);
+    }
+    state = nextState;
     publish();
     if (!snapshot.connected) return;
     const task = record(presentation.task), notification = record(presentation.notification);

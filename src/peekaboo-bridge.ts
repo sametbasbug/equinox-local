@@ -168,16 +168,14 @@ function compareVersion(left:Version,right:Version):number {
   return 0;
 }
 
-function compatibilityContract(_version?:Version|null,_tools?:Map<string,ToolDefinition>) {
-  return { name: "v4.5", requiredTools: PEEKABOO_V4_REQUIRED_TOOLS };
-}
+const compatibilityContract = Object.freeze({ name: "v4.5", requiredTools: PEEKABOO_V4_REQUIRED_TOOLS });
 
 export function inspectPeekabooCompatibility(tools:ToolDefinition[]|null|undefined,versionText="") {
   const errors:string[] = [];
   const warnings:string[] = [];
   const installedVersion = parsePeekabooVersion(versionText);
   const byName = new Map<string,ToolDefinition>((tools ?? []).map((tool) => [tool?.name, tool]));
-  const contract = compatibilityContract(installedVersion, byName);
+  const contract = compatibilityContract;
 
   if (!installedVersion) {
     warnings.push("Peekaboo version could not be parsed; tool-schema validation will be used.");
@@ -948,7 +946,7 @@ export function createPeekabooBridge({
     return result;
   };
 
-  const callTool = async (toolName:string,rawArguments:unknown={}):Promise<ToolResult> => {
+  const callTool = async (toolName:string,rawArguments:unknown={},options:{beforeDispatch?:()=>void}={}):Promise<ToolResult> => {
     const lifecycle=lifecycleGeneration;
     const args = normalizePeekabooArguments(toolName, rawArguments);
     let admitted:BridgeEvidence|undefined;
@@ -977,6 +975,10 @@ export function createPeekabooBridge({
         if(lifecycle!==lifecycleGeneration)throw new Error("Peekaboo bridge was explicitly closed before dispatch; no action was taken.");
         if(!isCurrent(catalog)||(permissions&&(!isCurrent(permissions)||permissions.bridge!==catalog.bridge||permissions.generation!==catalog.generation)))continue;
         if(permissions)assertPermissionState(toolName,permissions);
+        // A queued request may have crossed Stop/Resume while the native
+        // catalog or permission probe was pending. Recheck the caller
+        // admission immediately before entering the exact MCP dispatch.
+        options.beforeDispatch?.();
         admitted=catalog;
         return executeToolOnce(toolName,args,catalog.bridge);
       }
@@ -1016,58 +1018,55 @@ export function createPeekabooBridge({
   };
 
   const status = async ({probePermissions=true}:{probePermissions?:boolean}={}) => {
-    const binary = await resolvePeekabooBinary(baseEnvironment);
-    const versionText = await readVersion(binary);
     const statusErrors:string[] = [];
-    let compatibility:ToolCache["compatibility"]|null = null;
+    let catalog:ToolCache|null = null;
+    let observedPermissions:PermissionCache|null = null;
     let permissions:string|null = null;
-    let permissionState:PermissionState|null = null;
-    let serverStatus:string|null = null;
-    let availableTools:ToolDefinition[] = [];
 
     try {
-      availableTools = await listTools(true);
-      compatibility = toolCache?.compatibility ?? null;
+      // Explicit diagnosis still refreshes the catalog and permissions. The
+      // Control Center's already non-probing readiness check can reuse the
+      // same bounded 60-second catalog used for native operations. A catalog
+      // already contains its own version evidence; do not launch a second
+      // --version process merely to repeat the same observation.
+      catalog = await readCatalog(probePermissions);
     } catch (statusError) {
       statusErrors.push(
         `compatibility:${statusError instanceof Error ? statusError.message : String(statusError)}`,
       );
     }
 
-    if (probePermissions) {
+    if (probePermissions && catalog) {
       try {
-        const currentPermissions = await readPermissions(true);
-        permissions = currentPermissions.text;
-        permissionState = {
-          screenRecording: currentPermissions.screenRecording,
-          accessibility: currentPermissions.accessibility,
-        };
+        observedPermissions = await readPermissions(true);
       } catch (statusError) {
         permissions = statusError instanceof Error ? statusError.message : String(statusError);
         statusErrors.push("permissions");
       }
-    } else if (permissionCache) {
-      permissions = permissionCache.text;
-      permissionState = {
-        screenRecording: permissionCache.screenRecording,
-        accessibility: permissionCache.accessibility,
-      };
+    } else if (!probePermissions && permissionCache && isCurrent(permissionCache)) {
+      observedPermissions = permissionCache;
     }
 
-    if (availableTools.some((tool) => tool.name === "list")) {
-      try {
-        serverStatus = extractTextContent(
-          await callTool("list", { item_type: "server_status" }),
-        );
-      } catch (statusError) {
-        serverStatus = statusError instanceof Error ? statusError.message : String(statusError);
-        statusErrors.push("server_status");
-      }
-    } else if (compatibility?.ok) {
-      serverStatus = "Peekaboo 4 MCP: legacy list/server_status kaldırıldı; araç kataloğu ve izin preflight'ı sağlıklı.";
+    // A permission probe can recover a transport; use only the current
+    // generation's catalog and permissions, never mix old/new readiness.
+    if (catalog && observedPermissions && toolCache && isCurrent(toolCache) &&
+        observedPermissions.bridge===toolCache.bridge && observedPermissions.generation===toolCache.generation) {
+      catalog=toolCache;
     }
-
-    const activeToolNames = availableTools.map((tool) => tool.name);
+    if (catalog && !isCurrent(catalog)) {
+      catalog=null;
+      statusErrors.push("transport_changed");
+    }
+    const permissionState = observedPermissions && catalog && isCurrent(observedPermissions) &&
+      observedPermissions.bridge===catalog.bridge && observedPermissions.generation===catalog.generation
+      ? {screenRecording:observedPermissions.screenRecording,accessibility:observedPermissions.accessibility}
+      : null;
+    if (observedPermissions && isCurrent(observedPermissions)) permissions=observedPermissions.text;
+    // On failure, retain the original standalone binary/version diagnostic
+    // even when no compatible native catalog can be established.
+    const binary = catalog?.bridge.binary ?? await resolvePeekabooBinary(baseEnvironment);
+    const versionText = catalog?.versionText ?? await readVersion(binary);
+    const activeToolNames = catalog?.tools.map((tool) => tool.name) ?? [];
 
     return {
       binary,
@@ -1076,10 +1075,9 @@ export function createPeekabooBridge({
       startedAt: state?.startedAt ?? null,
       allowedToolCount: activeToolNames.length,
       allowedTools: activeToolNames,
-      compatibility,
+      compatibility: catalog?.compatibility ?? null,
       permissions,
       permissionState,
-      serverStatus,
       reconnectCount,
       lastReconnectAt,
       unexpectedCloseCount,

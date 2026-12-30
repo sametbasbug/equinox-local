@@ -35,7 +35,6 @@ type ManagedPaths = ReturnType<typeof managedSupervisorPaths>;
 type BootstrapRelease = Awaited<ReturnType<typeof resolveSupervisorRelease>>;
 type Platform = "darwin" | "win32" | string;
 type Env = NodeJS.ProcessEnv;
-type WindowsNativeHost = Awaited<ReturnType<typeof registerWindowsNativeMessagingHost>>;
 type NativeAppHost = Awaited<ReturnType<typeof synchronizeEquinoxLocalNativeAppHost>>;
 type BootstrapOptions = {
   homeDir?: string;

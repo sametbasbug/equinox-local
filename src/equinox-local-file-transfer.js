@@ -7,11 +7,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { TextDecoder } from "node:util";
-import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName } from "./equinox-local-agent-path-policy.js";
+import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName, isInsideConfiguredAgentRoots } from "./equinox-local-agent-path-policy.js";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { inspectPrivateStatePath, verifyWindowsPrivateStateAcl, protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
-import { isPathInside } from "./worktree-utils.js";
 function errorCode(error) {
     return error !== null && (typeof error === "object" || typeof error === "function") ? error.code : undefined;
 }
@@ -146,20 +145,6 @@ function exportMimeType(fileName, data) {
         return mimeType;
     }
 }
-async function configuredRoots(ids, resolver) {
-    const roots = [];
-    for (const id of ids) {
-        try {
-            roots.push((await resolver(id)).rootRealPath);
-        }
-        catch { /* unavailable roots do not broaden access */ }
-    }
-    return roots;
-}
-function assertAllowedByRoots(targetPath, roots, label) {
-    if (!roots.some((root) => isPathInside(root, targetPath)))
-        throw new Error(`${label} is outside the configured Selected Agent Access roots.`);
-}
 export async function resolveFileExportPath({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir = os.homedir(), fsImpl = fs } = {}) {
     const candidate = expandUserPath(filePath, homeDir, "file_export path");
     assertTransferPathParts(candidate);
@@ -167,22 +152,23 @@ export async function resolveFileExportPath({ filePath, fullFileAccess, fileRoot
     if (isProtectedPath(candidate))
         throw new Error("File export path is inside a protected credential or application-data area.");
     const stats = await fsImpl.lstat(candidate);
-    if (!stats.isFile() || stats.isSymbolicLink())
-        throw new Error("file_export requires a normal, non-symlink file.");
+    if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1)
+        throw new Error("file_export requires an exclusive normal file, not a symbolic or hard-link alias.");
     if (stats.size > MAX_FILE_EXPORT_BYTES)
         throw new Error(`file_export supports files up to ${MAX_FILE_EXPORT_BYTES / 1024 / 1024} MiB.`);
     const realCandidate = await fsImpl.realpath(candidate);
     assertTransferPathParts(realCandidate);
     if (isProtectedPath(realCandidate))
         throw new Error("File export resolves into a protected credential or application-data area.");
-    if (!fullFileAccess)
-        assertAllowedByRoots(realCandidate, await configuredRoots(fileRootIds, resolveFileRootContext), "File export path");
-    return Object.freeze({ absolutePath: realCandidate, bytes: stats.size });
+    if (!fullFileAccess && !await isInsideConfiguredAgentRoots(realCandidate, fileRootIds, resolveFileRootContext))
+        throw new Error("File export path is outside the configured Selected Agent Access roots.");
+    return Object.freeze({ absolutePath: realCandidate, bytes: stats.size, stat: stats });
 }
 export async function createFileExportResult(options = {}) {
     const resolved = await resolveFileExportPath(options);
     const { data, stat } = await readBoundedNormalFile(resolved.absolutePath, {
         fsImpl: options.fsImpl ?? fs, minBytes: 0, maxBytes: MAX_FILE_EXPORT_BYTES, label: "File export",
+        expectedStat: resolved.stat, requireStable: true, requireSingleLink: true,
     });
     if (!Buffer.isBuffer(data) || data.length !== stat.size || data.length !== resolved.bytes)
         throw new Error("File changed while it was being exported; retry with a stable file.");
@@ -233,8 +219,8 @@ async function inspectDestination({ destination, sourceFileName, fullFileAccess,
     assertTransferPathParts(target);
     if (isProtectedPath(target))
         throw new Error("File import destination resolves into a protected credential or application-data area.");
-    if (!fullFileAccess)
-        assertAllowedByRoots(target, await configuredRoots(projectIds, resolveProjectContext), "File import destination");
+    if (!fullFileAccess && !await isInsideConfiguredAgentRoots(target, projectIds, resolveProjectContext))
+        throw new Error("File import destination is outside the configured Selected Agent Access roots.");
     return Object.freeze({ target, parentReal });
 }
 // Attachment imports are public downloads, not the explicitly configured
@@ -460,7 +446,7 @@ export async function importChatGptFile({ file, destination, collision = "rename
 }
 export function registerFileTransferTools({ registerRawTool, z, fullFileAccess, fileRootIds, projectIds, resolveFileRootContext, resolveProjectContext, homeDir = os.homedir(), webImportSettingsPath = defaultWebImportSettingsPath(homeDir), fetchImpl = globalThis.fetch, fsImpl = fs }) {
     registerRawTool("file_export", {
-        description: "Intentionally transfer one normal local file from this computer into the current ChatGPT conversation as a native downloadable file result. Do not use this merely to inspect a local PNG/JPEG/WebP; use image_view so the model can inspect the local path directly without a transfer/container-copy workflow. Arbitrary file types are supported up to 128 MiB. Full Agent Access accepts accessible absolute/~/ paths except protected credential/application-data paths; Selected mode stays inside configured roots. Symlinks and .git/sensitive credential paths are blocked.",
+        description: "Intentionally transfer one normal local file from this computer into the current ChatGPT conversation as a native downloadable file result. Do not use this merely to inspect a local PNG/JPEG/WebP; use image_view so the model can inspect the local path directly without a transfer/container-copy workflow. Arbitrary file types are supported up to 128 MiB. Full Agent Access accepts accessible absolute/~/ paths except protected credential/application-data paths; Selected mode stays inside configured roots. Symbolic and hard-link aliases and .git/sensitive credential paths are blocked.",
         inputSchema: { path: z.string().min(1).max(4096).describe("Absolute local file path or ~/ path to send to ChatGPT") },
         annotations: { title: "Send local file to ChatGPT", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async ({ path: filePath }) => createFileExportResult({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir, fsImpl }), { capabilityDomain: "files", mcpExposed: false });

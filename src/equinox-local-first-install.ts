@@ -1,12 +1,10 @@
-import { isCanonicalNormalPath } from "./equinox-local-safe-file.js";
-import { execFile as execFileCallback } from "node:child_process";
+import { isCanonicalNormalPath, readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { constants as fsConstants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import {
   bootstrapManagedEquinoxUser,
@@ -22,7 +20,6 @@ import { readEquinoxLocalMainNativePointer, writeEquinoxLocalMainNativePointer }
 import { createEquinoxLocalMainMacCurrentLinkTransition } from "./equinox-local-main-native-pointer-transition.js";
 import { installEquinoxLocalCli } from "./equinox-local-cli-installation.js";
 import { validateTrustedMainInstallPointer } from "./equinox-local-main-install-pointer.js";
-import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
 import { provisionWindowsGuardianFromRelease } from "./equinox-local-windows-guardian-provision.js";
 import {preserveOriginalSignedWindowsArchive} from "./equinox-local-signed-windows-archive.js";
@@ -43,16 +40,12 @@ export {
 } from "./equinox-local-windows-stable-shell.js";
 export { launchWindowsStableShell as launchFreshWindowsShell } from "./equinox-local-windows-stable-shell.js";
 
-const execFile = promisify(execFileCallback);
 type FsImpl=typeof fs;
-type ExecImpl=typeof execFile;
 type Paths=ReturnType<typeof managedSupervisorPaths>;
-type MainPaths=ReturnType<typeof equinoxLocalManagedSourcePaths>;
 type Metadata={schemaVersion:number;version:string;target:string;serverEntry:string;sourceSha?:string;nodeVersion:string;tunnelClientVersion:string;nativeAppShellVersion?:number};
 type Release=Readonly<{version:string;target:ReturnType<typeof equinoxLocalUpdateTarget>;releaseDir:string;metadata:Readonly<Metadata>;tree:Readonly<{entryCount:number;totalBytes:number}>}>;
 type Install=Readonly<{kind:"managed";managed:true;selfUpdateSupported:true;platform:string;arch:string;target:string;installRoot:string;releasesRoot:string;releaseDir:string|null;currentLink:string|null;currentPointer:string;programRoot:string;nativeMessagingManifestRoot:string;stagingRoot:string;launchAgentPath:string|null;launchAgentLabel:string|null}>;
 type ErrorCode={code?:string;message?:string};
-type AsyncBridge=(...args:any[])=>Promise<any>;
 
 const MAX_RELEASE_METADATA_BYTES = 16 * 1024;
 const FIRST_INSTALL_HEALTH_ATTEMPTS = 120;

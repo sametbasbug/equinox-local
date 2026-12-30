@@ -25,12 +25,12 @@ export function createTaskScheduleController({ store, isPaused, withTaskLock, ar
         }).catch(() => { });
     }
     async function sweep() {
-        const tasks = await store.scheduledTasks();
+        const tasks = await store.dueScheduledTaskIds();
         if (!tasks.length)
             return;
         const count = Math.min(tasks.length, 8);
         for (let i = 0; i < count && !stopped; i++)
-            await advance(tasks[(cursor + i) % tasks.length].taskId);
+            await advance(tasks[(cursor + i) % tasks.length]);
         cursor = (cursor + count) % tasks.length;
     }
     function tick() {

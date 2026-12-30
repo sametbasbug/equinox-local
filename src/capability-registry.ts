@@ -69,6 +69,7 @@ type Registry = {
   register: (input?: RegistryInput) => {registered: boolean;name: string;domain: string | null};
   catalog: (domain: string) => PublicCatalog;
   describe: (domain: string, name: string) => Record<string, unknown>;
+  invocationMetadata: (domain: string, name: unknown) => {operation: string; readOnly: boolean} | null;
   metricOperation: (name:string,domain?:string) => string|null;
   directDefinition: (domain: string, name: string) => GatewayConfig;
   invoke: (domain: string,name: string,rawArguments?: unknown) => Promise<unknown>;
@@ -145,7 +146,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     label: "Equinox Browser",
     callTool: "browser_call",
     openWorldHint: true,
-    usageHint: "Use exact tab and current snapshot refs. links returns observed destinations; table_read returns native AX rows; form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill/hover/scroll(after:{snapshot:\"delta\"}) can return fresh state with the action; wait(semantic_ready,snapshot:\"full\") waits and reads; find searches existing refs, snapshot(query,roles) refreshes; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Dev/diagnostics: reload_extension reloads an unpacked worker, not a page or Store update; status({}) shows both contexts. Never silently switch contexts.",
+    usageHint: "Use exact tab and current snapshot refs. links returns observed destinations; table_read returns native AX rows; form_fill prepares known fields without submitting; new_tab/open(url,after:{snapshot:\"full\"}) or click/fill/hover/scroll(after:{snapshot:\"delta\"}) can return fresh state with the action; wait(semantic_ready,snapshot:\"full\") waits and reads; find filters a fresh capped snapshot and replaces refs; snapshot(query,roles) is preferred for targeted discovery; screenshot(tab_id,inline:true) returns a bounded PNG. Default isolated Agent Browser; target=user only when personal Chrome is explicitly required. Dev/diagnostics: reload_extension reloads an unpacked worker, not a page or Store update; status({}) shows both contexts. Never silently switch contexts.",
   }),
   integrations: Object.freeze({
     label: "Integrations",
@@ -324,22 +325,18 @@ export function inferCapabilityDomain(name: unknown): StableDomainName | null {
   return "runtime";
 }
 
-function cloneJson(value: unknown): unknown {
-  return JSON.parse(JSON.stringify(value));
-}
-
-function serializeInputSchema(schema: z.ZodType): unknown {
+function serializeInputSchema(schema: z.ZodType): string {
   try {
     // Advertise inputs accepted by Zod, not the post-parse object. Fields
     // filled by defaults are optional to the caller.
-    return cloneJson(z.toJSONSchema(schema,{io:"input"}));
+    return JSON.stringify(z.toJSONSchema(schema,{io:"input"}));
   } catch (error) {
-    return {
+    return JSON.stringify({
       type: "object",
       additionalProperties: false,
       schemaSerializationError:
         error instanceof Error ? error.message : String(error),
-    };
+    });
   }
 }
 
@@ -375,16 +372,12 @@ function publicSummary(record: CapabilityRecord): PublicOperation {
   };
 }
 
-function publicDescriptor(record: CapabilityRecord): Record<string, unknown> {
-  return {
-    ...publicSummary(record),
-    domain: record.domain,
-    inputSchema: serializeInputSchema(record.inputObjectSchema),
-  };
-}
-
 export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }: {inferDomain?: (name: string) => StableDomainName | null} = {}): Registry {
   const records = new Map<string, CapabilityRecord>();
+  // Static registrations are immutable for one runtime. Domain-qualified
+  // aliases must be exact and remain separate across domains.
+  const aliasIndexes = new Map<string, Map<string, CapabilityRecord>>();
+  const descriptorSchemas = new WeakMap<CapabilityRecord, string>();
 
   function register({ name, config = {}, inputSchema, invoke, domain }: RegistryInput = {}) {
     if (typeof name !== "string" || !/^[a-z][a-z0-9_.-]{0,159}$/.test(name)) {
@@ -420,18 +413,26 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
     });
 
     records.set(name, record);
+    const aliases = aliasIndexes.get(resolvedDomain) ?? new Map<string, CapabilityRecord>();
+    // Preserve the original first-registered alias behavior. A raw-name
+    // match within the requested domain still takes precedence.
+    const alias = publicOperationName(record);
+    if (!aliases.has(alias)) aliases.set(alias, record);
+    aliasIndexes.set(resolvedDomain, aliases);
     return { registered: true, name, domain: resolvedDomain };
+  }
+
+  function findRecord(domain: string, name: unknown): CapabilityRecord | undefined {
+    if (typeof name !== "string") return undefined;
+    const direct = records.get(name);
+    return direct?.domain === domain ? direct : aliasIndexes.get(domain)?.get(name);
   }
 
   function getRecord(domain: string, name: string): CapabilityRecord {
     if (!Object.hasOwn(STABLE_CAPABILITY_DOMAINS, domain)) {
       throw new Error(`Bilinmeyen capability domain: ${domain}`);
     }
-    const direct = records.get(name);
-    if (direct?.domain === domain) return direct;
-    const aliased = [...records.values()].find(
-      (record) => record.domain === domain && publicOperationName(record) === name,
-    );
+    const aliased = findRecord(domain, name);
     if (!aliased) {
       const alternatives=suggestCapabilityNames(domain,catalog(domain).operations,name);
       const exactElsewhere=[...records.values()].filter(r=>r.domain!==domain&&publicOperationName(r)===name)
@@ -464,15 +465,26 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
     };
   }
 
+  function invocationMetadata(domain: string, name: unknown) {
+    const record = findRecord(domain, name);
+    return record ? {operation: record.domain + "." + publicOperationName(record), readOnly: record.annotations.readOnly} : null;
+  }
+
   function metricOperation(name:string,domain?:string):string|null {
-    try {
-      const record=domain?getRecord(domain,name):records.get(name);
-      return record?record.domain+"."+publicOperationName(record):null;
-    }catch{return null;}
+    const record = domain ? findRecord(domain, name) : records.get(name);
+    return record ? record.domain + "." + publicOperationName(record) : null;
   }
 
   function describe(domain: string, name: string): Record<string, unknown> {
-    return publicDescriptor(getRecord(domain, name));
+    const record = getRecord(domain, name);
+    let schema = descriptorSchemas.get(record);
+    if (schema === undefined) {
+      schema = serializeInputSchema(record.inputObjectSchema);
+      descriptorSchemas.set(record, schema);
+    }
+    // Retain the immutable serialized descriptor, not a shared mutable
+    // object. Callers get a fresh JSON projection; dispatch uses live Zod.
+    return {...publicSummary(record), domain: record.domain, inputSchema: JSON.parse(schema)};
   }
 
   function directDefinition(domain: string, name: string): GatewayConfig {
@@ -539,6 +551,7 @@ export function createCapabilityRegistry({ inferDomain = inferCapabilityDomain }
     register,
     catalog,
     describe,
+    invocationMetadata,
     metricOperation,
     directDefinition,
     invoke,
@@ -597,6 +610,7 @@ const DIRECT_INPUT_DEFAULTS: Record<string,Record<string,unknown>> = {
   process_wait:{max_chars:8000},
   process_logs:{max_chars:8000,detail:"compact"},
   task_checkpoint:{view:"receipt"},
+  continuation_arm:{view:"receipt"},
   task_read:{view:"context"},
   brain_context:{detail:"compact"},
   brain_search:{detail:"compact"},
@@ -1064,7 +1078,15 @@ export function registerStableCapabilityGateways({
         }catch{/* Unknown qualified query falls back to ranked alternatives. */}
       }
     }
-    const domains=domain?[domain]:[...CAPABILITY_DOMAIN_NAMES];
+    // A high-precision natural-language intent already supplies its routes.
+    // For a multiword query, it cannot be an exact registered operation
+    // identifier. Do not spin up or wait for an unrelated Desktop provider.
+    // Keep exhaustive/ambiguous name matching and explicit domain filters.
+    const routedIntent = !operation && query && /\s/u.test(query.trim())
+      ? explicitCapabilityIntent(query, domain) : undefined;
+    const domains=domain?[domain]:routedIntent
+      ? CAPABILITY_DOMAIN_NAMES.filter(candidate=>routedIntent.routes.some(route=>route.startsWith(candidate+".")))
+      : [...CAPABILITY_DOMAIN_NAMES];
     // Optional desktop failure must not break discovery of local commands.
     const settled=await Promise.allSettled(domains.map(domainCatalog));
     const catalogs=settled.flatMap(r=>r.status==="fulfilled"?[r.value]:[]);
@@ -1087,7 +1109,7 @@ export function registerStableCapabilityGateways({
       const normalizedQuery=query.trim().toLowerCase();
       const exactMatches=candidates.filter(c=>c.operation.name===normalizedQuery||c.domain+"."+c.operation.name===normalizedQuery);
       const taskGuidance=!exactMatches.length
-        ?(explicitCapabilityIntent(query,domain)??(!domain||domain==="files"||domain==="runtime"?capabilityTaskGuidance(query,process.platform):undefined))
+        ?(routedIntent??explicitCapabilityIntent(query,domain)??(!domain||domain==="files"||domain==="runtime"?capabilityTaskGuidance(query,process.platform):undefined))
         :undefined;
       // A qualified or underscored operation name is an exact lookup intent
       // in the compact view. Plain words remain cross-domain intent searches

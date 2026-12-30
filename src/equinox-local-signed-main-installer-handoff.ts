@@ -137,7 +137,6 @@ export async function scheduleEquinoxLocalSignedNativeWindowsInstaller({
   inspectStoredImpl=inspectEquinoxLocalMainNativeStoredRelease,
   readPointerImpl=readEquinoxLocalMainNativePointer,
   verifyPointerImpl=validateTrustedMainInstallPointer,
-  launchHelperImpl=launchDetachedHelper,spawnImpl=spawn,
 }:LaunchInput){
   const target=installation?.target;
   const sha=installation?.sourceSha;

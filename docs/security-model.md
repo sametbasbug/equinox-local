@@ -26,6 +26,7 @@ Filesystem roots are canonicalized and bounded. Selected mode resolves only thro
 - protected credential/application-secret areas when using ad-hoc Full roots;
 - lexical traversal outside the active root;
 - symlinked files/directories where a normal file is required;
+- multiply linked ordinary files for image viewing and outbound file export, including Telegram, because path containment alone cannot establish their exclusive file identity;
 - root replacement or duplicate configured roots;
 - unsupported writable extra roots;
 - oversized reads, transfers, screenshots, archives, or update artifacts; and

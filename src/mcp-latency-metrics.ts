@@ -47,14 +47,20 @@ function createSampler<K extends string>(stages:readonly K[],now:()=>number){
 
 export function createMcpLatencyMetrics(now=()=>Date.now()){
   const execution=createSampler(executionStages,now),http=createSampler(httpStages,now);
+  const turnIdentity=createSampler(["totalMs"] as const,now);
+  const browserIdentityProbe=createSampler(["totalMs"] as const,now);
   return {
     recordExecution:execution.record,
     recordHttp:http.record,
+    recordTurnIdentity:turnIdentity.record,
+    recordBrowserIdentityProbe:browserIdentityProbe.record,
     summarize:(windowMs:number)=>({
       execution:execution.summarize(windowMs),
       privateHttp:http.summarize(windowMs),
+      turnIdentity:turnIdentity.summarize(windowMs),
+      browserIdentityProbe:browserIdentityProbe.summarize(windowMs),
       scope:"Global runtime-local timings only; up to 256 recent completions per path since this runtime started, filtered by the requested window.",
-      caveat:"Execution samples count admitted replay-owned invocations only, not rejected callers or suppressed deliveries. Private HTTP samples count authenticated local 2xx POST responses reaching finish, including protocol-only requests. Not remote connector latency, per-task attribution, or proof of delivery. Existing durable execution duration is unchanged.",
+      caveat:"Execution samples count admitted replay-owned invocations only, not rejected callers or suppressed deliveries. Private HTTP samples count authenticated local 2xx POST responses reaching finish, including protocol-only requests. Turn identity samples measure MCP-associated budget identity resolution; Browser identity probe samples measure just the parallel bridge observations when needed. These stages overlap handler time and exclude background polling. Not remote connector latency, per-task attribution, or proof of delivery. Existing durable execution duration is unchanged.",
     }),
   };
 }

@@ -50,14 +50,13 @@ type RegistrarDependencies = {
   agentControl: {assertMutationAllowed: (name: string) => void};
   noteManagedAgentCommand: () => unknown | Promise<unknown>;
   mcpToolReplayGuard: ReplayGuard;
-  getToolMutationScopes: (name: string, config: ToolConfig, options: RegistrationOptions, projectAware: boolean) => unknown;
+  getToolMutationScopes: (config: ToolConfig, options: RegistrationOptions, projectAware: boolean) => unknown;
   getMutationLockPlan: (scopes: unknown, context: unknown,input?:unknown) => unknown;
   withMutationLockPlan: (plan: unknown, invoke: () => unknown | Promise<unknown>) => unknown | Promise<unknown>;
   projectContextStorage: {run: (context: unknown, invoke: () => unknown | Promise<unknown>) => unknown | Promise<unknown>};
   defaultProject: string;
   projectIdSchema: unknown;
   resolveProjectContext: (project: unknown) => Promise<unknown>;
-  z: {string: () => unknown};
   extractTextContent: (result: unknown) => string;
   authorizeMcpInvocation?:(requestId:string|null,name:string,input:unknown,readOnly:boolean)=>Promise<void>;
   onInvocation?: (metric:InvocationMetric)=>unknown;
@@ -95,7 +94,6 @@ type McpBoundaryOptions = {
 };
 type RegisterBoundaryOptions = {
   name: string;
-  config: ToolConfig;
   inputSchema: Record<string, unknown>;
   registeredConfig: ToolConfig;
   options: RegistrationOptions;
@@ -391,7 +389,6 @@ export function createEquinoxLocalToolRegistrar({
   defaultProject,
   projectIdSchema,
   resolveProjectContext,
-  z,
   extractTextContent,
   authorizeMcpInvocation,
   onInvocation,
@@ -415,7 +412,6 @@ export function createEquinoxLocalToolRegistrar({
 
   const registerBoundary = ({
     name,
-    config,
     inputSchema,
     registeredConfig,
     options,
@@ -450,9 +446,40 @@ export function createEquinoxLocalToolRegistrar({
     return registration;
   };
 
+  // Both registration forms enter the same authorization/replay/receipt
+  // boundary. Only their local dispatch adapters differ (text/project locking
+  // versus raw multimodal/domain-owned admission).
+  function wrapRegisteredInvocation(
+    name: string,
+    config: ToolConfig,
+    handler: InvocationHandler,
+    options: RegistrationOptions,
+    beforeHandler: GuardedOptions["beforeHandler"],
+  ): InvocationHandler {
+    const exposeToMcp = options.mcpExposed ?? false;
+    const guardedHandler = createGuardedInvocation({
+      name, config, handler, options, exposeToMcp, beforeHandler,
+      errorResult, runtimeRestartGuardError, agentControl, noteManagedAgentCommand,
+    });
+    return wrapAtMcpBoundary({
+      name,
+      readOnly:config.annotations?.readOnlyHint===true,
+      exposeToMcp,
+      handler: guardedHandler,
+      mcpToolReplayGuard,
+      authorizeMcpInvocation,
+      errorResult,
+      onInvocation,
+      onInvocationTiming,
+      onInvocationStart,
+      resolveMetricOperation,
+      resolveReplayReadOnly,
+      hasOutputSchema:Boolean(config.outputSchema),
+    });
+  }
+
   function registerTextTool(name: string, config: ToolConfig, handler: InvocationHandler, options: RegistrationOptions = {}) {
     const projectAware = options.projectAware ?? true;
-    const exposeToMcp = options.mcpExposed ?? false;
     const projectSchema = options.projectSchema ?? projectIdSchema;
     const resolveContext = options.resolveContext ?? resolveProjectContext;
     const inputSchema = projectAware
@@ -462,28 +489,14 @@ export function createEquinoxLocalToolRegistrar({
         }
       : (config.inputSchema ?? {});
     const mutationScopes = getToolMutationScopes(
-      name,
       config,
       options,
       projectAware,
     );
-    const registeredConfig: ToolConfig = {
-      ...config,
-      inputSchema,
-      ...(config.outputSchema?{outputSchema:config.outputSchema}:{}),
-    };
+    const registeredConfig: ToolConfig = {...config, inputSchema};
 
-    const guardedHandler = createGuardedInvocation({
-      name,
-      config: registeredConfig,
-      handler,
-      options,
-      exposeToMcp,
-      errorResult,
-      runtimeRestartGuardError,
-      agentControl,
-      noteManagedAgentCommand,
-      beforeHandler: async (args, targetHandler) => {
+    const wrappedHandler = wrapRegisteredInvocation(name, registeredConfig, handler, options,
+      async (args, targetHandler) => {
         const executeHandler = async (forwardedArgs: unknown[]) => {
           // A queued action may have been admitted before the user pressed
           // Emergency Stop. Recheck the actual user state at dispatch.
@@ -536,26 +549,10 @@ export function createEquinoxLocalToolRegistrar({
           return errorResult(error);
         }
       },
-    });
-    const wrappedHandler = wrapAtMcpBoundary({
-      name,
-      readOnly:config.annotations?.readOnlyHint===true,
-      exposeToMcp,
-      handler: guardedHandler,
-      mcpToolReplayGuard,
-      authorizeMcpInvocation,
-      errorResult,
-      onInvocation,
-      onInvocationTiming,
-      onInvocationStart,
-      resolveMetricOperation,
-      resolveReplayReadOnly,
-      hasOutputSchema:Boolean(registeredConfig.outputSchema),
-    });
+    );
 
     return registerBoundary({
       name,
-      config,
       inputSchema,
       registeredConfig,
       options,
@@ -564,45 +561,19 @@ export function createEquinoxLocalToolRegistrar({
   }
 
   function registerRawTool(name: string, config: ToolConfig, handler: InvocationHandler, options: RegistrationOptions = {}) {
-    const exposeToMcp = options.mcpExposed ?? false;
     const inputSchema = config.inputSchema ?? {};
-    const guardedHandler = createGuardedInvocation({
-      name,
-      config,
-      handler,
-      options,
-      exposeToMcp,
-      errorResult,
-      runtimeRestartGuardError,
-      agentControl,
-      noteManagedAgentCommand,
-      beforeHandler: async (args, targetHandler) => {
+    const wrappedHandler = wrapRegisteredInvocation(name, config, handler, options,
+      async (args, targetHandler) => {
         try {
           return await targetHandler(...args);
         } catch (error) {
           return errorResult(error);
         }
       },
-    });
-    const wrappedHandler = wrapAtMcpBoundary({
-      name,
-      readOnly:config.annotations?.readOnlyHint===true,
-      exposeToMcp,
-      handler: guardedHandler,
-      mcpToolReplayGuard,
-      authorizeMcpInvocation,
-      errorResult,
-      onInvocation,
-      onInvocationTiming,
-      onInvocationStart,
-      resolveMetricOperation,
-      resolveReplayReadOnly,
-      hasOutputSchema:Boolean(config.outputSchema),
-    });
+    );
 
     return registerBoundary({
       name,
-      config,
       inputSchema,
       registeredConfig: config,
       options,

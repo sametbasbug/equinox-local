@@ -227,6 +227,11 @@ export async function searchProject(input:unknown,options:SearchOptions){
     if(shouldStop())return;
     const value=utf8Text(data);
     if(value===null){skipped.nonText++;return;}
+    // A case-sensitive single-line literal absent from the entire validated
+    // string cannot match any line. Avoid allocating thousands of line
+    // objects for the common nonmatching file, after all admission checks.
+    // Case-insensitive search keeps per-line Unicode case folding unchanged.
+    if(args.case_sensitive&&!value.includes(query))return;
     const lines=value.split(/\r?\n/u);
     const matches:number[]=[];
     const start=cursor?.path===relative?cursor.line:0;

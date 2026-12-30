@@ -1,5 +1,6 @@
 import path from "node:path";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
+import { isPathInside } from "./worktree-utils.js";
 const BLOCKED_FILENAMES = new Set([
     ".git",
     ".npmrc",
@@ -146,4 +147,20 @@ export function createProtectedAgentPathChecker(homeDir, { platform = process.pl
             return true;
         return protectedRoots.some((root) => isInsideComparisonRoot(root, absolutePath, platform, pathApi) || (includeAncestors && isInsideComparisonRoot(absolutePath, root, platform, pathApi)));
     };
+}
+// Callers must already have resolved and screened the candidate itself. One
+// accessible configured root is sufficient; unavailable or malformed root
+// entries must never broaden ordinary Selected Agent Access containment.
+export async function isInsideConfiguredAgentRoots(target, ids, resolveRoot) {
+    if (!path.isAbsolute(target) || !resolveRoot)
+        return false;
+    for (const id of ids ?? []) {
+        try {
+            const { rootRealPath } = await resolveRoot(id);
+            if (typeof rootRealPath === "string" && path.isAbsolute(rootRealPath) && isPathInside(rootRealPath, target))
+                return true;
+        }
+        catch { /* Unavailable configured roots do not broaden access. */ }
+    }
+    return false;
 }

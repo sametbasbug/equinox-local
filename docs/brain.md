@@ -81,3 +81,5 @@ In **Control Center → Equinox Brain → Proactive Memory**, select English or 
 Equinox Local does not edit account or project instructions for you.
 
 ChatGPT Web does not expose the CLI harness lifecycle hooks or a way to inject an invisible system context. Equinox Local's Assistant and Your Browser refresh prepares the local index only, and context retrieval is through an explicit tool call in either client or the native review UI. This also means automatic recall cannot be guaranteed by the plugin alone.
+
+The optional engine checks the current Python interpreter and pinned archive for each actual invocation. Preparing access, changing preferences, and opening the local web view do not run a separate duplicate engine preparation before the invoked operation. Engine diagnostics reuse the version from one fresh interpreter probe; they still verify the archive independently. No prior integrity verification or access authorization is reused across invocations.

@@ -58,39 +58,55 @@ export async function inspectProjectContext({project,cwd,instructionBudget,safeR
   if(relative===".."||relative.startsWith(".."+path.sep)||path.isAbsolute(relative)) throw new Error("Project context cwd is outside the project.");
   // Only a fixed set of ordinary project metadata files may be read. Reject
   // symlinked metadata, including aliases to sensitive files within the root.
-  const metadata=async (name:string,maxBytes:number)=>{
+  type Metadata={status:string;present?:true;data?:string};
+  const metadata=async (name:string,maxBytes:number):Promise<Metadata>=>{
     const requested=path.join(root,name);
+    let present: true|undefined;
+    let observed=false;
     try{
       const stat=await fs.lstat(requested);
-      if(!stat.isFile()||stat.isSymbolicLink()) return {status:"not_normal" as const};
+      observed=true;
+      if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.ino===0) return {status:"not_normal"};
       const resolved=await safeResolve(name);
-      if(path.relative(requested,resolved)!=="") return {status:"not_normal" as const};
-      if(maxBytes===0) return {status:"present" as const};
-      const {data}=await readBoundedNormalFile(resolved,{maxBytes,encoding:"utf8",label:"Project metadata"});
-      if (name.endsWith("AGENTS.md") && /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(data)) return {status:"invalid_text" as const};
-      return {status:"read" as const,data};
+      if(path.relative(requested,resolved)!=="") return {status:"not_normal"};
+      present=true;
+      if(maxBytes===0) return {status:"present",present};
+      // Bind the descriptor read to the already authorized inode. Reject
+      // torn metadata, substituted paths and hardlinks, just as excerpts do.
+      const {data:bytes}=await readBoundedNormalFile(resolved,{maxBytes,label:"Project metadata",requireSingleLink:true,requireStable:true,expectedStat:stat});
+      let data:string;
+      try{data=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);}
+      catch{return {status:"invalid_text",present};}
+      if (name.endsWith("AGENTS.md") && /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(data)) return {status:"invalid_text",present};
+      return {status:"read",data,present};
     }catch(error){
       const code=errorCode(error);
-      return {status:code==="ENOENT"?"missing":code===SAFE_FILE_ERROR_CODES.tooLarge?"too_large":"unavailable"};
+      // Only an initially absent file can be absent from the instruction
+      // list. Disappearance during guarded resolution/read is unavailable.
+      return {status:code==="ENOENT"&&!observed?"missing":code===SAFE_FILE_ERROR_CODES.tooLarge?"too_large":"unavailable",...(present?{present}:{})};
     }
   };
-  const dirs=["."];
-  let current="";
-  for(const part of relative.split(path.sep).filter(Boolean)){current=path.join(current,part);dirs.push(current);}
-  // Report omission instead of silently treating a partial instruction set as complete.
-  const instructionTraversalIncomplete=dirs.length>16;
-  const instructionDirs=instructionTraversalIncomplete?[dirs[0]!,...dirs.slice(-15)]:dirs;
-  const instructions:Array<{path:string;status:string;content?:string}>=[];
-  let remaining=instructionBudget;
-  for(const dir of instructionDirs){
-    const name=path.join(dir,"AGENTS.md");
-    const result=await metadata(name,remaining);
-    if(result.status==="missing")continue;
-    if(result.status==="read"&&typeof result.data==="string"){
-      remaining-=Buffer.byteLength(result.data,"utf8");
-      instructions.push({path:name,status:"read",content:result.data});
-    }else instructions.push({path:name,status:result.status==="present"?(instructionBudget===0?"not_requested":"budget_exhausted"):result.status});
-  }
+  // Depth/order and the shared instruction byte budget remain serial.
+  // Independent repository metadata can be inspected during this traversal.
+  const readInstructions=async()=>{
+    const dirs=["."];
+    let current="";
+    for(const part of relative.split(path.sep).filter(Boolean)){current=path.join(current,part);dirs.push(current);}
+    const instructionTraversalIncomplete=dirs.length>16;
+    const instructionDirs=instructionTraversalIncomplete?[dirs[0]!,...dirs.slice(-15)]:dirs;
+    const instructions:Array<{path:string;status:string;content?:string}>=[];
+    let remaining=instructionBudget;
+    for(const dir of instructionDirs){
+      const name=path.join(dir,"AGENTS.md");
+      const result=await metadata(name,remaining);
+      if(result.status==="missing")continue;
+      if(result.status==="read"&&typeof result.data==="string"){
+        remaining-=Buffer.byteLength(result.data,"utf8");
+        instructions.push({path:name,status:"read",content:result.data});
+      }else instructions.push({path:name,status:result.status==="present"?(instructionBudget===0?"not_requested":"budget_exhausted"):result.status});
+    }
+    return {instructions,instructionTraversalIncomplete};
+  };
   const git=async()=>{
     if(project.kind!=="git")return {status:"not_git"};
     try{
@@ -105,8 +121,11 @@ export async function inspectProjectContext({project,cwd,instructionBudget,safeR
     }catch{return {status:"unavailable",reason:"Git inspection failed, timed out or exceeded its bounded output."};}
   };
   const manifests=async()=>{
-    const files=(await Promise.all(MANIFESTS.map(async name=>({name,result:await metadata(name,0)})))).filter(x=>x.result.status==="present").map(x=>x.name);
-    const result=await metadata("package.json",512*1024);
+    // package.json is also in the manifest inventory. Read/validate it
+    // once; keep presence even if its content is invalid or over budget.
+    const entries=await Promise.all(MANIFESTS.map(async name=>({name,result:await metadata(name,name==="package.json"?512*1024:0)})));
+    const files=entries.filter(x=>x.result.present===true).map(x=>x.name);
+    const result=entries.find(x=>x.name==="package.json")!.result;
     if(result.status!=="read"||typeof result.data!=="string")return {files,packageStatus:result.status};
     try{
       const value=JSON.parse(result.data);
@@ -117,7 +136,12 @@ export async function inspectProjectContext({project,cwd,instructionBudget,safeR
         scripts:scripts.slice(0,20).map(([name,command])=>({name,command:String(command).slice(0,400),truncated:String(command).length>400})),scriptsOmitted:Math.max(0,scripts.length-20)};
     }catch{return {files,packageStatus:"invalid"};}
   };
-  const [gitStatus,manifestInfo,memory,related]=await Promise.all([git(),manifests(),brain?brain().catch(()=>({status:"unavailable"})):Promise.resolve(undefined),relatedFolders?relatedFolders().catch(()=>({status:"unavailable"})):Promise.resolve(undefined)]);
+  const optional=(callback:Options["brain"])=>callback
+    ? Promise.resolve().then(callback).catch(()=>({status:"unavailable"}))
+    : Promise.resolve(undefined);
+  const [{instructions,instructionTraversalIncomplete},gitStatus,manifestInfo,memory,related]=await Promise.all([
+    readInstructions(),git(),manifests(),optional(brain),optional(relatedFolders),
+  ]);
   return {project:{id:project.id,name:project.name,root,kind:project.kind,cwd:relative||"."},git:gitStatus,manifests:manifestInfo,instructions,instructionTraversalIncomplete,
     instructionsComplete:instructionBudget>0&&!instructionTraversalIncomplete&&instructions.every(item=>item.status==="read"),
     ...(instructionBudget===0?{instructionContentRequested:false}:{}),

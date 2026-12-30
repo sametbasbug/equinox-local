@@ -168,7 +168,7 @@ import { createEquinoxLocalSignedMainNativeNotice } from "./equinox-local-update
 import {
   configureManagedTunnel,
   getManagedOnboardingStatus,
-  recordManagedAgentCommand,
+  createManagedAgentCommandRecorder,
 } from "./equinox-local-onboarding.js";
 import {
   registerRestartRuntimeTool,
@@ -278,7 +278,6 @@ const PROJECT_ID_SCHEMA = PROJECT_ID_VALUE_SCHEMA
 const projectContextStorage =
   new AsyncLocalStorage<ProjectContext>();
 
-const MAX_FILE_BYTES = 512 * 1024;
 const MAX_OUTPUT_CHARS = 1_000_000;
 
 const IGNORED_DIRECTORIES = new Set([
@@ -776,13 +775,14 @@ const getCombinedUpdateStatus = async () => Object.freeze({
     : Object.freeze(sourceMainDiscovery?.snapshot()??{checkSupported:false,mode:"external-installer-required",state:"unsupported",applyAvailable:false}),
 });
 
+const recordFirstAgentCommand = createManagedAgentCommandRecorder({
+  installation: equinoxLocalInstallation,
+  homeDir: runtimeHomeDir,
+  supervisorMode: process.env.EQUINOX_LOCAL_SUPERVISOR_MODE || null,
+});
 async function noteManagedAgentCommand() {
   try {
-    await recordManagedAgentCommand({
-      installation: equinoxLocalInstallation,
-      homeDir: runtimeHomeDir,
-      supervisorMode: process.env.EQUINOX_LOCAL_SUPERVISOR_MODE || null,
-    });
+    await recordFirstAgentCommand();
   } catch (error:RuntimeBoundary) {
     console.error(`[Equinox Local] First-agent-command milestone could not be recorded: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -936,6 +936,9 @@ function beginLiveInvocation(entry:{tool:string;operation:string}){
   return ()=>{liveInvocations.delete(id);};
 }
 
+const MCP_GATEWAY_DOMAINS: Readonly<Record<string,string>> = Object.freeze({
+  runtime_call:"runtime", files_call:"files", browser_call:"browser", integrations_call:"integrations",
+});
 const toolRegistrar:RuntimeBoundary = createEquinoxLocalToolRegistrar({
   server:server as RuntimeBoundary,
   capabilityRegistry,
@@ -951,24 +954,20 @@ const toolRegistrar:RuntimeBoundary = createEquinoxLocalToolRegistrar({
   defaultProject: DEFAULT_PROJECT,
   projectIdSchema: PROJECT_ID_SCHEMA,
   resolveProjectContext,
-  z,
   extractTextContent,
   resolveMetricOperation: (name:string,input:RuntimeBoundary) => {
-    const domains:Record<string,string>={runtime_call:"runtime",files_call:"files",browser_call:"browser",integrations_call:"integrations"};
-    if(!Object.hasOwn(domains,name))return capabilityRegistry.metricOperation(name)??name;
+    if(!Object.hasOwn(MCP_GATEWAY_DOMAINS,name))return capabilityRegistry.metricOperation(name)??name;
     const operation=input?.operation;
     if(typeof operation!=="string"||operation.length>160)return name;
     // Canonical known operation only; no schema serialization or caller data.
-    return capabilityRegistry.metricOperation(operation,domains[name])??name;
+    return capabilityRegistry.metricOperation(operation,MCP_GATEWAY_DOMAINS[name])??name;
   },
   resolveReplayReadOnly: (name:string,input:RuntimeBoundary) => {
     // Only the catalog status operation is declared read-only. Do not infer
     // that arbitrary desktop bridge tools are safe to replay.
     if(name==="desktop_call")return input?.operation==="status";
-    const domains:Record<string,string>={runtime_call:"runtime",files_call:"files",browser_call:"browser",integrations_call:"integrations"};
-    if(!Object.hasOwn(domains,name)||typeof input?.operation!=="string")return false;
-    try{return capabilityRegistry.directDefinition(domains[name],input.operation).annotations?.readOnlyHint===true;}
-    catch{return false;}
+    if(!Object.hasOwn(MCP_GATEWAY_DOMAINS,name))return false;
+    return capabilityRegistry.invocationMetadata(MCP_GATEWAY_DOMAINS[name],input?.operation)?.readOnly===true;
   },
   authorizeMcpInvocation:authorizeAgentInvocation,
   onInvocationStart: beginLiveInvocation,
@@ -1045,13 +1044,12 @@ async function authorizeAgentInvocation(requestId:string|null,name:string,input:
     if(!requestId)return;
     // Reference parity: reviewer is an advisory role, not a shell sandbox.
     // Gate the resolved gateway operation rather than the gateway itself.
-    const domains:Record<string,string>={runtime_call:"runtime",files_call:"files",browser_call:"browser",integrations_call:"integrations"};
     let operation=name,args=input;
-    if(Object.hasOwn(domains,name)){
-      const domain=domains[name]!;
-      const resolved=capabilityRegistry.metricOperation(input?.operation,domain);
-      operation=resolved??name;args=input?.arguments;
-      try{readOnly=capabilityRegistry.describe(domain,input?.operation)?.readOnly===true;}catch{readOnly=false;}
+    if(Object.hasOwn(MCP_GATEWAY_DOMAINS,name)){
+      const metadata=capabilityRegistry.invocationMetadata(MCP_GATEWAY_DOMAINS[name],input?.operation);
+      operation=metadata?.operation??name;
+      args=input?.arguments;
+      readOnly=metadata?.readOnly===true;
     }
     const localName=operation.replace(/^runtime\./u,"");
     // Reviewer-permitted operations need no correlation delay, regardless
@@ -1078,7 +1076,6 @@ async function authorizeAgentInvocation(requestId:string|null,name:string,input:
   }
 
 function getToolMutationScopes(
-  name:RuntimeBoundary,
   config:RuntimeBoundary,
   options:RuntimeBoundary,
   projectAware:RuntimeBoundary,
@@ -1393,164 +1390,6 @@ async function runGitWithCode(
   }
 }
 
-async function resolveGhBinary() {
-  if(platform==="win32"){
-    // Use the installed CLI on the user's ordinary executable search path.
-    // The spawn call receives argv, never a shell command.
-    return "gh.exe";
-  }
-  const candidates = [
-    "/opt/homebrew/bin/gh",
-    "/usr/local/bin/gh",
-    "/usr/bin/gh",
-  ];
-
-  for (const candidate of candidates) {
-    try {
-      await fs.access(candidate);
-      return candidate;
-    } catch {
-      // Sıradaki bilinen yolu dene.
-    }
-  }
-
-  throw new Error(
-    "GitHub CLI bulunamadı. Önce Homebrew ile 'brew install gh' çalıştır.",
-  );
-}
-
-async function runGhWithCode(
-  args:RuntimeBoundary,
-  input = "",
-  timeoutMs = 120_000,
-) {
-  const ghBinary =
-    await resolveGhBinary();
-
-  const { spawn } =
-    await import("node:child_process");
-
-  return new Promise<RuntimeBoundary>((resolve, reject) => {
-    const child = spawn(
-      ghBinary,
-      args,
-      {
-        cwd: getActiveProjectRoot(),
-        env: {
-          ...process.env,
-          ...(platform==="win32"?{}:{PATH:"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}),
-          GH_PROMPT_DISABLED: "1",
-          GH_NO_UPDATE_NOTIFIER: "1",
-          NO_COLOR: "1",
-          CLICOLOR: "0",
-        },
-        stdio: [
-          "pipe",
-          "pipe",
-          "pipe",
-        ],
-      },
-    );
-
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    let outputTooLarge = false;
-    let outputBytes = 0;
-    let timer:ReturnType<typeof setTimeout>|undefined;
-
-    const finishWithError = (error:RuntimeBoundary) => {
-      if (settled) {
-        return;
-      }
-
-      settled = true;
-      clearTimeout(timer);
-      reject(error);
-    };
-
-    const appendOutput = (
-      current:RuntimeBoundary,
-      chunk:RuntimeBoundary,
-    ) => {
-      if (outputTooLarge) return current;
-      outputBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), "utf8");
-      if (outputBytes > 2 * 1024 * 1024) {
-        outputTooLarge = true;
-        child.kill("SIGKILL");
-        return current;
-      }
-      return current + chunk.toString("utf8");
-    };
-
-    child.stdout.on(
-      "data",
-      (chunk) => {
-        stdout = appendOutput(
-          stdout,
-          chunk,
-        );
-      },
-    );
-
-    child.stderr.on(
-      "data",
-      (chunk) => {
-        stderr = appendOutput(
-          stderr,
-          chunk,
-        );
-      },
-    );
-
-    child.on(
-      "error",
-      finishWithError,
-    );
-
-    timer = setTimeout(() => {
-      child.kill("SIGKILL");
-
-      finishWithError(
-        new Error(
-          "GitHub CLI işlemi zaman aşımına uğradı.",
-        ),
-      );
-    }, timeoutMs);
-
-    child.on("close", (code) => {
-      if (settled) {
-        return;
-      }
-
-      settled = true;
-      clearTimeout(timer);
-
-      if (outputTooLarge) {
-        reject(
-          new Error(
-            "GitHub CLI çıktısı güvenlik sınırını aştı.",
-          ),
-        );
-        return;
-      }
-
-      resolve({
-        code: code ?? 1,
-        stdout,
-        stderr,
-      });
-    });
-
-    child.stdin.on(
-      "error",
-      () => {},
-    );
-
-    child.stdin.end(input);
-  });
-}
-
 registerTerminalTools({
   registerTextTool,
   z,
@@ -1840,9 +1679,14 @@ async function resolveTurnBudgetIdentity(requestId:string|null=null) {
   // timeout windows. Preserve the original target order, uncertainty and
   // pin precedence; neither reply alone may establish global uniqueness.
   const contexts=["agent","user"].filter(context=>snapshot?.contexts?.[context]?.ready);
+  const probeStarted = performance.now();
   const observations=await Promise.allSettled(contexts.map(context=>equinoxBrowserBridge.call("turn_budget.identity.resolve", {}, {
     context,timeoutMs:1_500,
   })));
+  if (contexts.length && invocationMetricContext.getStore()) {
+    try { mcpLatencyMetrics.recordBrowserIdentityProbe({totalMs:Math.max(0,performance.now()-probeStarted)}); }
+    catch {/* Timing must not alter identity resolution. */}
+  }
   for(const [index,observation] of observations.entries()){
     const browserContext=contexts[index]!;
     if(observation.status==="rejected"){
@@ -1890,7 +1734,17 @@ async function resolveTurnBudgetIdentity(requestId:string|null=null) {
 }
 const turnBudgetController:RuntimeBoundary = createTurnBudgetController({
   getRequestId:()=>invocationMetricContext.getStore()?.providerRequestId??null,
-  resolveTurnIdentity: resolveTurnBudgetIdentity,
+  resolveTurnIdentity: async (requestId:string|null) => {
+    const started = performance.now();
+    const measured = Boolean(invocationMetricContext.getStore());
+    try { return await resolveTurnBudgetIdentity(requestId); }
+    finally {
+      if (measured) {
+        try { mcpLatencyMetrics.recordTurnIdentity({totalMs:Math.max(0,performance.now()-started)}); }
+        catch {/* Timing must not alter identity resolution. */}
+      }
+    }
+  },
 });
 await turnBudgetController.initialize();
 async function listProjectWorktrees(projectId:RuntimeBoundary) {

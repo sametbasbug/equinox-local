@@ -1,7 +1,5 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import type { Socket } from "node:net";
-import type { EventEmitter } from "node:events";
-type Tail={value:string;droppedChars:number;head?:string};
+type Tail={value:RetainedText;droppedChars:number;head?:string};
 type PreviewMode="head_tail"|"head"|"tail";
 type OutputArchive={fd:number;directory:string;chars:number};
 type Waiter={resolve:()=>void;timer:ReturnType<typeof setTimeout>};
@@ -20,7 +18,7 @@ type Session={
  command:string;args:string[];purpose:string;expectedPorts:number[];pid:number|null;
  child:ChildProcess;ownedSet:OwnerSet|null;running:boolean;createdAt:number;startedAt:number;
  lastActivityAt:number;exitedAt:number|null;exitCode:number|null;signal:string|null;
- spawnError:string|null;buffer:string;baseCursor:number;totalCursor:number;droppedChars:number;
+ spawnError:string|null;buffer:RetainedText;baseCursor:number;totalCursor:number;droppedChars:number;
  stdoutState:Tail;stderrState:Tail;bufferDropNotified:boolean;stopRequested:boolean;
  head:string;lastStream?:string;archive?:OutputArchive;archiveUnavailable?:boolean;stdoutHash:Hash;stderrHash:Hash;
  waiters:Set<Waiter>;exitPromise:Promise<void>|null;resolveExit:(()=>void)|null;
@@ -50,6 +48,7 @@ type LsofRow={pid:number|null;command:string;endpoint:string};
 
 import { randomUUID,createHash,type Hash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
+import { RetainedText, stripOutputAnsi as stripAnsi } from "./equinox-local-output-buffer.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -70,16 +69,6 @@ const MAX_PREVIEW_HEAD_CHARS=500_000;
 // UTF-16LE makes positions identical to the existing JavaScript cursor.
 const DEFAULT_MAX_ARCHIVE_CHARS=32*1024*1024;
 const DEFAULT_MAX_TOTAL_ARCHIVE_CHARS=128*1024*1024;
-
-function stripAnsi(value:string):string {
-  return value
-    .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/gu, "")
-    .replace(/\u001bP.*?\u001b\\/gsu, "")
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
-    .replace(/\u001b[@-_]/gu, "")
-    .replace(/\r\n/gu, "\n")
-    .replace(/\r/gu, "\n");
-}
 
 function toIso(value:number|null|undefined):string|null {
   return value === null || value === undefined
@@ -139,24 +128,28 @@ function normalizeChunk(stream:string,chunk:unknown):string {
 
 function appendBoundedTail(state:Tail,text:string,maxChars:number):void {
   if (!text) return;
-  const combined = state.value + text;
-  if(combined.length>maxChars&&state.droppedChars===0)
-    state.head=combined.slice(0,MAX_PREVIEW_HEAD_CHARS);
-  if (combined.length <= maxChars) {
-    state.value = combined;
-    return;
-  }
-  const overflow = combined.length - maxChars;
-  state.value = combined.slice(overflow);
-  state.droppedChars += overflow;
+  if(state.value.length+text.length>maxChars&&state.droppedChars===0)
+    state.head=state.value.prefixWith(text,MAX_PREVIEW_HEAD_CHARS);
+  state.droppedChars+=state.value.append(text,maxChars).overflow;
 }
 
-export function previewOutput(value:string,maxChars:number,mode:PreviewMode="head_tail",head="",priorChars=0){
+type SliceableText={length:number;slice:(start?:number,end?:number)=>string};
+export function previewOutput(value:SliceableText,maxChars:number,mode:PreviewMode="head_tail",head="",priorChars=0){
   const total=priorChars+value.length;
+  // If the saved head covers all evicted content, expose a virtual joined
+  // view and copy only the requested range (including before-tail bytes).
   if(priorChars>0&&head.length>=priorChars){
-    value=head.slice(0,priorChars)+value;priorChars=0;
+    const tail=value,prefix=head.slice(0,priorChars),length=total;
+    value={length,slice:(start=0,end=length)=>{
+      start=start<0?Math.max(0,length+start):Math.min(length,start);
+      end=end<0?Math.max(0,length+end):Math.min(length,end);
+      if(end<=start)return "";
+      return (start<prefix.length?prefix.slice(start,Math.min(end,prefix.length)):"")+
+        (end>prefix.length?tail.slice(Math.max(0,start-prefix.length),end-prefix.length):"");
+    }};
+    priorChars=0;
   }
-  if(priorChars===0&&total<=maxChars)return {value,omittedChars:0};
+  if(priorChars===0&&total<=maxChars)return {value:value.slice(),omittedChars:0};
   if(mode==="tail")return {value:value.slice(-maxChars),omittedChars:total-Math.min(maxChars,value.length)};
   const beginning=priorChars?head:value;
   if(mode==="head"){
@@ -170,7 +163,7 @@ export function previewOutput(value:string,maxChars:number,mode:PreviewMode="hea
     omittedChars:total-first.length-tail.length};
 }
 
-function boundedSnapshot(value:string,droppedChars:number,maxChars:number,stripAnsiCodes:boolean,mode:PreviewMode,head="") {
+function boundedSnapshot(value:SliceableText,droppedChars:number,maxChars:number,stripAnsiCodes:boolean,mode:PreviewMode,head="") {
   const preview=previewOutput(value,maxChars,mode,head,droppedChars);
   return {
     value:stripAnsiCodes?stripAnsi(preview.value):preview.value,
@@ -282,7 +275,8 @@ export function createProcessManager({
     if (typeof onEvent !== "function") {
       return;
     }
-    void Promise.resolve(onEvent(event)).catch(() => {});
+    try{void Promise.resolve(onEvent(event)).catch(() => {});}
+    catch{/* Observation hooks do not own process/session delivery. */}
   };
 
   const disposeArchive=(session:Session)=>{
@@ -398,15 +392,14 @@ export function createProcessManager({
       maxBufferChars,
     );
     (stream==="stderr"?session.stderrHash:session.stdoutHash).update(rawText,"utf16le");
-    session.buffer += text;
+    if(session.baseCursor===0&&session.buffer.length+text.length>maxBufferChars)
+      session.head=session.buffer.prefixWith(text,MAX_PREVIEW_HEAD_CHARS);
+    const {overflow,evicted}=session.buffer.append(text,maxBufferChars,!session.archiveUnavailable);
     session.totalCursor += text.length;
     session.lastActivityAt = now();
 
-    if (session.buffer.length > maxBufferChars) {
-      const overflow = session.buffer.length - maxBufferChars;
-      if(session.baseCursor===0)session.head=session.buffer.slice(0,MAX_PREVIEW_HEAD_CHARS);
-      spillOutput(session,session.buffer.slice(0,overflow));
-      session.buffer = session.buffer.slice(overflow);
+    if (overflow > 0) {
+      spillOutput(session,evicted);
       session.baseCursor += overflow;
       session.droppedChars = session.baseCursor-(session.archive?.chars??0);
       if (session.droppedChars>0&&!session.bufferDropNotified) {
@@ -698,14 +691,14 @@ export function createProcessManager({
       exitCode: null,
       signal: null,
       spawnError: null,
-      buffer: "",
+      buffer: new RetainedText(),
       head:"",
       stdoutHash:createHash("sha256"),stderrHash:createHash("sha256"),
       baseCursor: 0,
       totalCursor: 0,
       droppedChars: 0,
-      stdoutState: { value: "", droppedChars: 0 },
-      stderrState: { value: "", droppedChars: 0 },
+      stdoutState: { value: new RetainedText(), droppedChars: 0 },
+      stderrState: { value: new RetainedText(), droppedChars: 0 },
       bufferDropNotified: false,
       stopRequested: false,
       waiters: new Set<Waiter>(),
@@ -918,7 +911,9 @@ export function createProcessManager({
         const extendedEnd=newline<0&&!final?raw.length:end;
         const source=raw.slice(offset,extendedEnd);
         const line=stripAnsiCodes?stripAnsi(source):source;
-        const consumed=stripAnsiCodes?stripAnsi(raw.slice(offset,end)).length:end-offset;
+        // Only a long line spanning a page needs a separately normalized
+        // consumed prefix. Ordinary complete lines already have that text.
+        const consumed=stripAnsiCodes?(extendedEnd===end?line.length:stripAnsi(raw.slice(offset,end)).length):end-offset;
         const match=line.indexOf(query);
         if(match>=0&&match<consumed){
           const cap=Math.min(1000,remaining);
@@ -974,8 +969,8 @@ export function createProcessManager({
         removedOmittedChars:oldPreview.omittedChars,addedOmittedChars:newPreview.omittedChars};
     };
     return {available:true,baselineProcessId,baselineExitCode:baseline.exitCode,exitCode:current.exitCode,
-      stdout:span(baseline.stdoutState.value,current.stdoutState.value),
-      stderr:span(baseline.stderrState.value,current.stderrState.value)};
+      stdout:span(baseline.stdoutState.value.slice(),current.stdoutState.value.slice()),
+      stderr:span(baseline.stderrState.value.slice(),current.stderrState.value.slice())};
   };
 
   const snapshotOutput = ({

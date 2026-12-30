@@ -17,10 +17,10 @@ type TaskSnapshot = {
   mode?: "snapshot" | "delta";
   expected_revision?: number;
 };
-type TaskCheckpoint = TaskSnapshot & { taskId: string | undefined };
+type TaskCheckpoint = TaskSnapshot & { taskId: string | undefined;requireRemainingWork?:boolean };
 type TaskIdentity = { taskId: string };
 type TaskListing = { status?: TaskStatus; limit: number };
-type ArmInput = { task_id: TaskId; ttl_minutes: number; chat_context?: "agent" | "user" | "native" | undefined };
+type ArmInput = { task_id: TaskId; ttl_minutes: number; view?:ReceiptTaskView; chat_context?: "agent" | "user" | "native" | undefined };
 type CancelInput = { task_id: TaskId };
 type TaskView = "full" | "context";
 type ReceiptTaskView = TaskView | "receipt";
@@ -63,6 +63,7 @@ type Store = {
   updatePlan: (input:{taskId:string;expectedRevision:number;expectedPlanRevision:number;steps:unknown})=>Promise<unknown>;
   read: (taskId: TaskId) => Promise<unknown>;
   list: (query: TaskListing) => Promise<unknown>;
+  listSummary: (query: TaskListing) => Promise<unknown>;
   reportGoal:(input:{taskId:string;expectedRevision:number;expectedGoalRevision:number;decision:"continue"|"met"|"blocked"|"uncertain";next:unknown})=>Promise<unknown>;
   requestWorker:(input:{parentTaskId:string;expectedRevision:number;requestId:string;title:string;brief:string;modelChoice?:string|undefined;effortLevel?:number|undefined})=>Promise<unknown>;
   listWorkers:(parentTaskId:string)=>Promise<unknown>;
@@ -196,9 +197,7 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
     annotations: { title: "Save task checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async (input) => {
     const {auto_continue,view, ...snapshot} = input;
-    const effectiveNext=snapshot.next??(snapshot.mode==="delta"&&snapshot.task_id?(await store.read(snapshot.task_id) as {next?:string[]}).next:undefined);
-    if (auto_continue && !effectiveNext?.length) throw new Error("Auto Continue requires remaining work in next.");
-    const task = await store.checkpoint({ ...snapshot, taskId: snapshot.task_id });
+    const task = await store.checkpoint({ ...snapshot, taskId: snapshot.task_id,requireRemainingWork:auto_continue===true });
     const bound = await autoContinueController.captureBinding(task.taskId, snapshot.chat_context);
     const goalTask=bound as {goal?:GoalState;checkpointRevision:number;next?:string[]};
     const goalDirected=Boolean(goalTask.goal?.status==="running"&&!goalExhausted(goalTask.goal,Date.now(),getGoalTurnLimit())&&goalTask.next?.length);
@@ -278,31 +277,18 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
     return jsonResult({totalCount:rows.length,nextOffset:offset+limit<rows.length?offset+limit:null,workers:rows.slice(offset,offset+limit).map(w=>({taskId:w.taskId,title:w.title,status:w.status,checkpointRevision:w.checkpointRevision,worker:w.worker,admission:w.admission??null,chatBound:Boolean(w.chatBinding)}))});
   },{capabilityDomain:"runtime"});
 
-  const taskListSummary=(value:Record<string,unknown>)=>{
-    const object=(key:string)=>value[key]&&typeof value[key]==="object"&&!Array.isArray(value[key])?value[key] as Record<string,unknown>:null;
-    const status=(key:string)=>object(key)?.status??null;
-    const worker=object("worker"),admission=object("admission"),schedule=object("schedule");
-    return {taskId:value.taskId,title:value.title,status:value.status,checkpointRevision:value.checkpointRevision,updatedAt:value.updatedAt,
-      ...(worker?{worker:{parentTaskId:worker.parentTaskId,revision:worker.revision}}:{}),chatBound:Boolean(value.chatBinding),
-      continuationStatus:status("continuation"),freshResumeStatus:status("freshResume"),goalStatus:status("goal"),
-      admissionStatus:status("admission"),...(admission?{admissionRevision:admission.revision,
-        bridgeStatus:(admission.bridge as {status?:unknown}|undefined)?.status??null,
-        lastUncertainBridgeStatus:(admission.lastUncertainBridge as {status?:unknown}|undefined)?.status??null}:{}),
-      ...(schedule?{schedule:{enabled:schedule.enabled,paused:schedule.paused===true,nextDueAt:schedule.nextDueAt,
-        lastOccurrenceStatus:(schedule.last as {status?:unknown}|undefined)?.status??null}}:{}),
-      humanStepStatus:status("humanStep"),hasHumanInput:Boolean(value.humanInput)};
-  };
   registerRawTool("task_list", {
     description: "List recent local Task Capsules, newest first. Prefer view:summary for task ID, title, status, revisions and control-state indicators without every checkpoint's objective, history, plan, human input or worker brief. Select the exact task_id and call task_read(view:context) to resume, receipt to inspect full control state. Full preserves the legacy list of complete tasks. This is not the shared Brain task inventory.",
     inputSchema: { status: z.enum(["active", "completed", "cancelled"]).optional(), limit: z.number().int().min(1).max(100).default(50),
       view:z.enum(["full","summary"]).default("full").describe("Summary is a bounded identity/status directory, not resume or admission evidence. Full retains the original array of task objects.") },
     annotations: { title: "List local Task Capsules", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({status,limit,view}) => {
-    const tasks=await store.list({...(status?{status}:{}),limit});
-    if(view!=="summary")return jsonResult(tasks);
+    const query={...(status?{status}:{}),limit};
+    if(view!=="summary")return jsonResult(await store.list(query));
+    const tasks=await store.listSummary(query);
     if(!Array.isArray(tasks))throw new Error("Task list unavailable.");
     return jsonResult({view:"summary",count:tasks.length,limit,limitReached:tasks.length===limit,
-      ...(status?{status}:{}),tasks:tasks.map(taskListSummary),
+      ...(status?{status}:{}),tasks,
       note:"Newest first; a reached limit may omit older tasks. Read the exact task_id before resuming or changing control state. Summary does not establish ownership or permission."});
   }, { capabilityDomain: "runtime" });
 
@@ -325,10 +311,18 @@ export function registerTaskCapsuleTools({ registerRawTool, z, store, autoContin
   }, async ({task_id,chat_context}) => jsonResult(await autoContinueController.rebindCurrent(task_id,chat_context)), { capabilityDomain: "runtime" });
 
   registerRawTool("continuation_arm", {
-    description: "Arm one bounded next-turn Auto Continue for an active Task Capsule. Use chat_context native when working inside Equinox Local Assistant, user for personal Chrome, agent for Agent Browser. A saved binding must match; if the human moved the same conversation, explicitly rebind first. Without a saved binding or explicit context, resolve the existing pinned/current generating target. Every automatic hop must be armed again.",
-    inputSchema: { task_id: taskIdSchema, ttl_minutes: z.number().int().min(1).max(60).default(15), chat_context: z.enum(["agent","user","native"]).optional().describe("Explicit conversation context; does not silently transfer an existing task binding.") },
+    description: "Arm one bounded next-turn Auto Continue for an active Task Capsule. Use chat_context native when working inside Equinox Local Assistant, user for personal Chrome, agent for Agent Browser. A saved binding must match; if the human moved the same conversation, explicitly rebind first. Without a saved binding or explicit context, resolve the existing pinned/current generating target. Every automatic hop must be armed again. A receipt keeps the exact arm, task revision, control state, and next step without echoing checkpoint history.",
+    inputSchema: { task_id: taskIdSchema,view:checkpointViewSchema, ttl_minutes: z.number().int().min(1).max(60).default(15), chat_context: z.enum(["agent","user","native"]).optional().describe("Explicit conversation context; does not silently transfer an existing task binding.") },
     annotations: { title: "Arm Auto Continue", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  }, async ({ task_id, ttl_minutes, chat_context }) => jsonResult(continuationFirst(await autoContinueController.armBound({ taskId: task_id, ttlMinutes: ttl_minutes, ...(chat_context ? {preferredContext:chat_context} : {}) }))), { capabilityDomain: "runtime" });
+  }, async ({ task_id, ttl_minutes, chat_context, view }) => {
+    const task=await autoContinueController.armBound({taskId:task_id,ttlMinutes:ttl_minutes,...(chat_context?{preferredContext:chat_context}:{})});
+    const projected=view===undefined||view==="full"?task:checkpointView(task,view);
+    // Keep the immediate next step in the compact arm receipt; the existing
+    // checkpoint projection supplies the total count and exact recovery path.
+    const nextStep=view==="receipt"&&task&&typeof task==="object"&&Array.isArray((task as {next?:unknown}).next)?
+      ((task as {next:unknown[]}).next[0]??null):null;
+    return jsonResult(continuationFirst(view==="receipt"&&projected&&typeof projected==="object"?{...projected,nextStep}:projected));
+  }, { capabilityDomain: "runtime" });
 
   registerRawTool("continuation_cancel", {
     description: "Cancel the pending Auto Continue arm for a Task Capsule without cancelling the task.",

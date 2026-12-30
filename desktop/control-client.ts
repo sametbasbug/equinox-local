@@ -7,9 +7,6 @@ import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONTROL_DOCUMENT_ORIGIN } from "./control-assets.js";
-
-export const CONTROL_ORIGIN = CONTROL_DOCUMENT_ORIGIN;
 const execFile=promisify(execFileCallback);
 let admittedAclHelper:string|null=null;
 let developmentAclVerifier:((file:string)=>Promise<boolean>)|null=null;
@@ -44,27 +41,11 @@ async function verifyDescriptorAcl(file:string,stat:Stats){
   try{await entry.promise;}catch(error){if(aclAdmission===entry)aclAdmission=null;throw error;}
 }
 const MAX_REQUEST_BYTES = 256 * 1024;
-const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MUTATION_PATHS = new Set([
   "/api/v1/agent/pause", "/api/v1/agent/resume",
   "/api/v1/runtime/restart", "/api/v1/browser/agent/open",
 ]);
-
-/** Only the existing Control Center document may be hosted, never an API or remote page. */
-export function isControlDocument(value: string): boolean {
-  try {
-    const url = new URL(value);
-    const sections = new Set(["dashboard", "projects", "tasks", "browser", "chat", "permissions", "integrations", "activity", "plugins", "brain"]);
-    const section = url.searchParams.get("section");
-    const task = url.searchParams.get("task");
-    return url.protocol === "equinox:" && url.host === "control" && !url.username && !url.password && !url.port && !url.hash
-      && url.pathname === "/" && url.searchParams.getAll("section").length <= 1
-      && url.searchParams.getAll("task").length <= 1
-      && [...url.searchParams.keys()].every((key) => key === "section" || key === "task")
-      && (section === null || sections.has(section))
-      && (task === null || (/^task-[a-z0-9-]{6,80}$/u.test(task) && (section === null || section === "tasks")));
-  } catch { return false; }
-}
 
 /** Native menu operations use the same authenticated private socket as the UI. */
 export async function readControlJson(route: string): Promise<Record<string, any>> {
@@ -242,7 +223,8 @@ async function callAuthenticatedControlSocket(request: {
     const socket = net.createConnection(endpoint);
     socket.setEncoding("utf8");
     let settled = false;
-    let received = "";
+    const received: string[] = [];
+    let receivedBytes = 0;
     const fail = (error: Error) => {
       if (settled) return;
       settled = true;
@@ -253,14 +235,17 @@ async function callAuthenticatedControlSocket(request: {
     socket.once("connect", () => socket.write(`${message}\n`));
     socket.on("data", (chunk: string) => {
       if (settled) return;
-      received += chunk;
-      if (Buffer.byteLength(received, "utf8") > 8 * 1024 * 1024) {
+      // Count each decoded UTF-8 chunk once instead of repeatedly traversing
+      // the entire growing response. Preserve the total reply byte bound.
+      receivedBytes += Buffer.byteLength(chunk, "utf8");
+      if (receivedBytes > MAX_RESPONSE_BYTES) {
         fail(new Error("Desktop control IPC reply is too large.")); return;
       }
-      const newline = received.indexOf("\n");
+      const newline = chunk.indexOf("\n");
+      received.push(newline < 0 ? chunk : chunk.slice(0, newline));
       if (newline < 0) return;
       try {
-        const envelope: unknown = JSON.parse(received.slice(0, newline));
+        const envelope: unknown = JSON.parse(received.join(""));
         if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) throw new Error("Invalid desktop control IPC reply.");
         const response = envelope as Record<string, any>;
         if(response.ok!==true)throw Object.assign(new Error(typeof response.error?.message==="string"?response.error.message:"Desktop control IPC request failed."),{code:typeof response.error?.code==="string"?response.error.code:undefined});
@@ -275,6 +260,8 @@ async function callAuthenticatedControlSocket(request: {
       } catch (error) { fail(error instanceof Error ? error : new Error("Invalid desktop control reply.")); }
     });
     socket.once("error", (error) => fail(error));
-    socket.once("end", () => fail(new Error("Desktop control IPC closed without a result; check before retrying.")));
+    const incomplete = () => fail(new Error("Desktop control IPC closed without a result; check before retrying."));
+    socket.once("end", incomplete);
+    socket.once("close", incomplete);
   });
 }

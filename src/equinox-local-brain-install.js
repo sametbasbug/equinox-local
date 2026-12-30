@@ -102,7 +102,7 @@ async function pythonCandidates() {
     }
     return candidates;
 }
-export async function findBrainPython() {
+async function resolveBrainPython() {
     for (const { command, prefix } of await pythonCandidates()) {
         try {
             const real = await fs.realpath(command);
@@ -110,16 +110,17 @@ export async function findBrainPython() {
                 continue;
             const { stdout } = await execFile(real, [...prefix, "-I", "-X", "utf8", "-c", "import sys, json; print(json.dumps({'path':sys.executable,'version':list(sys.version_info[:3])}))"], { windowsHide: true, timeout: 3000, maxBuffer: 8192, env: pythonEnvironment() });
             const result = JSON.parse(stdout);
-            if (result.version?.[0] !== 3 || result.version?.[1] < 11 || typeof result.path !== "string" || !path.isAbsolute(result.path))
+            if (!Array.isArray(result.version) || result.version.length !== 3 || !result.version.every((v) => typeof v === "number" && Number.isInteger(v) && v >= 0) || result.version[0] !== 3 || result.version[1] < 11 || typeof result.path !== "string" || !path.isAbsolute(result.path))
                 continue;
             const executable = await fs.realpath(result.path);
             if ((await fs.stat(executable)).isFile())
-                return executable;
+                return { executable, version: result.version.join(".") };
         }
         catch { /* Try the next explicit standard installation location. */ }
     }
     throw invalid("Python 3.11 or newer is required. Install Python from python.org or a standard system installation before continuing.");
 }
+export async function findBrainPython() { return (await resolveBrainPython()).executable; }
 async function downloadRelease() {
     const signal = AbortSignal.timeout(30_000);
     const options = { redirect: "manual", cache: "no-store", credentials: "omit", signal };
@@ -232,12 +233,12 @@ async function cachedRelease(stateRoot) {
     return data;
 }
 export async function brainEngineDiagnostics(stateRoot) {
-    const python = await findBrainPython().then(async (executable) => {
-        const { stdout } = await execFile(executable, ["-I", "-X", "utf8", "-c", "import sys; print('.'.join(map(str,sys.version_info[:3])))"], { windowsHide: true, timeout: 3000, maxBuffer: 256, env: pythonEnvironment() });
-        const version = stdout.trim();
-        return /^\d+\.\d+\.\d+$/u.test(version) ? version : null;
-    }).catch(() => null);
-    const archive = await cachedRelease(stateRoot).then(() => "verified").catch(error => error.code === "ENOENT" ? "not-prepared" : "invalid");
+    // One fresh interpreter probe supplies both its canonical path and version.
+    // The archive check is independent, read-only, and never invokes the engine.
+    const [python, archive] = await Promise.all([
+        resolveBrainPython().then(result => result.version).catch(() => null),
+        cachedRelease(stateRoot).then(() => "verified").catch(error => error.code === "ENOENT" ? "not-prepared" : "invalid"),
+    ]);
     return { python, archive };
 }
 async function prepareVerifiedBrainEngine(stateRoot) {
@@ -273,9 +274,6 @@ async function prepareVerifiedBrainEngine(stateRoot) {
     }
     // Verify the committed cache on first preparation as well.
     return { python, data: await cachedRelease(stateRoot) };
-}
-export async function prepareBrainEngine(stateRoot) {
-    await prepareVerifiedBrainEngine(stateRoot);
 }
 const MEMORY = `import json, pathlib, sys
 sys.dont_write_bytecode = True
@@ -615,8 +613,7 @@ export function validBrainWebLaunchUrl(value) {
     return !!match && Number(match[1]) >= 1024 && Number(match[1]) <= 65535;
 }
 export async function startBrainWebView(stateRoot, connection) {
-    const data = await cachedRelease(stateRoot);
-    const python = await findBrainPython();
+    const { data, python } = await prepareVerifiedBrainEngine(stateRoot);
     const staging = await fs.mkdtemp(path.join(stateRoot, ".brain-web-"));
     try {
         if (process.platform === "win32")

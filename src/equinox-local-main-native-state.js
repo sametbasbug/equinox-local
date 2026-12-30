@@ -128,21 +128,21 @@ function validateStoreManifest(value, expected = {}) {
     const sourceSha = assertSha(value.sourceSha);
     const target = assertTarget(value.target);
     const runtimeContractSha256 = assertDigest(value.runtimeContractSha256);
-    const artifactSha256 = assertDigest(value.artifactSha256, "Main native artifact digest");
+    assertDigest(value.artifactSha256, "Main native artifact digest");
     if (typeof value.artifactBytes !== "number" || !Number.isSafeInteger(value.artifactBytes) || value.artifactBytes < 1 || value.artifactBytes > 1024 * 1024 * 1024)
         throw new Error("Main native artifact byte count is invalid.");
     if (typeof value.payloadVersion !== "string" || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.test(value.payloadVersion))
         throw new Error("Main native payload version is invalid.");
     const releaseFingerprint = validateFingerprint(value.releaseFingerprint);
-    if (expected.sourceSha && value.sourceSha !== expected.sourceSha)
+    if (expected.sourceSha && sourceSha !== expected.sourceSha)
         throw new Error("Main native stored source SHA mismatch.");
-    if (expected.target && value.target !== expected.target)
+    if (expected.target && target !== expected.target)
         throw new Error("Main native stored target mismatch.");
-    if (expected.runtimeContractSha256 && value.runtimeContractSha256 !== expected.runtimeContractSha256)
+    if (expected.runtimeContractSha256 && runtimeContractSha256 !== expected.runtimeContractSha256)
         throw new Error("Main native stored runtime contract mismatch.");
     // exactKeys and the runtime validators above prove every field; retain
     // the original JSON object order for byte-identical manifest round-trips.
-    return Object.freeze({ ...value, releaseFingerprint: Object.freeze({ ...value.releaseFingerprint }) });
+    return Object.freeze({ ...value, releaseFingerprint });
 }
 export async function inspectEquinoxLocalMainNativeStoredRelease({ transactionRoot, sourceSha, target, expectedRuntimeContractSha256 = null, fsImpl = fs, validateRelease = validateFirstInstallRelease, fingerprintRelease = fingerprintEquinoxLocalNativeState, }) {
     const paths = storePaths(transactionRoot, target, sourceSha);

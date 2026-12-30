@@ -709,12 +709,6 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
   }
 }
 
-function statusLabel(active: UiRemoteData, ready = active) {
-  if (ready) return "Ready";
-  if (active) return "Connected, not ready";
-  return "Disconnected";
-}
-
 function renderDashboard() {
   const status = state.status || {};
   const healthSummary = status.health || {};
@@ -722,7 +716,6 @@ function renderDashboard() {
   const runtimeTone = toneForHealth(runtimeHealth);
   const browser = status.browser || {};
   const peekaboo = status.peekaboo || {};
-  const controlCenter = state.health?.controlCenter || {};
   const configStatus = status.config || {};
 
   const paused = status.agentControl?.paused === true || status.agentControl?.state === "PAUSED";

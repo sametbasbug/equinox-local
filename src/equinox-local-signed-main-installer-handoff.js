@@ -120,7 +120,7 @@ export async function scheduleEquinoxLocalSignedNativeMacInstaller({ installatio
 // Windows uses the SAME shipped PowerShell installer as a terminal user.
 // The script itself independently downloads and verifies the newest signed
 // Main, then replaces only product executables. No Guardian update session.
-export async function scheduleEquinoxLocalSignedNativeWindowsInstaller({ installation, homeDir = os.homedir(), sourceEnv = process.env, fsImpl = fs, inspectStoredImpl = inspectEquinoxLocalMainNativeStoredRelease, readPointerImpl = readEquinoxLocalMainNativePointer, verifyPointerImpl = validateTrustedMainInstallPointer, launchHelperImpl = launchDetachedHelper, spawnImpl = spawn, }) {
+export async function scheduleEquinoxLocalSignedNativeWindowsInstaller({ installation, homeDir = os.homedir(), sourceEnv = process.env, fsImpl = fs, inspectStoredImpl = inspectEquinoxLocalMainNativeStoredRelease, readPointerImpl = readEquinoxLocalMainNativePointer, verifyPointerImpl = validateTrustedMainInstallPointer, }) {
     const target = installation?.target;
     const sha = installation?.sourceSha;
     const root = installation?.mainTransactionRoot;

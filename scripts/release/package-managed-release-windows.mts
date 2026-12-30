@@ -11,7 +11,7 @@ import { productionNodeModulesFilter } from "./production-node-modules.mjs";
 import { packageManagedDesktopShell } from "./package-desktop-shell.mjs";
 import { EQUINOX_LOCAL_DESKTOP_SHELL_VERSION } from "../../src/equinox-local-native-app.js";
 import { equinoxLocalReleaseRuntimeContract } from "../../src/equinox-local-release-runtime-contract.js";
-import { collectManagedReleaseSourceFiles, resolveManagedReleaseSourceSha } from "./package-managed-release.mjs";
+import { collectManagedReleaseSourceFiles, copyManagedReleaseSources, managedReleaseDestinationRelative, resolveManagedReleaseSourceSha } from "./package-managed-release.mjs";
 import {
   EQUINOX_LOCAL_NODE_VERSION,
   EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION,
@@ -68,7 +68,14 @@ function hasErrorCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 function processErrorInfo(error: unknown): { killed?: boolean; signal?: string | null; stderr?: string; stdout?: string } {
-  return error !== null && typeof error === "object" ? error : {};
+  if (error === null || typeof error !== "object") return {};
+  const { killed, signal, stderr, stdout } = error as Record<string, unknown>;
+  return {
+    ...(typeof killed === "boolean" ? { killed } : {}),
+    ...(typeof signal === "string" || signal === null ? { signal } : {}),
+    ...(typeof stderr === "string" ? { stderr } : {}),
+    ...(typeof stdout === "string" ? { stdout } : {}),
+  };
 }
 const MAX_DEPENDENCY_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const DEPENDENCY_DOWNLOAD_TIMEOUT_MS = 180_000;
@@ -90,15 +97,8 @@ const REQUIRED_SHELL_FILES = Object.freeze(
     .nativeShellFiles.map((relative) => path.relative(path.join("runtime", "shell"), relative)),
 );
 
-export function windowsManagedReleaseDestinationRelative(relative: string): string {
-  if (typeof relative !== "string" || relative.length === 0) throw new Error("Windows managed release source path is invalid.");
-  const normalized = relative.replaceAll("\\", "/");
-  if (normalized.startsWith("/") || normalized.includes(":") ||
-      normalized.split("/").some((part) => part === ".." || part === "." || part === "")) {
-    throw new Error(`Windows managed release source path is unsafe: ${relative}`);
-  }
-  return normalized.startsWith("src/") ? normalized.slice(4) : normalized;
-}
+// Keep the existing named helper as an alias for the shared platform contract.
+export const windowsManagedReleaseDestinationRelative = managedReleaseDestinationRelative;
 
 export function windowsManagedPackageContract({ target = "win32-x64" }: {target?: string} = {}): WindowsContract {
   const targetConfig = WINDOWS_TARGETS[target as WindowsTarget];
@@ -245,13 +245,7 @@ export async function hardlinkNormalTree(sourceRoot: string, destinationRoot: st
 
 async function copyReleaseSources(rootDir: string, releaseDir: string): Promise<number> {
   const files = await collectManagedReleaseSourceFiles(rootDir);
-  for (const relative of [...files, ...WINDOWS_EXTRA_RELEASE_FILES]) {
-    const source = path.join(rootDir, relative);
-    const destinationRelative = windowsManagedReleaseDestinationRelative(relative);
-    const destination = path.join(releaseDir, destinationRelative);
-    await fs.mkdir(path.dirname(destination), { recursive: true });
-    await fs.copyFile(source, destination);
-  }
+  await copyManagedReleaseSources(rootDir, releaseDir, [...files, ...WINDOWS_EXTRA_RELEASE_FILES]);
   const modulesSource = path.join(rootDir, "node_modules");
   const includeProduction = await productionNodeModulesFilter(rootDir);
   await hardlinkNormalTree(modulesSource, path.join(releaseDir, "node_modules"), { includeProduction });
@@ -563,7 +557,7 @@ async function restoreCachedWindowsNativeHelper(cacheDir: string, folder: "guard
   await fs.cp(source, path.join(releaseDir, "runtime", folder), { recursive: true, dereference: false, force: false, errorOnExist: true });
 }
 
-async function createManagedZip(rootDir: string, releaseDir: string, artifactPath: string): Promise<void> {
+async function createManagedZip(releaseDir: string, artifactPath: string): Promise<void> {
   const helper = path.join(path.dirname(fileURLToPath(import.meta.url)), "windows-managed-zip.ps1");
   await fs.rm(artifactPath, { force: true });
   try {
@@ -674,7 +668,7 @@ export async function packageManagedEquinoxWindowsRelease({
     await validateFirstInstallRelease(releaseDir, { target });
     timed("validate-inputs", validationStarted);
     const zipStarted = Date.now();
-    await createManagedZip(rootDir, releaseDir, artifactPath);
+    await createManagedZip(releaseDir, artifactPath);
     timed("write-zip", zipStarted);
     const hashStarted = Date.now();
     const digest = deferArtifactHash ? {} : await sha256File(artifactPath);

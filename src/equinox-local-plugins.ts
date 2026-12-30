@@ -3,7 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import {createProtectedAgentPathChecker,hasUnsafeWindowsPathSegment,isSensitiveAgentName} from "./equinox-local-agent-path-policy.js";
 import { randomUUID } from "node:crypto";
-import { BRAIN_RELEASE, brainVersionCompatible, brainUpdateAvailable, checkLatestBrainVersion, runBrainUpdate, type BrainUpdateReport, installBrainVault, prepareBrainEngine, runBrainMemory, brainEngineDiagnostics, startBrainWebView } from "./equinox-local-brain-install.js";
+import { BRAIN_RELEASE, brainVersionCompatible, brainUpdateAvailable, checkLatestBrainVersion, runBrainUpdate, type BrainUpdateReport, installBrainVault, runBrainMemory, brainEngineDiagnostics, startBrainWebView } from "./equinox-local-brain-install.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { inspectPrivateStatePath, protectWindowsPrivateStatePath, verifyWindowsPrivateStateAcl } from "./equinox-local-private-state.js";
 
@@ -114,7 +114,6 @@ export function createPluginCatalog(stateRoot: string) {
   }
   async function prepareSearch(brain:BrainConnection):Promise<BrainConnection> {
     const connection=await engineConnection(brain);
-    await prepareBrainEngine(stateRoot);
     const result=await runBrainMemory(stateRoot,{action:"sync",...connection});
     if(!["succeeded","degraded"].includes(result.status))throw invalid("The Brain index could not be refreshed.");
     return {vault:brain.vault,version:(await inspectVault(brain.vault,stateRoot)).version,searchEnabled:true,indexState:connection.state};
@@ -240,7 +239,6 @@ export function createPluginCatalog(stateRoot: string) {
     const connection=await engineConnection(brain);
     if(webView?.running())return {url:await webView.open()};
     await stopWeb();
-    await prepareBrainEngine(stateRoot);
     webView=await startBrainWebView(stateRoot,connection);
     return {url:webView.url};
   }, async stopWeb() {await stopWeb();return status();},
@@ -262,7 +260,6 @@ export function createPluginCatalog(stateRoot: string) {
     if(profile!==undefined && (typeof profile!=="string" || !["normal","economical","manual"].includes(profile)))throw invalid("Choose a supported memory profile.");
     const connection=await engineConnection(brain);
     // Explicit desktop action only. Preparing this engine does not authorize MCP access.
-    await prepareBrainEngine(stateRoot);
     const preferences=await runBrainMemory(stateRoot,{...connection,action:profile===undefined?"preferences":"profile",...(typeof profile==="string"?{profile}:{})});
     return {plugins:await status(),preferences};
   }, async workflow(input:Record<string,unknown>) {

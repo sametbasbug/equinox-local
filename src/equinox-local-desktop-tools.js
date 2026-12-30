@@ -36,7 +36,6 @@ function formatDesktopStatus(status) {
         status.permissions
             ? `İzinler:\n${status.permissions}`
             : `İzin durumu alınamadı: ${status.error ?? "bilinmeyen hata"}`,
-        status.serverStatus ? `Peekaboo server durumu:\n${status.serverStatus}` : null,
     ].filter(Boolean).join("\n\n");
 }
 const DESKTOP_BRIDGE_OPERATIONS = Object.freeze({
@@ -82,25 +81,6 @@ function publicDesktopTool(tool) {
         openWorld: false,
         inputSchema: tool.inputSchema ?? { type: "object", additionalProperties: false },
     };
-}
-// winapp already parses its native JSON before returning it; remove only
-// presentation whitespace, not fields, selector IDs, text or state. Never
-// reinterpret native errors or non-JSON receipts.
-function compactDesktopJson(result) {
-    const block = result.content?.[0];
-    if (result.isError === true || result.content?.length !== 1 || block?.type !== "text" ||
-        typeof block.text !== "string" || result.structuredContent !== undefined)
-        return result;
-    try {
-        const parsed = JSON.parse(block.text);
-        if (!parsed || typeof parsed !== "object")
-            return result;
-        const text = JSON.stringify(parsed);
-        return text.length < block.text.length ? { ...result, content: [{ ...block, text }] } : result;
-    }
-    catch {
-        return result;
-    }
 }
 function boundedObservationText(text, limit) {
     if (text.length <= limit)
@@ -381,9 +361,12 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         if (pendingEpoch !== undefined && pauseCount() !== pendingEpoch)
             throw new Error("This pending desktop request was invalidated by Emergency Stop; submit a new request after Resume. No pending native call was dispatched.");
     }
-    function dispatchDesktop(operation, args) {
+    function dispatchDesktop(operation, args, compactJson = false, onDispatch) {
         assertDesktopAdmission(`desktop.${operation}`);
-        return bridge.callTool(operation, args);
+        return bridge.callTool(operation, args, { beforeDispatch: () => {
+                assertDesktopAdmission(`desktop.${operation}`);
+                onDispatch?.();
+            }, compactJson });
     }
     async function invokeInstalledWindowCapture(args, timeout, operation) {
         assertDesktopAdmission(operation);
@@ -471,12 +454,12 @@ Managed capture: ${file}
             throw error;
         }
     }
-    async function callDesktop(operation, args) {
+    async function callDesktop(operation, args, compactJson = false) {
         assertDesktopAdmission(`desktop.${operation}`);
         await authorizeDesktopFileArguments(operation, args);
         const field = outputField(operation);
         if (!field)
-            return dispatchDesktop(operation, args);
+            return dispatchDesktop(operation, args, compactJson);
         let fixed;
         if (isPeekaboo && operation === "capture") {
             if (args.sampling === "fixed")
@@ -512,7 +495,7 @@ Managed capture: ${file}
                 args.video_out = videoOutput;
         }
         if (args[field] !== undefined && args[field] !== "")
-            return dispatchDesktop(operation, args);
+            return dispatchDesktop(operation, args, compactJson);
         await assertDesktopScreenshotRoot(desktopScreenshotRoot);
         const directory = path.join(desktopScreenshotRoot, `capture-${Date.now()}-${randomUUID()}`);
         await fs.mkdir(directory, { mode: 0o700 });
@@ -523,8 +506,7 @@ Managed capture: ${file}
         let raw, admitted = false;
         try {
             assertDesktopAdmission(`desktop.${operation}`);
-            admitted = true;
-            raw = fixed ? await captureExactWindow(fixed, destination) : await dispatchDesktop(operation, { ...args, [field]: destination });
+            raw = fixed ? await captureExactWindow(fixed, destination) : await dispatchDesktop(operation, { ...args, [field]: destination }, compactJson, () => { admitted = true; });
         }
         catch (error) {
             if (fixed || !admitted)
@@ -973,7 +955,7 @@ Managed capture: ${file}
                 window: row.hwnd, ...workflow, depth: after.depth ?? 6, interactive: after.interactive ?? true,
                 ...(after.hide_disabled !== undefined ? { hide_disabled: after.hide_disabled } : {}),
                 ...(after.hide_offscreen !== undefined ? { hide_offscreen: after.hide_offscreen } : {}),
-            }));
+            }, view === "compact"));
             if (observation.isError === true)
                 return unavailable("Native exact-window UIA read was unavailable.");
             const treeText = extractTextContent(observation);
@@ -994,12 +976,12 @@ Managed capture: ${file}
             // title again, and withhold a changed or unverifiable tree. This is
             // read-only observed identity, not atomic/process-generation authority.
             assertDesktopAdmission("desktop.list_windows");
-            const confirmation = normalizeChromeToolResult(await callDesktop("list_windows", { pid, ...workflow }));
+            const confirmation = normalizeChromeToolResult(await callDesktop("list_windows", { pid, ...workflow }, true));
             const confirmed = chooseWindowsAcquisition(parseWindowsInventory(confirmation), pid, after);
             if (!confirmed || confirmed.hwnd !== row.hwnd || confirmed.title !== row.title)
                 return unavailable("The exact HWND, title or owner inventory changed during observation.");
             assertDesktopAdmission("desktop.list_windows");
-            const evidence = view === "full" ? treeText : JSON.stringify(tree);
+            const evidence = treeText;
             return { content: [{ type: "text", text: `Exact target: PID:${pid}, window="${row.hwnd}". Native visible owner inventory matched before and after this separate UIA observation; not an atomic snapshot or new input authority. Use exact selectors with this HWND.\n` +
                             boundedObservationText(evidence, after.max_chars ?? 16_000) }] };
         }
@@ -1051,11 +1033,10 @@ Managed capture: ${file}
                     ...(after.hide_disabled !== undefined ? { hide_disabled: after.hide_disabled } : {}),
                     ...(after.hide_offscreen !== undefined ? { hide_offscreen: after.hide_offscreen } : {}),
                 }),
-            }));
+            }, true));
             const raw = extractTextContent(nativeResult);
-            const compact = extractTextContent(compactDesktopJson(nativeResult));
             evidence = nativeResult.isError === true ? "Follow-up observation failed: " + boundedObservationText(raw, 2000) :
-                "Fresh exact-HWND " + (after.observation === "value" ? "value" : "tree") + " observation:\n" + boundedObservationText(compact, after.max_chars ?? 16_000);
+                "Fresh exact-HWND " + (after.observation === "value" ? "value" : "tree") + " observation:\n" + boundedObservationText(raw, after.max_chars ?? 16_000);
             if (after.expected_value !== undefined) {
                 let value;
                 try {
@@ -1125,7 +1106,9 @@ Managed capture: ${file}
                     assertDesktopAdmission("desktop.restart");
                     await bridge.restart();
                     snapshotTargets.clear();
-                    const tools = await bridge.listTools(true);
+                    // Peekaboo restart has already refreshed and validated its
+                    // replacement catalog; winapp resolves the pinned binary.
+                    const tools = await bridge.listTools(false);
                     return desktopTextResult(`${resolvedDesktopLabel} engine refreshed: ${tools.length} bounded tools available.`);
                 });
             }
@@ -1283,7 +1266,7 @@ Managed capture: ${file}
                         assertDesktopAdmission("desktop.window");
                     let normalized;
                     try {
-                        normalized = normalizeChromeToolResult(await callDesktop(operation, args));
+                        normalized = normalizeChromeToolResult(await callDesktop(operation, args, !isPeekaboo && windowsCompactObservations.has(operation) && windowsView === "compact"));
                     }
                     catch (error) {
                         if (!isPeekaboo && windowsFollowupOperations.has(operation) && exactWindowsHandle(args.window) && args.app === undefined && args.pid === undefined &&
@@ -1312,8 +1295,6 @@ Managed capture: ${file}
                     }
                     if (windowsAcquire)
                         return observeWindowsAcquisition(normalized, args, windowsAcquire, windowsView);
-                    if (!isPeekaboo && windowsCompactObservations.has(operation) && windowsView === "compact")
-                        normalized = compactDesktopJson(normalized);
                     if (!isPeekaboo && windowsIncludeScreenshot && normalized.isError !== true && exactWindowsHandle(args.window))
                         normalized = await appendWindowsScreenshot(normalized, args.window, args.workflow_id);
                     if (!isPeekaboo && windowsAfter && exactWindowsHandle(args.window)) {

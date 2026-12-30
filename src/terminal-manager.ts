@@ -1,3 +1,4 @@
+import { RetainedText, stripOutputAnsi as stripAnsi } from "./equinox-local-output-buffer.js";
 import { randomUUID } from "node:crypto";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -14,7 +15,7 @@ type Waiter={resolve:()=>void;timer:ReturnType<typeof setTimeout>};
 type Session={
  id:string;label:string;projectId:string;projectName:string;cwd:string;shell:string;pid:number|null;
  terminal:Pty;ownedSet:Lease|null;running:boolean;cols:number;rows:number;createdAt:number;lastActivityAt:number;exitedAt:number|null;exitCode:number|null;signal:number|string|null;
- buffer:string;baseCursor:number;totalCursor:number;droppedChars:number;bufferDropNotified:boolean;stopRequested:boolean;shellExited:boolean;
+ buffer:RetainedText;baseCursor:number;totalCursor:number;droppedChars:number;bufferDropNotified:boolean;stopRequested:boolean;shellExited:boolean;
  ttyName:string|null;ttyPromise:Promise<string|null>|null;posixSessionId:number|null;ownedPids:Set<number>;ownershipSnapshotAt:number|null;ownershipError:string|null;
  ownershipRefreshTimer:ReturnType<typeof setTimeout>|null;ownershipMonitorTimer:ReturnType<typeof setTimeout>|null;
  cleanupVerified:boolean|null;cleanupError:string|null;cleanupPromise:Promise<ReturnType<typeof publicSession>>|null;transportDisposed:boolean;
@@ -147,16 +148,6 @@ function defaultPidExists(pid:number):boolean {
   }
 }
 
-function stripAnsi(value:string):string {
-  return value
-    .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/gu, "")
-    .replace(/\u001bP.*?\u001b\\/gsu, "")
-    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
-    .replace(/\u001b[@-_]/gu, "")
-    .replace(/\r\n/gu, "\n")
-    .replace(/\r/gu, "\n");
-}
-
 function toIso(value:number|null|undefined):string|null {
   return value === null || value === undefined
     ? null
@@ -253,7 +244,8 @@ export function createTerminalManager({
     if (typeof onEvent !== "function") {
       return;
     }
-    void Promise.resolve(onEvent(event)).catch(() => {});
+    try{void Promise.resolve(onEvent(event)).catch(() => {});}
+    catch{/* Observation hooks do not own process/session delivery. */}
   };
 
   const loadPtyModule = async ():Promise<{spawn:PtySpawn}> => {
@@ -577,13 +569,11 @@ export function createTerminalManager({
       return;
     }
 
-    session.buffer += text;
+    const {overflow}=session.buffer.append(text,maxBufferChars);
     session.totalCursor += text.length;
     session.lastActivityAt = now();
 
-    if (session.buffer.length > maxBufferChars) {
-      const overflow = session.buffer.length - maxBufferChars;
-      session.buffer = session.buffer.slice(overflow);
+    if (overflow > 0) {
       session.baseCursor += overflow;
       session.droppedChars += overflow;
       if (!session.bufferDropNotified) {
@@ -820,7 +810,7 @@ export function createTerminalManager({
       exitedAt: null,
       exitCode: null,
       signal: null,
-      buffer: "",
+      buffer: new RetainedText(),
       baseCursor: 0,
       totalCursor: 0,
       droppedChars: 0,
@@ -1003,8 +993,7 @@ export function createTerminalManager({
       session.baseCursor,
     );
     const offset = effectiveCursor - session.baseCursor;
-    const available = session.buffer.slice(offset);
-    const chunk = available.slice(0, maxChars);
+    const chunk = session.buffer.slice(offset, offset+maxChars);
     const nextCursor = effectiveCursor + chunk.length;
 
     return {

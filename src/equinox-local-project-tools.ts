@@ -47,6 +47,21 @@ type RegistrationOptions = {
   textResult: (value: string) => unknown;
 };
 
+// A full row can run three independent Git subprocesses; limit complete
+// root rows rather than starting every repository simultaneously.
+async function mapOrdered<T>(items:readonly T[],limit:number,visit:(item:T)=>Promise<string>):Promise<string[]> {
+  const sections:string[]=new Array(items.length);
+  let next=0;
+  await Promise.all(Array.from({length:Math.min(limit,items.length)},async()=>{
+    for(;;){
+      const index=next++;
+      if(index>=items.length)return;
+      sections[index]=await visit(items[index]!);
+    }
+  }));
+  return sections;
+}
+
 export function registerProjectDiscoveryTools({ registerTextTool, projectIds, projectDefinitions, fileRootIds, fileRootDefinitions, fullFileAccess, defaultProject, resolveProjectContext, resolveFileRootContext, execFileImpl, fsImpl, gitEnv, gitPath, textResult }: RegistrationOptions = {} as RegistrationOptions) {
   registerTextTool(
     "list_projects",
@@ -66,27 +81,24 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
     },
     async ({detail="full"}={}) => {
       const compact=detail==="compact";
-      const sections = [];
-      const executable = compact?null:await gitPath().catch(()=>null);
+      const executable = compact?null:await Promise.resolve().then(gitPath).catch(()=>null);
 
-      for (const projectId of projectIds) {
+      const describeProject=async (projectId:string):Promise<string>=>{
         const definition = projectDefinitions[projectId]!;
 
         let context:RootContext;
         try {
           context=await resolveProjectContext(projectId);
         }catch(error){
-          sections.push([
+          return [
             `${projectId} — ${definition.name}`,
             `Kök: ${definition.root}`,
             "Durum: Kullanılamıyor",
             `Neden: ${error instanceof Error?error.message:String(error)}`,
-          ].join("\n"));
-          continue;
+          ].join("\n");
         }
         if(compact){
-          sections.push(`${projectId} — ${definition.name} | ${context.rootRealPath}`);
-          continue;
+          return `${projectId} — ${definition.name} | ${context.rootRealPath}`;
         }
         try {
           if (!executable) throw new Error("Git inspection is unavailable on this installation.");
@@ -113,56 +125,50 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
             .replace(/https?:\/\/[^@\s/]+@/gi, "https://[REDACTED]@")
             .trim();
 
-          sections.push(
-            [
-              `${projectId} — ${definition.name}`,
-              `Kök: ${context.rootRealPath}`,
-              `Branch: ${String(branchResult.stdout ?? "").trim() || "DETACHED"}`,
-              `Çalışma ağacı: ${changeCount === 0 ? "Temiz" : `${changeCount} değişiklik`}`,
-              `Origin: ${origin || "Yok"}`,
-            ].join("\n"),
-          );
+          return [
+            `${projectId} — ${definition.name}`,
+            `Kök: ${context.rootRealPath}`,
+            `Branch: ${String(branchResult.stdout ?? "").trim() || "DETACHED"}`,
+            `Çalışma ağacı: ${changeCount === 0 ? "Temiz" : `${changeCount} değişiklik`}`,
+            `Origin: ${origin || "Yok"}`,
+          ].join("\n");
         } catch (error) {
-          sections.push(
-            [
-              `${projectId} — ${definition.name}`,
-              `Kök: ${context.rootRealPath}`,
-              "Durum: Kök doğrulandı; Git durumu kullanılamıyor",
-              `Neden: ${error instanceof Error ? error.message : String(error)}`,
-            ].join("\n"),
-          );
+          return [
+            `${projectId} — ${definition.name}`,
+            `Kök: ${context.rootRealPath}`,
+            "Durum: Kök doğrulandı; Git durumu kullanılamıyor",
+            `Neden: ${error instanceof Error ? error.message : String(error)}`,
+          ].join("\n");
         }
-      }
+      };
 
-      for (const rootId of fileRootIds) {
-        if (projectDefinitions[rootId]) continue;
-
+      const describeRoot=async (rootId:string):Promise<string>=>{
         const definition = fileRootDefinitions[rootId]!;
         try {
           const context = await resolveFileRootContext(rootId);
           if(compact){
-            sections.push(`${rootId} — ${definition.name} | ${context.rootRealPath} (dosya kökü)`);
-            continue;
+            return `${rootId} — ${definition.name} | ${context.rootRealPath} (dosya kökü)`;
           }
-          sections.push(
-            [
-              `${rootId} — ${definition.name}`,
-              `Kök: ${context.rootRealPath}`,
-              "Tür: Yapılandırılmış dosya kökü",
-              "Genel dosya CRUD/arama wrapperları Terminal-first akışına taşındı; özel capability’ler kendi kök kurallarını uygular.",
-            ].join("\n"),
-          );
+          return [
+            `${rootId} — ${definition.name}`,
+            `Kök: ${context.rootRealPath}`,
+            "Tür: Yapılandırılmış dosya kökü",
+            "Genel dosya CRUD/arama wrapperları Terminal-first akışına taşındı; özel capability’ler kendi kök kurallarını uygular.",
+          ].join("\n");
         } catch (error) {
-          sections.push(
-            [
-              `${rootId} — ${definition.name}`,
-              `Kök: ${definition.root}`,
-              "Durum: Kullanılamıyor",
-              `Neden: ${error instanceof Error ? error.message : String(error)}`,
-            ].join("\n"),
-          );
+          return [
+            `${rootId} — ${definition.name}`,
+            `Kök: ${definition.root}`,
+            "Durum: Kullanılamıyor",
+            `Neden: ${error instanceof Error ? error.message : String(error)}`,
+          ].join("\n");
         }
-      }
+      };
+      const items=[
+        ...projectIds.map(id=>({id,project:true})),
+        ...fileRootIds.filter(id=>!projectDefinitions[id]).map(id=>({id,project:false})),
+      ];
+      const sections=await mapOrdered(items,compact?6:3,item=>item.project?describeProject(item.id):describeRoot(item.id));
 
       if(compact){
         return textResult([

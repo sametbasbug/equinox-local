@@ -24,6 +24,26 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/assets/equinox-local.png", ["equinox-local.png", "image/png"]],
 ]);
 
+function validControlOrigin(url: URL): boolean {
+  return url.protocol === "equinox:" && url.host === "control" && !url.username && !url.password && !url.port && !url.hash;
+}
+
+function validControlDocument(url: URL): boolean {
+  const section = url.searchParams.get("section");
+  const task = url.searchParams.get("task");
+  return validControlOrigin(url) && url.pathname === "/"
+    && url.searchParams.getAll("section").length <= 1 && url.searchParams.getAll("task").length <= 1
+    && [...url.searchParams.keys()].every(key => key === "section" || key === "task")
+    && (section === null || NAV_SECTIONS.has(section))
+    && (task === null || (/^task-[a-z0-9-]{6,80}$/u.test(task) && (section === null || section === "tasks")));
+}
+
+/** Use the same narrow admission rule for hosting, assets and sender authorization. */
+export function isControlDocument(value: string): boolean {
+  try { return validControlDocument(new URL(value)); }
+  catch { return false; }
+}
+
 // Scheme privileges must be registered before Electron becomes ready.
 export function registerControlScheme(): void {
   protocol.registerSchemesAsPrivileged([{ scheme: "equinox", privileges: {
@@ -43,21 +63,12 @@ export function installControlAssets(privateSession: Session, root: string, deve
   privateSession.protocol.handle("equinox", async (request) => {
     try {
       const url = new URL(request.url);
-      if (request.method !== "GET" || url.protocol !== "equinox:" || url.host !== "control" || url.username || url.password || url.port || url.hash) {
+      if (request.method !== "GET" || !validControlOrigin(url)) {
         return new Response(null, { status: 403 });
       }
       const asset = ASSETS.get(url.pathname);
       if (!asset || (url.pathname !== "/" && url.search)) return new Response(null, { status: 404 });
-      if (url.pathname === "/") {
-        const section = url.searchParams.get("section");
-        const task = url.searchParams.get("task");
-        if ([...url.searchParams.keys()].some(key => key !== "section" && key !== "task") ||
-            url.searchParams.getAll("section").length > 1 || url.searchParams.getAll("task").length > 1 ||
-            (section !== null && !NAV_SECTIONS.has(section)) ||
-            (task !== null && (!/^task-[a-z0-9-]{6,80}$/u.test(task) || (section !== null && section !== "tasks")))) {
-          return new Response(null, { status: 403 });
-        }
-      }
+      if (url.pathname === "/" && !validControlDocument(url)) return new Response(null, { status: 403 });
       const contentPath = development && asset[0] === "equinox-local.png"
         ? path.join(root, "app", "EquinoxLocal.png") : path.join(assetRoot, asset[0]);
       // All paths come from the fixed asset table, not a request-derived filename.

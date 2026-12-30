@@ -4,6 +4,7 @@ import path from "node:path";
 import { createInflate } from "node:zlib";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 // @ts-expect-error: pngjs v7 has no bundled declarations; use the existing runtime dependency.
 import { PNG } from "pngjs";
 
@@ -11,8 +12,8 @@ import {
   createProtectedAgentPathChecker,
   hasUnsafeWindowsPathSegment,
   isSensitiveAgentName,
+  isInsideConfiguredAgentRoots,
 } from "./equinox-local-agent-path-policy.js";
-import { isPathInside } from "./worktree-utils.js";
 import { assertDesktopScreenshotRoot, isOwnedDesktopCapture, DESKTOP_CAPTURE_DIRECTORY_PATTERN, DESKTOP_CAPTURE_MARKER } from "./equinox-local-workspace-runtime.js";
 
 type ImageMetadata = Readonly<{mimeType: "image/png" | "image/jpeg" | "image/webp";width:number;height:number}>;
@@ -208,6 +209,97 @@ export function inspectImageBuffer(buffer:unknown):Readonly<ImageMetadata> {
   return Object.freeze(metadata);
 }
 
+type PngRegion = Readonly<{x:number;y:number;width:number;height:number}>;
+type PngRegionRequest = Readonly<{sourceWidth:number;sourceHeight:number;region:PngRegion;zoom:number}>;
+const PNG_REGION_WORKER_TIMEOUT_MS=30_000;
+const MAX_PENDING_LARGE_PNG_REGIONS=4;
+// A large decode can occupy the event loop for hundreds of milliseconds. Keep
+// only one large CPU-heavy crop active at a time, not unrelated MCP calls.
+let largeRegionTail:Promise<void>=Promise.resolve();
+let pendingLargeRegions=0;
+
+async function renderPngRegion(buffer:Buffer,{sourceWidth,sourceHeight,region,zoom}:PngRegionRequest):Promise<Buffer>{
+  const {x,y,width,height}=region;
+  const outWidth=width*zoom,outHeight=height*zoom;
+  await validatePngDecode(buffer,sourceWidth,sourceHeight);
+  const source=PNG.sync.read(buffer,{checkCRC:true});
+  if(source.width!==sourceWidth||source.height!==sourceHeight)throw new Error("PNG dimensions changed during decoding.");
+  const output=new PNG({width:outWidth,height:outHeight});
+  for(let row=0;row<height;row++){
+    const srcStart=((y+row)*source.width+x)*4;
+    const dstStart=row*zoom*outWidth*4;
+    if(zoom===1)source.data.copy(output.data,dstStart,srcStart,srcStart+width*4);
+    else{
+      for(let col=0;col<width;col++){
+        const src=srcStart+col*4;
+        for(let repeat=0;repeat<zoom;repeat++){
+          const dst=dstStart+(col*zoom+repeat)*4;
+          output.data[dst]=source.data[src];output.data[dst+1]=source.data[src+1];
+          output.data[dst+2]=source.data[src+2];output.data[dst+3]=source.data[src+3];
+        }
+      }
+      for(let repeat=1;repeat<zoom;repeat++)
+        output.data.copy(output.data,dstStart+repeat*outWidth*4,dstStart,dstStart+outWidth*4);
+    }
+  }
+  const encoded:Buffer=PNG.sync.write(output);
+  if(encoded.length>MAX_IMAGE_VIEW_BYTES)throw new Error("Encoded region exceeds image output budget.");
+  return encoded;
+}
+
+function runLargePngRegion(buffer:Buffer,request:PngRegionRequest):Promise<Buffer>{
+  // Each source is already limited to 12 MiB. Cap retained queued inputs at
+  // 48 MiB and include queue time in the processing deadline.
+  if(pendingLargeRegions>=MAX_PENDING_LARGE_PNG_REGIONS)return Promise.reject(new Error("PNG region processing is busy; wait for an existing crop to finish."));
+  pendingLargeRegions++;
+  const deadline=performance.now()+PNG_REGION_WORKER_TIMEOUT_MS;
+  const run=()=>new Promise<Buffer>((resolve,reject)=>{
+    const remaining=Math.ceil(deadline-performance.now());
+    if(remaining<=0){reject(new Error("PNG region processing exceeded its time budget."));return;}
+    // Copy the known bounded source once, then transfer ownership of the copy;
+    // neither a local path nor a new file read is sent to the worker.
+    const bytes=new Uint8Array(buffer);
+    const worker=new Worker(new URL(import.meta.url),{
+      workerData:{kind:"equinox-png-region",bytes,request},
+      transferList:[bytes.buffer],execArgv:[],
+      resourceLimits:{maxOldGenerationSizeMb:256,maxYoungGenerationSizeMb:32},
+    });
+    let settled=false;
+    const finish=(error:Error|null,result?:Buffer)=>{
+      if(settled)return;
+      settled=true;clearTimeout(timer);
+      // Release the CPU slot only after the worker has exited, including on
+      // timeout/failure. Do not retry a decode on the MCP event loop.
+      void worker.terminate().catch(()=>{}).then(()=>{
+        if(error)reject(error);else resolve(result!);
+      });
+    };
+    const timer=setTimeout(()=>finish(new Error("PNG region processing exceeded its time budget.")),remaining);
+    worker.once("message",(message:{ok?:boolean;bytes?:Uint8Array;error?:string})=>{
+      const output=message?.bytes;
+      if(message?.ok&&output instanceof Uint8Array&&output.byteLength>0&&output.byteLength<=MAX_IMAGE_VIEW_BYTES){
+        finish(null,Buffer.from(output.buffer,output.byteOffset,output.byteLength));
+      }else finish(new Error(message?.error||"PNG region processing failed."));
+    });
+    worker.once("error",error=>finish(error instanceof Error?error:new Error(String(error))));
+    worker.once("exit",code=>finish(new Error(`PNG region worker exited before returning a result (${code}).`)));
+  });
+  const result=largeRegionTail.then(run).finally(()=>{pendingLargeRegions--;});
+  largeRegionTail=result.then(()=>{},()=>{});
+  return result;
+}
+
+if(!isMainThread&&workerData?.kind==="equinox-png-region"){
+  const source=workerData.bytes as Uint8Array;
+  void renderPngRegion(Buffer.from(source.buffer,source.byteOffset,source.byteLength),workerData.request).then(
+    encoded=>{
+      const bytes=new Uint8Array(encoded);
+      parentPort?.postMessage({ok:true,bytes},[bytes.buffer]);
+    },
+    error=>parentPort?.postMessage({ok:false,error:error instanceof Error?error.message.slice(0,1000):"PNG region processing failed."}),
+  );
+}
+
 // The desktop gateway writes its own temporary screenshots inside the
 // Workspace, which public installations put under protected app data.
 // Admit only known image artifacts in a canonical owned capture directory.
@@ -253,8 +345,8 @@ export async function resolveImageViewPath({
   }
 
   const stats = await fsImpl.lstat(candidate);
-  if (!stats.isFile() || stats.isSymbolicLink() || (managed&&stats.nlink!==1)) {
-    throw new Error("image_view requires a normal, non-symlink file.");
+  if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink!==1) {
+    throw new Error("image_view requires an exclusive normal file, not a symbolic or hard-link alias.");
   }
   if (stats.size < 1 || stats.size > MAX_IMAGE_VIEW_BYTES) {
     throw new Error(`Image file must be between 1 byte and ${MAX_IMAGE_VIEW_BYTES / 1024 / 1024} MB.`);
@@ -267,18 +359,8 @@ export async function resolveImageViewPath({
     throw new Error("Image resolves into a protected credential or application-data area.");
   }
 
-  if (!fullFileAccess&&!managed) {
-    const roots:string[] = [];
-    for (const rootId of fileRootIds ?? []) {
-      try {
-        roots.push((await resolveFileRootContext(rootId)).rootRealPath);
-      } catch {
-        // Unavailable configured roots do not broaden access.
-      }
-    }
-    if (!roots.some((root) => isPathInside(root, realCandidate))) {
-      throw new Error("Image path is outside the configured Selected Agent Access roots.");
-    }
+  if (!fullFileAccess&&!managed&&!await isInsideConfiguredAgentRoots(realCandidate,fileRootIds,resolveFileRootContext)) {
+    throw new Error("Image path is outside the configured Selected Agent Access roots.");
   }
 
   return Object.freeze({ absolutePath: realCandidate, bytes: stats.size,dev:stats.dev,ino:stats.ino,managed });
@@ -298,7 +380,7 @@ export function registerImageViewTools({
     "image_view",
     {
       description:
-        "Preferred first choice for visually inspecting a PNG, JPEG or WebP that already exists on this computer. Reads the local path directly as real MCP image content so the model can see it without file_export, ChatGPT attachment upload, or a container-copy workflow. Use file_export only when the user actually wants the file transferred into ChatGPT. For an existing PNG screenshot, use optional region and zoom to inspect an exact pixel crop without recapturing or writing files. This is a bounded read-only visual primitive, not a generic file reader. Selected Agent Access stays inside configured roots; verified managed desktop PNG artifacts are also available. Full mode still blocks other protected credential/application-data paths and symlinks.",
+        "Preferred first choice for visually inspecting a PNG, JPEG or WebP that already exists on this computer. Reads the local path directly as real MCP image content so the model can see it without file_export, ChatGPT attachment upload, or a container-copy workflow. Use file_export only when the user actually wants the file transferred into ChatGPT. For an existing PNG screenshot, use optional region and zoom to inspect an exact pixel crop without recapturing or writing files. This is a bounded read-only visual primitive, not a generic file reader. Selected Agent Access stays inside configured roots; verified managed desktop PNG artifacts are also available. Full mode still blocks other protected credential/application-data paths and symbolic or hard-link aliases.",
       inputSchema: {
         path: z.string().min(1).max(4096).describe("Absolute local path to a PNG, JPEG or WebP image"),
         region: z.object({
@@ -333,7 +415,7 @@ export function registerImageViewTools({
       try {
         const opened = await handle.stat();
         if (!opened.isFile() || opened.size !== resolved.bytes || opened.size > MAX_IMAGE_VIEW_BYTES ||
-            opened.dev!==resolved.dev||opened.ino!==resolved.ino||(resolved.managed&&opened.nlink!==1)) {
+            opened.dev!==resolved.dev||opened.ino!==resolved.ino||opened.nlink!==1) {
           throw new Error("Image file changed while it was being read; retry with a stable file.");
         }
         const bytes=Buffer.alloc(opened.size+1);
@@ -344,7 +426,7 @@ export function registerImageViewTools({
           offset+=result.bytesRead;
         }
         const after=await handle.stat();
-        if(offset!==opened.size||after.size!==opened.size||after.mtimeMs!==opened.mtimeMs||after.ctimeMs!==opened.ctimeMs)
+        if(offset!==opened.size||after.size!==opened.size||after.nlink!==1||after.mtimeMs!==opened.mtimeMs||after.ctimeMs!==opened.ctimeMs)
           throw new Error("Image file changed while it was being read; retry with a stable file.");
         buffer=bytes.subarray(0,offset);
       } finally {
@@ -364,28 +446,12 @@ export function registerImageViewTools({
         // Bound decoded source and enlarged output separately, before allocating.
         if(metadata.width*metadata.height>32_000_000||outWidth*outHeight>8_000_000||outWidth>8192||outHeight>8192)
           throw new Error("PNG region exceeds the decode or output pixel budget; select a smaller region.");
-        await validatePngDecode(buffer,metadata.width,metadata.height);
-        const source=PNG.sync.read(buffer,{checkCRC:true});
-        const output=new PNG({width:outWidth,height:outHeight});
-        for(let row=0;row<height;row++){
-          const srcStart=((y+row)*source.width+x)*4;
-          const dstStart=row*zoom*outWidth*4;
-          if(zoom===1)source.data.copy(output.data,dstStart,srcStart,srcStart+width*4);
-          else{
-            for(let col=0;col<width;col++){
-              const src=srcStart+col*4;
-              for(let repeat=0;repeat<zoom;repeat++){
-                const dst=dstStart+(col*zoom+repeat)*4;
-                output.data[dst]=source.data[src];output.data[dst+1]=source.data[src+1];
-                output.data[dst+2]=source.data[src+2];output.data[dst+3]=source.data[src+3];
-              }
-            }
-            for(let repeat=1;repeat<zoom;repeat++)
-              output.data.copy(output.data,dstStart+repeat*outWidth*4,dstStart,dstStart+outWidth*4);
-          }
-        }
-        const encoded=PNG.sync.write(output);
-        if(encoded.length>MAX_IMAGE_VIEW_BYTES)throw new Error("Encoded region exceeds image output budget.");
+        const request={sourceWidth:metadata.width,sourceHeight:metadata.height,region,zoom};
+        // Small crops stay on the direct fast path; source decode size, not just
+        // output dimensions, determines whether a crop can stall the runtime.
+        const encoded=metadata.width*metadata.height>=4_000_000||outWidth*outHeight>=2_000_000
+          ? await runLargePngRegion(buffer,request)
+          : await renderPngRegion(buffer,request);
         return {content:[
           {type:"text",text:`PNG region: x=${x}, y=${y}, ${width}x${height}; ${zoom}x; source ${metadata.width}x${metadata.height}; output ${outWidth}x${outHeight}. Original file unchanged.`},
           {type:"image",data:encoded.toString("base64"),mimeType:"image/png"},
