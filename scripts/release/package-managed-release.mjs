@@ -22,7 +22,8 @@ const MAX_NODE_ARCHIVE_BYTES = 100 * 1024 * 1024;
 const MAX_TUNNEL_ARCHIVE_BYTES = 100 * 1024 * 1024;
 const MAX_PEEKABOO_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_RELEASE_SOURCE_BYTES = 2 * 1024 * 1024;
-const LOCAL_MODULE_PATTERN = /(?:from\s+|import\s*\(\s*)["'](\.\.?\/[^"']+)["']/gu;
+// Side-effect imports are real graph edges too (e.g. projector registration).
+const LOCAL_MODULE_PATTERN = /\b(?:from\s+|import\s*(?:\(\s*)?)["'](\.\.?\/[^"']+)["']/gu;
 const SOURCE_SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const STATIC_RELEASE_FILES = Object.freeze([
     "THIRD_PARTY_NOTICES.md",
