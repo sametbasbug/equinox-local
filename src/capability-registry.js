@@ -428,6 +428,19 @@ const CORE_DIRECT_OPERATIONS = [
     ["files", "list_projects"], ["files", "project_context"], ["files", "file_excerpt"], ["integrations", "brain_context"],
     ["integrations", "brain_search"], ["integrations", "brain_create"],
 ];
+// The original gateway/CLI schema remains the canonical inputSchema. Surface
+// only differing direct defaults beside it, using the exact same override
+// values as the typed registration below.
+const DIRECT_INPUT_DEFAULTS = {
+    terminal_exec: { max_output_chars: 8000 },
+    process_wait: { max_chars: 8000 },
+    process_logs: { max_chars: 8000, detail: "compact" },
+    task_checkpoint: { view: "receipt" },
+    task_read: { view: "context" },
+    brain_context: { detail: "compact" },
+    brain_search: { detail: "compact" },
+    list_projects: { detail: "compact" },
+};
 // Default discovery favors everyday agent workflows; exact lookups and
 // queries always search the full catalog, including advanced diagnostics.
 const CORE_CATALOG_OPERATIONS = {
@@ -778,7 +791,12 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
             args.after = { snapshot: "full" };
         const exampleArgs = domain === "browser" && canonical === "screenshot" && properties?.inline ? { tab_id: 123, inline: true } : args;
         const directTool = directName(domain, canonical);
-        return { ...descriptor, domain, callTool: gatewayName(domain), ...(directTool ? { directTool } : {}), schemaSource: "live", platform: process.platform,
+        const directDefaults = Object.fromEntries(Object.entries(directTool ? DIRECT_INPUT_DEFAULTS[canonical] ?? {} : {}).filter(([key, value]) => {
+            const property = properties?.[key];
+            return property && property.default !== value;
+        }));
+        return { ...descriptor, domain, callTool: gatewayName(domain), ...(directTool ? { directTool } : {}),
+            ...(Object.keys(directDefaults).length ? { directDefaults } : {}), schemaSource: "live", platform: process.platform,
             ...(domain === "files" && canonical === "file_import" ? { attachmentHint: "With ChatGPT's native attachment bridge, pass the actual uploaded attachment through files_call's top-level file field; arguments only need destination/collision if used. arguments.file requires a genuine bridge-supplied download_url/file_id object. Never guess these values." } : {}),
             ...(exampleArgs ? { example: { operation: canonical, arguments: exampleArgs }, exampleNote: "Illustrative arguments; replace placeholder paths, IDs and targets with observed values." } : {}) };
     }
@@ -910,28 +928,12 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
         if (operation === "file_excerpt" && !readFileExcerpt)
             continue;
         const config = registry.directDefinition(domain, operation);
-        // Keep the original validation and range, but use a smaller default for
-        // direct model-facing terminal output. Explicit requests retain the range.
-        if (operation === "terminal_exec")
-            config.inputSchema = {
-                ...config.inputSchema, max_output_chars: config.inputSchema.max_output_chars.default(8000),
-            };
-        if (operation === "process_wait" || operation === "process_logs")
-            config.inputSchema = {
-                ...config.inputSchema, max_chars: config.inputSchema.max_chars.default(8000),
-            };
-        if (operation === "task_read")
-            config.inputSchema = {
-                ...config.inputSchema, view: config.inputSchema.view.default("context"),
-            };
-        if (operation === "task_checkpoint")
-            config.inputSchema = {
-                ...config.inputSchema, view: config.inputSchema.view.default("receipt"),
-            };
-        if (["brain_context", "brain_search", "process_logs", "list_projects"].includes(operation) && config.inputSchema.detail)
-            config.inputSchema = {
-                ...config.inputSchema, detail: config.inputSchema.detail.default("compact"),
-            };
+        // Keep the gateway validation/range and apply only the direct defaults.
+        for (const [key, value] of Object.entries(DIRECT_INPUT_DEFAULTS[operation] ?? {})) {
+            const input = config.inputSchema[key];
+            if (input)
+                config.inputSchema = { ...config.inputSchema, [key]: input.default(value) };
+        }
         const toolMeta = operation === "terminal_exec" ? {
             ui: { resourceUri: INLINE_RUN_URI },
             "openai/outputTemplate": INLINE_RUN_URI,
