@@ -42,7 +42,7 @@ import { createRuntimeObservability, } from "./runtime-observability.js";
 import { registerRuntimeObservabilityTools, } from "./runtime-observability-tools.js";
 import { createEquinoxBrowserBridge, } from "./equinox-browser-bridge.js";
 import { equinoxBrowserIpcEndpoint, } from "./equinox-browser-socket.js";
-import { registerEquinoxBrowserTools, createBrowserFormAdmission, } from "./equinox-browser-tools.js";
+import { registerEquinoxBrowserTools, createBrowserFormAdmission, createBrowserViewAdmission, } from "./equinox-browser-tools.js";
 import { createEquinoxAgentBrowser, } from "./equinox-agent-browser.js";
 import { createDiagnosisEngine, } from "./diagnosis-engine.js";
 import { registerDiagnosisTools, } from "./diagnosis-tools.js";
@@ -82,8 +82,7 @@ import { createNativeChatChannel } from "./native-chat-channel.js";
 import { createAutoContinueController } from "./auto-continue-controller.js";
 import { createFreshChatResumeController } from "./fresh-chat-resume-controller.js";
 import { registerTaskCapsuleTools } from "./task-capsule-tools.js";
-import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
-import { createHash } from "node:crypto";
+import { readProjectFileExcerpts } from "./equinox-local-file-excerpt.js";
 import { applyCheckedTextPatch, textPatchSchema } from "./equinox-local-text-patch.js";
 import { searchProject, projectSearchSchema } from "./equinox-local-project-search.js";
 import { taskRecoveryHistory } from "./task-recovery-history.js";
@@ -765,9 +764,11 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     const { registerTextTool, registerRawTool } = toolRegistrar;
     const RUNTIME_RESTART_GUARD_MS = 30_000;
     let runtimeRestartPendingUntil = 0;
+    let runtimeRestartGeneration = 0;
     let continuityQuiesced = false;
     let continuityRestartTimer;
     function markContinuityRestartPending() {
+        runtimeRestartGeneration++;
         runtimeRestartPendingUntil = Date.now() + RUNTIME_RESTART_GUARD_MS;
         clearTimeout(continuityRestartTimer);
         if (continuityQuiesced) {
@@ -1245,6 +1246,21 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         pauseCount: () => agentControl.snapshot().pauseCount,
         connectionIdFor: (context) => equinoxBrowserBridge.settingsConnectionId(context),
     });
+    const browserViewAdmission = createBrowserViewAdmission({
+        assertAllowed: (method) => {
+            const restart = runtimeRestartGuardError(`browser.${method}`);
+            if (restart)
+                throw restart;
+            if (continuityQuiesced || localShutdownPromise)
+                throw new Error("Runtime restart or shutdown is underway.");
+            if (!AGENT_ACCESS.browser)
+                throw new Error("Browser access is disabled.");
+            agentControl.assertMutationAllowed(`browser.${method}`);
+        },
+        pauseCount: () => agentControl.snapshot().pauseCount,
+        restartGeneration: () => runtimeRestartGeneration,
+        connectionIdFor: (context) => equinoxBrowserBridge.settingsConnectionId(context),
+    });
     const equinoxBrowserBridge = createEquinoxBrowserBridge({
         bridgeEndpoint: equinoxBrowserIpc,
         identifyHostContext: pid => equinoxAgentBrowser.identifyHostContext(pid),
@@ -1252,6 +1268,8 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         handleExtensionRequest: async ({ context, connectionId, method, args }) => {
             if (method === "form_fill.admit_step")
                 return browserFormAdmission.admit({ context, connectionId, args });
+            if (method === "view_action.admit_effect")
+                return browserViewAdmission.admit({ context, connectionId, args });
             if (method !== "agent_browser.open") {
                 throw new Error(`Unsupported extension-initiated Local action: ${method}`);
             }
@@ -1978,6 +1996,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             if (continuityQuiesced)
                 return;
             continuityQuiesced = true;
+            runtimeRestartGeneration++;
             await attemptLifecycleSteps([
                 () => connectorRefresh.shutdown(),
                 () => taskScheduleController.shutdown(),
@@ -2253,6 +2272,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         bridge: equinoxBrowserBridge,
         isBrowserAccessEnabled: () => AGENT_ACCESS.browser,
         formAdmission: browserFormAdmission,
+        viewAdmission: browserViewAdmission,
         ensureAgentBrowserReady: () => equinoxAgentBrowser.ensureReady(),
         shutdownAgentBrowser: () => equinoxAgentBrowser.shutdown(),
         getAgentBrowserStatus: () => equinoxAgentBrowser.snapshot(),
@@ -3419,6 +3439,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         textResult,
         errorResult,
         assertMutationAllowed: (operationName) => agentControl.assertMutationAllowed(operationName),
+        pauseCount: () => agentControl.snapshot().pauseCount,
         turnBudgetController,
     }));
     // Same update/check/apply path as the Control Center button. Public installations
@@ -3697,19 +3718,11 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             await recordRuntimeEvent({ component: "harness", type: "harness.invocation", severity: "info", status: entry.outcome,
                 message: "Managed batch item receipt.", details: { tool: "parallel_batch", ...entry, observedTaskId, payloadBytes: null } });
         },
-        readFileExcerpt: async ({ project, path: relative, start_line, line_count, include_hash = false }) => {
-            const context = await resolveProjectContext(project);
-            return projectContextStorage.run(context, async () => {
-                const resolved = await resolveOrdinaryProjectFile(relative);
-                const { data: bytes } = await readBoundedNormalFile(resolved, { maxBytes: 256 * 1024, label: "File excerpt", requireSingleLink: true, requireStable: true });
-                const data = bytes.toString("utf8");
-                if (!Buffer.from(data, "utf8").equals(bytes) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(data))
-                    throw new Error("File excerpt requires UTF-8 text.");
-                const lines = data.split(/\r?\n/u), start = start_line - 1;
-                return JSON.stringify({ project: context.id, path: relative, startLine: start_line, totalLines: lines.length,
-                    lines: lines.slice(start, start + line_count), more: start + line_count < lines.length,
-                    ...(include_hash ? { sha256: createHash("sha256").update(bytes).digest("hex") } : {}) });
-            });
+        readFileExcerpt: async (input) => {
+            const context = await resolveProjectContext(input.project);
+            return projectContextStorage.run(context, async () => JSON.stringify(await readProjectFileExcerpts(input, {
+                projectId: context.id, root: context.rootRealPath, resolvePath: resolveOrdinaryProjectFile,
+            })));
         },
         turnBudgetController,
     });

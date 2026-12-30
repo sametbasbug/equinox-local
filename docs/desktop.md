@@ -39,6 +39,23 @@ can activate an app still requires the native explicit foreground
 admission. Local paths and file URIs in `openTargets` are subject to
 the existing agent file access policy.
 
+For an already-running macOS app with a known exact PID, prefer the
+read-only window acquisition instead of another app lifecycle call:
+
+```json
+{"operation":"window","arguments":{"action":"list","app":"PID:<id>","after":true}}
+```
+
+Like the launch follow-up, it requires a complete matching window
+inventory and exactly one native on-screen semantic window; use
+`after.target_title` to select one unique exact title within that PID.
+A successful response contains the first bounded fresh AX snapshot and
+exact window ID without returning the unnecessary inventory. A malformed,
+partial, ambiguous or unobservable inventory retains bounded diagnostics
+instead; no application launch, focus or input is performed. Direct
+`inspect_ui`/normal `see` with an exact `target_title` use the same strict
+inventory validation.
+
 For example, after an explicit macOS exact-window inspection:
 
 ```json
@@ -63,7 +80,13 @@ An object is useful when the default tree is not sufficient. macOS
 `after` supports `max_depth`, `max_elements`, `max_children`,
 `observation:"tree"|"region"|"window"|"none"` and existing exact state
 predicates. Region requires an exact window-local ROI; none requires
-predicates.
+predicates. Explicit predicates may also request
+`verification_timeout_ms` (100–5,000 ms; default 1,500) and
+`stable_samples` (2–10; default 2) for a bounded asynchronous UI
+postcondition. These are native polling settings, not repeated mutations.
+Native ambiguity and completion-evidence rules remain authoritative; the
+wrapper does not automatically invoke verification a second time or
+replay the action.
 
 For Windows when the exact PID is already known, acquire a window and
 its first bounded semantic tree in one agent call without launching or
@@ -89,9 +112,17 @@ For example, after an exact Windows HWND and selector have been observed:
 {"operation":"set_value","arguments":{"window":"<HWND>","selector":"<observed selector>","value":"example","after":{"observation":"both","depth":8,"interactive":false}}}
 ```
 
-Windows `after` supports a UIA tree, exact selector value, background
-screenshot or both. The native background screenshot may composite owned
-dialogs even when requested for an exact HWND; inspect its scope receipt. Tree follow-up defaults to depth 6 and interactive
+Windows `after` supports a UIA tree, exact selector value, native
+screenshot or both. Native screenshots may composite owned dialogs even
+for an exact HWND; inspect the scope receipt. The pinned winapp CLI can
+restore a minimized target or foreground it during a capture fallback
+even when explicit `focus` and `capture_screen` are omitted. Neither a
+screenshot nor `include_screenshot:true` guarantees background-only
+operation; request text-only UIA if foreground changes must be avoided.
+This differs from the Windows short `capture` sampler, whose background
+mode does not fall back to screen capture. See the [pinned upstream
+screenshot and desktop-turn behavior](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/ui-automation.md).
+Tree follow-up defaults to depth 6 and interactive
 elements; supply `depth`, `interactive`, `hide_disabled` or
 `hide_offscreen` when the task needs a different scope. The default text
 preview is bounded at 16,000 characters; `max_chars` can request up to

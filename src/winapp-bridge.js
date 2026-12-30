@@ -48,8 +48,10 @@ export const WINAPP_ALLOWED_TOOLS = Object.freeze([
     "list_windows", "inspect_ui", "search", "get_property", "get_value", "get_focused", "wait_for", "screenshot", "capture",
     "app", "window", "clipboard", "paste", "set_value", "invoke", "focus", "click", "drag", "hover", "send_keys", "scroll_into_view", "scroll", "yield",
 ]);
+// Native screenshot may restore or foreground its target on fallback. It
+// is a visual observation, not a guaranteed side-effect-free command.
 const WINAPP_READ_ONLY_TOOLS = new Set([
-    "list_windows", "inspect_ui", "search", "get_property", "get_value", "get_focused", "wait_for", "screenshot",
+    "list_windows", "inspect_ui", "search", "get_property", "get_value", "get_focused", "wait_for",
 ]);
 export const WINAPP_TOOL_DEFINITIONS = Object.freeze({
     list_windows: Object.freeze({ name: "list_windows", description: "List Windows app windows and stable HWNDs through Microsoft winapp UI Automation.", readOnly: true, inputSchema: withTarget({ show_hidden: bool("Include invisible zero-size windows.") }) }),
@@ -59,7 +61,7 @@ export const WINAPP_TOOL_DEFINITIONS = Object.freeze({
     get_value: Object.freeze({ name: "get_value", description: "Read the current value/text of a selected Windows control.", readOnly: true, inputSchema: withTarget({ selector, root: selector, type: string("Optional UIA control type filter.", 80), class_name: string("Optional exact UIA ClassName filter.", 200) }, ["selector"]) }),
     get_focused: Object.freeze({ name: "get_focused", description: "Report the focused UI Automation element for the selected Windows app/window.", readOnly: true, inputSchema: withTarget() }),
     wait_for: Object.freeze({ name: "wait_for", description: "Wait boundedly for a Windows UI element to appear/disappear or reach a property/value.", readOnly: true, inputSchema: withTarget({ selector, value: Object.freeze({ type: "string", maxLength: MAX_TEXT_INPUT }), property: string("Optional case-sensitive UI Automation property to compare.", 120), gone: bool("Wait for the selector to disappear."), contains: bool("Use substring matching for value."), timeout_ms: integer("Maximum wait in milliseconds.", 100, MAX_WAIT_MS), root: selector, type: string("Optional UIA control type filter.", 80), class_name: string("Optional exact UIA ClassName filter.", 200) }, ["selector"]) }),
-    screenshot: Object.freeze({ name: "screenshot", description: "Capture a Windows app/window/control as PNG through winapp and return native MCP image content directly. Native background capture can include owned dialogs in a composite even when targeted by an exact HWND; receipt identifies scope. An optional output path additionally saves the PNG.", readOnly: true, inputSchema: withTarget({ selector, output: string("Optional saved output PNG path. The same capture also returns model-visible image content.", MAX_PATH_LENGTH), capture_screen: bool("Capture the live foreground screen region so visible overlays/popups are included."), focus: bool("Foreground the target before ordinary capture.") }) }),
+    screenshot: Object.freeze({ name: "screenshot", description: "Capture a Windows app/window/control as PNG through winapp and return native MCP image content directly. Native capture can composite owned dialogs even for an exact HWND. The pinned CLI may restore a minimized target or foreground it on a capture fallback even when focus/capture_screen are omitted; no strict background guarantee. The receipt identifies scope, not foreground effects. An optional output path additionally saves the PNG.", readOnly: false, inputSchema: withTarget({ selector, output: string("Optional saved output PNG path. The same capture also returns model-visible image content.", MAX_PATH_LENGTH), capture_screen: bool("Capture the live foreground screen region so visible overlays/popups are included."), focus: bool("Foreground the target before ordinary capture.") }) }),
     capture: Object.freeze({ name: "capture", description: "Sample a short exact Windows HWND capture in one native loop, retaining changed PNG frames, timestamps and a contact sheet. Background PrintWindow can be stale; foreground explicitly activates the window and samples its visible screen region, stopping if foreground ownership changes. Not continuous video. Omit output_dir for temporary managed capture.", readOnly: false, inputSchema: objectSchema({
             window: targetProperties.window, mode: enumeration("Exact-window capture only.", ["window"]),
             duration_seconds: integer("Capture duration in seconds (default 3).", 1, 10),
@@ -300,26 +302,27 @@ function desktopPowerShellArgs(mode, args = {}) {
 }
 function screenshotScope(parsed, args) {
     const result = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    const focusCaveat = " The native CLI may restore a minimized target or foreground it during a capture fallback even if focus/capture_screen are omitted; this receipt does not establish whether focus changed.";
     if (Array.isArray(result?.windows)) {
         const captured = result.windows.filter(item => item && typeof item === "object" && item.captured === true).length;
-        return `Native screenshot composite: ${captured}/${result.windows.length} window(s) captured. Exact HWND selection does not restrict this native image to one window; owned dialogs may be included. Use the per-window receipt. Do not infer exact-window input coordinates from a composite.`;
+        return `Native screenshot composite: ${captured}/${result.windows.length} window(s) captured. Exact HWND selection does not restrict this native image to one window; owned dialogs may be included. Use the per-window receipt. Do not infer exact-window input coordinates from a composite.` + focusCaveat;
     }
     if (!result || Object.hasOwn(result, "windows") && result.windows !== null ||
         !Number.isSafeInteger(result.hwnd) || Number(result.hwnd) <= 0)
-        return "Native single-window capture scope could not be confirmed from the receipt.";
+        return "Native single-window capture scope could not be confirmed from the receipt." + focusCaveat;
     const handle = String(result.hwnd);
     if (args.capture_screen === true)
-        return `Native screen-region screenshot for HWND ${handle}; visible overlays may be included.`;
+        return `Native screen-region screenshot for HWND ${handle}; foreground capture requested and visible overlays may be included.` + focusCaveat;
     if (args.window !== undefined) {
         try {
             if (BigInt(args.window) !== BigInt(handle))
-                return "Native screenshot HWND did not match the requested exact HWND; inspect the actual receipt.";
+                return "Native screenshot HWND did not match the requested exact HWND; inspect the actual receipt." + focusCaveat;
         }
         catch {
-            return "Native screenshot target could not be confirmed from the receipt.";
+            return "Native screenshot target could not be confirmed from the receipt." + focusCaveat;
         }
     }
-    return `Native single-window/element screenshot for HWND ${handle}; background pixels may be stale.`;
+    return `Native single-window/element screenshot for HWND ${handle}; pixels may be stale.` + focusCaveat;
 }
 async function managedScreenshotResult(filePath, parsed, fsImpl, maxBytes = MAX_IMAGE_VIEW_BYTES) {
     // Open once, then validate the descriptor against the current pathname
@@ -372,10 +375,15 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
         cachedBinary ??= await resolveBinaryImpl(baseEnvironment, { fsImpl });
         return cachedBinary;
     }
-    async function run(args, { timeoutMs = DEFAULT_TIMEOUT_MS, workflowId = null } = {}) {
+    async function run(args, { timeoutMs = DEFAULT_TIMEOUT_MS, workflowId = null, onAttempt } = {}) {
         const executable = await binary();
         try {
-            const result = await execFileImpl(executable, args, { env: buildSafeWinappEnvironment(baseEnvironment, workflowId), timeout: timeoutMs, maxBuffer: MAX_RESULT_BYTES, windowsHide: true });
+            const options = { env: buildSafeWinappEnvironment(baseEnvironment, workflowId), timeout: timeoutMs, maxBuffer: MAX_RESULT_BYTES, windowsHide: true };
+            // Resolving the pinned executable and building the bounded invocation
+            // are preflight. After the actual transport is attempted we cannot
+            // infer from a lost receipt whether its native side effects occurred.
+            onAttempt?.();
+            const result = await execFileImpl(executable, args, options);
             if (Buffer.byteLength(result.stdout ?? "", "utf8") > MAX_RESULT_BYTES || Buffer.byteLength(result.stderr ?? "", "utf8") > MAX_RESULT_BYTES)
                 throw new Error("Microsoft winapp output exceeded the bounded result limit.");
             return result;
@@ -552,9 +560,11 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                 await fsImpl.mkdir(directory, { recursive: true });
                 screenshotOutput = path.win32.join(directory, `capture-${Date.now()}-${randomUUID()}.png`);
             }
+            let screenshotAttempted = false;
             try {
                 const timeoutMs = toolName === "wait_for" ? Math.min(MAX_WAIT_MS + 5_000, (args.timeout_ms ?? 10_000) + 5_000) : DEFAULT_TIMEOUT_MS;
-                const result = await run(commandArgs(toolName, args, { screenshotOutput }), { timeoutMs, workflowId: args.workflow_id ?? null });
+                const result = await run(commandArgs(toolName, args, { screenshotOutput }), { timeoutMs, workflowId: args.workflow_id ?? null,
+                    ...(toolName === "screenshot" ? { onAttempt: () => { screenshotAttempted = true; } } : {}) });
                 const raw = String(result.stdout ?? "").trim();
                 let parsed;
                 try {
@@ -572,6 +582,14 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
                     return { ...image, content: [...image.content, { type: "text", text: screenshotScope(parsed, args) }] };
                 }
                 return { content: [{ type: "text", text: JSON.stringify(parsed, null, 2) }] };
+            }
+            catch (error) {
+                if (toolName !== "screenshot" || !screenshotAttempted)
+                    throw error;
+                // Native screenshot may restore or activate the window even when
+                // requested without focus. A lost JSON/PNG receipt is not evidence
+                // that those effects did not occur. Never retry or capture elsewhere.
+                return { isError: true, content: [{ type: "text", text: "Native action outcome may be uncertain: screenshot invocation was attempted, but a verified image receipt is unavailable. The target may have been restored or foregrounded. Inspect the exact current target before deciding whether to request another screenshot; do not replay blindly. " + boundedError(error).slice(0, 1500) }] };
             }
             finally {
                 if (screenshotOutput)

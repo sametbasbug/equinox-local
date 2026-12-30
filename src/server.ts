@@ -88,6 +88,7 @@ import {
 import {
   registerEquinoxBrowserTools,
   createBrowserFormAdmission,
+  createBrowserViewAdmission,
 } from "./equinox-browser-tools.js";
 import {
   createEquinoxAgentBrowser,
@@ -212,8 +213,7 @@ import { createNativeChatChannel } from "./native-chat-channel.js";
 import { createAutoContinueController } from "./auto-continue-controller.js";
 import { createFreshChatResumeController } from "./fresh-chat-resume-controller.js";
 import { registerTaskCapsuleTools } from "./task-capsule-tools.js";
-import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
-import { createHash } from "node:crypto";
+import { readProjectFileExcerpts, type FileExcerptInput } from "./equinox-local-file-excerpt.js";
 import { applyCheckedTextPatch, textPatchSchema } from "./equinox-local-text-patch.js";
 import { searchProject, projectSearchSchema } from "./equinox-local-project-search.js";
 import { taskRecoveryHistory } from "./task-recovery-history.js";
@@ -984,9 +984,11 @@ const { registerTextTool, registerRawTool } = toolRegistrar;
 
 const RUNTIME_RESTART_GUARD_MS = 30_000;
 let runtimeRestartPendingUntil = 0;
+let runtimeRestartGeneration = 0;
 let continuityQuiesced = false;
 let continuityRestartTimer: ReturnType<typeof setTimeout> | undefined;
 function markContinuityRestartPending() {
+  runtimeRestartGeneration++;
   runtimeRestartPendingUntil = Date.now() + RUNTIME_RESTART_GUARD_MS;
   clearTimeout(continuityRestartTimer);
   if (continuityQuiesced) {
@@ -1673,12 +1675,25 @@ const browserFormAdmission = createBrowserFormAdmission({
   pauseCount: () => agentControl.snapshot().pauseCount,
   connectionIdFor: (context) => equinoxBrowserBridge.settingsConnectionId(context),
 });
+const browserViewAdmission = createBrowserViewAdmission({
+  assertAllowed: (method) => {
+    const restart = runtimeRestartGuardError(`browser.${method}`);
+    if (restart) throw restart;
+    if (continuityQuiesced || localShutdownPromise) throw new Error("Runtime restart or shutdown is underway.");
+    if (!AGENT_ACCESS.browser) throw new Error("Browser access is disabled.");
+    agentControl.assertMutationAllowed(`browser.${method}`);
+  },
+  pauseCount: () => agentControl.snapshot().pauseCount,
+  restartGeneration: () => runtimeRestartGeneration,
+  connectionIdFor: (context) => equinoxBrowserBridge.settingsConnectionId(context),
+});
 const equinoxBrowserBridge:RuntimeBoundary = createEquinoxBrowserBridge({
   bridgeEndpoint: equinoxBrowserIpc,
   identifyHostContext:pid=>equinoxAgentBrowser.identifyHostContext(pid),
   recordEvent: recordRuntimeEvent,
   handleExtensionRequest: async ({ context, connectionId, method, args }) => {
     if (method === "form_fill.admit_step") return browserFormAdmission.admit({ context, connectionId, args });
+    if (method === "view_action.admit_effect") return browserViewAdmission.admit({ context, connectionId, args });
     if (method !== "agent_browser.open") {
       throw new Error(`Unsupported extension-initiated Local action: ${method}`);
     }
@@ -2390,6 +2405,7 @@ function quiesceContinuityForRestart() {
     if (localShutdownPromise) throw new Error("Runtime is shutting down.");
     if (continuityQuiesced) return;
     continuityQuiesced = true;
+    runtimeRestartGeneration++;
     await attemptLifecycleSteps([
       () => connectorRefresh.shutdown(),
       () => taskScheduleController.shutdown(),
@@ -2701,6 +2717,7 @@ await registerEquinoxBrowserTools({
   bridge: equinoxBrowserBridge,
   isBrowserAccessEnabled: () => AGENT_ACCESS.browser,
   formAdmission: browserFormAdmission,
+  viewAdmission: browserViewAdmission,
   ensureAgentBrowserReady: () => equinoxAgentBrowser.ensureReady(),
   shutdownAgentBrowser: () => equinoxAgentBrowser.shutdown(),
   getAgentBrowserStatus: () => equinoxAgentBrowser.snapshot(),
@@ -3782,6 +3799,7 @@ const desktopCapabilityProvider = registerDesktopGatewayTools(({
   textResult,
   errorResult,
   assertMutationAllowed: (operationName:RuntimeBoundary) => agentControl.assertMutationAllowed(operationName),
+  pauseCount: () => agentControl.snapshot().pauseCount,
   turnBudgetController,
 }) as RuntimeBoundary);
 
@@ -4047,18 +4065,11 @@ registerStableCapabilityGateways({
     await recordRuntimeEvent({component:"harness",type:"harness.invocation",severity:"info",status:entry.outcome,
       message:"Managed batch item receipt.",details:{tool:"parallel_batch",...entry,observedTaskId,payloadBytes:null}});
   },
-  readFileExcerpt:async({project,path:relative,start_line,line_count,include_hash=false}:{project:string;path:string;start_line:number;line_count:number;include_hash?:boolean})=>{
-    const context=await resolveProjectContext(project);
-    return projectContextStorage.run(context,async()=>{
-      const resolved=await resolveOrdinaryProjectFile(relative);
-      const {data:bytes}=await readBoundedNormalFile(resolved,{maxBytes:256*1024,label:"File excerpt",requireSingleLink:true,requireStable:true});
-      const data=bytes.toString("utf8");
-      if(!Buffer.from(data,"utf8").equals(bytes)||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(data))throw new Error("File excerpt requires UTF-8 text.");
-      const lines=data.split(/\r?\n/u),start=start_line-1;
-      return JSON.stringify({project:context.id,path:relative,startLine:start_line,totalLines:lines.length,
-        lines:lines.slice(start,start+line_count),more:start+line_count<lines.length,
-        ...(include_hash?{sha256:createHash("sha256").update(bytes).digest("hex")}:{})});
-    });
+  readFileExcerpt:async(input:FileExcerptInput)=>{
+    const context=await resolveProjectContext(input.project);
+    return projectContextStorage.run(context,async()=>JSON.stringify(await readProjectFileExcerpts(input,{
+      projectId:context.id,root:context.rootRealPath,resolvePath:resolveOrdinaryProjectFile,
+    })));
   },
   turnBudgetController,
 });
