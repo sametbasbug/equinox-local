@@ -38,6 +38,27 @@ On Windows, **PowerShell callers use `eqlocal.ps1`**. The launcher always preser
 
 For project discovery, model-facing direct `list_projects` is compact; the original full Git inventory remains the CLI/gateway default. Call `files.list_projects` with `{"detail":"compact"}` to resolve roots without Git status subprocesses. Use `files.project_context` for one project; `instruction_budget:0` is an explicit metadata-only request and does not read or claim complete instruction contents. For `runtime.process_logs` use `detail:compact` to read the same output and cursor/exit status without repeating process metadata; full remains the default CLI/gateway receipt. Use the returned `nextCursor` for subsequent pages, checking `cursorWasDropped` or `cursorWasClamped`. The existing PTY start/write calls accept optional `"after":{"wait_ms":1000,"max_chars":8000}` observation arguments; if the observation alone fails, read the returned session rather than replaying the original action.
 
+### Checked text edits
+
+On macOS, for a targeted existing text-file edit, prefer the direct `apply_patch` operation (or `files_call` / `eqlocal call files.apply_patch`) over generating shell quoting and unified-diff line numbers. Read the relevant current text first; `file_excerpt` with `include_hash:true` returns the optional whole-file SHA-256 guard. No connector refresh is required for the gateway route.
+
+```json
+{
+  "project": "my-project",
+  "files": [{
+    "path": "src/app.ts",
+    "hunks": [{
+      "before": "const count = 1;",
+      "after": "const count = 2;"
+    }]
+  }]
+}
+```
+
+Use enough unchanged context for each `before` string to match exactly once. Provide `expected_sha256` on a file when a whole-file stale-content guard is needed. All non-overlapping hunks match the original file, not the output of earlier hunks. The compact receipt reports changed paths, prior/new SHA-256 values, sizes, and hunk line/count summaries without repeating source text. Verify the actual diff and run the relevant checks when needed.
+
+This narrow operation edits existing UTF-8 ordinary files only (8 files, 12 hunks/file, 128 KiB hunk text, 256 KiB/file and 1 MiB aggregate file bounds). On Windows, this checked replacement currently refuses before opening a file because its security metadata preservation is not yet verified. It preserves a UTF-8 BOM and uniform LF or CRLF line endings. It rejects mixed line endings, binary files, symlinks, hard links, special permission bits, protected paths, ambiguous or overlapping matches, and missing files. It is not a general file creation, deletion, move, document editor, or arbitrary command endpoint. Existing project permission, Emergency Stop and project mutation locks apply. Atomic replacement preserves ordinary POSIX mode and owner/group, refuses ACLs, file flags and unrecognized extended attributes, and only accepts the macOS provenance attribute when its opaque bytes are identical on the original, private temporary file and published replacement. A parent with ACLs/flags is refused before staging. Stable descriptor and path metadata checks (including size, mtime and ctime) accompany SHA checks, and the published hash is re-read; detected post-publication differences are uncertain. All files are validated before writes, but publication is atomic per file, not an OS-level atomic compare-and-swap against unrelated external writers or a cross-file transaction. Inspect the patch's own `ok`, `status` and `filesChanged`: a preflight rejection changes nothing, while a partial or uncertain receipt identifies confirmed changes and a failed path. Never replay an uncertain write blindly.
+
 ## Tasks & Chat
 
 Finish/cancel operations return compact lifecycle receipts. Read the task or request `view: "full"` through the generic runtime capability for preserved history.

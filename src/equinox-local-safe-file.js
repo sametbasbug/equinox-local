@@ -2,6 +2,16 @@ import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+// Compare the file attributes that signal in-place content/metadata changes
+// as well as inode replacement. atime is deliberately excluded (reads may
+// update it). This detects observed changes, not an OS-wide atomic CAS.
+export function sameStableFile(a, b) {
+    return a.isFile() && b.isFile() && !a.isSymbolicLink() && !b.isSymbolicLink() &&
+        a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink &&
+        a.mode === b.mode && a.uid === b.uid && a.gid === b.gid && a.size === b.size &&
+        Number.isFinite(a.mtimeMs) && Number.isFinite(a.ctimeMs) &&
+        a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
 function hasErrorCode(error, code) {
     return error !== null && (typeof error === "object" || typeof error === "function") &&
         "code" in error && error.code === code;
@@ -47,7 +57,7 @@ function validateBounds(minBytes, maxBytes) {
         throw new Error("Safe file maximum byte bound must be a positive integer not smaller than the minimum.");
     }
 }
-export async function readBoundedNormalFile(filePath, { fsImpl = fs, platform = process.platform, minBytes = 0, maxBytes, encoding = null, label = "File", requireSingleLink = false, } = {}) {
+export async function readBoundedNormalFile(filePath, { fsImpl = fs, platform = process.platform, minBytes = 0, maxBytes, encoding = null, label = "File", requireSingleLink = false, requireStable = false, } = {}) {
     if (typeof filePath !== "string" || !filePath) {
         throw new Error(`${label} path must be non-empty text.`);
     }
@@ -120,6 +130,13 @@ export async function readBoundedNormalFile(filePath, { fsImpl = fs, platform = 
         if (total > maxBytes) {
             throw safeFileError(`${label} exceeded the allowed size while being read.`, SAFE_FILE_ERROR_CODES.tooLarge);
         }
+        if (requireStable) {
+            const after = await handle.stat();
+            const named = await fsImpl.lstat(filePath);
+            if (total !== stat.size || !sameStableFile(stat, after) || !sameStableFile(after, named)) {
+                throw safeFileError(`${label} changed while being read.`, SAFE_FILE_ERROR_CODES.notNormal);
+            }
+        }
         const buffer = Buffer.concat(chunks, total);
         return Object.freeze({
             data: encoding === "utf8" ? buffer.toString("utf8") : buffer,
@@ -130,7 +147,7 @@ export async function readBoundedNormalFile(filePath, { fsImpl = fs, platform = 
         await handle.close().catch(() => { });
     }
 }
-export async function writeBoundedUtf8File(filePath, { content, expectedSha256, fsImpl = fs, maxBytes = 512 * 1024, maxExistingBytes = 10 * 1024 * 1024, label = "File", }) {
+export async function writeBoundedUtf8File(filePath, { content, expectedSha256, fsImpl = fs, maxBytes = 512 * 1024, maxExistingBytes = 10 * 1024 * 1024, label = "File", replacementGuard, }) {
     if (typeof filePath !== "string" || !filePath) {
         throw new Error(`${label} path must be non-empty text.`);
     }
@@ -147,6 +164,18 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
     if (bytes > maxBytes) {
         throw safeFileError(`${label} exceeds the allowed size.`, SAFE_FILE_ERROR_CODES.tooLarge);
     }
+    if (replacementGuard && process.platform !== "darwin") {
+        throw new Error(`${label} checked metadata preservation is not supported on this platform.`);
+    }
+    const assertReplacementIdentity = (current) => {
+        if (!replacementGuard)
+            return;
+        const expected = replacementGuard.stat;
+        if (current.nlink !== 1 || !sameStableFile(expected, current)) {
+            throw safeFileError(`${label} identity or metadata changed before replacement.`, SAFE_FILE_ERROR_CODES.notNormal);
+        }
+    };
+    await replacementGuard?.validatePath();
     const parentPath = path.dirname(filePath);
     const baseName = path.basename(filePath);
     const parentStat = await fsImpl.stat(parentPath);
@@ -165,6 +194,7 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
     let validatedExpectedSha256 = null;
     let mode = 0o644;
     if (existing) {
+        assertReplacementIdentity(existing);
         if (existing.isSymbolicLink() || !existing.isFile()) {
             throw safeFileError(`${label} must be a normal, non-symlink file.`, SAFE_FILE_ERROR_CODES.notNormal);
         }
@@ -179,19 +209,23 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
             fsImpl,
             maxBytes: maxExistingBytes,
             label,
+            requireSingleLink: Boolean(replacementGuard),
+            requireStable: Boolean(replacementGuard),
         });
+        assertReplacementIdentity(current.stat);
         previousSha256 = createHash("sha256").update(current.data).digest("hex");
         if (previousSha256 !== validatedExpectedSha256) {
             throw new Error(`${label} SHA-256 guard mismatch. Expected: ${validatedExpectedSha256} Current: ${previousSha256}`);
         }
         mode = existing.mode & 0o777;
     }
-    else if (expectedSha256 !== undefined) {
+    else if (expectedSha256 !== undefined || replacementGuard) {
         throw new Error(`${label} does not exist; expectedSha256 is only valid for replacement.`);
     }
     const temporaryPath = path.join(parentPath, `.${baseName}.equinox-write-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
     let temporaryCreated = false;
     let originalTemporary = null;
+    let preparedStat = null;
     const assertOriginal = async (candidate, expectedLinks) => {
         const current = await fsImpl.lstat(candidate);
         if (!originalTemporary || !current.isFile() || current.isSymbolicLink() ||
@@ -199,9 +233,12 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
             current.dev !== originalTemporary.dev || current.ino !== originalTemporary.ino) {
             throw safeFileError(`${label} temporary file changed from its original inode.`, SAFE_FILE_ERROR_CODES.notNormal);
         }
+        return current;
     };
     try {
-        const handle = await fsImpl.open(temporaryPath, "wx", mode);
+        await replacementGuard?.validatePath();
+        await replacementGuard?.validateTemporaryParent();
+        const handle = await fsImpl.open(temporaryPath, "wx", replacementGuard ? 0o600 : mode);
         temporaryCreated = true;
         try {
             const created = await handle.stat();
@@ -210,8 +247,29 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
                 throw safeFileError(`${label} temporary file has no exclusive original inode.`, SAFE_FILE_ERROR_CODES.notNormal);
             }
             originalTemporary = { dev: created.dev, ino: created.ino };
+            if (replacementGuard) {
+                // Never write content to an inherited ACL or otherwise unverified
+                // temporary file. Create private, check metadata, then write/chmod.
+                if (created.uid !== replacementGuard.stat.uid || created.gid !== replacementGuard.stat.gid ||
+                    (created.mode & 0o077) !== 0) {
+                    throw new Error(`${label} cannot preserve private temporary file ownership/permissions.`);
+                }
+                await replacementGuard.validateMetadata(temporaryPath, created);
+                if (!sameStableFile(created, await handle.stat()) || !sameStableFile(created, await assertOriginal(temporaryPath, 1))) {
+                    throw safeFileError(`${label} temporary file changed before writing.`, SAFE_FILE_ERROR_CODES.notNormal);
+                }
+            }
             await handle.writeFile(content, { encoding: "utf8" });
+            if (replacementGuard)
+                await handle.chmod(mode);
             await handle.sync();
+            if (replacementGuard) {
+                preparedStat = await handle.stat();
+                if (preparedStat.size !== bytes || (preparedStat.mode & 0o777) !== mode ||
+                    preparedStat.uid !== replacementGuard.stat.uid || preparedStat.gid !== replacementGuard.stat.gid) {
+                    throw safeFileError(`${label} temporary file permissions or size were not preserved.`, SAFE_FILE_ERROR_CODES.notNormal);
+                }
+            }
         }
         finally {
             await handle.close();
@@ -228,19 +286,60 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
             temporaryCreated = false;
         }
         else {
+            if (replacementGuard) {
+                await replacementGuard.validatePath();
+                await replacementGuard.validateMetadata(filePath, replacementGuard.stat);
+                if (!preparedStat)
+                    throw new Error(`${label} temporary file was not prepared.`);
+                await replacementGuard.validateMetadata(temporaryPath, preparedStat);
+                const prepared = await readBoundedNormalFile(temporaryPath, {
+                    fsImpl, maxBytes, label, requireSingleLink: true, requireStable: true,
+                });
+                if (!sameStableFile(preparedStat, prepared.stat) ||
+                    createHash("sha256").update(prepared.data).digest("hex") !== createHash("sha256").update(content, "utf8").digest("hex")) {
+                    throw safeFileError(`${label} staged content changed before publication.`, SAFE_FILE_ERROR_CODES.notNormal);
+                }
+            }
             const current = await readBoundedNormalFile(filePath, {
                 fsImpl,
                 maxBytes: maxExistingBytes,
                 label,
+                requireSingleLink: Boolean(replacementGuard),
+                requireStable: Boolean(replacementGuard),
             });
+            assertReplacementIdentity(current.stat);
             const currentSha256 = createHash("sha256").update(current.data).digest("hex");
             if (currentSha256 !== validatedExpectedSha256) {
                 throw new Error(`${label} SHA-256 guard changed before replacement. Expected: ${validatedExpectedSha256} Current: ${currentSha256}`);
             }
-            await assertOriginal(temporaryPath, 1);
+            await replacementGuard?.validatePath();
+            const temporary = await assertOriginal(temporaryPath, 1);
+            if (replacementGuard) {
+                if (!preparedStat || !sameStableFile(preparedStat, temporary)) {
+                    throw safeFileError(`${label} temporary file changed before publication.`, SAFE_FILE_ERROR_CODES.notNormal);
+                }
+                // Final target identity + size/timestamp check, after async path and
+                // temporary checks. The synchronous caller guard can reject Stop.
+                assertReplacementIdentity(await fsImpl.lstat(filePath));
+            }
+            replacementGuard?.onPublicationAttempt?.();
             await fsImpl.rename(temporaryPath, filePath);
             temporaryCreated = false;
-            await assertOriginal(filePath, 1);
+            const published = await assertOriginal(filePath, 1);
+            if (replacementGuard) {
+                if ((published.mode & 0o777) !== mode || published.uid !== replacementGuard.stat.uid ||
+                    published.gid !== replacementGuard.stat.gid || published.size !== bytes) {
+                    throw safeFileError(`${label} published file metadata or size differs; inspect the result.`, SAFE_FILE_ERROR_CODES.notNormal);
+                }
+                await replacementGuard.validateMetadata(filePath, published);
+                const observed = await readBoundedNormalFile(filePath, {
+                    fsImpl, maxBytes, label, requireSingleLink: true, requireStable: true,
+                });
+                if (!sameStableFile(published, observed.stat) ||
+                    createHash("sha256").update(observed.data).digest("hex") !== createHash("sha256").update(content, "utf8").digest("hex")) {
+                    throw safeFileError(`${label} published file hash could not be verified; inspect the result.`, SAFE_FILE_ERROR_CODES.notNormal);
+                }
+            }
         }
     }
     finally {

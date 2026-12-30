@@ -194,9 +194,12 @@ export async function brainEngineDiagnostics(stateRoot:string) {
   const archive=await cachedRelease(stateRoot).then(()=>"verified" as const).catch(error=>(error as NodeJS.ErrnoException).code==="ENOENT"?"not-prepared" as const:"invalid" as const);
   return {python,archive};
 }
-export async function prepareBrainEngine(stateRoot:string):Promise<void> {
-  await findBrainPython();
-  try { await cachedRelease(stateRoot); return; }
+async function prepareVerifiedBrainEngine(stateRoot:string):Promise<{python:string;data:Buffer}> {
+  // The immediately following operation uses this exact canonical interpreter
+  // and the bytes already checked for ordinary-file identity, length and the
+  // pinned SHA. Never reuse executable code or verification across invocations.
+  const python=await findBrainPython();
+  try { return {python,data:await cachedRelease(stateRoot)}; }
   catch(error) { if((error as NodeJS.ErrnoException).code!=="ENOENT")throw invalid("The cached Brain engine is invalid."); }
   const data=await downloadRelease();
   const file=releaseCache(stateRoot);
@@ -207,6 +210,11 @@ export async function prepareBrainEngine(stateRoot:string):Promise<void> {
     if(process.platform==="win32")await protectWindowsPrivateStatePath({target:temporary,type:"file"});
     await fs.rename(temporary,file);
   }finally{await fs.rm(temporary,{force:true}).catch(()=>{});}
+  // Verify the committed cache on first preparation as well.
+  return {python,data:await cachedRelease(stateRoot)};
+}
+export async function prepareBrainEngine(stateRoot:string):Promise<void> {
+  await prepareVerifiedBrainEngine(stateRoot);
 }
 const MEMORY = `import json, pathlib, sys
 sys.dont_write_bytecode = True
@@ -428,9 +436,7 @@ else:
     raise ValueError('unsupported operation')
 `;
 export async function runBrainMemory(stateRoot:string,request: {action:"sync"|"search"|"read"|"create"|"edit"|"task_create"|"task_update"|"receipt"|"preferences"|"profile"|"diagnostics"|"context"|"lifecycle_sync";vault:string;state:string;full?:boolean;query?:string;project?:string;limit?:number;budget?:number;mode?:"context"|"list";share?:"top"|"balanced";term_dictionary?:boolean;id?:string;key?:string;title?:string;text?:string;sha256?:string;old?:string;new?:string;owner?:string;nextAction?:string;status?:string;revision?:number;summary?:string;refs?:string[];profile?:string;event?:"SessionStart"|"UserPromptSubmit"}):Promise<any> {
-  await prepareBrainEngine(stateRoot);
-  const data=await cachedRelease(stateRoot);
-  const python=await findBrainPython();
+  const {data,python}=await prepareVerifiedBrainEngine(stateRoot);
   const staging=await fs.mkdtemp(path.join(stateRoot,".brain-memory-"));
   let result:any;
   try {
@@ -469,8 +475,7 @@ print(json.dumps({'status': result['status'], 'currentVersion': result.get('curr
 `;
 export type BrainUpdateReport = {status:string;currentVersion:string|null;version:string|null;files:Record<string,string>;trustReviewRequired:boolean;trustReviewFiles:string[]};
 export async function runBrainUpdate(stateRoot:string,connection:{vault:string;state:string},preview:boolean):Promise<BrainUpdateReport>{
-  await prepareBrainEngine(stateRoot);
-  const data=await cachedRelease(stateRoot),python=await findBrainPython();
+  const {data,python}=await prepareVerifiedBrainEngine(stateRoot);
   const staging=await fs.mkdtemp(path.join(stateRoot,".brain-update-"));
   try{
     if(process.platform==="win32")await protectWindowsPrivateStatePath({target:staging,type:"directory"});

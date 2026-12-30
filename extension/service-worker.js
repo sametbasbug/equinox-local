@@ -17,6 +17,7 @@ const DELTA_SNAPSHOT_VERSION = 2;
 const SCREENSHOT_VERSION = 4;
 const REACQUIRE_VERSION = 2;
 const COMPOUND_ACTION_VERSION = 4;
+const FORM_FILL_VERSION = 2;
 const DOUBLE_CLICK_VERSION = 1;
 const POINTER_DRAG_VERSION = 1;
 const HTML5_DRAG_VERSION = 1;
@@ -115,6 +116,7 @@ function browserCapabilityVersions() {
         screenshot: SCREENSHOT_VERSION,
         reacquire: REACQUIRE_VERSION,
         compoundAction: COMPOUND_ACTION_VERSION,
+        formFill: FORM_FILL_VERSION,
         doubleClick: DOUBLE_CLICK_VERSION,
         pointerDrag: POINTER_DRAG_VERSION,
         html5Drag: HTML5_DRAG_VERSION,
@@ -242,6 +244,13 @@ let autoContinueReceiptMutation = Promise.resolve();
 let freshChatResumeReceiptMutation = Promise.resolve();
 let chatBridgeReceiptMutation = Promise.resolve();
 let localBridgeConnected = false;
+let localBridgeGeneration = 0;
+function setLocalBridgeConnected(connected) {
+    if (localBridgeConnected !== connected) {
+        localBridgeConnected = connected;
+        localBridgeGeneration++;
+    }
+}
 let nextLocalRequestId = 1;
 const pendingLocalRequests = new Map();
 const intentionallyDisconnectedPorts = new WeakSet();
@@ -869,17 +878,36 @@ async function selectorTargetWithActionability(tabId, selector, { label = "selec
     await send(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
     return { target, point };
 }
-async function setEditableTargetValue(tabId, target, value, { label = "element" } = {}) {
+// Read-only checks and native field mutations use this same fixed page-side
+// guard. No agent-supplied expression or selector is evaluated.
+const STRICT_FORM_ACTIONABLE = `function(control, editable) {
+  if (!control.isConnected || control.disabled || control.matches?.(':disabled') ||
+      control.closest?.('[inert], [aria-disabled="true"]') ||
+      control.getAttribute?.('aria-disabled') === 'true' ||
+      (editable && (control.readOnly || control.getAttribute?.('aria-readonly') === 'true'))) return false;
+  const rect = control.getBoundingClientRect?.();
+  const style = globalThis.getComputedStyle?.(control);
+  return Boolean(rect && rect.width > 0 && rect.height > 0 &&
+    (!style || (style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && Number(style.opacity || 1) > 0)) &&
+    (typeof control.checkVisibility !== 'function' || control.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})));
+}`;
+async function setEditableTargetValue(tabId, target, value, { label = "element", guard } = {}) {
     const wanted = String(value ?? "");
     const resolved = await send(tabId, "DOM.resolveNode", { backendNodeId: target.backendNodeId }, target.sessionId);
     const objectId = resolved?.object?.objectId;
     if (!objectId)
         throw new Error(`Unable to resolve editable ${label}.`);
     try {
+        if (guard) {
+            await guard.admit(target);
+            guard.dispatch(target);
+        }
         const result = await send(tabId, "Runtime.callFunctionOn", {
             objectId,
-            functionDeclaration: `function(nextValue) {
-        this.focus();
+            functionDeclaration: `function(nextValue, strictForm) {
+        const actionable = (${STRICT_FORM_ACTIONABLE});
+        if (strictForm && !actionable(this, true)) throw new Error('Form field is no longer editable');
+        if (!strictForm) this.focus();
         const tag = String(this.tagName || '').toUpperCase();
         const inputType = String(this.type || '').toLowerCase();
         const blockedInputTypes = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
@@ -901,7 +929,7 @@ async function setEditableTargetValue(tabId, target, value, { label = "element" 
         const actual = contentEditable ? String(this.textContent ?? '') : String(this.value ?? '');
         return { value: actual, editable: true, kind: contentEditable ? 'contenteditable' : tag.toLowerCase() };
       }`,
-            arguments: [{ value: wanted }],
+            arguments: [{ value: wanted }, { value: Boolean(guard) }],
             returnByValue: true,
         }, target.sessionId);
         if (result?.exceptionDetails) {
@@ -6233,6 +6261,21 @@ async function moveAgentCursorToRef(tabId, ref, { pulse = false, agentName } = {
         sessionId: target.sessionId || null,
     };
 }
+// Form preparation is direct native-field input, not a pointer workflow.
+// In particular, no foreground, scroll, hover, agent cursor or permissive
+// semantic reacquisition occurs before a form dispatch.
+async function strictFormTarget(tabId, ref, guard) {
+    const target = lookupRef(tabId, ref);
+    guard.validate(target);
+    const live = await inspectLiveRef(tabId, ref);
+    guard.validate(target);
+    if (!live.exists || !live.visible || !live.enabled)
+        throw new Error("Observed form target is no longer visible and enabled");
+    return { target, point: null, frameId: target.frameId, sessionId: target.sessionId || null,
+        effectiveRef: ref, actionabilityRecovered: false, actionabilityReason: "exact_native_form_control",
+        revalidationAttempted: false, revalidatedSnapshotId: null, revalidatedRef: null,
+        revalidationStatus: "not_needed", retryableStale: false };
+}
 function actionErrorMessage(error) {
     return String(error && typeof error === "object" && "message" in error ? error.message || error : error || "");
 }
@@ -7395,7 +7438,7 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
         ...(ref ? refOperationMetadata(tab.id, sourceContext, { invalidReason: "scroll_invalidated_snapshot" }) : {}),
     };
 }
-async function browserSelect({ tabId, ref, option, agentName, after }) {
+async function browserSelect({ tabId, ref, option, agentName, after }, guard) {
     const tab = await chooseTab(tabId);
     if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
         throw new Error("Select requires a valid Chrome tab id");
@@ -7406,28 +7449,36 @@ async function browserSelect({ tabId, ref, option, agentName, after }) {
     const sourceContext = captureRefContextSource(tab.id);
     await requireDebuggableTab(tab.id);
     await attachTab(tab.id);
-    const { target, point, frameId, sessionId } = await moveAgentCursorToRef(tab.id, ref, { pulse: true, agentName });
-    if (!target || !point)
+    const { target, point, frameId, sessionId } = guard ? await strictFormTarget(tab.id, ref, guard) :
+        await moveAgentCursorToRef(tab.id, ref, { pulse: true, agentName });
+    if (!target || (!guard && !point))
         throw new Error(`Select target is no longer actionable: ${ref}`);
     const resolved = await send(tab.id, "DOM.resolveNode", { backendNodeId: target.backendNodeId }, target.sessionId);
     const objectId = resolved?.object?.objectId;
     if (!objectId)
         throw new Error(`Unable to resolve element: ${ref}`);
     try {
+        if (guard) {
+            await guard.admit(target);
+            guard.dispatch(target);
+        }
         const result = await send(tab.id, "Runtime.callFunctionOn", {
             objectId,
-            functionDeclaration: `function(wanted) {
+            functionDeclaration: `function(wanted, strictForm) {
+      if (strictForm && (!( ${STRICT_FORM_ACTIONABLE} )(this, false) || String(this.tagName).toUpperCase() !== 'SELECT')) throw new Error('Form select is no longer actionable');
       const options = Array.from(this.options || []);
-      const match = options.find((item) => item.value === wanted)
-        || options.find((item) => (item.label || item.textContent || '').trim() === wanted);
+      const byValue = options.filter((item) => item.value === wanted);
+      const candidates = byValue.length ? byValue : options.filter((item) => (item.label || item.textContent || '').trim() === wanted);
+      const match = candidates[0];
       if (!match) throw new Error('Option not found: ' + wanted);
+      if (strictForm && (candidates.length !== 1 || match.disabled || match.parentElement?.disabled)) throw new Error('Form option is ambiguous or disabled');
       this.value = match.value;
       this.dispatchEvent(new Event('input', { bubbles: true }));
       this.dispatchEvent(new Event('change', { bubbles: true }));
       const selected = Array.from(this.selectedOptions || []).some((item) => item === match || item.value === match.value);
       return { value: this.value, label: (match.label || match.textContent || '').trim(), selected };
     }`,
-            arguments: [{ value: String(option) }],
+            arguments: [{ value: String(option) }, { value: Boolean(guard) }],
             returnByValue: true,
         }, target.sessionId);
         if (result?.exceptionDetails)
@@ -7749,7 +7800,7 @@ async function browserRangeSet({ tabId, ref, value, percent, agentName, after } 
         await send(tab.id, "Runtime.releaseObject", { objectId: state.objectId }, target.sessionId).catch(() => { });
     }
 }
-async function browserCheck({ tabId, ref, checked = true, agentName, after }) {
+async function browserCheck({ tabId, ref, checked = true, agentName, after }, guard) {
     const tab = await chooseTab(tabId);
     if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
         throw new Error("Check requires a valid Chrome tab id");
@@ -7793,7 +7844,8 @@ async function browserCheck({ tabId, ref, checked = true, agentName, after }) {
             currentDocumentGeneration: currentDocumentGeneration(tab.id),
         };
     };
-    let moved = await moveAgentCursorToRefWithRevalidation(tab.id, ref, { pulse: true, agentName });
+    let moved = guard ? await strictFormTarget(tab.id, ref, guard) :
+        await moveAgentCursorToRefWithRevalidation(tab.id, ref, { pulse: true, agentName });
     if (!moved.target)
         return preDispatchFailure(moved);
     let resolved;
@@ -7801,7 +7853,7 @@ async function browserCheck({ tabId, ref, checked = true, agentName, after }) {
         resolved = await send(tab.id, "DOM.resolveNode", { backendNodeId: moved.target.backendNodeId }, moved.target.sessionId);
     }
     catch (error) {
-        if (!isTransientRefActionabilityError(error))
+        if (guard || !isTransientRefActionabilityError(error))
             throw error;
         moved = await moveAgentCursorToRefWithRevalidation(tab.id, moved.effectiveRef || ref, { pulse: true, agentName });
         if (!moved.target)
@@ -7825,6 +7877,8 @@ async function browserCheck({ tabId, ref, checked = true, agentName, after }) {
     }
     const objectId = resolved?.object?.objectId;
     if (!objectId) {
+        if (guard)
+            throw new Error("Exact observed form control could not be resolved");
         return preDispatchFailure({
             ...moved,
             target: null,
@@ -7837,9 +7891,14 @@ async function browserCheck({ tabId, ref, checked = true, agentName, after }) {
     }
     let result;
     try {
+        if (guard) {
+            await guard.admit(moved.target);
+            guard.dispatch(moved.target);
+        }
         result = await send(tab.id, "Runtime.callFunctionOn", {
             objectId,
-            functionDeclaration: `function(wanted) {
+            functionDeclaration: `function(wanted, strictForm) {
+        if (strictForm && (!( ${STRICT_FORM_ACTIONABLE} )(this, false) || String(this.tagName).toUpperCase() !== 'INPUT' || !['checkbox', 'radio'].includes(String(this.type).toLowerCase()))) throw new Error('Form check requires a live native checkbox/radio');
         const desired = Boolean(wanted);
         if ('checked' in this) {
           if (Boolean(this.checked) !== desired) this.click();
@@ -7849,7 +7908,7 @@ async function browserCheck({ tabId, ref, checked = true, agentName, after }) {
         if (current !== desired) this.click();
         return { checked: this.getAttribute('aria-checked') === 'true' };
       }`,
-            arguments: [{ value: Boolean(checked) }],
+            arguments: [{ value: Boolean(checked) }, { value: Boolean(guard) }],
             returnByValue: true,
         }, moved.target.sessionId);
     }
@@ -8167,7 +8226,7 @@ async function browserWait({ tabId, milliseconds, text, urlContains, refVisible,
             scheduleDetach(tab.id);
     }
 }
-async function browserFill({ tabId, ref, value, submit, agentName, after }) {
+async function browserFill({ tabId, ref, value, submit, agentName, after }, guard) {
     const tab = await chooseTab(tabId);
     if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1)
         throw new Error("Fill requires a valid Chrome tab id");
@@ -8179,10 +8238,11 @@ async function browserFill({ tabId, ref, value, submit, agentName, after }) {
     const wanted = String(value ?? "");
     await requireDebuggableTab(tab.id);
     await attachTab(tab.id);
-    const { target, point, frameId, sessionId } = await moveAgentCursorToRef(tab.id, ref, { pulse: true, agentName });
-    if (!target || !point)
+    const { target, point, frameId, sessionId } = guard ? await strictFormTarget(tab.id, ref, guard) :
+        await moveAgentCursorToRef(tab.id, ref, { pulse: true, agentName });
+    if (!target || (!guard && !point))
         throw new Error(`Fill target is no longer actionable: ${ref}`);
-    const outcome = await setEditableTargetValue(tab.id, target, wanted, { label: ref });
+    const outcome = await setEditableTargetValue(tab.id, target, wanted, { label: ref, ...(guard ? { guard } : {}) });
     if (submitKey) {
         await dispatchKeyChord(tab.id, submitKey, target.sessionId || null);
         refStates.delete(tab.id);
@@ -8206,6 +8266,293 @@ async function browserFill({ tabId, ref, value, submit, agentName, after }) {
         compoundActionVersion: COMPOUND_ACTION_VERSION,
         after: afterResult,
         ...refContext,
+    };
+}
+function normalizeFormFillSteps(input) {
+    if (!Array.isArray(input) || !input.length || input.length > 10)
+        throw new Error("form_fill requires 1 to 10 explicit form steps");
+    let totalChars = 0;
+    const seen = new Set();
+    const steps = input.map((raw) => {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw))
+            throw new Error("Invalid form_fill step");
+        const { action, ref } = raw;
+        if (typeof ref !== "string" || !/^@e\d+$/.test(ref) || seen.has(ref))
+            throw new Error("form_fill requires distinct observed @e refs");
+        seen.add(ref);
+        const key = action === "fill" ? "value" : action === "select" ? "option" : action === "check" ? "checked" : null;
+        if (!key || Object.keys(raw).some((field) => !["action", "ref", key].includes(field)))
+            throw new Error("Unknown or unsupported form_fill step/field");
+        if (action === "check" && typeof raw.checked === "boolean")
+            return { action, ref, checked: raw.checked };
+        if (action === "fill" && typeof raw.value === "string" && raw.value.length <= 100_000) {
+            totalChars += raw.value.length;
+            return { action, ref, value: raw.value };
+        }
+        if (action === "select" && typeof raw.option === "string" && raw.option.length > 0 && raw.option.length <= 10_000) {
+            totalChars += raw.option.length;
+            return { action, ref, option: raw.option };
+        }
+        throw new Error("Invalid form_fill value");
+    });
+    if (totalChars > 100_000)
+        throw new Error("form_fill total input exceeds 100,000 characters");
+    return steps;
+}
+function sameFormTarget(original, current) {
+    return Boolean(current && current.backendNodeId === original.backendNodeId &&
+        current.frameId === original.frameId && current.sessionId === original.sessionId &&
+        current.targetId === original.targetId && current.documentGeneration === original.documentGeneration &&
+        current.role === original.role && current.name === original.name);
+}
+// The immediate setter receipt is not proof that another field's change
+// handler left its value intact. Verify exact targets after the last action
+// with a fixed read that returns only a boolean (never the raw field value).
+async function readFormValueMatch(tabId, target, step, validate) {
+    validate();
+    const resolved = await send(tabId, "DOM.resolveNode", { backendNodeId: target.backendNodeId }, target.sessionId ?? null);
+    const objectId = cdpResolvedObjectId(resolved);
+    if (!objectId)
+        throw new Error("Observed form control is unavailable for final verification");
+    try {
+        validate();
+        const response = await send(tabId, "Runtime.callFunctionOn", {
+            objectId,
+            functionDeclaration: `function(action, expected) {
+        if (!this.isConnected) return { verified: null };
+        const tag = String(this.tagName || '').toUpperCase();
+        const type = String(this.type || '').toLowerCase();
+        if (action === 'fill') {
+          const blocked = ['button','checkbox','color','file','hidden','image','radio','range','reset','submit'];
+          if (this.isContentEditable) return { verified: String(this.textContent ?? '') === expected };
+          if (tag !== 'TEXTAREA' && (tag !== 'INPUT' || blocked.includes(type))) return { verified: null };
+          return { verified: String(this.value ?? '') === expected };
+        }
+        if (action === 'select' && tag === 'SELECT') {
+          const options = Array.from(this.options || []);
+          const byValue = options.filter(option => option.value === expected);
+          const candidates = byValue.length ? byValue : options.filter(option => (option.label || option.textContent || '').trim() === expected);
+          const match = candidates[0];
+          return { verified: Boolean(candidates.length === 1 && match && Array.from(this.selectedOptions || []).includes(match)) };
+        }
+        if (action === 'check' && tag === 'INPUT' && ['checkbox','radio'].includes(type))
+          return { verified: Boolean(this.checked) === expected };
+        return { verified: null };
+      }`,
+            arguments: [{ value: step.action }, { value: step.action === "fill" ? step.value : step.action === "select" ? step.option : step.checked }],
+            returnByValue: true,
+        }, target.sessionId ?? null);
+        validate();
+        const match = cdpObject(response?.result?.value)?.verified;
+        if (response?.exceptionDetails || typeof match !== "boolean")
+            throw new Error("Final form value verification is unavailable");
+        return match;
+    }
+    finally {
+        await send(tabId, "Runtime.releaseObject", { objectId }, target.sessionId ?? null).catch(() => { });
+    }
+}
+async function browserFormFill({ tabId, snapshotId, documentGeneration, steps: rawSteps, agentName, admissionToken }, admission) {
+    const steps = normalizeFormFillSteps(rawSteps);
+    if (!Number.isSafeInteger(tabId) || tabId < 1 || !Number.isSafeInteger(documentGeneration) || documentGeneration < 1 ||
+        typeof snapshotId !== "string" || !snapshotId || snapshotId.length > 240 ||
+        typeof admissionToken !== "string" || !/^[0-9a-f-]{36}$/u.test(admissionToken))
+        throw new Error("form_fill requires exact tab, snapshot, generation, and Local admission");
+    const started = Date.now(), deadline = started + 45_000;
+    const tab = await chooseTab(tabId);
+    const base = snapshotStateById(tabId, snapshotId);
+    const source = refStates.get(tabId);
+    const result = [];
+    let stoppedReason = null;
+    let finalSnapshot = null;
+    let observationError = null;
+    let totalCompleted = 0;
+    let dispatchUncertain = false;
+    const documentStillCurrent = () => Boolean(admission.port && nativePort === admission.port && localBridgeConnected && localBridgeGeneration === admission.generation) &&
+        browserEnabled && hasCurrentBrowserControlConsent() &&
+        currentDocumentGeneration(tabId) === documentGeneration && !dialogStates.get(tabId);
+    const stop = (reason) => { stoppedReason ??= reason; };
+    const observe = async () => {
+        if (!documentStillCurrent())
+            throw new Error("Document, connection, consent, or dialog state changed");
+        const currentTab = await workerTabs().get(tabId);
+        if (currentTab?.url !== tab.url || !documentStillCurrent())
+            throw new Error("Tab URL or document changed");
+        const fresh = await browserSnapshot({ tabId, ...snapshotArgsFromBase(base) });
+        if (fresh.restricted || fresh.pageKind !== "web" || fresh.tab?.id !== tabId ||
+            fresh.snapshot?.documentGeneration !== documentGeneration || !documentStillCurrent() ||
+            refStates.get(tabId)?.snapshotId !== fresh.snapshot.id)
+            throw new Error("Exact document observation is unavailable");
+        finalSnapshot = fresh;
+        return fresh;
+    };
+    const originalTargets = new Map();
+    const allowedRoles = { fill: ["textbox", "searchbox", "spinbutton"], select: ["combobox", "listbox"], check: ["checkbox", "radio", "switch"] };
+    // Reject the whole request before mutation if any input was not in the
+    // current grounded snapshot; never turn a guessed ref into a live target.
+    if (tab.id !== tabId || !base || !source || source.snapshotId !== snapshotId ||
+        source.documentGeneration !== documentGeneration || base.documentGeneration !== documentGeneration ||
+        currentDocumentGeneration(tabId) !== documentGeneration || base.url !== tab.url || base.filters.rootRef ||
+        !documentStillCurrent()) {
+        stop("source_snapshot_not_current");
+    }
+    else {
+        for (const step of steps) {
+            const target = source.refs.get(step.ref);
+            if (!target || !Number.isSafeInteger(target.backendNodeId) ||
+                !allowedRoles[step.action].includes(target.role) ||
+                (step.action === "check" && target.role === "radio" && !step.checked) ||
+                !base.elements.some((element) => element.ref === step.ref)) {
+                stop("unobserved_or_unsupported_form_target");
+                break;
+            }
+            originalTargets.set(step.ref, { ...target });
+        }
+    }
+    const sameFormTargets = () => [...originalTargets].every(([ref, original]) => sameFormTarget(original, refStates.get(tabId)?.refs?.get(ref)));
+    // Refresh inside the worker between mutations. This detects re-renders
+    // even where Chrome reuses the public semantic ref for a different node.
+    if (!stoppedReason) {
+        for (const [index, step] of steps.entries()) {
+            let dispatched = false, admissionDenied = false;
+            const original = originalTargets.get(step.ref);
+            try {
+                if (Date.now() >= deadline)
+                    throw new Error("Form preparation time budget reached");
+                const fresh = await observe();
+                if (Date.now() >= deadline || !sameFormTargets()) {
+                    throw new Error("Observed form target changed; fresh review required");
+                }
+                const expectedSnapshot = fresh.snapshot.id;
+                const validate = (target) => {
+                    const current = refStates.get(tabId);
+                    if (Date.now() >= deadline || !documentStillCurrent() ||
+                        current?.snapshotId !== expectedSnapshot ||
+                        !sameFormTargets() ||
+                        !sameFormTarget(original, target)) {
+                        throw new Error("Observed form identity changed before dispatch");
+                    }
+                };
+                let stepAdmitted = false;
+                const guard = {
+                    validate,
+                    admit: async (target) => {
+                        validate(target);
+                        // Each field is a separately admitted mutation on the existing
+                        // authenticated Local connection, not a 45-second blanket grant.
+                        try {
+                            const response = cdpObject(await requestLocalAction("form_fill.admit_step", {
+                                token: admissionToken, tabId, snapshotId, documentGeneration, stepIndex: index,
+                            }, { timeoutMs: 2_000 }));
+                            if (response?.admitted !== true || response.stepIndex !== index)
+                                throw new Error("Form step admission was denied");
+                            stepAdmitted = true;
+                        }
+                        catch (error) {
+                            admissionDenied = true;
+                            throw error;
+                        }
+                    },
+                    dispatch: (target) => {
+                        validate(target);
+                        if (!stepAdmitted)
+                            throw new Error("No active form step admission");
+                        stepAdmitted = false;
+                        dispatched = true;
+                        finalSnapshot = null;
+                    },
+                };
+                const args = { tabId, ref: step.ref, agentName };
+                const receipt = cdpObject(await (step.action === "fill" ? browserFill({ ...args, value: step.value }, guard) :
+                    step.action === "select" ? browserSelect({ ...args, option: step.option }, guard) :
+                        browserCheck({ ...args, checked: step.checked }, guard)));
+                const postcondition = step.action === "fill" ? receipt?.value === step.value :
+                    step.action === "select" ? receipt?.selected === true && (receipt?.value === step.option || receipt?.label === step.option) :
+                        receipt?.checked === step.checked;
+                if (!dispatched || receipt?.tabId !== tabId || receipt?.ref !== step.ref || receipt?.sourceSnapshotId !== expectedSnapshot || receipt?.sourceDocumentGeneration !== documentGeneration ||
+                    receipt?.outcomeUncertain === true || receipt?.primaryActionSucceeded === false || !postcondition) {
+                    throw new Error("Form step outcome was not verified");
+                }
+                totalCompleted++;
+                result.push({ index, action: step.action, ref: step.ref, status: "completed", finalValueMatch: null });
+            }
+            catch {
+                dispatchUncertain = dispatched;
+                result.push({ index, action: step.action, ref: step.ref, status: dispatched ? "uncertain" : "not_dispatched",
+                    reason: dispatched ? "post_dispatch_outcome_unverified" : admissionDenied ? "step_admission_denied" : "target_or_context_changed" });
+                stop(dispatched ? "step_outcome_uncertain" : admissionDenied ? "step_admission_denied" : "step_not_dispatched");
+                break;
+            }
+        }
+    }
+    // No replay, no alternative tab, no inspection on a changed document. A
+    // successful mutation remains successful even if its final observation fails.
+    if (result.some((step) => step.status === "completed" || step.status === "uncertain") && !finalSnapshot) {
+        try {
+            await observe();
+        }
+        catch {
+            observationError = "Final same-document observation unavailable; inspect the exact tab before continuing.";
+        }
+    }
+    for (let index = result.length; index < steps.length; index++) {
+        const step = steps[index];
+        result.push({ index, action: step.action, ref: step.ref, status: "not_attempted" });
+    }
+    const complete = totalCompleted === steps.length;
+    let finalVerified = 0, finalMismatched = 0;
+    const expectedFinalSnapshotId = finalSnapshot?.snapshot?.id;
+    if (finalSnapshot && expectedFinalSnapshotId && totalCompleted) {
+        for (const item of result) {
+            if (item.status !== "completed")
+                continue;
+            const original = originalTargets.get(item.ref);
+            const validate = () => {
+                if (Date.now() >= deadline || !documentStillCurrent() ||
+                    refStates.get(tabId)?.snapshotId !== expectedFinalSnapshotId ||
+                    !sameFormTarget(original, lookupRef(tabId, item.ref))) {
+                    throw new Error("Exact form value target changed");
+                }
+            };
+            try {
+                item.finalValueMatch = await readFormValueMatch(tabId, original, steps[item.index], validate);
+                if (item.finalValueMatch)
+                    finalVerified++;
+                else
+                    finalMismatched++;
+            }
+            catch {
+                item.finalValueMatch = null;
+            }
+        }
+        if (!documentStillCurrent() || refStates.get(tabId)?.snapshotId !== expectedFinalSnapshotId) {
+            // Do not offer stale refs/observations associated with another document,
+            // replacement snapshot, or a no-longer-admitted transport.
+            finalSnapshot = null;
+            observationError = "Final exact-tab observation changed during verification.";
+        }
+    }
+    const finalUnverified = totalCompleted - finalVerified - finalMismatched;
+    if (finalMismatched > 0 || finalUnverified > 0) {
+        stop(finalMismatched ? "final_form_value_mismatch" : "final_form_value_unverified");
+        observationError ??= finalMismatched ?
+            "A previously completed field no longer matches the requested value; review before continuing." :
+            "One or more completed field values could not be verified on the exact original target.";
+    }
+    const allFinalValuesVerified = complete && finalVerified === steps.length;
+    const observationOk = Boolean(finalSnapshot) && !observationError;
+    return {
+        formFillVersion: FORM_FILL_VERSION, tabId,
+        requested: steps.length, completed: totalCompleted, finalVerified, finalMismatched, finalUnverified, steps: result, stoppedReason,
+        actionDispatched: totalCompleted > 0 || dispatchUncertain,
+        primaryActionSucceeded: allFinalValuesVerified && observationOk,
+        outcomeUncertain: dispatchUncertain,
+        after: { ok: observationOk, snapshot: finalSnapshot, ...(observationError ? { error: observationError } : {}) },
+        ...refOperationMetadata(tabId, { sourceSnapshotId: snapshotId, sourceDocumentGeneration: documentGeneration }),
+        ...(!documentStillCurrent() || !finalSnapshot ? { refContextValid: false, freshSnapshotRequired: true, currentSnapshotId: null } : {}),
+        elapsedMs: Date.now() - started,
+        next: allFinalValuesVerified && observationOk ? "Review the returned snapshot before a separate submit or other action." :
+            "Inspect the exact tab and remaining fields; never replay the whole form batch.",
     };
 }
 function keyEventMetadata(key, modifiers = 0) {
@@ -9438,6 +9785,7 @@ const COMMANDS = {
     range_set: browserRangeSet,
     wait: browserWait,
     fill: browserFill,
+    form_fill: browserFormFill,
     press: browserPress,
     type_text: browserTypeText,
     eval: browserEval,
@@ -9477,7 +9825,7 @@ const COMMANDS = {
 const DEFAULT_TAB_LEASE_METHODS = new Set([
     "history.back", "history.forward", "reload", "open", "navigate", "emulate", "emulation.clear", "snapshot",
     "pdf.data", "screenshot", "find", "reacquire", "click", "tap", "swipe", "double_click", "drag", "hover", "scroll",
-    "scroll_into_view", "ref_info", "select", "check", "range_set", "wait", "fill", "press", "type_text", "eval",
+    "scroll_into_view", "ref_info", "select", "check", "range_set", "wait", "fill", "form_fill", "press", "type_text", "eval",
     "observe.start", "observe.stop", "console.read", "network.read", "dialog", "close", "upload",
 ]);
 const DISABLED_CONTROL_METHODS = new Set([
@@ -9486,7 +9834,15 @@ const DISABLED_CONTROL_METHODS = new Set([
 async function handleCommand(message, sourcePort = nativePort) {
     if (message?.type !== "command" || message.id == null)
         return;
+    const admittedGeneration = localBridgeGeneration;
+    const admittedConnected = localBridgeConnected;
     await ensureBrowserEnabledLoaded();
+    if (message.method === "form_fill" && (!sourcePort || sourcePort !== nativePort || !admittedConnected ||
+        !localBridgeConnected || admittedGeneration !== localBridgeGeneration)) {
+        postNativeResponseForPort(sourcePort, { type: "response", id: message.id, ok: false,
+            error: { message: "The admitted Browser connection is no longer available; no form action was taken." } });
+        return;
+    }
     const consentAccepted = hasCurrentBrowserControlConsent();
     if ((!browserEnabled || !consentAccepted) && !DISABLED_CONTROL_METHODS.has(message.method || "")) {
         postNativeResponseForPort(sourcePort, {
@@ -9518,6 +9874,8 @@ async function handleCommand(message, sourcePort = nativePort) {
         let args = message.args || {};
         let tabId = args.tabId;
         const method = message.method || "";
+        if (method === "form_fill" && (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 1))
+            throw new Error("form_fill requires the exact observed tab ID");
         const defaultLease = DEFAULT_TAB_LEASE_METHODS.has(method) && !(method === "wait" && args.milliseconds != null);
         const needsLease = defaultLease || ["continuation.deliver", "chat_bridge.deliver", "chat_bridge.read_final",
             "chat_bridge.model", "chat_bridge.stage_new", "chat_bridge.recent", "chat_bridge.live"].includes(method);
@@ -9529,7 +9887,7 @@ async function handleCommand(message, sourcePort = nativePort) {
             leasedTabId = tabId;
             beginTabOperation(tabId);
         }
-        const result = await Reflect.apply(handler, undefined, [args]);
+        const result = await Reflect.apply(handler, undefined, method === "form_fill" ? [args, { port: sourcePort, generation: admittedGeneration }] : [args]);
         postSuccessfulResponse(message.id, result, sourcePort);
         if (message.method === "self.reload") {
             setTimeout(() => workerRuntime().reload(), SELF_RELOAD_DELAY_MS);
@@ -9565,11 +9923,11 @@ function connectNativeHost() {
     try {
         port = workerRuntime().connectNative(HOST_NAME);
         nativePort = port;
-        localBridgeConnected = false;
+        setLocalBridgeConnected(false);
     }
     catch {
         nativePort = null;
-        localBridgeConnected = false;
+        setLocalBridgeConnected(false);
         scheduleReconnect();
         return;
     }
@@ -9582,7 +9940,7 @@ function connectNativeHost() {
         if (nativePort !== port)
             return;
         nativePort = null;
-        localBridgeConnected = false;
+        setLocalBridgeConnected(false);
         lastNativeDisconnectError = "Invalid Native Messaging fragment";
         rejectPendingLocalRequests("Equinox Local Native Messaging bağlantısı kesildi.");
         try {
@@ -9639,7 +9997,7 @@ function connectNativeHost() {
         reconnectDelayMs = 500;
         void workerAlarms().clear(NATIVE_RECONNECT_ALARM);
         if (message?.type === "host.status") {
-            localBridgeConnected = message.localConnected === true;
+            setLocalBridgeConnected(message.localConnected === true);
             return;
         }
         if (handleLocalResponse(message))
@@ -9656,7 +10014,7 @@ function connectNativeHost() {
         intentionallyDisconnectedPorts.delete(port);
         if (nativePort === port)
             nativePort = null;
-        localBridgeConnected = false;
+        setLocalBridgeConnected(false);
         rejectPendingLocalRequests("Equinox Local Native Messaging bağlantısı kesildi.");
         if (intentional) {
             lastNativeDisconnectError = null;

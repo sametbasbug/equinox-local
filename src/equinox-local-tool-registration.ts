@@ -186,6 +186,9 @@ export function normalizeInvocationOutcome(result:unknown,operation:string,input
   }else if(browser&&payload){
     if(payload.outcomeUncertain===true||payload.actionDispatched===true&&payload.primaryActionSucceeded===false&&payload.outcomeUncertain!==false){
       info={state:"uncertain",next:"Observe the exact tab/target; never repeat a dispatched action without verifying its effect."};
+    }else if(operation==="browser.form_fill"&&payload.primaryActionSucceeded===false&&payload.actionDispatched===true&&
+      payload.outcomeUncertain===false&&Number.isSafeInteger(payload.completed)&&payload.completed>0){
+      info={state:"partial",next:"Some form fields were completed. Inspect remaining fields in the exact tab; never replay the whole batch."};
     }else if(payload.primaryActionSucceeded===false&&payload.actionDispatched===false){
       info={state:"not_dispatched",next:payload.blockedByDialog?"Inspect the dialog on the same tab.":payload.freshSnapshotRequired?"Take a fresh snapshot of the same tab and target; choose a new ref only after checking its identity.":"Inspect the failure and target state before another action."};
       // Offer an exact bounded read, not an automatic second action or a
@@ -207,8 +210,12 @@ export function normalizeInvocationOutcome(result:unknown,operation:string,input
   }
   if(!info&&payload){
     if(payload.autoContinue?.status==="check_saved_state")info={state:"partial",next:"Checkpoint saved; inspect task_read before arming again."};
-    else if(payload.status==="ambiguous"||payload.status==="uncertain")info={state:"uncertain",
-      ...((terminal||processStart)&&typeof payload.next==="string"&&payload.next.trim()?{}:{next:"Verify the existing result before repeating any mutation."})};
+    else if(operation==="files.apply_patch"&&payload.ok===false&&payload.status==="partial"&&Array.isArray(payload.filesChanged)&&payload.filesChanged.length>0){
+      // The guarded patch reports already published files explicitly. A
+      // later prepublication failure is not a whole-operation failure.
+      info={state:"partial",...(typeof payload.next==="string"&&payload.next.trim()?{}:{next:"Inspect the changed file receipts and failed path; do not repeat the whole patch."})};
+    }else if(payload.status==="ambiguous"||payload.status==="uncertain")info={state:"uncertain",
+      ...((terminal||processStart||operation==="files.apply_patch")&&typeof payload.next==="string"&&payload.next.trim()?{}:{next:"Verify the existing result before repeating any mutation."})};
     else if(pty&&payload.after?.ok===false&&(payload.writeSucceeded===true||payload.startSucceeded===true))
       info={state:"partial",...(typeof payload.after.next==="string"&&payload.after.next.trim()?{}:{next:"The action succeeded; read the existing session, do not replay the action."})};
     else if(terminal&&payload.completed===false&&payload.ok!==false)info={state:"in_progress",

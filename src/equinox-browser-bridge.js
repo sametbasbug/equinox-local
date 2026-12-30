@@ -478,6 +478,7 @@ export function createEquinoxBrowserBridge({ bridgeEndpoint = null, socketPath =
             }
             const result = await handleExtensionRequest({
                 context: state.context,
+                connectionId: state.id,
                 instanceId: state.instanceId,
                 method,
                 args,
