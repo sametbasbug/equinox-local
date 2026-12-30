@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
+import { isPathInside } from "./worktree-utils.js";
 
 type Platform = string;
 type AgentPathApi = typeof path.posix;
@@ -187,4 +188,18 @@ export function createProtectedAgentPathChecker(
       isInsideComparisonRoot(root, absolutePath, platform, pathApi)||(includeAncestors&&isInsideComparisonRoot(absolutePath,root,platform,pathApi)),
     );
   };
+}
+
+// Callers must already have resolved and screened the candidate itself. One
+// accessible configured root is sufficient; unavailable or malformed root
+// entries must never broaden ordinary Selected Agent Access containment.
+export async function isInsideConfiguredAgentRoots(target:string,ids:readonly string[]|undefined,resolveRoot:((id:string)=>Promise<Readonly<{rootRealPath:string}>>)|undefined):Promise<boolean>{
+  if(!path.isAbsolute(target)||!resolveRoot)return false;
+  for(const id of ids??[]){
+    try{
+      const {rootRealPath}=await resolveRoot(id);
+      if(typeof rootRealPath==="string"&&path.isAbsolute(rootRealPath)&&isPathInside(rootRealPath,target))return true;
+    }catch{/* Unavailable configured roots do not broaden access. */}
+  }
+  return false;
 }

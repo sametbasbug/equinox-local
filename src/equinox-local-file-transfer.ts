@@ -8,11 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { TextDecoder } from "node:util";
 
-import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName } from "./equinox-local-agent-path-policy.js";
+import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName, isInsideConfiguredAgentRoots } from "./equinox-local-agent-path-policy.js";
 import { equinoxLocalPlatformPaths } from "./equinox-local-platform.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { inspectPrivateStatePath,verifyWindowsPrivateStateAcl,protectWindowsPrivateStatePath } from "./equinox-local-private-state.js";
-import { isPathInside } from "./worktree-utils.js";
 
 type TransferFs = typeof fs;
 type RootContext = Readonly<{rootRealPath:string}>;
@@ -181,19 +180,6 @@ function exportMimeType(fileName:string, data:unknown):string {
   }
 }
 
-// A successful ordinary root admission is sufficient. Avoid resolving every
-// remaining independent configured root for an already-contained transfer.
-async function assertAllowedByConfiguredRoots(targetPath:string,ids:readonly string[]|undefined,resolver:ResolveRoot|undefined,label:string):Promise<void>{
-  if(resolver){
-    for(const id of ids??[]){
-      try{
-        const {rootRealPath}=await resolver(id);
-        if(isPathInside(rootRealPath,targetPath))return;
-      }catch{/* Unavailable configured roots do not broaden access. */}
-    }
-  }
-  throw new Error(`${label} is outside the configured Selected Agent Access roots.`);
-}
 
 export async function resolveFileExportPath({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir = os.homedir(), fsImpl = fs }:ExportOptions = {}) {
   const candidate = expandUserPath(filePath, homeDir, "file_export path");
@@ -206,7 +192,7 @@ export async function resolveFileExportPath({ filePath, fullFileAccess, fileRoot
   const realCandidate = await fsImpl.realpath(candidate);
   assertTransferPathParts(realCandidate);
   if (isProtectedPath(realCandidate)) throw new Error("File export resolves into a protected credential or application-data area.");
-  if (!fullFileAccess) await assertAllowedByConfiguredRoots(realCandidate,fileRootIds,resolveFileRootContext,"File export path");
+  if (!fullFileAccess&&!await isInsideConfiguredAgentRoots(realCandidate,fileRootIds,resolveFileRootContext))throw new Error("File export path is outside the configured Selected Agent Access roots.");
   return Object.freeze({ absolutePath: realCandidate, bytes: stats.size, stat:stats });
 }
 
@@ -258,7 +244,7 @@ async function inspectDestination({ destination, sourceFileName, fullFileAccess,
   const target = path.join(parentReal, path.basename(candidate));
   assertTransferPathParts(target);
   if (isProtectedPath(target)) throw new Error("File import destination resolves into a protected credential or application-data area.");
-  if (!fullFileAccess) await assertAllowedByConfiguredRoots(target,projectIds,resolveProjectContext,"File import destination");
+  if (!fullFileAccess&&!await isInsideConfiguredAgentRoots(target,projectIds,resolveProjectContext))throw new Error("File import destination is outside the configured Selected Agent Access roots.");
   return Object.freeze({ target, parentReal });
 }
 

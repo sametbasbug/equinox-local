@@ -7,8 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 // @ts-expect-error: pngjs v7 has no bundled declarations; use the existing runtime dependency.
 import { PNG } from "pngjs";
-import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName, } from "./equinox-local-agent-path-policy.js";
-import { isPathInside } from "./worktree-utils.js";
+import { createProtectedAgentPathChecker, hasUnsafeWindowsPathSegment, isSensitiveAgentName, isInsideConfiguredAgentRoots, } from "./equinox-local-agent-path-policy.js";
 import { assertDesktopScreenshotRoot, isOwnedDesktopCapture, DESKTOP_CAPTURE_DIRECTORY_PATTERN, DESKTOP_CAPTURE_MARKER } from "./equinox-local-workspace-runtime.js";
 export const MAX_IMAGE_VIEW_BYTES = 12 * 1024 * 1024;
 export const MAX_IMAGE_VIEW_DIMENSION = 20_000;
@@ -185,9 +184,11 @@ export function inspectImageBuffer(buffer) {
     return Object.freeze(metadata);
 }
 const PNG_REGION_WORKER_TIMEOUT_MS = 30_000;
+const MAX_PENDING_LARGE_PNG_REGIONS = 4;
 // A large decode can occupy the event loop for hundreds of milliseconds. Keep
 // only one large CPU-heavy crop active at a time, not unrelated MCP calls.
 let largeRegionTail = Promise.resolve();
+let pendingLargeRegions = 0;
 async function renderPngRegion(buffer, { sourceWidth, sourceHeight, region, zoom }) {
     const { x, y, width, height } = region;
     const outWidth = width * zoom, outHeight = height * zoom;
@@ -222,7 +223,18 @@ async function renderPngRegion(buffer, { sourceWidth, sourceHeight, region, zoom
     return encoded;
 }
 function runLargePngRegion(buffer, request) {
+    // Each source is already limited to 12 MiB. Cap retained queued inputs at
+    // 48 MiB and include queue time in the processing deadline.
+    if (pendingLargeRegions >= MAX_PENDING_LARGE_PNG_REGIONS)
+        return Promise.reject(new Error("PNG region processing is busy; wait for an existing crop to finish."));
+    pendingLargeRegions++;
+    const deadline = performance.now() + PNG_REGION_WORKER_TIMEOUT_MS;
     const run = () => new Promise((resolve, reject) => {
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining <= 0) {
+            reject(new Error("PNG region processing exceeded its time budget."));
+            return;
+        }
         // Copy the known bounded source once, then transfer ownership of the copy;
         // neither a local path nor a new file read is sent to the worker.
         const bytes = new Uint8Array(buffer);
@@ -246,7 +258,7 @@ function runLargePngRegion(buffer, request) {
                     resolve(result);
             });
         };
-        const timer = setTimeout(() => finish(new Error("PNG region processing exceeded its time budget.")), PNG_REGION_WORKER_TIMEOUT_MS);
+        const timer = setTimeout(() => finish(new Error("PNG region processing exceeded its time budget.")), remaining);
         worker.once("message", (message) => {
             const output = message?.bytes;
             if (message?.ok && output instanceof Uint8Array && output.byteLength > 0 && output.byteLength <= MAX_IMAGE_VIEW_BYTES) {
@@ -258,7 +270,7 @@ function runLargePngRegion(buffer, request) {
         worker.once("error", error => finish(error instanceof Error ? error : new Error(String(error))));
         worker.once("exit", code => finish(new Error(`PNG region worker exited before returning a result (${code}).`)));
     });
-    const result = largeRegionTail.then(run);
+    const result = largeRegionTail.then(run).finally(() => { pendingLargeRegions--; });
     largeRegionTail = result.then(() => { }, () => { });
     return result;
 }
@@ -323,19 +335,8 @@ export async function resolveImageViewPath({ filePath, fullFileAccess, fileRootI
     if (isProtectedPath(realCandidate) && !managed) {
         throw new Error("Image resolves into a protected credential or application-data area.");
     }
-    if (!fullFileAccess && !managed) {
-        const roots = [];
-        for (const rootId of fileRootIds ?? []) {
-            try {
-                roots.push((await resolveFileRootContext(rootId)).rootRealPath);
-            }
-            catch {
-                // Unavailable configured roots do not broaden access.
-            }
-        }
-        if (!roots.some((root) => isPathInside(root, realCandidate))) {
-            throw new Error("Image path is outside the configured Selected Agent Access roots.");
-        }
+    if (!fullFileAccess && !managed && !await isInsideConfiguredAgentRoots(realCandidate, fileRootIds, resolveFileRootContext)) {
+        throw new Error("Image path is outside the configured Selected Agent Access roots.");
     }
     return Object.freeze({ absolutePath: realCandidate, bytes: stats.size, dev: stats.dev, ino: stats.ino, managed });
 }
