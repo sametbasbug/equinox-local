@@ -3,12 +3,17 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { COMPANION_IDS } from "./shell-preferences.js";
+// Keep visible Companion popovers warm for notifications and interaction.
+// Only an explicitly hidden Companion retires its local Chromium surfaces
+// after a grace period, preserving quick toggles without idle residency.
+const SURFACE_IDLE_MS = 30_000;
 const states = new Set(["idle", "connecting", "working", "waiting", "success", "needs_attention", "emergency_stopped", "offline"]);
 const bounded = (value, limit = 240) => typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/gu, " ").slice(0, limit) : "";
 const record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
 /** Only the owning main calls this. No backend, polling, lifecycle ownership or private renderer payload. */
 export function createCompanionController(options) {
     const windows = new Map();
+    const idleTimers = new Map();
     const ready = new Set();
     const published = new Map();
     const urls = new Map();
@@ -71,15 +76,50 @@ export function createCompanionController(options) {
             }
         }
     }
+    function cancelRetirement(surface) {
+        const timer = idleTimers.get(surface);
+        if (timer)
+            clearTimeout(timer);
+        idleTimers.delete(surface);
+    }
+    function surfaceRequested(surface) {
+        return !disposed && visible &&
+            (surface === "pet" || (surface === "actions" && actionsRequested) || (surface === "speech" && Boolean(speech)));
+    }
+    function hideSurface(surface) {
+        const window = windows.get(surface);
+        if (!window || window.isDestroyed())
+            return;
+        window.hide();
+        if (disposed || visible || idleTimers.has(surface))
+            return;
+        const timer = setTimeout(() => {
+            idleTimers.delete(surface);
+            // A scheduled retirement owns only the exact idle local document.
+            // A resurrected surface or replacement must never be closed by it.
+            if (disposed || visible || windows.get(surface) !== window ||
+                window.isDestroyed() || window.isVisible())
+                return;
+            if (surface === "pet" && !flushBounds())
+                return; // retain unsaved user motion
+            windows.delete(surface);
+            ready.delete(surface);
+            published.delete(surface);
+            window.destroy();
+        }, SURFACE_IDLE_MS);
+        timer.unref();
+        idleTimers.set(surface, timer);
+    }
     function hideSpeech() {
         if (dismiss)
             clearTimeout(dismiss);
         dismiss = null;
         speech = "";
         speechId += 1;
-        windows.get("speech")?.hide();
+        hideSurface("speech");
     }
-    function hidePopups() { windows.get("actions")?.hide(); hideSpeech(); }
+    function hideActions() { actionsRequested = false; hideSurface("actions"); }
+    function hidePopups() { hideActions(); hideSpeech(); }
     function clamp(rect) {
         const area = screen.getDisplayMatching(rect).workArea;
         return { ...rect, x: Math.round(Math.max(area.x + 8, Math.min(rect.x, area.x + area.width - rect.width - 8))),
@@ -121,15 +161,17 @@ export function createCompanionController(options) {
     }
     function reveal(surface) {
         const window = windows.get(surface);
-        if (!disposed && visible && ready.has(surface) && window && !window.isDestroyed()
-            && (surface === "pet" || (surface === "actions" && actionsRequested) || (surface === "speech" && speech)))
+        if (surfaceRequested(surface) && ready.has(surface) && window && !window.isDestroyed()) {
+            cancelRetirement(surface);
             window.showInactive();
+        }
     }
     function fail(surface, window) {
         if (windows.get(surface) !== window)
             return;
         if (surface === "pet")
             flushBounds();
+        cancelRetirement(surface);
         ready.delete(surface);
         published.delete(surface);
         windows.delete(surface);
@@ -146,6 +188,7 @@ export function createCompanionController(options) {
         }
     }
     function create(surface) {
+        cancelRetirement(surface);
         const existing = windows.get(surface);
         if (existing && !existing.isDestroyed())
             return existing;
@@ -215,6 +258,7 @@ export function createCompanionController(options) {
                 fail(surface, window); });
             window.on("closed", () => {
                 if (windows.get(surface) === window) {
+                    cancelRetirement(surface);
                     ready.delete(surface);
                     published.delete(surface);
                     windows.delete(surface);
@@ -236,10 +280,8 @@ export function createCompanionController(options) {
                         setVisible(false);
                     else if (surface === "speech")
                         hideSpeech();
-                    else {
-                        actionsRequested = false;
-                        window.hide();
-                    }
+                    else
+                        hideActions();
                 }
             });
             void window.loadURL(urls.get(surface)).catch(() => fail(surface, window));
@@ -313,8 +355,7 @@ export function createCompanionController(options) {
         lastActivation = now;
         const actions = windows.get("actions");
         if (actionsRequested || actions?.isVisible()) {
-            actionsRequested = false;
-            actions?.hide();
+            hideActions();
             return;
         }
         actionsRequested = true;
@@ -328,6 +369,9 @@ export function createCompanionController(options) {
             return;
         try {
             if (value) {
+                // Short hide/show cycles preserve all previously warm surfaces.
+                for (const surface of idleTimers.keys())
+                    cancelRetirement(surface);
                 create("pet");
                 visible = true;
                 publish();
@@ -340,7 +384,7 @@ export function createCompanionController(options) {
                 drag = null;
                 actionsRequested = false;
                 hidePopups();
-                windows.get("pet")?.hide();
+                hideSurface("pet");
                 publish();
             }
             if (persist && options.preferences.read().companionVisible !== value)
@@ -362,8 +406,7 @@ export function createCompanionController(options) {
             return;
         if (value !== "new-chat" && value !== "control-center" && value !== "hide")
             return;
-        actionsRequested = false;
-        windows.get("actions")?.hide();
+        hideActions();
         if (value === "new-chat") {
             try {
                 options.openChat();
@@ -607,11 +650,15 @@ export function createCompanionController(options) {
             ipcMain.removeListener("equinox-companion:measure-speech", handleMeasurement);
             screen.removeListener("display-removed", displaysChanged);
             screen.removeListener("display-metrics-changed", displaysChanged);
+            for (const timer of idleTimers.values())
+                clearTimeout(timer);
+            idleTimers.clear();
             for (const window of windows.values())
                 if (!window.isDestroyed())
                     window.destroy();
             windows.clear();
             ready.clear();
+            published.clear();
             isolated.webRequest.onBeforeRequest(null);
         },
     };

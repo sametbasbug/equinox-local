@@ -27,14 +27,16 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   let recording=update.recording===true;
   type Placement={after:string|null;afterAliases?:string[];before?:string;beforeAliases?:string[];order:number;observed?:true;stream?:true};
   let placementOrder=Date.now()*1000;
-  const lastProse=new Map<string,{keys:string[];node:Element}>();
+  // Provider virtualization may detach whole turn subtrees. Keep the exact
+  // placement keys strongly, but never keep those old provider DOM trees alive.
+  const lastProse=new Map<string,{keys:string[];node:WeakRef<Element>}>();
   const seenProse=new Set<string>();
   const manualDisclosures=new Set<string>();
   const openedDisclosures=new WeakMap<Element,string>();
   const pending=new Map<string,{owner:string;id:string;signature:string;placement?:Placement}>();
   const tr = (en: string, turkish: string) => language === "tr" ? turkish : en;
   const selector = "[data-response-body] > [data-mcp-app-portal-target] iframe";
-  type Presentation = {body: Element; id: string; owner: string | null;
+  type Presentation = {body: Element; id: string; owner: string | null; projectedBody?: true;
     host?: HTMLDivElement; row?: HTMLDetailsElement; group?: HTMLButtonElement; operation?: string; status?: string; signature?: string; recordedSignature?:string; placement?:Placement; collapsedSlot?: Element; historySlot?: HTMLDivElement; fromDisk?:boolean};
   type Entry = Presentation & {frame: HTMLIFrameElement; portal: Element; src: string; origin: string; nonce: string; timers: number[]; loading?: HTMLDivElement; loadingTimer?: number};
   const entries = new Map<HTMLIFrameElement, Entry>();
@@ -138,7 +140,18 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     delete e.collapsedSlot;
     e.body.removeAttribute("data-equinox-native-run");
     e.historySlot?.remove();delete e.historySlot;
+    releaseDetachedBody(e);
   };
+  // Keep the bounded renderer-owned row and exact placement evidence, not
+  // a virtualized provider subtree previously used as its projection host.
+  // Live Entry objects still own their exact frame/body until forget().
+  function releaseDetachedBody(e: Presentation) {
+    if (e.projectedBody && !e.body.isConnected) {
+      e.body.removeAttribute("data-equinox-native-run");
+      e.body = document.createElement("div");
+      delete e.projectedBody;
+    }
+  }
   const forget = (e: Entry, keep = true) => {
     for (const timer of e.timers) window.clearTimeout(timer);
     clearLoading(e);
@@ -232,8 +245,12 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
         const prior=lastProse.get(owner);
         const known=keys.some(k=>seenProse.has(JSON.stringify([owner,k])));
         for(const k of keys)seenProse.add(JSON.stringify([owner,k]));
-        if(!known)lastProse.set(owner,{keys:uniqueKeys(keys),node});
-        else if(prior&&keys.some(k=>prior.keys.includes(k)))lastProse.set(owner,{keys:uniqueKeys([...keys,...prior.keys]),node});
+        if(!known)lastProse.set(owner,{keys:uniqueKeys(keys),node:new WeakRef(node)});
+        else if(prior&&keys.some(k=>prior.keys.includes(k))){
+          const aliases=uniqueKeys([...keys,...prior.keys]),sameNode=prior.node.deref()===node;
+          if(!sameNode||aliases.length!==prior.keys.length||aliases.some((key,i)=>key!==prior.keys[i]))
+            lastProse.set(owner,{keys:aliases,node:sameNode?prior.node:new WeakRef(node)});
+        }
       }
     }
     while(lastProse.size>240){const first=lastProse.keys().next().value;if(first===undefined)break;lastProse.delete(first);}
@@ -273,8 +290,9 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     }
     if(!e.placement){
       const remembered=lastProse.get(e.owner);
-      const rememberedBefore=remembered&&(!remembered.node.isConnected||!visibleProse(remembered.node)||
-        (!remembered.node.contains(e.body)&&Boolean(remembered.node.compareDocumentPosition(e.body)&Node.DOCUMENT_POSITION_FOLLOWING)));
+      const rememberedNode=remembered?.node.deref();
+      const rememberedBefore=remembered&&(!rememberedNode||!rememberedNode.isConnected||!visibleProse(rememberedNode)||
+        (!rememberedNode.contains(e.body)&&Boolean(rememberedNode.compareDocumentPosition(e.body)&Node.DOCUMENT_POSITION_FOLLOWING)));
       const keys=previous?proseKeys(previous):rememberedBefore?remembered!.keys:[];
       if(previous&&!keys.length)return;
       e.placement={after:keys[0]??null,order:++placementOrder,observed:true,...(keys.length>1?{afterAliases:uniqueKeys(keys.slice(1))}:{})};
@@ -418,6 +436,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
   function reconcileRetained() {
     reconcileLive();
     for(const [key,e] of [...retained].sort((a,b)=>(a[1].placement?.order??0)-(b[1].placement?.order??0))) {
+      releaseDetachedBody(e);
       const live=[...entries.values()].find(x=>keyOf(x)===key && valid(x));
       if(live){detach(e);if(live.row)retained.delete(key);continue;}
       const scopes=[...document.querySelectorAll("[data-content-search-turn-key]")].filter(scope=>ownerOf(scope)===e.owner);
@@ -429,7 +448,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
         ![...body.childNodes].some(n=>n!==e.host&&(n.nodeType===Node.ELEMENT_NODE||Boolean(n.textContent?.trim())));
       if(empty&&!(e.placement?.stream&&position)){
         clearProjection(e);
-        if(e.body!==body){e.body.removeAttribute("data-equinox-native-run");e.body=body;}
+        if(e.body!==body){e.body.removeAttribute("data-equinox-native-run");e.body=body;e.projectedBody=true;}
         if(e.host?.parentElement!==body&&e.host)body.append(e.host);
         body.setAttribute("data-equinox-native-run","");record(e);continue;
       }
@@ -723,7 +742,7 @@ export function decorateNativeToolActivity(update: {pathname: string; language: 
     window.removeEventListener("message",onMessage);window.removeEventListener("load",onLoad,true);
     for(const e of entries.values())forget(e,false);
     for(const e of retained.values())detach(e);
-    retained.clear();pending.clear();}
+    retained.clear();pending.clear();lastProse.clear();seenProse.clear();manualDisclosures.clear();completedProcesses.clear();}
   world.__equinoxRunTimeline={generation,dispose,restore,updateProcessStatus,discardPending(clearRestored=false){
     pending.clear();
     if(clearRestored){
