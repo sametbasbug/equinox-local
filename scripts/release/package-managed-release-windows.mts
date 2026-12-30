@@ -248,7 +248,9 @@ async function copyReleaseSources(rootDir: string, releaseDir: string, target: W
   await copyManagedReleaseSources(rootDir, releaseDir, [...files, ...WINDOWS_EXTRA_RELEASE_FILES]);
   const modulesSource = path.join(rootDir, "node_modules");
   const includeProduction = await productionNodeModulesFilter(rootDir, { target });
-  await hardlinkNormalTree(modulesSource, path.join(releaseDir, "node_modules"), { includeProduction });
+  const modulesDestination = path.join(releaseDir, "node_modules");
+  await hardlinkNormalTree(modulesSource, modulesDestination, { includeProduction });
+  await includeProduction.assertStaged(modulesDestination);
   return files.length;
 }
 

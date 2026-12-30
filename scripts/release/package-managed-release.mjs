@@ -210,6 +210,7 @@ export async function copyProductionNodeModules(rootDir, releaseDir) {
             return includeProduction(relative);
         },
     });
+    await includeProduction.assertStaged(destination);
 }
 export const EQUINOX_LOCAL_RELEASE_EPOCH_MS = Date.UTC(2000, 0, 1, 0, 0, 0);
 export async function normalizeManagedReleaseTree(releaseDir, { epochMs = EQUINOX_LOCAL_RELEASE_EPOCH_MS, } = {}) {

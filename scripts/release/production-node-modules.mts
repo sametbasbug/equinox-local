@@ -119,5 +119,28 @@ export async function productionNodeModulesFilter(rootDir: string, { fsImpl = fs
         throw new Error(`Managed production package does not match the reviewed lockfile: ${name}`);
     }
   }
-  return filter;
+  // This validator shares the exact admitted lock and target with the
+  // filter. Never silently publish a native build with another architecture's
+  // prebuild or missing parser/worker, even if its file-tree copy succeeded.
+  return Object.assign(filter, {
+    async assertStaged(destination: string): Promise<void> {
+      if (!REVIEWED_TARGETS.has(target)) return;
+      const required: string[] = [];
+      if (lock.packages?.["node_modules/node-pty"]?.version === REVIEWED_PACKAGE_VERSIONS["node-pty"]) {
+        const prefix = `node-pty/prebuilds/${target}/`;
+        const native = target.startsWith("win32-")
+          ? ["conpty.node", "conpty_console_list.node", "conpty/conpty.dll", "conpty/OpenConsole.exe"]
+          : ["pty.node", "spawn-helper"];
+        required.push(...native.map(file => prefix + file), "node-pty/LICENSE");
+      }
+      if (lock.packages?.["node_modules/pdfjs-dist"]?.version === REVIEWED_PACKAGE_VERSIONS["pdfjs-dist"]) {
+        required.push("pdfjs-dist/legacy/build/pdf.mjs", "pdfjs-dist/legacy/build/pdf.worker.mjs", "pdfjs-dist/LICENSE");
+      }
+      for (const relative of required) {
+        const stat = await fsImpl.lstat(path.join(destination, relative)).catch(() => null);
+        if (!stat?.isFile() || stat.isSymbolicLink() || stat.size <= 0)
+          throw new Error(`Managed production dependency payload is incomplete for ${target}: ${relative}`);
+      }
+    },
+  });
 }
