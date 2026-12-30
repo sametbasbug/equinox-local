@@ -212,8 +212,7 @@ import { createNativeChatChannel } from "./native-chat-channel.js";
 import { createAutoContinueController } from "./auto-continue-controller.js";
 import { createFreshChatResumeController } from "./fresh-chat-resume-controller.js";
 import { registerTaskCapsuleTools } from "./task-capsule-tools.js";
-import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
-import { createHash } from "node:crypto";
+import { readProjectFileExcerpts, type FileExcerptInput } from "./equinox-local-file-excerpt.js";
 import { applyCheckedTextPatch, textPatchSchema } from "./equinox-local-text-patch.js";
 import { searchProject, projectSearchSchema } from "./equinox-local-project-search.js";
 import { taskRecoveryHistory } from "./task-recovery-history.js";
@@ -4047,18 +4046,11 @@ registerStableCapabilityGateways({
     await recordRuntimeEvent({component:"harness",type:"harness.invocation",severity:"info",status:entry.outcome,
       message:"Managed batch item receipt.",details:{tool:"parallel_batch",...entry,observedTaskId,payloadBytes:null}});
   },
-  readFileExcerpt:async({project,path:relative,start_line,line_count,include_hash=false}:{project:string;path:string;start_line:number;line_count:number;include_hash?:boolean})=>{
-    const context=await resolveProjectContext(project);
-    return projectContextStorage.run(context,async()=>{
-      const resolved=await resolveOrdinaryProjectFile(relative);
-      const {data:bytes}=await readBoundedNormalFile(resolved,{maxBytes:256*1024,label:"File excerpt",requireSingleLink:true,requireStable:true});
-      const data=bytes.toString("utf8");
-      if(!Buffer.from(data,"utf8").equals(bytes)||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(data))throw new Error("File excerpt requires UTF-8 text.");
-      const lines=data.split(/\r?\n/u),start=start_line-1;
-      return JSON.stringify({project:context.id,path:relative,startLine:start_line,totalLines:lines.length,
-        lines:lines.slice(start,start+line_count),more:start+line_count<lines.length,
-        ...(include_hash?{sha256:createHash("sha256").update(bytes).digest("hex")}:{})});
-    });
+  readFileExcerpt:async(input:FileExcerptInput)=>{
+    const context=await resolveProjectContext(input.project);
+    return projectContextStorage.run(context,async()=>JSON.stringify(await readProjectFileExcerpts(input,{
+      projectId:context.id,root:context.rootRealPath,resolvePath:resolveOrdinaryProjectFile,
+    })));
   },
   turnBudgetController,
 });

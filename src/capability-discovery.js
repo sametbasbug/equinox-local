@@ -40,7 +40,7 @@ const hints = {
     "runtime.repair_issue": "apply fixed repair recipe|apply repair recipe|onaylı onarım tarifini uygula",
     "files.list_projects": "list projects|find project|repo list|proje listele|proje bul",
     "files.project_context": "project briefing|repository context|repo overview|proje bağlamı|repo durumu",
-    "files.file_excerpt": "read file|file lines|read text file|dosya oku|satır oku|dosya içeriği",
+    "files.file_excerpt": "read file|file lines|read text file|read multiple files|multiple file ranges|dosya oku|satır oku|dosya içeriği|birden fazla dosya oku",
     "files.project_search": "search project files|find file|find in project|search code|literal content search|find path|list project files|dosya ara|proje içinde ara|dosya içeriğinde ara|metin ara",
     "files.apply_patch": "patch existing text|exact text edit|replace exact text|apply patch|checked text replacement|metin yaması|kesin metin değiştir|dosyayı yamala",
     "files.image_view": "view image|inspect local image|open screenshot|crop image|zoom image|görsel incele|resim aç|png kırp",
@@ -257,7 +257,7 @@ export function capabilityTaskGuidance(query, platform) {
     }
     if (!edit && !format && ((file && locate) || /\b(?:search code|literal (?:content|text) search|find in project|search project|proje icinde ara|metin ara)\b/u.test(q)) &&
         !/\b(?:regex|regular expression|git|changed files|modified files|repository status|exhaustive|tam tarama|duzenli ifade)\b/u.test(q)) {
-        return { routes: ["files.project_search", "runtime.terminal_exec"], note: "Use project_search for bounded ordinary-file path or literal text search inside a known project; set include_hash:true when preparing checked edits. It returns matching context and reports omissions; use file_excerpt for a known line range. Use terminal_exec for regex, Git filters, exhaustive custom scans or other authorized filesystem work." };
+        return { routes: ["files.project_search", "runtime.terminal_exec"], note: "Use project_search for bounded ordinary-file path or literal text search inside a known project; set include_hash:true when preparing checked edits. It returns matching context and reports omissions; use file_excerpt for one known line range or same-project ranges in one call. Use terminal_exec for regex, Git filters, exhaustive custom scans or other authorized filesystem work." };
     }
     if (file && (locate || edit)) {
         return { routes: ["runtime.terminal_exec", ...(exportFile ? ["files.file_export"] : [])], note: "Use terminal_exec for general local filesystem operations. Choose an accessible starting directory; the shell runs with the logged-in OS user’s permissions. " + shell + " A known absolute path can be used directly; project is a directory or project ID, not the document itself. Observe the actual path and result before another action." };

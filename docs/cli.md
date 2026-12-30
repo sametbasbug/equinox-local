@@ -59,6 +59,24 @@ Omit `query` for ordinary file-path discovery (no content reads or hashes). Glob
 
 Matched rows group overlapping context windows, identify exact matching line numbers, and optionally provide the stable observed SHA-256 of the whole UTF-8 file for a later checked edit. Lines marked `clippedLines` are only previews, and `contextReduced:true` indicates a reduced radius to respect the output budget; read the exact file range before using it as a checked hunk. Admitted scope and returned file paths/metadata are rechecked before delivery; rows that lose access or change are discarded, and a changed scope returns no rows. Runtime Agent Access changes retain the existing admission/restart behavior; this search is not a separate live permission authority. Match coverage (`complete`) refers only to eligible, verified files in the chosen scope, subject to reported skips, not full unfiltered filesystem coverage or a consistent multi-file snapshot. Content reads are bounded to 256 KiB/file, 16 MiB charged aggregate, up to 4,000 inspected files (default 1,500), depth, directory-entry and elapsed-time bounds; the receipt is limited to the requested UTF-8 JSON byte budget. `stopped` identifies a cap. For result/output limits, pass `nextCursor` back as `cursor` with the same scope/query/filters to continue a live scan (the cursor is bound to the exact admitted project/root and those parameters); context may intentionally overlap, and changed files can change the next page. On a resumed page, coverage is after_cursor, so complete describes that remainder, not the entire scope. If traversal, read or time limits were hit, narrow the scope/globs rather than assuming that omitted files had no matches.
 
+### Read several known file ranges
+
+When file paths and line ranges are already known, use the existing `file_excerpt` operation with `ranges` rather than separate calls or a batch of repeated project arguments. This is additive: the previous single `path` request and response are unchanged. Use either `path` or `ranges`, never both.
+
+```json
+{
+  "project": "my-project",
+  "include_hash": true,
+  "ranges": [
+    {"path": "src/app.ts", "start_line": 20, "line_count": 30},
+    {"path": "src/app.ts", "start_line": 90, "line_count": 15},
+    {"path": "test/app.test.ts", "line_count": 30}
+  ]
+}
+```
+
+Up to 12 ranges share the one admitted project. Each range inherits the top-level `start_line`, `line_count` and `include_hash` unless overridden. Repeated ranges of the same canonical file use one stable file snapshot and one SHA-256 calculation; different files are not an atomic multi-file snapshot. Ordinary-file, project, protected-path and stable-read guards apply before and after reading. `ranges` receipts are ordered by input index with per-range `ok`, exact lines, optional hash, and `rangeComplete`; one unavailable file does not discard valid unrelated ranges. Content is plain UTF-8, at most 256 KiB/file and 2 MiB aggregate charged reads. The combined UTF-8 JSON receipt is limited by `max_output_bytes` (default 48,000, maximum 128,000): partial successful ranges contain only full original lines and `nextStartLine`; if even a line cannot fit, an explicit output-budget row identifies the request by index. Request only the missing range again; use a larger budget or legacy single-file read for exceptionally long lines. The project scope and contributing snapshots are rechecked before delivery; revoked/changed rows are discarded and a changed scope returns no snippets. No new connector refresh is needed for the dynamic `files_call` route.
+
 ### Checked text edits
 
 On macOS, for a targeted existing text-file edit, prefer the direct `apply_patch` operation (or `files_call` / `eqlocal call files.apply_patch`) over generating shell quoting and unified-diff line numbers. Read the relevant current text first; `file_excerpt` with `include_hash:true` returns the optional whole-file SHA-256 guard. No connector refresh is required for the gateway route.

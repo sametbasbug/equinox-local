@@ -5,12 +5,13 @@ import { previewOutput } from "./process-manager.js";
 import { rankCapabilities, suggestCapabilityNames, capabilityExample, capabilityTaskGuidance, explicitCapabilityIntent } from "./capability-discovery.js";
 import { INLINE_RUN_URI } from "./equinox-inline-run.js";
 import { normalizeInvocationOutcome, recoveryReceipt } from "./equinox-local-tool-registration.js";
+import { fileExcerptSchema as excerptSchema } from "./equinox-local-file-excerpt.js";
 export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     files: Object.freeze({
         label: "Projects & assets",
         callTool: "files_call",
         openWorldHint: false,
-        usageHint: "Use project_search for bounded project path/literal text search with matching lines and optional file hashes; file_excerpt for known plain-text ranges. apply_patch provides checked UTF-8 replacements on macOS only; on Windows use authorized terminal_exec for edits. Use terminal_exec for regex, Git filters, exhaustive custom scans, general files and structured documents. Inspect local PNG/JPEG/WebP directly with image_view (region/zoom), not file_export or container copies. file_export is intentional file transfer. file_import uses an actual ChatGPT attachment. Use task-scoped attachment readers for opaque Task Capsule references only when contents are needed.",
+        usageHint: "Use project_search for bounded project path/literal text search with matching lines and optional file hashes; file_excerpt for one known plain-text range or multiple ranges in the same project. apply_patch provides checked UTF-8 replacements on macOS only; on Windows use authorized terminal_exec for edits. Use terminal_exec for regex, Git filters, exhaustive custom scans, general files and structured documents. Inspect local PNG/JPEG/WebP directly with image_view (region/zoom), not file_export or container copies. file_export is intentional file transfer. file_import uses an actual ChatGPT attachment. Use task-scoped attachment readers for opaque Task Capsule references only when contents are needed.",
     }),
     browser: Object.freeze({
         label: "Equinox Browser",
@@ -495,19 +496,12 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
         arguments: z.record(z.string(), z.unknown()).default({}),
         if_result_hash: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
     }).strict();
-    const excerptSchema = z.object({
-        project: z.string().min(1).max(1024),
-        path: z.string().min(1).max(4096),
-        start_line: z.number().int().min(1).max(1000000).default(1),
-        line_count: z.number().int().min(1).max(1000).default(80),
-        include_hash: z.boolean().default(false).describe("Include the observed full ordinary file SHA-256; on macOS it can guard an exact apply_patch."),
-    }).strict();
     // Make the same guarded, bounded excerpt used by batches a first-class
     // read. The registry, permission checks and read implementation are shared;
     // existing batch callers keep their original receipt and argument format.
     if (readFileExcerpt)
         registerTextTool("file_excerpt", {
-            description: "Read plain UTF-8 file lines from an accessible project; default 80 lines. include_hash:true returns the observed full file SHA-256 (including for a checked macOS apply_patch). Uses the existing bounded ordinary-file path checks. Not a document/PDF parser.",
+            description: "Read known plain UTF-8 file lines: one path (legacy receipt) OR ranges of up to 12 in the same accessible project. Default 80 lines; ranges share the project context and stable same-file snapshot. Top-level start_line, line_count, include_hash provide defaults for ranges. Ranges return ordered per-range receipts, complete lines, and explicit omissions/nextStartLine within the combined byte budget. include_hash:true returns the observed full file SHA-256 (for checked macOS apply_patch). Existing ordinary-file path checks; not a document/PDF parser.",
             inputSchema: excerptSchema.shape,
             annotations: { title: "Read file lines", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         }, async (input) => textResult(await readFileExcerpt(excerptSchema.parse(input))), { projectAware: false, mutationScopes: [], mcpExposed: false, capability: true, pauseGuard: false });
@@ -809,7 +803,7 @@ export function registerStableCapabilityGateways({ registerTextTool, registerRaw
     }
     const batchAnnotations = { title: "Parallel operations", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
     registerTextTool("parallel_batch", {
-        description: "Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. file_excerpt reads a bounded UTF-8 line range in a project and can also be called directly. Default concurrency 6, up to 12. Use view:compact for readable JSON result objects and less repeated receipt text; full preserves the legacy output string. Choose per-item and total output budgets; head/tail previews preserve omitted counts and terminal process IDs. Use batch_result for omitted receipt text and process_logs for retained raw terminal output. For known short terminal commands that need no separate raw log beyond the batch receipt, explicitly set retain_output:false per item; terminal_exec raw truncation still auto-retains; batch_result recovers batch receipt truncation. Use compact terminal detail for stable if_result_hash comparisons; minimal omits outputHash. if_result_hash compares a newly executed successful result, never skips execution.",
+        description: "Run independent local capability operations concurrently, including terminal commands, file operations, browser, desktop, integrations and runtime. Use each operation's normal arguments. Results are ordered; each item reports its own outcome, including validation or access errors. Calls may mutate state; sequence dependent or conflicting work. Use standalone calls for runtime restart/update. file_excerpt reads one known UTF-8 line range or multiple same-project ranges directly. Default concurrency 6, up to 12. Use view:compact for readable JSON result objects and less repeated receipt text; full preserves the legacy output string. Choose per-item and total output budgets; head/tail previews preserve omitted counts and terminal process IDs. Use batch_result for omitted receipt text and process_logs for retained raw terminal output. For known short terminal commands that need no separate raw log beyond the batch receipt, explicitly set retain_output:false per item; terminal_exec raw truncation still auto-retains; batch_result recovers batch receipt truncation. Use compact terminal detail for stable if_result_hash comparisons; minimal omits outputHash. if_result_hash compares a newly executed successful result, never skips execution.",
         inputSchema: { calls: batchCalls, ...batchOptions }, annotations: batchAnnotations,
     }, async (input) => {
         const { calls, concurrency, max_chars_per_result, max_total_chars, view } = z.object({ calls: batchCalls, ...batchOptions }).parse(input);
