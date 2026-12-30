@@ -114,7 +114,8 @@ export function capabilityTaskGuidance(query:string,platform:string):{routes:str
     return {routes:["runtime.terminal_exec"],note:"Inspect the actual installed environment before choosing a command or library. "+shell+" Python and third-party packages are not guaranteed to be installed. Do not assume a missing dependency requires installation."};
   }
   if(/\b(?:apply patch|apply_patch|exact text edit|exact text replacement|replace exact text|metin yamasi|kesin metin degistir|dosyayi yamala)\b/u.test(q)){
-    return {routes:["files.file_excerpt","files.apply_patch"],note:"Inspect the actual existing UTF-8 file and request include_hash:true for the optional revision guard. Apply exact unique before/after hunks; do not invent context or retry an uncertain write. Use terminal_exec for general file operations."};
+    if(platform!=="darwin")return {routes:["files.file_excerpt","runtime.terminal_exec"],note:"Checked apply_patch is macOS-only; on Windows it is unavailable pending security metadata verification. Inspect the actual file and use authorized terminal_exec with the platform-appropriate syntax and verify the resulting state. "+shell};
+    return {routes:["files.file_excerpt","files.apply_patch"],note:"On macOS, inspect the actual existing UTF-8 file and request include_hash:true for the optional revision guard. Apply exact unique before/after hunks; do not invent context or retry an uncertain write. Use terminal_exec for general file operations."};
   }
   if(file&&(locate||edit)){
     return {routes:["runtime.terminal_exec",...(exportFile?["files.file_export"]:[])],note:"Use terminal_exec for general local filesystem operations. Choose an accessible starting directory; the shell runs with the logged-in OS user’s permissions. "+shell+" A known absolute path can be used directly; project is a directory or project ID, not the document itself. Observe the actual path and result before another action."};
@@ -169,6 +170,9 @@ export function suggestCapabilityNames(domain:string,operations:Operation[],quer
   return rankCapabilities(operations.map(operation=>({domain,operation})),query).slice(0,3).map(x=>x.operation.name);
 }
 export function capabilityExample(domain:string,name:string,platform:string):Record<string,unknown>|undefined{
+  // Keep the schema discoverable for cached clients, but never advertise
+  // an invocation example for an operation that is not supported here.
+  if(domain==="files"&&name==="apply_patch"&&platform!=="darwin")return undefined;
   const windows=platform==="win32";
   const examples:Record<string,Record<string,unknown>>={
     "runtime.terminal_exec":{project:"<project>",command:windows?"Get-Location":"pwd",...(windows?{shell:"powershell"}:{}),max_output_chars:8000},

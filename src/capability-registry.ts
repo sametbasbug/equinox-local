@@ -137,7 +137,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     label: "Projects & assets",
     callTool: "files_call",
     openWorldHint: false,
-    usageHint: "Use file_excerpt for plain text (include_hash:true before exact edits), apply_patch for checked replacements in existing UTF-8 text files, and terminal_exec for general filesystem work and structured documents. Inspect local PNG/JPEG/WebP directly with image_view (region/zoom), not file_export or container copies. file_export is intentional file transfer. file_import uses an actual ChatGPT attachment. Use task-scoped attachment readers for opaque Task Capsule references only when contents are needed.",
+    usageHint: "Use file_excerpt for plain text (include_hash:true for an observed hash). apply_patch provides checked UTF-8 replacements on macOS only; on Windows use authorized terminal_exec for edits. Use terminal_exec for general filesystem work and structured documents. Inspect local PNG/JPEG/WebP directly with image_view (region/zoom), not file_export or container copies. file_export is intentional file transfer. file_import uses an actual ChatGPT attachment. Use task-scoped attachment readers for opaque Task Capsule references only when contents are needed.",
   }),
   browser: Object.freeze({
     label: "Equinox Browser",
@@ -666,13 +666,13 @@ export function registerStableCapabilityGateways({
     path:z.string().min(1).max(4096),
     start_line:z.number().int().min(1).max(1000000).default(1),
     line_count:z.number().int().min(1).max(1000).default(80),
-    include_hash:z.boolean().default(false).describe("Include the observed full ordinary file SHA-256 for a subsequent exact apply_patch revision guard."),
+    include_hash:z.boolean().default(false).describe("Include the observed full ordinary file SHA-256; on macOS it can guard an exact apply_patch."),
   }).strict();
   // Make the same guarded, bounded excerpt used by batches a first-class
   // read. The registry, permission checks and read implementation are shared;
   // existing batch callers keep their original receipt and argument format.
   if(readFileExcerpt)registerTextTool("file_excerpt",{
-    description:"Read plain UTF-8 file lines from an accessible project; default 80 lines. include_hash:true returns the observed full file SHA-256 for a checked apply_patch. Uses the existing bounded ordinary-file path checks. Not a document/PDF parser.",
+    description:"Read plain UTF-8 file lines from an accessible project; default 80 lines. include_hash:true returns the observed full file SHA-256 (including for a checked macOS apply_patch). Uses the existing bounded ordinary-file path checks. Not a document/PDF parser.",
     inputSchema:excerptSchema.shape,
     annotations:{title:"Read file lines",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
   },async input=>textResult(await readFileExcerpt(excerptSchema.parse(input))),
@@ -982,6 +982,10 @@ export function registerStableCapabilityGateways({
     }));
     return {...descriptor,domain,callTool:gatewayName(domain),...(directTool?{directTool}:{}),
       ...(Object.keys(directDefaults).length?{directDefaults}:{}),schemaSource:"live",platform:process.platform,
+      ...(domain==="files"&&canonical==="apply_patch"?{
+        supportedPlatforms:["darwin"],available:process.platform==="darwin",
+        ...(process.platform!=="darwin"?{unavailableReason:"Checked text replacement is macOS-only until Windows security metadata preservation is verified. Use authorized terminal_exec instead."}:{}),
+      }:{}),
       ...(domain==="files"&&canonical==="file_import"?{attachmentHint:"With ChatGPT's native attachment bridge, pass the actual uploaded attachment through files_call's top-level file field; arguments only need destination/collision if used. arguments.file requires a genuine bridge-supplied download_url/file_id object. Never guess these values."}:{}),
       ...(exampleArgs?{example:{operation:canonical,arguments:exampleArgs},exampleNote:"Illustrative arguments; replace placeholder paths, IDs and targets with observed values."}:{})};
   }
