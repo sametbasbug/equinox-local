@@ -40,6 +40,21 @@ export class McpInvocationKeyConflict extends Error {
 export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs = DEFAULT_SETTLED_TTL_MS, maxRecords = DEFAULT_MAX_RECORDS, onReplay = null, } = {}) {
     const records = new Set();
     const byRequest = new Map();
+    const settledReads = new WeakMap();
+    // A normal SDK delivery has one receipt per signal. Avoid allocating an
+    // independent Map for each poll, while retaining every exact receipt if a
+    // protocol caller really shares the same signal across requests.
+    function readReceipt(signal, record) {
+        for (let receipt = settledReads.get(signal); receipt; receipt = receipt.next) {
+            if (receipt.record === record)
+                return receipt.promise;
+        }
+        return undefined;
+    }
+    function rememberRead(signal, record, promise) {
+        const previous = settledReads.get(signal);
+        settledReads.set(signal, { record, promise, ...(previous ? { next: previous } : {}) });
+    }
     const identitySamples = new Array(256);
     let identityCursor = 0;
     function recordIdentity(sample) {
@@ -57,6 +72,26 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
         };
     }
     const removeRecord = (record) => {
+        const signal = record.weakSignal?.deref();
+        if (signal) {
+            let previous;
+            for (let receipt = settledReads.get(signal); receipt; receipt = receipt.next) {
+                if (receipt.record === record) {
+                    if (previous) {
+                        if (receipt.next)
+                            previous.next = receipt.next;
+                        else
+                            delete previous.next;
+                    }
+                    else if (receipt.next)
+                        settledReads.set(signal, receipt.next);
+                    else
+                        settledReads.delete(signal);
+                    break;
+                }
+                previous = receipt;
+            }
+        }
         records.delete(record);
         for (const key of record.requestKeys) {
             if (byRequest.get(key) === record)
@@ -126,15 +161,20 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
             recordIdentity({ header: headerKind, match: "none", explicit: true, suppressed: false });
             throw new McpInvocationKeyConflict();
         }
-        const sameSignal = Boolean(exact &&
-            exact.signal &&
-            extra?.signal &&
-            exact.signal === extra.signal);
+        const signal = extra?.signal ?? null;
+        const originalSignal = exact?.signal ?? exact?.weakSignal?.deref();
+        const sameSignal = Boolean(originalSignal && signal && originalSignal === signal);
         const exactStillInFlight = exact?.settledAt === null;
+        const priorReceipt = exact?.promise ?? (sameSignal && signal && exact ? readReceipt(signal, exact) : undefined);
+        // An immutable registered capability should never change classification
+        // for identical canonical input. If it does, do not execute a mutation
+        // based on a previously ordinary read whose receipt is unavailable.
+        if (sameFingerprint && !readOnly && exact?.readOnly && !priorReceipt)
+            throw new McpInvocationKeyConflict("The previous delivery's read-only receipt is unavailable and its classification changed. No action was taken. Inspect the existing state before retrying.");
         // Polling clients can reuse a JSON-RPC ID inside one provider workflow.
         // A settled read with a new SDK signal must observe current state. Keep
         // exact/in-flight replay and all uncertain mutation receipts unchanged.
-        if (sameFingerprint && (explicit || sameSignal || exactStillInFlight || (!readOnly && scope !== ""))) {
+        if (sameFingerprint && priorReceipt && (explicit || sameSignal || exactStillInFlight || (!readOnly && scope !== ""))) {
             const mode = explicit ? "invocation_key" : "request_id";
             recordIdentity({ header: headerKind, match: headerDigest && exact.deliveryHeaderDigest ? (headerDigest === exact.deliveryHeaderDigest ? "same" : "different") : "unavailable", explicit, suppressed: true });
             try {
@@ -142,7 +182,7 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
             }
             catch { /* Presentation must not change replay. */ }
             noteReplay(exact, toolName, mode);
-            return exact.promise;
+            return priorReceipt;
         }
         recordIdentity({ header: headerKind, match: "none", explicit, suppressed: false });
         // Distinct request IDs are distinct invocations even when their
@@ -150,7 +190,8 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
         const record = {
             fingerprint: inputFingerprint,
             requestKeys: new Set([key]),
-            signal: extra?.signal ?? null,
+            signal,
+            readOnly,
             deliveryHeaderDigest: headerDigest,
             createdAt: now(),
             settledAt: null,
@@ -163,15 +204,26 @@ export function createMcpToolReplayGuard({ now = () => Date.now(), settledTtlMs 
         }
         records.add(record);
         byRequest.set(key, record);
-        record.promise = Promise.resolve().then(invoke);
+        const ownedPromise = Promise.resolve().then(invoke);
+        record.promise = ownedPromise;
         const settled = () => {
             record.settledAt = now();
             if (record.requestKeys.size === 0)
                 removeRecord(record);
+            else if (readOnly && !explicit) {
+                const completedSignal = record.signal;
+                if (completedSignal && typeof completedSignal === "object") {
+                    rememberRead(completedSignal, record, ownedPromise);
+                    record.weakSignal = new WeakRef(completedSignal);
+                }
+                // With no signal, a settled ordinary read cannot be replayed at all.
+                record.signal = null;
+                record.promise = null;
+            }
             cleanup();
         };
-        record.promise.then(settled, settled);
-        return record.promise;
+        ownedPromise.then(settled, settled);
+        return ownedPromise;
     };
     return Object.freeze({
         run,
