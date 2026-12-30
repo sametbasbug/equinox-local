@@ -677,9 +677,9 @@ Managed capture: ${file}
     if(!isPeekaboo&&windowsCompactObservations.has(tool.name)){
       const schema=result.inputSchema,properties=(schema.properties??{}) as Record<string,unknown>;
       result={...result,description:result.description+" Compact JSON is lossless and omits pretty-print whitespace; view:full retains formatted JSON."+
-        (tool.name==="inspect_ui"?" Set include_screenshot:true with only an exact HWND target to also receive the native background image in this call (no implicit focus; it may composite owned dialogs).":""),
+        (tool.name==="inspect_ui"?" Set include_screenshot:true with only an exact HWND to receive the native image. It may composite owned dialogs or restore/foreground the target on native fallback; not a strict background capture.":""),
         inputSchema:{...schema,properties:{...properties,view:{type:"string",enum:["compact","full"],default:"compact"},
-          ...(tool.name==="inspect_ui"?{include_screenshot:{type:"boolean",default:false,description:"Also request a background screenshot for this HWND; native capture can composite owned dialogs. Omit selector/ancestors. Tree and pixels are separate observations, not an atomic snapshot."}}:{})}}};
+          ...(tool.name==="inspect_ui"?{include_screenshot:{type:"boolean",default:false,description:"Also request a native screenshot for this HWND; it may composite owned dialogs, restore a minimized window or foreground on fallback. Omit selector/ancestors. Tree and pixels are separate observations, not an atomic snapshot."}}:{})}}};
     }
     if(!isPeekaboo&&tool.name==="list_windows"){
       const schema=result.inputSchema,properties=(schema.properties??{}) as Record<string,unknown>;
@@ -690,7 +690,7 @@ Managed capture: ${file}
     if(!isPeekaboo&&windowsFollowupOperations.has(tool.name)){
       const schema=result.inputSchema,properties=(schema.properties??{}) as Record<string,unknown>;
       const {$schema:_,...definition}=z.toJSONSchema(windowsAfterSchema,{io:"input"});
-      return {...result,description:result.description+" Optional after:true observes a bounded UIA tree for the same exact HWND. An after object can choose tree, exact selector value, screenshot or both, with explicit tree limits. No implicit focus or action replay.",
+      return {...result,description:result.description+" Optional after:true observes a bounded UIA tree for the same exact HWND. An after object can choose tree, exact selector value, screenshot or both, with explicit tree limits. No action replay; native screenshot may restore/foreground on fallback even without explicit focus.",
         inputSchema:{...schema,properties:{...properties,after:{oneOf:[{const:true,type:"boolean"},definition]}}}};
     }
     if(isPeekaboo&&followupOperations.has(tool.name)){
@@ -960,7 +960,7 @@ Managed capture: ${file}
   }
 
   async function appendWindowsScreenshot(primary:DesktopMcpResult,window:string,workflowId:unknown):Promise<DesktopMcpResult>{
-    const note="Background screenshot requested for the same HWND, observed separately. Native capture may composite owned windows; see scope receipt. Pixels may be stale.";
+    const note="Native window screenshot requested for the same HWND, observed separately. It may composite owned windows, restore a minimized target or foreground on capture fallback; no strict background guarantee. See scope receipt. Pixels may be stale.";
     let content:DesktopMcpContent[]=[...(primary.content??[])];
     try{
       const screenshot=normalizeChromeToolResult(await callDesktop("screenshot",{
@@ -968,7 +968,7 @@ Managed capture: ${file}
       }));
       const receipt=extractTextContent(screenshot);
       if(screenshot.isError===true||!screenshot.content?.some(part=>part.type==="image")){
-        content.push({type:"text",text:"Requested screenshot unavailable: "+boundedObservationText(receipt||"Native response contained no image.",4000)});
+        content.push({type:"text",text:"Requested screenshot unavailable; native restore/foreground may already have occurred. "+boundedObservationText(receipt||"Native response contained no image.",4000)});
         return {...primary,content};
       }
       content.push({type:"text",text:note},...screenshot.content);
@@ -980,7 +980,7 @@ Managed capture: ${file}
       content=[...(primary.content??[]),{type:"text",text:note+" Inline image exceeds the combined result cap; inspect the retained capture with image_view, not by repeating the action.\n"+boundedObservationText(receipt,6000)}];
       return {...primary,content};
     }catch(error){
-      content.push({type:"text",text:"Requested screenshot unavailable: "+(error instanceof Error?error.message:String(error)).slice(0,1000)+". Observe the target separately; no action was replayed."});
+      content.push({type:"text",text:"Requested screenshot unavailable; native restore/foreground may already have occurred. "+(error instanceof Error?error.message:String(error)).slice(0,1000)+". Observe the target separately; no action was replayed."});
       return {...primary,content};
     }
   }
@@ -1077,7 +1077,7 @@ Managed capture: ${file}
           assertMutationAllowed(`desktop.${operation}`);
           const args={...(operationArguments??{})};
           if(!isPeekaboo&&["see","screenshot"].includes(operation)&&Object.hasOwn(args,"pixels_only"))
-            throw new Error("pixels_only is a macOS see option. On Windows use screenshot with the exact observed HWND (no semantic tree or fallback).");
+            throw new Error("pixels_only is a macOS see option. Windows screenshot can target an exact HWND but may composite owned windows or restore/foreground on fallback; it is not a strict exact-window background capture.");
           if(isPeekaboo&&operation==="see"&&Object.hasOwn(args,"pixels_only")){
             if(typeof args.pixels_only!=="boolean")throw new Error("Desktop see pixels_only must be a boolean.");
             if(args.pixels_only===false)delete args.pixels_only;

@@ -89,9 +89,17 @@ For example, after an exact Windows HWND and selector have been observed:
 {"operation":"set_value","arguments":{"window":"<HWND>","selector":"<observed selector>","value":"example","after":{"observation":"both","depth":8,"interactive":false}}}
 ```
 
-Windows `after` supports a UIA tree, exact selector value, background
-screenshot or both. The native background screenshot may composite owned
-dialogs even when requested for an exact HWND; inspect its scope receipt. Tree follow-up defaults to depth 6 and interactive
+Windows `after` supports a UIA tree, exact selector value, native
+screenshot or both. Native screenshots may composite owned dialogs even
+for an exact HWND; inspect the scope receipt. The pinned winapp CLI can
+restore a minimized target or foreground it during a capture fallback
+even when explicit `focus` and `capture_screen` are omitted. Neither a
+screenshot nor `include_screenshot:true` guarantees background-only
+operation; request text-only UIA if foreground changes must be avoided.
+This differs from the Windows short `capture` sampler, whose background
+mode does not fall back to screen capture. See the [pinned upstream
+screenshot and desktop-turn behavior](https://github.com/microsoft/winappCli/blob/v0.9.0/docs/ui-automation.md).
+Tree follow-up defaults to depth 6 and interactive
 elements; supply `depth`, `interactive`, `hide_disabled` or
 `hide_offscreen` when the task needs a different scope. The default text
 preview is bounded at 16,000 characters; `max_chars` can request up to
