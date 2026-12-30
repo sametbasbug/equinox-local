@@ -1129,7 +1129,8 @@ export async function sendTelegramFile({ filePath, caption = null, mode = "auto"
     const { data, stat } = await readBoundedNormalFile(resolved.absolutePath, { fsImpl, minBytes: 1, maxBytes, label: "Telegram outbound file",
         // The production file-export resolver supplies the admitted file identity.
         // A same-sized replacement is still a different file.
-        ...(resolved.stat ? { expectedStat: resolved.stat, requireStable: true } : {}),
+        requireSingleLink: true, requireStable: true,
+        ...(resolved.stat ? { expectedStat: resolved.stat } : {}),
     });
     if (!Buffer.isBuffer(data) || data.length !== stat.size || data.length !== resolved.bytes)
         throw new Error("Telegram outbound file changed while it was being read; retry with a stable file.");
