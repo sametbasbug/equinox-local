@@ -5591,7 +5591,7 @@ function observedLinkDestination(raw, base) {
         const decodedPath = decodeURIComponent(parsed.pathname);
         const segments = decodedPath.split("/").filter(Boolean);
         if (segments.some(segment => SENSITIVE_LINK_SEGMENT.test(segment) ||
-            /^(?:magic[-_]?link|invitation|invite|reset[-_]?token|recovery[-_]?code)[-_][a-z0-9%_.-]{3,}$/iu.test(segment)) ||
+            /^(?:magic[-_]?link|invitation|invite|reset[-_]?token|recovery[-_]?code)[-_][a-z0-9%_.-]{1,}$/iu.test(segment)) ||
             /[^\s/]+@[^\s/]+\.[^\s/]+/u.test(decodedPath))
             parsed.pathname = "/[REDACTED]";
         const protectedUrl = redactSensitiveSnapshotText(parsed.href).value;
@@ -5618,7 +5618,7 @@ function observedLinkLabel(rawName, rawHref, base) {
         const firstSecret = segments.findIndex(segment => SENSITIVE_LINK_SEGMENT.test(segment));
         const hash = decodeURIComponent(parsed.hash.slice(1));
         const inlinePathSecrets = segments.flatMap(segment => {
-            const match = /^(?:magic[-_]?link|invitation|invite|reset[-_]?token|recovery[-_]?code)[-_]([a-z0-9%_.-]{3,})$/iu.exec(segment);
+            const match = /^(?:magic[-_]?link|invitation|invite|reset[-_]?token|recovery[-_]?code)[-_]([a-z0-9%_.-]{1,})$/iu.exec(segment);
             return match?.[1] ? [match[1]] : [];
         });
         const secrets = new Set([decodeURIComponent(parsed.username), decodeURIComponent(parsed.password),
@@ -5629,8 +5629,20 @@ function observedLinkLabel(rawName, rawHref, base) {
                 continue;
             for (const variant of [secret, encodeURIComponent(secret)]) {
                 if (variant.length < 3) {
-                    if (label.trim() === variant)
-                        label = "[REDACTED]";
+                    // Redact short known credential values within a label as well as
+                    // entire-label matches. If a value is embedded ambiguously in a
+                    // word, suppress that label instead of leaking or guessing.
+                    const parts = label.split("[REDACTED]");
+                    const word = /[\p{L}\p{N}_]/u;
+                    for (const part of parts) {
+                        let offset = 0, found;
+                        while ((found = part.indexOf(variant, offset)) >= 0) {
+                            if (word.test(part[found - 1] || "") || word.test(part[found + variant.length] || ""))
+                                return "[REDACTED LABEL]";
+                            offset = found + variant.length;
+                        }
+                    }
+                    label = parts.map(part => part.split(variant).join("[REDACTED]")).join("[REDACTED]");
                 }
                 else
                     label = label.split(variant).join("[REDACTED]");
@@ -5761,16 +5773,23 @@ async function browserLinks({ tabId, query, scope = "document", maxLinks = 20 },
     const afterMutation = await domMutationCounter(tabId).catch(() => null);
     validate(snapshotId);
     const pageChangedDuringExtraction = beforeMutation == null || afterMutation == null || beforeMutation !== afterMutation;
-    if (pageChangedDuringExtraction && refStates.get(tabId)?.snapshotId === snapshotId)
+    // The existing mutation tracker observes the root document only. Child
+    // destinations remain at-time reads, not proven fresh action references.
+    const frameFreshnessUnverified = rows.some(row => {
+        const frame = fresh.elements?.find(element => element.ref === row.ref)?.frameId;
+        return typeof mainFrameId !== "string" || typeof frame !== "string" || frame !== mainFrameId;
+    });
+    const freshSnapshotRequired = pageChangedDuringExtraction || frameFreshnessUnverified;
+    if (freshSnapshotRequired && refStates.get(tabId)?.snapshotId === snapshotId)
         refStates.delete(tabId);
     const safeSource = observedLinkDestination(tab.url);
     return {
         linksVersion: LINK_EXTRACTION_VERSION, tabId, sourceSnapshotId: snapshotId, documentGeneration: generation,
         sourceUrl: safeSource.url ?? safeSource.urlPreview, ...(typeof mainFrameId === "string" ? { mainFrameId } : {}), scope,
-        returned: rows.length, observed: fresh.refCount, truncated: Boolean(fresh.truncated || budgetReached), pageChangedDuringExtraction,
-        // A changed page can still yield observed destinations, but never offer
-        // them as current action refs without re-observation.
-        refContextValid: !pageChangedDuringExtraction, freshSnapshotRequired: pageChangedDuringExtraction,
+        returned: rows.length, observed: fresh.refCount, truncated: Boolean(fresh.truncated || budgetReached), pageChangedDuringExtraction, frameFreshnessUnverified,
+        // At-time destinations remain useful, but neither changed pages nor
+        // child frames with unverified freshness offer current action refs.
+        refContextValid: !freshSnapshotRequired, freshSnapshotRequired,
         links: rows, elapsedMs: Date.now() - started,
     };
 }

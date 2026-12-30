@@ -654,6 +654,8 @@ export async function registerEquinoxBrowserTools({
     if (!Number.isFinite(reported) || reported < 5 || result?.tabId !== tabId || typeof result?.after?.ok !== "boolean" ||
         (result?.after?.ok === true && (wait?.matched !== "text" || wait?.sameDocument !== true || !(Number(wait?.waitVersion) >= 4) ||
           wait?.tabId !== tabId || !Number.isSafeInteger(wait?.documentGeneration) || wait.documentGeneration < 1 ||
+          (result?.sourceDocumentGeneration != null && (!Number.isSafeInteger(result.sourceDocumentGeneration) ||
+            wait.documentGeneration !== result.sourceDocumentGeneration)) ||
           (after.snapshot && (!final || final.tab?.id !== tabId || final.restricted || final.snapshot?.documentGeneration !== wait.documentGeneration))))) {
       return { tabId, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
         after: { ok: false, failedStage: "receipt", reason: "text_condition_receipt_unverified" },
@@ -2129,8 +2131,8 @@ export async function registerEquinoxBrowserTools({
             throw new Error("Exact document text match unavailable.");
           try {
             const fresh = await captureSnapshot({ tabId: tab_id, output: "compact", includeReadable: true, sensitiveText: sensitive_text ?? "redact" }, false, 250, pinned);
-            if (fresh?.restricted || fresh?.snapshot?.documentGeneration !== result.documentGeneration)
-              throw new Error("Document changed after text match.");
+            if (fresh?.tab?.id !== tab_id || fresh?.restricted || fresh?.snapshot?.documentGeneration !== result.documentGeneration)
+              throw new Error("Exact tab or document changed after text match.");
             return jsonText({ ...result, after: { ok: true, snapshot: projectSnapshotToolOutput(fresh, "compact") } });
           } catch (error) {
             return jsonText({ ...result, after: { ok: false, failedStage: "snapshot", error: error instanceof Error ? error.message : String(error) } });
