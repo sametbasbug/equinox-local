@@ -1324,6 +1324,22 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         const result = await orderedPage(query);
         return { tasks: result.rows.map(summarizeRecord), totalCount: result.totalCount };
     };
+    // Read only the facts that drive native status/notifications and optionally
+    // the existing Control Center index. No checkpoint/context/reference clone.
+    const listPresentation = async ({ includeIndex = false, limit = 50 } = {}) => {
+        const rows = await orderedRecords({ limit });
+        const facts = rows.map(record => ({ taskId: record.taskId, title: record.title, status: record.status,
+            checkpointRevision: record.checkpointRevision, updatedAt: record.updatedAt, completedAt: record.completedAt,
+            continuation: record.continuation ? { status: record.continuation.status } : null,
+            freshResume: record.freshResume ? { status: record.freshResume.status, resumeId: record.freshResume.resumeId } : null,
+            ...(record.schedule?.last ? { schedule: { last: { id: record.schedule.last.id, status: record.schedule.last.status, settledAt: record.schedule.last.settledAt } } } : {}) }));
+        const index = includeIndex ? rows.map(record => ({ taskId: record.taskId, title: record.title, status: record.status,
+            checkpointRevision: record.checkpointRevision, updatedAt: record.updatedAt,
+            continuation: publicContinuation(record.continuation), freshResume: publicFreshResume(record.freshResume),
+            admission: normalizeAdmission(record.admission), chatBinding: publicChatBinding(record.chatBinding),
+            ...(record.worker ? { worker: { parentTaskId: record.worker.parentTaskId, title: record.worker.title, reviewer: record.worker.reviewer } } : {}) })) : undefined;
+        return { facts, ...(index ? { index } : {}) };
+    };
     const terminateRecord = async (record, status) => {
         const reason = "task_" + status;
         const continuationCancelled = clearContinuation(record, reason);
@@ -1980,5 +1996,5 @@ export function createTaskCapsuleStore({ rootDir, now = () => Date.now(), random
         }
         return { resumable, retired };
     });
-    return Object.freeze({ initialize, checkpoint, updateGoal, updateGoalReview, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, queuedSteeringTasks, configureSchedule, cancelSchedule, pauseSchedule, resumeSchedule, reacquireScheduledChat, queueScheduledOccurrence, dueScheduledTaskIds, admissionSnapshot, sleepWorker, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, listSummary, listSummaryPage, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, settleScheduledBeforeDispatch, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
+    return Object.freeze({ initialize, checkpoint, updateGoal, updateGoalReview, reportGoal, requestWorker, listWorkers, updatePlan, requestHumanStep, resolveHumanStep, updateSteering, queuedSteeringTasks, configureSchedule, cancelSchedule, pauseSchedule, resumeSchedule, reacquireScheduledChat, queueScheduledOccurrence, dueScheduledTaskIds, admissionSnapshot, sleepWorker, reserveManagedChat, settleManagedChat, read, readInternal, findBoundTasks, list, listSummary, listSummaryPage, listPresentation, finish, cancel, remove, bindChat, rebindChat, queueHumanInput, armContinuation, cancelContinuation, cancelAllContinuations, pendingContinuations, reserveContinuationDelivery, settleContinuationDelivery, settleScheduledBeforeDispatch, expireContinuation, reconcileContinuationsAfterRestart, prepareFreshResume, reserveFreshResumeMutation, settleFreshResume, cancelFreshResume, abandonFreshResume, cancelAllFreshResumes, reconcileFreshResumesAfterRestart, snapshot: async () => ({ tasks: await list({ limit: 50 }), loadErrors: [...loadErrors] }) });
 }

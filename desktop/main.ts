@@ -7,7 +7,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { configureDevelopmentControlAclVerifier, configurePrivateControlAclHelper, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
+import { configureDevelopmentControlAclVerifier, configurePrivateControlAclHelper, isNativeStatusRoute, mutateControl, readControlJson, requestUiControlJson, requestBrainWeb, returnToTaskConversation } from "./control-client.js";
 import { controlPageURL, installControlAssets, isControlDocument, registerControlScheme } from "./control-assets.js";
 import { createRuntimeOwner } from "./runtime-owner.js";
 import { createNativeStatusRefresh } from "./native-status-refresh.js";
@@ -106,7 +106,7 @@ const visibleNotifications = new Set<DesktopNotification>();
 const nativeStatus = createNativeStatusRefresh({
   enabled: () => !quitting && (development || (runtimeState === "running" && !controlLost)),
   connected: () => connected,
-  read: () => readControlJson("/api/v1/status"),
+  read: () => readControlJson("/api/v1/presentation", development),
   onStatus: value => {
     status = value; connected = true;
     observeNativeNotification(status.presentation?.notification);
@@ -1206,9 +1206,9 @@ ipcMain.handle("equinox-shell:control-request", async (event, value: unknown) =>
   if(process.platform==="win32"&&!development&&!initializationComplete&&!controlLost&&runtimeState!=="attention"&&(request?.method===undefined||request.method==="GET")){
     throw new Error("EQUINOX_IPC_STARTING: Windows runtime admission is in progress.");
   }
-  if (request?.path === "/api/v1/status" && (request.method === undefined || request.method === "GET")) {
+  if (request && isNativeStatusRoute(request.path) && (request.method === undefined || request.method === "GET")) {
     const read = nativeStatus.beginRead();
-    const result = await requestUiControlJson(request);
+    const result = await requestUiControlJson(request, development);
     // Only a completed, authenticated, trusted-document response contributes
     // to shell state. No renderer-supplied status object is accepted.
     if (result.status === 200 && trustedSender(event) && !quitting) {

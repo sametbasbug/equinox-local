@@ -77,7 +77,7 @@ import { validateIndependentGitProjectRoot, } from "./equinox-local-bootstrap.js
 import { chooseLocalFolder, } from "./control-center-platform.js";
 import { createCapabilityRegistry, registerStableCapabilityGateways, HARNESS_INSTRUCTIONS, } from "./capability-registry.js";
 import { createTaskCapsuleStore, TASK_CAPSULE_ERROR_CODES } from "./task-capsule-store.js";
-import { deriveEquinoxLocalPresentationState } from "./equinox-local-presentation-state.js";
+import { createControlStatusReader } from "./equinox-local-control-status.js";
 import { createNativeChatChannel } from "./native-chat-channel.js";
 import { createAutoContinueController } from "./auto-continue-controller.js";
 import { createFreshChatResumeController } from "./fresh-chat-resume-controller.js";
@@ -2930,43 +2930,24 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         assertMutationAllowed: () => agentControl.assertMutationAllowed("connector_refresh"),
         withBrowserLock: (context, action) => withMutationLocks(["browser:" + context], action),
     });
-    equinoxLocalControlApi = createEquinoxLocalControlApi({
-        configManager: equinoxLocalConfigManager,
-        getWorkspaceReview: workspaceReview.review,
-        getWorkspaceSkills: workspaceSkills.list,
-        getConnectorRefresh: connectorRefresh.status,
-        configureConnectorRefresh: connectorRefresh.configure,
-        disableConnectorRefresh: connectorRefresh.disable,
-        previewWorkspaceSkill: workspaceSkills.preview,
-        readWorkspaceSkill: workspaceSkills.inspectInstalled,
-        importWorkspaceSkill: workspaceSkills.importSkill,
-        enableWorkspaceSkill: workspaceSkills.enable,
-        removeWorkspaceSkill: workspaceSkills.remove,
-        getTerminalDock: workspaceTerminalDock.list,
-        readTerminalDock: workspaceTerminalDock.read,
-        stopTerminalDock: input => withMutationLocks(["global"], () => workspaceTerminalDock.stop(input)),
-        getStatus: async () => {
-            const browser = equinoxBrowserBridge.snapshot();
-            const browserSettingsByContext = { agent: null, user: null };
-            const settingsConnectionIds = { agent: equinoxBrowserBridge.settingsConnectionId("agent"), user: equinoxBrowserBridge.settingsConnectionId("user") };
-            const [, agentBrowserStatus, observabilityHealth] = await Promise.all([
-                Promise.all(["agent", "user"].map(async (context) => {
-                    const expectedConnectionId = settingsConnectionIds[context];
-                    if (!expectedConnectionId)
-                        return;
-                    try {
-                        browserSettingsByContext[context] = await equinoxBrowserBridge.call("settings.status", {}, {
-                            timeoutMs: 2_500, context, expectedConnectionId,
-                        });
-                    }
-                    catch {
-                        // Older extension builds may not expose the settings control plane yet.
-                    }
-                })),
-                equinoxAgentBrowser.status(),
-                runtimeObservability.health({ windowMs: 15 * 60 * 1000 }),
-            ]);
-            const browserSettings = browserSettingsByContext.user;
+    const controlStatusReader = createControlStatusReader({
+        browserSnapshot: () => equinoxBrowserBridge.snapshot(),
+        settingsConnectionId: context => equinoxBrowserBridge.settingsConnectionId(context),
+        readBrowserSettings: (context, expectedConnectionId) => equinoxBrowserBridge.call("settings.status", {}, { timeoutMs: 2_500, context, expectedConnectionId }),
+        readAgentBrowser: () => equinoxAgentBrowser.status(),
+        readHealth: () => runtimeObservability.health({ windowMs: 15 * 60 * 1000 }),
+        readOnboarding: (browserUser, reconcileCompletion) => getManagedOnboardingStatus({
+            installation: equinoxLocalInstallation, homeDir: runtimeHomeDir,
+            supervisorMode: process.env.EQUINOX_LOCAL_SUPERVISOR_MODE || null, browserUser, reconcileCompletion,
+        }),
+        readTasks: includeIndex => taskCapsuleStore.listPresentation({ includeIndex, limit: 50 }),
+        readTurnBudget: () => turnBudgetController.refreshSnapshot(),
+        turnBudgetSnapshot: () => turnBudgetController.snapshot(),
+        readAdmission: () => taskCapsuleStore.admissionSnapshot(),
+        readActivity: getControlCenterActivity,
+        nativeChatStatus: () => nativeChatChannel.status(),
+        capabilities: () => capabilityRegistry.summary(),
+        baseStatus: () => {
             const supervisorMode = process.env.EQUINOX_LOCAL_SUPERVISOR_MODE || null;
             const managedConnection = equinoxLocalInstallation.managed === true;
             const chatgptConnection = managedConnection
@@ -2982,33 +2963,12 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                     needsAttention: false,
                     mode: "source",
                 };
-            const [turnBudget, tasks, onboarding] = await Promise.all([
-                turnBudgetController.refreshSnapshot(),
-                taskCapsuleStore.list({ limit: 50 }),
-                getManagedOnboardingStatus({
-                    installation: equinoxLocalInstallation,
-                    homeDir: runtimeHomeDir,
-                    supervisorMode,
-                    browserUser: {
-                        ready: Boolean(browser.contexts?.user?.ready),
-                        consentAccepted: browserSettingsByContext.user?.consentAccepted === true,
-                        controlEnabled: browserSettingsByContext.user?.enabled === true,
-                    },
-                    reconcileCompletion: true,
-                }),
-            ]);
-            const status = {
+            return {
                 server: {
                     name: SERVER_NAME,
                     version: SERVER_VERSION,
                     pid: process.pid,
                     uptimeSeconds: Math.round(process.uptime()),
-                },
-                health: {
-                    state: observabilityHealth.state,
-                    evaluatedAt: observabilityHealth.evaluatedAt,
-                    recentEventCount: observabilityHealth.recentEventCount,
-                    reasonCount: observabilityHealth.reasons.length,
                 },
                 installation: {
                     kind: equinoxLocalInstallation.kind,
@@ -3028,60 +2988,31 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                     projectCount: PROJECT_IDS.length,
                     fileRootCount: FILE_ROOT_IDS.length,
                 },
-                browser: {
-                    active: Boolean(browser.active),
-                    ready: Boolean(browser.ready),
-                    connectedAt: browser.connectedAt ?? null,
-                    extensionVersion: browser.extension?.extensionVersion ?? null,
-                    consentAccepted: typeof browserSettings?.consentAccepted === "boolean" ? browserSettings.consentAccepted : null,
-                    consentVersion: Number.isInteger(browserSettings?.consentVersion) ? browserSettings.consentVersion : null,
-                    requiredConsentVersion: Number.isInteger(browserSettings?.requiredConsentVersion) ? browserSettings.requiredConsentVersion : null,
-                    controlEnabled: typeof browserSettings?.enabled === "boolean" ? browserSettings.enabled : null,
-                    agentCursorEnabled: typeof browserSettings?.agentCursorEnabled === "boolean" ? browserSettings.agentCursorEnabled : null,
-                    agentCursorName: typeof browserSettings?.agentCursorName === "string" ? browserSettings.agentCursorName : null,
-                    nativeHostConnected: Boolean(browserSettings?.nativeHostConnected ?? browser.ready),
-                    localConnected: Boolean(browserSettings?.localConnected ?? browser.ready),
-                    defaultTarget: "agent",
-                    agentBrowser: agentBrowserStatus,
-                    contexts: {
-                        agent: {
-                            ready: Boolean(browser.contexts?.agent?.ready),
-                            connectedAt: browser.contexts?.agent?.connectedAt ?? null,
-                            settingsConnectionId: browserSettingsByContext.agent ? settingsConnectionIds.agent : null,
-                            extensionVersion: browser.contexts?.agent?.extension?.extensionVersion ?? null,
-                            consentAccepted: typeof browserSettingsByContext.agent?.consentAccepted === "boolean" ? browserSettingsByContext.agent.consentAccepted : null,
-                            controlEnabled: typeof browserSettingsByContext.agent?.enabled === "boolean" ? browserSettingsByContext.agent.enabled : null,
-                            agentCursorEnabled: typeof browserSettingsByContext.agent?.agentCursorEnabled === "boolean" ? browserSettingsByContext.agent.agentCursorEnabled : null,
-                            agentCursorName: typeof browserSettingsByContext.agent?.agentCursorName === "string" ? browserSettingsByContext.agent.agentCursorName : null,
-                        },
-                        user: {
-                            ready: Boolean(browser.contexts?.user?.ready),
-                            connectedAt: browser.contexts?.user?.connectedAt ?? null,
-                            settingsConnectionId: browserSettingsByContext.user ? settingsConnectionIds.user : null,
-                            extensionVersion: browser.contexts?.user?.extension?.extensionVersion ?? null,
-                            consentAccepted: typeof browserSettingsByContext.user?.consentAccepted === "boolean" ? browserSettingsByContext.user.consentAccepted : null,
-                            controlEnabled: typeof browserSettingsByContext.user?.enabled === "boolean" ? browserSettingsByContext.user.enabled : null,
-                            agentCursorEnabled: typeof browserSettingsByContext.user?.agentCursorEnabled === "boolean" ? browserSettingsByContext.user.agentCursorEnabled : null,
-                            agentCursorName: typeof browserSettingsByContext.user?.agentCursorName === "string" ? browserSettingsByContext.user.agentCursorName : null,
-                        },
-                    },
-                },
                 peekaboo: {
                     active: peekabooBridge.active,
                     reconnectCount: peekabooBridge.reconnectCount,
                 },
                 agentControl: agentControl.snapshot(),
-                turnBudget,
-                taskAdmission: await taskCapsuleStore.admissionSnapshot(),
-                nativeChat: nativeChatChannel.status(),
-                capabilities: capabilityRegistry.summary(),
-            };
-            return {
-                ...status,
-                onboarding,
-                presentation: deriveEquinoxLocalPresentationState({ status, tasks, onboarding }),
             };
         },
+    });
+    equinoxLocalControlApi = createEquinoxLocalControlApi({
+        configManager: equinoxLocalConfigManager,
+        getWorkspaceReview: workspaceReview.review,
+        getWorkspaceSkills: workspaceSkills.list,
+        getConnectorRefresh: connectorRefresh.status,
+        configureConnectorRefresh: connectorRefresh.configure,
+        disableConnectorRefresh: connectorRefresh.disable,
+        previewWorkspaceSkill: workspaceSkills.preview,
+        readWorkspaceSkill: workspaceSkills.inspectInstalled,
+        importWorkspaceSkill: workspaceSkills.importSkill,
+        enableWorkspaceSkill: workspaceSkills.enable,
+        removeWorkspaceSkill: workspaceSkills.remove,
+        getTerminalDock: workspaceTerminalDock.list,
+        readTerminalDock: workspaceTerminalDock.read,
+        stopTerminalDock: input => withMutationLocks(["global"], () => workspaceTerminalDock.stop(input)),
+        getStatus: async () => (await controlStatusReader.read("full")).status,
+        getPresentation: view => controlStatusReader.read(view),
         getTurnBudget: async () => turnBudgetController.refreshSnapshot(),
         updateTurnBudget: async (settings) => turnBudgetController.updateSettings(settings),
         pauseAgent: () => pauseAgentForHuman("control_center_emergency_stop"),
@@ -3106,11 +3037,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         getUpdateStatus: async () => getCombinedUpdateStatus(),
         getOnboardingStatus: getControlCenterOnboardingStatus,
         // The list is a bounded index; the selected capsule is fetched separately.
-        getTasks: async () => (await taskCapsuleStore.list({ limit: 50 })).map((task) => ({
-            taskId: task.taskId, title: task.title, status: task.status, checkpointRevision: task.checkpointRevision, updatedAt: task.updatedAt,
-            continuation: task.continuation, freshResume: task.freshResume, admission: task.admission, chatBinding: task.chatBinding,
-            ...(task.worker ? { worker: { parentTaskId: task.worker.parentTaskId, title: task.worker.title, reviewer: task.worker.reviewer } } : {})
-        })),
+        getTasks: async () => (await taskCapsuleStore.listPresentation({ includeIndex: true, limit: 50 })).index,
         getTask: async (taskId) => {
             const task = await taskCapsuleStore.read(taskId);
             return { ...task, recoveryHistory: await taskRecoveryHistory(task, options => runtimeObservability.query(options)).catch(() => null) };

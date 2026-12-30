@@ -1,4 +1,4 @@
-import {allowedDesktopUiOperation} from "./equinox-local-control-routes.mjs";
+import {allowedDesktopUiOperation,controlPresentationView} from "./equinox-local-control-routes.mjs";
 import path from "node:path";
 import { sanitizeWorkflowOutput } from "./workflow-security.js";
 
@@ -26,7 +26,7 @@ type ConfigManagerBoundary={
 };
 type ControlApiOptions={
   configManager:ConfigManagerBoundary;
-  getStatus?:Callback;getTurnBudget?:Callback|null;updateTurnBudget?:Callback|null;
+  getStatus?:Callback;getPresentation?:Callback|null;getTurnBudget?:Callback|null;updateTurnBudget?:Callback|null;
   getDoctorStatus?:Callback;getDoctorRepairs?:Callback|null;applyDoctorRepair?:Callback|null;
   getConnectorRefresh?:Callback|null;configureConnectorRefresh?:Callback|null;disableConnectorRefresh?:Callback|null;
   getWorkspaceSkills?:Callback|null;previewWorkspaceSkill?:Callback|null;readWorkspaceSkill?:Callback|null;importWorkspaceSkill?:Callback|null;enableWorkspaceSkill?:Callback|null;removeWorkspaceSkill?:Callback|null;
@@ -305,6 +305,7 @@ function validateTaskUpdateRequest(body:unknown) {
 export function createEquinoxLocalControlApi({
   configManager,
   getStatus = async () => ({}),
+  getPresentation = null,
   getTurnBudget = null,
   updateTurnBudget = null,
   getDoctorStatus = async () => ({}),
@@ -501,6 +502,12 @@ export function createEquinoxLocalControlApi({
 
       if (method === "GET" && pathname === "/api/v1/status") {
         send(200, { ok: true, status: await getStatus() });
+        return;
+      }
+      const presentationView = controlPresentationView(pathname);
+      if (method === "GET" && presentationView) {
+        if (typeof getPresentation !== "function") throw Object.assign(new Error("Presentation projection unavailable."), { statusCode: 503 });
+        send(200, { ok: true, ...await getPresentation(presentationView), controlCenter: snapshot() });
         return;
       }
 
@@ -1206,7 +1213,7 @@ export function createEquinoxLocalControlApi({
         (method === "GET" ? body !== undefined : typeof body !== "string" || Buffer.byteLength(body, "utf8") > MAX_REQUEST_BYTES)) {
       throw badRequest("Invalid desktop operation arguments.");
     }
-    if (!(backgroundRefresh && (CONTROL_CENTER_BACKGROUND_REFRESH_PATHS.has(route) || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route)))) state.requestCount += 1;
+    if (!(backgroundRefresh && (CONTROL_CENTER_BACKGROUND_REFRESH_PATHS.has(route) || controlPresentationView(route) !== null || /^\/api\/v1\/tasks\/task-[a-z0-9-]{6,80}$/u.test(route)))) state.requestCount += 1;
     let response: ControlDispatchReply | undefined;
     const readBody = async (): Promise<Record<string,unknown>> => {
       if (typeof body !== "string" || body.length === 0) throw badRequest("JSON request body cannot be empty.");

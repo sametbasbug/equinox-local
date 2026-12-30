@@ -204,6 +204,12 @@ const state = {
     autoRefreshSlowBusy: false,
     lastAutoRefreshAt: 0,
 };
+// A section change invalidates old view-specific replies. The current view
+// obtains its own bounded snapshot immediately, not when the next timer fires.
+let liveViewEpoch = 0;
+let browserViewReady = false;
+let liveStatusAvailable = false;
+let legacyDevelopmentRuntime = false;
 const AUTO_REFRESH_LIVE_MS = 3_000;
 const AUTO_REFRESH_MEDIUM_MS = 60_000;
 const AUTO_REFRESH_SLOW_MS = 60_000;
@@ -678,6 +684,10 @@ function switchSection(section, { remember = false } = {}) {
     if (section === "brain" && state.pluginsLoaded && !state.plugins?.brain)
         return;
     const changed = state.activeSection !== section;
+    if (changed) {
+        ++liveViewEpoch;
+        browserViewReady = false;
+    }
     state.activeSection = section;
     if (section !== "chat") {
         closeBrainReview();
@@ -743,21 +753,35 @@ function switchSection(section, { remember = false } = {}) {
                 renderBrowserPage();
             else if (section === "integrations")
                 renderIntegrations();
-            else if (section === "dashboard")
+            else if (section === "dashboard") {
+                renderDashboard();
                 renderDoctor();
+            }
             else if (section === "permissions")
                 renderAgentControl();
             else if (section === "plugins")
                 refreshPluginWorkspace();
             else if (section === "brain")
                 void refreshPlugins();
+            void refreshLiveState();
+            void refreshMediumState();
         }
     }
+}
+function renderSidebarStatus() {
+    const status = state.status || {};
+    const health = liveStatusAvailable ? status.health?.state || "UNKNOWN" : "UNKNOWN";
+    const channel = state.update || {};
+    const onMain = (["source", "managed-source"].includes(channel.installationKind) || (channel.installationKind === "managed-main" && channel.main?.mode === "signed-native")) && channel.main?.checkSupported === true;
+    const sha = shortUpdateSha(channel.main?.currentSha || status.installation?.sourceSha);
+    setText("sidebar-version", status.server?.version ? `${status.server.version}${onMain && sha ? ` - ${sha}` : ""}${legacyDevelopmentRuntime ? " · " + localizeUiText("Compatibility mode") : ""}` : "Local runtime");
+    setText("sidebar-health-label", health === "HEALTHY" ? "Runtime healthy" : health.toLowerCase().replaceAll("_", " "));
+    setDot("sidebar-health-dot", dotToneForHealth(health));
 }
 function renderDashboard() {
     const status = state.status || {};
     const healthSummary = status.health || {};
-    const runtimeHealth = healthSummary.state || "UNKNOWN";
+    const runtimeHealth = liveStatusAvailable ? healthSummary.state || "UNKNOWN" : "UNKNOWN";
     const runtimeTone = toneForHealth(runtimeHealth);
     const browser = status.browser || {};
     const peekaboo = status.peekaboo || {};
@@ -795,27 +819,12 @@ function renderDashboard() {
     const onMain = (["source", "managed-source"].includes(channel.installationKind) || (channel.installationKind === "managed-main" && channel.main?.mode === "signed-native")) && channel.main?.checkSupported === true;
     const currentSha = shortUpdateSha(channel.main?.currentSha || status.installation?.sourceSha);
     setText("runtime-version", status.server?.version ? `v${status.server.version}${onMain && currentSha ? ` - ${currentSha}` : ""}` : "—");
-    setText("sidebar-version", status.server?.version
-        ? `${status.server.version}${onMain && currentSha ? ` - ${currentSha}` : ""}`
-        : "Local runtime");
-    setText("sidebar-health-label", runtimeHealth === "HEALTHY" ? "Runtime healthy" : runtimeHealth.toLowerCase().replaceAll("_", " "));
-    setDot("sidebar-health-dot", dotToneForHealth(runtimeHealth));
+    renderSidebarStatus();
     const defaultBrowser = browser.contexts?.agent || {};
-    const browserConsentRequired = defaultBrowser.ready && defaultBrowser.consentAccepted === false;
-    const browserLabel = browserConsentRequired
-        ? "Connected · consent required"
-        : defaultBrowser.ready && defaultBrowser.controlEnabled === false
-            ? "Connected · automation off"
-            : defaultBrowser.ready
-                ? "Ready"
-                : browser.agentBrowser?.pairing
-                    ? "Waiting for extension"
-                    : browser.agentBrowser?.setupComplete
-                        ? "Closed"
-                        : "Setup needed";
-    setText("browser-status", browserLabel);
+    const browserView = browserContextLabel(defaultBrowser, { unavailableLabel: browser.agentBrowser?.pairing ? "Waiting for extension" : browser.agentBrowser?.setupComplete ? "Closed" : "Setup needed" });
+    setText("browser-status", browserViewReady ? browserView.badge : "Checking…");
     setText("browser-version", defaultBrowser.extensionVersion ? `Extension ${defaultBrowser.extensionVersion}` : "Agent Browser · isolated default");
-    setDot("browser-status-dot", defaultBrowser.ready ? (browserConsentRequired || defaultBrowser.controlEnabled === false ? "warn" : "good") : browser.agentBrowser?.setupComplete ? "neutral" : "warn");
+    setDot("browser-status-dot", browserViewReady ? (defaultBrowser.ready ? browserView.tone : browser.agentBrowser?.setupComplete ? "neutral" : "warn") : "neutral");
     const peekabooReady = peekaboo.ready === true || (peekaboo.ready === undefined && peekaboo.active === true);
     const peekabooLabel = peekaboo.needsAttention
         ? "Needs attention"
@@ -829,9 +838,9 @@ function renderDashboard() {
         ? `${peekaboo.engine === "winapp" ? "Microsoft winapp" : "Peekaboo"} ${peekaboo.version}`
         : "Optional desktop capability");
     setDot("peekaboo-status-dot", peekaboo.needsAttention ? "warn" : peekabooReady ? "good" : "neutral");
-    const apiReady = Boolean(window.equinoxShell?.requestJson && status.server?.pid && state.health);
+    const apiReady = Boolean(liveStatusAvailable && window.equinoxShell?.requestJson && status.server?.pid && state.health);
     setText("api-status", apiReady ? "Connected" : "Unavailable");
-    setText("api-detail", "Private desktop IPC");
+    setText("api-detail", legacyDevelopmentRuntime ? "Older runtime · compatibility mode" : "Private desktop IPC");
     setDot("api-status-dot", apiReady ? "good" : "bad");
     setText("project-count", String(configStatus.projectCount ?? Object.keys(state.config?.projects || {}).length));
     setText("folder-count", String(Object.keys(state.config?.fileRoots || {}).length));
@@ -865,7 +874,7 @@ function renderOnboarding() {
     applySetupMode(setupMode);
     if (!setupMode)
         return;
-    const runtimeReady = Boolean(state.health?.controlCenter?.active && state.status?.server?.version);
+    const runtimeReady = Boolean(liveStatusAvailable && state.health?.controlCenter?.active && state.status?.server?.version);
     setBadge("setup-runtime-status", runtimeReady ? "Ready" : "Checking", runtimeReady ? "good" : "neutral");
     if (onboarding.needsAttention) {
         setBadge("setup-tunnel-status", "Needs attention", "warn");
@@ -910,7 +919,11 @@ function renderOnboarding() {
     else {
         setBadge("setup-chatgpt-status", "Waiting for tunnel", "neutral");
     }
-    if (!onboarding.browserConnected) {
+    if (!liveStatusAvailable) {
+        setBadge("setup-browser-status", "Checking…", "neutral");
+        setText("setup-browser-detail", "Checking connection");
+    }
+    else if (!onboarding.browserConnected) {
         setBadge("setup-browser-status", "Not connected", "warn");
         setText("setup-browser-detail", "Install Equinox Browser in Your Browser and open the extension.");
     }
@@ -2104,30 +2117,19 @@ function createWebFileTransferCard() {
     card.append(box);
     return card;
 }
-function renderIntegrations() {
+function renderIntegrationServices() {
     const serviceList = $("local-service-list");
-    const connectionList = $("integration-list");
     if (startupDetailsPending) {
         serviceList.textContent = localizeUiText("Loading service details…");
-        connectionList.replaceChildren();
         return;
     }
     const browser = state.status?.browser || {};
     const peekaboo = state.status?.peekaboo || {};
     const agentBrowser = browser.contexts?.agent || {};
     const userBrowser = browser.contexts?.user || {};
-    const browserStatus = agentBrowser.ready
-        ? agentBrowser.consentAccepted === false
-            ? "Consent required"
-            : (agentBrowser.controlEnabled === false ? "Automation off" : "Ready")
-        : browser.agentBrowser?.pairing
-            ? "Waiting for extension"
-            : browser.agentBrowser?.setupComplete
-                ? "Closed"
-                : "Setup needed";
-    const browserTone = agentBrowser.ready
-        ? (agentBrowser.consentAccepted === false || agentBrowser.controlEnabled === false ? "warn" : "good")
-        : browser.agentBrowser?.setupComplete ? "neutral" : "warn";
+    const browserView = browserContextLabel(agentBrowser, { unavailableLabel: browser.agentBrowser?.pairing ? "Waiting for extension" : browser.agentBrowser?.setupComplete ? "Closed" : "Setup needed" });
+    const browserStatus = browserViewReady ? browserView.badge : "Checking…";
+    const browserTone = browserViewReady ? browserView.tone : "neutral";
     const peekabooReady = peekaboo.ready === true || (peekaboo.ready === undefined && peekaboo.active === true);
     const peekabooStatus = peekaboo.needsAttention
         ? "Needs attention"
@@ -2137,7 +2139,7 @@ function renderIntegrations() {
                 ? "Not available"
                 : "Not checked";
     const peekabooTone = peekaboo.needsAttention ? "warn" : peekabooReady ? "good" : "neutral";
-    serviceList.replaceChildren(createIntegrationCard("Equinox Browser", `Agent Browser ${agentBrowser.ready ? "ready" : browser.agentBrowser?.setupComplete ? "closed" : "not ready"} · Your Browser ${userBrowser.ready ? "connected" : "closed or not connected"}. Personal Chrome need not stay open for Agent Browser.`, browserStatus, browserTone, [
+    serviceList.replaceChildren(createIntegrationCard("Equinox Browser", browserViewReady ? `Agent Browser ${agentBrowser.ready ? "ready" : browser.agentBrowser?.setupComplete ? "closed" : "not ready"} · Your Browser ${userBrowser.ready ? "connected" : "closed or not connected"}. Personal Chrome need not stay open for Agent Browser.` : "Checking connection", browserStatus, browserTone, [
         { label: "Browser settings", onClick: () => switchSection("browser"), primary: !agentBrowser.ready },
         { label: "Chrome Web Store", href: EQUINOX_BROWSER_STORE_URL },
     ]), createIntegrationCard(peekaboo.engine === "winapp" ? "Microsoft winapp desktop bridge" : "Peekaboo desktop bridge", peekaboo.engine === "winapp"
@@ -2145,6 +2147,14 @@ function renderIntegrations() {
         : peekaboo.version
             ? `Optional macOS desktop capability · Peekaboo ${peekaboo.version}.`
             : "Optional macOS desktop capability. It is not required for Terminal, GitHub or Browser operations.", peekabooStatus, peekabooTone));
+}
+function renderIntegrations() {
+    renderIntegrationServices();
+    const connectionList = $("integration-list");
+    if (startupDetailsPending) {
+        connectionList.replaceChildren();
+        return;
+    }
     connectionList.replaceChildren(createTelegramIntegrationCard(), createWebFileTransferCard(), createAuthenticatedHttpProfilesCard());
 }
 function browserContextStatus(target) {
@@ -2166,7 +2176,8 @@ function browserContextStatus(target) {
 }
 function browserSettingsFromStatus(target = state.browserSettingsTarget) {
     const browser = browserContextStatus(target);
-    if (typeof browser.settingsConnectionId !== "string" ||
+    if (!browserViewReady ||
+        typeof browser.settingsConnectionId !== "string" ||
         typeof browser.controlEnabled !== "boolean" ||
         typeof browser.agentCursorEnabled !== "boolean" ||
         typeof browser.agentCursorName !== "string") {
@@ -2183,10 +2194,11 @@ function browserSettingsFromStatus(target = state.browserSettingsTarget) {
 function browserContextLabel(browser, { unavailableLabel = "Extension not connected" } = {}) {
     const consentRequired = browser.ready && browser.consentAccepted === false;
     const controlOff = browser.ready && !consentRequired && browser.controlEnabled === false;
+    const unverified = browser.ready && (typeof browser.consentAccepted !== "boolean" || typeof browser.controlEnabled !== "boolean");
     const badge = browser.ready
-        ? (consentRequired ? "Consent required" : controlOff ? "Automation off" : "Ready")
+        ? (consentRequired ? "Consent required" : controlOff ? "Automation off" : unverified ? "Settings unavailable" : "Ready")
         : unavailableLabel;
-    const tone = browser.ready ? (consentRequired || controlOff ? "warn" : "good") : "neutral";
+    const tone = browser.ready ? (consentRequired || controlOff || unverified ? "warn" : "good") : "neutral";
     return { consentRequired, badge, tone };
 }
 function renderBrowserPage() {
@@ -2200,32 +2212,34 @@ function renderBrowserPage() {
     const userView = browserContextLabel(user, {
         unavailableLabel: "Chrome closed or not connected",
     });
-    setBadge("agent-browser-page-badge", agentView.badge, agentView.tone);
+    setBadge("agent-browser-page-badge", browserViewReady ? agentView.badge : "Checking…", browserViewReady ? agentView.tone : "neutral");
     setText("agent-browser-page-version", agent.extensionVersion || "—");
     setText("agent-browser-connected-at", formatDate(agent.connectedAt));
-    setText("agent-browser-control-state", agentView.consentRequired
+    setText("agent-browser-control-state", !browserViewReady ? "Checking…" : agentView.consentRequired
         ? "Consent required"
         : typeof agent.controlEnabled === "boolean"
             ? (agent.controlEnabled ? "Allowed" : "Off")
             : "Unavailable");
     const agentButton = $("open-agent-browser-button");
-    agentButton.disabled = state.agentBrowserBusy || Boolean(agent.ready) || manager.supported === false;
+    agentButton.disabled = !browserViewReady || state.agentBrowserBusy || Boolean(agent.ready) || manager.supported === false;
     agentButton.textContent = localizeUiText(state.agentBrowserBusy ? "Opening…" : agent.ready ? "Agent Browser is open" : "Open Agent Browser");
-    setText("agent-browser-note", agentView.consentRequired
+    setText("agent-browser-note", !browserViewReady ? "Checking connection" : agentView.consentRequired
         ? "Open the Equinox Browser popup in Agent Browser, review the data-use disclosure, and enable browser control there."
         : agent.ready && agent.controlEnabled === false
             ? "Equinox Browser is connected in Agent Browser, but browser automation is turned off in that profile."
-            : agent.ready
-                ? "Agent Browser is ready and is the default target for browser automation."
-                : manager.pairing
-                    ? "Waiting for Equinox Browser to connect from the isolated Agent Browser profile."
-                    : manager.setupComplete
-                        ? "Agent Browser setup is complete and the isolated browser is currently closed. It will open automatically when an agent needs it."
-                        : "On first use, Agent Browser opens Chrome Web Store inside the isolated profile so Equinox Browser can be installed there.");
-    setBadge("browser-page-badge", userView.badge, userView.tone);
+            : agent.ready && (agent.consentAccepted !== true || agent.controlEnabled !== true)
+                ? "The connected browser settings could not be verified."
+                : agent.ready
+                    ? "Agent Browser is ready and is the default target for browser automation."
+                    : manager.pairing
+                        ? "Waiting for Equinox Browser to connect from the isolated Agent Browser profile."
+                        : manager.setupComplete
+                            ? "Agent Browser setup is complete and the isolated browser is currently closed. It will open automatically when an agent needs it."
+                            : "On first use, Agent Browser opens Chrome Web Store inside the isolated profile so Equinox Browser can be installed there.");
+    setBadge("browser-page-badge", browserViewReady ? userView.badge : "Checking…", browserViewReady ? userView.tone : "neutral");
     setText("browser-page-version", user.extensionVersion || "—");
     setText("browser-connected-at", formatDate(user.connectedAt));
-    setText("browser-control-state", userView.consentRequired
+    setText("browser-control-state", !browserViewReady ? "Checking…" : userView.consentRequired
         ? "Consent required"
         : typeof user.controlEnabled === "boolean"
             ? (user.controlEnabled ? "Allowed" : "Off")
@@ -2264,7 +2278,7 @@ function renderBrowserPage() {
         : state.browserSettingsTarget === "agent" ? "Apply to Agent Browser" : "Apply to Your Browser");
     $("discard-browser-draft").hidden = !state.browserSettingsDirty;
     $("discard-browser-draft").disabled = state.browserSettingsBusy;
-    setText("browser-settings-note", state.browserSettingsDirty && !available
+    setText("browser-settings-note", !browserViewReady ? "Checking connection" : state.browserSettingsDirty && !available
         ? (baseline ? "The browser connection changed. Your draft is held here and cannot be applied to the new connection."
             : "The browser disconnected. Your draft is still here.")
         : selectedView.consentRequired
@@ -2461,21 +2475,22 @@ function renderAgentControl() {
     const paused = control.paused === true || control.state === "PAUSED";
     const activeWork = control.activeWork || {};
     $("agent-pause-banner").hidden = !paused;
-    setBadge("agent-control-badge", paused ? "Paused" : "Active", paused ? "warn" : "good");
-    setText("agent-control-copy", paused
+    setBadge("agent-control-badge", !liveStatusAvailable ? "Unavailable" : paused ? "Paused" : "Active", !liveStatusAvailable ? "warn" : paused ? "warn" : "good");
+    setText("agent-control-copy", !liveStatusAvailable ? "Agent status unavailable." : paused
         ? "Agent mutations are paused. Read-only status remains available until you resume."
         : "Agent mutations are active. Emergency Stop is available in Settings.");
     setText("active-terminal-count", String(activeWork.terminals ?? 0));
     setText("active-process-count", String(activeWork.processes ?? 0));
     setText("active-work-count", String(activeWork.total ?? 0));
-    renderTurnBudget();
-    setText("settings-agent-state", paused ? "Agent mutations are paused." : "Agent mutations are active.");
+    if (state.activeSection === "permissions")
+        renderTurnBudget();
+    setText("settings-agent-state", !liveStatusAvailable ? "Agent status unavailable." : paused ? "Agent mutations are paused." : "Agent mutations are active.");
     const button = $("agent-control-button");
     if (!button)
         return;
-    button.disabled = state.agentControlBusy || !state.status?.server?.pid;
+    button.disabled = !liveStatusAvailable || state.agentControlBusy || !state.status?.server?.pid;
     button.className = paused ? "button primary compact" : "button danger compact";
-    button.textContent = localizeUiText(state.agentControlBusy
+    button.textContent = localizeUiText(!liveStatusAvailable ? "Unavailable" : state.agentControlBusy
         ? (paused ? "Resuming agent…" : "Stopping agent…")
         : (paused ? "Resume agent" : "Emergency stop"));
     button.title = button.textContent || "";
@@ -2485,7 +2500,7 @@ function renderRuntimeRestartControl() {
     const button = $("restart-runtime-button");
     if (!button)
         return;
-    button.disabled = state.restartBusy || state.turnBudgetBusy || !state.status?.server?.pid;
+    button.disabled = !liveStatusAvailable || state.restartBusy || state.turnBudgetBusy || !state.status?.server?.pid;
     button.textContent = localizeUiText(state.restartBusy ? "Restarting…"
         : state.turnBudgetDirty ? "Save Turn Budget and restart" : "Restart runtime");
 }
@@ -5409,6 +5424,7 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
     if (state.restartRequired || state.refreshAllBusy)
         return;
     state.refreshAllBusy = true;
+    ++liveViewEpoch;
     const taskReadGeneration = state.taskReadGeneration;
     clearError();
     $("refresh-button").disabled = true;
@@ -5453,6 +5469,8 @@ async function refreshAll({ initial = false, startupRetry = 0 } = {}) {
         const initialTelegramRead = setupNeedsTelegram ? readTelegram() : undefined;
         state.health = health;
         state.status = status.status;
+        liveStatusAvailable = true;
+        browserViewReady = true;
         state.turnBudget = status.status?.turnBudget || null;
         if (!state.turnBudgetDirty && state.turnBudget) {
             state.turnBudgetDraft = {
@@ -5598,107 +5616,157 @@ async function reconcileLiveTasks(nextTasks, readGeneration) {
     // read-only until its full current record can be fetched again.
     state.taskDraft = detail ? clone(detail) : state.taskDraft?.taskId === selected?.taskId ? state.taskDraft : null;
 }
+function livePresentationPath(section) {
+    const view = section === "dashboard" || section === "integrations" ? "overview"
+        : ["browser", "setup", "tasks", "activity", "permissions"].includes(section) ? section : null;
+    return view ? `/api/v1/presentation/${view}` : "/api/v1/presentation";
+}
 async function refreshLiveState() {
-    if (!autoRefreshAllowed(true) || state.autoRefreshLiveBusy || state.onboardingBusy)
+    if (!autoRefreshAllowed(true) || state.onboardingBusy || state.agentControlBusy)
+        return;
+    if (state.autoRefreshLiveBusy)
         return;
     state.autoRefreshLiveBusy = true;
+    const section = state.activeSection;
+    const epoch = liveViewEpoch;
     const taskReadGeneration = state.taskReadGeneration;
     try {
-        const [health, status, activity, tasks] = await Promise.all([
-            requestJson("/api/v1/health", { backgroundRefresh: true }),
-            requestJson("/api/v1/status", { backgroundRefresh: true }),
-            requestJson("/api/v1/activity", { backgroundRefresh: true }).catch(() => null),
-            requestJson("/api/v1/tasks", { backgroundRefresh: true }).catch(() => null),
-        ]);
-        const onboarding = status.status?.onboarding ?? (await requestJson("/api/v1/onboarding", { backgroundRefresh: true }).catch(() => null))?.onboarding;
-        state.health = health;
+        const response = await requestJson(livePresentationPath(section), { backgroundRefresh: true });
+        if (epoch !== liveViewEpoch || section !== state.activeSection)
+            return;
+        if (!response.status || !response.controlCenter)
+            throw new Error("Presentation projection unavailable.");
+        liveStatusAvailable = true;
+        legacyDevelopmentRuntime = response.compatibility === "legacy-development-runtime";
+        state.health = { ok: true, controlCenter: response.controlCenter };
         const previousStatus = state.status || {};
         state.status = {
             ...previousStatus,
-            ...status.status,
-            peekaboo: previousStatus.peekaboo?.engine === "winapp"
-                ? previousStatus.peekaboo // /status has only the old macOS Peekaboo snapshot.
-                : {
-                    ...(previousStatus.peekaboo || {}),
-                    ...(status.status?.peekaboo || {}),
-                },
+            ...response.status,
+            // Browser permission fields are fresh only in the projected view. Never
+            // merge old connection IDs/consent after a context was not inspected.
+            browser: response.status.browser,
+            peekaboo: previousStatus.peekaboo?.engine === "winapp" ? previousStatus.peekaboo
+                : { ...(previousStatus.peekaboo || {}), ...(response.status.peekaboo || {}) },
         };
-        state.turnBudget = status.status?.turnBudget || state.turnBudget;
-        if (!state.turnBudgetDirty && state.turnBudget) {
-            state.turnBudgetDraft = {
-                enabled: state.turnBudget.enabled !== false,
-                cutoffMinutes: Number(state.turnBudget.cutoffMinutes) || 22,
-                warningMinutes: Number(state.turnBudget.warningMinutes ?? state.turnBudget.cutoffMinutes - 4),
-                checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
-                fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
-                autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
-                managedChatLimit: Number(state.turnBudget.managedChatLimit ?? 0),
-                workerLimit: Number(state.turnBudget.workerLimit) || 2,
-            };
+        browserViewReady = ["dashboard", "integrations", "browser", "setup"].includes(section);
+        if (response.status.turnBudget) {
+            state.turnBudget = response.status?.turnBudget || state.turnBudget;
+            if (!state.turnBudgetDirty && state.turnBudget) {
+                state.turnBudgetDraft = {
+                    enabled: state.turnBudget.enabled !== false,
+                    cutoffMinutes: Number(state.turnBudget.cutoffMinutes) || 22,
+                    warningMinutes: Number(state.turnBudget.warningMinutes ?? state.turnBudget.cutoffMinutes - 4),
+                    checkpointMinutes: Number(state.turnBudget.checkpointMinutes ?? state.turnBudget.cutoffMinutes - 2),
+                    fallbackResetMinutes: Number(state.turnBudget.fallbackResetMinutes) || 2,
+                    autoContinueMaxHops: Number(state.turnBudget.autoContinueMaxHops) || 20,
+                    managedChatLimit: Number(state.turnBudget.managedChatLimit ?? 0),
+                    workerLimit: Number(state.turnBudget.workerLimit) || 2,
+                };
+            }
         }
-        if (activity?.events)
-            state.activity = activity.events;
-        if (tasks?.tasks)
-            await reconcileLiveTasks(tasks.tasks, taskReadGeneration);
-        if (onboarding)
-            state.onboarding = onboarding;
-        renderDashboard();
-        if (state.activeSection === "setup" || state.activeSection === "dashboard")
+        if (response.activity)
+            state.activity = response.activity;
+        if (response.tasks)
+            await reconcileLiveTasks(response.tasks, taskReadGeneration);
+        if (epoch !== liveViewEpoch || section !== state.activeSection)
+            return;
+        if (response.status.onboarding)
+            state.onboarding = response.status.onboarding;
+        if (section === "dashboard")
+            renderDashboard();
+        else
+            renderSidebarStatus();
+        // An actually incomplete setup is always reconciled with the precise
+        // Browser consent observation by the server, regardless of the old view.
+        if (section === "setup" || section === "dashboard" || response.status.onboarding?.setupComplete === false)
             renderOnboarding();
-        if (state.activeSection === "tasks")
+        if (section === "tasks")
             renderTasks();
-        if (state.activeSection === "activity")
+        if (section === "activity")
             renderActivity();
-        if (state.activeSection === "browser")
+        if (section === "browser")
             renderBrowserPage();
+        // Refresh verified service readouts, never the independent editable forms.
+        if (section === "integrations")
+            renderIntegrationServices();
         renderAgentControl(); // Global emergency stop must never become stale.
         renderRuntimeRestartControl();
         state.lastRefreshedAt = new Date();
         renderLastRefreshed();
     }
     catch {
-        // Automatic polling is best-effort. Manual Refresh remains the explicit error surface.
+        if (epoch === liveViewEpoch && section === state.activeSection) {
+            // Keep a last confirmed pause banner, but do not advertise stale active
+            // permissions or an enabled control while the owner cannot be observed.
+            liveStatusAvailable = false;
+            browserViewReady = false;
+            renderAgentControl();
+            renderRuntimeRestartControl();
+            renderSidebarStatus();
+            if (section === "setup")
+                renderOnboarding();
+            if (section === "browser")
+                renderBrowserPage();
+            if (section === "dashboard")
+                renderDashboard();
+            if (section === "integrations")
+                renderIntegrationServices();
+        }
     }
     finally {
         state.autoRefreshLiveBusy = false;
+        if (epoch !== liveViewEpoch && autoRefreshAllowed(true))
+            queueMicrotask(() => void refreshLiveState());
     }
 }
 async function refreshMediumState() {
     if (!autoRefreshAllowed() || state.autoRefreshMediumBusy)
         return;
-    state.autoRefreshMediumBusy = true;
-    if (state.activeSection === "plugins")
+    const section = state.activeSection;
+    if (section === "plugins") {
         void refreshConnectorStatus(true);
+        return;
+    }
+    if (section !== "dashboard" && section !== "integrations" && section !== "setup")
+        return;
+    state.autoRefreshMediumBusy = true;
+    const integrations = section === "integrations";
     try {
-        // Full native fingerprinting costs >10 CPU-seconds on Windows.
-        // Passive dashboard refreshes must never launch that scan.
+        // Full native fingerprinting costs >10 CPU-seconds on Windows. Only
+        // passive projected health is inspected, plus visible integration data.
         const [peekaboo, telegram, webFileTransfer, httpProfiles] = await Promise.all([
-            requestJson("/api/v1/integrations/peekaboo", { backgroundRefresh: true }).catch(() => null),
-            requestJson("/api/v1/integrations/telegram", { backgroundRefresh: true }).catch(() => null),
-            requestJson("/api/v1/files/import-settings", { backgroundRefresh: true }).catch(() => null),
-            state.httpProfileDraft ? Promise.resolve(null) : requestJson("/api/v1/integrations/http-profiles", { backgroundRefresh: true }).catch(() => null),
+            section === "dashboard" || integrations ? requestJson("/api/v1/integrations/peekaboo", { backgroundRefresh: true }).catch(() => null) : null,
+            integrations || section === "setup" ? requestJson("/api/v1/integrations/telegram", { backgroundRefresh: true }).catch(() => null) : null,
+            integrations ? requestJson("/api/v1/files/import-settings", { backgroundRefresh: true }).catch(() => null) : null,
+            integrations && !state.httpProfileDraft ? requestJson("/api/v1/integrations/http-profiles", { backgroundRefresh: true }).catch(() => null) : null,
         ]);
-        if (peekaboo?.peekaboo) {
+        if (peekaboo?.peekaboo)
             state.status = { ...(state.status || {}), peekaboo: peekaboo.peekaboo };
-        }
-        if (telegram?.telegram)
+        if (telegram?.telegram && !state.integrationBusy && !state.telegramPairingPollBusy)
             state.telegram = telegram.telegram;
         if (webFileTransfer?.webFileTransfer)
             state.webFileTransfer = webFileTransfer.webFileTransfer;
         if (httpProfiles?.httpProfiles && !state.httpProfileDraft)
             state.httpProfiles = httpProfiles.httpProfiles;
-        if (state.activeSection === "integrations" && !state.httpProfileDraft && !state.telegramBotToken && !state.integrationBusy && !state.httpProfileBusy)
-            renderIntegrations();
-        if (state.activeSection === "browser")
-            renderBrowserPage();
+        if (state.activeSection === "integrations") {
+            if (!state.httpProfileDraft && !state.telegramBotToken && !state.integrationBusy && !state.httpProfileBusy)
+                renderIntegrations();
+            else
+                renderIntegrationServices();
+        }
         if (state.activeSection === "dashboard")
             renderDashboard();
+        if (state.activeSection === "setup")
+            renderOnboarding();
     }
     catch {
         // Best-effort background refresh; do not interrupt the user for transient failures.
     }
     finally {
         state.autoRefreshMediumBusy = false;
+        if (section !== state.activeSection)
+            void refreshMediumState();
     }
 }
 async function refreshSlowState() {
@@ -6606,6 +6674,10 @@ async function pollOnboardingReconnect(attempt = 0, previousServerPid = null) {
         controlCenterResponded = true;
         state.onboarding = onboarding.onboarding || state.onboarding;
         state.status = status.status || state.status;
+        if (status.status) {
+            browserViewReady = true;
+            liveStatusAvailable = true;
+        }
         state.health = health;
         state.doctor = doctor.doctor || state.doctor;
         if (state.onboarding?.connectedThroughTunnel) {
@@ -6748,11 +6820,12 @@ async function pollRuntimeRestart(previousPid, attempt = 0) {
     }, 1_000);
 }
 async function toggleAgentControl() {
-    if (state.agentControlBusy || !state.status?.server?.pid)
+    if (!liveStatusAvailable || state.agentControlBusy || !state.status?.server?.pid)
         return;
     clearError();
     const paused = state.status?.agentControl?.paused === true || state.status?.agentControl?.state === "PAUSED";
     state.agentControlBusy = true;
+    ++liveViewEpoch;
     renderAgentControl();
     try {
         const endpoint = paused ? "/api/v1/agent/resume" : "/api/v1/agent/pause";
@@ -6763,8 +6836,11 @@ async function toggleAgentControl() {
         };
         showToast(paused ? "Agent resumed." : "Emergency Stop activated. Agent mutations are paused.");
         const refreshedStatus = await requestJson("/api/v1/status").catch(() => null);
-        if (refreshedStatus?.status)
+        if (refreshedStatus?.status) {
             state.status = refreshedStatus.status;
+            browserViewReady = true;
+            liveStatusAvailable = true;
+        }
         const activity = await requestJson("/api/v1/activity").catch(() => null);
         if (activity?.events)
             state.activity = activity.events;
@@ -7439,7 +7515,8 @@ notifyNativeLanguage();
 bindEvents();
 switchSection(state.activeSection);
 renderLastRefreshed();
-setInterval(renderTurnBudgetLive, 1_000);
+setInterval(() => { if (state.activeSection === "permissions" && !document.hidden)
+    renderTurnBudgetLive(); }, 1_000);
 setInterval(() => { void refreshLiveState(); void refreshAssistantTaskPanel(); void refreshTerminalDock(); }, AUTO_REFRESH_LIVE_MS);
 setInterval(() => { void refreshMediumState(); }, AUTO_REFRESH_MEDIUM_MS);
 setInterval(() => { void refreshTelegramPairing(); }, 2_500);
