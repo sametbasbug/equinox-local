@@ -175,7 +175,12 @@ export async function readBoundedNormalFile(filePath: unknown, {
     while (total <= maxBytes) {
       const remaining = maxBytes + 1 - total;
       if (remaining <= 0) break;
-      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, remaining));
+      // stat.size is only an allocation hint, never the EOF authority.
+      // Ordinary tiny metadata needs a size+1 buffer and then a 1-byte
+      // EOF probe, not two 64KiB allocations. If a file grows, continue
+      // reading bounded chunks until actual EOF or the original hard cap.
+      const hinted = total <= stat.size ? stat.size + 1 - total : 64 * 1024;
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, remaining, Math.max(1, hinted)));
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
       if (bytesRead === 0) break;
       chunks.push(chunk.subarray(0, bytesRead));
@@ -198,9 +203,13 @@ export async function readBoundedNormalFile(filePath: unknown, {
         throw safeFileError(`${label} changed while being read.`, SAFE_FILE_ERROR_CODES.notNormal);
       }
     }
-    const buffer = Buffer.concat(chunks, total);
+    // A one-chunk UTF-8 read can decode directly. Keep the existing
+    // independent Buffer result for raw-byte callers.
+    const data = encoding === "utf8"
+      ? chunks.length === 1 ? chunks[0]!.toString("utf8") : Buffer.concat(chunks, total).toString("utf8")
+      : Buffer.concat(chunks, total);
     return Object.freeze({
-      data: encoding === "utf8" ? buffer.toString("utf8") : buffer,
+      data,
       stat,
     });
   } finally {

@@ -217,7 +217,10 @@ export function createProcessManager({ platform = process.platform, arch = proce
         if (typeof onEvent !== "function") {
             return;
         }
-        void Promise.resolve(onEvent(event)).catch(() => { });
+        try {
+            void Promise.resolve(onEvent(event)).catch(() => { });
+        }
+        catch { /* Observation hooks do not own process/session delivery. */ }
     };
     const disposeArchive = (session) => {
         const archive = session.archive;
@@ -847,7 +850,9 @@ export function createProcessManager({ platform = process.platform, arch = proce
                 const extendedEnd = newline < 0 && !final ? raw.length : end;
                 const source = raw.slice(offset, extendedEnd);
                 const line = stripAnsiCodes ? stripAnsi(source) : source;
-                const consumed = stripAnsiCodes ? stripAnsi(raw.slice(offset, end)).length : end - offset;
+                // Only a long line spanning a page needs a separately normalized
+                // consumed prefix. Ordinary complete lines already have that text.
+                const consumed = stripAnsiCodes ? (extendedEnd === end ? line.length : stripAnsi(raw.slice(offset, end)).length) : end - offset;
                 const match = line.indexOf(query);
                 if (match >= 0 && match < consumed) {
                     const cap = Math.min(1000, remaining);

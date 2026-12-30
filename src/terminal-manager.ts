@@ -244,7 +244,8 @@ export function createTerminalManager({
     if (typeof onEvent !== "function") {
       return;
     }
-    void Promise.resolve(onEvent(event)).catch(() => {});
+    try{void Promise.resolve(onEvent(event)).catch(() => {});}
+    catch{/* Observation hooks do not own process/session delivery. */}
   };
 
   const loadPtyModule = async ():Promise<{spawn:PtySpawn}> => {

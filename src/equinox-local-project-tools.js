@@ -1,5 +1,20 @@
 import * as z from "zod/v4";
 import { prepareReadOnlyGit } from "./workspace-review.js";
+// A full row can run three independent Git subprocesses; limit complete
+// root rows rather than starting every repository simultaneously.
+async function mapOrdered(items, limit, visit) {
+    const sections = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+        for (;;) {
+            const index = next++;
+            if (index >= items.length)
+                return;
+            sections[index] = await visit(items[index]);
+        }
+    }));
+    return sections;
+}
 export function registerProjectDiscoveryTools({ registerTextTool, projectIds, projectDefinitions, fileRootIds, fileRootDefinitions, fullFileAccess, defaultProject, resolveProjectContext, resolveFileRootContext, execFileImpl, fsImpl, gitEnv, gitPath, textResult } = {}) {
     registerTextTool("list_projects", {
         description: "List configured project and file-root shortcuts and the current Agent Access file mode. Compact validates each root and returns IDs/paths without Git subprocesses. Full also checks Git branch, changes and remote; use project_context for one project's current context. Full Agent Access also allows home and accessible absolute directory paths.",
@@ -15,26 +30,23 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
         },
     }, async ({ detail = "full" } = {}) => {
         const compact = detail === "compact";
-        const sections = [];
-        const executable = compact ? null : await gitPath().catch(() => null);
-        for (const projectId of projectIds) {
+        const executable = compact ? null : await Promise.resolve().then(gitPath).catch(() => null);
+        const describeProject = async (projectId) => {
             const definition = projectDefinitions[projectId];
             let context;
             try {
                 context = await resolveProjectContext(projectId);
             }
             catch (error) {
-                sections.push([
+                return [
                     `${projectId} — ${definition.name}`,
                     `Kök: ${definition.root}`,
                     "Durum: Kullanılamıyor",
                     `Neden: ${error instanceof Error ? error.message : String(error)}`,
-                ].join("\n"));
-                continue;
+                ].join("\n");
             }
             if (compact) {
-                sections.push(`${projectId} — ${definition.name} | ${context.rootRealPath}`);
-                continue;
+                return `${projectId} — ${definition.name} | ${context.rootRealPath}`;
             }
             try {
                 if (!executable)
@@ -58,49 +70,51 @@ export function registerProjectDiscoveryTools({ registerTextTool, projectIds, pr
                 const origin = String(originResult.stdout ?? "")
                     .replace(/https?:\/\/[^@\s/]+@/gi, "https://[REDACTED]@")
                     .trim();
-                sections.push([
+                return [
                     `${projectId} — ${definition.name}`,
                     `Kök: ${context.rootRealPath}`,
                     `Branch: ${String(branchResult.stdout ?? "").trim() || "DETACHED"}`,
                     `Çalışma ağacı: ${changeCount === 0 ? "Temiz" : `${changeCount} değişiklik`}`,
                     `Origin: ${origin || "Yok"}`,
-                ].join("\n"));
+                ].join("\n");
             }
             catch (error) {
-                sections.push([
+                return [
                     `${projectId} — ${definition.name}`,
                     `Kök: ${context.rootRealPath}`,
                     "Durum: Kök doğrulandı; Git durumu kullanılamıyor",
                     `Neden: ${error instanceof Error ? error.message : String(error)}`,
-                ].join("\n"));
+                ].join("\n");
             }
-        }
-        for (const rootId of fileRootIds) {
-            if (projectDefinitions[rootId])
-                continue;
+        };
+        const describeRoot = async (rootId) => {
             const definition = fileRootDefinitions[rootId];
             try {
                 const context = await resolveFileRootContext(rootId);
                 if (compact) {
-                    sections.push(`${rootId} — ${definition.name} | ${context.rootRealPath} (dosya kökü)`);
-                    continue;
+                    return `${rootId} — ${definition.name} | ${context.rootRealPath} (dosya kökü)`;
                 }
-                sections.push([
+                return [
                     `${rootId} — ${definition.name}`,
                     `Kök: ${context.rootRealPath}`,
                     "Tür: Yapılandırılmış dosya kökü",
                     "Genel dosya CRUD/arama wrapperları Terminal-first akışına taşındı; özel capability’ler kendi kök kurallarını uygular.",
-                ].join("\n"));
+                ].join("\n");
             }
             catch (error) {
-                sections.push([
+                return [
                     `${rootId} — ${definition.name}`,
                     `Kök: ${definition.root}`,
                     "Durum: Kullanılamıyor",
                     `Neden: ${error instanceof Error ? error.message : String(error)}`,
-                ].join("\n"));
+                ].join("\n");
             }
-        }
+        };
+        const items = [
+            ...projectIds.map(id => ({ id, project: true })),
+            ...fileRootIds.filter(id => !projectDefinitions[id]).map(id => ({ id, project: false })),
+        ];
+        const sections = await mapOrdered(items, compact ? 6 : 3, item => item.project ? describeProject(item.id) : describeRoot(item.id));
         if (compact) {
             return textResult([
                 `Dosya erişim modu: ${fullFileAccess ? "FULL" : "SELECTED"} | Varsayılan proje: ${defaultProject}`,
