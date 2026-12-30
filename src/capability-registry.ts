@@ -124,7 +124,7 @@ type StableGatewayOptions = {
   registry: Registry;
   textResult: (text: string) => unknown;
   externalDomains?: Record<string, ExternalProvider>;
-  readFileExcerpt?:(args:{project:string;path:string;start_line:number;line_count:number})=>Promise<string>;
+  readFileExcerpt?:(args:{project:string;path:string;start_line:number;line_count:number;include_hash:boolean})=>Promise<string>;
   authorizeBatchItem?:(domain:string,operation:string,args:Record<string,unknown>,readOnly:boolean)=>Promise<void>;
   batchReceiptScope?:()=>string;
   recordBatchReceipt?:(entry:{operation:string;outcome:string;durationMs:number;recoveryReceipt:NonNullable<ReturnType<typeof recoveryReceipt>>})=>unknown|Promise<unknown>;
@@ -137,7 +137,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
     label: "Projects & assets",
     callTool: "files_call",
     openWorldHint: false,
-    usageHint: "Use terminal_exec with installed tools for general files and structured documents; file_excerpt reads plain text. Inspect local PNG/JPEG/WebP directly with image_view (region/zoom), not file_export or container copies. file_export is intentional file transfer. file_import uses an actual ChatGPT attachment. Use task-scoped attachment readers for opaque Task Capsule references only when contents are needed.",
+    usageHint: "Use file_excerpt for plain text (include_hash:true before exact edits), apply_patch for checked replacements in existing UTF-8 text files, and terminal_exec for general filesystem work and structured documents. Inspect local PNG/JPEG/WebP directly with image_view (region/zoom), not file_export or container copies. file_export is intentional file transfer. file_import uses an actual ChatGPT attachment. Use task-scoped attachment readers for opaque Task Capsule references only when contents are needed.",
   }),
   browser: Object.freeze({
     label: "Equinox Browser",
@@ -259,6 +259,7 @@ const RETIRED_TERMINAL_FIRST_OPERATION_NAMES = new Set([
 
 const FILE_OPERATION_NAMES = new Set([
   "file_excerpt",
+  "apply_patch",
   "file_export",
   "file_import",
   "image_view",
@@ -581,7 +582,7 @@ const CORE_DIRECT_OPERATIONS = [
   ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"],
   ["runtime", "task_checkpoint"], ["runtime", "task_read"], ["runtime", "task_plan_update"], ["runtime", "task_finish"],
   ["runtime", "continuation_arm"], ["runtime", "task_resume_fresh"],
-  ["files", "list_projects"], ["files", "project_context"], ["files", "file_excerpt"], ["integrations", "brain_context"],
+  ["files", "list_projects"], ["files", "project_context"], ["files", "file_excerpt"], ["files","apply_patch"], ["integrations", "brain_context"],
   ["integrations", "brain_search"], ["integrations", "brain_create"],
 ] as const;
 
@@ -666,12 +667,13 @@ export function registerStableCapabilityGateways({
     path:z.string().min(1).max(4096),
     start_line:z.number().int().min(1).max(1000000).default(1),
     line_count:z.number().int().min(1).max(1000).default(80),
+    include_hash:z.boolean().default(false).describe("Include the observed full ordinary file SHA-256 for a subsequent exact apply_patch revision guard."),
   }).strict();
   // Make the same guarded, bounded excerpt used by batches a first-class
   // read. The registry, permission checks and read implementation are shared;
   // existing batch callers keep their original receipt and argument format.
   if(readFileExcerpt)registerTextTool("file_excerpt",{
-    description:"Read plain UTF-8 file lines from an accessible project; default 80 lines. Uses the existing bounded ordinary-file path checks. Not a document/PDF parser.",
+    description:"Read plain UTF-8 file lines from an accessible project; default 80 lines. include_hash:true returns the observed full file SHA-256 for a checked apply_patch. Uses the existing bounded ordinary-file path checks. Not a document/PDF parser.",
     inputSchema:excerptSchema.shape,
     annotations:{title:"Read file lines",readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
   },async input=>textResult(await readFileExcerpt(excerptSchema.parse(input))),

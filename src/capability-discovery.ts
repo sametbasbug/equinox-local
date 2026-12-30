@@ -26,6 +26,7 @@ const hints:Record<string,string> = {
   "files.list_projects":"list projects|find project|repo list|proje listele|proje bul",
   "files.project_context":"project briefing|repository context|repo overview|proje bağlamı|repo durumu",
   "files.file_excerpt":"read file|file lines|read text file|dosya oku|satır oku|dosya içeriği",
+  "files.apply_patch":"patch existing text|exact text edit|replace exact text|apply patch|checked text replacement|metin yaması|kesin metin değiştir|dosyayı yamala",
   "files.image_view":"view image|open screenshot|crop image|zoom image|görsel incele|resim aç|png kırp",
   "files.file_export":"download local file|export file|send local file to ChatGPT|attach local file|dosya aktar|dosya gönder|dosyayı ChatGPT’ye gönder|dosyayı sohbete ekle",
   "files.file_import":"import file|download attachment|dosya içe aktar",
@@ -112,6 +113,9 @@ export function capabilityTaskGuidance(query:string,platform:string):{routes:str
   if(/\b(?:python docx|python library|python libraries|python module|python package|python kutuphane\w*|installed (?:tools|commands|libraries|packages)|missing (?:command|library|module|dependency)|kurulu (?:arac\w*|komut\w*|kutuphane\w*|paket\w*)|eksik (?:kutuphane\w*|paket\w*))\b/u.test(q)){
     return {routes:["runtime.terminal_exec"],note:"Inspect the actual installed environment before choosing a command or library. "+shell+" Python and third-party packages are not guaranteed to be installed. Do not assume a missing dependency requires installation."};
   }
+  if(/\b(?:apply patch|apply_patch|exact text edit|exact text replacement|replace exact text|metin yamasi|kesin metin degistir|dosyayi yamala)\b/u.test(q)){
+    return {routes:["files.file_excerpt","files.apply_patch"],note:"Inspect the actual existing UTF-8 file and request include_hash:true for the optional revision guard. Apply exact unique before/after hunks; do not invent context or retry an uncertain write. Use terminal_exec for general file operations."};
+  }
   if(file&&(locate||edit)){
     return {routes:["runtime.terminal_exec",...(exportFile?["files.file_export"]:[])],note:"Use terminal_exec for general local filesystem operations. Choose an accessible starting directory; the shell runs with the logged-in OS user’s permissions. "+shell+" A known absolute path can be used directly; project is a directory or project ID, not the document itself. Observe the actual path and result before another action."};
   }
@@ -177,6 +181,7 @@ export function capabilityExample(domain:string,name:string,platform:string):Rec
     "files.list_projects":{},
     "files.project_context":{project:"<project>"},
     "files.file_excerpt":{project:"<project>",path:"<relative path>",start_line:1,line_count:80},
+    "files.apply_patch":{project:"<project>",files:[{path:"src/app.ts",hunks:[{before:"const count = 1;",after:"const count = 2;"}]}]},
     "files.image_view":{path:"<existing PNG/JPEG/WebP path>"},
     "files.file_export":{path:"<existing absolute file path>"},
     "browser.open":{url:"https://example.com"},
