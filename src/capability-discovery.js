@@ -22,6 +22,7 @@ const hints = {
     "files.list_projects": "list projects|find project|repo list|proje listele|proje bul",
     "files.project_context": "project briefing|repository context|repo overview|proje bağlamı|repo durumu",
     "files.file_excerpt": "read file|file lines|read text file|dosya oku|satır oku|dosya içeriği",
+    "files.project_search": "search project files|find file|find in project|search code|literal content search|find path|list project files|dosya ara|proje içinde ara|dosya içeriğinde ara|metin ara",
     "files.apply_patch": "patch existing text|exact text edit|replace exact text|apply patch|checked text replacement|metin yaması|kesin metin değiştir|dosyayı yamala",
     "files.image_view": "view image|open screenshot|crop image|zoom image|görsel incele|resim aç|png kırp",
     "files.file_export": "download local file|export file|send local file to ChatGPT|attach local file|dosya aktar|dosya gönder|dosyayı ChatGPT’ye gönder|dosyayı sohbete ekle",
@@ -117,6 +118,10 @@ export function capabilityTaskGuidance(query, platform) {
             return { routes: ["files.file_excerpt", "runtime.terminal_exec"], note: "Checked apply_patch is macOS-only; on Windows it is unavailable pending security metadata verification. Inspect the actual file and use authorized terminal_exec with the platform-appropriate syntax and verify the resulting state. " + shell };
         return { routes: ["files.file_excerpt", "files.apply_patch"], note: "On macOS, inspect the actual existing UTF-8 file and request include_hash:true for the optional revision guard. Apply exact unique before/after hunks; do not invent context or retry an uncertain write. Use terminal_exec for general file operations." };
     }
+    if (!edit && !format && ((file && locate) || /\b(?:search code|literal (?:content|text) search|find in project|search project|proje icinde ara|metin ara)\b/u.test(q)) &&
+        !/\b(?:regex|regular expression|git|changed files|modified files|repository status|exhaustive|tam tarama|duzenli ifade)\b/u.test(q)) {
+        return { routes: ["files.project_search", "runtime.terminal_exec"], note: "Use project_search for bounded ordinary-file path or literal text search inside a known project; set include_hash:true when preparing checked edits. It returns matching context and reports omissions; use file_excerpt for a known line range. Use terminal_exec for regex, Git filters, exhaustive custom scans or other authorized filesystem work." };
+    }
     if (file && (locate || edit)) {
         return { routes: ["runtime.terminal_exec", ...(exportFile ? ["files.file_export"] : [])], note: "Use terminal_exec for general local filesystem operations. Choose an accessible starting directory; the shell runs with the logged-in OS user’s permissions. " + shell + " A known absolute path can be used directly; project is a directory or project ID, not the document itself. Observe the actual path and result before another action." };
     }
@@ -201,6 +206,7 @@ export function capabilityExample(domain, name, platform) {
         "files.list_projects": {},
         "files.project_context": { project: "<project>" },
         "files.file_excerpt": { project: "<project>", path: "<relative path>", start_line: 1, line_count: 80 },
+        "files.project_search": { project: "<project>", scope: "src", query: "validateOrder", include_globs: ["*.ts"], context_lines: 3, include_hash: true },
         "files.apply_patch": { project: "<project>", files: [{ path: "src/app.ts", hunks: [{ before: "const count = 1;", after: "const count = 2;" }] }] },
         "files.image_view": { path: "<existing PNG/JPEG/WebP path>" },
         "files.file_export": { path: "<existing absolute file path>" },
@@ -208,7 +214,9 @@ export function capabilityExample(domain, name, platform) {
         "browser.new_tab": { url: "https://example.com" },
         "browser.tabs": {},
         "browser.snapshot": {},
-        "browser.click": { ref: "<current snapshot ref>" },
+        "browser.links": { tab_id: 123, query: "<observed link label>", max_links: 20 },
+        "browser.click": { tab_id: 123, ref: "@e3", after: { wait_for: "text", text: "<expected visible result>", snapshot: "full" } },
+        "browser.wait": { tab_id: 123, text: "<expected visible result>", snapshot: "full" },
         "browser.fill": { ref: "<current snapshot ref>", value: "<text>" },
         "browser.select": { tab_id: 123, ref: "@e3", option: "<visible label or value>" },
         "browser.form_fill": { tab_id: 123, snapshot_id: "<current snapshot.id>", document_generation: 2, steps: [{ action: "fill", ref: "@e3", value: "<text>" }, { action: "select", ref: "@e4", option: "<visible label or value>" }] },

@@ -6,6 +6,7 @@ import { createWorkspaceReview } from "./workspace-review.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { recordMcpRegistrations, startMcpHttpIngress, MCP_HTTP_TOKEN_ENV } from "./mcp-http-ingress.js";
+import { createMcpLatencyMetrics } from "./mcp-latency-metrics.js";
 import * as z from "zod/v4";
 import fs from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
@@ -84,6 +85,7 @@ import { registerTaskCapsuleTools } from "./task-capsule-tools.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { createHash } from "node:crypto";
 import { applyCheckedTextPatch, textPatchSchema } from "./equinox-local-text-patch.js";
+import { searchProject, projectSearchSchema } from "./equinox-local-project-search.js";
 import { taskRecoveryHistory } from "./task-recovery-history.js";
 import { startRuntimeLifecycle } from "./equinox-local-runtime-lifecycle.js";
 import { createTurnBudgetController } from "./turn-budget-controller.js";
@@ -696,6 +698,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         onEvent: recordRuntimeEvent,
     });
     const capabilityRegistry = createCapabilityRegistry();
+    const mcpLatencyMetrics = createMcpLatencyMetrics();
     // Live calls are transient, owned by the replay-guard execution, and contain
     // only canonical registered names. No argument, command line, or result data.
     const liveInvocations = new Map();
@@ -751,6 +754,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         },
         authorizeMcpInvocation: authorizeAgentInvocation,
         onInvocationStart: beginLiveInvocation,
+        onInvocationTiming: mcpLatencyMetrics.recordExecution,
         onInvocation: (metric) => runtimeObservability.record({
             component: "harness", type: "harness.invocation", severity: "info", status: metric.outcome,
             message: "MCP invocation measurement", details: { ...metric,
@@ -3465,6 +3469,13 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         },
         ...(input.brain_query ? { brain: () => withMutationLocks(["plugins"], () => pluginCatalog.search({ query: input.brain_query, project: input.brain_project, limit: 3, budget: 4000 }, true)) } : {}),
     }))), { capabilityDomain: "files" });
+    registerTextTool("project_search", {
+        description: "Find project file paths or literal UTF-8 text with matching line numbers and grouped nearby context in one bounded read. Optional include_hash returns the observed whole-file SHA-256 for precise later edits. Use a narrower scope and simple globs for large projects. No shell/regex, no symlinks or protected paths; hidden and common generated paths excluded by default. Check coverage and nextCursor; this is a live bounded scan, not a Git-ignore-aware exhaustive index.",
+        inputSchema: projectSearchSchema.shape,
+        annotations: { title: "Search project text and files", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async (input) => textResult(JSON.stringify(await searchProject(input, {
+        root: getActiveProjectRoot(), projectId: getActiveProjectContext().id, resolvePath: resolveOrdinaryProjectFile,
+    }))), { capabilityDomain: "files" });
     registerTextTool("apply_patch", {
         description: "On macOS, edit existing ordinary UTF-8 text files using exact unique before/after hunks. Windows security metadata preservation is not yet verified; use authorized terminal tools there. No line-number arithmetic or shell quoting. Read current text first; optional expected_sha256 guards the whole file. All files/hunks are preflighted before any mutation; replacements are individually atomic, not a cross-file transaction. No creation, deletion, rename, fuzzy search, or automatic retry. Inspect any partial/uncertain receipt before another write.",
         inputSchema: textPatchSchema.shape,
@@ -3632,13 +3643,16 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         annotations: { title: "Task recovery history", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async ({ task_id, limit }) => textResult(JSON.stringify(await getTaskRecoveryHistory(task_id, limit))), { projectAware: false, capabilityDomain: "runtime" });
     registerTextTool("harness_metrics", {
-        description: "Read bounded local MCP execution metrics, response payload bytes, replay suppression, continuation events and completed task duration. Optional task_id filters exact observed task associations; unknown or ambiguous calls remain global. Not authenticated caller identity or model tokens.",
-        inputSchema: { window_minutes: z.number().int().min(1).max(10080).default(60), task_id: z.string().regex(/^task-[a-z0-9-]{6,80}$/u).optional() },
+        description: "Read bounded local MCP execution metrics, response payload bytes, replay suppression, continuation events and completed task duration. Optional task_id filters exact observed associations. include_latency:true (global only) adds ephemeral local stage timing, not hosted connector latency. Not authenticated caller identity or model tokens.",
+        inputSchema: { window_minutes: z.number().int().min(1).max(10080).default(60), task_id: z.string().regex(/^task-[a-z0-9-]{6,80}$/u).optional(), include_latency: z.boolean().default(false) },
         annotations: { title: "Harness analytics", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    }, async ({ window_minutes, task_id }) => {
+    }, async ({ window_minutes, task_id, include_latency }) => {
+        if (task_id && include_latency)
+            throw new Error("Local stage timings are global only; omit task_id.");
         if (task_id)
             await taskCapsuleStore.read(task_id);
-        return textResult(JSON.stringify(await getHarnessAnalytics(window_minutes, task_id)));
+        const analytics = await getHarnessAnalytics(window_minutes, task_id);
+        return textResult(JSON.stringify(include_latency ? { ...analytics, localLatency: mcpLatencyMetrics.summarize(window_minutes * 60_000) } : analytics));
     }, { projectAware: false });
     registerSystemDoctorTool({
         registerTextTool,
@@ -4019,7 +4033,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
                         severity: legacyProbe ? "info" : "warn", status: issue.status,
                         message: legacyProbe ? "Modern MCP discovery rejected; legacy initialization remains available" : "Private HTTP MCP response did not complete normally", details: issue,
                     });
-                });
+                }, mcpLatencyMetrics.recordHttp);
                 process.send({ type: "equinox-mcp-http-ready", port: httpIngress.port });
             },
             shutdown: shutdownLocalResources,

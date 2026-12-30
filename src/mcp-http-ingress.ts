@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { McpHttpTiming } from "./mcp-latency-metrics.js";
 
 // Register tools once against the shared runtime. Each HTTP request gets
 // a short-lived SDK protocol instance, not another Local process or task executor.
@@ -80,7 +81,7 @@ function sdkTransportReason(error: Error):TransportReason {
 }
 
 export async function startMcpHttpIngress(createMcp: () => McpServer, token: string,
-  onTransportIssue?: (issue:TransportIssue)=>unknown) {
+  onTransportIssue?: (issue:TransportIssue)=>unknown,onTiming?:(timing:McpHttpTiming)=>void) {
   if (!/^[a-f0-9]{64}$/u.test(token)) throw new Error("Invalid private tunnel token.");
   const key = Buffer.from(token);
   const active = new Set<{close:()=>Promise<void>}>();
@@ -111,6 +112,7 @@ export async function startMcpHttpIngress(createMcp: () => McpServer, token: str
     // the tunnel. Record only anomalous authenticated POST outcomes, once,
     // without payloads, identities, or introducing a retry/restart policy.
     const started=performance.now();
+    let sdkCreationMs=0,bodyMs=0,transportConnectMs=0,dispatchStarted:number|null=null;
     let phase:TransportIssue["phase"]="validation",reported=false;
     let reason:TransportReason|undefined;
     const report=(status:TransportIssue["status"])=>{
@@ -120,7 +122,14 @@ export async function startMcpHttpIngress(createMcp: () => McpServer, token: str
         durationMs:Math.max(0,Math.round(performance.now()-started)),
         httpStatus:res.headersSent?res.statusCode:null,...(reason?{reason}:{})})).catch(()=>{});}catch{/* Diagnostics do not affect delivery. */}
     };
-    res.once("finish",()=>{if(res.statusCode>=400)report("http_error");});
+    res.once("finish",()=>{
+      if(res.statusCode>=400)report("http_error");
+      if(!closed&&dispatchStarted!==null&&res.statusCode>=200&&res.statusCode<300){
+        const finished=performance.now();
+        try{onTiming?.({sdkCreationMs,bodyMs,transportConnectMs,
+          dispatchToFinishMs:Math.max(0,finished-dispatchStarted),totalMs:Math.max(0,finished-started)});}catch{/* Timing does not affect response delivery. */}
+      }
+    });
     res.once("close",()=>{if(!res.writableFinished)report("peer_disconnected");});
     if (req.headersDistinct["x-request-id"] && !oneHeader(req,"x-request-id")) {
       reason="ambiguous_request_identity";
@@ -137,7 +146,9 @@ export async function startMcpHttpIngress(createMcp: () => McpServer, token: str
       res.setHeader("retry-after","1");
       fail(res,503,"MCP concurrent request capacity reached.");return;
     }
+    const sdkStarted=performance.now();
     const server=createMcp();
+    sdkCreationMs=Math.max(0,performance.now()-sdkStarted);
     let transport:StreamableHTTPServerTransport|undefined;
     let closing:Promise<void>|undefined;
     let resolveDisconnected:()=>void=()=>{};
@@ -157,8 +168,10 @@ export async function startMcpHttpIngress(createMcp: () => McpServer, token: str
     try{
       phase="body";
       let body:unknown;
+      const bodyStarted=performance.now();
       try{body=await readBody(req);}
       catch{reason="invalid_body";fail(res,400,"Invalid or oversized MCP request.");return;}
+      bodyMs=Math.max(0,performance.now()-bodyStarted);
       // The official tunnel's Go SDK 1.7 tries the 2026-07-28
       // server/discover handshake before falling back to 2025-11-25.
       // Keep the SDK's rejection intact, but identify only this known
@@ -168,6 +181,7 @@ export async function startMcpHttpIngress(createMcp: () => McpServer, token: str
       const legacyDiscovery=oneHeader(req,"mcp-protocol-version")==="2026-07-28"&&
         discovery?.jsonrpc==="2.0"&&discovery.method==="server/discover"&&
         (typeof discovery.id==="string"||typeof discovery.id==="number");
+      const transportStarted=performance.now();
       transport=new StreamableHTTPServerTransport({
         enableJsonResponse:true,
       });
@@ -178,11 +192,13 @@ export async function startMcpHttpIngress(createMcp: () => McpServer, token: str
         if(reason==="unsupported_protocol_version"&&legacyDiscovery)reason="legacy_discovery_probe";
       };
       await server.connect(transport);
+      transportConnectMs=Math.max(0,performance.now()-transportStarted);
       if(closing||closed||res.destroyed){await server.close().catch(()=>{});return;}
       // The SDK JSON response promise may remain pending after a peer
       // disconnect. Race it with our explicit close, not a wall-clock tool
       // deadline that would interrupt legitimate long-running operations.
       phase="dispatch";
+      dispatchStarted=performance.now();
       await Promise.race([transport.handleRequest(req,res,body),disconnected]);
     }finally{
       // With JSON responses the SDK resolves only after the response is

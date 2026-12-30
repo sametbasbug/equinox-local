@@ -326,7 +326,8 @@ export async function registerEquinoxBrowserTools({
     };
   };
   const boundedAfterSchema = () => z.object({
-    wait_for: z.enum(["dom_stable", "network_idle", "semantic_ready"]).optional().describe("Bounded settling condition only; for specific text use wait({tab_id,text}) after the action."),
+    wait_for: z.enum(["dom_stable", "network_idle", "semantic_ready", "text"]).optional().describe("Bounded settling or literal text match on the exact document."),
+    text: z.string().min(1).max(1_000).optional().describe("Required only with wait_for=text; literal rendered body text, not a selector or regex."),
     snapshot: z.enum(["delta", "full"]).optional(),
     mode: z.enum(["interactive", "readable", "balanced"]).optional(),
     scope: z.enum(["viewport", "document"]).optional(),
@@ -336,10 +337,17 @@ export async function registerEquinoxBrowserTools({
     quiet_ms: z.number().int().min(100).max(5_000).default(500),
     timeout_ms: z.number().int().min(100).max(60_000).default(10_000),
   }).optional().describe("Tek bounded post-action wait ve/veya projection-aware snapshot; macro değildir");
-  const mapBoundedAfter = (after:BrowserBoundary) => {
+  const mapBoundedAfter = (after:BrowserBoundary, tabId?:number, requiresExplicitTab=false) => {
     if (!after) return null;
+    if (after.wait_for === "text") {
+      if (typeof after.text !== "string" || !after.text.trim() || after.text.length > 1_000)
+        throw new Error("after.wait_for=text requires nonblank literal after.text (max 1000 chars); no action taken.");
+      if (requiresExplicitTab && (!Number.isSafeInteger(tabId) || tabId! < 1))
+        throw new Error("Text-conditioned action requires the exact observed tab_id; no action taken.");
+    } else if (after.text != null) throw new Error("after.text requires wait_for=text; no action taken.");
     const mapped = {
       ...(after.wait_for ? { waitFor: after.wait_for } : {}),
+      ...(after.wait_for === "text" ? { waitText: after.text } : {}),
       ...(after.snapshot ? { snapshot: after.snapshot } : {}),
       ...(after.mode ? { snapshotMode: after.mode } : {}),
       ...(after.scope ? { snapshotScope: after.scope } : {}),
@@ -357,7 +365,8 @@ export async function registerEquinoxBrowserTools({
   // Navigation changes the document, so a fresh observation must be full.
   // These fields are consumed locally; no extension protocol change is needed.
   const navigationAfterSchema = () => z.object({
-    wait_for: z.enum(["dom_stable", "network_idle", "semantic_ready"]).optional().describe("Bounded settling condition only; for specific text use wait({tab_id,text}) after the action."),
+    wait_for: z.enum(["dom_stable", "network_idle", "semantic_ready", "text"]).optional().describe("Bounded settling or literal text match on the exact document."),
+    text: z.string().min(1).max(1_000).optional().describe("Required only with wait_for=text; literal rendered body text, not a selector or regex."),
     snapshot: z.literal("full").optional(),
     mode: z.enum(["interactive", "readable", "balanced"]).optional(),
     scope: z.enum(["viewport", "document"]).optional(),
@@ -550,6 +559,11 @@ export async function registerEquinoxBrowserTools({
     if (typeof connectionId !== "string" || !connectionId) {
       throw new Error("Navigation after requires a verified live Browser connection.");
     }
+    if (after.waitFor === "text") {
+      const extension = rawBridge.snapshot().contexts?.[context]?.extension;
+      requireFeatureVersion(extension?.capabilityVersions, "wait", 4,
+        "Document-scoped text wait requires Equinox Browser wait v4; no action taken.");
+    }
     return { expectedConnectionId: connectionId };
   };
   const followNavigation = async (result: BrowserBoundary, after: BrowserBoundary, callOptions: BrowserBoundary, expectedTab?: number) => {
@@ -566,7 +580,10 @@ export async function registerEquinoxBrowserTools({
     // do not attempt debugger-backed waiting on browser-owned pages.
     if (after.waitFor && result?.debuggerSupported !== false) {
       try {
+        if (after.waitFor === "text" && (!Number.isSafeInteger(result?.documentGeneration) || result.documentGeneration < 1))
+          throw new Error("Exact post-navigation document generation unavailable");
         const waitArgs = { tabId, quietMs: after.quietMs, timeoutMs: after.timeoutMs,
+          ...(after.waitFor === "text" ? { text: after.waitText, textDocument: true, expectedDocumentGeneration: result.documentGeneration } : {}),
           ...(after.waitFor === "dom_stable" ? { domStable: true } : {}),
           ...(after.waitFor === "network_idle" ? { networkIdle: true } : {}),
           ...(after.waitFor === "semantic_ready" ? { semanticReady: {
@@ -576,9 +593,11 @@ export async function registerEquinoxBrowserTools({
           } } : {}),
         };
         const wait = await bridge.call("wait", waitArgs, { ...callOptions, timeoutMs: after.timeoutMs + 5_000 });
-        requireFeatureVersion(wait, "waitVersion", after.waitFor === "semantic_ready" ? 3 : 2,
+        requireFeatureVersion(wait, "waitVersion", after.waitFor === "text" ? 4 : after.waitFor === "semantic_ready" ? 3 : 2,
           "This bounded wait requires a current Equinox Browser extension.");
-        if (wait?.tabId !== tabId) throw new Error("Navigation wait returned a different tab identity.");
+        if (wait?.tabId !== tabId || (after.waitFor === "text" &&
+            (wait?.matched !== "text" || wait?.sameDocument !== true || wait?.documentGeneration !== result.documentGeneration)))
+          throw new Error("Navigation wait returned a different tab or document identity.");
         observed.wait = wait;
       } catch (error) {
         return { ...receipt, after: { ...observed, ok: false, failedStage: "wait", error: error instanceof Error ? error.message : String(error) } };
@@ -599,13 +618,50 @@ export async function registerEquinoxBrowserTools({
         };
         const pdfReadable = after.snapshotMode !== "interactive" && after.snapshotScope !== "viewport" && !after.snapshotQuery && !after.snapshotRoles?.length;
         const snapshot = await captureSnapshot(snapshotArgs, pdfReadable, after.snapshotMaxNodes ?? 250, callOptions);
-        if (snapshot?.tab?.id !== tabId) throw new Error("Navigation observation returned a different tab identity.");
+        if (snapshot?.tab?.id !== tabId || (after.waitFor === "text" &&
+            (snapshot?.restricted || snapshot?.snapshot?.documentGeneration !== result.documentGeneration)))
+          throw new Error("Navigation observation returned a different tab or document identity.");
         observed.snapshot = projectSnapshotToolOutput(snapshot, "compact");
       } catch (error) {
         return { ...receipt, after: { ...observed, ok: false, failedStage: "snapshot", error: error instanceof Error ? error.message : String(error) } };
       }
     }
     return { ...receipt, after: observed };
+  };
+  const compoundAfterVersion = (after: BrowserBoundary) => after?.waitFor === "text" ? 5 : 4;
+  const compoundCallOptions = async (after: BrowserBoundary) => {
+    if (!after) return {};
+    if (after.waitFor !== "text") return { timeoutMs: after.timeoutMs + 15_000 };
+    const context = browserContextStorage.getStore() ?? "agent";
+    await ensureBrowserContextReady(context);
+    const connectionId = rawBridge.settingsConnectionId?.(context);
+    const extension = rawBridge.snapshot().contexts?.[context]?.extension;
+    if (typeof connectionId !== "string" || !connectionId) throw new Error("Exact Browser connection required; no action taken.");
+    requireFeatureVersion(extension?.capabilityVersions, "compoundAction", 5,
+      "Text-conditioned action requires Equinox Browser compoundAction v5; no action taken.");
+    requireFeatureVersion(extension?.capabilityVersions, "wait", 4,
+      "Text-conditioned action requires Equinox Browser wait v4; no action taken.");
+    return { expectedConnectionId: connectionId, timeoutMs: after.timeoutMs + 15_000 };
+  };
+  const verifyCompoundAfter = (result:BrowserBoundary, after:BrowserBoundary, tabId?:number) => {
+    if (after?.waitFor !== "text") {
+      requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware after requires Browser compoundAction v4.");
+      return result;
+    }
+    const reported = Number(result?.compoundActionVersion);
+    const wait = result?.after?.wait;
+    const final = result?.after?.snapshot;
+    if (!Number.isFinite(reported) || reported < 5 || result?.tabId !== tabId || typeof result?.after?.ok !== "boolean" ||
+        (result?.after?.ok === true && (wait?.matched !== "text" || wait?.sameDocument !== true || !(Number(wait?.waitVersion) >= 4) ||
+          wait?.tabId !== tabId || !Number.isSafeInteger(wait?.documentGeneration) || wait.documentGeneration < 1 ||
+          (result?.sourceDocumentGeneration != null && (!Number.isSafeInteger(result.sourceDocumentGeneration) ||
+            wait.documentGeneration !== result.sourceDocumentGeneration)) ||
+          (after.snapshot && (!final || final.tab?.id !== tabId || final.restricted || final.snapshot?.documentGeneration !== wait.documentGeneration))))) {
+      return { tabId, actionDispatched: true, primaryActionSucceeded: false, outcomeUncertain: true,
+        after: { ok: false, failedStage: "receipt", reason: "text_condition_receipt_unverified" },
+        next: "Inspect the exact tab and outcome; do not replay the action." };
+    }
+    return result;
   };
   const agentBrowserAvailability = ({accessEnabled,local}:{accessEnabled:boolean;local:BrowserBoundary}) => {
     const lifecycle = typeof getAgentBrowserStatus === "function" ? getAgentBrowserStatus() : null;
@@ -1417,6 +1473,39 @@ export async function registerEquinoxBrowserTools({
   );
 
   registerTextTool(
+    "equinox_browser_links",
+    {
+      description: "Read up to 50 exact observed web link labels and destinations in one call, using a fresh link-only snapshot on the exact tab. Optional semantic query/scope. HTTP(S) destinations only; query, fragment and sensitive URL parts yield safe previews, not exact destinations. Use the observed ref for those. Requires Browser links v1.",
+      inputSchema: {
+        tab_id: z.number().int().positive().describe("Exact observed tab ID"),
+        query: z.string().min(1).max(1_000).optional().describe("Filter link accessibility labels/values, not CSS or regex."),
+        scope: z.enum(["document", "viewport"]).default("document"),
+        max_links: z.number().int().min(1).max(50).default(20),
+      },
+      annotations: { title: "Equinox Browser observed links", readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ tab_id, query, scope = "document", max_links = 20 }) => {
+      try {
+        if (query != null && !query.trim()) throw new Error("links query must be nonblank.");
+        const context = browserContextStorage.getStore() ?? "agent";
+        await ensureBrowserContextReady(context);
+        const connectionId = rawBridge.settingsConnectionId?.(context);
+        const extension = rawBridge.snapshot().contexts?.[context]?.extension;
+        if (typeof connectionId !== "string" || !connectionId) throw new Error("Links requires a verified live Browser connection.");
+        requireFeatureVersion(extension?.capabilityVersions, "links", 1, "Observed links requires Browser links v1; use ordinary snapshot until updated.");
+        const result = await bridge.call("links", { tabId: tab_id, ...(query ? { query } : {}), scope, maxLinks: max_links },
+          { expectedConnectionId: connectionId, timeoutMs: 30_000 });
+        requireFeatureVersion(result, "linksVersion", 1, "Invalid observed-link receipt version.");
+        if (result?.tabId !== tab_id || !Array.isArray(result?.links) || result.links.length > max_links ||
+            (!result.restricted && (typeof result.sourceSnapshotId !== "string" || !Number.isSafeInteger(result.documentGeneration) || result.documentGeneration < 1)))
+          throw new Error("Invalid exact-tab link receipt.");
+        return jsonText(result);
+      } catch (error) { return errorResult(error); }
+    },
+    { projectAware: false },
+  );
+
+  registerTextTool(
     "equinox_browser_click",
     {
       description:
@@ -1440,7 +1529,7 @@ export async function registerEquinoxBrowserTools({
     },
     async ({ ref, button = "left", modifiers = [], delay_ms = 0, after, tab_id }) => {
       try {
-        const afterArgs = mapBoundedAfter(after);
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         const richRequested = button !== "left" || modifiers.length > 0 || delay_ms > 0;
         return await withMutationLocks(["browser:user"], async () => {
           await requireCapabilityVersion("actionability", 7, "Phase-aware click stale recovery için Equinox Browser actionability v7 desteği gerekiyor.");
@@ -1454,16 +1543,16 @@ export async function registerEquinoxBrowserTools({
           if (afterArgs) {
             await requireCapabilityVersion(
               "compoundAction",
-              4,
-              "Projection-aware click after için Equinox Browser uzantısının compound action v4 desteği gerekiyor.",
+              compoundAfterVersion(afterArgs),
+              "Compound after requires Browser compoundAction v4; text requires v5. No action taken.",
             );
           }
-          const result = await bridge.call("click", {
+          let result = await bridge.call("click", {
             tabId: tab_id,
             ref,
             ...(richRequested ? { button, modifiers, delayMs: delay_ms } : {}),
             ...(afterArgs ? { after: afterArgs } : {}),
-          }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
+          }, await compoundCallOptions(afterArgs));
           requireFeatureVersion(result, "actionabilityVersion", 7, "Phase-aware click stale recovery için Equinox Browser actionability v7 desteği gerekiyor.");
           if (richRequested) {
             requireFeatureVersion(
@@ -1474,12 +1563,7 @@ export async function registerEquinoxBrowserTools({
             );
           }
           if (afterArgs) {
-            requireFeatureVersion(
-              result,
-              "compoundActionVersion",
-              4,
-              "Projection-aware click after için Equinox Browser uzantısının compound action v4 desteği gerekiyor.",
-            );
+            result = verifyCompoundAfter(result, afterArgs, tab_id);
           }
           return jsonText(result);
         });
@@ -1581,20 +1665,20 @@ export async function registerEquinoxBrowserTools({
     },
     async ({ ref, after, tab_id }) => {
       try {
-        const afterArgs = mapBoundedAfter(after);
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () => {
           if (afterArgs) {
             await requireCapabilityVersion(
               "compoundAction",
-              4,
-              "Projection-aware double click after için Equinox Browser uzantısının compound action v4 desteği gerekiyor.",
+              compoundAfterVersion(afterArgs),
+              "Compound after requires Browser compoundAction v4; text requires v5. No action taken.",
             );
           }
-          const result = await bridge.call("double_click", {
+          let result = await bridge.call("double_click", {
             tabId: tab_id,
             ref,
             ...(afterArgs ? { after: afterArgs } : {}),
-          }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
+          }, await compoundCallOptions(afterArgs));
           const version = Number(result?.doubleClickVersion);
           if (!Number.isFinite(version) || version < 1) {
             throw new Error(
@@ -1602,12 +1686,7 @@ export async function registerEquinoxBrowserTools({
             );
           }
           if (afterArgs) {
-            requireFeatureVersion(
-              result,
-              "compoundActionVersion",
-              4,
-              "Projection-aware double click after için Equinox Browser uzantısının compound action v4 desteği gerekiyor.",
-            );
+            result = verifyCompoundAfter(result, afterArgs, tab_id);
           }
           return jsonText(result);
         });
@@ -1645,7 +1724,7 @@ export async function registerEquinoxBrowserTools({
     },
     async ({ source_ref, target_ref, mode = "pointer", steps = 8, duration_ms = 350, after, tab_id }) => {
       try {
-        const afterArgs = mapBoundedAfter(after);
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () => {
           await requireCapabilityVersion(
             mode === "html5" ? "html5Drag" : "pointerDrag",
@@ -1655,9 +1734,9 @@ export async function registerEquinoxBrowserTools({
               : "Semantic pointer drag için Equinox Browser uzantısının güncel sürümü gerekiyor.",
           );
           if (afterArgs) {
-            await requireCapabilityVersion("compoundAction", 4, "Projection-aware Drag after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            await requireCapabilityVersion("compoundAction", compoundAfterVersion(afterArgs), "Compound after requires Browser compoundAction v4; text requires v5. No action taken.");
           }
-          const result = await bridge.call("drag", {
+          let result = await bridge.call("drag", {
             tabId: tab_id,
             sourceRef: source_ref,
             targetRef: target_ref,
@@ -1665,7 +1744,7 @@ export async function registerEquinoxBrowserTools({
             steps,
             durationMs: duration_ms,
             ...(afterArgs ? { after: afterArgs } : {}),
-          }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
+          }, await compoundCallOptions(afterArgs));
           if (mode === "html5") {
             requireFeatureVersion(
               result,
@@ -1682,12 +1761,7 @@ export async function registerEquinoxBrowserTools({
             );
           }
           if (afterArgs) {
-            requireFeatureVersion(
-              result,
-              "compoundActionVersion",
-              4,
-              "Projection-aware Drag after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.",
-            );
+            result = verifyCompoundAfter(result, afterArgs, tab_id);
           }
           return jsonText(result);
         });
@@ -1824,19 +1898,19 @@ export async function registerEquinoxBrowserTools({
     },
     async ({ ref, option, after, tab_id }) => {
       try {
-        const afterArgs = mapBoundedAfter(after);
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () => {
           if (afterArgs) {
-            await requireCapabilityVersion("compoundAction", 4, "Projection-aware Select after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            await requireCapabilityVersion("compoundAction", compoundAfterVersion(afterArgs), "Compound after requires Browser compoundAction v4; text requires v5. No action taken.");
           }
-          const result = await bridge.call("select", {
+          let result = await bridge.call("select", {
             tabId: tab_id,
             ref,
             option,
             ...(afterArgs ? { after: afterArgs } : {}),
-          }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
+          }, await compoundCallOptions(afterArgs));
           if (afterArgs) {
-            requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Select after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            result = verifyCompoundAfter(result, afterArgs, tab_id);
           }
           return jsonText(result);
         });
@@ -1859,21 +1933,21 @@ export async function registerEquinoxBrowserTools({
     },
     async ({ ref, checked, after, tab_id }) => {
       try {
-        const afterArgs = mapBoundedAfter(after);
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () => {
           await requireCapabilityVersion("actionability", 7, "Phase-aware detached-node recovery için Equinox Browser actionability v7 desteği gerekiyor.");
           if (afterArgs) {
-            await requireCapabilityVersion("compoundAction", 4, "Projection-aware Check after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            await requireCapabilityVersion("compoundAction", compoundAfterVersion(afterArgs), "Compound after requires Browser compoundAction v4; text requires v5. No action taken.");
           }
-          const result = await bridge.call("check", {
+          let result = await bridge.call("check", {
             tabId: tab_id,
             ref,
             checked,
             ...(afterArgs ? { after: afterArgs } : {}),
-          }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
+          }, await compoundCallOptions(afterArgs));
           requireFeatureVersion(result, "actionabilityVersion", 7, "Phase-aware detached-node recovery için Equinox Browser actionability v7 desteği gerekiyor.");
           if (afterArgs) {
-            requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Check after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            result = verifyCompoundAfter(result, afterArgs, tab_id);
           }
           return jsonText(result);
         });
@@ -1899,20 +1973,20 @@ export async function registerEquinoxBrowserTools({
     async ({ ref, value, percent, after, tab_id }) => {
       try {
         if ((value == null) === (percent == null)) throw new Error("range_set için value veya percent alanlarından tam biri verilmelidir.");
-        const afterArgs = mapBoundedAfter(after);
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () => {
           await requireCapabilityVersion("rangeSet", 2, "Semantic range_set için Equinox Browser rangeSet v2 desteği gerekiyor.");
           await requireCapabilityVersion("actionability", 7, "Semantic range_set stale recovery için Equinox Browser actionability v7 desteği gerekiyor.");
-          if (afterArgs) await requireCapabilityVersion("compoundAction", 4, "Projection-aware Range after zinciri için compound action v4 gerekiyor.");
-          const result = await bridge.call("range_set", {
+          if (afterArgs) await requireCapabilityVersion("compoundAction", compoundAfterVersion(afterArgs), "Compound after requires Browser compoundAction v4; text requires v5. No action taken.");
+          let result = await bridge.call("range_set", {
             tabId: tab_id,
             ref,
             ...(value != null ? { value } : { percent }),
             ...(afterArgs ? { after: afterArgs } : {}),
-          }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
+          }, await compoundCallOptions(afterArgs));
           requireFeatureVersion(result, "rangeVersion", 2, "Semantic range_set için Equinox Browser rangeSet v2 desteği gerekiyor.");
           requireFeatureVersion(result, "actionabilityVersion", 7, "Semantic range_set stale recovery için Equinox Browser actionability v7 desteği gerekiyor.");
-          if (afterArgs) requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Range after zinciri için compound action v4 gerekiyor.");
+          if (afterArgs) result = verifyCompoundAfter(result, afterArgs, tab_id);
           return jsonText(result);
         });
       } catch (error) { return errorResult(error); }
@@ -1952,6 +2026,8 @@ export async function registerEquinoxBrowserTools({
           .describe("Daha önce bu sekmeden alınmış bounded snapshot id; document generation, URL veya anlamlı DOM mutation değişince tamamlanır."),
         quiet_ms: z.number().int().min(100).max(5_000).default(500)
           .describe("dom_stable, network_idle ve semantic_ready için sessizlik penceresi"),
+        snapshot: z.literal("full").optional().describe("For literal text + exact tab_id: return a fresh same-document snapshot after the match (requires wait v4)."),
+        sensitive_text: z.enum(["allow", "redact"]).optional().describe("Privacy projection for wait.snapshot; defaults to redact."),
         timeout_ms: z.number().int().min(100).max(60_000).default(10_000),
         tab_id: optionalTabId(),
       },
@@ -1973,6 +2049,8 @@ export async function registerEquinoxBrowserTools({
       quiet_ms = 500,
       timeout_ms = 10_000,
       tab_id,
+      snapshot,
+      sensitive_text,
     }) => {
       try {
         const conditionCount = [
@@ -1994,6 +2072,10 @@ export async function registerEquinoxBrowserTools({
             "milliseconds, text, url_contains, ref_visible, ref_hidden, ref_exists, ref_enabled, network_response, network_idle, dom_stable, semantic_ready veya snapshot_changed alanlarından tam olarak biri verilmelidir.",
           );
         }
+        if (!snapshot && sensitive_text != null) throw new Error("wait.sensitive_text requires snapshot=full.");
+        if (snapshot && (typeof text !== "string" || !text.trim() || text.length > 1_000 || !Number.isSafeInteger(tab_id) || tab_id < 1))
+          throw new Error("wait.snapshot=full requires literal text (max 1000 chars) and exact tab_id.");
+        const pinned = snapshot ? await navigationCallOptions({ waitFor: "text" }) : {};
         const smartRequested = Boolean(
           ref_visible || ref_hidden || ref_exists || ref_enabled || network_response || network_idle || dom_stable || semantic_ready || snapshot_changed,
         );
@@ -2005,6 +2087,7 @@ export async function registerEquinoxBrowserTools({
           text,
           urlContains: url_contains,
           timeoutMs: timeout_ms,
+          ...(snapshot ? { textDocument: true } : {}),
           ...(ref_visible ? { refVisible: ref_visible } : {}),
           ...(ref_hidden ? { refHidden: ref_hidden } : {}),
           ...(ref_exists ? { refExists: ref_exists } : {}),
@@ -2027,7 +2110,7 @@ export async function registerEquinoxBrowserTools({
         const result = await bridge.call(
           "wait",
           waitArgs,
-          { timeoutMs: Math.min(65_000, Math.max(timeout_ms, milliseconds ?? 0) + 5_000) },
+          { ...pinned, timeoutMs: Math.min(65_000, Math.max(timeout_ms, milliseconds ?? 0) + 5_000) },
         );
         const waitVersion = Number(result?.waitVersion);
         if (smartRequested && (!Number.isFinite(waitVersion) || waitVersion < 2)) {
@@ -2040,6 +2123,20 @@ export async function registerEquinoxBrowserTools({
         }
         if (semantic_ready) {
           requireFeatureVersion(result, "waitVersion", 3, "Semantic ready wait için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+        }
+        if (snapshot) {
+          requireFeatureVersion(result, "waitVersion", 4, "Document-scoped text wait requires wait v4.");
+          if (result?.tabId !== tab_id || result?.matched !== "text" || result?.sameDocument !== true ||
+              !Number.isSafeInteger(result?.documentGeneration) || result.documentGeneration < 1)
+            throw new Error("Exact document text match unavailable.");
+          try {
+            const fresh = await captureSnapshot({ tabId: tab_id, output: "compact", includeReadable: true, sensitiveText: sensitive_text ?? "redact" }, false, 250, pinned);
+            if (fresh?.tab?.id !== tab_id || fresh?.restricted || fresh?.snapshot?.documentGeneration !== result.documentGeneration)
+              throw new Error("Exact tab or document changed after text match.");
+            return jsonText({ ...result, after: { ok: true, snapshot: projectSnapshotToolOutput(fresh, "compact") } });
+          } catch (error) {
+            return jsonText({ ...result, after: { ok: false, failedStage: "snapshot", error: error instanceof Error ? error.message : String(error) } });
+          }
         }
         return jsonText(result);
       } catch (error) { return errorResult(error); }
@@ -2070,23 +2167,23 @@ export async function registerEquinoxBrowserTools({
     },
     async ({ ref, value, submit, value_output = "compact", after, tab_id }) => {
       try {
-        const afterArgs = mapBoundedAfter(after);
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () => {
           if (submit) {
             await requireCapabilityVersion("input", 3, "Atomik fill+submit için Equinox Browser uzantısının input v3 desteği gerekiyor.");
           }
           if (afterArgs) {
-            await requireCapabilityVersion("compoundAction", 4, "Projection-aware Fill after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            await requireCapabilityVersion("compoundAction", compoundAfterVersion(afterArgs), "Compound after requires Browser compoundAction v4; text requires v5. No action taken.");
           }
-          const result = await bridge.call("fill", {
+          let result = await bridge.call("fill", {
             tabId: tab_id,
             ref,
             value,
             ...(submit ? { submit } : {}),
             ...(afterArgs ? { after: afterArgs } : {}),
-          }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
+          }, await compoundCallOptions(afterArgs));
           if (afterArgs) {
-            requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Fill after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            result = verifyCompoundAfter(result, afterArgs, tab_id);
           }
           return jsonText(compactEditableReceipt(result, value_output, value));
         });
@@ -2175,26 +2272,26 @@ export async function registerEquinoxBrowserTools({
     },
     async ({ key, ref, after, tab_id }) => {
       try {
-        const afterArgs = mapBoundedAfter(after);
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () => {
           if (ref) {
             await requireCapabilityVersion("input", 1, "Ref-targeted keyboard input için Equinox Browser uzantısının güncel sürümü gerekiyor.");
             await requireCapabilityVersion("actionability", 7, "Ref-targeted keyboard stale recovery için Equinox Browser actionability v7 desteği gerekiyor.");
           }
           if (afterArgs) {
-            await requireCapabilityVersion("compoundAction", 4, "Projection-aware Press after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            await requireCapabilityVersion("compoundAction", compoundAfterVersion(afterArgs), "Compound after requires Browser compoundAction v4; text requires v5. No action taken.");
           }
-          const result = await bridge.call("press", {
+          let result = await bridge.call("press", {
             tabId: tab_id,
             key,
             ...(ref ? { ref } : {}),
             ...(afterArgs ? { after: afterArgs } : {}),
-          }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
+          }, await compoundCallOptions(afterArgs));
           if (ref) {
             requireFeatureVersion(result, "inputVersion", 1, "Ref-targeted keyboard input için Equinox Browser uzantısının güncel sürümü gerekiyor.");
           }
           if (afterArgs) {
-            requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Press after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            result = verifyCompoundAfter(result, afterArgs, tab_id);
           }
           return jsonText(result);
         });
@@ -2224,25 +2321,25 @@ export async function registerEquinoxBrowserTools({
     },
     async ({ ref, text, delay_ms = 0, submit, value_output = "compact", after, tab_id }) => {
       try {
-        const afterArgs = mapBoundedAfter(after);
+        const afterArgs = mapBoundedAfter(after, tab_id, true);
         return await withMutationLocks(["browser:user"], async () => {
           await requireCapabilityVersion("input", submit ? 3 : 1, submit
             ? "Atomik type_text+submit için Equinox Browser uzantısının input v3 desteği gerekiyor."
             : "Gerçek type_text input için Equinox Browser uzantısının güncel sürümü gerekiyor.");
           if (afterArgs) {
-            await requireCapabilityVersion("compoundAction", 4, "Projection-aware Type text after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            await requireCapabilityVersion("compoundAction", compoundAfterVersion(afterArgs), "Compound after requires Browser compoundAction v4; text requires v5. No action taken.");
           }
-          const result = await bridge.call("type_text", {
+          let result = await bridge.call("type_text", {
             tabId: tab_id,
             ref,
             text,
             delayMs: delay_ms,
             ...(submit ? { submit } : {}),
             ...(afterArgs ? { after: afterArgs } : {}),
-          }, afterArgs ? { timeoutMs: afterArgs.timeoutMs + 15_000 } : {});
+          }, await compoundCallOptions(afterArgs));
           requireFeatureVersion(result, "inputVersion", 1, "Gerçek type_text input için Equinox Browser uzantısının güncel sürümü gerekiyor.");
           if (afterArgs) {
-            requireFeatureVersion(result, "compoundActionVersion", 4, "Projection-aware Type text after zinciri için Equinox Browser uzantısının güncel sürümü gerekiyor.");
+            result = verifyCompoundAfter(result, afterArgs, tab_id);
           }
           return jsonText(compactEditableReceipt(result, value_output));
         });

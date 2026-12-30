@@ -6,7 +6,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { hasUnsafeWindowsPathSegment, isSensitiveAgentName } from "./equinox-local-agent-path-policy.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 const execFile = promisify(execFileCallback);
@@ -108,6 +108,41 @@ function boundedObservationText(text, limit) {
     // count. A shortened tree is never proof that a control is absent.
     const head = Math.floor(limit * 0.75), tail = limit - head;
     return text.slice(0, head) + "\n[Observation truncated: " + (text.length - limit) + " characters omitted; use a narrower tree/selector.]\n" + text.slice(-tail);
+}
+// Open the admitted file first, then validate its descriptor and pathname.
+// Both stream previews and stills are bounded and reject replacement/growth.
+async function readManagedCapturePng(file, maxBytes) {
+    const handle = await fs.open(file, fileConstants.O_RDONLY | (process.platform === "win32" ? 0 : fileConstants.O_NOFOLLOW) | (fileConstants.O_NONBLOCK ?? 0));
+    try {
+        const stat = await handle.stat();
+        const same = (other) => other.isFile() && !other.isSymbolicLink() && other.nlink === 1 &&
+            stat.dev === other.dev && stat.ino === other.ino && stat.size === other.size && stat.mtimeMs === other.mtimeMs && stat.ctimeMs === other.ctimeMs;
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > maxBytes)
+            throw new Error("Capture PNG exceeds its admitted byte budget.");
+        const validatePath = async () => {
+            if (!same(await fs.lstat(file)) || path.relative(file, await fs.realpath(file)) !== "")
+                throw new Error("Capture PNG pathname changed.");
+        };
+        await validatePath();
+        const data = Buffer.alloc(stat.size + 1);
+        let bytes = 0;
+        while (bytes < data.length) {
+            const part = await handle.read(data, bytes, data.length - bytes, bytes);
+            if (!part.bytesRead)
+                break;
+            bytes += part.bytesRead;
+        }
+        if (bytes !== stat.size || !same(await handle.stat()))
+            throw new Error("Capture PNG changed during reading.");
+        await validatePath();
+        const png = data.subarray(0, bytes), info = inspectImageBuffer(png);
+        if (info.mimeType !== "image/png" || info.width * info.height > 4_000_000)
+            throw new Error("Capture PNG geometry is invalid.");
+        return { png, width: info.width, height: info.height };
+    }
+    finally {
+        await handle.close();
+    }
 }
 export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, desktopBridge = null, peekabooBridge = null, desktopLabel = null, desktopScreenshotRoot, authorizeFilePath, withMutationLocks, normalizeChromeToolResult, extractTextContent, textResult, errorResult, assertMutationAllowed = () => { }, turnBudgetController = null, }) {
     const bridge = (desktopBridge ?? peekabooBridge);
@@ -314,11 +349,17 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         threshold_percent: z.number().min(0).max(100).default(0.2),
         capture_focus: z.literal("background").default("background"),
     }).strict();
-    async function captureExactWindow(input, destination) {
+    function assertNativeCaptureAllowed(operation) {
+        if (!agentAccess.desktop)
+            throw new Error("Desktop automation access is disabled in Control Center.");
+        assertMutationAllowed(operation);
+    }
+    async function invokeInstalledWindowCapture(args, timeout, operation) {
+        assertNativeCaptureAllowed(operation);
         // The helper is bundled and signed with the same installed desktop
         // package. No caller-supplied executable, TCC request or screen fallback.
         if (process.platform !== "darwin" || process.env.EQUINOX_LOCAL_DESKTOP_OWNER !== "1")
-            throw new Error("Fixed window capture requires the installed macOS Equinox Local application.");
+            throw new Error("Exact window capture requires the installed macOS Equinox Local application.");
         const native = path.join(os.homedir(), "Applications", "Equinox Local.app", "Contents", "Resources", "native");
         if (process.env.EQUINOX_LOCAL_NATIVE_PROCESS_HELPER !== path.join(native, "equinox-local-process-session"))
             throw new Error("The installed native capture owner was not established.");
@@ -327,22 +368,77 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.uid !== process.getuid?.() ||
             (stat.mode & 0o022) !== 0 || await fs.realpath(helper) !== helper)
             throw new Error("Installed capture helper identity is invalid.");
-        let stdout;
+        const env = Object.fromEntries(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"].flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
+        // The desktop lock can queue and the installed-helper identity check
+        // awaits filesystem reads. Revalidate current admission immediately
+        // before spawn, without another await or permission request.
+        assertNativeCaptureAllowed(operation);
         try {
-            const env = Object.fromEntries(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"].flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
-            const receipt = await execFile(helper, [input.pid, input.window_id, input.duration_seconds, input.sample_fps, input.resolution_cap, input.max_frames, input.threshold_percent].map(String).concat(destination), { timeout: (input.duration_seconds + 12) * 1000, maxBuffer: 64 * 1024, env: { ...env, PATH: "/usr/bin:/bin" } });
-            stdout = receipt.stdout;
+            return (await execFile(helper, args, { timeout, maxBuffer: 64 * 1024, env: { ...env, PATH: "/usr/bin:/bin" } })).stdout;
         }
         catch (error) {
             const stderr = typeof error.stderr === "string" ? error.stderr : "";
-            const message = stderr.startsWith("Window capture unavailable: ") ? stderr.trim().slice(0, 600) : "Fixed window capture failed or timed out.";
+            const message = stderr.startsWith("Window capture unavailable: ") ? stderr.trim().slice(0, 600) : "Exact window capture failed or timed out.";
             throw new Error(message + " No screen fallback or permission request was attempted.");
         }
+    }
+    async function captureExactWindow(input, destination) {
+        const stdout = await invokeInstalledWindowCapture([input.pid, input.window_id, input.duration_seconds, input.sample_fps,
+            input.resolution_cap, input.max_frames, input.threshold_percent].map(String).concat(destination), (input.duration_seconds + 12) * 1000, "desktop.capture");
         const receipt = JSON.parse(stdout);
         if (receipt?.engine !== "screen-capture-kit-window-stream" || receipt.pid !== input.pid || receipt.windowId !== input.window_id ||
             !Array.isArray(receipt.frames) || receipt.frames.length < 1 || receipt.frames.length > input.max_frames)
             throw new Error("Fixed window capture returned an invalid receipt.");
         return textResult(JSON.stringify(receipt));
+    }
+    const stillCaptureSchema = z.object({
+        pixels_only: z.literal(true),
+        app_target: z.string().regex(/^PID:[1-9]\d{0,9}$/u).refine(value => Number(value.slice(4)) <= 2147483647),
+        window_id: z.number().int().min(1).max(4294967295).optional(),
+        target_title: z.string().min(1).max(300).refine(value => Boolean(value.trim()) && !/\p{Cc}/u.test(value)).optional(),
+        foreground: z.literal(false).optional(),
+        resolution_cap: z.number().int().min(320).max(1440).default(960),
+    }).strict().refine(value => (value.window_id !== undefined) !== (value.target_title !== undefined), "Pixel-only capture requires one exact window_id or target_title.");
+    async function captureExactStill(input) {
+        assertNativeCaptureAllowed("desktop.see");
+        const pid = Number(input.app_target.slice(4));
+        await assertDesktopScreenshotRoot(desktopScreenshotRoot);
+        const directory = path.join(desktopScreenshotRoot, `capture-${Date.now()}-${randomUUID()}`);
+        await fs.mkdir(directory, { mode: 0o700 });
+        try {
+            await fs.writeFile(path.join(directory, DESKTOP_CAPTURE_MARKER), DESKTOP_CAPTURE_MARKER_CONTENT, { flag: "wx", mode: 0o600 });
+            const frames = path.join(directory, "frames");
+            await fs.mkdir(frames, { mode: 0o700 });
+            const selector = input.window_id !== undefined ? ["--still", String(pid), String(input.window_id)] : ["--still-title", String(pid), input.target_title];
+            const stdout = await invokeInstalledWindowCapture([...selector, String(input.resolution_cap), frames], 12_000, "desktop.see");
+            const receipt = JSON.parse(stdout);
+            if (receipt?.engine !== "screen-capture-kit-window-still" || receipt.pid !== pid || !Number.isSafeInteger(receipt.windowId) || receipt.windowId < 1 || receipt.windowId > 4294967295 ||
+                (input.window_id !== undefined ? receipt.windowId !== input.window_id : receipt.requestedTitle !== input.target_title) ||
+                receipt.file !== "window.png" || !Number.isSafeInteger(receipt.bytes) || receipt.bytes < 1 || receipt.bytes > 8 * 1024 * 1024 ||
+                !Number.isSafeInteger(receipt.width) || receipt.width < 1 || receipt.width > input.resolution_cap ||
+                !Number.isSafeInteger(receipt.height) || receipt.height < 1 || receipt.height > input.resolution_cap ||
+                typeof receipt.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(receipt.sha256) ||
+                !Number.isSafeInteger(receipt.durationMs) || receipt.durationMs < 0)
+                throw new Error("Exact window still returned an invalid receipt.");
+            // Only the fixed, newly retained managed path is read, never a path
+            // from stdout or the caller. Match the helper's digest and geometry.
+            const file = path.join(frames, "window.png");
+            const { png, width, height } = await readManagedCapturePng(file, 8 * 1024 * 1024);
+            if (png.length !== receipt.bytes || width !== receipt.width || height !== receipt.height ||
+                createHash("sha256").update(png).digest("hex") !== receipt.sha256)
+                throw new Error("Exact window still did not match the native capture receipt.");
+            const inline = png.length <= 1_400_000;
+            const text = `Exact window pixels: PID:${pid}, window_id=${receipt.windowId}, ${width}×${height} PNG (${receipt.durationMs}ms native capture).
+Managed capture: ${file}
+` +
+                "Background visual evidence only; pixels may be stale. No AX snapshot or input coordinate reference. Eligible for cleanup after one hour." +
+                (inline ? "" : " Inline image exceeds the output budget; use image_view on this exact PNG or request a smaller resolution_cap.");
+            return { content: [{ type: "text", text }, ...(inline ? [{ type: "image", data: png.toString("base64"), mimeType: "image/png" }] : [])] };
+        }
+        catch (error) {
+            await fs.rm(directory, { recursive: true, force: true }).catch(() => { });
+            throw error;
+        }
     }
     async function callDesktop(operation, args) {
         await authorizeDesktopFileArguments(operation, args);
@@ -422,42 +518,13 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                 for (const name of names) {
                     try {
                         const file = path.join(destination, name);
-                        const handle = await fs.open(file, fileConstants.O_RDONLY | (process.platform === "win32" ? 0 : fileConstants.O_NOFOLLOW) | (fileConstants.O_NONBLOCK ?? 0));
-                        try {
-                            const stat = await handle.stat();
-                            if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 1024 * 1024)
-                                throw new Error("Capture preview exceeds cap.");
-                            // On Windows the open may follow a link. Validate the current
-                            // pathname against this already-open descriptor before reading.
-                            const expected = await fs.lstat(file);
-                            if (!expected.isFile() || expected.isSymbolicLink() || expected.nlink !== 1 ||
-                                stat.dev !== expected.dev || stat.ino !== expected.ino ||
-                                path.relative(file, await fs.realpath(file)) !== "")
-                                continue;
-                            const data = Buffer.alloc(stat.size + 1);
-                            let bytes = 0;
-                            while (bytes < data.length) {
-                                const result = await handle.read(data, bytes, data.length - bytes, bytes);
-                                if (!result.bytesRead)
-                                    break;
-                                bytes += result.bytesRead;
-                            }
-                            const after = await handle.stat();
-                            if (bytes !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs)
-                                throw new Error("Capture preview changed.");
-                            const png = data.subarray(0, bytes), info = inspectImageBuffer(png);
-                            if (info.mimeType === "image/png" && info.width * info.height <= 4_000_000) {
-                                if (name === "keep-0001.png") {
-                                    content = content.filter(part => part.type !== "image");
-                                    content.push({ type: "text", text: "Preview: the single retained frame, without empty contact-sheet cells." });
-                                }
-                                content.push({ type: "image", data: png.toString("base64"), mimeType: "image/png" });
-                                break;
-                            }
+                        const { png } = await readManagedCapturePng(file, 1024 * 1024);
+                        if (name === "keep-0001.png") {
+                            content = content.filter(part => part.type !== "image");
+                            content.push({ type: "text", text: "Preview: the single retained frame, without empty contact-sheet cells." });
                         }
-                        finally {
-                            await handle.close();
-                        }
+                        content.push({ type: "image", data: png.toString("base64"), mimeType: "image/png" });
+                        break;
                     }
                     catch { /* Try the bounded contact sheet if the single frame is unavailable. */ }
                 }
@@ -536,8 +603,8 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         if (isPeekaboo && tool.name === "see") {
             const schema = result.inputSchema;
             const properties = (schema.properties ?? {});
-            result = { ...result, description: result.description + " Background window pixels may be stale even with fresh=true (which refreshes the AX tree only). For layout-sensitive validation, foreground=true explicitly focuses the exact PID/window before a new capture. No implicit focus or retry.",
-                inputSchema: { ...schema, properties: { ...properties, foreground: { type: "boolean", default: false, description: "Focus the exact app_target PID:<number> and window_id once before capturing. Requires a new snapshot; do not reuse an existing snapshot. Changes the foreground window only when true." } } } };
+            result = { ...result, description: result.description + " Set pixels_only:true with exact PID and window_id or unique exact target_title for a bounded one-frame background visual read (existing Screen Recording only, no AX tree, focus or input reference). Background window pixels may be stale even with fresh=true (which refreshes the AX tree only). For layout-sensitive validation, foreground=true explicitly focuses the exact PID/window before a new capture. No implicit focus or retry.",
+                inputSchema: { ...schema, properties: { ...properties, foreground: { type: "boolean", default: false, description: "Focus the exact app_target PID:<number> and window_id once before capturing. Requires a new snapshot; do not reuse an existing snapshot. Changes the foreground window only when true." }, pixels_only: { type: "boolean", default: false, description: "One exact visible window PNG without AX. Use exact PID and one window_id or exact target_title. Foreground must be false or omitted; omit snapshot, path, ROI and semantic arguments. Managed temporary capture only." }, resolution_cap: { type: "integer", minimum: 320, maximum: 1440, default: 960, description: "Long-side pixel cap for pixels_only:true only." } } } };
         }
         if (!isPeekaboo && windowsCompactObservations.has(tool.name)) {
             const schema = result.inputSchema, properties = (schema.properties ?? {});
@@ -873,6 +940,22 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
             else {
                 assertMutationAllowed(`desktop.${operation}`);
                 const args = { ...(operationArguments ?? {}) };
+                if (!isPeekaboo && ["see", "screenshot"].includes(operation) && Object.hasOwn(args, "pixels_only"))
+                    throw new Error("pixels_only is a macOS see option. On Windows use screenshot with the exact observed HWND (no semantic tree or fallback).");
+                if (isPeekaboo && operation === "see" && Object.hasOwn(args, "pixels_only")) {
+                    if (typeof args.pixels_only !== "boolean")
+                        throw new Error("Desktop see pixels_only must be a boolean.");
+                    if (args.pixels_only === false)
+                        delete args.pixels_only;
+                }
+                if (isPeekaboo && operation === "see" && args.resolution_cap !== undefined && args.pixels_only !== true)
+                    throw new Error("Desktop see resolution_cap requires pixels_only:true.");
+                if (isPeekaboo && operation === "see" && args.pixels_only === true) {
+                    // Validate before the foreground/target-title wrappers can act.
+                    const still = stillCaptureSchema.parse(args);
+                    result = await withMutationLocks(["desktop"], () => captureExactStill(still));
+                    return turnBudgetController?.decorateResult ? turnBudgetController.decorateResult(result, prepared) : result;
+                }
                 let foregroundCapture = false;
                 if (isPeekaboo && operation === "see" && Object.hasOwn(args, "foreground")) {
                     if (typeof args.foreground !== "boolean")
@@ -1019,7 +1102,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                         normalized = await observeWindowsAction(normalized, args.window, windowsAfter, args.workflow_id);
                     }
                     if (isPeekaboo && operation === "window" && args.action === "list" && extractTextContent(normalized).includes("pixels_only (no_matching_accessibility_window")) {
-                        normalized = { ...normalized, content: [...(normalized.content ?? []), { type: "text", text: "Window inventory caveat: ON-SCREEN on a pixels_only/no_matching_accessibility_window row does not establish current visibility or AX eligibility. The native no_elements suggestion may not be available in the MCP see schema. " + unavailableWindowGuidance }] };
+                        normalized = { ...normalized, content: [...(normalized.content ?? []), { type: "text", text: "Window inventory caveat: ON-SCREEN on a pixels_only/no_matching_accessibility_window row does not establish current visibility or AX eligibility. For an exact visual read without AX use see with pixels_only:true, app_target:\"PID:<id>\" and the observed window_id. " + unavailableWindowGuidance }] };
                     }
                     if (focusReceipt)
                         normalized = { ...normalized, content: [...(normalized.content ?? []), { type: "text", text: "Exact window focus completed before capture. The screenshot is a compositor observation; check visible state against the fresh tree when necessary." }] };

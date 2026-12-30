@@ -198,10 +198,11 @@ export function recoveryReceipt(result, operation) {
         return;
     }
 }
-function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplayGuard, authorizeMcpInvocation, errorResult, onInvocation, onInvocationStart, resolveMetricOperation, resolveReplayReadOnly, hasOutputSchema = false, }) {
+function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplayGuard, authorizeMcpInvocation, errorResult, onInvocation, onInvocationTiming, onInvocationStart, resolveMetricOperation, resolveReplayReadOnly, hasOutputSchema = false, }) {
     if (!exposeToMcp)
         return handler;
     return async (...args) => {
+        const entered = performance.now();
         const providerRequestId = providerRequestIdFromExtra(args[1]);
         // Authorize the caller before replay/cache lookup and before any domain
         // gateway can dispatch a command, file mutation or external plugin.
@@ -211,6 +212,7 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
         catch (error) {
             return errorResult(error);
         }
+        const authorizedAt = performance.now();
         return mcpToolReplayGuard.run({
             toolName: name,
             input: args[0],
@@ -218,6 +220,7 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
             readOnly: readOnly || resolveReplayReadOnly?.(name, args[0]) === true,
             invoke: async () => invocationMetricContext.run({ providerRequestId }, async () => {
                 const started = performance.now();
+                let handlerStarted = started, handlerFinished = started;
                 let outcome = "uncertain";
                 let payloadBytes = null;
                 let recovered;
@@ -232,7 +235,14 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
                 }
                 catch { }
                 try {
-                    const raw = await handler(...args);
+                    handlerStarted = performance.now();
+                    let raw;
+                    try {
+                        raw = await handler(...args);
+                    }
+                    finally {
+                        handlerFinished = performance.now();
+                    }
                     const normalized = normalizeInvocationOutcome(raw, operation, args[0]);
                     let result = normalized.result;
                     if (!hasOutputSchema && result && typeof result === "object") {
@@ -263,14 +273,27 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
                     throw error;
                 }
                 finally {
+                    const receiptStarted = performance.now();
                     try {
                         await onInvocation?.({ tool: name, operation,
-                            durationMs: Math.max(0, Math.round(performance.now() - started)), payloadBytes, outcome,
+                            durationMs: Math.max(0, Math.round(receiptStarted - started)), payloadBytes, outcome,
                             ...(invocationMetricContext.getStore()?.observedTaskId ? { observedTaskId: invocationMetricContext.getStore().observedTaskId } : {}),
                             ...(recovered ? { recoveryReceipt: recovered } : {}) });
                     }
                     catch { /* observability cannot break an owned invocation */ }
                     finally {
+                        const finished = performance.now();
+                        try {
+                            onInvocationTiming?.({
+                                authorizationMs: Math.max(0, authorizedAt - entered),
+                                admissionMs: Math.max(0, handlerStarted - authorizedAt),
+                                handlerMs: Math.max(0, handlerFinished - handlerStarted),
+                                responsePreparationMs: Math.max(0, receiptStarted - handlerFinished),
+                                receiptPersistenceMs: Math.max(0, finished - receiptStarted),
+                                totalMs: Math.max(0, finished - entered),
+                            });
+                        }
+                        catch { /* Ephemeral timing never changes an execution receipt. */ }
                         try {
                             if (typeof finishLive === "function")
                                 finishLive();
@@ -282,7 +305,7 @@ function wrapAtMcpBoundary({ name, readOnly, exposeToMcp, handler, mcpToolReplay
         });
     };
 }
-export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, authorizeMcpInvocation, onInvocation, onInvocationStart, resolveMetricOperation, resolveReplayReadOnly, } = {}) {
+export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, runtimeRestartGuardError, errorResult, agentControl, noteManagedAgentCommand, mcpToolReplayGuard, getToolMutationScopes, getMutationLockPlan, withMutationLockPlan, projectContextStorage, defaultProject, projectIdSchema, resolveProjectContext, z, extractTextContent, authorizeMcpInvocation, onInvocation, onInvocationTiming, onInvocationStart, resolveMetricOperation, resolveReplayReadOnly, } = {}) {
     let registeredToolCount = 0;
     const publishedTools = new Map();
     let publicationUnsupported = false;
@@ -403,6 +426,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             authorizeMcpInvocation,
             errorResult,
             onInvocation,
+            onInvocationTiming,
             onInvocationStart,
             resolveMetricOperation,
             resolveReplayReadOnly,
@@ -448,6 +472,7 @@ export function createEquinoxLocalToolRegistrar({ server, capabilityRegistry, ru
             authorizeMcpInvocation,
             errorResult,
             onInvocation,
+            onInvocationTiming,
             onInvocationStart,
             resolveMetricOperation,
             resolveReplayReadOnly,

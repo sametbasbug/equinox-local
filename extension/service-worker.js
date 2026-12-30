@@ -16,12 +16,13 @@ const SNAPSHOT_VERSION = 9;
 const DELTA_SNAPSHOT_VERSION = 2;
 const SCREENSHOT_VERSION = 4;
 const REACQUIRE_VERSION = 2;
-const COMPOUND_ACTION_VERSION = 4;
+const COMPOUND_ACTION_VERSION = 5;
 const FORM_FILL_VERSION = 2;
 const DOUBLE_CLICK_VERSION = 1;
 const POINTER_DRAG_VERSION = 1;
 const HTML5_DRAG_VERSION = 1;
-const WAIT_VERSION = 3;
+const WAIT_VERSION = 4;
+const LINK_EXTRACTION_VERSION = 1;
 const NAVIGATION_VERSION = 2;
 const EMULATION_VERSION = 1;
 const INPUT_VERSION = 3;
@@ -121,6 +122,7 @@ function browserCapabilityVersions() {
         pointerDrag: POINTER_DRAG_VERSION,
         html5Drag: HTML5_DRAG_VERSION,
         wait: WAIT_VERSION,
+        links: LINK_EXTRACTION_VERSION,
         navigation: NAVIGATION_VERSION,
         emulation: EMULATION_VERSION,
         input: INPUT_VERSION,
@@ -250,6 +252,11 @@ function setLocalBridgeConnected(connected) {
         localBridgeConnected = connected;
         localBridgeGeneration++;
     }
+}
+const scopedObservationAdmissions = new WeakMap();
+function liveObservationAdmission(admission) {
+    return Boolean(admission?.port && nativePort === admission.port && localBridgeConnected &&
+        localBridgeGeneration === admission.generation && browserEnabled && hasCurrentBrowserControlConsent());
 }
 let nextLocalRequestId = 1;
 const pendingLocalRequests = new Map();
@@ -5556,6 +5563,236 @@ function normalizeScreenshotClip(clip) {
     }
     return { x, y, width, height };
 }
+const SENSITIVE_LINK_SEGMENT = /^(?:token|secret|credential|password|passwd|recover(?:y)?|reset(?:[-_]password)?|password[-_]reset|magic(?:[-_]?link)?|verify(?:[-_]email)?|verification|invite|invites|invitation|invitations|oauth|callback|auth|activation|activate|confirm|login|signin)$/iu;
+function parsedObservedLink(raw, base) {
+    if (typeof raw !== "string" || !raw.trim() || raw.length > 4_000)
+        return null;
+    try {
+        return base ? new URL(raw, base) : new URL(raw);
+    }
+    catch {
+        return null;
+    }
+}
+function observedLinkDestination(raw, base) {
+    const parsed = parsedObservedLink(raw, base);
+    if (!parsed)
+        return { status: "unavailable" };
+    if (!["http:", "https:"].includes(parsed.protocol))
+        return { status: "unsupported" };
+    try {
+        const exact = parsed.href;
+        // Bulk discovery is not permission to expose arbitrary query/fragment
+        // data (signed/magic links sometimes use unrecognizable parameter names).
+        parsed.username = "";
+        parsed.password = "";
+        parsed.search = "";
+        parsed.hash = "";
+        const decodedPath = decodeURIComponent(parsed.pathname);
+        const segments = decodedPath.split("/").filter(Boolean);
+        if (segments.some(segment => SENSITIVE_LINK_SEGMENT.test(segment) ||
+            /^(?:magic[-_]?link|invitation|invite|reset[-_]?token|recovery[-_]?code)[-_][a-z0-9%_.-]{1,}$/iu.test(segment)) ||
+            /[^\s/]+@[^\s/]+\.[^\s/]+/u.test(decodedPath))
+            parsed.pathname = "/[REDACTED]";
+        const protectedUrl = redactSensitiveSnapshotText(parsed.href).value;
+        if (typeof protectedUrl !== "string" || !protectedUrl)
+            return { status: "unavailable" };
+        return protectedUrl === exact ? { status: "exact", url: exact } : { status: "redacted", urlPreview: protectedUrl };
+    }
+    catch {
+        return { status: "unsupported" };
+    }
+}
+// If a label itself contains a displayed credential from its href, prevent
+// exact secret tokens (including short values) leaking through label output.
+function observedLinkLabel(rawName, rawHref, base) {
+    let label = String(rawName || "").slice(0, 1_000).replace(/https?:\/\/[^\s<>"']+/giu, candidate => {
+        const safe = observedLinkDestination(candidate);
+        return safe.url ?? safe.urlPreview ?? "[REDACTED LINK]";
+    }).replace(/\b(?:magic[-_ ]?link|invite|invitation|reset|recovery|verification|activation|access|auth)[-_ ]?(?:code|token|key|secret)\s*[:=]\s*[a-z0-9_.%+\/=-]{1,}/giu, match => `${match.slice(0, match.search(/[:=]/u) + 1)} [REDACTED]`);
+    const parsed = parsedObservedLink(rawHref, base);
+    if (!parsed || !["http:", "https:"].includes(parsed.protocol))
+        return label;
+    try {
+        const segments = decodeURIComponent(parsed.pathname).split("/").filter(Boolean);
+        const firstSecret = segments.findIndex(segment => SENSITIVE_LINK_SEGMENT.test(segment));
+        const hash = decodeURIComponent(parsed.hash.slice(1));
+        const inlinePathSecrets = segments.flatMap(segment => {
+            const match = /^(?:magic[-_]?link|invitation|invite|reset[-_]?token|recovery[-_]?code)[-_]([a-z0-9%_.-]{1,})$/iu.exec(segment);
+            return match?.[1] ? [match[1]] : [];
+        });
+        const secrets = new Set([decodeURIComponent(parsed.username), decodeURIComponent(parsed.password),
+            ...parsed.searchParams.values(), ...hash.split(/[&=/?#]/u), ...inlinePathSecrets,
+            ...(firstSecret >= 0 ? segments.slice(firstSecret + 1) : [])]);
+        for (const secret of secrets) {
+            if (!secret.length || secret.length > 1_000)
+                continue;
+            for (const variant of [secret, encodeURIComponent(secret)]) {
+                if (variant.length < 3) {
+                    // Redact short known credential values within a label as well as
+                    // entire-label matches. If a value is embedded ambiguously in a
+                    // word, suppress that label instead of leaking or guessing.
+                    const parts = label.split("[REDACTED]");
+                    const word = /[\p{L}\p{N}_]/u;
+                    for (const part of parts) {
+                        let offset = 0, found;
+                        while ((found = part.indexOf(variant, offset)) >= 0) {
+                            if (word.test(part[found - 1] || "") || word.test(part[found + variant.length] || ""))
+                                return "[REDACTED LABEL]";
+                            offset = found + variant.length;
+                        }
+                    }
+                    label = parts.map(part => part.split(variant).join("[REDACTED]")).join("[REDACTED]");
+                }
+                else
+                    label = label.split(variant).join("[REDACTED]");
+            }
+        }
+    }
+    catch { /* Nondecodable URL already yields an unavailable destination. */ }
+    return label.slice(0, 1_000);
+}
+async function browserLinks({ tabId, query, scope = "document", maxLinks = 20 }, admission) {
+    if (!Number.isSafeInteger(tabId) || tabId < 1 || !Number.isSafeInteger(maxLinks) || maxLinks < 1 || maxLinks > 50 ||
+        (query != null && (typeof query !== "string" || !query.trim() || query.length > 1_000)) ||
+        !["document", "viewport"].includes(scope) || !liveObservationAdmission(admission))
+        throw new Error("links requires exact tab, bounded query/limit and live Browser admission");
+    const tab = await chooseTab(tabId);
+    const generation = currentDocumentGeneration(tabId);
+    const started = Date.now(), deadline = started + 20_000;
+    const validate = (snapshotId) => {
+        if (!liveObservationAdmission(admission) || currentDocumentGeneration(tabId) !== generation ||
+            (snapshotId && refStates.get(tabId)?.snapshotId !== snapshotId))
+            throw new Error("Observed link document or Browser connection changed");
+    };
+    validate();
+    const fresh = await browserSnapshot({ tabId, mode: "interactive", roles: ["link"], scope, maxNodes: maxLinks,
+        ...(query ? { query } : {}), sensitiveText: "redact", output: "structured" });
+    validate();
+    if (fresh.tab?.id !== tabId)
+        throw new Error("Link snapshot returned a different tab");
+    if (fresh.restricted)
+        return {
+            linksVersion: LINK_EXTRACTION_VERSION, tabId, restricted: true, reason: fresh.reason || "restricted_page", links: [],
+        };
+    const snapshotId = fresh.snapshot?.id;
+    if (fresh.pageKind !== "web" || !snapshotId || fresh.snapshot?.documentGeneration !== generation ||
+        !Array.isArray(fresh.elements))
+        throw new Error("A current web link snapshot is unavailable");
+    validate(snapshotId);
+    const mainFrameId = cdpObject(fresh.snapshot)?.mainFrameId;
+    const state = refStates.get(tabId);
+    const originals = new Map((fresh.elements || []).filter((element) => element.role === "link" && element.ref)
+        .map(element => [element.ref, { ...state.refs.get(element.ref) }]));
+    const rows = [];
+    const baseByFrame = new Map();
+    const nativeBaseFor = async (target) => {
+        const key = `${target.sessionId || "root"}:${target.frameId}`;
+        if (baseByFrame.has(key))
+            return baseByFrame.get(key) ?? undefined;
+        validate(snapshotId);
+        const session = target.sessionId ?? null;
+        const tree = await send(tabId, "Page.getFrameTree", {}, session);
+        validate(snapshotId);
+        let base;
+        const exactFrame = flattenFrameTree(tree?.frameTree, { sessionId: session, targetId: null, isOopif: Boolean(session) })
+            .find(frame => frame.id === target.frameId);
+        if (exactFrame && tree?.frameTree?.frame?.id === target.frameId) {
+            const document = await send(tabId, "DOM.getDocument", { depth: 0 }, session);
+            validate(snapshotId);
+            if (document?.root?.documentURL === exactFrame.url)
+                base = document.root.baseURL;
+        }
+        else if (exactFrame) {
+            // A same-process subordinate frame can expose its own contentDocument
+            // through the actual frame-owner node, without inspecting arbitrary DOM.
+            const owner = await send(tabId, "DOM.getFrameOwner", { frameId: target.frameId }, session);
+            validate(snapshotId);
+            if (Number.isSafeInteger(owner?.backendNodeId)) {
+                const described = await send(tabId, "DOM.describeNode", { backendNodeId: owner.backendNodeId, depth: 1 }, session);
+                validate(snapshotId);
+                if (described?.node?.frameId === target.frameId && described.node.contentDocument?.documentURL === exactFrame.url)
+                    base = described.node.contentDocument.baseURL;
+            }
+        }
+        const parsed = parsedObservedLink(base);
+        const safeBase = parsed && ["http:", "https:"].includes(parsed.protocol) ? parsed.href : null;
+        baseByFrame.set(key, safeBase);
+        return safeBase ?? undefined;
+    };
+    let budgetReached = false;
+    for (const element of fresh.elements) {
+        if (element.role !== "link" || !element.ref)
+            continue;
+        if (Date.now() >= deadline) {
+            budgetReached = true;
+            break;
+        }
+        const ref = element.ref;
+        const original = originals.get(ref);
+        let row = { ref, name: observedLinkLabel(element.name),
+            ...(typeof element.frameId === "string" && element.frameId !== mainFrameId ? { frameId: element.frameId } : {}),
+            status: "unavailable" };
+        try {
+            validate(snapshotId);
+            const target = lookupRef(tabId, ref);
+            if (!original || !sameFormTarget(original, target) || target.role !== "link")
+                throw new Error("Observed link target changed");
+            const native = await send(tabId, "DOM.describeNode", { backendNodeId: target.backendNodeId, depth: 0 }, target.sessionId);
+            validate(snapshotId);
+            if (!sameFormTarget(original, lookupRef(tabId, ref)))
+                throw new Error("Observed link target changed");
+            const node = native?.node;
+            const attributes = node?.attributes;
+            if (node?.backendNodeId === target.backendNodeId && ["A", "AREA"].includes(String(node?.nodeName || "").toUpperCase()) &&
+                Array.isArray(attributes) && attributes.length % 2 === 0) {
+                const hrefIndex = attributes.findIndex((value, index) => index % 2 === 0 && value === "href");
+                if (hrefIndex >= 0) {
+                    const raw = attributes[hrefIndex + 1];
+                    let base;
+                    if (typeof raw === "string" && !parsedObservedLink(raw))
+                        base = await nativeBaseFor(target);
+                    validate(snapshotId);
+                    row = { ...row, name: observedLinkLabel(element.name, raw, base), ...observedLinkDestination(raw, base) };
+                }
+            }
+        }
+        catch {
+            // Context drift must discard the collection; missing native anchors or
+            // unproven relative bases yield only the observed label/ref.
+            validate(snapshotId);
+        }
+        rows.push(row);
+    }
+    validate(snapshotId);
+    const finalTab = await workerTabs().get(tabId);
+    validate(snapshotId);
+    if (finalTab.id !== tabId || finalTab.url !== tab.url || finalTab.pendingUrl || !classifyBrowserPage(finalTab).debuggerSupported)
+        throw new Error("Observed link tab navigated during extraction");
+    const beforeMutation = snapshotStateById(tabId, snapshotId)?.mutationCounter;
+    const afterMutation = await domMutationCounter(tabId).catch(() => null);
+    validate(snapshotId);
+    const pageChangedDuringExtraction = beforeMutation == null || afterMutation == null || beforeMutation !== afterMutation;
+    // The existing mutation tracker observes the root document only. Child
+    // destinations remain at-time reads, not proven fresh action references.
+    const frameFreshnessUnverified = rows.some(row => {
+        const frame = fresh.elements?.find(element => element.ref === row.ref)?.frameId;
+        return typeof mainFrameId !== "string" || typeof frame !== "string" || frame !== mainFrameId;
+    });
+    const freshSnapshotRequired = pageChangedDuringExtraction || frameFreshnessUnverified;
+    if (freshSnapshotRequired && refStates.get(tabId)?.snapshotId === snapshotId)
+        refStates.delete(tabId);
+    const safeSource = observedLinkDestination(tab.url);
+    return {
+        linksVersion: LINK_EXTRACTION_VERSION, tabId, sourceSnapshotId: snapshotId, documentGeneration: generation,
+        sourceUrl: safeSource.url ?? safeSource.urlPreview, ...(typeof mainFrameId === "string" ? { mainFrameId } : {}), scope,
+        returned: rows.length, observed: fresh.refCount, truncated: Boolean(fresh.truncated || budgetReached), pageChangedDuringExtraction, frameFreshnessUnverified,
+        // At-time destinations remain useful, but neither changed pages nor
+        // child frames with unverified freshness offer current action refs.
+        refContextValid: !freshSnapshotRequired, freshSnapshotRequired,
+        links: rows, elapsedMs: Date.now() - started,
+    };
+}
 function screenshotAnnotationRect(ref, x, y) {
     const width = Math.max(34, Math.min(96, 12 + String(ref || "").length * 8));
     const height = 18;
@@ -6444,7 +6681,7 @@ function normalizeActionAfter(after, tabId, actionName = "action") {
     }
     const waitFor = payload.waitFor == null ? null : String(payload.waitFor);
     const snapshot = payload.snapshot == null ? null : String(payload.snapshot);
-    if (waitFor && !new Set(["dom_stable", "network_idle", "semantic_ready"]).has(waitFor)) {
+    if (waitFor && !new Set(["dom_stable", "network_idle", "semantic_ready", "text"]).has(waitFor)) {
         throw new Error(`Unsupported ${actionName} after.waitFor: ${waitFor}`);
     }
     if (snapshot && !new Set(["delta", "full"]).has(snapshot)) {
@@ -6452,6 +6689,16 @@ function normalizeActionAfter(after, tabId, actionName = "action") {
     }
     if (!waitFor && !snapshot)
         throw new Error(`${actionName} after requires waitFor and/or snapshot`);
+    const waitText = payload.waitText;
+    const textAdmission = waitFor === "text" ? scopedObservationAdmissions.get(payload) : undefined;
+    if (waitFor === "text") {
+        if (typeof waitText !== "string" || !waitText.trim() || waitText.length > 1_000)
+            throw new Error("after.text must be nonblank literal text of at most 1000 characters");
+        if (!liveObservationAdmission(textAdmission))
+            throw new Error("Exact Browser connection unavailable before text-conditioned action");
+    }
+    else if (waitText != null)
+        throw new Error("after.text requires wait_for=text");
     const quietMs = Math.max(100, Math.min(Number(payload.quietMs) || 500, 5_000));
     const timeoutMs = Math.max(100, Math.min(Number(payload.timeoutMs) || 10_000, 60_000));
     const baseSnapshotId = refStates.get(tabId)?.snapshotId || null;
@@ -6509,7 +6756,9 @@ function normalizeActionAfter(after, tabId, actionName = "action") {
             throw new Error(`${actionName} after.snapshot=delta projection must match the current snapshot projection exactly`);
         }
     }
-    return { waitFor, snapshot, quietMs, timeoutMs, baseSnapshotId, baseSnapshot, projection };
+    return { waitFor, waitText: typeof waitText === "string" ? waitText : null, textAdmission,
+        textDocumentGeneration: waitFor === "text" ? currentDocumentGeneration(tabId) : null,
+        snapshot, quietMs, timeoutMs, baseSnapshotId, baseSnapshot, projection };
 }
 function snapshotArgsFromBase(baseSnapshot, { delta = false, projection = {} } = {}) {
     const filters = baseSnapshot?.filters || {};
@@ -6541,7 +6790,13 @@ async function runActionAfter(tabId, config) {
     }
     const result = { ok: true, wait: null, snapshot: null };
     try {
-        if (config.waitFor === "dom_stable") {
+        if (config.waitFor === "text") {
+            if (!config.waitText || !config.textDocumentGeneration || !liveObservationAdmission(config.textAdmission))
+                throw new Error("Exact text observation context unavailable");
+            result.wait = await browserWait({ tabId, text: config.waitText, timeoutMs: config.timeoutMs,
+                textDocument: true, expectedDocumentGeneration: config.textDocumentGeneration }, config.textAdmission);
+        }
+        else if (config.waitFor === "dom_stable") {
             const waitRequest = {
                 tabId,
                 domStable: true,
@@ -6585,6 +6840,9 @@ async function runActionAfter(tabId, config) {
         };
     }
     try {
+        if (config.waitFor === "text" && config.snapshot &&
+            (!liveObservationAdmission(config.textAdmission) || currentDocumentGeneration(tabId) !== config.textDocumentGeneration))
+            throw new Error("Document or connection changed after the matched text");
         if (config.snapshot === "delta") {
             result.snapshot = await browserSnapshot({
                 tabId,
@@ -6596,6 +6854,13 @@ async function runActionAfter(tabId, config) {
                 tabId,
                 ...snapshotArgsFromBase(config.baseSnapshot, { projection: config.projection }),
             });
+        }
+        if (config.waitFor === "text" && result.snapshot &&
+            (!liveObservationAdmission(config.textAdmission) || result.snapshot.tab?.id !== tabId ||
+                result.snapshot.restricted || result.snapshot.delta?.reset || result.snapshot.snapshot?.documentGeneration !== config.textDocumentGeneration ||
+                currentDocumentGeneration(tabId) !== config.textDocumentGeneration)) {
+            result.snapshot = null;
+            throw new Error("Exact document snapshot unavailable after matched text");
         }
     }
     catch (error) {
@@ -7500,6 +7765,7 @@ async function browserSelect({ tabId, ref, option, agentName, after }, guard) {
             frameId,
             sessionScope: sessionId ? "child" : "root",
             ...outcome,
+            ...(afterConfig?.waitFor === "text" ? { actionDispatched: true, primaryActionSucceeded: true, outcomeUncertain: false } : {}),
             compoundActionVersion: COMPOUND_ACTION_VERSION,
             after: afterResult,
             ...refContext,
@@ -7989,11 +8255,26 @@ async function browserCheck({ tabId, ref, checked = true, agentName, after }, gu
         ...refContext,
     };
 }
-async function browserWait({ tabId, milliseconds, text, urlContains, refVisible, refHidden, refExists, refEnabled, networkResponse, networkIdle = false, domStable = false, semanticReady, snapshotChanged, quietMs = 500, timeoutMs = 10_000, } = {}) {
+async function browserWait({ tabId, milliseconds, text, textDocument = false, expectedDocumentGeneration, urlContains, refVisible, refHidden, refExists, refEnabled, networkResponse, networkIdle = false, domStable = false, semanticReady, snapshotChanged, quietMs = 500, timeoutMs = 10_000, } = {}, admission) {
+    if (textDocument && (typeof text !== "string" || !text.trim() || text.length > 1_000 ||
+        !Number.isSafeInteger(tabId) || !liveObservationAdmission(admission)))
+        throw new Error("Document text wait requires an exact tab, bounded nonblank text and live admission");
+    if (expectedDocumentGeneration != null && (!textDocument || !Number.isSafeInteger(expectedDocumentGeneration) || expectedDocumentGeneration < 1))
+        throw new Error("Invalid expected document generation for text wait");
     const tab = await chooseTab(tabId);
     if (typeof tab.id !== "number" || !Number.isSafeInteger(tab.id) || tab.id < 1) {
         throw new Error("Wait requires a valid Chrome tab id");
     }
+    const textGeneration = textDocument ? expectedDocumentGeneration ?? currentDocumentGeneration(tab.id) : null;
+    const assertTextDocument = (current) => {
+        if (!textDocument)
+            return;
+        if (!liveObservationAdmission(admission) || current.id !== tab.id || current.url !== tab.url ||
+            currentDocumentGeneration(tab.id) !== textGeneration || !classifyBrowserPage(current).debuggerSupported ||
+            current.status === "loading" || current.pendingUrl)
+            throw new Error("Text wait stopped: exact document or connection changed");
+    };
+    assertTextDocument(tab);
     const requested = [
         milliseconds != null,
         Boolean(text),
@@ -8079,12 +8360,16 @@ async function browserWait({ tabId, milliseconds, text, urlContains, refVisible,
                 return { waitVersion: WAIT_VERSION, tabId: tab.id, matched: "url", url: redactTabUrl(current.url) };
             }
             if (text) {
+                assertTextDocument(current);
                 const evaluated = await send(tab.id, "Runtime.evaluate", {
                     expression: `Boolean(document.body && document.body.innerText.includes(${JSON.stringify(String(text))}))`,
                     returnByValue: true,
                 });
+                if (textDocument)
+                    assertTextDocument(await workerTabs().get(tab.id));
                 if (evaluated?.result?.value === true) {
-                    return { waitVersion: WAIT_VERSION, tabId: tab.id, matched: "text", text: String(text) };
+                    return { waitVersion: WAIT_VERSION, tabId: tab.id, matched: "text",
+                        ...(textDocument ? { sameDocument: true, documentGeneration: textGeneration, textMatched: true } : { text: String(text) }) };
                 }
             }
             if (smartRef) {
@@ -8255,6 +8540,7 @@ async function browserFill({ tabId, ref, value, submit, agentName, after }, guar
     });
     return {
         inputVersion: INPUT_VERSION,
+        ...(afterConfig?.waitFor === "text" ? { actionDispatched: true, primaryActionSucceeded: true, outcomeUncertain: false } : {}),
         tabId: tab.id,
         ref,
         point,
@@ -8719,6 +9005,7 @@ async function browserPress({ tabId, key, ref, agentName, after }) {
         : refContextMetadata(tab.id, { validReason: afterResult?.snapshot ? "compound_snapshot_created" : "current_snapshot" });
     return {
         inputVersion: INPUT_VERSION,
+        ...(afterConfig?.waitFor === "text" ? { actionDispatched: true, primaryActionSucceeded: true, outcomeUncertain: false } : {}),
         tabId: tab.id,
         key: chord.key,
         modifiers: chord.modifiers,
@@ -8784,6 +9071,7 @@ async function browserTypeText({ tabId, ref, text, delayMs = 0, submit, agentNam
         });
         return {
             inputVersion: INPUT_VERSION,
+            ...(afterConfig?.waitFor === "text" ? { actionDispatched: true, primaryActionSucceeded: true, outcomeUncertain: false } : {}),
             tabId: tab.id,
             ref,
             mode: sequential ? "key_events" : "insert_text",
@@ -9092,6 +9380,7 @@ async function browserCreateTab({ url = "chrome://newtab/", active = false } = {
     const policy = classifyBrowserPage(updated);
     return {
         id: updated.id,
+        documentGeneration: currentDocumentGeneration(updated.id),
         windowId: updated.windowId,
         title: updated.title,
         url: redactTabUrl(updated.url),
@@ -9174,6 +9463,7 @@ async function browserHistoryNavigate({ tabId, direction } = {}) {
         navigationVersion: NAVIGATION_VERSION,
         navigationMethod,
         id: updated.id,
+        documentGeneration: currentDocumentGeneration(updated.id),
         windowId: updated.windowId,
         title: updated.title,
         url: redactTabUrl(updated.url),
@@ -9201,6 +9491,7 @@ async function browserReload({ tabId, ignoreCache = false } = {}) {
         return {
             navigationVersion: NAVIGATION_VERSION,
             id: updated.id,
+            documentGeneration: currentDocumentGeneration(updated.id),
             windowId: updated.windowId,
             title: updated.title,
             url: redactTabUrl(updated.url),
@@ -9235,6 +9526,7 @@ async function browserNavigate({ tabId, url, ignoreCache = false }) {
         return {
             navigationVersion: NAVIGATION_VERSION,
             id: updated.id,
+            documentGeneration: currentDocumentGeneration(updated.id),
             windowId: updated.windowId,
             title: updated.title,
             url: redactTabUrl(updated.url),
@@ -9478,6 +9770,7 @@ async function browserOpen({ tabId, url }) {
     return {
         navigationVersion: NAVIGATION_VERSION,
         id: updated.id,
+        documentGeneration: currentDocumentGeneration(updated.id),
         windowId: updated.windowId,
         title: updated.title,
         url: redactTabUrl(updated.url),
@@ -9767,6 +10060,7 @@ const COMMANDS = {
     emulate: browserEmulate,
     "emulation.clear": browserClearEmulation,
     snapshot: browserSnapshot,
+    links: browserLinks,
     "pdf.data": browserPdfData,
     screenshot: browserScreenshot,
     find: browserFind,
@@ -9823,7 +10117,7 @@ const COMMANDS = {
 };
 // These handlers resolve the current tab when no explicit tab id is supplied.
 const DEFAULT_TAB_LEASE_METHODS = new Set([
-    "history.back", "history.forward", "reload", "open", "navigate", "emulate", "emulation.clear", "snapshot",
+    "history.back", "history.forward", "reload", "open", "navigate", "emulate", "emulation.clear", "snapshot", "links",
     "pdf.data", "screenshot", "find", "reacquire", "click", "tap", "swipe", "double_click", "drag", "hover", "scroll",
     "scroll_into_view", "ref_info", "select", "check", "range_set", "wait", "fill", "form_fill", "press", "type_text", "eval",
     "observe.start", "observe.stop", "console.read", "network.read", "dialog", "close", "upload",
@@ -9836,11 +10130,13 @@ async function handleCommand(message, sourcePort = nativePort) {
         return;
     const admittedGeneration = localBridgeGeneration;
     const admittedConnected = localBridgeConnected;
+    const scopedText = cdpObject(message.args?.after)?.waitFor === "text" || (message.method === "wait" && message.args?.textDocument === true);
+    const scopedLinks = message.method === "links";
     await ensureBrowserEnabledLoaded();
-    if (message.method === "form_fill" && (!sourcePort || sourcePort !== nativePort || !admittedConnected ||
+    if ((message.method === "form_fill" || scopedText || scopedLinks) && (!sourcePort || sourcePort !== nativePort || !admittedConnected ||
         !localBridgeConnected || admittedGeneration !== localBridgeGeneration)) {
         postNativeResponseForPort(sourcePort, { type: "response", id: message.id, ok: false,
-            error: { message: "The admitted Browser connection is no longer available; no form action was taken." } });
+            error: { message: "The admitted Browser connection is no longer available; no action was taken." } });
         return;
     }
     const consentAccepted = hasCurrentBrowserControlConsent();
@@ -9874,8 +10170,11 @@ async function handleCommand(message, sourcePort = nativePort) {
         let args = message.args || {};
         let tabId = args.tabId;
         const method = message.method || "";
-        if (method === "form_fill" && (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 1))
-            throw new Error("form_fill requires the exact observed tab ID");
+        if ((method === "form_fill" || scopedText || scopedLinks) && (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 1))
+            throw new Error("This operation requires the exact observed tab ID");
+        const admission = { port: sourcePort, generation: admittedGeneration };
+        if (scopedText && args.after && typeof args.after === "object" && !Array.isArray(args.after))
+            scopedObservationAdmissions.set(args.after, admission);
         const defaultLease = DEFAULT_TAB_LEASE_METHODS.has(method) && !(method === "wait" && args.milliseconds != null);
         const needsLease = defaultLease || ["continuation.deliver", "chat_bridge.deliver", "chat_bridge.read_final",
             "chat_bridge.model", "chat_bridge.stage_new", "chat_bridge.recent", "chat_bridge.live"].includes(method);
@@ -9887,7 +10186,7 @@ async function handleCommand(message, sourcePort = nativePort) {
             leasedTabId = tabId;
             beginTabOperation(tabId);
         }
-        const result = await Reflect.apply(handler, undefined, method === "form_fill" ? [args, { port: sourcePort, generation: admittedGeneration }] : [args]);
+        const result = await Reflect.apply(handler, undefined, method === "form_fill" || scopedLinks || (method === "wait" && scopedText) ? [args, admission] : [args]);
         postSuccessfulResponse(message.id, result, sourcePort);
         if (message.method === "self.reload") {
             setTimeout(() => workerRuntime().reload(), SELF_RELOAD_DELAY_MS);

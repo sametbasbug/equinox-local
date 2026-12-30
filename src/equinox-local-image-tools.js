@@ -194,7 +194,7 @@ async function isManagedDesktopImage(candidate, root, fsImpl) {
     if (!DESKTOP_CAPTURE_DIRECTORY_PATTERN.test(parts[0] ?? ""))
         return false;
     if (!((parts.length === 2 && parts[1] === "screenshot.png") ||
-        (parts.length === 3 && parts[1] === "frames" && /^(?:keep-\d{4}|contact)\.png$/u.test(parts[2] ?? ""))))
+        (parts.length === 3 && parts[1] === "frames" && /^(?:keep-\d{4}|contact|window)\.png$/u.test(parts[2] ?? ""))))
         return false;
     await assertDesktopScreenshotRoot(root);
     const capture = path.join(root, parts[0]);

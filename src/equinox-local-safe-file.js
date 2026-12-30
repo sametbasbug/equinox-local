@@ -57,7 +57,7 @@ function validateBounds(minBytes, maxBytes) {
         throw new Error("Safe file maximum byte bound must be a positive integer not smaller than the minimum.");
     }
 }
-export async function readBoundedNormalFile(filePath, { fsImpl = fs, platform = process.platform, minBytes = 0, maxBytes, encoding = null, label = "File", requireSingleLink = false, requireStable = false, } = {}) {
+export async function readBoundedNormalFile(filePath, { fsImpl = fs, platform = process.platform, minBytes = 0, maxBytes, encoding = null, label = "File", requireSingleLink = false, requireStable = false, expectedStat, } = {}) {
     if (typeof filePath !== "string" || !filePath) {
         throw new Error(`${label} path must be non-empty text.`);
     }
@@ -100,6 +100,9 @@ export async function readBoundedNormalFile(filePath, { fsImpl = fs, platform = 
         }
         if (expectedIdentity && (stat.dev !== expectedIdentity.dev || stat.ino !== expectedIdentity.ino)) {
             throw safeFileError(`${label} changed while it was being opened.`, SAFE_FILE_ERROR_CODES.notNormal);
+        }
+        if (expectedStat && !sameStableFile(expectedStat, stat)) {
+            throw safeFileError('File changed from the guarded snapshot before reading.', SAFE_FILE_ERROR_CODES.notNormal);
         }
         if (stat.size < minBytes) {
             throw safeFileError(`${label} is smaller than the allowed minimum.`, SAFE_FILE_ERROR_CODES.tooSmall);
@@ -211,6 +214,7 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
             label,
             requireSingleLink: Boolean(replacementGuard),
             requireStable: Boolean(replacementGuard),
+            ...(replacementGuard ? { expectedStat: replacementGuard.stat } : {}),
         });
         assertReplacementIdentity(current.stat);
         previousSha256 = createHash("sha256").update(current.data).digest("hex");
@@ -293,7 +297,7 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
                     throw new Error(`${label} temporary file was not prepared.`);
                 await replacementGuard.validateMetadata(temporaryPath, preparedStat);
                 const prepared = await readBoundedNormalFile(temporaryPath, {
-                    fsImpl, maxBytes, label, requireSingleLink: true, requireStable: true,
+                    fsImpl, maxBytes, label, requireSingleLink: true, requireStable: true, expectedStat: preparedStat,
                 });
                 if (!sameStableFile(preparedStat, prepared.stat) ||
                     createHash("sha256").update(prepared.data).digest("hex") !== createHash("sha256").update(content, "utf8").digest("hex")) {
@@ -306,6 +310,7 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
                 label,
                 requireSingleLink: Boolean(replacementGuard),
                 requireStable: Boolean(replacementGuard),
+                ...(replacementGuard ? { expectedStat: replacementGuard.stat } : {}),
             });
             assertReplacementIdentity(current.stat);
             const currentSha256 = createHash("sha256").update(current.data).digest("hex");
@@ -333,7 +338,7 @@ export async function writeBoundedUtf8File(filePath, { content, expectedSha256, 
                 }
                 await replacementGuard.validateMetadata(filePath, published);
                 const observed = await readBoundedNormalFile(filePath, {
-                    fsImpl, maxBytes, label, requireSingleLink: true, requireStable: true,
+                    fsImpl, maxBytes, label, requireSingleLink: true, requireStable: true, expectedStat: published,
                 });
                 if (!sameStableFile(published, observed.stat) ||
                     createHash("sha256").update(observed.data).digest("hex") !== createHash("sha256").update(content, "utf8").digest("hex")) {

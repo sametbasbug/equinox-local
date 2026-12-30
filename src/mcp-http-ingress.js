@@ -78,7 +78,7 @@ function sdkTransportReason(error) {
         return "unsupported_media_type";
     return "sdk_error";
 }
-export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
+export async function startMcpHttpIngress(createMcp, token, onTransportIssue, onTiming) {
     if (!/^[a-f0-9]{64}$/u.test(token))
         throw new Error("Invalid private tunnel token.");
     const key = Buffer.from(token);
@@ -118,6 +118,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
         // the tunnel. Record only anomalous authenticated POST outcomes, once,
         // without payloads, identities, or introducing a retry/restart policy.
         const started = performance.now();
+        let sdkCreationMs = 0, bodyMs = 0, transportConnectMs = 0, dispatchStarted = null;
         let phase = "validation", reported = false;
         let reason;
         const report = (status) => {
@@ -131,8 +132,18 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
             }
             catch { /* Diagnostics do not affect delivery. */ }
         };
-        res.once("finish", () => { if (res.statusCode >= 400)
-            report("http_error"); });
+        res.once("finish", () => {
+            if (res.statusCode >= 400)
+                report("http_error");
+            if (!closed && dispatchStarted !== null && res.statusCode >= 200 && res.statusCode < 300) {
+                const finished = performance.now();
+                try {
+                    onTiming?.({ sdkCreationMs, bodyMs, transportConnectMs,
+                        dispatchToFinishMs: Math.max(0, finished - dispatchStarted), totalMs: Math.max(0, finished - started) });
+                }
+                catch { /* Timing does not affect response delivery. */ }
+            }
+        });
         res.once("close", () => { if (!res.writableFinished)
             report("peer_disconnected"); });
         if (req.headersDistinct["x-request-id"] && !oneHeader(req, "x-request-id")) {
@@ -153,7 +164,9 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
             fail(res, 503, "MCP concurrent request capacity reached.");
             return;
         }
+        const sdkStarted = performance.now();
         const server = createMcp();
+        sdkCreationMs = Math.max(0, performance.now() - sdkStarted);
         let transport;
         let closing;
         let resolveDisconnected = () => { };
@@ -174,6 +187,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
         try {
             phase = "body";
             let body;
+            const bodyStarted = performance.now();
             try {
                 body = await readBody(req);
             }
@@ -182,6 +196,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
                 fail(res, 400, "Invalid or oversized MCP request.");
                 return;
             }
+            bodyMs = Math.max(0, performance.now() - bodyStarted);
             // The official tunnel's Go SDK 1.7 tries the 2026-07-28
             // server/discover handshake before falling back to 2025-11-25.
             // Keep the SDK's rejection intact, but identify only this known
@@ -191,6 +206,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
             const legacyDiscovery = oneHeader(req, "mcp-protocol-version") === "2026-07-28" &&
                 discovery?.jsonrpc === "2.0" && discovery.method === "server/discover" &&
                 (typeof discovery.id === "string" || typeof discovery.id === "number");
+            const transportStarted = performance.now();
             transport = new StreamableHTTPServerTransport({
                 enableJsonResponse: true,
             });
@@ -203,6 +219,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
                     reason = "legacy_discovery_probe";
             };
             await server.connect(transport);
+            transportConnectMs = Math.max(0, performance.now() - transportStarted);
             if (closing || closed || res.destroyed) {
                 await server.close().catch(() => { });
                 return;
@@ -211,6 +228,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue) {
             // disconnect. Race it with our explicit close, not a wall-clock tool
             // deadline that would interrupt legitimate long-running operations.
             phase = "dispatch";
+            dispatchStarted = performance.now();
             await Promise.race([transport.handleRequest(req, res, body), disconnected]);
         }
         finally {
