@@ -35,6 +35,10 @@ Every send is guarded by the exact task/browser/conversation identity. If sendin
 
 These behaviors depend on a connected [Equinox Browser](browser.md) and the corresponding controls being enabled in the selected Chrome profile. Telegram remote control can be turned off in Control Center without disabling outbound status notifications.
 
+## Outbound agent messages and files
+
+Successful sends verify the Telegram acknowledgement belongs to the paired private chat and include its message ID in the explicit `detail:"receipt"` view (the model-facing default). Machine CLI/internal calls retain their legacy text response by default. For lengthy messages, each acknowledged chunk is tracked separately. If delivery becomes uncertain, the receipt reports confirmed message IDs, the uncertain chunk number and the number of unattempted chunks; it does not retry the uncertain chunk or send the remaining chunks. A file with an unconfirmed acknowledgement is likewise marked uncertain. Verify before deciding whether another send is appropriate.
+
 ## Privacy & troubleshooting
 
 - The Telegram bot token, pairing identity and inbound queue remain in **local private application state**. They are not repository configuration.

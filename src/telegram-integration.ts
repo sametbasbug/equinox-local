@@ -1075,6 +1075,22 @@ function validateTelegramCaption(value:unknown):string|null {
   return value;
 }
 
+type TelegramDeliveryReceipt={ok:false;sent:false;status:"partial"|"uncertain";messageCount:number;confirmed:number;confirmedMessageIds:number[];uncertainChunk:number;unattempted:number;error:string;next:string};
+function unconfirmedDelivery(message:string,messageCount:number,messageIds:number[],detail:string){
+  const confirmed=messageIds.length,uncertainChunk=confirmed+1;
+  const delivery:TelegramDeliveryReceipt={ok:false,sent:false,status:confirmed?"partial":"uncertain",messageCount,confirmed,
+    confirmedMessageIds:[...messageIds],uncertainChunk,unattempted:messageCount-uncertainChunk,error:detail.slice(0,500),
+    next:"Inspect the paired chat; do not repeat the complete send. Only send a known missing part after verifying delivery."};
+  return Object.assign(new Error(message+" "+JSON.stringify(delivery)+". "+detail),{code:"TELEGRAM_DELIVERY_UNCONFIRMED",delivery});
+}
+function telegramToolError(error:unknown,detail:"text"|"receipt"|undefined,errorResult:(error:unknown)=>unknown):unknown{
+  const failed=error as {code?:unknown;delivery?:unknown};
+  if(detail==="receipt"&&failed?.code==="TELEGRAM_DELIVERY_UNCONFIRMED"&&failed.delivery){
+    return {isError:true,content:[{type:"text",text:JSON.stringify(failed.delivery)}]};
+  }
+  return errorResult(error);
+}
+
 async function callTelegramMultipart({ botToken, telegramUserId, method, fieldName, data, fileName, mimeType, caption, fetchImpl = globalThis.fetch }:TelegramRuntimeOptions={}) {
   if (!["sendPhoto", "sendDocument"].includes(method) || !["photo", "document"].includes(fieldName)) throw new Error("Telegram multipart method is invalid.");
   if (typeof fetchImpl !== "function") throw new Error("Telegram HTTP client is unavailable.");
@@ -1092,16 +1108,21 @@ async function callTelegramMultipart({ botToken, telegramUserId, method, fieldNa
         method: "POST", body: form, redirect: "error", signal: controller.signal,
       });
     } catch {
-      throw new Error("Telegram file upload failed.");
+      throw unconfirmedDelivery("Telegram file upload outcome is unconfirmed:",1,[],"Connection did not return a verified receipt.");
     }
     let payload;
     try { payload = await response.json(); } catch {
-      if (!response?.ok) throw mapTelegramFailure(response?.status);
-      throw new Error("Telegram file upload returned an invalid response.");
+      if(!response?.ok&&typeof response?.status==="number"&&response.status>=400&&response.status<500)throw mapTelegramFailure(response.status);
+      throw unconfirmedDelivery("Telegram file upload outcome is unconfirmed:",1,[],"Invalid response body.");
     }
-    if (!response?.ok) throw mapTelegramFailure(response?.status, payload?.description);
-    if (payload?.ok !== true || !Number.isInteger(payload.result?.message_id)) throw new Error("Telegram file upload returned an unsuccessful response.");
-    return payload.result.message_id;
+    if(!response?.ok){
+      const failure=mapTelegramFailure(response?.status,payload?.description);
+      if(typeof response?.status==="number"&&response.status>=400&&response.status<500)throw failure;
+      throw unconfirmedDelivery("Telegram file upload outcome is unconfirmed:",1,[],failure.message);
+    }
+    if(payload?.ok!==true)throw unconfirmedDelivery("Telegram file upload outcome is unconfirmed:",1,[],"Unsuccessful acknowledgement.");
+    try{return confirmedTelegramMessageId(payload.result,telegramUserId);}
+    catch{throw unconfirmedDelivery("Telegram file upload outcome is unconfirmed:",1,[],"Missing exact paired-chat acknowledgement.");}
   } finally {
     clearTimeout(timer);
   }
@@ -1326,27 +1347,23 @@ function mapTelegramFailure(status:number|null|undefined,description:unknown=nul
   return new Error(detail ? `Telegram API request failed: ${detail}` : "Telegram API request failed.");
 }
 
-async function sendTelegramChunk({ botToken, telegramUserId, text, fetchImpl = globalThis.fetch }:TelegramRuntimeOptions={}) {
-  if (typeof fetchImpl !== "function") throw new Error("Telegram HTTP client is unavailable.");
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  timer.unref?.();
-  let response;
-  try {
-    response = await fetchImpl(`${TELEGRAM_API_BASE}/bot${botToken}/sendMessage`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: telegramUserId, text }),
-      redirect: "error",
-      signal: controller.signal,
-    });
-  } catch {
-    throw new Error("Telegram API connection failed.");
-  } finally {
-    clearTimeout(timer);
+// A successful HTTP status alone is not a Telegram delivery receipt.
+// Confirm the exact paired chat and positive native message ID; unknown
+// outcomes are never automatically retried, including in a multi-part send.
+function confirmedTelegramMessageId(result:TelegramBoundary,telegramUserId:string):number{
+  if(!Number.isSafeInteger(result?.message_id)||result.message_id<1||
+    String(result.chat?.id)!==String(telegramUserId))
+    throw new Error("Telegram did not return a confirmed message ID for the paired chat.");
+  return result.message_id;
+}
+async function sendTelegramChunk({botToken,telegramUserId,text,fetchImpl=globalThis.fetch}:TelegramRuntimeOptions={}):Promise<number>{
+  try{
+    const result=await callTelegramJson({botToken,method:"sendMessage",body:{chat_id:telegramUserId,text},fetchImpl});
+    return confirmedTelegramMessageId(result,telegramUserId);
+  }catch(error){
+    const detail=error instanceof Error?error.message:"Telegram send failed.";
+    throw new Error("Telegram delivery was not confirmed. Check the paired chat before another send. "+detail);
   }
-  if (!response?.ok) throw mapTelegramFailure(response?.status);
-  return true;
 }
 
 export async function sendTelegramMessage({
@@ -1359,10 +1376,15 @@ export async function sendTelegramMessage({
   const credential = await readTelegramCredentials({ credentialPath, fsImpl });
   if (!credential) throw new Error("Telegram is not connected in Equinox Local Control Center.");
   const chunks = splitMessage(text);
-  for (const chunk of chunks) {
-    await sendTelegramChunk({ ...credential, text: chunk, fetchImpl });
+  const messageIds:number[]=[];
+  for(const chunk of chunks){
+    try{messageIds.push(await sendTelegramChunk({...credential,text:chunk,fetchImpl}));}
+    catch(error){
+      throw unconfirmedDelivery("Telegram message delivery incomplete:",chunks.length,messageIds,
+        error instanceof Error?error.message:"Send did not return a confirmed receipt.");
+    }
   }
-  return Object.freeze({ sent: true, messageCount: chunks.length });
+  return Object.freeze({sent:true,messageCount:chunks.length,messageIds});
 }
 
 export async function syncTelegramBotCommands({
@@ -1453,8 +1475,9 @@ export function registerTelegramSendTool({
     "telegram_send_message",
     {
       description:
-        "Control Center'da bağlanmış Telegram botu üzerinden yalnız yapılandırılmış insana düz metin mesaj gönderir. Ajan hedef Telegram ID'sini seçemez veya değiştiremez; bot tokenı ve hedef kimliği MCP sonucuna ya da loglara döndürülmez. Uzun mesajlar Telegram sınırına uygun parçalara otomatik bölünür.",
+        "Control Center'da bağlanmış Telegram botu üzerinden yalnız yapılandırılmış insana düz metin mesaj gönderir. Ajan hedef Telegram ID'sini seçemez veya değiştiremez; bot tokenı ve hedef kimliği MCP sonucuna ya da loglara döndürülmez. Uzun mesajlar Telegram sınırına uygun parçalara otomatik bölünür. Her parça doğrulanmış messageId ile onaylanır; kısmi veya belirsiz teslimde tüm mesajı tekrar göndermeyin.",
       inputSchema: {
+        detail:z.enum(["text","receipt"]).default("text").describe("Receipt returns verified native message IDs; text retains the legacy acknowledgement."),
         message: z
           .string()
           .min(1)
@@ -1469,16 +1492,17 @@ export function registerTelegramSendTool({
         openWorldHint: true,
       },
     },
-    async ({message}:{message:string}) => {
+    async ({message,detail}:{message:string;detail?:"receipt"|"text"}) => {
       try {
         const result = await sendMessage({ message });
+        if(detail==="receipt")return textResult(JSON.stringify(result));
         return textResult(
           result.messageCount === 1
             ? "Telegram mesajı gönderildi."
             : `Telegram mesajı ${result.messageCount} parça halinde gönderildi.`,
         );
       } catch (error) {
-        return errorResult(error);
+        return telegramToolError(error,detail,errorResult);
       }
     },
     {
@@ -1491,8 +1515,9 @@ export function registerTelegramSendTool({
     "telegram_send_file",
     {
       description:
-        "Control Center'da eşleştirilmiş tek özel Telegram kullanıcısına bir local dosya veya fotoğraf gönderir. path mevcut Equinox Local file-export erişim politikasından geçer; symlink, protected credential/application-data path ve Selected Agent Access dışı dosyalar reddedilir. Hedef kullanıcı ajan tarafından değiştirilemez. auto modu PNG/JPEG/WebP ve 10 MiB altını fotoğraf, diğer desteklenen dosyaları document olarak gönderir; Bot API sınırı document için 50 MiB'dır.",
+        "Control Center'da eşleştirilmiş tek özel Telegram kullanıcısına bir local dosya veya fotoğraf gönderir. path mevcut Equinox Local file-export erişim politikasından geçer; symlink, protected credential/application-data path ve Selected Agent Access dışı dosyalar reddedilir. Hedef kullanıcı ajan tarafından değiştirilemez. auto modu PNG/JPEG/WebP ve 10 MiB altını fotoğraf, diğer desteklenen dosyaları document olarak gönderir; Bot API sınırı document için 50 MiB'dır. Belirsiz sonuçta tekrar göndermeden önce eşleştirilmiş sohbeti kontrol edin.",
       inputSchema: {
+        detail:z.enum(["text","receipt"]).default("text").describe("Receipt includes the verified native message ID and file metadata."),
         path: z.string().min(1).max(4096).describe("Telegram'a gönderilecek accessible absolute veya ~/ local file path"),
         caption: z.string().max(1024).optional().describe("İsteğe bağlı Telegram caption"),
         mode: z.enum(["auto", "photo", "document"]).default("auto").describe("auto fotoğraf uygunluğunu seçer; photo görsel doğrulaması yapar; document genel dosya gönderir"),
@@ -1505,13 +1530,14 @@ export function registerTelegramSendTool({
         openWorldHint: true,
       },
     },
-    async ({path:filePath,caption,mode}:{path:string;caption?:string;mode?:"auto"|"photo"|"document"}) => {
+    async ({path:filePath,caption,mode,detail}:{path:string;caption?:string;mode?:"auto"|"photo"|"document";detail?:"receipt"|"text"}) => {
       try {
         if (typeof resolveOutboundFile !== "function") throw new Error("Telegram file export policy is unavailable.");
         const result = await sendFile({ filePath, caption, mode, resolveFile: resolveOutboundFile });
+        if(detail==="receipt")return textResult(JSON.stringify(result));
         return textResult(`Telegram ${result.mode} gönderildi: ${result.fileName} (${result.bytes} bytes).`);
       } catch (error) {
-        return errorResult(error);
+        return telegramToolError(error,detail,errorResult);
       }
     },
     { projectAware: false, mutationScopes: ["telegram-send"] },
