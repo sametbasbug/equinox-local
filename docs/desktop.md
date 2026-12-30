@@ -145,15 +145,18 @@ rows, explicit visual combinations and class-filter queries retain geometry;
 actual requested UIA property values remain exact. This is a presentation, not
 a new source of input authority.
 
-Use top-level `presentation:"full"` when direct native output, coordinate
-evidence or detailed diagnostics are needed; Windows read operations also
-accept `arguments.view:"full"` for formatted native JSON. Full requests do not
-perform an extra observation. Canonical target/ownership checks and replay
-evidence are unchanged; unknown, malformed, failed or uncertain receipts
-remain prominent. The existing compound text budget applies to complete
-semantic lines when native JSON would otherwise be clipped; missing rows
-remain explicit and never establish absence. CLI and internal batch receipts
-retain their canonical representation.
+Top-level `presentation:"full"` suppresses the agent projection of the
+selected operation receipt; it does not select a different execution or
+expand a receipt already bounded by the operation. On macOS it retains
+native observation text and geometry. On Windows set `arguments.view:"full"`
+up front for native formatted JSON and bounded raw follow-up data, including
+when a supported action requests a UIA follow-up. Full requests do not
+perform an extra observation. The compact Windows compound view applies
+its existing text budget to complete semantic lines when native JSON would
+otherwise be clipped. Missing rows remain explicit and never establish
+absence. Canonical target/ownership checks and replay evidence are unchanged;
+unknown, malformed, failed or uncertain receipts remain prominent. CLI and
+internal batch receipts retain their canonical representation.
 
 ## Evidence and visual payloads
 
