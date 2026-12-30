@@ -778,7 +778,18 @@ function updateMenus(): void {
         ["nyx", "Nyx"], ["hemera", "Hemera"], ["asteria", "Asteria"], ["selene", "Selene"],
       ] as const).map(([id, name]) => ({ label: name, type: "radio" as const,
         checked: (companion?.companionId() ?? "selene") === id,
-        click: () => { if (companion?.setCompanionId(id)) window?.webContents.send("equinox-shell:companion-changed", id); },
+        click: () => {
+          try {
+            if (companion?.setCompanionId(id)) {
+              window?.webContents.send("equinox-shell:companion-changed", id);
+              return;
+            }
+          } catch { /* Restore the current authoritative selection below. */ }
+          // Electron checks radio items before the click callback. A failed
+          // persistence attempt must roll back even an otherwise unchanged menu.
+          menuSignature = null;
+          updateMenus();
+        },
       })) },
     { label: paused ? text("Resume agent", "Ajanı sürdür") : text("Emergency Stop", "Acil durdur"),
       enabled: connected && !mutationPending,
@@ -795,7 +806,13 @@ function updateMenus(): void {
         click: () => { void runOwnerAction("stop"); } },
       { label: text("Start at login", "Oturum açılışında başlat"), type: "checkbox" as const, checked: loginEnabled,
         enabled: initializationComplete && loginAvailable && !lifecycleBusy && !systemOperationBusy && !controlLost,
-        click: () => { void changeLoginPreference(!loginEnabled).catch(() => reportLifecycleFailure()); } },
+        click: () => { void changeLoginPreference(!loginEnabled).catch(() => {
+          // A rejected checkbox click (including before mutation admission)
+          // must restore the last verified OS preference in both native menus.
+          menuSignature = null;
+          updateMenus();
+          return reportLifecycleFailure();
+        }); } },
     ] : []),
     { type: "separator" },
     { label: development ? text("Close development shell", "Geliştirme kabuğunu kapat") : text("Quit Equinox Local", "Equinox Local'dan çık"),
@@ -819,7 +836,10 @@ function updateMenus(): void {
       { role: "windowMenu" },
     ]));
     menuSignature = signature;
-  } catch { /* Native presentation failure is retried on the next observation. */ }
+  } catch {
+    // A partial native menu rebuild may already have changed one of the menus.
+    menuSignature = null;
+  }
 }
 
 function setRuntimeState(next: RuntimeOwnerState): void {

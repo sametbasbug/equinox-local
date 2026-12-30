@@ -164,6 +164,22 @@ export function createCompanionController(options: CompanionOptions) {
       contents.on("will-redirect", event => event.preventDefault());
       contents.on("will-frame-navigate", event => event.preventDefault());
       contents.on("will-attach-webview", event => event.preventDefault());
+      contents.on("did-start-loading", () => {
+        if (windows.get(surface) !== window) return;
+        ready.delete(surface);
+        published.delete(surface);
+      });
+      contents.on("did-finish-load", () => {
+        if (disposed || window.isDestroyed() || windows.get(surface) !== window || contents.getURL() !== urls.get(surface)) return;
+        // Each admitted document generation (including a reload) needs its
+        // current snapshot even when its presentation values never changed.
+        try {
+          published.delete(surface);
+          ready.add(surface);
+          publish(surface);
+          reveal(surface);
+        } catch { fail(surface, window); }
+      });
       contents.on("render-process-gone", () => fail(surface, window));
       contents.on("did-fail-load", (_event, _code, _description, _url, mainFrame) => { if (mainFrame) fail(surface, window); });
       window.on("closed", () => { if (windows.get(surface) === window) {
@@ -179,13 +195,7 @@ export function createCompanionController(options: CompanionOptions) {
           else { actionsRequested = false; window.hide(); }
         }
       });
-      void window.loadURL(urls.get(surface)!).then(() => {
-        if (disposed || window.isDestroyed() || windows.get(surface) !== window) return;
-        ready.add(surface); publish(surface);
-        // Exactly one completion per created document; consult current intent,
-        // so dismissed or replaced requests cannot retain/reveal stale callbacks.
-        reveal(surface);
-      }).catch(() => fail(surface, window));
+      void window.loadURL(urls.get(surface)!).catch(() => fail(surface, window));
       return window;
     } catch (error) { fail(surface, window); throw error; }
   }
