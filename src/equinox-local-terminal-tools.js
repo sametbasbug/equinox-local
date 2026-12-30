@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { TERMINAL_KEYS } from "./terminal-manager.js";
 import { buildGenericExecutionEnvironment } from "./equinox-local-generic-execution.js";
 import { equinoxLocalFiniteShell, equinoxLocalInteractiveShells } from "./equinox-local-platform.js";
 import { lstatSync } from "node:fs";
-export function registerTerminalTools({ platform = process.platform, arch = process.arch, registerTextTool, z, terminalManager, processManager, agentAccess, assertStartAllowed = () => { }, safeResolve, fsImpl = fs, getActiveProjectId, getActiveProjectName, getActiveProjectRoot, runtimeEnv = process.env, powerShell7StatFile = lstatSync, buildGenericExecutionEnvironmentImpl = buildGenericExecutionEnvironment, now = () => Date.now(), recordEvent = null, onPromoted = () => { }, textResult, errorResult, } = {}) {
+export function registerTerminalTools({ platform = process.platform, arch = process.arch, registerTextTool, z, terminalManager, processManager, agentAccess, assertStartAllowed = () => { }, assertInputAllowed = () => { }, safeResolve, fsImpl = fs, getActiveProjectId, getActiveProjectName, getActiveProjectRoot, runtimeEnv = process.env, powerShell7StatFile = lstatSync, buildGenericExecutionEnvironmentImpl = buildGenericExecutionEnvironment, now = () => Date.now(), recordEvent = null, onPromoted = () => { }, textResult, errorResult, } = {}) {
     const finiteShell = equinoxLocalFiniteShell({ platform, arch, env: runtimeEnv });
     const finiteShellNames = platform === "win32" ? ["powershell", "pwsh", "cmd"] : ["zsh"];
     const finiteDefaultShell = platform === "win32" ? "powershell" : "zsh";
@@ -52,12 +53,18 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         wait_ms: z.number().int().min(0).max(5000).default(1000).describe("Total observation wait budget."),
         settle_ms: z.number().int().min(0).max(1000).default(120).describe("After first output, allow this much of the remaining wait budget for closely spaced PTY chunks. Zero returns the first available page."),
     }).strict().optional().describe("Read the same PTY after the action in one call. Omit to return only the action receipt.");
-    const observeTerminalAfter = async (session, after, defaultCursor) => {
+    const observeTerminalAfter = async (session, after, defaultCursor, freshCursor, recoveryNext) => {
         let lastObservation;
         try {
             const started = Date.now();
             const options = { sessionId: session.sessionId, cursor: after.cursor ?? defaultCursor, maxChars: after.max_chars, stripAnsiCodes: after.strip_ansi };
-            let observation = await terminalManager.read({ ...options, waitMs: after.wait_ms });
+            // Start+input may already have a visible startup prompt at cursor 0.
+            // Wait locally for fresh post-input output, while returning the same
+            // requested raw window (prompt plus new output) and total wait budget.
+            if (freshCursor !== undefined && after.wait_ms > 0 && session.running && session.cursor <= freshCursor) {
+                await terminalManager.read({ ...options, cursor: freshCursor, maxChars: 1, waitMs: after.wait_ms });
+            }
+            let observation = await terminalManager.read({ ...options, waitMs: Math.max(0, after.wait_ms - (Date.now() - started)) });
             lastObservation = observation;
             // PTY echo and real output often arrive as separate chunks. Allow a
             // small bounded settle interval, then read the same raw cursor window
@@ -83,7 +90,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             const { session: observed, ...output } = lastObservation ?? { session };
             return { session: observed, after: { ok: false, ...output, ...(lastObservation ? { partial: true } : {}),
                     error: error instanceof Error ? error.message : String(error),
-                    next: "Read the existing session with terminal_read. The preceding action already returned successfully; do not repeat it to recover a failed read." } };
+                    next: recoveryNext ?? "Read the existing session with terminal_read. The preceding action already returned successfully; do not repeat it to recover a failed read." } };
         }
     };
     // Fit the actual escaped JSON before the generic transport can clip it.
@@ -311,8 +318,37 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             return errorResult(error);
         }
     }, { mutationScopes: [] });
+    const initialInputSchema = z.object({
+        data: z.string().max(100_000).default("").describe("Exact PTY input. No newline or Enter is appended."),
+        key: z.enum(TERMINAL_KEYS).optional().describe("Send this one explicit key after data; omit for text only."),
+        ...(platform === "darwin" ? {
+            clean_shell: z.literal(true).describe("Required opt-in: use a clean interactive shell without user startup files so its prompt readiness can be verified."),
+            ready_wait_ms: z.number().int().min(0).max(5000).default(2000).describe("Bound clean-shell prompt readiness wait; no input is sent if readiness is not observed."),
+        } : {}),
+    }).strict().refine(value => Boolean(value.data || value.key), "Initial input requires text or an explicit key.").optional().describe("Optionally send literal input once to the exact new owned session after readiness. On macOS this requires clean_shell:true; the normal login shell remains unchanged when omitted. Windows uses the existing controlled PowerShell gate. No implicit Enter.");
+    function cleanMacPrompt(shell) {
+        const marker = "__EL_PTY_READY_" + randomUUID().replaceAll("-", "") + "__";
+        const cut = Math.floor(marker.length / 2);
+        // Split the marker across two env values; neither argv nor a literal
+        // environment dump contains the complete prompt signal. Prompt expansion
+        // (not an injected shell command) produces the exact signal.
+        const ref = "$" + "{EQUINOX_LOCAL_PTY_PROMPT_A}" + "$" + "{EQUINOX_LOCAL_PTY_PROMPT_B}";
+        return { marker,
+            args: shell === "zsh" ? ["-f", "-i", "-o", "PROMPT_SUBST"] : ["--noprofile", "--norc", "-i"],
+            env: { EQUINOX_LOCAL_PTY_PROMPT_A: marker.slice(0, cut), EQUINOX_LOCAL_PTY_PROMPT_B: marker.slice(cut),
+                PS1: shell === "zsh" ? "%{" + ref + "%}%# " : "\\[" + ref + "\\]\\$ ",
+                HISTFILE: "/dev/null", HISTSIZE: "0", HISTFILESIZE: "0", BASH_SILENCE_DEPRECATION_WARNING: "1" },
+        };
+    }
+    const inputRecovery = "Read the exact existing PTY session with terminal_read; never repeat start or replay uncertain input to recover the observation.";
+    function inputNext(receipt, started) {
+        const sameSession = started ? "The PTY was started. Do not start another session to recover initial input. " : "";
+        if (receipt.status === "not_sent")
+            return sameSession + "No requested input was sent; inspect the exact session and current readiness/Stop state before deciding whether to write.";
+        return sameSession + "Inspect the exact session; some input may already have been accepted. Do not repeat the entire input blindly.";
+    }
     registerTextTool("terminal_start", {
-        description: `Seçilen proje içinde kalıcı bir gerçek PTY terminal oturumu başlatır. Etkileşimli/ön-plan TTY işleri içindir; uzun yaşayan arka plan servisleri process_start kullanır. Bu platformda kullanılabilir kabuklar: ${interactiveShellNames.join(", ")}. Sonraki çağrılar terminal_write, terminal_read, terminal_resize ve terminal_stop ile yapılır. Optional after:{} returns the initial prompt/output in the same call.`,
+        description: `Seçilen proje içinde kalıcı bir gerçek PTY terminal oturumu başlatır. Etkileşimli/ön-plan TTY işleri içindir; uzun yaşayan arka plan servisleri process_start kullanır. Bu platformda kullanılabilir kabuklar: ${interactiveShellNames.join(", ")}. Sonraki çağrılar terminal_write, terminal_read, terminal_resize ve terminal_stop ile yapılır. Optional initial_input sends literal text/key once after verified readiness; Mac requires explicit clean_shell:true. Omit it for the unchanged normal login shell. Optional after:{} returns the prompt/new output in the same call.`,
         inputSchema: {
             cwd: z.string().default(".").describe("Proje köküne göre göreli başlangıç klasörü"),
             shell: z.enum(interactiveShellNames).default(interactiveShells.defaultShell),
@@ -320,15 +356,16 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             rows: z.number().int().min(5).max(200).default(30),
             label: z.string().min(1).max(80).optional(),
             after: afterReadSchema,
+            initial_input: initialInputSchema,
         },
         annotations: {
             title: "PTY terminali başlat",
             readOnlyHint: false,
-            destructiveHint: false,
+            destructiveHint: true,
             idempotentHint: false,
             openWorldHint: true,
         },
-    }, async ({ cwd, shell, cols, rows, label, after }) => {
+    }, async ({ cwd, shell, cols, rows, label, after, initial_input }) => {
         try {
             if (!agentAccess.terminal) {
                 throw new Error("Terminal erişimi Control Center'da kapalı.");
@@ -344,24 +381,61 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
                 throw new Error(`Desteklenmeyen terminal kabuğu: ${shell}`);
             if (!shellConfig.command)
                 throw new Error("PowerShell 7 (pwsh) is not installed; install it separately or choose powershell (5.1).");
+            // Validate the initial-input contract before creating a session.
+            if (initial_input && (!initial_input.data && !initial_input.key))
+                throw new Error("Initial input requires text or an explicit key.");
+            if (initial_input && platform === "darwin" && initial_input.clean_shell !== true)
+                throw new Error("On macOS initial_input requires explicit clean_shell:true for verifiable prompt readiness.");
+            const token = initial_input ? randomUUID() : undefined;
+            const clean = initial_input && platform === "darwin" ? cleanMacPrompt(shell) : null;
+            const shellEnv = buildGenericExecutionEnvironmentImpl({
+                runtimeEnv, projectId, projectRoot: getActiveProjectRoot(), platform, arch,
+            });
+            if (clean) {
+                // An explicitly clean shell must not run inherited startup/prompt
+                // hooks or record commands in the user's history file.
+                for (const name of Object.keys(shellEnv)) {
+                    if (["PROMPT_COMMAND", "BASH_ENV", "ENV", "BASHOPTS", "SHELLOPTS", "ZDOTDIR"].includes(name) || name.startsWith("BASH_FUNC_"))
+                        delete shellEnv[name];
+                }
+                Object.assign(shellEnv, clean.env);
+            }
             assertStartAllowed();
             const session = await terminalManager.start({
                 projectId,
                 projectName: getActiveProjectName(),
                 cwd: resolvedCwd,
                 shell: shellConfig.command,
-                shellArgs: [...shellConfig.args],
-                env: buildGenericExecutionEnvironmentImpl({
-                    runtimeEnv,
-                    projectId,
-                    projectRoot: getActiveProjectRoot(),
-                    platform,
-                    arch,
-                }),
+                shellArgs: clean ? clean.args : [...shellConfig.args],
+                env: shellEnv,
                 cols,
                 rows,
                 label,
+                ...(token ? { initialInputToken: token } : {}),
+                ...(clean ? { promptReadyMarker: clean.marker } : {}),
             });
+            if (initial_input && token) {
+                let receipt;
+                try {
+                    receipt = await terminalManager.writeInitial({ sessionId: session.sessionId, token, data: initial_input.data, key: initial_input.key,
+                        assertAllowed: assertInputAllowed, readyWaitMs: initial_input.ready_wait_ms ?? 2000 });
+                }
+                catch (error) {
+                    // A manager failure after admission cannot erase the exact new
+                    // session or prove that an initial transport write did not happen.
+                    receipt = { session, beforeCursor: session.cursor, status: "uncertain", dataAccepted: false, keyAccepted: false,
+                        error: error instanceof Error ? error.message : String(error) };
+                }
+                const { session: updated, ...input } = receipt;
+                const knownSession = updated ?? session;
+                const sent = receipt.status === "sent";
+                const observation = after ? await observeTerminalAfter(knownSession, after, 0, sent ? receipt.beforeCursor : undefined, inputRecovery) : {};
+                return terminalJsonResult({
+                    ok: sent, startSucceeded: true, writeSucceeded: sent,
+                    ...(sent ? {} : { status: receipt.status === "uncertain" ? "uncertain" : "partial", next: inputNext(receipt, true) }),
+                    session: knownSession, initialInput: input, ...observation,
+                });
+            }
             return terminalJsonResult({
                 ok: true,
                 message: "PTY terminal oturumu başlatıldı.",
@@ -422,7 +496,7 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
         }
     }, { projectAware: false });
     registerTextTool("terminal_write", {
-        description: "Write text and/or one special key to the existing PTY. Supports Enter, Ctrl+C, Ctrl+D, Tab, Escape and arrows. Optional after:{cursor,wait_ms,max_chars} returns fresh output from the same session with a bounded settle interval; a failed read does not justify repeating input.",
+        description: "Write text and/or one special key to the existing PTY. Supports Enter, Ctrl+C, Ctrl+D, Tab, Escape and arrows. Optional after:{cursor,wait_ms,max_chars} returns fresh output from the same session with a bounded settle interval; a failed read or uncertain/partial input receipt does not justify repeating the input.",
         inputSchema: {
             session_id: z.string().min(1).max(80),
             data: z.string().max(100_000).default(""),
@@ -441,13 +515,17 @@ export function registerTerminalTools({ platform = process.platform, arch = proc
             if (!agentAccess.terminal) {
                 throw new Error("Terminal erişimi Control Center'da kapalı.");
             }
-            const beforeCursor = after && after.cursor === undefined ? terminalManager.getCursor(session_id) : undefined;
-            const session = terminalManager.write({ sessionId: session_id, data, key });
-            return terminalJsonResult({
-                ok: true,
-                session,
-                ...(after ? { writeSucceeded: true, ...await observeTerminalAfter(session, after, beforeCursor ?? session.cursor) } : {}),
-            });
+            const receipt = terminalManager.writeChecked({ sessionId: session_id, data, key, assertAllowed: assertInputAllowed });
+            const { session, ...input } = receipt;
+            if (!session)
+                throw new Error(receipt.error ?? "PTY session is unavailable.");
+            if (receipt.status === "sent") {
+                return terminalJsonResult({ ok: true, session,
+                    ...(after ? { writeSucceeded: true, ...await observeTerminalAfter(session, after, receipt.beforeCursor) } : {}) });
+            }
+            return terminalJsonResult({ ok: false, writeSucceeded: false, status: receipt.status,
+                session, input, next: inputNext(receipt, false),
+                ...(after ? await observeTerminalAfter(session, after, receipt.beforeCursor, undefined, inputRecovery) : {}) });
         }
         catch (error) {
             return errorResult(error);

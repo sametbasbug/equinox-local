@@ -136,6 +136,7 @@ function publicSession(session) {
         shellExited: session.shellExited,
         cleanupVerified: session.cleanupVerified,
         cleanupError: session.cleanupError,
+        ...(session.repeatPromptMarker ? { cleanShell: true } : {}),
     };
 }
 export function createTerminalManager({ platform = process.platform, arch = process.arch, ownershipAdapter = null, ptyModuleLoader = () => import("node-pty"), now = () => Date.now(), randomId = () => randomUUID().slice(0, 8), maxActiveSessions = DEFAULT_MAX_ACTIVE_SESSIONS, maxRetainedSessions = DEFAULT_MAX_RETAINED_SESSIONS, maxBufferChars = DEFAULT_MAX_BUFFER_CHARS, resolveProcessTtyImpl = defaultResolveProcessTty, listTtyProcessPidsImpl = defaultListTtyProcessPids, pidExistsImpl = defaultPidExists, killImpl = process.kill.bind(process), ownershipRefreshDelayMs = DEFAULT_OWNERSHIP_REFRESH_DELAY_MS, ownershipMonitorMs = DEFAULT_OWNERSHIP_MONITOR_MS, naturalExitOwnershipFreshMs = NATURAL_EXIT_OWNERSHIP_FRESH_MS, windowsPtyReadyTimeoutMs = DEFAULT_WINDOWS_PTY_READY_TIMEOUT_MS, nativeProcessSessionHelperPath = process.env.EQUINOX_LOCAL_NATIVE_PROCESS_HELPER ?? null, resolveProcessSessionIdImpl = null, listProcessSessionPidsImpl = null, onEvent = null, } = {}) {
@@ -302,6 +303,14 @@ export function createTerminalManager({ platform = process.platform, arch = proc
     const finalizeSession = (session) => {
         if (!session.running)
             return;
+        if (session.repeatPromptMarker && session.startupBuffer) {
+            appendOutput(session, session.startupBuffer);
+            session.startupBuffer = "";
+        }
+        if (session.repeatPromptMarker && !session.startupReady) {
+            session.startupFailure = "Clean interactive shell stopped before prompt readiness.";
+            session.resolveStartupReady?.();
+        }
         if (session.ownershipRefreshTimer) {
             clearTimeout(session.ownershipRefreshTimer);
             session.ownershipRefreshTimer = null;
@@ -502,10 +511,44 @@ export function createTerminalManager({ platform = process.platform, arch = proc
         notifyWaiters(session);
         scheduleOwnershipRefresh(session);
     };
+    // The opt-in clean Mac shell prompt contains a randomized, product-only
+    // marker. Strip only this exact marker (also on later prompts), retain
+    // adjacent output and split chunks, and signal readiness once. The existing
+    // Windows gate marker remains one-shot and unchanged.
+    const consumePromptData = (session, text) => {
+        const marker = session.startupMarker;
+        let value = session.startupBuffer + text;
+        session.startupBuffer = "";
+        for (let index = value.indexOf(marker); index >= 0; index = value.indexOf(marker)) {
+            if (index > 0)
+                appendOutput(session, value.slice(0, index));
+            if (!session.startupReady) {
+                session.startupReady = true;
+                session.resolveStartupReady?.();
+            }
+            value = value.slice(index + marker.length);
+        }
+        let keep = 0;
+        for (let length = Math.min(marker.length - 1, value.length); length > 0; length--) {
+            if (marker.startsWith(value.slice(-length))) {
+                keep = length;
+                break;
+            }
+        }
+        if (keep)
+            session.startupBuffer = value.slice(-keep);
+        const publish = value.slice(0, value.length - keep);
+        if (publish)
+            appendOutput(session, publish);
+    };
     const consumeStartupData = (session, data) => {
         const text = String(data ?? "");
         if (!text)
             return;
+        if (session.repeatPromptMarker && session.startupMarker) {
+            consumePromptData(session, text);
+            return;
+        }
         if (!session.startupMarker || session.startupReady) {
             appendOutput(session, text);
             return;
@@ -542,14 +585,14 @@ export function createTerminalManager({ platform = process.platform, arch = proc
         if (publish)
             appendOutput(session, publish);
     };
-    const waitForStartupReady = async (session) => {
+    const waitForStartupReady = async (session, waitMs = windowsPtyReadyTimeoutMs, message = "Windows interactive PowerShell did not become ready before timeout.") => {
         if (!session.startupMarker || session.startupReady)
             return;
         let timer = null;
         await Promise.race([
             session.startupReadyPromise,
             new Promise((resolve) => {
-                timer = setTimeout(resolve, windowsPtyReadyTimeoutMs);
+                timer = setTimeout(resolve, waitMs);
                 timer.unref?.();
             }),
         ]);
@@ -559,7 +602,7 @@ export function createTerminalManager({ platform = process.platform, arch = proc
             return;
         if (session.startupFailure)
             throw new Error(session.startupFailure);
-        throw new Error("Windows interactive PowerShell did not become ready before timeout.");
+        throw new Error(message);
     };
     const pruneRetainedSessions = () => {
         if (sessions.size < maxRetainedSessions) {
@@ -604,11 +647,16 @@ export function createTerminalManager({ platform = process.platform, arch = proc
             pendingStarts -= 1;
         };
     };
-    const startReserved = async ({ projectId, projectName, cwd, shell = "/bin/zsh", shellArgs = ["-l"], env = process.env, cols = 120, rows = 30, label, }) => {
+    const startReserved = async ({ projectId, projectName, cwd, shell = "/bin/zsh", shellArgs = ["-l"], env = process.env, cols = 120, rows = 30, label, initialInputToken, promptReadyMarker, }) => {
         assertProcessOwnershipImplemented(terminalOwnership, "PTY terminal execution");
         pruneRetainedSessions();
         const { spawn } = await loadPtyModule();
         const id = `term-${randomId()}`;
+        if (sessions.has(id))
+            throw new Error("PTY session identity collision.");
+        if (promptReadyMarker && (platform !== "darwin" || !initialInputToken || !/^__EL_PTY_READY_[0-9a-f]{32}__$/u.test(promptReadyMarker))) {
+            throw new Error("Invalid internal PTY prompt readiness admission.");
+        }
         const createdAt = now();
         const baseEnv = {
             ...env,
@@ -621,7 +669,7 @@ export function createTerminalManager({ platform = process.platform, arch = proc
         let spawnShell = shell;
         let spawnArgs = shellArgs;
         let spawnEnv = baseEnv;
-        let startupMarker = null;
+        let startupMarker = promptReadyMarker ?? null;
         if (terminalOwnership.kind === "job-object") {
             ownedSet = await terminalOwnership.createOwnedSet();
             const spec = terminalOwnership.spawnSpec(shell, shellArgs, baseEnv);
@@ -691,6 +739,8 @@ export function createTerminalManager({ platform = process.platform, arch = proc
             startupBuffer: "",
             startupReady: !startupMarker,
             startupFailure: null,
+            repeatPromptMarker: Boolean(promptReadyMarker),
+            initialInputToken: initialInputToken ?? null,
             startupReadyPromise: null,
             resolveStartupReady: null,
             waiters: new Set(),
@@ -723,8 +773,12 @@ export function createTerminalManager({ platform = process.platform, arch = proc
         terminal.onExit(({ exitCode, signal }) => {
             if (session.transportDisposed && session.shellExited)
                 return;
+            if (session.repeatPromptMarker && session.startupBuffer) {
+                appendOutput(session, session.startupBuffer);
+                session.startupBuffer = "";
+            }
             if (!session.startupReady) {
-                session.startupFailure = `Windows interactive shell exited before readiness (exit=${exitCode ?? "null"}, signal=${signal ?? "null"}).`;
+                session.startupFailure = `Interactive shell exited before readiness (exit=${exitCode ?? "null"}, signal=${signal ?? "null"}).`;
                 session.resolveStartupReady?.();
             }
             session.shellExited = true;
@@ -850,27 +904,115 @@ export function createTerminalManager({ platform = process.platform, arch = proc
             output: stripAnsiCodes ? stripAnsi(chunk) : chunk,
         };
     };
-    const write = ({ sessionId, data = "", key }) => {
-        const session = getSession(sessionId);
-        if (!session.running) {
-            throw new Error(`Terminal oturumu artık çalışmıyor: ${sessionId}`);
-        }
-        if (!data && !key) {
-            throw new Error("Yazılacak metin veya gönderilecek tuş gerekli.");
-        }
-        if (data) {
-            session.terminal.write(data);
-        }
-        if (key) {
-            const sequence = KEY_SEQUENCES[key];
-            if (!sequence) {
-                throw new Error(`Desteklenmeyen terminal tuşu: ${key}`);
+    // Explicit receipt distinguishes an input that was never dispatched, a
+    // known partial write (e.g. Stop between data and key), and an uncertain
+    // transport write. A returned write is not proof of command execution.
+    const dispatchInput = (session, { data = "", key, assertAllowed = () => { } }, initial = false) => {
+        const beforeCursor = session.totalCursor;
+        let dataAccepted = false, keyAccepted = false, attempted;
+        const result = (status, error) => {
+            if (dataAccepted || keyAccepted || attempted) {
+                try {
+                    session.lastActivityAt = now();
+                    scheduleOwnershipRefresh(session);
+                }
+                catch { }
             }
-            session.terminal.write(sequence);
+            return { session: publicSession(session), beforeCursor, status, dataAccepted, keyAccepted,
+                ...(attempted ? { uncertainPart: attempted } : {}),
+                ...(error !== undefined ? { error: error instanceof Error ? error.message : String(error) } : {}) };
+        };
+        const assertDispatch = () => {
+            if (sessions.get(session.id) !== session || !session.running || session.shellExited || session.stopRequested) {
+                throw new Error("PTY session is no longer running or is stopping.");
+            }
+            if (session.initialInputToken && !initial)
+                throw new Error("PTY initial input admission is pending; inspect or stop the session.");
+            assertAllowed();
+        };
+        try {
+            if (!data && !key)
+                throw new Error("Yazılacak metin veya gönderilecek tuş gerekli.");
+            const sequence = key ? KEY_SEQUENCES[key] : undefined;
+            if (key && !sequence)
+                throw new Error("Desteklenmeyen terminal tuşu: " + key);
+            if (data) {
+                assertDispatch();
+                attempted = "data";
+                session.terminal.write(data);
+                dataAccepted = true;
+                attempted = undefined;
+            }
+            if (sequence) {
+                assertDispatch();
+                attempted = "key";
+                session.terminal.write(sequence);
+                keyAccepted = true;
+                attempted = undefined;
+            }
+            return result("sent");
         }
-        session.lastActivityAt = now();
-        scheduleOwnershipRefresh(session);
-        return publicSession(session);
+        catch (error) {
+            return result(attempted ? "uncertain" : dataAccepted || keyAccepted ? "partial" : "not_sent", error);
+        }
+    };
+    const writeChecked = (options) => {
+        const session = getSession(options.sessionId), before = publicSession(session);
+        try {
+            return dispatchInput(session, options);
+        }
+        catch (error) {
+            return { session: before, beforeCursor: before.cursor, status: "uncertain", dataAccepted: false, keyAccepted: false,
+                error: error instanceof Error ? error.message : String(error) };
+        }
+    };
+    // Preserve the existing manager contract for non-MCP callers.
+    const write = (options) => {
+        const receipt = writeChecked(options);
+        if (receipt.status !== "sent" || !receipt.session)
+            throw new Error(receipt.error ?? "PTY input was not completed.");
+        return receipt.session;
+    };
+    const writeInitial = async ({ sessionId, token, readyWaitMs, ...options }) => {
+        const session = sessions.get(sessionId);
+        if (!session || session.initialInputToken !== token) {
+            return { session: null, beforeCursor: 0, status: "not_sent", dataAccepted: false, keyAccepted: false, error: "Exact initial input admission no longer exists." };
+        }
+        const notSent = (error) => ({ session: publicSession(session), beforeCursor: session.totalCursor, status: "not_sent",
+            dataAccepted: false, keyAccepted: false, error: error instanceof Error ? error.message : String(error) });
+        let dispatchReached = false;
+        let beforeDispatchCursor = session.totalCursor;
+        try {
+            if (!session.startupMarker)
+                throw new Error("PTY input readiness was not established.");
+            await waitForStartupReady(session, readyWaitMs, "Clean interactive shell prompt readiness was not observed before timeout.");
+            // A verified startup prompt alone is not ownership. Obtain fresh
+            // ownership evidence and recheck Stop synchronously at dispatch.
+            if (!session.running || session.shellExited || session.stopRequested || sessions.get(sessionId) !== session)
+                throw new Error("PTY stopped before initial input.");
+            if (terminalOwnership.kind === "job-object") {
+                if (!session.ownedSet || !await terminalOwnership.ownedSetExists(session.ownedSet))
+                    throw new Error("PTY Job Object ownership is no longer active.");
+            }
+            else if (!await refreshOwnedPids(session)) {
+                throw new Error("PTY ownership could not be verified before initial input.");
+            }
+            if (session.initialInputToken !== token)
+                throw new Error("Initial input admission changed.");
+            beforeDispatchCursor = session.totalCursor;
+            dispatchReached = true;
+            return dispatchInput(session, { sessionId, ...options }, true);
+        }
+        catch (error) {
+            if (!dispatchReached)
+                return notSent(error);
+            return { session: null, beforeCursor: beforeDispatchCursor, status: "uncertain", dataAccepted: false, keyAccepted: false,
+                error: error instanceof Error ? error.message : String(error) };
+        }
+        finally {
+            if (session.initialInputToken === token)
+                session.initialInputToken = null;
+        }
     };
     const resize = ({ sessionId, cols, rows }) => {
         const session = getSession(sessionId);
@@ -928,6 +1070,8 @@ export function createTerminalManager({ platform = process.platform, arch = proc
         // PTY echo on transports that can emit data within write().
         getCursor: (sessionId) => getSession(sessionId).totalCursor,
         write,
+        writeChecked,
+        writeInitial,
         resize,
         stop,
         shutdown,
