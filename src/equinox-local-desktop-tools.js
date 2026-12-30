@@ -225,10 +225,12 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
         return authorizeExplicitPath(target, { output: true });
     }
     async function authorizeDesktopFileArguments(operation, args) {
-        if (isPeekaboo && operation === "app" && ["launch", "open"].includes(String(args.action)) && Array.isArray(args.openTargets)) {
+        if (isPeekaboo && operation === "app" && Object.hasOwn(args, "openTargets")) {
+            if (!["launch", "open"].includes(String(args.action)) || !Array.isArray(args.openTargets))
+                throw new Error("Desktop app openTargets requires launch/open and an array of explicit URLs or file paths.");
             const targets = [];
             for (const value of args.openTargets) {
-                if (typeof value !== "string" || !value.trim())
+                if (typeof value !== "string" || !value.trim() || value.includes("\0"))
                     throw new Error("Desktop open target must be a nonempty URL or file path.");
                 const target = value.trim();
                 if (/^file:/iu.test(target))
@@ -237,13 +239,11 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                     // Only keep a URL the gateway can also parse as a URL; otherwise
                     // the native engine might interpret it as a filesystem path.
                     try {
-                        if (!new URL(target).protocol)
-                            throw new Error();
+                        targets.push(new URL(target).href);
                     }
                     catch {
                         throw new Error("Invalid desktop open URL. Use an explicit authorized file path or valid URL.");
                     }
-                    targets.push(target);
                 }
                 else {
                     // Peekaboo interprets every non-URL open target as a local path.
@@ -640,7 +640,7 @@ export function registerDesktopGatewayTools({ registerRawTool, z, agentAccess, d
                 return unavailable("A matching exact-PID window inventory was not confirmed.");
             // Partial inventory cannot establish uniqueness. The native complete
             // inventory header count must match all rendered native identity rows.
-            const lines = raw.split("\n");
+            const lines = raw.replace(/\r?\n$/u, "").split("\n");
             const start = lines.indexOf("Windows:");
             const allRows = start < 1 ? [] : lines.slice(start + 1);
             const count = Number(header.match(/^\[ok\] Found ([1-9]\d*) windows? /u)?.[1]);
