@@ -1081,7 +1081,9 @@ function unconfirmedDelivery(message:string,messageCount:number,messageIds:numbe
   const delivery:TelegramDeliveryReceipt={ok:false,sent:false,status:confirmed?"partial":"uncertain",messageCount,confirmed,
     confirmedMessageIds:[...messageIds],uncertainChunk,unattempted:messageCount-uncertainChunk,error:detail.slice(0,500),
     next:"Inspect the paired chat; do not repeat the complete send. Only send a known missing part after verifying delivery."};
-  return Object.assign(new Error(message+" "+JSON.stringify(delivery)+". "+detail),{code:"TELEGRAM_DELIVERY_UNCONFIRMED",delivery});
+  // Keep the legacy error prefix followed by exactly one bounded JSON receipt.
+  // The runtime can recover the confirmed chunk count without parsing free-form text.
+  return Object.assign(new Error(message+" "+JSON.stringify(delivery)),{code:"TELEGRAM_DELIVERY_UNCONFIRMED",delivery});
 }
 function telegramToolError(error:unknown,detail:"text"|"receipt"|undefined,errorResult:(error:unknown)=>unknown):unknown{
   const failed=error as {code?:unknown;delivery?:unknown};
