@@ -18,12 +18,48 @@ function packageDirectory(relative: string): string | null {
  * Only production packages from the exact npm lockfile may enter a signed
  * Main release. Development tools such as TypeScript must not be shipped.
  * This deliberately operates on an already-installed, target-native tree:
- * node-pty prebuilds survive unchanged and no npm install is run in staging.
+ * native prebuilds for the actual target survive unchanged; no npm install is run in staging.
  */
-type LockPackage = { dev?: boolean; dependencies?: Record<string, string> };
+type LockPackage = { dev?: boolean; version?: string; dependencies?: Record<string, string> };
 type Lockfile = { lockfileVersion?: number; packages?: Record<string, LockPackage | null> };
 
-export function createProductionNodeModulesFilter(value: unknown): (relative: string) => boolean {
+const REVIEWED_TARGETS = new Set(["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"]);
+const PTY_PREBUILD_TARGETS = new Set([...REVIEWED_TARGETS, "linux-arm64", "linux-x64"]);
+const REVIEWED_PACKAGE_VERSIONS = { "node-pty": "1.2.0-beta.19", "pdfjs-dist": "6.5.438" } as const;
+
+/** Package-specific pruning is an exact-version admission rule, not a
+ * generic extension/directory blacklist. Unknown dependency versions or
+ * unreviewed targets retain the complete production package. */
+function includeReviewedPackagePath(packageRoot: string, version: string | undefined, relative: string, target: string): boolean {
+  if (!REVIEWED_TARGETS.has(target)) return true;
+  if (packageRoot === "node-pty" && version === REVIEWED_PACKAGE_VERSIONS["node-pty"]) {
+    const [directory, platformOrVariant, archOrFile, file] = relative.split("/");
+    // The pinned runtime's loadNativeModule selects prebuilds/<platform>-<arch>
+    // after build/Release and build/Debug. Preserve those fallback builds.
+    if (directory === "prebuilds" && platformOrVariant && PTY_PREBUILD_TARGETS.has(platformOrVariant)) {
+      if (platformOrVariant !== target) return false;
+      if (archOrFile === "conpty.pdb" || archOrFile === "conpty_console_list.pdb") return false;
+    }
+    // These are source inputs for node-pty's install script; the selected
+    // runtime DLL and OpenConsole.exe are embedded under its prebuild.
+    // Keep the selected Windows source pair too, and all other notices/code.
+    if (directory === "third_party" && platformOrVariant === "conpty" && archOrFile === "1.25.260303002" &&
+        (file === "win10-x64" || file === "win10-arm64") && file !== target.replace("win32-", "win10-")) return false;
+  }
+  if (packageRoot === "pdfjs-dist" && version === REVIEWED_PACKAGE_VERSIONS["pdfjs-dist"]) {
+    // EL imports legacy/build/pdf.mjs and its default pdf.worker.mjs only.
+    // Keep their source maps for diagnostics, package types and all shared
+    // font/CMap/ICC/WASM/decoder data and associated license files.
+    if (relative === "build" || relative.startsWith("build/") ||
+        relative === "web" || relative.startsWith("web/") ||
+        relative === "legacy/web" || relative.startsWith("legacy/web/")) return false;
+    if (/^legacy\/build\/pdf(?:\.worker)?\.min\.mjs$/u.test(relative) ||
+        /^legacy\/build\/pdf\.(?:renderer|sandbox)(?:\.min)?\.mjs(?:\.map)?$/u.test(relative)) return false;
+  }
+  return true;
+}
+
+export function createProductionNodeModulesFilter(value: unknown, { target = `${process.platform}-${process.arch}` } = {}): (relative: string) => boolean {
   const lock = value as Lockfile | null | undefined;
   if (lock?.lockfileVersion !== 3 || !lock.packages || typeof lock.packages !== "object" ||
       !lock.packages[""] || typeof lock.packages[""] !== "object") {
@@ -64,11 +100,24 @@ export function createProductionNodeModulesFilter(value: unknown): (relative: st
     if (normalized.split("/").some((part) => !part || part === "." || part === ".." || part === ".bin")) return false;
     if (ancestors.has(normalized)) return true; // scoped or nested package ancestors
     const packageRoot = packageDirectory(normalized);
-    return packageRoot !== null && included.has(packageRoot);
+    return packageRoot !== null && included.has(packageRoot) &&
+      includeReviewedPackagePath(packageRoot, lock.packages![`node_modules/${packageRoot}`]?.version,
+        normalized.slice(packageRoot.length + 1), target);
   };
 }
 
-export async function productionNodeModulesFilter(rootDir: string, { fsImpl = fs } = {}) {
+export async function productionNodeModulesFilter(rootDir: string, { fsImpl = fs, target = `${process.platform}-${process.arch}` } = {}) {
   const lock = JSON.parse(await fsImpl.readFile(path.join(rootDir, "package-lock.json"), "utf8"));
-  return createProductionNodeModulesFilter(lock);
+  const filter = createProductionNodeModulesFilter(lock, { target });
+  if (REVIEWED_TARGETS.has(target)) {
+    // Do not apply a version-reviewed payload rule to a stale installed tree.
+    // The ordinary package build is already npm ci from this exact lockfile.
+    for (const [name, version] of Object.entries(REVIEWED_PACKAGE_VERSIONS)) {
+      if (lock.packages?.[`node_modules/${name}`]?.version !== version) continue;
+      const installed = JSON.parse(await fsImpl.readFile(path.join(rootDir, "node_modules", name, "package.json"), "utf8"));
+      if (installed.name !== name || installed.version !== version)
+        throw new Error(`Managed production package does not match the reviewed lockfile: ${name}`);
+    }
+  }
+  return filter;
 }
