@@ -10,7 +10,7 @@ export const STABLE_CAPABILITY_DOMAINS = Object.freeze({
         label: "Projects & assets",
         callTool: "files_call",
         openWorldHint: false,
-        usageHint: "Use file_excerpt for plain text (include_hash:true for an observed hash). apply_patch provides checked UTF-8 replacements on macOS only; on Windows use authorized terminal_exec for edits. Use terminal_exec for general filesystem work and structured documents. Inspect local PNG/JPEG/WebP directly with image_view (region/zoom), not file_export or container copies. file_export is intentional file transfer. file_import uses an actual ChatGPT attachment. Use task-scoped attachment readers for opaque Task Capsule references only when contents are needed.",
+        usageHint: "Use project_search for bounded project path/literal text search with matching lines and optional file hashes; file_excerpt for known plain-text ranges. apply_patch provides checked UTF-8 replacements on macOS only; on Windows use authorized terminal_exec for edits. Use terminal_exec for regex, Git filters, exhaustive custom scans, general files and structured documents. Inspect local PNG/JPEG/WebP directly with image_view (region/zoom), not file_export or container copies. file_export is intentional file transfer. file_import uses an actual ChatGPT attachment. Use task-scoped attachment readers for opaque Task Capsule references only when contents are needed.",
     }),
     browser: Object.freeze({
         label: "Equinox Browser",
@@ -126,6 +126,7 @@ const RETIRED_TERMINAL_FIRST_OPERATION_NAMES = new Set([
 ]);
 const FILE_OPERATION_NAMES = new Set([
     "file_excerpt",
+    "project_search",
     "apply_patch",
     "file_export",
     "file_import",
@@ -426,7 +427,7 @@ const CORE_DIRECT_OPERATIONS = [
     ["runtime", "terminal_exec"], ["runtime", "process_wait"], ["runtime", "process_logs"], ["runtime", "parallel_batch"],
     ["runtime", "task_checkpoint"], ["runtime", "task_read"], ["runtime", "task_plan_update"], ["runtime", "task_finish"],
     ["runtime", "continuation_arm"], ["runtime", "task_resume_fresh"],
-    ["files", "list_projects"], ["files", "project_context"], ["files", "file_excerpt"], ["files", "apply_patch"], ["integrations", "brain_context"],
+    ["files", "list_projects"], ["files", "project_context"], ["files", "file_excerpt"], ["files", "project_search"], ["files", "apply_patch"], ["integrations", "brain_context"],
     ["integrations", "brain_search"], ["integrations", "brain_create"],
 ];
 // The original gateway/CLI schema remains the canonical inputSchema. Surface
