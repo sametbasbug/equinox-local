@@ -152,8 +152,8 @@ export async function resolveFileExportPath({ filePath, fullFileAccess, fileRoot
     if (isProtectedPath(candidate))
         throw new Error("File export path is inside a protected credential or application-data area.");
     const stats = await fsImpl.lstat(candidate);
-    if (!stats.isFile() || stats.isSymbolicLink())
-        throw new Error("file_export requires a normal, non-symlink file.");
+    if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1)
+        throw new Error("file_export requires an exclusive normal file, not a symbolic or hard-link alias.");
     if (stats.size > MAX_FILE_EXPORT_BYTES)
         throw new Error(`file_export supports files up to ${MAX_FILE_EXPORT_BYTES / 1024 / 1024} MiB.`);
     const realCandidate = await fsImpl.realpath(candidate);
@@ -168,7 +168,7 @@ export async function createFileExportResult(options = {}) {
     const resolved = await resolveFileExportPath(options);
     const { data, stat } = await readBoundedNormalFile(resolved.absolutePath, {
         fsImpl: options.fsImpl ?? fs, minBytes: 0, maxBytes: MAX_FILE_EXPORT_BYTES, label: "File export",
-        expectedStat: resolved.stat, requireStable: true,
+        expectedStat: resolved.stat, requireStable: true, requireSingleLink: true,
     });
     if (!Buffer.isBuffer(data) || data.length !== stat.size || data.length !== resolved.bytes)
         throw new Error("File changed while it was being exported; retry with a stable file.");
@@ -446,7 +446,7 @@ export async function importChatGptFile({ file, destination, collision = "rename
 }
 export function registerFileTransferTools({ registerRawTool, z, fullFileAccess, fileRootIds, projectIds, resolveFileRootContext, resolveProjectContext, homeDir = os.homedir(), webImportSettingsPath = defaultWebImportSettingsPath(homeDir), fetchImpl = globalThis.fetch, fsImpl = fs }) {
     registerRawTool("file_export", {
-        description: "Intentionally transfer one normal local file from this computer into the current ChatGPT conversation as a native downloadable file result. Do not use this merely to inspect a local PNG/JPEG/WebP; use image_view so the model can inspect the local path directly without a transfer/container-copy workflow. Arbitrary file types are supported up to 128 MiB. Full Agent Access accepts accessible absolute/~/ paths except protected credential/application-data paths; Selected mode stays inside configured roots. Symlinks and .git/sensitive credential paths are blocked.",
+        description: "Intentionally transfer one normal local file from this computer into the current ChatGPT conversation as a native downloadable file result. Do not use this merely to inspect a local PNG/JPEG/WebP; use image_view so the model can inspect the local path directly without a transfer/container-copy workflow. Arbitrary file types are supported up to 128 MiB. Full Agent Access accepts accessible absolute/~/ paths except protected credential/application-data paths; Selected mode stays inside configured roots. Symbolic and hard-link aliases and .git/sensitive credential paths are blocked.",
         inputSchema: { path: z.string().min(1).max(4096).describe("Absolute local file path or ~/ path to send to ChatGPT") },
         annotations: { title: "Send local file to ChatGPT", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async ({ path: filePath }) => createFileExportResult({ filePath, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir, fsImpl }), { capabilityDomain: "files", mcpExposed: false });

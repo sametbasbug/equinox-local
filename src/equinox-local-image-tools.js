@@ -322,8 +322,8 @@ export async function resolveImageViewPath({ filePath, fullFileAccess, fileRootI
         throw new Error("Image path is inside a protected credential or application-data area.");
     }
     const stats = await fsImpl.lstat(candidate);
-    if (!stats.isFile() || stats.isSymbolicLink() || (managed && stats.nlink !== 1)) {
-        throw new Error("image_view requires a normal, non-symlink file.");
+    if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1) {
+        throw new Error("image_view requires an exclusive normal file, not a symbolic or hard-link alias.");
     }
     if (stats.size < 1 || stats.size > MAX_IMAGE_VIEW_BYTES) {
         throw new Error(`Image file must be between 1 byte and ${MAX_IMAGE_VIEW_BYTES / 1024 / 1024} MB.`);
@@ -342,7 +342,7 @@ export async function resolveImageViewPath({ filePath, fullFileAccess, fileRootI
 }
 export function registerImageViewTools({ registerRawTool, z, fullFileAccess, fileRootIds, resolveFileRootContext, homeDir, fsImpl = fs, resolveDesktopScreenshotRoot, }) {
     registerRawTool("image_view", {
-        description: "Preferred first choice for visually inspecting a PNG, JPEG or WebP that already exists on this computer. Reads the local path directly as real MCP image content so the model can see it without file_export, ChatGPT attachment upload, or a container-copy workflow. Use file_export only when the user actually wants the file transferred into ChatGPT. For an existing PNG screenshot, use optional region and zoom to inspect an exact pixel crop without recapturing or writing files. This is a bounded read-only visual primitive, not a generic file reader. Selected Agent Access stays inside configured roots; verified managed desktop PNG artifacts are also available. Full mode still blocks other protected credential/application-data paths and symlinks.",
+        description: "Preferred first choice for visually inspecting a PNG, JPEG or WebP that already exists on this computer. Reads the local path directly as real MCP image content so the model can see it without file_export, ChatGPT attachment upload, or a container-copy workflow. Use file_export only when the user actually wants the file transferred into ChatGPT. For an existing PNG screenshot, use optional region and zoom to inspect an exact pixel crop without recapturing or writing files. This is a bounded read-only visual primitive, not a generic file reader. Selected Agent Access stays inside configured roots; verified managed desktop PNG artifacts are also available. Full mode still blocks other protected credential/application-data paths and symbolic or hard-link aliases.",
         inputSchema: {
             path: z.string().min(1).max(4096).describe("Absolute local path to a PNG, JPEG or WebP image"),
             region: z.object({
@@ -376,7 +376,7 @@ export function registerImageViewTools({ registerRawTool, z, fullFileAccess, fil
         try {
             const opened = await handle.stat();
             if (!opened.isFile() || opened.size !== resolved.bytes || opened.size > MAX_IMAGE_VIEW_BYTES ||
-                opened.dev !== resolved.dev || opened.ino !== resolved.ino || (resolved.managed && opened.nlink !== 1)) {
+                opened.dev !== resolved.dev || opened.ino !== resolved.ino || opened.nlink !== 1) {
                 throw new Error("Image file changed while it was being read; retry with a stable file.");
             }
             const bytes = Buffer.alloc(opened.size + 1);
@@ -388,7 +388,7 @@ export function registerImageViewTools({ registerRawTool, z, fullFileAccess, fil
                 offset += result.bytesRead;
             }
             const after = await handle.stat();
-            if (offset !== opened.size || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs)
+            if (offset !== opened.size || after.size !== opened.size || after.nlink !== 1 || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs)
                 throw new Error("Image file changed while it was being read; retry with a stable file.");
             buffer = bytes.subarray(0, offset);
         }
