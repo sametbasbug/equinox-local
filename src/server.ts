@@ -3799,6 +3799,7 @@ const desktopCapabilityProvider = registerDesktopGatewayTools(({
   textResult,
   errorResult,
   assertMutationAllowed: (operationName:RuntimeBoundary) => agentControl.assertMutationAllowed(operationName),
+  pauseCount: () => agentControl.snapshot().pauseCount,
   turnBudgetController,
 }) as RuntimeBoundary);
 

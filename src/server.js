@@ -3439,6 +3439,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         textResult,
         errorResult,
         assertMutationAllowed: (operationName) => agentControl.assertMutationAllowed(operationName),
+        pauseCount: () => agentControl.snapshot().pauseCount,
         turnBudgetController,
     }));
     // Same update/check/apply path as the Control Center button. Public installations

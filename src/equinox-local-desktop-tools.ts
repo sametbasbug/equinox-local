@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import {AsyncLocalStorage} from "node:async_hooks";
 import { constants as fileConstants } from "node:fs";
 import { suggestCapabilityNames } from "./capability-discovery.js";
 import { inspectImageBuffer } from "./equinox-local-image-tools.js";
@@ -99,6 +100,7 @@ type RegisterDesktopOptions = {
   textResult: (text: string) => Record<string, unknown>;
   errorResult: (error: unknown) => unknown;
   assertMutationAllowed?: (operation: string) => void;
+  pauseCount?: () => number;
   turnBudgetController?: TurnBudget | null;
 };
 
@@ -244,12 +246,16 @@ export function registerDesktopGatewayTools({
   textResult,
   errorResult,
   assertMutationAllowed = () => {},
+  pauseCount = () => 0,
   turnBudgetController = null,
 }: RegisterDesktopOptions) {
   const bridge = (desktopBridge ?? peekabooBridge)!;
   if (!bridge) throw new Error("Desktop bridge is required.");
   const resolvedDesktopLabel = desktopLabel ?? bridge.label ?? "Desktop";
   const isPeekaboo = resolvedDesktopLabel === "macOS desktop";
+  // Stop can be followed by Resume while a desktop request is queued.
+  // Keep its admission epoch per async invocation, not in a shared global.
+  const admissionEpoch=new AsyncLocalStorage<number>();
   // WindowServer can retain a hidden window while macOS exposes no AX window.
   // In the pinned engine the list may still report ON-SCREEN. Activation alone
   // does not reopen a close-to-tray window; do not retry an impossible focus.
@@ -442,6 +448,13 @@ export function registerDesktopGatewayTools({
   function assertDesktopAdmission(operation:string):void{
     if(!agentAccess.desktop)throw new Error("Desktop automation access is disabled in Control Center.");
     assertMutationAllowed(operation);
+    const pendingEpoch=admissionEpoch.getStore();
+    if(pendingEpoch!==undefined&&pauseCount()!==pendingEpoch)
+      throw new Error("This pending desktop request was invalidated by Emergency Stop; submit a new request after Resume. No pending native call was dispatched.");
+  }
+  function dispatchDesktop(operation:string,args:Record<string,unknown>){
+    assertDesktopAdmission(`desktop.${operation}`);
+    return bridge.callTool(operation,args);
   }
   async function invokeInstalledWindowCapture(args:string[],timeout:number,operation:string){
     assertDesktopAdmission(operation);
@@ -530,9 +543,10 @@ Managed capture: ${file}
   }
 
   async function callDesktop(operation:string,args:Record<string,unknown>){
+    assertDesktopAdmission(`desktop.${operation}`);
     await authorizeDesktopFileArguments(operation,args);
     const field=outputField(operation);
-    if(!field)return bridge.callTool(operation,args);
+    if(!field)return dispatchDesktop(operation,args);
     let fixed:FixedCapture|undefined;
     if(isPeekaboo&&operation==="capture"){
       if(args.sampling==="fixed")fixed=fixedCaptureSchema.parse(args);
@@ -558,17 +572,20 @@ Managed capture: ${file}
       const videoOutput=await assertExplicitOutput(args.video_out);
       if(videoOutput!==undefined)args.video_out=videoOutput;
     }
-    if(args[field]!==undefined&&args[field]!=="")return bridge.callTool(operation,args);
+    if(args[field]!==undefined&&args[field]!=="")return dispatchDesktop(operation,args);
     await assertDesktopScreenshotRoot(desktopScreenshotRoot);
     const directory=path.join(desktopScreenshotRoot,`capture-${Date.now()}-${randomUUID()}`);
     await fs.mkdir(directory,{mode:0o700});
     await fs.writeFile(path.join(directory,DESKTOP_CAPTURE_MARKER),DESKTOP_CAPTURE_MARKER_CONTENT,{flag:"wx",mode:0o600});
     const destination=path.join(directory,operation==="capture"?"frames":"screenshot.png");
     if(operation==="capture")await fs.mkdir(destination,{mode:0o700});
-    let raw:unknown;
-    try{raw=fixed?await captureExactWindow(fixed,destination):await bridge.callTool(operation,{...args,[field]:destination});}
-    catch(error){
-      if(fixed)await fs.rm(directory,{recursive:true,force:true}).catch(()=>{});
+    let raw:unknown,admitted=false;
+    try{
+      assertDesktopAdmission(`desktop.${operation}`);
+      admitted=true;
+      raw=fixed?await captureExactWindow(fixed,destination):await dispatchDesktop(operation,{...args,[field]:destination});
+    }catch(error){
+      if(fixed||!admitted)await fs.rm(directory,{recursive:true,force:true}).catch(()=>{});
       throw error;
     }
     const normalized=normalizeChromeToolResult(raw);
@@ -844,7 +861,7 @@ Managed capture: ${file}
       return unavailable("The launch receipt conflicts with native application identity metadata.");
     try{
       assertDesktopAdmission("desktop.window");
-      const inventory=normalizeChromeToolResult(await bridge.callTool("window",{action:"list",app:"PID:"+pid}));
+      const inventory=normalizeChromeToolResult(await dispatchDesktop("window",{action:"list",app:"PID:"+pid}));
       const parsed=parseMacWindowInventory(inventory);
       const bundle=typeof args.bundleId==="string"?args.bundleId:typeof meta.bundle_id==="string"?meta.bundle_id:undefined;
       const owner=parsed?.owner;
@@ -875,7 +892,7 @@ Managed capture: ${file}
     if(after.predicates){
       try{
         assertDesktopAdmission("desktop.verify_state");
-        const verification=normalizeChromeToolResult(await bridge.callTool("verify_state",{
+        const verification=normalizeChromeToolResult(await dispatchDesktop("verify_state",{
           pid:after.pid,window_id:after.window_id,predicates:after.predicates,timeout_ms:after.verification_timeout_ms??1500,
           stable_samples:after.stable_samples??2,final_screenshot:false,
         }));
@@ -1102,7 +1119,7 @@ Managed capture: ${file}
         openWorldHint: false,
       },
     },
-    async (input) => {
+    async (input) => admissionEpoch.run(pauseCount(),async()=>{
       const prepared = turnBudgetController?.prepareInvocation
         ? await turnBudgetController.prepareInvocation("desktop_call", input)
         : { input, firstNotice: false, waitClamped: false };
@@ -1116,21 +1133,22 @@ Managed capture: ${file}
           throw new Error("Desktop automation access is disabled in Control Center.");
         } else if (operation === "refresh") {
           if (Object.keys(operationArguments ?? {}).length > 0) throw new Error("desktop refresh arguments kabul etmez.");
-          assertMutationAllowed("desktop.refresh");
+          assertDesktopAdmission("desktop.refresh");
           const tools = await bridge.listTools(true);
           snapshotTargets.clear();
           result = desktopTextResult(`${resolvedDesktopLabel} tool catalog refreshed: ${tools.length} bounded tools.`);
         } else if (operation === "restart") {
           if (Object.keys(operationArguments ?? {}).length > 0) throw new Error("desktop restart arguments kabul etmez.");
-          assertMutationAllowed("desktop.restart");
+          assertDesktopAdmission("desktop.restart");
           result = await withMutationLocks(["desktop"], async () => {
+            assertDesktopAdmission("desktop.restart");
             await bridge.restart();
             snapshotTargets.clear();
             const tools = await bridge.listTools(true);
             return desktopTextResult(`${resolvedDesktopLabel} engine refreshed: ${tools.length} bounded tools available.`);
           });
         } else {
-          assertMutationAllowed(`desktop.${operation}`);
+          assertDesktopAdmission(`desktop.${operation}`);
           const args={...(operationArguments??{})};
           if(!isPeekaboo&&["see","screenshot"].includes(operation)&&Object.hasOwn(args,"pixels_only"))
             throw new Error("pixels_only is a macOS see option. Windows screenshot can target an exact HWND but may composite owned windows or restore/foreground on fallback; it is not a strict exact-window background capture.");
@@ -1241,6 +1259,7 @@ Managed capture: ${file}
               throw new Error("Desktop after requires an explicit matching target (PID/window or known exact-window snapshot as supported by the operation).");
           }
           result = await withMutationLocks(["desktop"], async () => {
+            assertDesktopAdmission(`desktop.${operation}`);
             // Validate wrapper before any mutation. The native operation owns
             // its exact target admission and dispatch guards.
             if(isPeekaboo&&(operation==="see"||operation==="inspect_ui")&&Object.hasOwn(args,"target_title")){
@@ -1249,7 +1268,7 @@ Managed capture: ${file}
                 typeof args.app_target!=="string"||!args.app_target.trim()||args.window_id!==undefined||args.snapshot!==undefined)
                 throw new Error("target_title requires app_target and a single exact title, without window_id or snapshot.");
               assertDesktopAdmission("desktop.window");
-              const inventory=normalizeChromeToolResult(await bridge.callTool("window",{action:"list",app:args.app_target}));
+              const inventory=normalizeChromeToolResult(await dispatchDesktop("window",{action:"list",app:args.app_target}));
               const parsed=parseMacWindowInventory(inventory);
               const match=chooseMacWindow(parsed,title);
               if(!parsed||!match||(/^PID:/u.test(args.app_target)&&args.app_target!=="PID:"+parsed.pid))
@@ -1360,7 +1379,7 @@ Managed capture: ${file}
       return turnBudgetController?.decorateResult
         ? turnBudgetController.decorateResult(result, prepared)
         : result;
-    },
+    }),
     { mcpExposed: true, capability: false, pauseGuard: false },
   );
 
