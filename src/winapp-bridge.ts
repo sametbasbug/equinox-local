@@ -110,6 +110,7 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const RUNTIME_ROOT = path.basename(MODULE_DIR) === "src" ? path.dirname(MODULE_DIR) : MODULE_DIR;
 const MAX_ARGUMENT_BYTES = 100 * 1024;
 const MAX_RESULT_BYTES = 2 * 1024 * 1024;
+const MAX_CONTACT_PREVIEW_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_WAIT_MS = 60_000;
 const MAX_TEXT_INPUT = 20_000;
@@ -371,7 +372,7 @@ function desktopPowerShellArgs(mode: string, args: WinappArgs = {}): string[] {
   ];
 }
 
-async function managedScreenshotResult(filePath: string, parsed: unknown, fsImpl: Pick<WinappFs, "open" | "lstat">): Promise<ToolOutput> {
+async function managedScreenshotResult(filePath: string, parsed: unknown, fsImpl: Pick<WinappFs, "open" | "lstat">, maxBytes = MAX_IMAGE_VIEW_BYTES): Promise<ToolOutput> {
   // Open once, then validate the descriptor against the current pathname
   // before reading any image bytes. Windows may follow a symlink at open;
   // reject a non-regular name or mismatched identity rather than importing
@@ -384,7 +385,7 @@ async function managedScreenshotResult(filePath: string, parsed: unknown, fsImpl
         (before.dev===0 && before.ino===0) || before.dev!==named.dev || before.ino!==named.ino ||
         before.size!==named.size || before.mtimeMs!==named.mtimeMs || before.ctimeMs!==named.ctimeMs)
       throw new Error("Microsoft winapp screenshot is not a stable regular file; image inspection refused.");
-    if (before.size < 1 || before.size > MAX_IMAGE_VIEW_BYTES) throw new Error(`Microsoft winapp screenshot must be between 1 byte and ${MAX_IMAGE_VIEW_BYTES / 1024 / 1024} MB.`);
+    if (before.size < 1 || before.size > maxBytes) throw new Error(`Microsoft winapp screenshot must be between 1 byte and ${maxBytes / 1024 / 1024} MB.`);
     const bytes = Buffer.alloc(before.size+1);
     let offset=0;
     while(offset<bytes.length){
@@ -506,9 +507,9 @@ export function createWinappBridge({ baseEnvironment = process.env, execFileImpl
         // Keep native metadata if the optional bounded preview cannot be read.
         const sheet=path.win32.join(args.output_dir,"contact.png");
         try{
-          const stat=await fsImpl.lstat(sheet);
-          if(stat.isFile()&&!stat.isSymbolicLink()&&stat.size<=1024*1024)
-            return await managedScreenshotResult(sheet,parsed,fsImpl);
+          // Enforce the smaller contact-sheet limit on the actual opened
+          // descriptor, not on a separate pre-open pathname stat.
+          return await managedScreenshotResult(sheet,parsed,fsImpl,MAX_CONTACT_PREVIEW_BYTES);
         }catch{/* frame paths and metadata remain available */}
         return {content:[{type:"text",text:JSON.stringify(parsed)}]};
       }
