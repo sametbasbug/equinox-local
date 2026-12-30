@@ -3451,7 +3451,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         ...(input.brain_query ? { brain: () => withMutationLocks(["plugins"], () => pluginCatalog.search({ query: input.brain_query, project: input.brain_project, limit: 3, budget: 4000 }, true)) } : {}),
     }))), { capabilityDomain: "files" });
     registerTextTool("apply_patch", {
-        description: "Edit existing ordinary UTF-8 text files using exact unique before/after hunks. No line-number arithmetic or shell quoting. Read current text first; optional expected_sha256 guards the whole file. All files/hunks are preflighted before any mutation; replacements are individually atomic, not a cross-file transaction. No creation, deletion, rename, fuzzy search, or automatic retry. Inspect any partial/uncertain receipt before another write.",
+        description: "On macOS, edit existing ordinary UTF-8 text files using exact unique before/after hunks. Windows security metadata preservation is not yet verified; use authorized terminal tools there. No line-number arithmetic or shell quoting. Read current text first; optional expected_sha256 guards the whole file. All files/hunks are preflighted before any mutation; replacements are individually atomic, not a cross-file transaction. No creation, deletion, rename, fuzzy search, or automatic retry. Inspect any partial/uncertain receipt before another write.",
         inputSchema: textPatchSchema.shape,
         annotations: { title: "Apply checked text patch", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     }, async (input) => textResult(JSON.stringify(await applyCheckedTextPatch(input, {
@@ -3671,7 +3671,7 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
             const context = await resolveProjectContext(project);
             return projectContextStorage.run(context, async () => {
                 const resolved = await resolveOrdinaryProjectFile(relative);
-                const { data: bytes } = await readBoundedNormalFile(resolved, { maxBytes: 256 * 1024, label: "File excerpt", requireSingleLink: true });
+                const { data: bytes } = await readBoundedNormalFile(resolved, { maxBytes: 256 * 1024, label: "File excerpt", requireSingleLink: true, requireStable: true });
                 const data = bytes.toString("utf8");
                 if (!Buffer.from(data, "utf8").equals(bytes) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(data))
                     throw new Error("File excerpt requires UTF-8 text.");

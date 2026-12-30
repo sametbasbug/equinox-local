@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { constants as fsConstants, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import * as z from "zod/v4";
-import {readBoundedNormalFile, writeBoundedUtf8File} from "./equinox-local-safe-file.js";
+import {readBoundedNormalFile, writeBoundedUtf8File, sameStableFile} from "./equinox-local-safe-file.js";
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_INPUT_BYTES = 128 * 1024;
@@ -31,13 +33,72 @@ type ObservedPath = {absolute:string;stat:Stats;parents:ParentIdentity[]};
 type PlannedEdit = {
   relative:string;observed:ObservedPath;
   oldSha256:string;newSha256:string;replacement:string;
+  provenanceFingerprint:string|null;
   hunks:{line:number;oldLines:number;newLines:number}[];
 };
 function hash(data:Buffer|string){return createHash("sha256").update(data).digest("hex");}
 function errorMessage(error:unknown){return error instanceof Error?error.message:String(error);}
 function sameIdentity(a:Stats,b:Stats){
-  return a.dev===b.dev&&a.ino===b.ino&&a.nlink===1&&b.nlink===1&&
-    a.mode===b.mode&&a.uid===b.uid&&a.gid===b.gid;
+  return a.nlink===1&&b.nlink===1&&sameStableFile(a,b);
+}
+// Node Stats do not expose Darwin ACLs, flags or extended attributes.
+// Use only fixed system executables with literal argv and bounded output.
+// Any unrecognized listing is a refusal, never a metadata reset.
+const runMetadataCommand=promisify(execFile);
+async function runMetadata(program:string,args:string[]){
+  try{
+    const {stdout,stderr}=await runMetadataCommand(program,args,{
+      encoding:"utf8",timeout:2000,maxBuffer:16*1024,
+      env:{LC_ALL:"C",LANG:"C",TZ:"UTC"},
+    });
+    if(stderr||!stdout.endsWith("\n"))throw new Error("Incomplete metadata listing.");
+    return stdout;
+  }catch{throw new Error("Patch file security metadata could not be verified.");}
+}
+async function inspectDarwinParentAcl(absolute:string){
+  // Reject directory ACLs (including inheritable ACEs) and flags before
+  // creating even an empty temporary file. The temp is checked independently.
+  const parent=path.dirname(absolute);
+  const before=await fs.lstat(parent);
+  const listing=(await runMetadata("/bin/ls",["-ldneOb","--",parent])).slice(0,-1);
+  const after=await fs.lstat(parent);
+  if(!before.isDirectory()||before.isSymbolicLink()||!after.isDirectory()||after.isSymbolicLink()||
+    before.dev!==after.dev||before.ino!==after.ino||before.mode!==after.mode||
+    before.uid!==after.uid||before.gid!==after.gid||before.ctimeMs!==after.ctimeMs||
+    !/^d[rwxstST-]{9}[ @]\s+\d+\s+\d+\s+\d+\s+-\s+\d+\s+.+$/u.test(listing)){
+    throw new Error("Patch parent has ACLs, file flags, or unverified security metadata.");
+  }
+}
+async function inspectDarwinMetadata(absolute:string,expected:Stats):Promise<string|null>{
+  if(process.platform!=="darwin")throw new Error("Checked text patch metadata preservation is currently supported only on macOS.");
+  if(!sameIdentity(expected,await fs.lstat(absolute)))throw new Error("Patch file changed before security metadata inspection.");
+  const listing=(await runMetadata("/bin/ls",["-ldneO@b","--",absolute])).slice(0,-1).split("\n");
+  const row=/^-([rwx-]{9})([ @])\s+(\d+)\s+(\d+)\s+(\d+)\s+-\s+(\d+)\s+.+$/u.exec(listing[0]??"");
+  const mode=row?.[1]?.split("").reduce((value,ch,index)=>value+(ch!=="-"?1<<(8-index):0),0);
+  if(!row||mode!==(expected.mode&0o777)||Number(row[3])!==1||Number(row[4])!==expected.uid||
+    Number(row[5])!==expected.gid||Number(row[6])!==expected.size){
+    throw new Error("Patch file has ACLs, flags, or unverified security metadata.");
+  }
+  let provenanceFingerprint:string|null=null;
+  if(row[2]==="@"){
+    // macOS can automatically attach provenance to ordinary new files.
+    // Permit this one opaque attribute only when the replacement inherits
+    // identical bytes. Never remove, copy, or return security metadata.
+    const attribute=/^\tcom\.apple\.provenance\t(\d+) *$/u.exec(listing[1]??"");
+    const bytes=Number(attribute?.[1]);
+    if(listing.length!==2||!attribute||!Number.isSafeInteger(bytes)||bytes<1||bytes>1024){
+      throw new Error("Patch file has ACLs or unsupported extended attributes.");
+    }
+    const hex=await runMetadata("/usr/bin/xattr",["-px","com.apple.provenance",absolute]);
+    if(!/^[0-9a-fA-F \t\r\n]+$/u.test(hex))throw new Error("Patch provenance could not be verified.");
+    const value=hex.replace(/\s/gu,"");
+    if(value.length!==bytes*2)throw new Error("Patch provenance changed during inspection.");
+    provenanceFingerprint=hash(Buffer.from(value,"hex"));
+  }else if(listing.length!==1){
+    throw new Error("Patch file has unexpected ACL or extended metadata.");
+  }
+  if(!sameIdentity(expected,await fs.lstat(absolute)))throw new Error("Patch file changed during security metadata inspection.");
+  return provenanceFingerprint;
 }
 function isOrdinaryFile(stat:Stats){
   return stat.isFile()&&!stat.isSymbolicLink()&&stat.nlink===1&&
@@ -100,11 +161,19 @@ function planHunks(text:string,hunks:PatchInput["files"][number]["hunks"]){
   const edits=hunks.map((hunk,index)=>{
     checkedText(hunk.before,"Hunk "+(index+1)+" before");
     checkedText(hunk.after,"Hunk "+(index+1)+" after");
-    const before=adapt(hunk.before),after=adapt(hunk.after);
-    if(before===after)throw new Error("Hunk "+(index+1)+" has no changes.");
-    const start=body.indexOf(before);
+    let before=adapt(hunk.before),after=adapt(hunk.after);
+    const explicitBom=before.startsWith("\ufeff");
+    if(explicitBom){
+      if(!bom)throw new Error("Hunk "+(index+1)+" BOM does not match the file.");
+      before=before.slice(1);
+      if(after.startsWith("\ufeff"))after=after.slice(1);
+    }else if(after.startsWith("\ufeff")){
+      throw new Error("Checked patch cannot introduce or duplicate a BOM.");
+    }
+    if(!before||before===after)throw new Error("Hunk "+(index+1)+" has no changes or matching text.");
+    const start=explicitBom?(body.startsWith(before)?0:-1):body.indexOf(before);
     if(start<0)throw new Error("Hunk "+(index+1)+" exact context not found; read the current file.");
-    if(body.indexOf(before,start+1)>=0)throw new Error("Hunk "+(index+1)+" context is ambiguous; add more unchanged context.");
+    if(!explicitBom&&body.indexOf(before,start+1)>=0)throw new Error("Hunk "+(index+1)+" context is ambiguous; add more unchanged context.");
     const lines=(part:string)=>part?part.split("\n").length:0;
     return {index,start,end:start+before.length,after,
       summary:{line:body.slice(0,start).split("\n").length,oldLines:lines(before),newLines:lines(after)}};
@@ -119,6 +188,8 @@ function planHunks(text:string,hunks:PatchInput["files"][number]["hunks"]){
 
 export async function applyCheckedTextPatch(input:unknown,options:PatchOptions){
   const {files}=textPatchSchema.parse(input);
+  if(process.platform!=="darwin")return {ok:false,status:"unsupported",filesChanged:[],
+    next:"Checked text patch currently supports macOS only. Windows security metadata preservation has not been verified. Use the existing authorized terminal workflow only for edits that can preserve the file's security metadata; verify the result."};
   const inputBytes=files.reduce((sum,file)=>sum+file.hunks.reduce((n,h)=>n+Buffer.byteLength(h.before)+Buffer.byteLength(h.after),0),0);
   if(inputBytes>MAX_INPUT_BYTES)throw new Error("Patch input exceeds the 128 KiB text budget.");
   const planned:PlannedEdit[]=[];
@@ -132,7 +203,9 @@ export async function applyCheckedTextPatch(input:unknown,options:PatchOptions){
       const identity=observed.stat.dev+":"+observed.stat.ino;
       if(identities.has(identity))throw new Error("Duplicate file; combine its hunks under one path.");
       identities.add(identity);
-      const {data,stat}=await readBoundedNormalFile(observed.absolute,{maxBytes:MAX_FILE_BYTES,label:"Patch file",requireSingleLink:true});
+      await inspectDarwinParentAcl(observed.absolute);
+      const provenanceFingerprint=await inspectDarwinMetadata(observed.absolute,observed.stat);
+      const {data,stat}=await readBoundedNormalFile(observed.absolute,{maxBytes:MAX_FILE_BYTES,label:"Patch file",requireSingleLink:true,requireStable:true});
       if(!sameIdentity(stat,observed.stat)||stat.size!==data.length)throw new Error("File changed during preflight.");
       const oldSha256=hash(data);
       if(file.expected_sha256&&file.expected_sha256.toLowerCase()!==oldSha256)throw new Error("Whole-file SHA-256 mismatch; read the current file.");
@@ -146,7 +219,7 @@ export async function applyCheckedTextPatch(input:unknown,options:PatchOptions){
       const newSha256=hash(replacement);
       if(newSha256===oldSha256)throw new Error("Combined patch has no changes.");
       await validatePath(file.path,observed,options);
-      planned.push({relative:file.path,observed,oldSha256,newSha256,replacement,hunks});
+      planned.push({relative:file.path,observed,oldSha256,newSha256,replacement,hunks,provenanceFingerprint});
     }catch(error){
       return {ok:false,status:"rejected",filesChanged:[],failed:{path:file.path,error:errorMessage(error)},next:"No files were changed. Inspect the current text/path before retrying."};
     }
@@ -163,7 +236,13 @@ export async function applyCheckedTextPatch(input:unknown,options:PatchOptions){
       const receipt=await writeBoundedUtf8File(edit.observed.absolute,{
         content:edit.replacement,expectedSha256:edit.oldSha256,maxBytes:MAX_FILE_BYTES,maxExistingBytes:MAX_FILE_BYTES,
         label:"Patch file",replacementGuard:{stat:edit.observed.stat,validatePath:validate,
-          onPublicationAttempt:()=>{publicationAttempted=true;}},
+          validateTemporaryParent:()=>inspectDarwinParentAcl(edit.observed.absolute),
+          validateMetadata:async(candidate,stat)=>{
+            if(await inspectDarwinMetadata(candidate,stat)!==edit.provenanceFingerprint){
+              throw new Error("Patch file provenance differs; safe replacement was not verified.");
+            }
+          },
+          onPublicationAttempt:()=>{options.assertMutationAllowed();publicationAttempted=true;}},
       });
       changed.push({path:edit.relative,previousSha256:edit.oldSha256,sha256:receipt.sha256,bytes:receipt.bytes,hunks:edit.hunks});
     }catch(error){
