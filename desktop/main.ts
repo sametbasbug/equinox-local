@@ -72,7 +72,7 @@ let assistantSelectionEpoch=0;
 let assistantHumanActionId:string|null=null;
 // Account preferences are a separate, non-presented provider document in
 // the existing isolated session. Never replace the conversation document.
-let accountSettingsView:{tabId:string;view:WebContentsView;adapter:ReturnType<typeof createAssistantAccountSettings>}|null=null;
+let accountSettingsView:{tabId:string;route:string;view:WebContentsView;adapter:ReturnType<typeof createAssistantAccountSettings>}|null=null;
 function accountSettingsRoute(value:string){
   try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80})?\/?$/u.test(u.pathname);}catch{return false;}
 }
@@ -82,7 +82,7 @@ function closeAccountSettingsView(){
   current.adapter.dispose();
   if(!current.view.webContents.isDestroyed())current.view.webContents.close();
 }
-async function openAccountSettingsView(tabId:string,source:AssistantView){
+async function openAccountSettingsView(tabId:string,source:AssistantView,route:string){
   // A new explicit open always observes a fresh settings document. It must
   // not inherit a popup or an uncertain previous selection.
   closeAccountSettingsView();
@@ -92,7 +92,7 @@ async function openAccountSettingsView(tabId:string,source:AssistantView){
   contents.setWindowOpenHandler(()=>({action:"deny"}));
   contents.on("will-navigate",event=>{if(!accountSettingsRoute(event.url))event.preventDefault();});
   contents.on("will-redirect",event=>{if(!accountSettingsRoute(event.url))event.preventDefault();});
-  const entry={tabId,view:settings,adapter:createAssistantAccountSettings(contents)};
+  const entry={tabId,route,view:settings,adapter:createAssistantAccountSettings(contents)};
   accountSettingsView=entry;
   const invalidRoute=(_event:unknown,url:string)=>{if(accountSettingsView===entry&&!accountSettingsRoute(url))closeAccountSettingsView();};
   contents.on("did-navigate",invalidRoute);
@@ -767,7 +767,7 @@ function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:
   },remaining=>{
     if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:native-turn-budget",remaining);
   },runtimeRole==="source",activityHistory,(nextUrl)=>{
-    if(selectedAssistantTab===id){closeAccountSettingsView();cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed",{tabId:id,route:typeof nextUrl==="string"?restorableAssistantUrl(nextUrl):null});}
+    if(selectedAssistantTab===id){if(accountSettingsView?.tabId===id&&accountSettingsView.route!==restorableAssistantUrl(nextUrl))closeAccountSettingsView();cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed",{tabId:id,route:typeof nextUrl==="string"?restorableAssistantUrl(nextUrl):null});}
   },{worker,reviewer,hasNativeDraft:()=>{const current=assistantTabs.get(id);return Boolean(current&&(current.nativeDraftPresent||current.actionUncertain));},...(saved?{initialUrl:saved.url,savedIdentity:{instanceId:saved.instanceId,tabId:saved.tabId}}:
     binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),
     onTabLocation:url=>{
@@ -1194,8 +1194,8 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
     if(!compatible())return refuse("selection_changed");
     if(kind==="account"){
       if(operation==="query")return refuse("account-settings-unavailable");
-      const settings=operation==="open"?await openAccountSettingsView(id!,view):accountSettingsView;
-      if(!settings||settings.tabId!==id||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
+      const settings=operation==="open"?await openAccountSettingsView(id!,view,route):accountSettingsView;
+      if(!settings||settings.tabId!==id||settings.route!==route||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
       const current=()=>compatible()&&accountSettingsView===settings&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL());
       const receipt=await settings.adapter.act(operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,current)
         .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"account-settings-unavailable"}));
