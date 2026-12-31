@@ -843,6 +843,139 @@ function pageSettings(input) {
         fresh.save.click();
         return { status: "instruction-saved" };
     }
+    const dictionaryRoute = "https://chatgpt.com/settings/voice";
+    const dictionaryTrigger = () => {
+        if (route !== dictionaryRoute || livePopups().length)
+            return null;
+        const heads = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => ["Voice", "Ses"].includes(display(n)));
+        const entries = document.querySelectorAll('#voice-account-dictionary[data-settings-search-entry]');
+        const entry = entries[0];
+        if (heads.length !== 1 || entries.length !== 1 || !(entry instanceof HTMLElement) || !visible(entry) || !heads[0].closest("main,[role=main]")?.contains(entry) || entry.closest('nav,aside,[role="navigation"]'))
+            return null;
+        const labels = shown(entry, 'div,span,label').filter(n => !Array.from(n.children).some(visible) && ["Sesli iletişim sözlüğü", "Voice dictionary"].includes(display(n)));
+        const buttons = shown(entry, "button");
+        const button = buttons[0];
+        if (labels.length !== 1 || buttons.length !== 1 || !(button instanceof HTMLButtonElement) || button.type !== "button" || button.form || button.disabled || !localAction(button) ||
+            !["Yönet", "Manage"].includes(display(button)) || button.getAttribute("aria-disabled") === "true" || button.hasAttribute("data-disabled") ||
+            !["dialog", "true"].includes(button.getAttribute("aria-haspopup") || "") || button.getAttribute("aria-expanded") !== "false" ||
+            button.hasAttribute("aria-labelledby") || button.hasAttribute("title") || button.hasAttribute("aria-label") && !["Yönet", "Manage"].includes(button.getAttribute("aria-label") || ""))
+            return null;
+        return button;
+    };
+    const dictionaryProof = () => {
+        if (route !== dictionaryRoute)
+            return null;
+        const dialogs = livePopups(), dialog = dialogs[0];
+        if (dialogs.length !== 1 || !(dialog instanceof HTMLElement) || dialog.getAttribute("role") !== "dialog" || dialog.getAttribute("aria-modal") !== "true" || dialog.hasAttribute("aria-label"))
+            return null;
+        const ids = (dialog.getAttribute("aria-labelledby") || "").split(/\s+/u).filter(Boolean), label = ids.length === 1 ? document.getElementById(ids[0]) : null;
+        if (!label || !dialog.contains(label) || document.querySelectorAll('#' + CSS.escape(ids[0])).length !== 1 || !["Sesli iletişim sözlüğü", "Voice dictionary"].includes(display(label)))
+            return null;
+        const forms = shown(dialog, "form"), form = forms[0];
+        if (forms.length !== 1 || !(form instanceof HTMLFormElement) || form.hasAttribute("action") || form.hasAttribute("target") || form.hasAttribute("method") || form.getAttribute("aria-busy") === "true" || form.children.length !== 2)
+            return null;
+        const section = form.children[1];
+        if (!(section instanceof HTMLDivElement) || section.children.length !== 5)
+            return null;
+        const addLabel = section.children[0], addRow = section.children[1], countRow = section.children[2], search = section.children[3], list = section.children[4];
+        if (!(addLabel instanceof HTMLLabelElement) || !["Kelime ekle", "Add a word", "Add word"].includes(display(addLabel)) || !(addRow instanceof HTMLDivElement) || addRow.children.length !== 2 ||
+            !(search instanceof HTMLInputElement) || search.type !== "text" || !["Kelime ara", "Search words"].includes(search.getAttribute("aria-label") || "") || search.value !== "" || search.form !== form ||
+            !(list instanceof HTMLElement) || !visible(list) || !list.classList.contains("rounded-2xl") || !list.classList.contains("overflow-hidden") || !list.classList.contains("border-default"))
+            return null;
+        const field = addRow.children[0], submit = addRow.children[1];
+        if (!(field instanceof HTMLInputElement) || field.type !== "text" || field.form !== form || field.disabled || field.readOnly || field.getAttribute("aria-busy") === "true" || field.getAttribute("aria-disabled") === "true" || !visible(field) ||
+            !["Söylendiğinde ChatGPT'nin tanıması gereken kelime", "Word ChatGPT should recognize when spoken"].includes(field.getAttribute("placeholder") || "") ||
+            field.hasAttribute("aria-label") || field.hasAttribute("aria-labelledby") || field.hasAttribute("title") || !(submit instanceof HTMLButtonElement) || submit.type !== "submit" || submit.form !== form ||
+            !visible(submit) || submit.getAttribute("aria-busy") === "true" || !["Ekle", "Add"].includes(display(submit)) || submit.hasAttribute("aria-label") || submit.hasAttribute("aria-labelledby") || submit.hasAttribute("title") ||
+            ["formaction", "formtarget", "formmethod", "formenctype", "formnovalidate"].some(attr => submit.hasAttribute(attr)) || form.querySelectorAll('button[type="submit"]').length !== 1 || form.querySelectorAll("input").length !== 2)
+            return null;
+        const count = /^(?:Kelimeler|Words) (\d{1,3})\/100$/u.exec(display(countRow));
+        if (!count || Number(count[1]) > 100)
+            return null;
+        const closes = Array.from(dialog.children).filter((n) => n instanceof HTMLButtonElement && n.type === "button" && !n.form && !n.disabled && visible(n) && localAction(n) &&
+            !n.hasAttribute("aria-label") && !n.hasAttribute("aria-labelledby") && !n.hasAttribute("title") && n.children.length === 2 && n.children[0].matches('svg[aria-hidden="true"]') && n.children[1].matches("span.sr-only") &&
+            ["İletişim kutusunu kapat", "Close dialog"].includes(normalize(n.children[1].textContent || "")));
+        if (closes.length !== 1)
+            return null;
+        return { dialog, form, field, submit, close: closes[0], list, count: Number(count[1]) };
+    };
+    const dictionaryWord = (value) => typeof value === "string" && value === value.trim() && value.length > 0 && value.length <= 100 && !/[\u0000-\u001f\u007f]/u.test(value);
+    const dictionaryContains = (list, word) => {
+        // Compare only the explicitly entered word, never project existing
+        // dictionary entries or include them in receipts and fingerprints.
+        const nodes = list.querySelectorAll("div,span,p,li");
+        if (nodes.length > 1000)
+            return false;
+        return Array.from(nodes).filter(n => visible(n) && !Array.from(n.children).some(visible) && normalize(n.innerText || "") === word).length === 1;
+    };
+    if (input.operation.startsWith("dictionary-")) {
+        if (route !== dictionaryRoute || !input.editor)
+            return refuse("dictionary-owner-unverified");
+        if (input.operation === "dictionary-open") {
+            const trigger = dictionaryTrigger(), prior = state.last, row = prior?.rows.find(r => r.item.id === input.id);
+            if (!trigger || input.id !== "voice-dictionary-add" || !prior || prior.fingerprint !== input.fingerprint || prior.route !== route || prior.category !== "Voice" || row?.action !== "dictionary-open" || row.node !== trigger)
+                return refuse("dictionary-editor-stale");
+            delete state.last;
+            state.dictionary = { token: input.editor, route, document: state.document, expires: Date.now() + 120_000, phase: "opening", trigger };
+            const token = input.editor;
+            setTimeout(() => { if (state.dictionary?.token === token)
+                delete state.dictionary; }, 120_000);
+            trigger.click();
+            return { status: "dictionary-opened" };
+        }
+        const grant = state.dictionary;
+        if (!grant || grant.token !== input.editor || grant.route !== route || grant.document !== state.document || Date.now() >= grant.expires)
+            return refuse("dictionary-editor-stale");
+        if (input.operation === "dictionary-return") {
+            if (grant.phase !== "closed" || livePopups().length || !dictionaryTrigger())
+                return waiting("dictionary-close-unconfirmed");
+            delete state.dictionary;
+            return { status: "dictionary-closed" };
+        }
+        const proof = dictionaryProof();
+        if (!proof)
+            return waiting("dictionary-editor-unverified");
+        if (input.operation === "dictionary-read") {
+            if (grant.phase !== "opening" || proof.count >= 100 || proof.field.value !== "" || !proof.submit.disabled)
+                return refuse("dictionary-editor-unverified");
+            grant.phase = "editing";
+            grant.dialog = proof.dialog;
+            grant.form = proof.form;
+            grant.field = proof.field;
+            grant.submit = proof.submit;
+            grant.close = proof.close;
+            grant.list = proof.list;
+            grant.before = proof.count;
+            return { status: "dictionary-editor" };
+        }
+        const owned = () => proof.dialog === grant.dialog && proof.form === grant.form && proof.field === grant.field && proof.submit === grant.submit && proof.close === grant.close && proof.list === grant.list;
+        if (input.operation === "dictionary-verify") {
+            if (grant.phase !== "saved" || !grant.expected || grant.before === undefined || proof.count !== grant.before + 1 || proof.field.value !== "" || !dictionaryContains(proof.list, grant.expected))
+                return waiting("dictionary-value-unconfirmed");
+            return { status: "dictionary-verified" };
+        }
+        if (input.operation === "dictionary-close") {
+            if (grant.phase !== "editing" && grant.phase !== "saved" || !owned() && grant.phase === "editing" || grant.phase === "saved" && (!grant.expected || grant.before === undefined || proof.count !== grant.before + 1 || !dictionaryContains(proof.list, grant.expected)))
+                return refuse("dictionary-editor-stale");
+            grant.phase = "closed";
+            proof.close.click();
+            return { status: "dictionary-closed" };
+        }
+        if (input.operation !== "dictionary-save" || grant.phase !== "editing" || !owned() || proof.count !== grant.before || proof.field.value !== "" || !proof.submit.disabled || !dictionaryWord(input.text) || dictionaryContains(proof.list, input.text))
+            return refuse("dictionary-editor-stale");
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        if (!setter)
+            return refuse("dictionary-editor-unverified");
+        setter.call(proof.field, input.text);
+        proof.field.dispatchEvent(new Event("input", { bubbles: true }));
+        const fresh = dictionaryProof();
+        if (!fresh || location.href !== dictionaryRoute || fresh.dialog !== proof.dialog || fresh.form !== proof.form || fresh.field !== proof.field || fresh.submit !== proof.submit || fresh.list !== proof.list || fresh.count !== grant.before || fresh.field.value !== input.text || fresh.submit.disabled || fresh.submit.getAttribute("aria-disabled") === "true")
+            return refuse("dictionary-save-unconfirmed");
+        grant.phase = "saved";
+        grant.expected = input.text;
+        fresh.submit.click();
+        return { status: "dictionary-saved" };
+    }
     const activePopups = livePopups();
     const popupFor = (node) => {
         const activePopups = livePopups();
@@ -3261,6 +3394,9 @@ function pageSettings(input) {
         const nativeVoiceShortcut = category === "Voice" ? voiceShortcutEvidence() : null;
         if (nativeVoiceShortcut?.trigger && nativeVoiceShortcut.trigger.getAttribute("aria-expanded") === "false")
             rows.push({ node: nativeVoiceShortcut.trigger, action: "shortcut-open", item: { id: "voice-dictation-shortcut", label: "Dictation shortcut", detail: nativeVoiceShortcut.key, kind: "dialog", control: "shortcut" } });
+        const dictionaryControl = category === "Voice" ? dictionaryTrigger() : null;
+        if (dictionaryControl)
+            rows.push({ node: dictionaryControl, action: "dictionary-open", item: { id: "voice-dictionary-add", label: "Voice dictionary", kind: "dialog", control: "text" } });
         let total = 0, popups = 0, generic = 0, known = 0, switches = 0, selects = 0, closedTriggers = 0;
         if (region) {
             const observed = controlsIn(region);
@@ -3294,6 +3430,8 @@ function pageSettings(input) {
                     }
                     if (category === "Voice" && voice && (!voice.spec.mutable || !voice.meaning)) {
                         if (voice.id === "voice-composer-dictation-shortcut" && nativeVoiceShortcut?.trigger === node)
+                            continue;
+                        if (voice.id === "voice-account-dictionary" && dictionaryControl === node)
                             continue;
                         partial = true;
                         if (voice.spec.kind === "switch") {
@@ -4234,7 +4372,7 @@ export function createAssistantAccountSettings(contents, petContext) {
         if (!alive() || !stillSelected() || busy || privacyGrant || archiveGrant || shortcutEditor || pluginToolGrant)
             return refuse("settings-unavailable");
         if (operation === "open") {
-            if (textEditor || !current || current.token !== token || id !== "custom-instructions" || value !== undefined || !current.view.items.some(item => item.id === id && !item.disabled && item.control === "text"))
+            if (textEditor || !current || current.token !== token || id !== "custom-instructions" && id !== "voice-dictionary-add" || value !== undefined || !current.view.items.some(item => item.id === id && !item.disabled && item.control === "text"))
                 return refuse("text-editor-stale");
         }
         else if (!textEditor || textEditor.token !== token || id !== undefined || operation === "cancel" && value !== undefined || operation === "save" && (textEditor.fields ? (!value || typeof value !== "object" || Object.keys(value).length !== 4 || Object.entries(textEditor.fields).some(([key, max]) => typeof value[key] !== "string" || value[key].length > max)) : typeof value !== "string" || value.length < 1 || value.length > textEditor.maxLength))
@@ -4270,7 +4408,7 @@ export function createAssistantAccountSettings(contents, petContext) {
         }
         async function menu(outcome, reason) {
             const r = await call({ operation: "read" });
-            if (r?.status !== "ready" || r.view.category !== "Personalization" || r.view.popup)
+            if (r?.status !== "ready" || r.view.category !== (route === "https://chatgpt.com/settings/voice" ? "Voice" : "Personalization") || r.view.popup)
                 return { outcome, ...(reason ? { reason } : {}) };
             const next = randomUUID();
             current = { token: next, view: r.view, mode: "section" };
@@ -4279,6 +4417,22 @@ export function createAssistantAccountSettings(contents, petContext) {
         try {
             if (operation === "open" && prior) {
                 const next = randomUUID();
+                if (id === "voice-dictionary-add") {
+                    const opened = await call({ operation: "dictionary-open", editor: next, id, fingerprint: prior.view.fingerprint });
+                    if (opened?.status !== "dictionary-opened")
+                        return uncertain("dictionary-editor-unverified");
+                    while (compatible()) {
+                        const read = await call({ operation: "dictionary-read", editor: next });
+                        if (read?.status === "dictionary-editor") {
+                            textEditor = { token: next, route: prior.view.route, document: prior.view.document, maxLength: 100, dictionary: true };
+                            return { outcome: "confirmed", editor: { token: next, label: "Voice dictionary", value: "", maxLength: 100 } };
+                        }
+                        if (read?.status === "refused")
+                            break;
+                        await sleep(120);
+                    }
+                    return uncertain("dictionary-editor-unverified");
+                }
                 if (prior.view.instructionView) {
                     const opened = await call({ operation: "instruction-open", editor: next, id: id, fingerprint: prior.view.fingerprint });
                     if (opened?.status !== "instruction-opened")
@@ -4309,6 +4463,43 @@ export function createAssistantAccountSettings(contents, petContext) {
             }
             if (!editor)
                 return refuse("text-editor-stale");
+            if (editor.dictionary) {
+                if (operation === "save") {
+                    if (typeof value !== "string" || value !== value.trim() || !value || value.length > 100 || /[\u0000-\u001f\u007f]/u.test(value))
+                        return refuse("dictionary-word-unverified");
+                    const sent = await call({ operation: "dictionary-save", editor: editor.token, text: value });
+                    if (sent?.status !== "dictionary-saved")
+                        return uncertain("dictionary-save-unconfirmed");
+                    let stable = 0, observations = 0;
+                    while (compatible()) {
+                        const verified = await call({ operation: "dictionary-verify", editor: editor.token });
+                        if (verified?.status === "dictionary-verified") {
+                            if (!stable)
+                                stable = Date.now();
+                            observations++;
+                            if (observations >= 3 && Date.now() - stable >= 500)
+                                break;
+                        }
+                        else {
+                            stable = 0;
+                            observations = 0;
+                        }
+                        await sleep(120);
+                    }
+                    if (observations < 3 || Date.now() - stable < 500)
+                        return uncertain("dictionary-save-unconfirmed");
+                }
+                const closed = await call({ operation: "dictionary-close", editor: editor.token });
+                if (closed?.status !== "dictionary-closed")
+                    return operation === "save" ? { outcome: "confirmed" } : uncertain("dictionary-close-unconfirmed");
+                while (compatible()) {
+                    const returned = await call({ operation: "dictionary-return", editor: editor.token });
+                    if (returned?.status === "dictionary-closed")
+                        return menu("confirmed");
+                    await sleep(120);
+                }
+                return operation === "save" ? { outcome: "confirmed" } : uncertain("dictionary-close-unconfirmed");
+            }
             if (editor.fields) {
                 if (operation === "cancel") {
                     const r = await call({ operation: "instruction-cancel", editor: editor.token });

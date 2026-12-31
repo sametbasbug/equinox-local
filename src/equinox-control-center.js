@@ -3332,7 +3332,7 @@ function positionAssistantMenu() {
     popup.style.bottom = opensUp ? Math.max(space, innerHeight - rect.top + space) + "px" : "auto";
 }
 function isCustomInstructionsItem(item) {
-    return item.id === "custom-instructions" && item.label === "Custom Instructions" && item.kind === "dialog" && item.control === "text" && !item.disabled;
+    return (item.id === "custom-instructions" && item.label === "Custom Instructions" || item.id === "voice-dictionary-add" && item.label === "Voice dictionary") && item.kind === "dialog" && item.control === "text" && !item.disabled;
 }
 function assistantTextInput(id = "instructions") { return $(id === "instructions" ? "assistant-native-account-text-value" : `assistant-native-account-text-${id}`); }
 function assistantInstructionValues() { return Object.fromEntries(instructionFieldIds.map(id => [id, assistantTextInput(id).value])); }
@@ -3373,6 +3373,9 @@ function updateAssistantAccountTextControls(menu) {
     $("assistant-native-account-text-profile").hidden = !editor?.fields;
     $("assistant-native-account-text-save").disabled = !editor || !!editor.failed || menu.busy || (editor.fields ? !assistantInstructionDraftValid(editor) : !input.value.trim() || input.value === editor.original || input.value.length > editor.maxLength);
     $("assistant-native-account-text-save").hidden = !!editor?.failed;
+    setText("assistant-native-account-text-save", editor?.dictionary ? "Add word" : "Save");
+    if (editor?.dictionary && (input.value !== input.value.trim() || /[\u0000-\u001f\u007f]/u.test(input.value)))
+        $("assistant-native-account-text-save").disabled = true;
     $("assistant-native-account-text-cancel").disabled = menu.busy;
     setText("assistant-native-account-text-cancel", editor?.failed ? "Close" : "Cancel");
     $("assistant-native-account-text-count").textContent = editor ? String(input.value.length) + " / " + String(editor.maxLength) : "";
@@ -3418,17 +3421,18 @@ async function recoverAssistantAccountText(menu, restoreFocus = true) {
     renderAssistantPresentation();
     return false;
 }
-async function invokeAssistantAccountText(menu, operation, restoreFocus = true) {
+async function invokeAssistantAccountText(menu, operation, restoreFocus = true, option) {
     const bridge = window.equinoxShell;
     if (!bridge?.assistantAccountText || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.accountTextRecovery || menu.privacy || menu.shortcut || menu.pluginTool)
         return false;
     const editor = menu.editor, token = operation === "open" ? menu.menu?.token : editor?.token;
-    if (!token || operation === "open" && (editor || !menu.menu?.items.some(isCustomInstructionsItem)))
+    const target = operation === "open" ? option : undefined;
+    if (!token || operation === "open" && (editor || !target || !isCustomInstructionsItem(target) || !menu.menu?.items.some(item => item.id === target.id && isCustomInstructionsItem(item))))
         return false;
     if (operation !== "open" && (!editor || editor.failed))
         return false;
     const text = operation === "save" ? (editor?.fields ? assistantInstructionValues() : assistantTextInput().value) : undefined;
-    if (operation === "save" && (editor?.fields ? !assistantInstructionDraftValid(editor) : typeof text !== "string" || !text.trim() || text === editor.original || text.length > editor.maxLength || text.includes("\0")))
+    if (operation === "save" && (editor?.fields ? !assistantInstructionDraftValid(editor) : typeof text !== "string" || !text.trim() || text === editor.original || text.length > editor.maxLength || text.includes("\0") || editor.dictionary && (text !== text.trim() || /[\u0000-\u001f\u007f]/u.test(text))))
         return false;
     menu.busy = true;
     menu.notice = "";
@@ -3440,7 +3444,7 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
     let pending;
     try {
         pending = bridge.assistantAccountText({ tabId: menu.tabId, route: menu.route, operation, token,
-            ...(operation === "open" ? { id: "custom-instructions" } : {}), ...(text !== undefined ? { text } : {}) });
+            ...(operation === "open" ? { id: target.id } : {}), ...(text !== undefined ? { text } : {}) });
     }
     catch { /* Never retry a lost save receipt. */ }
     renderAssistantMenu();
@@ -3458,14 +3462,16 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
         receipt = { outcome: "uncertain" };
     const observed = receipt.editor;
     if (receipt.outcome === "confirmed" && operation === "open" && observed && typeof observed.token === "string" && observed.token !== token && observed.token.length > 0 && observed.token.length <= 256 &&
-        observed.label === "Custom Instructions" && typeof observed.value === "string" && Number.isInteger(observed.maxLength) && observed.maxLength > 0 && observed.maxLength <= 8192 &&
+        observed.label === target?.label && typeof observed.value === "string" && Number.isInteger(observed.maxLength) && observed.maxLength > 0 && observed.maxLength <= 8192 &&
         observed.value.length <= observed.maxLength && !observed.value.includes("\0")) {
         const fields = observed.fields;
+        if (target?.id === "voice-dictionary-add" && (observed.label !== "Voice dictionary" || observed.value !== "" || observed.maxLength !== 100 || fields !== undefined))
+            return recoverAssistantAccountText(menu, restoreFocus);
         if (fields !== undefined && (!validAssistantInstructionFields(fields) || fields.find(field => field.id === "instructions")?.value !== observed.value || fields.find(field => field.id === "instructions")?.maxLength !== observed.maxLength)) {
             menu.notice = "Custom instructions could not be opened.";
             return recoverAssistantAccountText(menu, restoreFocus);
         }
-        menu.editor = { token: observed.token, maxLength: observed.maxLength, original: observed.value, ...(fields ? { fields: Object.fromEntries(fields.map(field => [field.id, { original: field.value, maxLength: field.maxLength }])) } : {}) };
+        menu.editor = { token: observed.token, maxLength: observed.maxLength, original: observed.value, ...(target?.id === "voice-dictionary-add" ? { dictionary: true } : {}), ...(fields ? { fields: Object.fromEntries(fields.map(field => [field.id, { original: field.value, maxLength: field.maxLength }])) } : {}) };
         delete menu.menu;
         const input = assistantTextInput();
         input.maxLength = observed.maxLength;
@@ -3479,7 +3485,7 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
             }
         }
         else
-            setText("assistant-native-account-text-label", "Custom Instructions");
+            setText("assistant-native-account-text-label", menu.editor.dictionary ? "Add a word or phrase" : "Custom Instructions");
         renderAssistantMenu(true);
         renderAssistantPresentation();
         return false;
@@ -3488,7 +3494,7 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
         const fresh = freshAccountTextMenu(receipt.menu, token);
         clearAssistantAccountText(menu);
         if (operation === "save")
-            showToast("Custom instructions saved.");
+            showToast(editor?.dictionary ? "Dictionary word added." : "Custom instructions saved.");
         if (fresh) {
             menu.menu = fresh;
             delete menu.failed;
@@ -3519,7 +3525,8 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
     // this exact hidden settings owner, and retain the recovery panel until
     // a confirmed receipt establishes that it is no longer active.
     const diagnostic = typeof receipt.reason === "string" && /^(?:instruction-(?:gate-[a-z0-9-]{1,80}|editor-stale|editor-unverified)|account-text-(?:user-activation-required|selection-changed(?:-(?:entry|lock|receipt)-[a-z-]{1,40})?|token-changed|unverified))$/u.test(receipt.reason) ? receipt.reason : "";
-    const notice = diagnostic ? `Custom instructions could not be opened. (${diagnostic})` : "Custom instructions could not be opened.";
+    const baseNotice = target?.id === "voice-dictionary-add" ? "The voice dictionary could not be opened." : "Custom instructions could not be opened.";
+    const notice = diagnostic ? `${baseNotice} (${diagnostic})` : baseNotice;
     menu.notice = notice;
     const released = await recoverAssistantAccountText(menu, restoreFocus);
     if (released) {
@@ -3810,7 +3817,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         return;
     const heading = $("assistant-native-menu-title"), items = $("assistant-native-menu-items"), status = $("assistant-native-menu-status"), categories = $("assistant-native-account-categories");
     const categoryHeading = $("assistant-native-account-category-title"), scrollHost = $("assistant-native-menu-main");
-    const category = localizeUiText(menu.privacy ? "Confirm model improvement preference" : menu.editor ? "Custom Instructions" : menu.menu?.title || ({ model: "Choose model", effort: "Thinking options", files: "Files and tools", account: "Account settings", history: "All history and search" }[menu.kind]));
+    const category = localizeUiText(menu.privacy ? "Confirm model improvement preference" : menu.editor ? menu.editor.dictionary ? "Voice dictionary" : "Custom Instructions" : menu.menu?.title || ({ model: "Choose model", effort: "Thinking options", files: "Files and tools", account: "Account settings", history: "All history and search" }[menu.kind]));
     const sameCategory = categoryHeading.textContent === category;
     const previousScroll = sameCategory ? scrollHost.scrollTop : 0;
     heading.textContent = account ? localizeUiText("Account settings") : category;
@@ -3983,7 +3990,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
             }
             if (accountText) {
                 if (event.isTrusted)
-                    void invokeAssistantAccountText(menu, "open");
+                    void invokeAssistantAccountText(menu, "open", true, option);
                 return;
             }
             if (accountShortcut) {

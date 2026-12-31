@@ -88,7 +88,7 @@ function accountSettingTargets(settings, receipt) {
     delete settings.pluginToolTarget;
     if (receipt.outcome !== "confirmed" || !receipt.menu)
         return;
-    const rows = receipt.menu.items.filter(item => item.id === "custom-instructions" && item.label === "Custom Instructions" && item.kind === "dialog" && item.control === "text" && !item.disabled);
+    const rows = receipt.menu.items.filter(item => (item.id === "custom-instructions" && item.label === "Custom Instructions" || item.id === "voice-dictionary-add" && item.label === "Voice dictionary") && item.kind === "dialog" && item.control === "text" && !item.disabled);
     if (rows.length === 1)
         settings.textTarget = { token: receipt.menu.token, id: rows[0].id };
     const privacy = receipt.menu.items.filter(item => item.id === "model-improvement" && item.label === "Improve the model for everyone" &&
@@ -1843,7 +1843,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
             if ((accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation) && !(kind === "account" && operation === "recover"))
                 return refuse("account-setting-confirmation-active");
             if (kind === "account") {
-                if (operation === "query" || operation === "select" && (optionId === "custom-instructions" || optionId === "model-improvement" || typeof optionId === "string" && /^(?:(?:keyboard-catalog|plugin-tool):\d+|voice-dictation-shortcut|plugin-permission:[0-3])$/u.test(optionId)))
+                if (operation === "query" || operation === "select" && (optionId === "custom-instructions" || optionId === "voice-dictionary-add" || optionId === "model-improvement" || typeof optionId === "string" && /^(?:(?:keyboard-catalog|plugin-tool):\d+|voice-dictation-shortcut|plugin-permission:[0-3])$/u.test(optionId)))
                     return refuse("account-settings-unavailable");
                 if (operation === "recover") {
                     if (accountSettingsView?.tabId === id && accountSettingsView.route === route)
@@ -2257,7 +2257,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
         const value = v[id];
         return Object.hasOwn(v, id) && typeof value === "string" && value.length <= 8192 && !value.includes("\0");
     }));
-    const shape = operation === "open" ? Object.keys(input).length === 5 && fieldId === "custom-instructions" && text === undefined :
+    const shape = operation === "open" ? Object.keys(input).length === 5 && (fieldId === "custom-instructions" || fieldId === "voice-dictionary-add") && text === undefined :
         operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined && text === undefined :
             operation === "save" ? Object.keys(input).length === 5 && fieldId === undefined && (typeof text === "string" && text.length <= 8192 && !!text.trim() && !text.includes("\0") || fieldValues(text)) : false;
     // Keep precisely the same owner and mutation fences, but return only a
@@ -2302,7 +2302,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
     if (!settings || !view || !tabIdNow || typeof token !== "string")
         return refuse("account-text-selection-changed-entry-owner");
     if (operation === "open" ? (!!settings.textEditor || settings.textTarget?.token !== token || settings.textTarget.id !== fieldId) :
-        settings.textEditor?.token !== token || operation === "save" && (settings.textEditor.fields ? !fieldValues(text) || instructionFieldIds.some(id => text[id].length > settings.textEditor.fields[id]) : typeof text !== "string" || text.length > settings.textEditor.maxLength))
+        settings.textEditor?.token !== token || operation === "save" && (settings.textEditor.fields ? !fieldValues(text) || instructionFieldIds.some(id => text[id].length > settings.textEditor.fields[id]) : typeof text !== "string" || text.length > settings.textEditor.maxLength || settings.textEditor.dictionary && (text !== text.trim() || /[\u0000-\u001f\u007f]/u.test(text))))
         return refuse("account-text-token-changed");
     assistantHumanActionId = tabIdNow;
     try {
@@ -2321,10 +2321,18 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
                     closeAccountSettingsView();
                 return { outcome: "uncertain", reason: `account-text-selection-changed-receipt-${receiptGate}` };
             }
-            if (result.outcome === "confirmed" && operation === "open" && result.editor && bounded(result.editor.token, 256) && result.editor.label === "Custom Instructions" &&
+            if (result.outcome === "confirmed" && operation === "open" && result.editor && bounded(result.editor.token, 256) && result.editor.label === (fieldId === "voice-dictionary-add" ? "Voice dictionary" : "Custom Instructions") &&
                 Number.isInteger(result.editor.maxLength) && result.editor.maxLength > 0 && result.editor.maxLength <= 8192 && typeof result.editor.value === "string" &&
                 result.editor.value.length <= result.editor.maxLength && !result.editor.value.includes("\0")) {
                 const observed = result.editor, fields = observed.fields;
+                if (fieldId === "voice-dictionary-add") {
+                    if (observed.label !== "Voice dictionary" || observed.value !== "" || observed.maxLength !== 100 || fields !== undefined) {
+                        closeAccountSettingsView();
+                        return refuse("account-text-unverified");
+                    }
+                    settings.textEditor = { token: observed.token, maxLength: 100, dictionary: true };
+                    return { outcome: "confirmed", editor: { token: observed.token, label: "Voice dictionary", value: "", maxLength: 100 } };
+                }
                 if (fields !== undefined) {
                     if (!Array.isArray(fields) || fields.length !== 4 || !instructionFieldIds.every(id => fields.filter(field => field?.id === id && field.label === instructionFieldLabels[id] && typeof field.value === "string" && Number.isInteger(field.maxLength) && field.maxLength > 0 && field.maxLength <= 8192 && field.value.length <= field.maxLength && !field.value.includes("\0")).length === 1)) {
                         closeAccountSettingsView();

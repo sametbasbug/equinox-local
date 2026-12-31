@@ -89,7 +89,7 @@ let assistantHumanActionId:string|null=null;
 let assistantAttachmentStaging:AssistantAttachmentStaging|null=null;
 // Account preferences are a separate, non-presented provider document in
 // the existing isolated session. Never replace the conversation document.
-type AccountTextEditor={token:string;label:"Custom Instructions";value:string;maxLength:number;fields?:InstructionEditorField[]};
+type AccountTextEditor={token:string;label:"Custom Instructions"|"Voice dictionary";value:string;maxLength:number;fields?:InstructionEditorField[]};
 const instructionFieldIds=["instructions","nickname","occupation","about"] as const;
 const instructionFieldLabels:Record<InstructionFieldId,string>={instructions:"ChatGPT instructions",nickname:"Nickname",occupation:"Occupation",about:"More about you"};
 type AccountTextReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;editor?:AccountTextEditor;menu?:NonNullable<AssistantNativeMenuReceipt["menu"]>};
@@ -102,12 +102,12 @@ type PluginToolConfirmation={kind?:never;token:string;app:string;tool:string;fro
 type PluginToolTargetRow={id:string;tool:string;from:boolean;to?:never}|{id:string;tool:"Permissions";from:PermissionLevel;to:PermissionLevel};
 const permissionLevel=(id:string):PermissionLevel|null=>/^plugin-permission:[0-3]$/u.test(id)?Number(id.slice(-1)) as PermissionLevel:null;
 const narrowerPermission=(from:PermissionLevel,to:PermissionLevel)=>from>0&&to===0||from===3&&to<3;
-type AccountSettingsView={closeCause?:AccountSettingsCloseCause;tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number;fields?:Record<InstructionFieldId,number>};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation;shortcutTarget?:{token:string;rows:Array<{id:string;label:string}>};shortcutEditor?:{token:string;label:string};pluginToolTarget?:{token:string;app:string;rows:PluginToolTargetRow[]};pluginToolConfirmation?:PluginToolConfirmation};
+type AccountSettingsView={closeCause?:AccountSettingsCloseCause;tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number;dictionary?:true;fields?:Record<InstructionFieldId,number>};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation;shortcutTarget?:{token:string;rows:Array<{id:string;label:string}>};shortcutEditor?:{token:string;label:string};pluginToolTarget?:{token:string;app:string;rows:PluginToolTargetRow[]};pluginToolConfirmation?:PluginToolConfirmation};
 let accountSettingsView:AccountSettingsView|null=null;
 function accountSettingTargets(settings:AccountSettingsView,receipt:AssistantNativeMenuReceipt){
   delete settings.textTarget;delete settings.privacyTarget;delete settings.shortcutTarget;delete settings.pluginToolTarget;
   if(receipt.outcome!=="confirmed"||!receipt.menu)return;
-  const rows=receipt.menu.items.filter(item=>item.id==="custom-instructions"&&item.label==="Custom Instructions"&&item.kind==="dialog"&&item.control==="text"&&!item.disabled);
+  const rows=receipt.menu.items.filter(item=>(item.id==="custom-instructions"&&item.label==="Custom Instructions"||item.id==="voice-dictionary-add"&&item.label==="Voice dictionary")&&item.kind==="dialog"&&item.control==="text"&&!item.disabled);
   if(rows.length===1)settings.textTarget={token:receipt.menu.token,id:rows[0]!.id};
   const privacy=receipt.menu.items.filter(item=>item.id==="model-improvement"&&item.label==="Improve the model for everyone"&&
     item.kind==="choice"&&(item as {control?:string}).control==="privacy-switch"&&typeof item.selected==="boolean"&&!item.disabled);
@@ -1452,7 +1452,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
     if(!compatible())return refuse("selection_changed");
     if((accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)&&!(kind==="account"&&operation==="recover"))return refuse("account-setting-confirmation-active");
     if(kind==="account"){
-      if(operation==="query"||operation==="select"&&(optionId==="custom-instructions"||optionId==="model-improvement"||typeof optionId==="string"&&/^(?:(?:keyboard-catalog|plugin-tool):\d+|voice-dictation-shortcut|plugin-permission:[0-3])$/u.test(optionId)))return refuse("account-settings-unavailable");
+      if(operation==="query"||operation==="select"&&(optionId==="custom-instructions"||optionId==="voice-dictionary-add"||optionId==="model-improvement"||typeof optionId==="string"&&/^(?:(?:keyboard-catalog|plugin-tool):\d+|voice-dictation-shortcut|plugin-permission:[0-3])$/u.test(optionId)))return refuse("account-settings-unavailable");
       if(operation==="recover"){if(accountSettingsView?.tabId===id&&accountSettingsView.route===route)closeAccountSettingsView("recover");return {outcome:"confirmed"} as AssistantNativeMenuReceipt;}
       const settings=operation==="open"?await openAccountSettingsView(id!,view,route):accountSettingsView;
       if(!settings||settings.tabId!==id||settings.route!==route||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
@@ -1727,7 +1727,7 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
   const fieldValues=(v:unknown):v is InstructionValues=>Boolean(v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===4&&instructionFieldIds.every(id=>{
     const value=(v as Record<string,unknown>)[id];return Object.hasOwn(v,id)&&typeof value==="string"&&value.length<=8192&&!value.includes("\0");
   }));
-  const shape=operation==="open"?Object.keys(input).length===5&&fieldId==="custom-instructions"&&text===undefined:
+  const shape=operation==="open"?Object.keys(input).length===5&&(fieldId==="custom-instructions"||fieldId==="voice-dictionary-add")&&text===undefined:
     operation==="cancel"?Object.keys(input).length===4&&fieldId===undefined&&text===undefined:
     operation==="save"?Object.keys(input).length===5&&fieldId===undefined&&(typeof text==="string"&&text.length<=8192&&!!text.trim()&&!text.includes("\0")||fieldValues(text)):false;
   // Keep precisely the same owner and mutation fences, but return only a
@@ -1755,7 +1755,7 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
   if(initialGate)return refuse(`account-text-selection-changed-entry-${initialGate}`);
   if(!settings||!view||!tabIdNow||typeof token!=="string")return refuse("account-text-selection-changed-entry-owner");
   if(operation==="open"?(!!settings.textEditor||settings.textTarget?.token!==token||settings.textTarget.id!==fieldId):
-    settings.textEditor?.token!==token||operation==="save"&&(settings.textEditor.fields?!fieldValues(text)||instructionFieldIds.some(id=>text[id].length>settings.textEditor!.fields![id]):typeof text!=="string"||text.length>settings.textEditor.maxLength))
+    settings.textEditor?.token!==token||operation==="save"&&(settings.textEditor.fields?!fieldValues(text)||instructionFieldIds.some(id=>text[id].length>settings.textEditor!.fields![id]):typeof text!=="string"||text.length>settings.textEditor.maxLength||settings.textEditor.dictionary&&(text!==text.trim()||/[\u0000-\u001f\u007f]/u.test(text))))
     return refuse("account-text-token-changed");
   assistantHumanActionId=tabIdNow;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
@@ -1764,10 +1764,16 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
     const result=await settings.adapter.actText!(operation as "open"|"save"|"cancel",token,typeof fieldId==="string"?fieldId:undefined,typeof text==="string"||fieldValues(text)?text:undefined,compatible)
       .catch(():AccountTextReceipt=>({outcome:"uncertain",reason:"account-text-unavailable"}));
     const receiptGate=ownershipGate();if(receiptGate){if(accountSettingsView===settings)closeAccountSettingsView();return {outcome:"uncertain",reason:`account-text-selection-changed-receipt-${receiptGate}`} as AccountTextReceipt;}
-    if(result.outcome==="confirmed"&&operation==="open"&&result.editor&&bounded(result.editor.token,256)&&result.editor.label==="Custom Instructions"&&
+    if(result.outcome==="confirmed"&&operation==="open"&&result.editor&&bounded(result.editor.token,256)&&result.editor.label===(fieldId==="voice-dictionary-add"?"Voice dictionary":"Custom Instructions")&&
       Number.isInteger(result.editor.maxLength)&&result.editor.maxLength>0&&result.editor.maxLength<=8192&&typeof result.editor.value==="string"&&
       result.editor.value.length<=result.editor.maxLength&&!result.editor.value.includes("\0")){
       const observed=result.editor,fields=observed.fields;
+      if(fieldId==="voice-dictionary-add"){
+        if(observed.label!=="Voice dictionary"||observed.value!==""||observed.maxLength!==100||fields!==undefined){closeAccountSettingsView();return refuse("account-text-unverified");}
+        settings.textEditor={token:observed.token,maxLength:100,dictionary:true};
+        return{outcome:"confirmed",editor:{token:observed.token,label:"Voice dictionary",value:"",maxLength:100}};
+      }
+
       if(fields!==undefined){
         if(!Array.isArray(fields)||fields.length!==4||!instructionFieldIds.every(id=>fields.filter(field=>field?.id===id&&field.label===instructionFieldLabels[id]&&typeof field.value==="string"&&Number.isInteger(field.maxLength)&&field.maxLength>0&&field.maxLength<=8192&&field.value.length<=field.maxLength&&!field.value.includes("\0")).length===1)){
           closeAccountSettingsView();return refuse("account-text-unverified");

@@ -16,7 +16,7 @@ export type InstructionValues=Record<InstructionFieldId,string>;
 export type InstructionEditorField={id:InstructionFieldId;label:string;value:string;maxLength:number};
 export type AssistantAccountTextReceipt = {
   outcome:"confirmed"|"refused"|"uncertain";reason?:string;
-  editor?:{token:string;label:"Custom Instructions";value:string;maxLength:number;fields?:InstructionEditorField[]};
+  editor?:{token:string;label:"Custom Instructions"|"Voice dictionary";value:string;maxLength:number;fields?:InstructionEditorField[]};
   menu?:NonNullable<AssistantAccountSettingsReceipt["menu"]>;
 };
 export type AssistantAccountPrivacyReceipt = {
@@ -41,11 +41,11 @@ type PrivacyOperation="prepare"|"confirm"|"cancel";
 type TextOperation="open"|"save"|"cancel";
 type Operation = "open"|"select"|"close";
 type ArchiveRowEvidence={node:HTMLElement;button:HTMLElement;deleteButton:HTMLElement;title:string;group?:string;link?:HTMLAnchorElement;destination?:string;hrefIdentity?:string;mutable:boolean};
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"privacy-prepare"|"archive-prepare"|"pet-select"|"plugin-detail"|"plugin-back"|"plugin-tool-prepare"|"plugin-permission-prepare"|"plugin-permissions"|"plugin-permissions-back"|"shortcut-open"|"pet-upload-open"|"pet-file-pick"|"pet-upload-cancel"|"pet-upload-submit"|"voice-open"|"voice-select"|"voice-done"|"voice-cancel";value?:string;archive?:ArchiveRowEvidence;destination?:string;petRadio?:HTMLInputElement;petGroup?:HTMLFieldSetElement;voiceRadio?:HTMLInputElement;voiceLabel?:HTMLLabelElement;voiceSpan?:HTMLElement;voiceGroup?:HTMLElement};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"dictionary-open"|"privacy-prepare"|"archive-prepare"|"pet-select"|"plugin-detail"|"plugin-back"|"plugin-tool-prepare"|"plugin-permission-prepare"|"plugin-permissions"|"plugin-permissions-back"|"shortcut-open"|"pet-upload-open"|"pet-file-pick"|"pet-upload-cancel"|"pet-upload-submit"|"voice-open"|"voice-select"|"voice-done"|"voice-cancel";value?:string;archive?:ArchiveRowEvidence;destination?:string;petRadio?:HTMLInputElement;petGroup?:HTMLFieldSetElement;voiceRadio?:HTMLInputElement;voiceLabel?:HTMLLabelElement;voiceSpan?:HTMLElement;voiceGroup?:HTMLElement};
 type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupScroll?:number;popupDiagnostic:string;instructionView?:true;pluginEntries?:Array<{id:string;label:string;destination:string}>;pluginDetailOpen?:true;pluginPermissionsOpen?:true;archiveRestorable?:string[];navigation:Array<{id:string;label:string;category:string;destination?:string}>};
-type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"pet-file-admitted";lease:string}|{status:"pet-file-verified"}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"instruction-opened"}|{status:"instruction-fields";fields:InstructionEditorField[]}|{status:"instruction-saved"}|{status:"instruction-verified"}|{status:"instruction-cancelled"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"shortcut-opened"}|{status:"shortcut-editor";label:string;current?:string}|{status:"shortcut-applied"}|{status:"shortcut-verified"}|{status:"shortcut-cancelled"}|{status:"plugin-tool-prepared";app:string;tool:string;from:boolean;to:boolean}|{status:"plugin-permission-prepared";app:string;from:PermissionLevel;to:PermissionLevel}|{status:"plugin-tool-dispatched"}|{status:"plugin-tool-confirmed"}|{status:"refused"|"waiting";reason:string};
+type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"pet-file-admitted";lease:string}|{status:"pet-file-verified"}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"dictionary-opened"}|{status:"dictionary-editor"}|{status:"dictionary-saved"}|{status:"dictionary-verified"}|{status:"dictionary-closed"}|{status:"instruction-opened"}|{status:"instruction-fields";fields:InstructionEditorField[]}|{status:"instruction-saved"}|{status:"instruction-verified"}|{status:"instruction-cancelled"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"shortcut-opened"}|{status:"shortcut-editor";label:string;current?:string}|{status:"shortcut-applied"}|{status:"shortcut-verified"}|{status:"shortcut-cancelled"}|{status:"plugin-tool-prepared";app:string;tool:string;from:boolean;to:boolean}|{status:"plugin-permission-prepared";app:string;from:PermissionLevel;to:PermissionLevel}|{status:"plugin-tool-dispatched"}|{status:"plugin-tool-confirmed"}|{status:"refused"|"waiting";reason:string};
 type PluginDetailTarget={route:string;label:string;catalogRoute:string;permissionOpen?:true};
-type PageInput = {instructionQuery?:true;pluginDetail?:PluginDetailTarget;pluginTool?:string;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify"|"shortcut-open"|"shortcut-read"|"shortcut-apply"|"shortcut-verify"|"shortcut-cancel"|"shortcut-return"|"pet-file-check"|"pet-file-confirm"|"plugin-tool-prepare"|"plugin-tool-confirm"|"plugin-tool-cancel"|"plugin-tool-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string;shortcut?:string;chord?:KeyboardChord;petPicker?:boolean;petLease?:string;petFile?:PetSpriteFile};
+type PageInput = {instructionQuery?:true;pluginDetail?:PluginDetailTarget;pluginTool?:string;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"dictionary-open"|"dictionary-read"|"dictionary-save"|"dictionary-verify"|"dictionary-close"|"dictionary-return"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify"|"shortcut-open"|"shortcut-read"|"shortcut-apply"|"shortcut-verify"|"shortcut-cancel"|"shortcut-return"|"pet-file-check"|"pet-file-confirm"|"plugin-tool-prepare"|"plugin-tool-confirm"|"plugin-tool-cancel"|"plugin-tool-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string;shortcut?:string;chord?:KeyboardChord;petPicker?:boolean;petLease?:string;petFile?:PetSpriteFile};
 
 // The renderer can choose only an opaque item from a previously observed
 // settings menu. There is no CSS/URL/text input or generalized DOM action IPC.
@@ -126,7 +126,7 @@ function pageSettings(input:PageInput):PageResult {
   const label=(n:Element)=>bounded(n.getAttribute("aria-label")||((n.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean).map(id=>{const label=document.getElementById(id);return label&&visible(label)?display(label):"";}).join(" "))||n.getAttribute("title")||display(n));
   const equal=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
   const categoryIndex=(value:string)=>categories.findIndex(labels=>labels.some(x=>equal(x,value)));
-  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};petUpload?:{lease:string;trigger:HTMLButtonElement;route:string;document:string;phase:"opening"|"editing"|"picking"|"staged"|"cancelled"|"submitted";dialog?:HTMLElement;form?:HTMLFormElement;file?:HTMLInputElement;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;sprite?:PetSpriteFile};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key";voice?:{entry:HTMLElement;id:string;baseline:string;pending:string;opened:boolean;dialog?:HTMLElement;form?:HTMLFormElement;cancel?:HTMLButtonElement}};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};instructions?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saving"|"verifying"|"cancelled";baseline?:InstructionValues;expected?:InstructionValues;main?:HTMLElement;fields?:HTMLTextAreaElement[];save?:HTMLButtonElement;cancel?:HTMLButtonElement};shortcut?:{token:string;route:string;document:string;expires:number;rowId:string;label:string;oldKeys:string[];phase:"opening"|"editing"|"applied"|"cancelled";row?:HTMLElement;trigger?:HTMLButtonElement;recordDispatched?:boolean;input?:HTMLInputElement;cancel?:HTMLButtonElement;expected?:KeyboardChord};pluginTool?:{token:string;route:string;document:string;heading:Element;app:string;tool:string;row:HTMLElement;node:HTMLButtonElement;from:boolean;to:boolean;expires:number;dispatched:boolean};pluginPermission?:{token:string;route:string;document:string;heading:Element;app:string;group:HTMLFieldSetElement;node:HTMLInputElement;fromNode:HTMLInputElement;from:PermissionLevel;to:PermissionLevel;expires:number;dispatched:boolean};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
+  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};petUpload?:{lease:string;trigger:HTMLButtonElement;route:string;document:string;phase:"opening"|"editing"|"picking"|"staged"|"cancelled"|"submitted";dialog?:HTMLElement;form?:HTMLFormElement;file?:HTMLInputElement;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;sprite?:PetSpriteFile};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key";voice?:{entry:HTMLElement;id:string;baseline:string;pending:string;opened:boolean;dialog?:HTMLElement;form?:HTMLFormElement;cancel?:HTMLButtonElement}};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};dictionary?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saved"|"closed";trigger:HTMLButtonElement;dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;submit?:HTMLButtonElement;close?:HTMLButtonElement;list?:HTMLElement;before?:number;expected?:string};instructions?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saving"|"verifying"|"cancelled";baseline?:InstructionValues;expected?:InstructionValues;main?:HTMLElement;fields?:HTMLTextAreaElement[];save?:HTMLButtonElement;cancel?:HTMLButtonElement};shortcut?:{token:string;route:string;document:string;expires:number;rowId:string;label:string;oldKeys:string[];phase:"opening"|"editing"|"applied"|"cancelled";row?:HTMLElement;trigger?:HTMLButtonElement;recordDispatched?:boolean;input?:HTMLInputElement;cancel?:HTMLButtonElement;expected?:KeyboardChord};pluginTool?:{token:string;route:string;document:string;heading:Element;app:string;tool:string;row:HTMLElement;node:HTMLButtonElement;from:boolean;to:boolean;expires:number;dispatched:boolean};pluginPermission?:{token:string;route:string;document:string;heading:Element;app:string;group:HTMLFieldSetElement;node:HTMLInputElement;fromNode:HTMLInputElement;from:PermissionLevel;to:PermissionLevel;expires:number;dispatched:boolean};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
   if(!world.__equinoxNativeAccountSettings||world.__equinoxNativeAccountSettings.owner!==input.owner)world.__equinoxNativeAccountSettings={owner:input.owner,document:input.nonce};
   const state=world.__equinoxNativeAccountSettings;
   if(input.document&&state.document!==input.document)return refuse("document-changed");
@@ -629,6 +629,97 @@ function pageSettings(input:PageInput):PageResult {
     const fresh=instructionView();
     if(!fresh||fresh.main!==proof.main||fresh.save!==proof.save||fresh.cancel!==proof.cancel||!fresh.fields.every((n,i)=>n===proof.fields[i])||!sameInstructionValues(instructionValues(fresh.fields),expected)||instructionDisabled(fresh.save))return refuse("instruction-save-unconfirmed");
     fresh.save.click();return{status:"instruction-saved"};
+  }
+  const dictionaryRoute="https://chatgpt.com/settings/voice";
+  const dictionaryTrigger=()=>{
+    if(route!==dictionaryRoute||livePopups().length)return null;
+    const heads=shown(document,'h1,[role="heading"][aria-level="1"]').filter(n=>["Voice","Ses"].includes(display(n)));
+    const entries=document.querySelectorAll('#voice-account-dictionary[data-settings-search-entry]');
+    const entry=entries[0];
+    if(heads.length!==1||entries.length!==1||!(entry instanceof HTMLElement)||!visible(entry)||!heads[0]!.closest("main,[role=main]")?.contains(entry)||entry.closest('nav,aside,[role="navigation"]'))return null;
+    const labels=shown(entry,'div,span,label').filter(n=>!Array.from(n.children).some(visible)&&["Sesli iletişim sözlüğü","Voice dictionary"].includes(display(n)));
+    const buttons=shown(entry,"button");
+    const button=buttons[0];
+    if(labels.length!==1||buttons.length!==1||!(button instanceof HTMLButtonElement)||button.type!=="button"||button.form||button.disabled||!localAction(button)||
+      !["Yönet","Manage"].includes(display(button))||button.getAttribute("aria-disabled")==="true"||button.hasAttribute("data-disabled")||
+      !["dialog","true"].includes(button.getAttribute("aria-haspopup")||"")||button.getAttribute("aria-expanded")!=="false"||
+      button.hasAttribute("aria-labelledby")||button.hasAttribute("title")||button.hasAttribute("aria-label")&&!["Yönet","Manage"].includes(button.getAttribute("aria-label")||""))return null;
+    return button;
+  };
+  const dictionaryProof=()=>{
+    if(route!==dictionaryRoute)return null;
+    const dialogs=livePopups(),dialog=dialogs[0];
+    if(dialogs.length!==1||!(dialog instanceof HTMLElement)||dialog.getAttribute("role")!=="dialog"||dialog.getAttribute("aria-modal")!=="true"||dialog.hasAttribute("aria-label"))return null;
+    const ids=(dialog.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean),label=ids.length===1?document.getElementById(ids[0]!):null;
+    if(!label||!dialog.contains(label)||document.querySelectorAll('#'+CSS.escape(ids[0]!)).length!==1||!["Sesli iletişim sözlüğü","Voice dictionary"].includes(display(label)))return null;
+    const forms=shown(dialog,"form"),form=forms[0];
+    if(forms.length!==1||!(form instanceof HTMLFormElement)||form.hasAttribute("action")||form.hasAttribute("target")||form.hasAttribute("method")||form.getAttribute("aria-busy")==="true"||form.children.length!==2)return null;
+    const section=form.children[1];
+    if(!(section instanceof HTMLDivElement)||section.children.length!==5)return null;
+    const addLabel=section.children[0],addRow=section.children[1],countRow=section.children[2],search=section.children[3],list=section.children[4];
+    if(!(addLabel instanceof HTMLLabelElement)||!["Kelime ekle","Add a word","Add word"].includes(display(addLabel))||!(addRow instanceof HTMLDivElement)||addRow.children.length!==2||
+      !(search instanceof HTMLInputElement)||search.type!=="text"||!["Kelime ara","Search words"].includes(search.getAttribute("aria-label")||"")||search.value!==""||search.form!==form||
+      !(list instanceof HTMLElement)||!visible(list)||!list.classList.contains("rounded-2xl")||!list.classList.contains("overflow-hidden")||!list.classList.contains("border-default"))return null;
+    const field=addRow.children[0],submit=addRow.children[1];
+    if(!(field instanceof HTMLInputElement)||field.type!=="text"||field.form!==form||field.disabled||field.readOnly||field.getAttribute("aria-busy")==="true"||field.getAttribute("aria-disabled")==="true"||!visible(field)||
+      !["Söylendiğinde ChatGPT'nin tanıması gereken kelime","Word ChatGPT should recognize when spoken"].includes(field.getAttribute("placeholder")||"")||
+      field.hasAttribute("aria-label")||field.hasAttribute("aria-labelledby")||field.hasAttribute("title")||!(submit instanceof HTMLButtonElement)||submit.type!=="submit"||submit.form!==form||
+      !visible(submit)||submit.getAttribute("aria-busy")==="true"||!["Ekle","Add"].includes(display(submit))||submit.hasAttribute("aria-label")||submit.hasAttribute("aria-labelledby")||submit.hasAttribute("title")||
+      ["formaction","formtarget","formmethod","formenctype","formnovalidate"].some(attr=>submit.hasAttribute(attr))||form.querySelectorAll('button[type="submit"]').length!==1||form.querySelectorAll("input").length!==2)return null;
+    const count=/^(?:Kelimeler|Words) (\d{1,3})\/100$/u.exec(display(countRow!));
+    if(!count||Number(count[1])>100)return null;
+    const closes=Array.from(dialog.children).filter((n):n is HTMLButtonElement=>n instanceof HTMLButtonElement&&n.type==="button"&&!n.form&&!n.disabled&&visible(n)&&localAction(n)&&
+      !n.hasAttribute("aria-label")&&!n.hasAttribute("aria-labelledby")&&!n.hasAttribute("title")&&n.children.length===2&&n.children[0]!.matches('svg[aria-hidden="true"]')&&n.children[1]!.matches("span.sr-only")&&
+      ["İletişim kutusunu kapat","Close dialog"].includes(normalize(n.children[1]!.textContent||"")));
+    if(closes.length!==1)return null;
+    return {dialog,form,field,submit,close:closes[0]!,list,count:Number(count[1])};
+  };
+  const dictionaryWord=(value:unknown):value is string=>typeof value==="string"&&value===value.trim()&&value.length>0&&value.length<=100&&!/[\u0000-\u001f\u007f]/u.test(value);
+  const dictionaryContains=(list:HTMLElement,word:string)=>{
+    // Compare only the explicitly entered word, never project existing
+    // dictionary entries or include them in receipts and fingerprints.
+    const nodes=list.querySelectorAll("div,span,p,li");
+    if(nodes.length>1000)return false;
+    return Array.from(nodes).filter(n=>visible(n)&&!Array.from(n.children).some(visible)&&normalize((n as HTMLElement).innerText||"")===word).length===1;
+  };
+  if(input.operation.startsWith("dictionary-")){
+    if(route!==dictionaryRoute||!input.editor)return refuse("dictionary-owner-unverified");
+    if(input.operation==="dictionary-open"){
+      const trigger=dictionaryTrigger(),prior=state.last,row=prior?.rows.find(r=>r.item.id===input.id);
+      if(!trigger||input.id!=="voice-dictionary-add"||!prior||prior.fingerprint!==input.fingerprint||prior.route!==route||prior.category!=="Voice"||row?.action!=="dictionary-open"||row.node!==trigger)return refuse("dictionary-editor-stale");
+      delete state.last;state.dictionary={token:input.editor,route,document:state.document,expires:Date.now()+120_000,phase:"opening",trigger};
+      const token=input.editor;setTimeout(()=>{if(state.dictionary?.token===token)delete state.dictionary;},120_000);
+      trigger.click();return{status:"dictionary-opened"};
+    }
+    const grant=state.dictionary;
+    if(!grant||grant.token!==input.editor||grant.route!==route||grant.document!==state.document||Date.now()>=grant.expires)return refuse("dictionary-editor-stale");
+    if(input.operation==="dictionary-return"){
+      if(grant.phase!=="closed"||livePopups().length||!dictionaryTrigger())return waiting("dictionary-close-unconfirmed");
+      delete state.dictionary;return{status:"dictionary-closed"};
+    }
+    const proof=dictionaryProof();
+    if(!proof)return waiting("dictionary-editor-unverified");
+    if(input.operation==="dictionary-read"){
+      if(grant.phase!=="opening"||proof.count>=100||proof.field.value!==""||!proof.submit.disabled)return refuse("dictionary-editor-unverified");
+      grant.phase="editing";grant.dialog=proof.dialog;grant.form=proof.form;grant.field=proof.field;grant.submit=proof.submit;grant.close=proof.close;grant.list=proof.list;grant.before=proof.count;
+      return{status:"dictionary-editor"};
+    }
+    const owned=()=>proof.dialog===grant.dialog&&proof.form===grant.form&&proof.field===grant.field&&proof.submit===grant.submit&&proof.close===grant.close&&proof.list===grant.list;
+    if(input.operation==="dictionary-verify"){
+      if(grant.phase!=="saved"||!grant.expected||grant.before===undefined||proof.count!==grant.before+1||proof.field.value!==""||!dictionaryContains(proof.list,grant.expected))return waiting("dictionary-value-unconfirmed");
+      return{status:"dictionary-verified"};
+    }
+    if(input.operation==="dictionary-close"){
+      if(grant.phase!=="editing"&&grant.phase!=="saved"||!owned()&&grant.phase==="editing"||grant.phase==="saved"&&(!grant.expected||grant.before===undefined||proof.count!==grant.before+1||!dictionaryContains(proof.list,grant.expected)))return refuse("dictionary-editor-stale");
+      grant.phase="closed";proof.close.click();return{status:"dictionary-closed"};
+    }
+    if(input.operation!=="dictionary-save"||grant.phase!=="editing"||!owned()||proof.count!==grant.before||proof.field.value!==""||!proof.submit.disabled||!dictionaryWord(input.text)||dictionaryContains(proof.list,input.text))return refuse("dictionary-editor-stale");
+    const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
+    if(!setter)return refuse("dictionary-editor-unverified");
+    setter.call(proof.field,input.text);proof.field.dispatchEvent(new Event("input",{bubbles:true}));
+    const fresh=dictionaryProof();
+    if(!fresh||location.href!==dictionaryRoute||fresh.dialog!==proof.dialog||fresh.form!==proof.form||fresh.field!==proof.field||fresh.submit!==proof.submit||fresh.list!==proof.list||fresh.count!==grant.before||fresh.field.value!==input.text||fresh.submit.disabled||fresh.submit.getAttribute("aria-disabled")==="true")return refuse("dictionary-save-unconfirmed");
+    grant.phase="saved";grant.expected=input.text;fresh.submit.click();return{status:"dictionary-saved"};
   }
   const activePopups=livePopups();
   const popupFor=(node:HTMLElement)=>{
@@ -2324,6 +2415,8 @@ function pageSettings(input:PageInput):PageResult {
     const contentStart=rows.length;
     const nativeVoiceShortcut=category==="Voice"?voiceShortcutEvidence():null;
     if(nativeVoiceShortcut?.trigger&&nativeVoiceShortcut.trigger.getAttribute("aria-expanded")==="false")rows.push({node:nativeVoiceShortcut.trigger,action:"shortcut-open",item:{id:"voice-dictation-shortcut",label:"Dictation shortcut",detail:nativeVoiceShortcut.key,kind:"dialog",control:"shortcut"}});
+    const dictionaryControl=category==="Voice"?dictionaryTrigger():null;
+    if(dictionaryControl)rows.push({node:dictionaryControl,action:"dictionary-open",item:{id:"voice-dictionary-add",label:"Voice dictionary",kind:"dialog",control:"text"}});
     let total=0,popups=0,generic=0,known=0,switches=0,selects=0,closedTriggers=0;
     if(region){
       const observed=controlsIn(region);
@@ -2345,6 +2438,7 @@ function pageSettings(input:PageInput):PageResult {
           if(voiceSelector){rows.push({node,action:"voice-open",value:voiceSelector.meaning!.current,item:{id:"voice:"+voiceSelector.id,label:name,detail:voiceSelector.meaning!.current,kind:"submenu"}});continue;}
           if(category==="Voice"&&voice&&(!voice.spec.mutable||!voice.meaning)){
             if(voice.id==="voice-composer-dictation-shortcut"&&nativeVoiceShortcut?.trigger===node)continue;
+            if(voice.id==="voice-account-dictionary"&&dictionaryControl===node)continue;
             partial=true;
             if(voice.spec.kind==="switch"){
               if(value!=="true"&&value!=="false")continue;
@@ -2728,7 +2822,7 @@ const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
 export function createAssistantAccountSettings(contents:WebContents,petContext?:PetUploadContext) {
   const petTransport=petContext?createPetUploadHandoff(contents,petContext):null;let petFile:PetSpriteFile|null=null;
-  const owner=randomUUID();let disposed=false,busy=false,instructionQueryLease=false;let textEditor:{token:string;route:string;document:string;maxLength:number;fields?:Record<InstructionFieldId,number>}|null=null;let privacyGrant:{token:string;route:string;document:string;from:boolean;to:boolean;expires:number}|null=null;
+  const owner=randomUUID();let disposed=false,busy=false,instructionQueryLease=false;let textEditor:{token:string;route:string;document:string;maxLength:number;dictionary?:true;fields?:Record<InstructionFieldId,number>}|null=null;let privacyGrant:{token:string;route:string;document:string;from:boolean;to:boolean;expires:number}|null=null;
   let archiveGrant:{token:string;route:string;document:string;title:string;group?:string;expires:number}|null=null;let pluginToolGrant:({kind?:never;token:string;route:string;document:string;app:string;tool:string;from:boolean;to:boolean;expires:number}|(PluginPermissionConfirmation&{route:string;document:string;expires:number}))|null=null;let detailTarget:PluginDetailTarget|null=null;let shortcutEditor:{token:string;route:string;document:string;expires:number}|null=null;let current:{token:string;view:PageRead;mode:PageInput["mode"]}|null=null;
   const refuse=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"refused",reason});
   const uncertain=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"uncertain",reason});
@@ -2977,7 +3071,7 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
   async function actText(operation:TextOperation,token:string,id:string|undefined,value:string|InstructionValues|undefined,stillSelected:()=>boolean):Promise<AssistantAccountTextReceipt>{
     if(!alive()||!stillSelected()||busy||privacyGrant||archiveGrant||shortcutEditor||pluginToolGrant)return refuse("settings-unavailable");
     if(operation==="open"){
-      if(textEditor||!current||current.token!==token||id!=="custom-instructions"||value!==undefined||!current.view.items.some(item=>item.id===id&&!item.disabled&&item.control==="text"))return refuse("text-editor-stale");
+      if(textEditor||!current||current.token!==token||id!=="custom-instructions"&&id!=="voice-dictionary-add"||value!==undefined||!current.view.items.some(item=>item.id===id&&!item.disabled&&item.control==="text"))return refuse("text-editor-stale");
     }else if(!textEditor||textEditor.token!==token||id!==undefined||operation==="cancel"&&value!==undefined||operation==="save"&&(textEditor.fields?(!value||typeof value!=="object"||Object.keys(value).length!==4||Object.entries(textEditor.fields).some(([key,max])=>typeof value[key as InstructionFieldId]!=="string"||value[key as InstructionFieldId].length>max)):typeof value!=="string"||value.length<1||value.length>textEditor.maxLength))return refuse("text-editor-stale");
     const prior=current,editor=textEditor;current=null;textEditor=null;busy=true;
     const deadline=Date.now()+7000;
@@ -2997,13 +3091,26 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
     }
     async function menu(outcome:"confirmed"|"uncertain"|"refused",reason?:string):Promise<AssistantAccountTextReceipt>{
       const r=await call({operation:"read"});
-      if(r?.status!=="ready"||r.view.category!=="Personalization"||r.view.popup)return{outcome,...(reason?{reason}:{})};
+      if(r?.status!=="ready"||r.view.category!==(route==="https://chatgpt.com/settings/voice"?"Voice":"Personalization")||r.view.popup)return{outcome,...(reason?{reason}:{})};
       const next=randomUUID();current={token:next,view:r.view,mode:"section"};
       return{outcome,...(reason?{reason}:{}),menu:{token:next,title:r.view.title,items:r.view.items,...(r.view.partial?{partial:true}:{})}};
     }
     try{
       if(operation==="open"&&prior){
         const next=randomUUID();
+        if(id==="voice-dictionary-add"){
+          const opened=await call({operation:"dictionary-open",editor:next,id,fingerprint:prior.view.fingerprint});
+          if(opened?.status!=="dictionary-opened")return uncertain("dictionary-editor-unverified");
+          while(compatible()){
+            const read=await call({operation:"dictionary-read",editor:next});
+            if(read?.status==="dictionary-editor"){
+              textEditor={token:next,route:prior.view.route,document:prior.view.document,maxLength:100,dictionary:true};
+              return{outcome:"confirmed",editor:{token:next,label:"Voice dictionary",value:"",maxLength:100}};
+            }
+            if(read?.status==="refused")break;await sleep(120);
+          }
+          return uncertain("dictionary-editor-unverified");
+        }
         if(prior.view.instructionView){
           const opened=await call({operation:"instruction-open",editor:next,id:id!,fingerprint:prior.view.fingerprint});
           if(opened?.status!=="instruction-opened")return menu("refused",opened?.status==="refused"?opened.reason:"instruction-gate-open-receipt");
@@ -3027,6 +3134,27 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
         return{outcome:"confirmed",editor:{token:next,label:"Custom Instructions",value:r.value,maxLength:r.maxLength}};
       }
       if(!editor)return refuse("text-editor-stale");
+      if(editor.dictionary){
+        if(operation==="save"){
+          if(typeof value!=="string"||value!==value.trim()||!value||value.length>100||/[\u0000-\u001f\u007f]/u.test(value))return refuse("dictionary-word-unverified");
+          const sent=await call({operation:"dictionary-save",editor:editor.token,text:value});
+          if(sent?.status!=="dictionary-saved")return uncertain("dictionary-save-unconfirmed");
+          let stable=0,observations=0;
+          while(compatible()){
+            const verified=await call({operation:"dictionary-verify",editor:editor.token});
+            if(verified?.status==="dictionary-verified"){if(!stable)stable=Date.now();observations++;if(observations>=3&&Date.now()-stable>=500)break;}
+            else{stable=0;observations=0;}await sleep(120);
+          }
+          if(observations<3||Date.now()-stable<500)return uncertain("dictionary-save-unconfirmed");
+        }
+        const closed=await call({operation:"dictionary-close",editor:editor.token});
+        if(closed?.status!=="dictionary-closed")return operation==="save"?{outcome:"confirmed"}:uncertain("dictionary-close-unconfirmed");
+        while(compatible()){
+          const returned=await call({operation:"dictionary-return",editor:editor.token});
+          if(returned?.status==="dictionary-closed")return menu("confirmed");await sleep(120);
+        }
+        return operation==="save"?{outcome:"confirmed"}:uncertain("dictionary-close-unconfirmed");
+      }
       if(editor.fields){
         if(operation==="cancel"){
           const r=await call({operation:"instruction-cancel",editor:editor.token});

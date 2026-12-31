@@ -58,6 +58,11 @@ const TR_UI = Object.freeze({
   "Restrict permissions": "İzinleri kısıtla",
   "This makes permission requests more restrictive for this connected app. Other app permissions remain unchanged.": "Bu bağlı uygulama için izin isteklerini daha kısıtlı hale getirir. Diğer uygulama izinleri değişmez.",
   "Connected app permission updated.": "Bağlı uygulama izni güncellendi.",
+  "Add a word or phrase": "Kelime veya ifade ekle",
+  "Add word": "Kelime ekle",
+  "Dictionary word added.": "Sözlüğe kelime eklendi.",
+  "The voice dictionary could not be opened.": "Sesli iletişim sözlüğü açılamadı.",
+
   "Only more restrictive permission changes are available here.": "Burada yalnızca daha kısıtlayıcı izin değişiklikleri yapılabilir.",
 
   "The connected app tool setting could not be verified. No change was repeated.": "Bağlı uygulama araç ayarı doğrulanamadı. Değişiklik tekrar denenmedi.",
