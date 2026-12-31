@@ -745,7 +745,28 @@ function pageSettings(input) {
         // and at most one exact Back control (never dispatched here). A
         // different physical structure is not a safe Save.
         const extraButtons = buttons.filter(n => n !== save[0] && n !== cancel[0] && !back.includes(n));
+        // The observed editor includes exactly one non-mutating Learn more
+        // anchor for the public Custom Instructions FAQ. It is never exposed
+        // as a native action, never clicked and never supplies an editor
+        // label. Ignore only this precise link, not other navigation/actions.
+        const knownHelp = (node) => {
+            if (!(node instanceof HTMLAnchorElement) || node.href !== "https://help.openai.com/articles/8096356-chatgpt-custom-instructions-faq" || node.target !== "_blank" ||
+                node.hasAttribute("download") || node.hasAttribute("role") || node.hasAttribute("aria-labelledby") || node.hasAttribute("aria-haspopup") || node.hasAttribute("aria-expanded") ||
+                node.closest("form,button,[role=button]") || node.querySelector("button,a,input,select,textarea,[role=button],[role=link],[contenteditable]") ||
+                Array.from(node.attributes).some(attr => /^on/iu.test(attr.name)))
+                return false;
+            const rel = node.rel.split(/\s+/u).filter(Boolean);
+            if (rel.length !== 2 || !rel.includes("noopener") || !rel.includes("noreferrer"))
+                return false;
+            const names = ["Daha fazla bilgi", "Learn more"];
+            if (!names.includes(display(node)))
+                return false;
+            return ["aria-label", "title"].every(attr => !node.hasAttribute(attr) || names.includes(node.getAttribute(attr) || ""));
+        };
         const extraControls = shown(main, 'a[href],[role="button"],[role="switch"],[role="checkbox"]').filter(n => n !== save[0] && n !== cancel[0] && !back.includes(n));
+        const help = extraControls.filter(knownHelp);
+        if (help.length === 1)
+            extraControls.splice(extraControls.indexOf(help[0]), 1);
         if (back.length > 1 || back.some(n => !instructionButton(n)) || extraButtons.length || extraControls.length)
             return instructionFail(`extra-action-${Math.min(back.length, 99)}-${Math.min(extraButtons.length, 99)}-${Math.min(extraControls.filter(n => n.matches('a[href]')).length, 99)}-${Math.min(extraControls.filter(n => !n.matches('a[href]')).length, 99)}`);
         const maxima = fields.map(field => field.maxLength > 0 ? Math.min(field.maxLength, 8192) : 8192);
