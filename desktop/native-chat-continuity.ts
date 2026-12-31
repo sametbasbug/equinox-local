@@ -151,7 +151,7 @@ function routeIdentity(value: string): {canonicalUrl: string; conversationId: st
 }
 
 /** Bound to a single owned WebContents, with one outstanding exchange. */
-export function createNativeChatContinuity(win: BrowserWindow, contents: WebContents, isVisible: () => boolean, onBudget: (remainingMs: number | null) => void = () => {}, worker=false, savedIdentity?:{instanceId:string;tabId:number}, onTabState?:(state:{title:string;working:boolean})=>void,reviewer=false,isProviderVisible:()=>boolean=isVisible,hasNativeDraft:()=>boolean=()=>false) {
+export function createNativeChatContinuity(win: BrowserWindow, contents: WebContents, isVisible: () => boolean, onBudget: (remainingMs: number | null) => void = () => {}, worker=false, savedIdentity?:{instanceId:string;tabId:number}, onTabState?:(state:{title:string;working:boolean})=>void,reviewer=false,isProviderVisible:()=>boolean=isVisible,hasNativeDraft:()=>boolean=()=>false,isEphemeral:()=>boolean=()=>false) {
   const instanceId = savedIdentity?savedIdentity.instanceId:"native-" + randomUUID();
   const tabId = savedIdentity?savedIdentity.tabId:contents.id;
   let stopped = false;
@@ -169,7 +169,7 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
   let lastPromotedDelivery:{signature:string;at:number}|null=null;
   const alive = () => !stopped && !win.isDestroyed() && !contents.isDestroyed();
   const aliveVisible = () => alive() && isVisible() && win.isVisible() && !win.isMinimized();
-  const inspectable = () => alive() && !contents.isLoadingMainFrame()
+  const inspectable = () => alive() && !isEphemeral() && !contents.isLoadingMainFrame()
     && (() => { try {return new URL(contents.getURL()).origin === ORIGIN;} catch {return false;} })();
   const usable = () => aliveVisible() && inspectable();
   async function probe(action: "inspect" | "focus" | "submit" | "fresh" | "return" | "workerResult" | "workerSubmit" | "submitReady" | "discardInsertedDraft" = "inspect", expected?: Expected): Promise<Probe | null> {

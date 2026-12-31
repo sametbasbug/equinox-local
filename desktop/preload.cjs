@@ -98,6 +98,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
                 return Promise.resolve({ outcome: "refused", reason: "sidebar-user-gesture" });
             return ipcRenderer.invoke("equinox-shell:assistant-sidebar-action", value);
         },
+        assistantTemporaryOpen: (value) => navigator.userActivation?.isActive ? ipcRenderer.invoke("equinox-shell:assistant-temporary-open", value) : Promise.resolve({ outcome: "refused" }),
         assistantProjectSources: (value) => {
             const operation = value && typeof value === "object" ? value.operation : undefined;
             if (operation !== "recover" && !navigator.userActivation?.isActive)

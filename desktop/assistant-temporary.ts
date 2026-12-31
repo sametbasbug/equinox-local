@@ -1,0 +1,59 @@
+import type {WebContents} from "electron";
+export const TEMPORARY_HOME="https://chatgpt.com/?temporary-chat=true";
+export function hasTemporaryMarker(value:unknown):boolean{
+  if(typeof value!=="string")return false;
+  try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&u.searchParams.has("temporary-chat");}catch{return false;}
+}
+// Strictly local ephemeral classification. Never use this as an ordinary
+// conversation, worker/task identity, recoverable URL or persisted tab URL.
+export function exactTemporaryHome(value:unknown){return value===TEMPORARY_HOME;}
+function temporaryPage(operation:"open"|"blank",expires:number):boolean{
+  const url=operation==="open"?"https://chatgpt.com/":"https://chatgpt.com/?temporary-chat=true";
+  if(location.href!==url||Date.now()>=expires)return false;
+  const visible=(n:Element)=>{
+    if(!n.isConnected||n.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))return false;
+    const rect=n.getBoundingClientRect();if(rect.width<=0||rect.height<=0)return false;
+    for(let p:Element|null=n,depth=0;p&&depth<24;p=p.parentElement,depth++){
+      const css=getComputedStyle(p);if(css.display==="none"||css.visibility!=="visible"||Number(css.opacity)===0)return false;
+    }return true;
+  };
+  const clean=(s:string)=>s.replace(/\s+/gu," ").trim();
+  const main=document.querySelectorAll('main[data-app-shell-main-surface="browser"]');
+  const contexts=document.querySelectorAll('[data-testid="app-shell-header-context-menu-surface"]');
+  const header=contexts[0]?.closest("header");
+  if(main.length!==1||contexts.length!==1||!header||header.parentElement!==main[0]||!visible(header)||!visible(contexts[0]!)||
+    document.querySelector('form[data-logged-out]')||Array.from(document.querySelectorAll('[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],iframe,[data-testid*="approval"]')).some(visible))return false;
+  const names=operation==="open"?["Geçici sohbet","Temporary chat","Turn on temporary chat"]:["Geçici sohbeti kapat","Turn off temporary chat"];
+  const matches=Array.from(header.querySelectorAll('button')).filter(n=>names.includes(n.getAttribute("aria-label")??""));
+  const button=matches[0];
+  if(matches.length!==1||!(button instanceof HTMLButtonElement)||!contexts[0]!.contains(button)||!visible(button)||button.type!=="button"||button.disabled||button.form||button.getAttribute("aria-disabled")==="true"||
+    button.hasAttribute("aria-haspopup")||button.hasAttribute("aria-labelledby")||button.hasAttribute("aria-controls")||button.hasAttribute("aria-owns")||button.hasAttribute("data-disabled")||
+    button.hasAttribute("title")&&!names.includes(button.getAttribute("title")??"")||clean(button.innerText)&&!names.includes(clean(button.innerText))||
+    button.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')||button.querySelector('button,a,area,input,select,textarea,[role="button"],[role="link"]'))return false;
+  const forms=document.querySelectorAll('form[data-chatgpt-composer]'),editors=document.querySelectorAll('[contenteditable="true"],textarea');
+  const form=forms[0],editor=editors[0];
+  const editorNames=operation==="open"?["ChatGPT'ye sor","Ask ChatGPT"]:["ChatGPT'ye sor Geçici sohbet","Ask ChatGPT Temporary chat"];
+  if(forms.length!==1||editors.length!==1||!(form instanceof HTMLFormElement)||!(editor instanceof HTMLElement)||!main[0]!.contains(form)||!form.contains(editor)||
+    form.getAttribute("data-composer-placement")!=="home"||form.getAttribute("data-thread-find-composer")!=="true"||!editor.matches('[data-composer-markdown][role="textbox"][aria-multiline="true"]')||
+    !editorNames.includes(editor.getAttribute("aria-label")??"")||!visible(editor)||(editor.textContent??"").replace(/[\s\u200b]/gu,"")||editor.innerText.replace(/[\s\u200b]/gu,"")||
+    editor.querySelector('a,img,video,audio,canvas,svg,iframe,input,textarea,[contenteditable],[data-inline-selection-pill],[app-mention-name]')||
+    Array.from(document.querySelectorAll('input[type="file"]')).some(n=>!(n instanceof HTMLInputElement)||!n.files||n.files.length>0)||
+    form.querySelector('[aria-busy="true"],[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="upload-progress"],[class*="composer-attachment"],[data-testid="stop-button"],[data-system-hint-type],[data-inline-selection-pill],[app-mention-name]')||
+    Array.from(form.querySelectorAll('button,[role="button"],[role="switch"]')).some(n=>["aria-pressed","aria-selected","aria-checked"].some(attr=>n.getAttribute(attr)==="true"))||
+    document.querySelector('[data-message-author-role],[data-accepted-prompt-id]'))return false;
+  if(operation==="blank"){
+    const notices=["Bu sohbet belleğe, eklentilere ve özel talimatlara başvurabilir ancak geçmişinde görünmez.","This chat can reference memory, plugins, and custom instructions, but won’t appear in your history."];
+    const retention=["Güvenlik nedeniyle bu sohbetin bir kopyasını 30 güne kadar saklayabiliriz.","For safety purposes, we may keep a copy of this chat for up to 30 days."];
+    const leaf=(texts:string[])=>Array.from(main[0]!.querySelectorAll('p,div,span')).filter(n=>!n.children.length&&visible(n)&&texts.includes(clean(n.textContent??""))).length===1;
+    const headings=Array.from(main[0]!.querySelectorAll('h1')).filter(n=>["Geçici sohbet","Temporary chat"].includes(clean(n.textContent??"")));
+    return headings.length===1&&leaf(notices)&&leaf(retention);
+  }
+  if(Date.now()>=expires||location.href!==url)return false;
+  button.click();return true;
+}
+export async function temporaryProbe(contents:WebContents,operation:"open"|"blank",stillSelected:()=>boolean):Promise<boolean>{
+  if(contents.isDestroyed()||contents.isLoadingMainFrame()||!stillSelected()||contents.getURL()!==(operation==="open"?"https://chatgpt.com/":TEMPORARY_HOME))return false;
+  const expires=Date.now()+1500;let timer:ReturnType<typeof setTimeout>|undefined;
+  try{const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1021,[{code:`(${temporaryPage.toString()})(${JSON.stringify(operation)},${expires})`}]),new Promise<false>(resolve=>{timer=setTimeout(()=>resolve(false),Math.max(1,expires-Date.now()));})]);return !contents.isDestroyed()&&stillSelected()&&result===true;}
+  catch{return false;}finally{if(timer)clearTimeout(timer);}
+}

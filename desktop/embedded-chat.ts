@@ -1,5 +1,6 @@
 import { createNativeChatContinuity } from "./native-chat-continuity.js";
 import { createAssistantProviderAdapter } from "./assistant-provider-adapter.js";
+import {hasTemporaryMarker} from "./assistant-temporary.js";
 import { restorableAssistantUrl } from "./assistant-session.js";
 import { installContextMenu } from "./context-menu.js";
 import { decorateNativeToolActivity } from "./native-tool-activity.js";
@@ -560,6 +561,8 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   const providerContents = view.webContents;
   installContextMenu(win, providerContents, () => language);
   let disposed = false;
+  let ephemeral=false;
+  const privateView=()=>ephemeral||!providerContents.isDestroyed()&&hasTemporaryMarker(providerContents.getURL());
   const diagnosticTimers = new Set<ReturnType<typeof setTimeout>>();
   function scheduleDiagnostic(callback: () => void, delay: number) {
     if (disposed || providerContents.isDestroyed()) return;
@@ -695,7 +698,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   // their existing viewport size, but attach only for presentation.
   const detachHiddenViews = process.platform === "darwin";
   if (!detachHiddenViews) { win.contentView.addChildView(view); attached = true; }
-  const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible||projectedPresentation, onBudget,options.worker===true,options.savedIdentity,options.onTabState,options.reviewer===true,()=>chatVisible,options.hasNativeDraft);
+  const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible||projectedPresentation, onBudget,options.worker===true,options.savedIdentity,options.onTabState,options.reviewer===true,()=>chatVisible,options.hasNativeDraft,privateView);
   const assistantProvider = createAssistantProviderAdapter(providerContents);
   const syncViewBackground = () => {
     if (!providerContents.isDestroyed()) view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#161822" : "#f8faff");
@@ -797,7 +800,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     return providerContents.executeJavaScriptInIsolatedWorld(1002,[{code}]).then(value=>value===true,()=>false);
   };
   const applyActivity = (pathname:string,force=false):Promise<boolean> => {
-    if(disposed||rendererGone||providerContents.isDestroyed()||!documentReady||
+    if(privateView()||disposed||rendererGone||providerContents.isDestroyed()||!documentReady||
       !isChatGPTOrigin(providerContents.getURL())||new URL(providerContents.getURL()).pathname!==pathname)return Promise.resolve(false);
     const recording=history?.status().enabled===true&&history.status().available;
     const key=JSON.stringify([documentGeneration,pathname,language,recording]);
@@ -818,7 +821,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   };
   function refreshProjectedActivity(force=false){
     clearTimeout(projectedActivityTimer);
-    if(!projectedPresentation||disposed||rendererGone||providerContents.isDestroyed()||!documentReady||
+    if(privateView()||!projectedPresentation||disposed||rendererGone||providerContents.isDestroyed()||!documentReady||
       providerContents.isLoadingMainFrame()||!isChatGPTOrigin(providerContents.getURL()))return;
     const url=providerContents.getURL(),pathname=new URL(url).pathname,revision=documentGeneration;
     // The detached start page and project menu have no exact conversation
@@ -826,7 +829,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     // DOM-ready/did-finish-load/same-document navigation notifications.
     if(!/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(pathname)||!recoverableProviderRoute(url))return;
     projectedActivityTimer=setTimeout(()=>{
-      if(!projectedPresentation||disposed||rendererGone||providerContents.isDestroyed()||!documentReady||
+      if(privateView()||!projectedPresentation||disposed||rendererGone||providerContents.isDestroyed()||!documentReady||
         providerContents.isLoadingMainFrame()||revision!==documentGeneration||providerContents.getURL()!==url)return;
       void applyActivity(pathname,force);
     },120);
@@ -881,6 +884,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   };
   function recordCommittedRoute(url:string){
     if(rendererGone||!isChatGPTOrigin(url))return;
+    if(hasTemporaryMarker(url))ephemeral=true;
     committedProviderRoute=true;
     lastCommittedRoute=recoverableProviderRoute(url);
     options.onTabLocation?.(url);
@@ -950,7 +954,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     onConversationChanged();
     failLoad("renderer","failed",undefined,{reason:details.reason,exitCode:details.exitCode});
   });
-  const canPresent=()=>!disposed&&!rendererGone&&!win.isDestroyed()&&!providerContents.isDestroyed()&&
+  const canPresent=()=>!privateView()&&!disposed&&!rendererGone&&!win.isDestroyed()&&!providerContents.isDestroyed()&&
     Boolean(bounds&&win.isVisible()&&!win.isMinimized());
   const canReveal=()=>canPresent()&&loadState==="ready"&&documentReady&&
     (!isChatGPTOrigin(providerContents.getURL())||styleInstalled);
@@ -1092,7 +1096,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   let historyBusy=false;
   let historyDiagnostic={polls:0,observed:0,owned:0,retained:0,queued:0,recording:false,errors:0,progressHook:0,progressPublic:0,progressSaved:0,progressRestored:0};
   const historyTimer=setInterval(async()=>{
-    if(historyBusy||disposed||rendererGone||!documentReady||!activityInstalledKey||activityInstalledKey!==activityKey||!history?.status().enabled||!history.status().available||
+    if(privateView()||historyBusy||disposed||rendererGone||!documentReady||!activityInstalledKey||activityInstalledKey!==activityKey||!history?.status().enabled||!history.status().available||
        providerContents.isDestroyed()||!isChatGPTOrigin(providerContents.getURL()))return;
     historyBusy=true;
     const pathname=new URL(providerContents.getURL()).pathname.replace(/\/+$/u,"")||"/";
@@ -1108,7 +1112,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
           }
         }else historyDiagnostic={...historyDiagnostic,progressHook:0,progressPublic:0,progressSaved:0,progressRestored:0};
       }catch{/* optional counters only */}
-      if(disposed||rendererGone||!documentReady||revision!==documentGeneration||typeof reply!=="string"||reply.length>10_000_000)return;
+      if(privateView()||disposed||rendererGone||!documentReady||revision!==documentGeneration||typeof reply!=="string"||reply.length>10_000_000)return;
       const value=JSON.parse(reply) as {pathname?:unknown;items?:unknown;recording?:unknown;observed?:unknown;owned?:unknown;retained?:unknown};
       if(value?.pathname===pathname){
         if(diagnoseActivity){
@@ -1170,7 +1174,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   return {
     assistantProvider,
     async readProjectedActivity(route:string,turnIds:readonly string[]){
-      if(disposed||rendererGone||!documentReady||!activityInstalledKey||activityInstalledKey!==activityKey||providerContents.isDestroyed()||!isChatGPTOrigin(route)||providerContents.getURL().replace(/\/$/u,"")!==route.replace(/\/$/u,"")||!turnIds.length)return [];
+      if(privateView()||disposed||rendererGone||!documentReady||!activityInstalledKey||activityInstalledKey!==activityKey||providerContents.isDestroyed()||!isChatGPTOrigin(route)||providerContents.getURL().replace(/\/$/u,"")!==route.replace(/\/$/u,"")||!turnIds.length)return [];
       const pathname=new URL(route).pathname,revision=documentGeneration;
       // Read only the already-verified Local timeline for the current provider
       // document. No global logs, generic DOM scraping or extra provider calls.
@@ -1219,7 +1223,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       return reportedLoadState();
     },
     retry(): void {
-      if(disposed||providerContents.isDestroyed()||(!bounds&&!projectedPresentation)||(loadState!=="failed"&&loadState!=="offline"))return;
+      if(privateView()||disposed||providerContents.isDestroyed()||(!bounds&&!projectedPresentation)||(loadState!=="failed"&&loadState!=="offline"))return;
       if (documentReady && loadFailure === "presentation" && styleInstalled) {
         loadFailure = null;
         setLoadState("ready");
@@ -1233,6 +1237,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
         openProvider("retry");
       }
     },
+    latchTemporary(){ephemeral=true;bounds=null;clearTimeout(projectedActivityTimer);syncVisibility();},
     workerContinuity:continuity,
     pinWorkerConversation(url:string){if(options.worker&&workerRouteAllowed(url))workerPinnedUrl=url;},
     contents:providerContents,
@@ -1249,11 +1254,12 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     setLanguage(value:"en"|"tr"):void {language=value;if(chatVisible)void applyProviderPresentation();else refreshProjectedActivity();},
     setAccent(value:string):void {accent=value;if(chatVisible)void applyProviderPresentation();},
     requestAuthentication(): boolean {
-      if(disposed||options.worker||providerContents.isDestroyed()||!projectedPresentation||!win.isVisible()||win.isMinimized())return false;
+      if(privateView()||disposed||options.worker||providerContents.isDestroyed()||!projectedPresentation||!win.isVisible()||win.isMinimized())return false;
       openAuthentication();
       return true;
     },
     async requestMicrophone(): Promise<boolean> {
+      if(privateView())return false;
       const granted = await askMicrophonePermission();
       if (granted && !disposed && !providerContents.isDestroyed()) providerContents.reload();
       return granted;
