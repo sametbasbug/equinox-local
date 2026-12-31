@@ -515,12 +515,24 @@ function pageSettings(input:PageInput):PageResult {
                   // Treat only a single visible text leaf/direct name as
                   // link text. Never concatenate descriptions or status.
                   if(direct){
-                    const nodes=shown(link,"span,div,p,strong").filter(n=>!n.children.length&&Boolean(display(n)));
-                    const leaf=nodes.length===1?display(nodes[0]!):"";
-                    if(nodes.length>1&&!accessible)return "";
-                    const visibleName=appName(accessible&&nodes.some(n=>display(n)===accessible)?accessible:leaf&&leaf===direct?leaf:direct);
-                    if(!visibleName||accessible&&accessible!==visibleName)return "";
-                    accessible=visibleName;
+                    const walker=document.createTreeWalker(link,NodeFilter.SHOW_TEXT),parts:string[]=[];
+                    let count=0;for(let text=walker.nextNode();text&&count<80;text=walker.nextNode(),count++){
+                      const parent=text.parentElement;if(!parent||!visible(parent)||!normalize(text.nodeValue||""))continue;
+                      const range=document.createRange();range.selectNodeContents(text);
+                      if(Array.from(range.getClientRects()).some(rect=>rect.width>0&&rect.height>0))parts.push(bounded(text.nodeValue||""));
+                    }
+                    if(count>=80)return "";
+                    if(accessible){
+                      // When extra status/description content is present,
+                      // the explicit accessible name must be one distinct
+                      // independently visible text part. Never emit that
+                      // adjacent status text or concatenate the row.
+                      if(parts.filter(part=>part===accessible).length!==1)return "";
+                    }else{
+                      if(parts.length!==1||parts[0]!==direct)return "";
+                      accessible=appName(parts[0]!);
+                      if(!accessible)return "";
+                    }
                   }
                   if(title!==null&&(!accessible||appName(title)!==accessible))return "";
                   return accessible;
