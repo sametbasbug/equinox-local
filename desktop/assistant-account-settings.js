@@ -584,6 +584,9 @@ function pageSettings(input) {
             if (value.length > field.maxLength)
                 return refuse("text-editor-unverified");
             state.editor = { token: input.editor, field, form, save, baseline: value, maxLength: field.maxLength, route, heading, document: state.document };
+            const lease = state.editor;
+            setTimeout(() => { if (state.editor === lease)
+                delete state.editor; }, 600_000);
             return { status: "text-open", value, maxLength: field.maxLength };
         }
         const editor = state.editor;
@@ -604,6 +607,9 @@ function pageSettings(input) {
         // explicit edit is the sole dirty change and post-Save disabled means
         // the provider accepted that exact change. No generic form injection.
         editor.expected = input.text;
+        editor.baseline = "";
+        setTimeout(() => { if (state.editor === editor)
+            delete state.editor; }, 6000);
         const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(field, input.text);
         field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1022,8 +1028,10 @@ export function createAssistantAccountSettings(contents) {
                 return menu(r?.status === "text-confirmed" ? "confirmed" : "uncertain", r?.status === "text-confirmed" ? undefined : "text-editor-close-unconfirmed");
             }
             const r = await call({ operation: "text-save", editor: editor.token, text: value });
-            if (r?.status !== "text-dispatched")
+            if (r?.status !== "text-dispatched") {
+                await call({ operation: "text-cancel", editor: editor.token });
                 return menu("uncertain", "text-save-unconfirmed");
+            }
             let stable = 0, observations = 0;
             while (compatible()) {
                 const checked = await call({ operation: "text-verify", editor: editor.token });
