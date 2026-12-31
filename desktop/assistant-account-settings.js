@@ -451,8 +451,53 @@ function pageSettings(input) {
         const node = named[0];
         if (!node.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]') || !visible(node) || disabled(node) || !localAction(node) || node.getAttribute("aria-busy") === "true" || node.getAttribute("aria-haspopup") && node.getAttribute("aria-haspopup") !== "false" || node.hasAttribute("aria-expanded"))
             return null;
-        const value = controlValue(node, "Improve the model for everyone");
-        return value === "true" || value === "false" ? { node, value: value === "true" } : null;
+        const expected = "Improve the model for everyone", aria = node.getAttribute("aria-label"), linked = node.getAttribute("aria-labelledby");
+        if (aria !== null && bounded(aria) !== expected)
+            return null;
+        let positive = display(node) === expected;
+        const known = (name) => safeLabel("Data controls", name);
+        const visibleLabels = [];
+        if (linked !== null) {
+            const ids = linked.split(/\s+/u).filter(Boolean);
+            if (ids.length !== 1)
+                return null;
+            const matches = document.querySelectorAll('#' + CSS.escape(ids[0]));
+            if (matches.length !== 1 || !region.contains(matches[0]) || !visible(matches[0]) || display(matches[0]) !== expected)
+                return null;
+            visibleLabels.push(expected);
+            positive = true;
+        }
+        if (node instanceof HTMLInputElement) {
+            const associated = Array.from(node.labels ?? []).filter(visible);
+            for (const item of associated) {
+                const name = display(item);
+                if (name !== expected)
+                    return null;
+                visibleLabels.push(name);
+                positive = true;
+            }
+        }
+        // Nearby exact field names are proof only inside the bounded row with
+        // one semantic control, never the whole settings section. A conflicting
+        // visible Work-network/GPC label forbids the consent exception.
+        for (let parent = node.parentElement, depth = 0; parent && parent !== region && depth < 7 && outsideNav(parent); parent = parent.parentElement, depth++) {
+            const siblings = controlsIn(parent)?.outer ?? [];
+            if (siblings.length !== 1 || siblings[0] !== node)
+                break;
+            const names = shown(parent, 'label,[data-setting-label],h2,h3,p,span,div').filter(n => outsideNav(n) && !n.contains(node) && !node.contains(n)).map(display).filter(known);
+            visibleLabels.push(...names);
+            if (names.includes(expected))
+                positive = true;
+        }
+        if (!positive || visibleLabels.some(name => name !== expected))
+            return null;
+        const checked = node.getAttribute("aria-checked");
+        if (node instanceof HTMLInputElement && node.type === "checkbox") {
+            if (node.indeterminate || checked !== null && checked !== String(node.checked))
+                return null;
+            return { node, value: node.checked };
+        }
+        return checked === "true" || checked === "false" ? { node, value: checked === "true" } : null;
     };
     const rows = [];
     let title = "Settings", partial = false, popupPage = null, popupDiagnostic = popupOwnerDiagnostic;
