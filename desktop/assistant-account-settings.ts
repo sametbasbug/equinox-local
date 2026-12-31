@@ -275,7 +275,8 @@ function pageSettings(input:PageInput):PageResult {
     const kind=node.getAttribute("aria-haspopup"),value=controlValue(node,name);
     // Only proven preference list/menu triggers, never anonymous dialog,
     // start/play/preview controls or a direct voice action.
-    return (kind==="listbox"||kind==="menu"||node.getAttribute("role")==="combobox"&&(!kind||kind==="listbox"))&&Boolean(value)&&safeVoiceOption(value);
+    const ordinary=/^(?:Language|Intelligence)$/iu.test(name);
+    return (ordinary||kind==="listbox"||kind==="menu"||node.getAttribute("role")==="combobox"&&(!kind||kind==="listbox"))&&Boolean(value)&&safeVoiceOption(value);
   };
   const rawControlSelector=controlSelector+',button,[role="button"],a[href][aria-haspopup]';
   const controlsIn=(scope:HTMLElement)=>{
