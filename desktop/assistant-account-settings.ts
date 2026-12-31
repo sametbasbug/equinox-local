@@ -47,6 +47,17 @@ function pageSettings(input:PageInput):PageResult {
     for(let closed=n.closest('[data-state="closed"]');closed;closed=closed.parentElement?.closest('[data-state="closed"]')??null){if(!closedPopupTrigger(closed))return false;}
     const b=n.getBoundingClientRect(),s=getComputedStyle(n);return b.width>0&&b.height>0&&s.visibility==="visible"&&s.display!=="none";
   };
+  // A projected local preference cannot double as a navigation or form
+  // action. Recheck this at dispatch, including after focus handlers run.
+  // Decorative spans/icons are fine, nested actionable descendants are not.
+  const localAction=(node:HTMLElement)=>{
+    if(node.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))return false;
+    if((node instanceof HTMLButtonElement||node instanceof HTMLInputElement||node instanceof HTMLSelectElement)&&node.form)return false;
+    if(node instanceof HTMLButtonElement&&["submit","reset"].includes((node.getAttribute("type")||"").trim().toLowerCase()))return false;
+    if(node instanceof HTMLInputElement&&!node.matches('input[type="radio"],input[type="checkbox"]'))return false;
+    const actionable='button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
+    return !node.querySelector(actionable+',[tabindex]:not([tabindex="-1"])')&&!node.parentElement?.closest(actionable);
+  };
   const shown=(root:ParentNode,selector:string)=>Array.from(root.querySelectorAll(selector)).filter(visible);
   const display=(n:Element)=>bounded((n as HTMLElement).innerText||"");
   const label=(n:Element)=>bounded(n.getAttribute("aria-label")||((n.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean).map(id=>{const label=document.getElementById(id);return label&&visible(label)?display(label):"";}).join(" "))||n.getAttribute("title")||display(n));
@@ -245,7 +256,7 @@ function pageSettings(input:PageInput):PageResult {
     if(candidates.length<=350)for(const node of candidates){
       if(candidates.some(other=>other!==node&&other.contains(node)))continue;
       const extra=!node.matches(standardSelector);if(extra)generic++;else standard++;
-      if(extra&&(!leafField||!leaf(node))){skipped++;continue;}
+      if(!localAction(node)||extra&&(!leafField||!leaf(node))){skipped++;continue;}
       const name=label(node);if(!safeOption(name)){skipped++;continue;}
       const role=node.getAttribute("role"),check=role==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&role==="option";
       const status=role==="option"?node.getAttribute("aria-selected"):node.getAttribute("aria-checked")??node.getAttribute("aria-selected");
@@ -304,7 +315,7 @@ function pageSettings(input:PageInput):PageResult {
             if(node.multiple||node.options.length<1||node.options.length>70){partial=true;continue;}
             const selectable=Array.from(node.options).filter(o=>!o.hidden&&!o.closest('[hidden]')).map(option=>({option,name:bounded(option.label)}));
             for(const entry of selectable){if(!safeOption(entry.name)){partial=true;continue;}rows.push({node,action:"option",value:String(entry.option.index),item:{id:`control:${rows.length}`,label:`${name}: ${entry.name}`,selected:entry.option.selected,disabled:disabled(node)||entry.option.disabled||Boolean(entry.option.parentElement?.hasAttribute("disabled")),kind:"choice"}});}
-          }else if(popupControl(node)){
+          }else if(popupControl(node)&&localAction(node)){
             rows.push({node,action:"dropdown",value:name,item:{id:`control:${rows.length}`,label:name,...(value&&safeOption(value)?{detail:value}:{}),disabled:disabled(node),kind:"submenu"}});
           }else{
             // Actual known field and state, but no established selectable
@@ -363,14 +374,15 @@ function pageSettings(input:PageInput):PageResult {
   if(row.action==="toggle"&&mutableLabel(category,row.item.label)&&!popup){
     const before=controlValue(node);node.click();return{status:"dispatched",action:"toggle",label:row.item.label,before,expected:row.value!};
   }
-  if(row.action==="dropdown"&&!popup&&mutableLabel(category,row.item.label)&&popupControl(node)&&node.getAttribute("aria-expanded")!=="true"){
+  if(row.action==="dropdown"&&!popup&&mutableLabel(category,row.item.label)&&popupControl(node)&&localAction(node)&&node.getAttribute("aria-expanded")!=="true"){
     // Native non-Radix button activation is click-based; a synthetic Enter
     // does not trigger its browser default action. Radix keyboard controls
     // and custom ARIA controls retain their proven keyboard path. Dispatch
     // exactly once, then observe rather than guessing a second action.
     const dispatch=node.getAttribute("aria-haspopup")==="dialog"||node instanceof HTMLButtonElement&&!node.hasAttribute("data-state")?"click":"key";
-    state.drop={node,heading,label:row.item.label,route,category,page:0,opened:false,dispatch};
     node.focus({preventScroll:true});
+    if(!localAction(node)||!visible(node)||disabled(node)||node.getAttribute("aria-expanded")==="true")return refuse("control-unavailable");
+    state.drop={node,heading,label:row.item.label,route,category,page:0,opened:false,dispatch};
     if(dispatch==="click")node.click();
     else node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"dropdown",label:row.item.label};
@@ -380,13 +392,16 @@ function pageSettings(input:PageInput):PageResult {
     const before=controlValue(node),expected=bounded(option.label);if(!option.selected){node.selectedIndex=index;node.dispatchEvent(new Event("input",{bubbles:true}));node.dispatchEvent(new Event("change",{bubbles:true}));}
     return{status:"dispatched",action:"option",label:row.item.label,before,expected};
   }
-  if(row.action==="check-option"&&popup&&drop&&popup.contains(node)&&mutableLabel(category,drop.label)&&safeOption(row.item.label)){
+  if(row.action==="check-option"&&popup&&drop&&popup.contains(node)&&localAction(node)&&mutableLabel(category,drop.label)&&safeOption(row.item.label)){
     const before=String(row.item.selected===true);
-    node.focus({preventScroll:true});node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
+    node.focus({preventScroll:true});
+    if(!localAction(node)||!visible(node)||disabled(node)||popupFor(drop.node)!==popup||!popup.contains(node))return refuse("control-unavailable");
+    node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"check-option",label:row.item.label,before,expected:row.value!};
   }
-  if(row.action==="option"&&popup&&drop&&popup.contains(node)&&mutableLabel(category,drop.label)&&safeOption(row.item.label)){
+  if(row.action==="option"&&popup&&drop&&popup.contains(node)&&localAction(node)&&mutableLabel(category,drop.label)&&safeOption(row.item.label)){
     const before=controlValue(drop.node,drop.label);node.focus({preventScroll:true});
+    if(!localAction(node)||!visible(node)||disabled(node)||popupFor(drop.node)!==popup||!popup.contains(node))return refuse("control-unavailable");
     if(node.getAttribute("role")==="radio"||node instanceof HTMLButtonElement&&!node.hasAttribute("data-radix-collection-item")&&!node.hasAttribute("data-state")&&!node.matches('[role="option"],[role="menuitemradio"]'))node.click();
     else node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"option",label:drop.label,before,expected:row.value!};
