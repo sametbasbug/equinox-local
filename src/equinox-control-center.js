@@ -1255,9 +1255,90 @@ async function openSidebarRowMenu(id, anchor) {
     renderSidebarRowMenu();
     await invokeSidebarRowMenu(assistantSidebarRowMenu, "open");
 }
+let assistantHistoryLoad = null;
+let assistantHistoryNotice = null;
+function recentSidebarIds(snapshot) {
+    const groups = snapshot?.sidebar?.groups.filter(group => group.id === "recent" && group.kind === "recent");
+    if (groups?.length !== 1 || groups[0]?.expanded !== true)
+        return null;
+    const rows = groups[0].items;
+    if (!rows.length || rows.some(row => row.kind !== "chat" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(row.id)))
+        return null;
+    const ids = rows.map(row => row.id);
+    return new Set(ids).size === ids.length ? ids : null;
+}
+function canLoadAssistantHistory() {
+    const current = assistantPresentationSnapshot, snapshot = current?.snapshot;
+    return !!window.equinoxShell?.assistantSidebarLoadMore && !!current && current.tabId === assistantSelectedTab && assistantReadySnapshot(snapshot) &&
+        !!snapshot?.route && !!snapshot.token && snapshot.sidebar?.pagination?.state === "available" && !!recentSidebarIds(snapshot) && !snapshot.working && assistantPresentationEligible() &&
+        !assistantHistoryLoad && !assistantNativeAction && !assistantMenuState && !assistantProviderOpen && !assistantReconcileBusy && !assistantUncertain.has(current.tabId) &&
+        !assistantExternalDraftTabs.has(current.tabId) && !attachmentBlocksTab(current.tabId) && !projectOperationBlocked(current.tabId) && !assistantAuxiliaryBlocksTab(current.tabId) &&
+        !$("assistant-native-search").value.trim();
+}
+async function loadAssistantHistory() {
+    if (!canLoadAssistantHistory())
+        return;
+    const current = assistantPresentationSnapshot, snapshot = current.snapshot, bridge = window.equinoxShell;
+    const ids = recentSidebarIds(snapshot);
+    const pending = { tabId: current.tabId, route: snapshot.route, previous: { ...snapshot, messages: [], activity: [] }, ids };
+    assistantHistoryLoad = pending;
+    assistantHistoryNotice = null;
+    assistantSidebarRowRefusal = null;
+    saveAssistantDraft();
+    assistantNativeAction = { tabId: pending.tabId, key: currentAssistantDraftKey(), kind: "history-more" };
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    renderAssistantPresentation();
+    let receipt = null;
+    try {
+        receipt = await bridge.assistantSidebarLoadMore({ tabId: pending.tabId, route: pending.route, token: snapshot.token });
+    }
+    catch { /* A scroll receipt can be lost; never dispatch it again automatically. */ }
+    finally {
+        if (assistantHistoryLoad === pending) {
+            pending.outcome = receipt?.outcome === "confirmed" ? "confirmed" : receipt?.outcome === "refused" ? "refused" : "uncertain";
+            assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: pending.outcome === "confirmed" ? "Refreshing the conversation list…" :
+                    receipt?.reason === "sidebar-history-no-new-rows" ? "No additional conversations appeared in this view." : pending.outcome === "refused" ? "More conversations could not be loaded." : "Additional conversations could not be verified. No request was repeated." };
+        }
+        assistantNativeAction = null;
+        invalidateAssistantPresentation(true);
+        syncEmbeddedChatLayout();
+    }
+}
+function reconcileAssistantHistory(result) {
+    const snap = result.snapshot;
+    if (assistantHistoryNotice && (assistantHistoryNotice.tabId !== result.tabId || snap.route !== null && snap.route !== assistantHistoryNotice.route || snap.reason === "sign-in"))
+        assistantHistoryNotice = null;
+    const pending = assistantHistoryLoad;
+    if (!pending)
+        return;
+    if (pending.tabId !== result.tabId || snap.route !== null && snap.route !== pending.route || snap.reason === "sign-in") {
+        assistantHistoryLoad = null;
+        return;
+    }
+    if (!pending.outcome || !assistantReadySnapshot(snap) || snap.route !== pending.route)
+        return;
+    const ids = recentSidebarIds(snap);
+    // Retain the prior projection during refresh. No stale ID gains a mutation
+    // token: action buttons still require the separate exact current snapshot.
+    if (!ids || ids.length < pending.ids.length || pending.ids.some((id, index) => ids[index] !== id)) {
+        assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: "Additional conversations could not be verified. No request was repeated." };
+        return;
+    }
+    assistantHistoryLoad = null;
+    if (ids.length > pending.ids.length) {
+        assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: "More conversations are now displayed." };
+    }
+    else if (pending.outcome === "confirmed") {
+        assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: "Additional conversations could not be verified. No request was repeated." };
+    }
+}
 function renderAssistantSidebar(snapshot) {
     const host = $("assistant-native-conversations"), search = ($("assistant-native-search").value || "").trim().toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US");
     const current = assistantPresentationSnapshot?.tabId === assistantSelectedTab ? assistantPresentationSnapshot?.snapshot : undefined;
+    const pendingHistory = assistantHistoryLoad?.tabId === assistantSelectedTab && (!current?.route || current.route === assistantHistoryLoad.route) && current?.reason !== "sign-in" ? assistantHistoryLoad : null;
+    if (pendingHistory)
+        snapshot = pendingHistory.previous;
     const ready = assistantReadySnapshot(current), groups = assistantSidebarGroups(snapshot);
     const diagnostic = sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic);
     const refusal = assistantSidebarRowRefusal?.tabId === assistantSelectedTab && assistantSidebarRowRefusal.route === (current?.route ?? snapshot?.route) ? assistantSidebarRowRefusal : null;
@@ -1437,10 +1518,40 @@ function renderAssistantSidebar(snapshot) {
                 rowButton(item, groupKey + ":chat:" + item.id, 0);
         }
     }
+    const pagination = snapshot?.sidebar?.pagination?.state;
+    if (!search && pagination === "available" && window.equinoxShell?.assistantSidebarLoadMore) {
+        const key = "history:load-more";
+        let button = old.get(key);
+        if (!button) {
+            button = document.createElement("button");
+            button.type = "button";
+            button.dataset.listKey = key;
+            button.className = "assistant-native-history-more";
+            button.addEventListener("click", event => { if (event.isTrusted && !button.disabled)
+                void loadAssistantHistory(); });
+        }
+        const loading = !!pendingHistory && !pendingHistory.outcome;
+        button.textContent = localizeUiText(loading ? "Loading more conversations…" : "Load more conversations");
+        button.setAttribute("aria-busy", String(loading));
+        button.disabled = !canLoadAssistantHistory();
+        place(button, key);
+    }
+    else if (!search && (pagination === "at-end" || pagination === "limit")) {
+        const key = "history:pagination-note";
+        let footer = old.get(key);
+        if (!footer) {
+            footer = document.createElement("p");
+            footer.dataset.listKey = key;
+            footer.className = "assistant-native-sidebar-empty";
+        }
+        footer.textContent = localizeUiText(pagination === "at-end" ? "No more conversations are currently available in this view." : "The displayed history limit has been reached. Use Search all chats to find earlier conversations.");
+        place(footer, key);
+    }
     for (const [key, node] of old)
         if (!key || !wanted.has(key))
             node.remove();
-    const note = refusal ? refusal.notice ?? "Conversation actions could not be opened. Try again after the sidebar refreshes." : projectOperationBlocked(assistantSelectedTab) ? "Sidebar navigation could not be verified. Close this tab and reopen it to continue." : !snapshot ? (current?.status === "provider" ? "The conversation list is currently unavailable in Assistant." : "Loading conversations…") : search && !shownRows ? "No matching displayed chats." : (snapshot.sidebar?.partial || diagnostic) ? "Only the sidebar content currently available from ChatGPT is displayed." : !position ? "No chats available in this view." : "";
+    const historyNotice = assistantHistoryNotice?.tabId === assistantSelectedTab && assistantHistoryNotice.route === (current?.route ?? snapshot?.route) ? assistantHistoryNotice.text : "";
+    const note = refusal ? refusal.notice ?? "Conversation actions could not be opened. Try again after the sidebar refreshes." : historyNotice || (!pendingHistory?.outcome && pendingHistory ? "Loading more conversations…" : "") || (projectOperationBlocked(assistantSelectedTab) ? "Sidebar navigation could not be verified. Close this tab and reopen it to continue." : !snapshot ? (current?.status === "provider" ? "The conversation list is currently unavailable in Assistant." : "Loading conversations…") : search && !shownRows ? "No matching displayed chats." : (snapshot.sidebar?.partial || diagnostic) ? "Only the sidebar content currently available from ChatGPT is displayed." : !position ? "No chats available in this view." : "");
     $("assistant-native-history-note").hidden = !note;
     setText("assistant-native-history-note", note);
     const diagnosticParts = [diagnostic, refusal?.reason, !snapshot && current?.status === "provider" ? sidebarSafeProjectionReason(current.eligibilityReason) || sidebarSafeProjectionReason(current.reason) : ""].filter(Boolean);
@@ -2496,7 +2607,7 @@ function renderAssistantPresentation() {
     nativeMain.hidden = assistantProviderOpen;
     $("assistant-provider-panel").hidden = !assistantProviderOpen;
     $("assistant-native-title").textContent = display?.title || snapshot?.title || localizeUiText("New chat");
-    const progress = assistantNativeAction ? (assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : "Opening conversation…") :
+    const progress = assistantNativeAction ? (assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : assistantNativeAction.kind === "history-more" ? "Loading more conversations…" : "Opening conversation…") :
         snapshot?.working ? "Agent is responding…" : assistantAwaitingRefresh;
     const unsupported = snapshot?.status === "provider" && !assistantProviderOpen;
     const signedOut = snapshot?.reason === "sign-in";
@@ -3444,6 +3555,7 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
     assistantPresentationSnapshot = result;
     const snap = result.snapshot, code = snap.eligibilityReason;
     reconcileSidebarProject(result);
+    reconcileAssistantHistory(result);
     if (assistantAttachmentReceiptView?.tabId === result.tabId)
         assistantAttachmentReceiptView = null;
     const attachment = verifiedAssistantAttachment(snap.attachment), ownedAttachment = attachment?.route === snap.route ? attachment : null;
@@ -3566,6 +3678,8 @@ function observeAssistantTabSelection(value) {
         forgetAssistantTranscriptAction();
     assistantSelectedTab = value.activeId;
     assistantSidebarRowRefusal = null;
+    assistantHistoryLoad = null;
+    assistantHistoryNotice = null;
     assistantAttachmentReceiptView = null;
     lastEmbeddedLayout = "";
     if (assistantMenuState)
@@ -3734,6 +3848,8 @@ function syncAssistantPresentation() {
 }
 function disposeAssistantPresentation() {
     assistantPresentationDisposed = true;
+    assistantHistoryLoad = null;
+    assistantHistoryNotice = null;
     assistantSidebarRowMenu = null;
     renderSidebarRowMenu();
     forgetAssistantTranscriptAction();
