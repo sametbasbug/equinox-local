@@ -9,7 +9,7 @@ export type AssistantSidebarProject={id:string;title:string;kind:"project";activ
 export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean;actionable?:boolean};
 type ProjectTabId="project-tab:chats"|"project-tab:sources";
 type ProjectTab={id:ProjectTabId;label:string;selected:boolean};
-export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}}};
+export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;historyWakeDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}}};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
   route: string | null;
@@ -76,9 +76,10 @@ type NativeAttachmentProbe={status:"admitted"|"confirmed"|"waiting"|"refused"|"d
 type NativeSidebarGroupOwner={heading:Element;content:Element;button:HTMLButtonElement;item:AssistantSidebarGroup};
 type NativeSidebarProjectOwner={outer:Element;row:Element;button:HTMLButtonElement;overflow:HTMLButtonElement|null;item:AssistantSidebarProject;group?:"pinned"|"projects"};
 type NativeProjectTabOwner={projectId:string;main:Element;button:HTMLButtonElement;panelId:string;item:ProjectTab};
-type NativeSidebarHistoryOwner={scroller:HTMLDivElement;section:Element;heading:Element;content:Element;ids:string[];state:"available"|"at-end"|"limit";top:number;max:number};
-type NativeSidebarHistoryInput={operation:"scroll"|"verify";document:string};
-type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused"};
+type NativeSidebarHistoryOwner={scroller:HTMLDivElement;section:Element;heading:Element;content:Element;ids:string[];state:"available"|"at-end"|"limit";top:number;max:number;lastAnchor?:Element};
+type NativeSidebarHistoryInput={operation:"scroll"|"verify"|"notify";document:string};
+type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused";notifyAvailable?:boolean;diagnostic?:string;frameUnavailable?:boolean};
+type NativeSidebarHistoryAction={route:string;document:string;owner:NativeSidebarHistoryOwner;started:number;events:number;trusted:number;observer:number;hit:boolean;frame:boolean;notified:boolean;cleanup:()=>void};
 type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"read-menu"|"read-menu-owner"|"choose-home"|"choose-rename"|"choose-pin"|"choose-unpin"|"read-rename"|"rename-save"|"rename-cancel"|"verify-rename"|"verify-transfer"|"close-menu"|"verify-close";expanded?:boolean;menuOnly?:boolean;text?:string};
 type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string;items?:AssistantProjectMenuItem[]};
 type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;menuItems?:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>;homeDispatched?:boolean;closed?:boolean;transfer?:"pinned"|"projects";rename?:{dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;save?:HTMLButtonElement;cancel?:HTMLButtonElement;expected?:string;dispatched?:boolean;cancelled?:boolean}};
@@ -780,7 +781,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantProjectComposer?:ProjectComposerOwner;__equinoxAssistantProjectInsertion?:ProjectComposerInsertion;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>;history?:NativeSidebarHistoryOwner};__equinoxAssistantSidebarHistoryAction?:{route:string;document:string;owner:NativeSidebarHistoryOwner};__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string;projectId?:string}};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantProjectComposer?:ProjectComposerOwner;__equinoxAssistantProjectInsertion?:ProjectComposerInsertion;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>;history?:NativeSidebarHistoryOwner};__equinoxAssistantSidebarHistoryAction?:NativeSidebarHistoryAction;__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string;projectId?:string}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
   if(world.__equinoxAssistantAliasAdmission&&!world.__equinoxAssistantAliasAdmission.route&&Date.now()>=world.__equinoxAssistantAliasAdmission.expiresAt)delete world.__equinoxAssistantAliasAdmission;
@@ -920,6 +921,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return invalid?"":clean(fragments.join(""));
     };
 
+  const historyWakeDiagnostic=(action:NativeSidebarHistoryAction)=>{
+    const clamped=(value:number)=>Math.min(999,Math.max(0,value)),bit=(value:boolean)=>value?1:0;
+    const state=document.visibilityState;
+    return "history-wake events="+clamped(action.events)+"/"+clamped(action.trusted)+" notify="+bit(action.notified)+
+      " frame="+bit(action.frame)+" observer="+clamped(action.observer)+"/"+bit(action.hit)+" visibility="+(["visible","hidden"].includes(state)?state:"other");
+  };
   const sidebarProjection=(sidebar:Element)=>{
     const links=new Map<string,HTMLAnchorElement>(),conversations:Observation["conversations"]=[];
     const projectOwners=new Map<string,NativeSidebarProjectOwner>(),ambiguousProjects=new Set<string>(),groups:AssistantSidebarGroup[]=[];
@@ -1126,7 +1133,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const capSafe=Boolean(cap&&exact&&exact.length>=ids.length&&ids.every((id,index)=>exact[index]===id)&&new Set(ids).size===ids.length);
     if(recent&&recent.item.expanded&&scroll&&recentSection&&sectionMarker&&contained&&uniqueSection&&["auto","scroll"].includes(overflow)&&validMetrics&&(unique&&ordered||capSafe)){
       history={scroller:scroll,section:recentSection,heading:recent.heading,content:recent.content,ids:ids.slice(),
-        state:cap?"limit":max-top>2?"available":"at-end",top,max};
+        state:cap?"limit":max-top>2?"available":"at-end",top,max,...(recentRows.length&&order.get(recentRows.at(-1)!)?{lastAnchor:order.get(recentRows.at(-1)!)!}:{})};
     }
     const bit=(value:unknown)=>value?1:0;
     const metric=(value:number|undefined)=>Math.min(999999,Math.max(0,Math.round(Number.isFinite(value)?value!:0)));
@@ -1145,7 +1152,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       " markers="+boundedCount(nav,'[data-app-action-sidebar-project-row]')+"/"+boundedCount(nav,'[data-app-action-sidebar-project-id]')+"/"+boundedCount(nav,'[data-sidebar-project-container-id]')+
       " reject="+[projectGate.section,projectGate.row,projectGate.identity,projectGate.button,projectGate.title,projectGate.textMissing,projectGate.textConflict,projectGate.ariaMissing,projectGate.ariaConflict,projectGate.extraConflict,projectGate.expanded].join("/")+
       " ok="+projectGate.admitted:undefined;
-    return{links,conversations,projectOwners,groupOwners,history,sidebar:{groups,partial,...(history?{pagination:{state:history.state}}:{}),...(historyDiagnostic?{historyDiagnostic}:{}),...(diagnostic?{diagnostic}:{}),...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
+    return{links,conversations,projectOwners,groupOwners,history,sidebar:{groups,partial,...(history?{pagination:{state:history.state}}:{}),...(historyDiagnostic?{historyDiagnostic}:{}),...(world.__equinoxAssistantSidebarHistoryAction?.route===originRoute&&world.__equinoxAssistantSidebarHistoryAction.document===docNonce?{historyWakeDiagnostic:historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction)}:{}),...(diagnostic?{diagnostic}:{}),...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
   };
   const safeSidebarButton=(node:HTMLButtonElement,hoverAction=false)=>node.isConnected&&(controlShown(node)||hoverAction&&semanticControlShown(node,true)&&node.getBoundingClientRect().width>=2&&node.getBoundingClientRect().height>=2)&&enabled(node)&&!node.form&&
     !["submit","reset"].includes((node.getAttribute("type")??"").toLowerCase())&&!node.closest('a,area,[href],[role="link"]')&&
@@ -1386,30 +1393,56 @@ function providerOperation(input:ProbeInput):ProbeResult {
     return{observation,documentNonce:docNonce};
   };
   if(input.sidebarHistory){
-    const request=input.sidebarHistory,result=(status:NativeSidebarHistoryProbe["status"]):ProbeResult=>
-      ({observation:base("provider","sidebar-history",originRoute),sidebarHistory:{status},documentNonce:docNonce});
+    const request=input.sidebarHistory,result=(status:NativeSidebarHistoryProbe["status"],action?:NativeSidebarHistoryAction,notifyAvailable=false):ProbeResult=>
+      ({observation:base("provider","sidebar-history",originRoute),sidebarHistory:{status,...(action?{diagnostic:historyWakeDiagnostic(action),
+        frameUnavailable:!action.frame&&action.observer===0&&action.trusted===0}:{}),...(notifyAvailable?{notifyAvailable:true}:{})},documentNonce:docNonce});
     if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt)return result("refused");
     const sidebar=sidebarContext(),fresh=sidebar?sidebarProjection(sidebar).history:undefined;
     const same=(owner:NativeSidebarHistoryOwner)=>Boolean(fresh&&owner.scroller===fresh.scroller&&owner.section===fresh.section&&owner.heading===fresh.heading&&owner.content===fresh.content);
-    if(request.operation==="verify"){
+    if(request.operation==="verify"||request.operation==="notify"){
       const admitted=world.__equinoxAssistantSidebarHistoryAction;
-      if(!admitted||admitted.route!==originRoute||admitted.document!==docNonce||!same(admitted.owner)||!fresh)return result("refused");
+      if(!admitted||admitted.route!==originRoute||admitted.document!==docNonce||!same(admitted.owner)||!fresh)return result("refused",admitted);
       const previous=admitted.owner.ids;
-      if(fresh.ids.length>previous.length&&previous.every((id,index)=>fresh.ids[index]===id))return result("confirmed");
-      if(fresh.ids.length!==previous.length||!previous.every((id,index)=>fresh.ids[index]===id))return result("refused");
-      return fresh.state==="at-end"&&fresh.top>=admitted.owner.max-2?result("at-end"):result("waiting");
+      if(fresh.ids.length>previous.length&&previous.every((id,index)=>fresh.ids[index]===id)){admitted.cleanup();return result("confirmed",admitted);}
+      if(fresh.ids.length!==previous.length||!previous.every((id,index)=>fresh.ids[index]===id)){admitted.cleanup();return result("refused",admitted);}
+      const atEnd=fresh.state==="at-end"&&fresh.top>=admitted.owner.max-2&&fresh.max===admitted.owner.max;
+      const notifyAvailable=atEnd&&Date.now()-admitted.started>=400&&!admitted.notified&&admitted.events===0&&!admitted.frame&&admitted.observer===0;
+      if(request.operation==="notify"){
+        if(!notifyAvailable)return result("refused",admitted);
+        // Detached Chromium can update actual scrollTop without producing
+        // any scroll event, rAF or IntersectionObserver frame. Notify only
+        // the same physically moved scroller once, after proving ZERO
+        // events/frames. This is not a second scroll or a private endpoint,
+        // and success still requires actual new admitted history rows.
+        admitted.notified=true;
+        fresh.scroller.dispatchEvent(new Event("scroll",{bubbles:false,cancelable:false}));
+        return result("dispatched",admitted);
+      }
+      return atEnd?result("at-end",admitted,notifyAvailable):result("waiting",admitted);
     }
     const prior=world.__equinoxAssistantSidebarProjection;
     const original=prior?.history;
     if(request.operation!=="scroll"||!prior||prior.route!==originRoute||prior.document!==docNonce||!original||!fresh||!same(original)||
       original.state!=="available"||fresh.state!=="available"||original.max!==fresh.max||Math.abs(original.top-fresh.top)>1||
       original.ids.length!==fresh.ids.length||!original.ids.every((id,index)=>fresh.ids[index]===id))return result("refused");
-    world.__equinoxAssistantSidebarHistoryAction={route:originRoute,document:docNonce,owner:fresh};
+    world.__equinoxAssistantSidebarHistoryAction?.cleanup();
+    let observer:IntersectionObserver|undefined,frame:number|undefined,timer:ReturnType<typeof setTimeout>|undefined,cleaned=false;
+    const action:NativeSidebarHistoryAction={route:originRoute,document:docNonce,owner:fresh,started:Date.now(),events:0,trusted:0,observer:0,hit:false,frame:false,notified:false,cleanup:()=>{
+      if(cleaned)return;cleaned=true;fresh.scroller.removeEventListener("scroll",onScroll);
+      observer?.disconnect();if(frame!==undefined)cancelAnimationFrame(frame);if(timer!==undefined)clearTimeout(timer);
+    }};
+    const onScroll=(event:Event)=>{if(event.target===fresh.scroller){action.events++;if(event.isTrusted)action.trusted++;}};
+    fresh.scroller.addEventListener("scroll",onScroll,{passive:true});
+    frame=requestAnimationFrame(()=>{action.frame=true;});
+    if(fresh.lastAnchor&&fresh.scroller.contains(fresh.lastAnchor)&&typeof IntersectionObserver==="function"){
+      observer=new IntersectionObserver(entries=>{action.observer++;if(entries.some(entry=>entry.isIntersecting))action.hit=true;},{root:fresh.scroller});
+      observer.observe(fresh.lastAnchor);
+    }
+    timer=setTimeout(action.cleanup,7000);
+    world.__equinoxAssistantSidebarHistoryAction=action;
     delete prior.history; // Consume this exact scroll admission before dispatch.
-    // Exact previously admitted scroller and one bottom movement. The
-    // browser's real scroll event drives the provider's own pagination.
     fresh.scroller.scrollTop=fresh.max;
-    return result("dispatched");
+    return result("dispatched",action);
   }
   if(input.sidebarProject){
     const request=input.sidebarProject,result=(status:NativeSidebarProjectProbe["status"],title?:string,reason?:string,detail?:string|AssistantProjectMenuItem[]):ProbeResult=>
@@ -3499,7 +3532,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     // mutation. A missing old document/runner is an uncertain/refused action.
     const nativeMutation=Boolean(input.nativeMenu&&["trigger","retry-trigger","reveal","select","close","query","remove"].includes(input.nativeMenu.operation)||
       input.nativeAttachment&&["remove","insert","click"].includes(input.nativeAttachment.operation)||
-      input.sidebarProject&&["toggle","select-tab","open-menu","choose-home","choose-rename","choose-pin","choose-unpin","rename-save","rename-cancel","close-menu"].includes(input.sidebarProject.operation)||input.sidebarHistory?.operation==="scroll");
+      input.sidebarProject&&["toggle","select-tab","open-menu","choose-home","choose-rename","choose-pin","choose-unpin","rename-save","rename-cancel","close-menu"].includes(input.sidebarProject.operation)||input.sidebarHistory&&["scroll","notify"].includes(input.sidebarHistory.operation));
     if((input.action||nativeMutation)&&!installed)return null;
     if(!await ensureRunner(deadline)||!stableDocument()||Date.now()>=deadline||generation!==runnerGeneration)return null;
     const invoke="(()=>{const runner=globalThis["+JSON.stringify(runnerKey)+"],owner="+JSON.stringify(owner)+
@@ -3700,14 +3733,22 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       const first=await probe("scroll");
       if(first?.status==="refused")return{outcome:"refused",reason:"sidebar-history-unavailable"};
       if(first?.status!=="dispatched")return{outcome:"uncertain",reason:"sidebar-history-unconfirmed"};
-      let last:NativeSidebarHistoryProbe|null=null;
+      let last:NativeSidebarHistoryProbe|null=null,notified=false;
       while(sameDocument()&&Date.now()+100<deadline){
         last=await probe("verify");
         if(last?.status==="confirmed")return{outcome:"confirmed"};
-        if(!last||last.status==="refused")return{outcome:"uncertain",reason:"sidebar-history-unconfirmed"};
+        if(!last||last.status==="refused")return{outcome:"uncertain",reason:"sidebar-history-unconfirmed",...(last?.diagnostic?{diagnostic:last.diagnostic}:{})};
+        if(last.notifyAvailable&&!notified){
+          notified=true;
+          const notification=await probe("notify");
+          if(notification?.status==="confirmed")return{outcome:"confirmed"};
+          if(!notification||notification.status!=="dispatched")return{outcome:"uncertain",reason:"sidebar-history-unconfirmed",...(notification?.diagnostic?{diagnostic:notification.diagnostic}:{})};
+        }
         await delay(180);
       }
-      return last?.status==="at-end"&&sameDocument()?{outcome:"refused",reason:"sidebar-history-no-new-rows"}:{outcome:"uncertain",reason:"sidebar-history-unconfirmed"};
+      const diagnostic=last?.diagnostic;
+      return last?.status==="at-end"&&sameDocument()?{outcome:"refused",reason:last.frameUnavailable?"sidebar-history-render-unavailable":"sidebar-history-no-new-rows",...(diagnostic?{diagnostic}:{})}:
+        {outcome:"uncertain",reason:"sidebar-history-unconfirmed",...(diagnostic?{diagnostic}:{})};
     }finally{busy=false;admitted=null;cached=null;}
   }
   async function sidebarProject(route:string,token:string,id:string,operation:"expand"|"collapse"|"open"|"select",stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{

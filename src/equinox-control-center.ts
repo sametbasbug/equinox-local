@@ -52,7 +52,7 @@ type AssistantSidebarItem={id:string;title:string;kind:"chat"|"project";active:b
 type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:AssistantSidebarItem[];expanded?:boolean;actionable?:boolean};
 type AssistantProjectTab={id:"project-tab:chats"|"project-tab:sources";label:string;selected:boolean};
 type AssistantProjectPage={id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:AssistantProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}};
-type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
+type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;historyWakeDiagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
 type AssistantProjectMenuItem={id:"settings"|"pin"|"unpin"|"share"|"rename"|"home"|"delete";label:string;disabled:boolean};
 type AssistantProjectMenuData={token:string;items:AssistantProjectMenuItem[]};
 type AssistantProjectMenuEditor={token:string;label:"Project name";value:string;maxLength:number};
@@ -1041,6 +1041,9 @@ let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string;notice?
 function sidebarSafeDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=180&&/^project-gate nav=\d{1,3} out=\d{1,3}\/\d{1,3}\/\d{1,3} markers=\d{1,3}\/\d{1,3}\/\d{1,3} reject=\d{1,3}(?:\/\d{1,3}){10} ok=\d{1,3}$/u.test(value)?value:"";
 }
+function sidebarSafeHistoryWake(value:unknown){
+  return typeof value==="string"&&value.length<=120&&/^history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)$/u.test(value)?value:"";
+}
 function sidebarSafeHistoryDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=220&&/^history-gate group=[01]\/[01]\/[01] scroll=\d{1,3}\/\d{1,3}\/[01] section=\d{1,3}(?:\/[01]){4} metrics=\d{1,6}(?:\/\d{1,6}){5}\/[01] rows=\d{1,3}\/\d{1,3}\/\d{1,3}\/[01]\/[01] overflow=(?:auto|scroll|other) state=(?:available|at-end|limit|unavailable)$/u.test(value)?value:"";
 }
@@ -1485,7 +1488,7 @@ async function openSidebarRowMenu(id:string,anchor:HTMLElement){
 }
 type AssistantHistoryLoad={tabId:string;route:string;previous:AssistantProviderSnapshot;ids:string[];outcome?:"confirmed"|"refused"|"uncertain"};
 let assistantHistoryLoad:AssistantHistoryLoad|null=null;
-let assistantHistoryNotice:{tabId:string;route:string;text:string}|null=null;
+let assistantHistoryNotice:{tabId:string;route:string;text:string;diagnostic?:string}|null=null;
 function recentSidebarIds(snapshot:AssistantProviderSnapshot|undefined){
   const groups=snapshot?.sidebar?.groups.filter(group=>group.id==="recent"&&group.kind==="recent");
   if(groups?.length!==1||groups[0]?.expanded!==true)return null;
@@ -1515,8 +1518,9 @@ async function loadAssistantHistory(){
   finally{
     if(assistantHistoryLoad===pending){
       pending.outcome=receipt?.outcome==="confirmed"?"confirmed":receipt?.outcome==="refused"?"refused":"uncertain";
-      assistantHistoryNotice={tabId:pending.tabId,route:pending.route,text:pending.outcome==="confirmed"?"Refreshing the conversation list…":
-        receipt?.reason==="sidebar-history-no-new-rows"?"No additional conversations appeared in this view.":pending.outcome==="refused"?"More conversations could not be loaded.":"Additional conversations could not be verified. No request was repeated."};
+      const diagnostic=sidebarSafeHistoryWake(receipt?.diagnostic);
+      assistantHistoryNotice={tabId:pending.tabId,route:pending.route,...(diagnostic?{diagnostic}:{}),text:pending.outcome==="confirmed"?"Refreshing the conversation list…":
+        receipt?.reason==="sidebar-history-render-unavailable"?"The hidden conversation view could not load more. Use Search all chats.":receipt?.reason==="sidebar-history-no-new-rows"?"No additional conversations appeared in this view.":pending.outcome==="refused"?"More conversations could not be loaded.":"Additional conversations could not be verified. No request was repeated."};
     }
     assistantNativeAction=null;
     invalidateAssistantPresentation(true);syncEmbeddedChatLayout();
@@ -1545,7 +1549,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const pendingHistory=assistantHistoryLoad?.tabId===assistantSelectedTab&&(!current?.route||current.route===assistantHistoryLoad.route)&&current?.reason!=="sign-in"?assistantHistoryLoad:null;
   if(pendingHistory)snapshot=pendingHistory.previous;
   const ready=assistantReadySnapshot(current),groups=assistantSidebarGroups(snapshot);
-  const diagnostic=sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic),historyDiagnostic=sidebarSafeHistoryDiagnostic(snapshot?.sidebar?.historyDiagnostic);
+  const diagnostic=sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic),historyDiagnostic=sidebarSafeHistoryDiagnostic(snapshot?.sidebar?.historyDiagnostic),historyWake=sidebarSafeHistoryWake(snapshot?.sidebar?.historyWakeDiagnostic)||sidebarSafeHistoryWake(assistantHistoryNotice?.diagnostic);
   const refusal=assistantSidebarRowRefusal?.tabId===assistantSelectedTab&&assistantSidebarRowRefusal.route===(current?.route??snapshot?.route)?assistantSidebarRowRefusal:null;
   const old=new Map([...host.children].map(node=>[(node as HTMLElement).dataset.listKey,node as HTMLElement]));
   const wanted=new Set<string>();let position=0,shownRows=0;
@@ -1667,7 +1671,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   }else if(!search&&(pagination==="at-end"||pagination==="limit")){
     const key="history:pagination-note";let footer=old.get(key);
     if(!footer){footer=document.createElement("p");footer.dataset.listKey=key;footer.className="assistant-native-sidebar-empty";}
-    footer.textContent=localizeUiText(pagination==="at-end"?"No more conversations are currently available in this view.":"The displayed history limit has been reached. Use Search all chats to find earlier conversations.");
+    footer.textContent=localizeUiText(pagination==="at-end"?(/^history-wake events=\d{1,3}\/0 notify=1 frame=0 observer=0\/0 /u.test(historyWake)?"The hidden conversation view could not load more. Use Search all chats.":"No more conversations are currently available in this view."):"The displayed history limit has been reached. Use Search all chats to find earlier conversations.");
     place(footer,key);
   }
   for(const [key,node] of old)if(!key||!wanted.has(key))node.remove();
@@ -1675,7 +1679,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const note=refusal?refusal.notice??"Conversation actions could not be opened. Try again after the sidebar refreshes.":historyNotice||(!pendingHistory?.outcome&&pendingHistory?"Loading more conversations…":"")||(projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?(current?.status==="provider"?"The conversation list is currently unavailable in Assistant.":"Loading conversations…"):search&&!shownRows?"No matching displayed chats.":(snapshot.sidebar?.partial||diagnostic)?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"");
   $("assistant-native-history-note").hidden=!note;setText("assistant-native-history-note",note);
   const projectDiagnostic=assistantSelectedTab?assistantProjectDiagnostics.get(assistantSelectedTab):undefined;
-  const diagnosticParts=[diagnostic,historyDiagnostic,refusal?.reason,projectDiagnostic?.code,projectDiagnostic?.detail,verifiedProjectReason(current?.eligibilityReason)||verifiedProjectReason(current?.reason),!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
+  const diagnosticParts=[diagnostic,historyDiagnostic,historyWake,refusal?.reason,projectDiagnostic?.code,projectDiagnostic?.detail,verifiedProjectReason(current?.eligibilityReason)||verifiedProjectReason(current?.reason),!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
   const details=$("assistant-native-sidebar-diagnostic");
   details.hidden=diagnosticParts.length===0;
   details.textContent=diagnosticParts.length?localizeUiText("Sidebar diagnostic")+": "+diagnosticParts.join("; "):"";

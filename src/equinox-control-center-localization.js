@@ -253,6 +253,7 @@ const TR_UI = Object.freeze({
     "Load more conversations": "Daha fazla sohbet yükle",
     "Loading more conversations…": "Daha fazla sohbet yükleniyor…",
     "Refreshing the conversation list…": "Sohbet listesi yenileniyor…",
+    "The hidden conversation view could not load more. Use Search all chats.": "Gizli sohbet görünümü daha fazla kayıt yükleyemedi. Tüm sohbetlerde aramayı kullan.",
     "No additional conversations appeared in this view.": "Bu görünümde ek sohbet görüntülenmedi.",
     "More conversations could not be loaded.": "Daha fazla sohbet yüklenemedi.",
     "Additional conversations could not be verified. No request was repeated.": "Ek sohbetler doğrulanamadı. İstek tekrarlanmadı.",

@@ -1021,6 +1021,9 @@ let assistantSidebarRowRefusal = null;
 function sidebarSafeDiagnostic(value) {
     return typeof value === "string" && value.length <= 180 && /^project-gate nav=\d{1,3} out=\d{1,3}\/\d{1,3}\/\d{1,3} markers=\d{1,3}\/\d{1,3}\/\d{1,3} reject=\d{1,3}(?:\/\d{1,3}){10} ok=\d{1,3}$/u.test(value) ? value : "";
 }
+function sidebarSafeHistoryWake(value) {
+    return typeof value === "string" && value.length <= 120 && /^history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)$/u.test(value) ? value : "";
+}
 function sidebarSafeHistoryDiagnostic(value) {
     return typeof value === "string" && value.length <= 220 && /^history-gate group=[01]\/[01]\/[01] scroll=\d{1,3}\/\d{1,3}\/[01] section=\d{1,3}(?:\/[01]){4} metrics=\d{1,6}(?:\/\d{1,6}){5}\/[01] rows=\d{1,3}\/\d{1,3}\/\d{1,3}\/[01]\/[01] overflow=(?:auto|scroll|other) state=(?:available|at-end|limit|unavailable)$/u.test(value) ? value : "";
 }
@@ -1802,8 +1805,9 @@ async function loadAssistantHistory() {
     finally {
         if (assistantHistoryLoad === pending) {
             pending.outcome = receipt?.outcome === "confirmed" ? "confirmed" : receipt?.outcome === "refused" ? "refused" : "uncertain";
-            assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: pending.outcome === "confirmed" ? "Refreshing the conversation list…" :
-                    receipt?.reason === "sidebar-history-no-new-rows" ? "No additional conversations appeared in this view." : pending.outcome === "refused" ? "More conversations could not be loaded." : "Additional conversations could not be verified. No request was repeated." };
+            const diagnostic = sidebarSafeHistoryWake(receipt?.diagnostic);
+            assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, ...(diagnostic ? { diagnostic } : {}), text: pending.outcome === "confirmed" ? "Refreshing the conversation list…" :
+                    receipt?.reason === "sidebar-history-render-unavailable" ? "The hidden conversation view could not load more. Use Search all chats." : receipt?.reason === "sidebar-history-no-new-rows" ? "No additional conversations appeared in this view." : pending.outcome === "refused" ? "More conversations could not be loaded." : "Additional conversations could not be verified. No request was repeated." };
         }
         assistantNativeAction = null;
         invalidateAssistantPresentation(true);
@@ -1845,7 +1849,7 @@ function renderAssistantSidebar(snapshot) {
     if (pendingHistory)
         snapshot = pendingHistory.previous;
     const ready = assistantReadySnapshot(current), groups = assistantSidebarGroups(snapshot);
-    const diagnostic = sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic), historyDiagnostic = sidebarSafeHistoryDiagnostic(snapshot?.sidebar?.historyDiagnostic);
+    const diagnostic = sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic), historyDiagnostic = sidebarSafeHistoryDiagnostic(snapshot?.sidebar?.historyDiagnostic), historyWake = sidebarSafeHistoryWake(snapshot?.sidebar?.historyWakeDiagnostic) || sidebarSafeHistoryWake(assistantHistoryNotice?.diagnostic);
     const refusal = assistantSidebarRowRefusal?.tabId === assistantSelectedTab && assistantSidebarRowRefusal.route === (current?.route ?? snapshot?.route) ? assistantSidebarRowRefusal : null;
     const old = new Map([...host.children].map(node => [node.dataset.listKey, node]));
     const wanted = new Set();
@@ -2062,7 +2066,7 @@ function renderAssistantSidebar(snapshot) {
             footer.dataset.listKey = key;
             footer.className = "assistant-native-sidebar-empty";
         }
-        footer.textContent = localizeUiText(pagination === "at-end" ? "No more conversations are currently available in this view." : "The displayed history limit has been reached. Use Search all chats to find earlier conversations.");
+        footer.textContent = localizeUiText(pagination === "at-end" ? (/^history-wake events=\d{1,3}\/0 notify=1 frame=0 observer=0\/0 /u.test(historyWake) ? "The hidden conversation view could not load more. Use Search all chats." : "No more conversations are currently available in this view.") : "The displayed history limit has been reached. Use Search all chats to find earlier conversations.");
         place(footer, key);
     }
     for (const [key, node] of old)
@@ -2073,7 +2077,7 @@ function renderAssistantSidebar(snapshot) {
     $("assistant-native-history-note").hidden = !note;
     setText("assistant-native-history-note", note);
     const projectDiagnostic = assistantSelectedTab ? assistantProjectDiagnostics.get(assistantSelectedTab) : undefined;
-    const diagnosticParts = [diagnostic, historyDiagnostic, refusal?.reason, projectDiagnostic?.code, projectDiagnostic?.detail, verifiedProjectReason(current?.eligibilityReason) || verifiedProjectReason(current?.reason), !snapshot && current?.status === "provider" ? sidebarSafeProjectionReason(current.eligibilityReason) || sidebarSafeProjectionReason(current.reason) : ""].filter(Boolean);
+    const diagnosticParts = [diagnostic, historyDiagnostic, historyWake, refusal?.reason, projectDiagnostic?.code, projectDiagnostic?.detail, verifiedProjectReason(current?.eligibilityReason) || verifiedProjectReason(current?.reason), !snapshot && current?.status === "provider" ? sidebarSafeProjectionReason(current.eligibilityReason) || sidebarSafeProjectionReason(current.reason) : ""].filter(Boolean);
     const details = $("assistant-native-sidebar-diagnostic");
     details.hidden = diagnosticParts.length === 0;
     details.textContent = diagnosticParts.length ? localizeUiText("Sidebar diagnostic") + ": " + diagnosticParts.join("; ") : "";

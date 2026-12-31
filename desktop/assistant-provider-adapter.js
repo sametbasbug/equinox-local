@@ -1109,6 +1109,12 @@ function providerOperation(input) {
         walk(root, 0);
         return invalid ? "" : clean(fragments.join(""));
     };
+    const historyWakeDiagnostic = (action) => {
+        const clamped = (value) => Math.min(999, Math.max(0, value)), bit = (value) => value ? 1 : 0;
+        const state = document.visibilityState;
+        return "history-wake events=" + clamped(action.events) + "/" + clamped(action.trusted) + " notify=" + bit(action.notified) +
+            " frame=" + bit(action.frame) + " observer=" + clamped(action.observer) + "/" + bit(action.hit) + " visibility=" + (["visible", "hidden"].includes(state) ? state : "other");
+    };
     const sidebarProjection = (sidebar) => {
         const links = new Map(), conversations = [];
         const projectOwners = new Map(), ambiguousProjects = new Set(), groups = [];
@@ -1420,7 +1426,7 @@ function providerOperation(input) {
         const capSafe = Boolean(cap && exact && exact.length >= ids.length && ids.every((id, index) => exact[index] === id) && new Set(ids).size === ids.length);
         if (recent && recent.item.expanded && scroll && recentSection && sectionMarker && contained && uniqueSection && ["auto", "scroll"].includes(overflow) && validMetrics && (unique && ordered || capSafe)) {
             history = { scroller: scroll, section: recentSection, heading: recent.heading, content: recent.content, ids: ids.slice(),
-                state: cap ? "limit" : max - top > 2 ? "available" : "at-end", top, max };
+                state: cap ? "limit" : max - top > 2 ? "available" : "at-end", top, max, ...(recentRows.length && order.get(recentRows.at(-1)) ? { lastAnchor: order.get(recentRows.at(-1)) } : {}) };
         }
         const bit = (value) => value ? 1 : 0;
         const metric = (value) => Math.min(999999, Math.max(0, Math.round(Number.isFinite(value) ? value : 0)));
@@ -1439,7 +1445,7 @@ function providerOperation(input) {
                 " markers=" + boundedCount(nav, '[data-app-action-sidebar-project-row]') + "/" + boundedCount(nav, '[data-app-action-sidebar-project-id]') + "/" + boundedCount(nav, '[data-sidebar-project-container-id]') +
                 " reject=" + [projectGate.section, projectGate.row, projectGate.identity, projectGate.button, projectGate.title, projectGate.textMissing, projectGate.textConflict, projectGate.ariaMissing, projectGate.ariaConflict, projectGate.extraConflict, projectGate.expanded].join("/") +
                 " ok=" + projectGate.admitted : undefined;
-        return { links, conversations, projectOwners, groupOwners, history, sidebar: { groups, partial, ...(history ? { pagination: { state: history.state } } : {}), ...(historyDiagnostic ? { historyDiagnostic } : {}), ...(diagnostic ? { diagnostic } : {}), ...(project ? { projectPage: { id: project.item.id, title: project.item.title } } : {}) } };
+        return { links, conversations, projectOwners, groupOwners, history, sidebar: { groups, partial, ...(history ? { pagination: { state: history.state } } : {}), ...(historyDiagnostic ? { historyDiagnostic } : {}), ...(world.__equinoxAssistantSidebarHistoryAction?.route === originRoute && world.__equinoxAssistantSidebarHistoryAction.document === docNonce ? { historyWakeDiagnostic: historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction) } : {}), ...(diagnostic ? { diagnostic } : {}), ...(project ? { projectPage: { id: project.item.id, title: project.item.title } } : {}) } };
     };
     const safeSidebarButton = (node, hoverAction = false) => node.isConnected && (controlShown(node) || hoverAction && semanticControlShown(node, true) && node.getBoundingClientRect().width >= 2 && node.getBoundingClientRect().height >= 2) && enabled(node) && !node.form &&
         !["submit", "reset"].includes((node.getAttribute("type") ?? "").toLowerCase()) && !node.closest('a,area,[href],[role="link"]') &&
@@ -1777,21 +1783,40 @@ function providerOperation(input) {
         return { observation, documentNonce: docNonce };
     };
     if (input.sidebarHistory) {
-        const request = input.sidebarHistory, result = (status) => ({ observation: base("provider", "sidebar-history", originRoute), sidebarHistory: { status }, documentNonce: docNonce });
+        const request = input.sidebarHistory, result = (status, action, notifyAvailable = false) => ({ observation: base("provider", "sidebar-history", originRoute), sidebarHistory: { status, ...(action ? { diagnostic: historyWakeDiagnostic(action),
+                    frameUnavailable: !action.frame && action.observer === 0 && action.trusted === 0 } : {}), ...(notifyAvailable ? { notifyAvailable: true } : {}) }, documentNonce: docNonce });
         if (input.expectedRoute !== originRoute || request.document !== docNonce || !input.expiresAt || Date.now() >= input.expiresAt)
             return result("refused");
         const sidebar = sidebarContext(), fresh = sidebar ? sidebarProjection(sidebar).history : undefined;
         const same = (owner) => Boolean(fresh && owner.scroller === fresh.scroller && owner.section === fresh.section && owner.heading === fresh.heading && owner.content === fresh.content);
-        if (request.operation === "verify") {
+        if (request.operation === "verify" || request.operation === "notify") {
             const admitted = world.__equinoxAssistantSidebarHistoryAction;
             if (!admitted || admitted.route !== originRoute || admitted.document !== docNonce || !same(admitted.owner) || !fresh)
-                return result("refused");
+                return result("refused", admitted);
             const previous = admitted.owner.ids;
-            if (fresh.ids.length > previous.length && previous.every((id, index) => fresh.ids[index] === id))
-                return result("confirmed");
-            if (fresh.ids.length !== previous.length || !previous.every((id, index) => fresh.ids[index] === id))
-                return result("refused");
-            return fresh.state === "at-end" && fresh.top >= admitted.owner.max - 2 ? result("at-end") : result("waiting");
+            if (fresh.ids.length > previous.length && previous.every((id, index) => fresh.ids[index] === id)) {
+                admitted.cleanup();
+                return result("confirmed", admitted);
+            }
+            if (fresh.ids.length !== previous.length || !previous.every((id, index) => fresh.ids[index] === id)) {
+                admitted.cleanup();
+                return result("refused", admitted);
+            }
+            const atEnd = fresh.state === "at-end" && fresh.top >= admitted.owner.max - 2 && fresh.max === admitted.owner.max;
+            const notifyAvailable = atEnd && Date.now() - admitted.started >= 400 && !admitted.notified && admitted.events === 0 && !admitted.frame && admitted.observer === 0;
+            if (request.operation === "notify") {
+                if (!notifyAvailable)
+                    return result("refused", admitted);
+                // Detached Chromium can update actual scrollTop without producing
+                // any scroll event, rAF or IntersectionObserver frame. Notify only
+                // the same physically moved scroller once, after proving ZERO
+                // events/frames. This is not a second scroll or a private endpoint,
+                // and success still requires actual new admitted history rows.
+                admitted.notified = true;
+                fresh.scroller.dispatchEvent(new Event("scroll", { bubbles: false, cancelable: false }));
+                return result("dispatched", admitted);
+            }
+            return atEnd ? result("at-end", admitted, notifyAvailable) : result("waiting", admitted);
         }
         const prior = world.__equinoxAssistantSidebarProjection;
         const original = prior?.history;
@@ -1799,12 +1824,36 @@ function providerOperation(input) {
             original.state !== "available" || fresh.state !== "available" || original.max !== fresh.max || Math.abs(original.top - fresh.top) > 1 ||
             original.ids.length !== fresh.ids.length || !original.ids.every((id, index) => fresh.ids[index] === id))
             return result("refused");
-        world.__equinoxAssistantSidebarHistoryAction = { route: originRoute, document: docNonce, owner: fresh };
+        world.__equinoxAssistantSidebarHistoryAction?.cleanup();
+        let observer, frame, timer, cleaned = false;
+        const action = { route: originRoute, document: docNonce, owner: fresh, started: Date.now(), events: 0, trusted: 0, observer: 0, hit: false, frame: false, notified: false, cleanup: () => {
+                if (cleaned)
+                    return;
+                cleaned = true;
+                fresh.scroller.removeEventListener("scroll", onScroll);
+                observer?.disconnect();
+                if (frame !== undefined)
+                    cancelAnimationFrame(frame);
+                if (timer !== undefined)
+                    clearTimeout(timer);
+            } };
+        const onScroll = (event) => { if (event.target === fresh.scroller) {
+            action.events++;
+            if (event.isTrusted)
+                action.trusted++;
+        } };
+        fresh.scroller.addEventListener("scroll", onScroll, { passive: true });
+        frame = requestAnimationFrame(() => { action.frame = true; });
+        if (fresh.lastAnchor && fresh.scroller.contains(fresh.lastAnchor) && typeof IntersectionObserver === "function") {
+            observer = new IntersectionObserver(entries => { action.observer++; if (entries.some(entry => entry.isIntersecting))
+                action.hit = true; }, { root: fresh.scroller });
+            observer.observe(fresh.lastAnchor);
+        }
+        timer = setTimeout(action.cleanup, 7000);
+        world.__equinoxAssistantSidebarHistoryAction = action;
         delete prior.history; // Consume this exact scroll admission before dispatch.
-        // Exact previously admitted scroller and one bottom movement. The
-        // browser's real scroll event drives the provider's own pagination.
         fresh.scroller.scrollTop = fresh.max;
-        return result("dispatched");
+        return result("dispatched", action);
     }
     if (input.sidebarProject) {
         const request = input.sidebarProject, result = (status, title, reason, detail) => ({ observation: base("provider", "sidebar-project", originRoute), sidebarProject: { status, ...(title ? { title } : {}), ...(reason ? { reason } : {}), ...(typeof detail === "string" ? { diagnostic: detail } : detail ? { items: detail } : {}) }, documentNonce: docNonce });
@@ -4434,7 +4483,7 @@ export function createAssistantProviderAdapter(contents) {
         // mutation. A missing old document/runner is an uncertain/refused action.
         const nativeMutation = Boolean(input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation) ||
             input.nativeAttachment && ["remove", "insert", "click"].includes(input.nativeAttachment.operation) ||
-            input.sidebarProject && ["toggle", "select-tab", "open-menu", "choose-home", "choose-rename", "choose-pin", "choose-unpin", "rename-save", "rename-cancel", "close-menu"].includes(input.sidebarProject.operation) || input.sidebarHistory?.operation === "scroll");
+            input.sidebarProject && ["toggle", "select-tab", "open-menu", "choose-home", "choose-rename", "choose-pin", "choose-unpin", "rename-save", "rename-cancel", "close-menu"].includes(input.sidebarProject.operation) || input.sidebarHistory && ["scroll", "notify"].includes(input.sidebarHistory.operation));
         if ((input.action || nativeMutation) && !installed)
             return null;
         if (!await ensureRunner(deadline) || !stableDocument() || Date.now() >= deadline || generation !== runnerGeneration)
@@ -4738,16 +4787,26 @@ export function createAssistantProviderAdapter(contents) {
                 return { outcome: "refused", reason: "sidebar-history-unavailable" };
             if (first?.status !== "dispatched")
                 return { outcome: "uncertain", reason: "sidebar-history-unconfirmed" };
-            let last = null;
+            let last = null, notified = false;
             while (sameDocument() && Date.now() + 100 < deadline) {
                 last = await probe("verify");
                 if (last?.status === "confirmed")
                     return { outcome: "confirmed" };
                 if (!last || last.status === "refused")
-                    return { outcome: "uncertain", reason: "sidebar-history-unconfirmed" };
+                    return { outcome: "uncertain", reason: "sidebar-history-unconfirmed", ...(last?.diagnostic ? { diagnostic: last.diagnostic } : {}) };
+                if (last.notifyAvailable && !notified) {
+                    notified = true;
+                    const notification = await probe("notify");
+                    if (notification?.status === "confirmed")
+                        return { outcome: "confirmed" };
+                    if (!notification || notification.status !== "dispatched")
+                        return { outcome: "uncertain", reason: "sidebar-history-unconfirmed", ...(notification?.diagnostic ? { diagnostic: notification.diagnostic } : {}) };
+                }
                 await delay(180);
             }
-            return last?.status === "at-end" && sameDocument() ? { outcome: "refused", reason: "sidebar-history-no-new-rows" } : { outcome: "uncertain", reason: "sidebar-history-unconfirmed" };
+            const diagnostic = last?.diagnostic;
+            return last?.status === "at-end" && sameDocument() ? { outcome: "refused", reason: last.frameUnavailable ? "sidebar-history-render-unavailable" : "sidebar-history-no-new-rows", ...(diagnostic ? { diagnostic } : {}) } :
+                { outcome: "uncertain", reason: "sidebar-history-unconfirmed", ...(diagnostic ? { diagnostic } : {}) };
         }
         finally {
             busy = false;
