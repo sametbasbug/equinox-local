@@ -1025,6 +1025,22 @@ function providerOperation(input) {
                 .map(leaf => tidy(textOf(leaf), 120)).filter(value => pattern.test(value))));
             return exact.length === 1 ? exact[0] : "";
         };
+        const historyDestination = (node) => {
+            // The actual provider search result can decorate its same-origin
+            // conversation href with search state. The local app opens the
+            // canonical observed conversation path only. Never forward search
+            // terms, fragments, arbitrary path, credentials or external origins.
+            try {
+                const url = new URL(node.href);
+                if (url.origin !== "https://chatgpt.com" || url.username || url.password)
+                    return null;
+                const target = routeOf(url.origin + url.pathname);
+                return target && target !== "https://chatgpt.com/" ? target : null;
+            }
+            catch {
+                return null;
+            }
+        };
         const historyTitle = (node) => {
             const explicit = boundedShown(node, '[data-conversation-title],[data-testid="conversation-title"],[role="heading"],h1,h2,h3,h4', 16);
             if (explicit?.length === 1) {
@@ -1051,7 +1067,7 @@ function providerOperation(input) {
             const recognized = inputs.filter(node => [node.getAttribute("placeholder"), node.getAttribute("aria-label")].some(value => searchName(value ?? "")));
             const generic = inputs.filter(node => node.getAttribute("role") === "searchbox" || node.matches('input[type="search"]') ||
                 [node.getAttribute("placeholder"), node.getAttribute("aria-label")].some(value => genericSearch(value ?? "")));
-            const hasConversation = shown(popup, 'a[href]').some(node => node instanceof HTMLAnchorElement && Boolean(routeOf(node.href) && routeOf(node.href) !== "https://chatgpt.com/"));
+            const hasConversation = shown(popup, 'a[href]').some(node => node instanceof HTMLAnchorElement && Boolean(historyDestination(node)));
             const queried = expectedQuery !== undefined ? generic.filter(node => node instanceof HTMLInputElement && node.value === expectedQuery) : [];
             const wanted = recognized.length ? recognized : historyNamed(popup) ? inputs : linked || hasConversation ? generic : queried;
             return wanted.length === 1 && wanted[0] instanceof HTMLInputElement ? wanted[0] : null;
@@ -1165,7 +1181,7 @@ function providerOperation(input) {
                 const found = matching[0];
                 if (state.ownedPopup && state.ownedPopup !== found) {
                     const independentlyNamed = historyNamed(found) || shown(found, 'input').some(input => [input.getAttribute("placeholder"), input.getAttribute("aria-label")].some(value => searchName(value ?? "")));
-                    const actualResult = shown(found, 'a[href]').some(node => node instanceof HTMLAnchorElement && Boolean(routeOf(node.href) && routeOf(node.href) !== "https://chatgpt.com/"));
+                    const actualResult = shown(found, 'a[href]').some(node => node instanceof HTMLAnchorElement && Boolean(historyDestination(node)));
                     const exactLinked = Boolean(linked && (linked === found || linked.contains(found) || found.contains(linked)));
                     // The same search text alone could describe an unrelated
                     // search modal. Remount requires independent history identity.
@@ -1516,7 +1532,7 @@ function providerOperation(input) {
                     delete current.historyBefore;
                     return result({ status: "dispatched" });
                 }
-                current.historyBefore = last.rows.map(row => ({ node: row.node, destination: row.destination }));
+                current.historyBefore = last.rows.map(row => ({ node: row.node, destination: row.destination, ...(row.hrefIdentity ? { hrefIdentity: row.hrefIdentity } : {}) }));
                 current.historyQuery = value;
                 delete current.last;
                 const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -1531,19 +1547,23 @@ function providerOperation(input) {
                 const links = boundedShown(popup, 'a[href]', 96);
                 if (!links || input.value !== (current.historyQuery ?? input.value))
                     return result({ status: "waiting", reason: "native-menu-history-input-state" });
+                const seenDestinations = new Set();
                 for (const node of links) {
                     if (!(node instanceof HTMLAnchorElement) || !eligible(node) || node.hasAttribute("download"))
                         continue;
                     const target = node.getAttribute("target")?.toLowerCase() ?? "";
                     if (target && target !== "_self" && target !== "_blank")
                         continue;
-                    const destination = routeOf(node.href);
-                    if (!destination || destination === "https://chatgpt.com/")
+                    const destination = historyDestination(node);
+                    if (!destination || seenDestinations.has(destination))
                         continue;
                     const name = historyTitle(node);
                     if (!name)
                         continue;
-                    rows.push({ node, destination, newTabTarget: target === "_blank", item: { id: "history:" + rows.length, label: name, selected: destination === originRoute, disabled: destination === originRoute, kind: "choice" } });
+                    // Raw href identity remains exclusively in this isolated world;
+                    // neither the opaque projected token nor menu data carries it.
+                    seenDestinations.add(destination);
+                    rows.push({ node, destination, hrefIdentity: node.href, newTabTarget: target === "_blank", item: { id: "history:" + rows.length, label: name, selected: destination === originRoute, disabled: destination === originRoute, kind: "choice" } });
                 }
                 if (rows.length > 48 || new Set(rows.map(row => row.destination)).size !== rows.length)
                     return result({ status: "waiting" });
@@ -1553,7 +1573,7 @@ function providerOperation(input) {
                 if (before) {
                     // Never publish stale result identity after a changed query. A
                     // new/missing row or explicit genuine empty state is needed.
-                    const changed = rows.length !== before.length || rows.some((row, i) => row.node !== before[i]?.node || row.destination !== before[i]?.destination);
+                    const changed = rows.length !== before.length || rows.some((row, i) => row.node !== before[i]?.node || row.destination !== before[i]?.destination || row.hrefIdentity !== before[i]?.hrefIdentity);
                     const empty = !rows.length && shown(popup, 'p,div,[role="status"]').some(node => /^(?:No results|No results found|No conversations found|No chats found|Sonuç yok|Sonuç bulunamadı|Sohbet bulunamadı)$/iu.test(tidy(textOf(node), 100)));
                     if (!changed && !empty || !rows.length && !empty) {
                         const facts = links.filter((node) => node instanceof HTMLAnchorElement).map(node => {
@@ -1619,7 +1639,7 @@ function providerOperation(input) {
             return result({ status: "open", fingerprint: fingerprints, items: rows.map(row => row.item), ...(request.kind === "history" ? { destinations: Object.fromEntries(rows.map(row => [row.item.id, row.destination])) } : {}), ...(request.kind === "effort" && sliders.length === 1 ? { current: sliderPosition(sliders[0])?.value ?? -1 } : {}) });
         }
         if (request.operation !== "select" || request.expected !== fingerprints || current.last?.fingerprint !== fingerprints || current.last.popup !== popup ||
-            rows.length !== current.last.rows.length || rows.some((row, i) => row.node !== current.last.rows[i].node))
+            rows.length !== current.last.rows.length || rows.some((row, i) => row.node !== current.last.rows[i].node || row.hrefIdentity !== current.last.rows[i].hrefIdentity))
             return result({ status: "refused" });
         const target = rows.filter(row => row.item.id === request.id);
         if (target.length !== 1 || target[0].item.disabled || target[0].item.kind !== "choice")
@@ -1658,14 +1678,14 @@ function providerOperation(input) {
             return result({ status: "dispatched", removal: true });
         }
         if (request.kind === "history") {
-            if (!(row.node instanceof HTMLAnchorElement) || !row.destination || routeOf(row.node.href) !== row.destination || row.destination === originRoute || row.node.hasAttribute("download"))
+            if (!(row.node instanceof HTMLAnchorElement) || !row.destination || !row.hrefIdentity || row.node.href !== row.hrefIdentity || historyDestination(row.node) !== row.destination || row.destination === originRoute || row.node.hasAttribute("download"))
                 return result({ status: "refused" });
             const target = row.node.getAttribute("target")?.toLowerCase() ?? "";
             if (row.newTabTarget ? target !== "_blank" : target && target !== "_self")
                 return result({ status: "refused" });
             // The local app owns the selected tab. Use only the explicitly
             // admitted, exact same-origin conversation href, not a guessed path.
-            if (row.newTabTarget)
+            if (row.newTabTarget || routeOf(row.node.href) !== row.destination)
                 location.assign(row.destination);
             else
                 row.node.click();
