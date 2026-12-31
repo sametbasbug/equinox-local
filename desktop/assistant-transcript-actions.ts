@@ -63,16 +63,18 @@ function transcriptOperation(input:Input):Result {
     delete world.__equinoxTranscriptActionState;
     return {status:"ready",...(deliveredMessageId?{deliveredMessageId}:{})};
   };
-  const visible=(node:Element):boolean=>{
+  const visibleGeometry=(node:Element,allowOpacity=false):boolean=>{
     if(!node.isConnected||node.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))return false;
     const rect=node.getBoundingClientRect();
     if(rect.width<1||rect.height<1)return false;
     for(let n:Element|null=node,depth=0;n&&depth<32;n=n.parentElement,depth++){
       const s=getComputedStyle(n);
-      if(s.display==="none"||s.visibility!=="visible")return false;
+      if(s.display==="none"||s.visibility!=="visible"||!allowOpacity&&Number(s.opacity)===0)return false;
     }
     return true;
   };
+  const visible=(node:Element)=>visibleGeometry(node);
+  const potentialVisible=(node:Element)=>visibleGeometry(node,true);
   const enabled=(node:HTMLButtonElement)=>!node.disabled&&node.getAttribute("aria-disabled")!=="true";
   const nestedAction='a,area,[href],button,input,select,textarea,form,[contenteditable="true"],[role="button"],[role="link"]';
   const localButton=(node:HTMLButtonElement)=>!node.closest('a,area,[href],[role="link"],[target],form,[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!node.form&&node.getAttribute("type")!=="submit"&&node.getAttribute("type")!=="reset"&&!node.querySelector(nestedAction);
@@ -104,9 +106,19 @@ function transcriptOperation(input:Input):Result {
   const bounded=(root:ParentNode,selector:string,max:number):Element[]|null=>{
     const nodes=root.querySelectorAll(selector);return nodes.length<=max?Array.from(nodes):null;
   };
-  const trans=bounded(document,'[data-transcript-key]',16)?.filter(n=>n.isConnected&&!n.closest('[hidden],[inert],[aria-hidden="true"]'));
-  if(!trans||trans.length!==1)return refuse("transcript-owner-unverified");
-  const transcript=trans[0]!;
+  const canonical=/\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(input.target.route)?.[1]??null;
+  const conversationRoot=():Element|null=>{
+    const markers=bounded(document,'[data-chatgpt-conversation-selection-target]',32);
+    if(!markers||!canonical)return null;
+    const exact=markers.filter(n=>n.getAttribute("data-chatgpt-conversation-selection-target")===canonical&&n.isConnected&&!n.closest('[hidden],[inert],[aria-hidden="true"]'));
+    const outer=exact.filter(n=>!exact.some(other=>other!==n&&other.contains(n)));
+    // Actual transcript-key wrappers are per message, not conversation
+    // roots. Only the exact canonical route's unique selection owner admits
+    // cross-unit controls in that same physical response turn.
+    return outer.length===1?outer[0]!:null;
+  };
+  const transcript=conversationRoot();
+  if(!transcript)return refuse("transcript-canonical-owner-unverified");
   const id=input.target.messageId.slice(0,-(input.target.role.length+1));
   if(!/^[A-Za-z0-9_:-]{1,200}$/u.test(id)||!input.target.messageId.endsWith(":"+input.target.role))return refuse("message-identity-invalid");
   const idValid=(value:string|null):value is string=>Boolean(value&&/^[A-Za-z0-9_:-]{1,200}$/u.test(value));
@@ -133,40 +145,54 @@ function transcriptOperation(input:Input):Result {
     if(delivered.id===id||pairs.some(pair=>pair.id===id)||plainBubble(delivered.node)!==prior.expected||!delivered.node.closest('[data-turn-key]')||delivered.node.querySelector('div[contenteditable="true"][data-composer-markdown]'))return waiting("edit-delivery-unconfirmed");
     return terminal("verify-edit",delivered.id+":user");
   }
+  const turnKey=input.target.turnId;
+  if(!turnKey||!idValid(turnKey))return refuse("turn-identity-invalid");
+  const physicalTurn=():Element|null=>{
+    const matches=bounded(transcript,'[data-virtualized-turn] [data-turn-key]',128)?.filter(n=>n.getAttribute("data-turn-key")===turnKey);
+    if(!matches)return null;
+    const outer=matches.filter(n=>!matches.some(other=>other!==n&&other.contains(n)));
+    if(outer.length!==1)return null;
+    const turn=outer[0]!,virtual=turn.closest('[data-virtualized-turn]');
+    return virtual&&transcript.contains(virtual)&&matches.every(n=>turn.contains(n))?turn:null;
+  };
+  const turn=physicalTurn();
+  if(!turn)return refuse("transcript-physical-turn-unverified");
+  const exactUnit=(role:"user"|"assistant"):Element|null=>{
+    const markers=bounded(turn,'[data-chatgpt-search-unit-key][data-chatgpt-search-message-ids]',16)?.filter(n=>n.getAttribute("data-chatgpt-search-unit-key")?.endsWith(":"+role)&&n.closest('[data-turn-key]')?.getAttribute("data-turn-key")===turnKey);
+    if(!markers||markers.length!==1)return null;
+    const unit=markers[0]!,wrapper=unit.closest('[data-transcript-key]');
+    if(!wrapper||!turn.contains(wrapper)||!wrapper.getAttribute("data-transcript-key")||wrapper.closest('[data-turn-key]')?.getAttribute("data-turn-key")!==turnKey)return null;
+    return unit;
+  };
+  const userUnit=exactUnit("user"),assistantUnit=exactUnit("assistant");
+  if(!userUnit)return refuse("prompt-owner-unverified");
+  const userId=userUnit.getAttribute("data-chatgpt-search-message-ids"),accepted=userUnit.getAttribute("data-accepted-prompt-id");
+  if(!idValid(userId)||accepted!==userId||userId!==turnKey)return refuse("prompt-accepted-id-mismatch");
+  const userWrapper=userUnit.closest('[data-transcript-key]');
+  const assistantWrapper=assistantUnit?.closest('[data-transcript-key]');
+  const assistantMatches=()=>{
+    if(!assistantUnit||!assistantWrapper||assistantWrapper===userWrapper||assistantUnit.hasAttribute("data-accepted-prompt-id"))return false;
+    const raw=assistantUnit.getAttribute("data-chatgpt-search-message-ids");
+    const identifiers=raw?.split(/\s+/u)??[];
+    if(!identifiers.length||identifiers.length>2||identifiers.some(value=>!idValid(value))||new Set(identifiers).size!==identifiers.length)return false;
+    // The provider's visible search unit may aggregate two assistant IDs;
+    // its exact native snapshot then uses the physical turn key as message
+    // id. Do not accept an arbitrary descendant or alias as that identity.
+    return identifiers.length===1?identifiers[0]===id:id===turnKey&&identifiers.every(value=>value!==turnKey);
+  };
   let root:Element|null=null;
   if(input.target.role==="user"){
-    const units=bounded(transcript,'[data-chatgpt-search-unit-key][data-chatgpt-search-message-ids][data-accepted-prompt-id]',128);
-    if(!units)return refuse("transcript-bounded");
-    const matches=units.filter(n=>n.getAttribute("data-chatgpt-search-message-ids")===id&&n.getAttribute("data-accepted-prompt-id")===id);
-    if(matches.length!==1)return refuse("prompt-owner-unverified");
-    root=matches[0]!;
-    const turn=root.closest('[data-turn-key]');
-    if(!turn||input.target.turnId&&turn.getAttribute("data-turn-key")!==input.target.turnId)return refuse("prompt-turn-unverified");
+    if(userId!==id)return refuse("prompt-message-id-mismatch");
+    root=userUnit;
   }else{
-    const key=input.target.turnId;
-    if(!key||!/^[A-Za-z0-9_:-]{1,200}$/u.test(key))return refuse("turn-identity-invalid");
-    const turns=bounded(transcript,'[data-virtualized-turn] [data-turn-key]',128);
-    if(!turns)return refuse("transcript-bounded");
-    const found=turns.filter(n=>n.getAttribute("data-turn-key")===key);
-    if(found.length!==1)return refuse("assistant-turn-unverified");
-    root=found[0]!;
-    if(id!==key){
-      const units=bounded(root,'[data-chatgpt-search-message-ids],[data-message-id],[data-chatgpt-selection-message-id]',32);
-      if(!units||!units.some(n=>!n.closest('[data-accepted-prompt-id]')&&["data-chatgpt-search-message-ids","data-message-id","data-chatgpt-selection-message-id"].some(a=>n.getAttribute(a)===id)))return refuse("assistant-message-unverified");
-    }
+    if(!assistantMatches())return refuse("assistant-message-unverified");
+    root=turn;
   }
   if(!root||!root.isConnected||root.closest('[hidden],[inert],[aria-hidden="true"]'))return refuse("transcript-target-unavailable");
   const ownerLive=():boolean=>{
-    if(!routeLive()||!root||!root.isConnected||!transcript.isConnected||!transcript.contains(root))return false;
-    const owners=bounded(document,'[data-transcript-key]',16)?.filter(n=>n.isConnected&&!n.closest('[hidden],[inert],[aria-hidden="true"]'));
-    if(owners?.length!==1||owners[0]!==transcript)return false;
-    if(input.target.role==="user"){
-      const matches=bounded(transcript,'[data-chatgpt-search-unit-key][data-chatgpt-search-message-ids][data-accepted-prompt-id]',128)?.filter(n=>n.getAttribute("data-chatgpt-search-message-ids")===id&&n.getAttribute("data-accepted-prompt-id")===id);
-      const turn=root.closest('[data-turn-key]');
-      return matches?.length===1&&matches[0]===root&&!!turn&&(!input.target.turnId||turn.getAttribute("data-turn-key")===input.target.turnId);
-    }
-    const matches=bounded(transcript,'[data-virtualized-turn] [data-turn-key]',128)?.filter(n=>n.getAttribute("data-turn-key")===input.target.turnId);
-    return matches?.length===1&&matches[0]===root;
+    if(!routeLive()||!root||!root.isConnected||conversationRoot()!==transcript||physicalTurn()!==turn||exactUnit("user")!==userUnit||
+      userUnit.getAttribute("data-chatgpt-search-message-ids")!==userId||userUnit.getAttribute("data-accepted-prompt-id")!==accepted||userUnit.closest('[data-transcript-key]')!==userWrapper)return false;
+    return input.target.role==="user"?root===userUnit&&userId===id:root===turn&&exactUnit("assistant")===assistantUnit&&assistantUnit?.closest('[data-transcript-key]')===assistantWrapper&&assistantMatches();
   };
   const popups=()=>bounded(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]',32)?.filter(visible)??null;
   const noPending=(edit?:HTMLElement):boolean=>{
@@ -180,11 +206,11 @@ function transcriptOperation(input:Input):Result {
     const inputs=bounded(document,'input[type="file"]',32);
     if(!inputs||inputs.some(n=>n instanceof HTMLInputElement&&Boolean(n.files?.length)))return false;
     const active=bounded(main,'button,[role="button"],[role="switch"]',128);
-    if(!active||active.some(n=>visible(n)&&(anyName(n,/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu)||["aria-pressed","aria-checked","aria-selected"].some(a=>n.getAttribute(a)==="true")&&anyName(n,/^(?:web search|search the web|search|web.de ara|web araması|deep research|derin araştırma|create image|create an image|görsel oluştur|study and learn|çalış ve öğren)$/iu))))return false;
+    if(!active||active.some(n=>potentialVisible(n)&&(anyName(n,/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu)||["aria-pressed","aria-checked","aria-selected"].some(a=>n.getAttribute(a)==="true")&&anyName(n,/^(?:web search|search the web|search|web.de ara|web araması|deep research|derin araştırma|create image|create an image|görsel oluştur|study and learn|çalış ve öğren)$/iu))))return false;
     const pending=bounded(document,'button,[role="button"]',600);
-    if(!pending||pending.some(n=>visible(n)&&anyName(n,/^(?:Stop|Durdur|Stop generating|Stop streaming|Stop response|Yanıtı durdur|Oluşturmayı durdur|Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir|Proceed|Devam et|Doğrula)$/iu)))return false;
+    if(!pending||pending.some(n=>potentialVisible(n)&&anyName(n,/^(?:Stop|Durdur|Stop generating|Stop streaming|Stop response|Yanıtı durdur|Oluşturmayı durdur|Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir|Proceed|Devam et|Doğrula)$/iu)))return false;
     const formsOrApproval=bounded(transcript,'iframe,input:not([type="hidden"]),select,textarea,[data-testid*="approval"],[role="alertdialog"],[role="dialog"]',128);
-    if(!formsOrApproval||formsOrApproval.some(visible))return false;
+    if(!formsOrApproval||formsOrApproval.some(potentialVisible))return false;
     const edits=bounded(transcript,'[contenteditable="true"]',16);
     return !!edits&&edits.filter(visible).every(n=>n===edit);
   };
@@ -211,43 +237,91 @@ function transcriptOperation(input:Input):Result {
     if(!["","_self"].includes((document.querySelector('base[target]')?.getAttribute("target")??"").toLowerCase()))return false;
     return noPending(editor)&&ownerLive();
   };
+  const userActionGroup=(node:HTMLButtonElement):Element|null=>{
+    const copy=node.closest('[data-markdown-copy]');
+    if(!copy||!root!.contains(copy)||node.closest('[data-accepted-prompt-id]')!==root)return null;
+    const group=node.closest('[class~="group/user-message"]');
+    const actions=node.closest(".turn-action-controls");
+    if(actions&&root!.contains(actions)&&actions.contains(copy))return actions;
+    return group&&root!.contains(group)&&group.contains(copy)?group:copy;
+  };
+  const assistantActionGroup=(node:HTMLButtonElement):Element|null=>{
+    const group=node.closest('.turn-action-controls[data-markdown-copy]'),phase=group?.closest('[data-talvt-turn-state]');
+    return group&&phase&&root!.contains(phase)&&group.closest('[data-turn-key]')===root?group:null;
+  };
+  const semanticActionName=(node:HTMLButtonElement):boolean=>{
+    const labels=input.target.role==="user"?["Mesajı düzenle","Edit message","Kopyala","Copy","Paylaş","Share"]:
+      ["Kopyala","Copy","Geri bildirim","Feedback","Sesli oku","Read aloud","Paylaş","Share","Diğer işlemler","Other actions","More actions"];
+    // Hover-only admission requires positive accessible label and agreement
+    // with every other observed naming channel, not merely hidden text.
+    return labels.includes(node.getAttribute("aria-label")??"")&&equal(node,labels);
+  };
+  const hoverAction=(node:HTMLButtonElement,group:Element):boolean=>{
+    if(!ownerLive()||!group.contains(node)||!root!.contains(group)||!node.isConnected||!enabled(node)||!semanticActionName(node)||
+      node.closest('[hidden],[inert],[aria-hidden="true"],.sr-only')||node.getAttribute("role")&&!node.matches('[role="button"]'))return false;
+    const rect=node.getBoundingClientRect(),groupRect=group.getBoundingClientRect(),rootRect=root!.getBoundingClientRect();
+    if(rect.width<2||rect.height<2||groupRect.width<1||groupRect.height<1||rootRect.width<1||rootRect.height<1)return false;
+    let hovered=false,depth=0;
+    for(let n:Element|null=node;n&&depth++<48;n=n.parentElement){
+      const css=getComputedStyle(n);
+      if(css.display==="none"||css.clip!=="auto"||/^(?:inset\(50%|circle\(0(?:px|%|\s|\)))/u.test(css.clipPath))return false;
+      if(css.visibility!=="visible"||Number(css.opacity)===0){
+        // Permit only the exact turn action wrapper (or owned descendants)
+        // with a positive hover/focus reveal utility on the concealed node.
+        // Do not exempt a hidden transcript, arbitrary ancestor or CSS box.
+        const classes=Array.from(n.classList),inside=group.contains(n);
+        const hoverReveal=(value:string)=>/(?:^|:)(?:group-hover(?:\/[^:]+)?|hover|group-focus-within(?:\/[^:]+)?|focus-within|group-focus-visible(?:\/[^:]+)?|focus-visible):/u.test(value);
+        const variableReveal=n.matches('.turn-action-controls')&&classes.includes("opacity-(--actions-opacity)")&&classes.includes("[--actions-opacity:0]")&&
+          classes.includes("focus-within:[--actions-opacity:1]")&&classes.includes("group-[:is(:hover,:focus-within)]/user-message:[--actions-opacity:1]");
+        const revealedOpacity=variableReveal||classes.some(value=>hoverReveal(value)&&/(?:^|:)opacity-100$/u.test(value));
+        const revealedVisibility=classes.some(value=>hoverReveal(value)&&/(?:^|:)visible$/u.test(value));
+        if(!inside||Number(css.opacity)===0&&!revealedOpacity||css.visibility!=="visible"&&!revealedVisibility)return false;
+        hovered=true;
+      }
+    }
+    return hovered;
+  };
+  const controlAvailable=(node:HTMLButtonElement,group:Element)=>visible(node)||hoverAction(node,group);
+  let controlsFailure="message-controls-unavailable";
   const controls=():Row[]|null=>{
     const buttons=bounded(root!,'button',128);
-    if(!buttons)return null;
-    const rows:Row[]=[];
+    if(!buttons){controlsFailure="message-controls-bounded";return null;}
+    const rows:Row[]=[];let semantic=0,owned=0,geometry=0,labels=0;
     for(const node of buttons){
-      if(!(node instanceof HTMLButtonElement)||!visible(node)||!enabled(node))continue;
-      const copy=node.closest('[data-markdown-copy]');
-      if(!copy||!root!.contains(copy))continue;
+      if(!(node instanceof HTMLButtonElement)||!semanticActionName(node))continue;
+      semantic++;
+      const group=input.target.role==="user"?userActionGroup(node):assistantActionGroup(node);
+      if(!group)continue;
+      owned++;
+      if(!enabled(node)||!controlAvailable(node,group))continue;
+      geometry++;
       let kind:AssistantTranscriptItem["kind"]="unavailable",id="";
       if(input.target.role==="user"){
-        if(node.closest('[data-accepted-prompt-id]')!==root)continue;
         if(equal(node,["Mesajı düzenle","Edit message"])&&localButton(node)){id="edit";kind="edit";}
         else if(equal(node,["Kopyala","Copy"]))id="copy";
         else if(equal(node,["Paylaş","Share"]))id="share";
       }else{
-        const group=node.closest('.turn-action-controls[data-markdown-copy]'),phase=group?.closest('[data-talvt-turn-state]');
-        if(!group||!phase||!root!.contains(phase)||group.closest('[data-turn-key]')!==root)continue;
         if(equal(node,["Kopyala","Copy"]))id="copy";
         else if(equal(node,["Geri bildirim","Feedback"])&&node.getAttribute("aria-haspopup")==="menu")id="feedback";
         else if(equal(node,["Sesli oku","Read aloud"]))id="read-aloud";
         else if(equal(node,["Paylaş","Share"]))id="share";
         else if(equal(node,["Diğer işlemler","Other actions","More actions"])&&node.getAttribute("aria-haspopup")==="menu"&&node.getAttribute("aria-expanded")==="false"&&node.getAttribute("data-state")==="closed"&&!node.hasAttribute("aria-controls")&&moreAnchor(node)){id="more";kind="more";}
       }
-      if(id)rows.push({item:{id,label:label(node),kind,disabled:kind==="unavailable"},button:node});
+      if(id){labels++;rows.push({item:{id,label:label(node),kind,disabled:kind==="unavailable"},button:node});}
     }
-    if(new Set(rows.map(r=>r.item.id)).size!==rows.length)return null;
+    if(new Set(rows.map(r=>r.item.id)).size!==rows.length){controlsFailure="message-controls-duplicate";return null;}
+    if(!rows.length)controlsFailure=!buttons.length?"message-controls-none":!semantic?"message-controls-label-unverified":!owned?"message-controls-owner-unverified":!geometry?"message-controls-hidden-or-disabled":!labels?"message-controls-action-unverified":"message-controls-unavailable";
     return rows;
   };
   const moreAnchor=(node:HTMLButtonElement):boolean=>{
-    const group=node.closest('.turn-action-controls[data-markdown-copy]'),phase=group?.closest('[data-talvt-turn-state]');
-    return input.target.role==="assistant"&&ownerLive()&&visible(node)&&enabled(node)&&localButton(node)&&equal(node,["Diğer işlemler","Other actions","More actions"])&&
-      node.getAttribute("aria-haspopup")==="menu"&&!!group&&!!phase&&root!.contains(phase)&&group.closest('[data-turn-key]')===root&&uniqueId(node.id)===node;
+    const group=assistantActionGroup(node);
+    return input.target.role==="assistant"&&ownerLive()&&!!group&&controlAvailable(node,group)&&enabled(node)&&localButton(node)&&equal(node,["Diğer işlemler","Other actions","More actions"])&&
+      node.getAttribute("aria-haspopup")==="menu"&&uniqueId(node.id)===node;
   };
   if(input.operation==="read"){
     if(world.__equinoxTranscriptActionState?.owner===input.owner&&world.__equinoxTranscriptActionState.phase!=="menu"&&world.__equinoxTranscriptActionState.token!==input.token)return refuse("transcript-action-in-progress");
     const p=popups();if(!p||p.length)return refuse("provider-popup-active");
-    const rows=controls();if(!rows?.length)return refuse("message-controls-unavailable");
+    const rows=controls();if(!rows?.length)return refuse(controlsFailure);
     if(previousTerminal?.token===input.token&&previousTerminal.owner===input.owner)return refuse("transcript-token-retired");
     delete world.__equinoxTranscriptTerminal;
     world.__equinoxTranscriptActionState={owner:input.owner,token:input.token,target:input.target,root,transcript,rows,phase:"menu"};
