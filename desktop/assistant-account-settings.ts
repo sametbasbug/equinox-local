@@ -84,7 +84,8 @@ function pageSettings(input:PageInput):PageResult {
   // HTML anchor. Admit only a childless use in an explicitly aria-hidden
   // SVG with a same-origin HTTPS .svg fragment; every real link, role,
   // focusable or scripted element remains fenced.
-  const decorativeSvgUse=(node:Element,shortcutOwner?:HTMLButtonElement):boolean=>{
+  const decorativeSvgUse=(node:Element,owner?:HTMLElement):boolean=>{
+    const shortcutOwner=owner instanceof HTMLButtonElement?owner:undefined,voiceRow=owner?.tagName==="DIV"?owner:undefined;
     if(node.namespaceURI!=="http://www.w3.org/2000/svg"||node.localName!=="use"||node.childNodes.length||
       ["target","role","tabindex","focusable","aria-label","aria-labelledby","xlink:href"].some(attr=>node.hasAttribute(attr))||
       Array.from(node.attributes).some(attr=>attr.name.toLowerCase().startsWith("on")))return false;
@@ -97,8 +98,15 @@ function pageSettings(input:PageInput):PageResult {
       svg.children.length===1&&svg.children[0]===node&&svg.childNodes.length===1&&
       shortcutOwner.closest('[data-settings-search-entry][id^="keyboard-shortcut-"]')&&
       /^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/u.test(shortcutOwner.closest('[data-settings-search-entry][id^="keyboard-shortcut-"]')!.id));
+    // The actual voice radio row has exactly LABEL, INPUT, SVG, SPAN.
+    // Its explicitly non-focusable SVG sprite is decorative too; confine
+    // that exception to the direct SVG and childless USE in this exact
+    // structural row, never an arbitrary focusable settings control.
+    const voiceIcon=Boolean(voiceRow&&voiceRow.tagName==="DIV"&&voiceRow.children.length===4&&
+      Array.from(voiceRow.children).map(child=>child.tagName.toLowerCase()).join(",")==="label,input,svg,span"&&
+      svg===voiceRow.children[2]&&node.parentNode===svg&&svg?.children.length===1&&svg.getAttribute("focusable")==="false");
     if(!svg||svg.namespaceURI!=="http://www.w3.org/2000/svg"||svg.localName!=="svg"||svg.getAttribute("aria-hidden")!=="true"&&!shortcutGlyph||
-      ["role","tabindex","focusable","aria-label","aria-labelledby","target"].some(attr=>svg.hasAttribute(attr))||
+      ["role","tabindex","aria-label","aria-labelledby","target"].some(attr=>svg.hasAttribute(attr))||svg.hasAttribute("focusable")&&!voiceIcon||
       Array.from(svg.attributes).some(attr=>attr.name.toLowerCase().startsWith("on")))return false;
     for(let part:Element|null=node;part;part=part.parentElement){
       if(part.hasAttribute("tabindex")||part.hasAttribute("role")||part.hasAttribute("target")||part.hasAttribute("contenteditable")||
@@ -109,7 +117,7 @@ function pageSettings(input:PageInput):PageResult {
     try{if(!raw)return false;const u=new URL(raw,location.href);return u.protocol==="https:"&&u.origin===location.origin&&!u.username&&!u.password&&!u.search&&u.pathname.endsWith(".svg")&&/^#[A-Za-z0-9_.:-]{1,120}$/u.test(u.hash);}
     catch{return false;}
   };
-  const actionDescendant=(root:Element,selector:string,shortcutOwner?:HTMLButtonElement)=>Array.from(root.querySelectorAll(selector)).some(node=>!decorativeSvgUse(node,shortcutOwner));
+  const actionDescendant=(root:Element,selector:string,owner?:HTMLElement)=>Array.from(root.querySelectorAll(selector)).some(node=>!decorativeSvgUse(node,owner));
   // A projected local preference cannot double as a navigation or form
   // action. Recheck this at dispatch, including after focus handlers run.
   // Decorative spans/icons are fine, nested actionable descendants are not.
@@ -1330,8 +1338,8 @@ function pageSettings(input:PageInput):PageResult {
         parent:!parent||parent.tagName!=="DIV",parentRole:Boolean(parent?.hasAttribute("role")),parentTab:Boolean(parent?.hasAttribute("tabindex")),children:!structure,
         labelCount:labels.length!==1,labelOwner:!associated||associated!==parent?.children[0]||associated.control!==radio||associated.htmlFor!==radio.id,
         labelVisible:!associated||!visible(associated),labelRole:Boolean(associated?.hasAttribute("role")),labelTab:Boolean(associated?.hasAttribute("tabindex")),
-        labelAria:Boolean(associated?.hasAttribute("aria-label")||associated?.hasAttribute("aria-labelledby")),labelText:Boolean(associated&&normalize(associated.innerText||"")),
-        labelAction:Boolean(associated&&actionDescendant(associated,actionFence+",input,select,textarea")),ancestorAction:Boolean(parent?.closest(actionFence)),childAction:Boolean(parent&&actionDescendant(parent,actionFence)),
+        labelAria:Boolean(associated?.hasAttribute("aria-labelledby")||associated?.hasAttribute("aria-label")&&associated.getAttribute("aria-label")!==raw),labelText:Boolean(associated&&normalize(associated.innerText||"")),
+        labelAction:Boolean(associated&&actionDescendant(associated,actionFence+",input,select,textarea")),ancestorAction:Boolean(parent?.closest(actionFence)),childAction:Boolean(parent&&actionDescendant(parent,actionFence,structure&&parent instanceof HTMLElement?parent:undefined)),
         childTab:Boolean(parent&&Array.from(parent.querySelectorAll("[tabindex]")).some(n=>n!==radio)),span:!(span instanceof HTMLElement),spanVisible:!span||!visible(span),
         nameBounded:!name||name!==normalize(raw),nameSafe:!safeOption(name),voiceSafe:!safeVoiceOption(name),spanAgreement:!span||display(span)!==name,
         radioAria:radio.hasAttribute("aria-labelledby"),radioTitle:radio.hasAttribute("title"),spanAction:Boolean(span&&actionDescendant(span,actionFence+",input,select,textarea"))
