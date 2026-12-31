@@ -5679,6 +5679,11 @@ async function browserPdfData({ tabId }: { tabId?: number } = {}) {
           bytes.set(chunk, writeOffset);
           writeOffset += chunk.byteLength;
         }
+        // Chrome 140+ can encode bytes directly, avoiding a large intermediate
+        // binary string. Keep the existing path for Chrome 125–139.
+        if (typeof bytes.toBase64 === 'function') {
+          return { byteLength: bytes.byteLength, blockCount: requests, data: bytes.toBase64() };
+        }
         let binary = '';
         const encodeChunkSize = 0x8000;
         for (let index = 0; index < bytes.byteLength; index += encodeChunkSize) {
@@ -11833,6 +11838,23 @@ function scheduleReconnect() {
   reconnectDelayMs = Math.min(reconnectDelayMs * 2, 10_000);
 }
 
+// Chrome 140+ decodes into typed bytes natively. Keep atob for the existing
+// Chrome 125–139 compatibility floor; both paths retain exact byte counts.
+function copyNativeFragment(data: string, target: Uint8Array, offset: number, expected: number) {
+  const bytesConstructor = Uint8Array as typeof Uint8Array & { fromBase64?: (data: string) => Uint8Array };
+  if (typeof bytesConstructor.fromBase64 === "function") {
+    // Decode all input, not just enough to fill the destination: a truncated
+    // or malformed fragment must never be accepted as a valid transfer.
+    const part = bytesConstructor.fromBase64(data);
+    if (part.byteLength !== expected) throw new Error("Native fragment size mismatch.");
+    target.set(part, offset);
+  } else {
+    const binary = atob(data);
+    if (binary.length !== expected) throw new Error("Native fragment size mismatch.");
+    for (let index = 0; index < binary.length; index++) target[offset + index] = binary.charCodeAt(index);
+  }
+}
+
 function connectNativeHost() {
   if (nativePort) return;
   let port;
@@ -11877,10 +11899,9 @@ function connectNativeHost() {
         }
         if(incoming.transfer!==transfer||incoming.total!==total||incoming.bytes!==bytes||incoming.next!==index)
           throw new Error("Native fragment identity changed.");
-        const binary=atob(data);
-        if(binary.length!==Math.min(size,bytes-incoming.offset))throw new Error("Native fragment size mismatch.");
-        for(let i=0;i<binary.length;i++)incoming.buffer[incoming.offset+i]=binary.charCodeAt(i);
-        incoming.offset+=binary.length;incoming.next++;
+        const expected=Math.min(size,bytes-incoming.offset);
+        copyNativeFragment(data,incoming.buffer,incoming.offset,expected);
+        incoming.offset+=expected;incoming.next++;
         if(incoming.next<incoming.total)return;
         const complete=incoming.buffer;incoming=null;
         message=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(complete)) as NativeWorkerMessage;
