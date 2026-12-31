@@ -3801,6 +3801,29 @@ async function invokeAssistantAccountPrivacy(menu, operation, restoreFocus = tru
     menu.accountRecoveryNotice = notice;
     return recoverAssistantAccountText(menu, restoreFocus);
 }
+function validAssistantPetDraft(draft) {
+    return !!draft && draft.name === draft.name.trim() && draft.name.length > 0 && draft.name.length <= 80 && !/[\u0000-\u001f\u007f]/u.test(draft.name) && draft.description.length <= 500 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(draft.description);
+}
+function assistantPetUploadMenu(menu) {
+    return menu.kind === "account" && menu.menu?.title === "Upload a pet" && menu.menu.items.filter(item => item.id === "pet-file-pick" && item.kind === "choice").length === 1 && menu.menu.items.filter(item => item.id === "pet-upload-submit" && item.kind === "choice").length === 1;
+}
+function clearAssistantPetDraft(menu) {
+    if (menu)
+        delete menu.petDraft;
+    $("assistant-native-pet-name").value = "";
+    $("assistant-native-pet-description").value = "";
+    $("assistant-native-pet-upload-fields").hidden = true;
+}
+function syncAssistantPetDraft() {
+    const menu = assistantMenuState;
+    if (!menu || !assistantPetUploadMenu(menu) || menu.busy)
+        return;
+    menu.petDraft = { name: $("assistant-native-pet-name").value, description: $("assistant-native-pet-description").value };
+    const submit = $("assistant-native-menu-items").querySelector('[data-pet-upload-submit]');
+    const item = menu.menu?.items.find(row => row.id === "pet-upload-submit");
+    if (submit)
+        submit.disabled = !item || item.disabled === true || !validAssistantPetDraft(menu.petDraft);
+}
 function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     const popup = $("assistant-native-menu"), menu = assistantMenuState, account = menu?.kind === "account";
     const shell = document.querySelector(".app-shell");
@@ -3824,8 +3847,10 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         assistantAccountInertOwned = false;
     }
     renderAssistantMenuDiagnostic("assistant-native-menu-diagnostic", menu?.reasonCode);
-    if (!menu)
+    if (!menu) {
+        clearAssistantPetDraft();
         return;
+    }
     const heading = $("assistant-native-menu-title"), items = $("assistant-native-menu-items"), status = $("assistant-native-menu-status"), categories = $("assistant-native-account-categories");
     const categoryHeading = $("assistant-native-account-category-title"), scrollHost = $("assistant-native-menu-main");
     const category = localizeUiText(menu.privacy ? "Confirm model improvement preference" : menu.editor ? menu.editor.dictionary ? "Voice dictionary" : "Custom Instructions" : menu.menu?.title || ({ model: "Choose model", effort: "Thinking options", files: "Files and tools", account: "Account settings", history: "All history and search" }[menu.kind]));
@@ -3857,6 +3882,19 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     if (history && search.value !== (menu.query ?? ""))
         search.value = menu.query ?? "";
     $("assistant-native-history-empty").hidden = !history || menu.busy || !menu.queried || !menu.menu || menu.menu.items.length > 0;
+    const petUpload = assistantPetUploadMenu(menu);
+    if (petUpload) {
+        menu.petDraft ??= { name: "", description: "" };
+        const name = $("assistant-native-pet-name"), description = $("assistant-native-pet-description");
+        if (name.value !== menu.petDraft.name)
+            name.value = menu.petDraft.name;
+        if (description.value !== menu.petDraft.description)
+            description.value = menu.petDraft.description;
+        name.disabled = description.disabled = menu.busy;
+        $("assistant-native-pet-upload-fields").hidden = false;
+    }
+    else
+        clearAssistantPetDraft(menu);
     const textEditor = $("assistant-native-account-text-editor");
     textEditor.hidden = !menu.editor;
     const privacyPanel = $("assistant-native-account-privacy-confirmation");
@@ -3957,6 +3995,10 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         const accountShortcut = account && isAccountShortcutItem(option) && !!window.equinoxShell?.assistantAccountShortcut;
         const attachmentOption = isAssistantAttachmentOption(menu, option);
         button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText && !attachmentOption && !accountShortcut || option.control === "privacy-switch" && !privacySwitch || (option.control === "plugin-tool-switch" || option.control === "plugin-permission-choice") && !pluginSwitch;
+        if (petUpload && option.id === "pet-upload-submit") {
+            button.dataset.petUploadSubmit = "";
+            button.disabled = button.disabled || !validAssistantPetDraft(menu.petDraft);
+        }
         const content = document.createElement("span");
         content.className = "assistant-native-menu-content";
         const label = document.createElement("strong");
@@ -4056,6 +4098,7 @@ function forgetAssistantMenu(restoreFocus = false, verifiedClosed = false) {
             rememberAssistantMenuRecovery(old);
     }
     clearAssistantAccountText(old);
+    clearAssistantPetDraft(old);
     assistantMenuState = null;
     renderAssistantMenu();
     renderAssistantPresentation();
@@ -4074,6 +4117,9 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, que
         return false;
     if (operation === "select" && !menu.menu?.items.some(item => item.id === id && !item.disabled && item.kind !== "dialog" && item.control !== "privacy-switch"))
         return false;
+    const petSubmit = operation === "select" && id === "pet-upload-submit";
+    if (petSubmit && (!assistantPetUploadMenu(menu) || !validAssistantPetDraft(menu.petDraft)))
+        return false;
     if (operation === "query") {
         if (menu.kind !== "history" || typeof query !== "string" || query.length > 160 || query.includes("\0") || hasAssistantTabDraft(menu.tabId))
             return false;
@@ -4090,7 +4136,7 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, que
     clearTimeout(assistantPresentationTimer);
     let result = { outcome: "uncertain" };
     try {
-        const pending = bridge.assistantNativeMenu({ tabId: menu.tabId, route: menu.route, kind: menu.kind, operation, ...(token && operation !== "open" ? { token } : {}), ...(id ? { id } : {}), ...(operation === "query" && query !== undefined ? { query } : {}) });
+        const pending = bridge.assistantNativeMenu({ tabId: menu.tabId, route: menu.route, kind: menu.kind, operation, ...(token && operation !== "open" ? { token } : {}), ...(id ? { id } : {}), ...(operation === "query" && query !== undefined ? { query } : {}), ...(petSubmit ? { petDraft: { ...menu.petDraft } } : {}) });
         renderAssistantMenu();
         renderAssistantPresentation();
         result = await pending;
@@ -4963,6 +5009,8 @@ function bindAssistantPresentation() {
         else
             void invokeAssistantShortcut(menu, "cancel");
     } });
+    $("assistant-native-pet-name").addEventListener("input", syncAssistantPetDraft);
+    $("assistant-native-pet-description").addEventListener("input", syncAssistantPetDraft);
     $("assistant-native-account-text-save").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.editor)
         void invokeAssistantAccountText(menu, "save"); });
     $("assistant-native-account-plugin-tool-confirm").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.pluginTool)

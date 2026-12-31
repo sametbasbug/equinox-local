@@ -1432,11 +1432,15 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
   const input=value as Record<string,unknown>;
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch;
   const tab=id?assistantTabs.get(id):null;
-  const {kind,route,operation,token,id:optionId,query}=input;
+  const {kind,route,operation,token,id:optionId,query,petDraft}=input;
   const bounded=(v:unknown,limit:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=limit&&!/[\u0000-\u001f\u007f]/u.test(v);
-  const shape=operation==="open"?Object.keys(input).length===4&&token===undefined&&optionId===undefined&&query===undefined:
+  const validPetDraft=(v:unknown):v is {name:string;description:string}=>Boolean(v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===2&&Object.hasOwn(v,"name")&&Object.hasOwn(v,"description")&&
+    typeof (v as {name:string}).name==="string"&&(v as {name:string}).name===(v as {name:string}).name.trim()&&bounded((v as {name:string}).name,80)&&
+    typeof (v as {description:string}).description==="string"&&(v as {description:string}).description.length<=500&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test((v as {description:string}).description));
+  const petSubmit=kind==="account"&&operation==="select"&&optionId==="pet-upload-submit";
+  const shape=operation==="open"?Object.keys(input).length===4&&token===undefined&&optionId===undefined&&query===undefined&&petDraft===undefined:
     operation==="close"?Object.keys(input).length===5&&bounded(token,256)&&optionId===undefined&&query===undefined:
-    operation==="select"?Object.keys(input).length===6&&bounded(token,256)&&bounded(optionId,256)&&query===undefined:
+    operation==="select"?(petSubmit?Object.keys(input).length===7&&validPetDraft(petDraft):Object.keys(input).length===6&&petDraft===undefined)&&bounded(token,256)&&bounded(optionId,256)&&query===undefined:
     operation==="query"?kind==="history"&&Object.keys(input).length===6&&bounded(token,256)&&optionId===undefined&&typeof query==="string"&&query.length<=160&&!/[\u0000-\u001f\u007f]/u.test(query):
     operation==="recover"?(token===undefined?Object.keys(input).length===4:Object.keys(input).length===5&&bounded(token,256))&&optionId===undefined&&query===undefined:false;
   const sameOwner=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
@@ -1458,7 +1462,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
       const settings=operation==="open"?await openAccountSettingsView(id!,view,route):accountSettingsView;
       if(!settings||settings.tabId!==id||settings.route!==route||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
       const current=()=>compatible()&&accountSettingsView===settings&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL());
-      const receipt=await settings.adapter.act(operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,current)
+      const receipt=await settings.adapter.act(operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,current,petSubmit&&validPetDraft(petDraft)?petDraft:undefined)
         .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"account-settings-unavailable"}));
       if((operation==="close"||receipt.outcome!=="confirmed"&&!receipt.menu)&&accountSettingsView===settings)closeAccountSettingsView("menu-receipt");
       else if(accountSettingsView===settings)accountSettingTargets(settings,receipt);
