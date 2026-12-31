@@ -974,7 +974,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     };
     const triggerIdentity=(node:HTMLElement)=>JSON.stringify([node.getAttribute("aria-controls")??"",node.getAttribute("aria-expanded")??"",node.getAttribute("aria-label")??"",node.getAttribute("data-testid")??"",node.getAttribute("data-selected-reasoning-effort")??"",tidy(textOf(node),120)]);
     const canRetryTrigger=(state:NativeMenuWorld)=>!state.triggerRetried&&!state.ownedPopup&&state.kind==="files"&&
-      state.anchor.isConnected&&controlShown(state.anchor)&&state.anchor.getAttribute("aria-expanded")!=="true"&&
+      state.anchor.isConnected&&controlShown(state.anchor)&&safeToolAction(state.anchor)&&state.anchor.getAttribute("aria-expanded")!=="true"&&
       state.anchor.getAttribute("aria-disabled")!=="true"&&!(state.anchor instanceof HTMLButtonElement&&state.anchor.disabled)&&
       !menus().length&&!modalReason()&&!popupCandidates("files",linkedRoot(state)).length&&triggerIdentity(state.anchor)===state.triggerIdentity&&
       !document.querySelector('[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="listbox"][data-state="open"],[data-state="open"][data-side],[data-state="open"][data-align]');
@@ -1014,7 +1014,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(candidates.length!==1)return result({status:"refused",reason:candidates.length?"native-menu-trigger-ambiguous":"native-menu-trigger-absent"});
       const anchor=candidates[0]!;
       if(!(anchor instanceof HTMLElement)||anchor.getAttribute("aria-expanded")==="true"||anchor.getAttribute("aria-disabled")==="true"||
-        anchor instanceof HTMLButtonElement&&anchor.disabled||!controlShown(anchor)||
+        anchor instanceof HTMLButtonElement&&anchor.disabled||!controlShown(anchor)||request.kind==="files"&&!safeToolAction(anchor)||
         request.kind==="history"&&anchor instanceof HTMLAnchorElement&&Boolean(anchor.getAttribute("href"))&&anchor.getAttribute("href")!=="#"&&routeOf(anchor.href)!==originRoute)return result({status:"refused",reason:"native-menu-trigger-inactive"});
       // Preserve exact owner across the provider's Radix modal. The real
       // trigger opens on pointerdown, also in a hidden unfocused tab.
@@ -1056,8 +1056,15 @@ function providerOperation(input:ProbeInput):ProbeResult {
     if(request.operation==="status")return result({status:"open"});
     const panelCandidates=all(popup,pickerSelector).filter(node=>active(node)&&visible(node));
     const panel=panelCandidates.length===1?panelCandidates[0]!:popup;
-    const eligible=(node:Element)=>node.isConnected&&!node.closest('[hidden],[inert],[aria-hidden="true"]')&&
-      !node.parentElement?.closest('[data-state="closed"]')&&visible(node)&&popup.contains(node);
+    const eligible=(node:Element)=>{
+      if(!visible(node)||!popup.contains(node))return false;
+      // Only the proven provider list row may carry its own closed
+      // submenu state while remaining a visible interactive row.
+      return request.kind==="files"&&node.matches('button[data-list-navigation-item]')&&
+        Boolean(node.closest('[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]'))?
+        node.isConnected&&!node.closest('[hidden],[inert],[aria-hidden="true"]')&&!node.parentElement?.closest('[data-state="closed"]'):
+        active(node);
+    };
     const rows:NativeMenuRow[]=[];
     const isDisabled=(node:Element)=>node.getAttribute("aria-disabled")==="true"||node.matches(":disabled")||node.hasAttribute("data-disabled");
     const modelRows=all(panel,'[role="menuitemradio"]').filter(eligible);
