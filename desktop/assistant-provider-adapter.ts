@@ -701,7 +701,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     if(input.expectedRoute!==originRoute||!input.expiresAt||Date.now()>=input.expiresAt||
       (request.document!==undefined?request.document!==docNonce:request.operation!=="status"&&request.operation!=="recover-status"))return result({status:"refused"});
     const active=(node:Element)=>node.isConnected&&!node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]');
-    const menus=()=>shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"]').filter(active);
+    const menus=()=>shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').filter(active);
     const signedIn=shown(document,'form[data-chatgpt-composer]:not([data-logged-out])');
     const tidy=(value:string,limit=150)=>{const t=value.replace(/\s+/gu," ").trim();return t&&t.length<=limit&&!/[\u0000-\u001f\u007f@]/u.test(t)?t:"";};
     const pickerSelector='[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]';
@@ -739,71 +739,136 @@ function providerOperation(input:ProbeInput):ProbeResult {
     };
     const modeInComposer=(mode:string)=>modeEvidence(mode)?.selected===true;
     const same=Boolean(current&&current.route===originRoute&&current.session===request.session&&current.kind===request.kind);
-    const searchName=(value:string)=>/^(?:Search chats|Search conversations|Search history|Sohbetlerde ara|Sohbetleri ara|Sohbet geçmişinde ara)(?:…|\.\.\.)?$/iu.test(value.trim());
+    const countClass=(n:number)=>Math.min(2,n);
+    const searchName=(value:string)=>/^(?:Search chats|Search conversations|Search chat history|Search history|Sohbetlerde ara|Sohbetleri ara|Sohbet ara|Sohbet geçmişinde ara)(?:…|\.\.\.)?$/iu.test(value.trim());
+    const genericSearch=(value:string)=>/^(?:Search|Ara)(?:…|\.\.\.)?$/iu.test(value.trim());
+    const controlName=(node:Element,pattern:RegExp)=>{
+      // Provider rows can render a subtitle or keyboard shortcut below
+      // their primary label. Only an exact accessible or first visible
+      // line may establish the requested action.
+      const lines=textOf(node).split(/\n/u).map(line=>tidy(line,120)).filter(Boolean);
+      const values=[node.getAttribute("aria-label")||"",lines[0]||"",tidy(label(node),120)];
+      return values.find(value=>pattern.test(value.trim()))?.trim()??"";
+    };
     const historyNamed=(popup:Element)=>searchName(label(popup))||
       shown(popup,'h1,h2,h3,[role="heading"]').some(node=>searchName(label(node)));
-    const historyInput=(popup:Element):HTMLInputElement|null=>{
-      const inputs=shown(popup,'input[type="text"],input[type="search"],input:not([type])').filter(node=>node instanceof HTMLInputElement&&!node.disabled&&!node.readOnly);
+    const historyInput=(popup:Element,linked=false):HTMLInputElement|null=>{
+      const inputs=shown(popup,'input[type="text"],input[type="search"],input:not([type]),input[role="searchbox"],input[role="combobox"]').filter(node=>node instanceof HTMLInputElement&&!node.disabled&&!node.readOnly);
       const recognized=inputs.filter(node=>[node.getAttribute("placeholder"),node.getAttribute("aria-label")].some(value=>searchName(value??"")));
-      // The genuine search dialog's exact accessible name can establish
-      // ownership even when the single search input uses a generic label.
-      const wanted=recognized.length?recognized:historyNamed(popup)?inputs:[];
+      const generic=inputs.filter(node=>node.getAttribute("role")==="searchbox"||node.matches('input[type="search"]')||
+        [node.getAttribute("placeholder"),node.getAttribute("aria-label")].some(value=>genericSearch(value??"")));
+      const hasConversation=shown(popup,'a[href]').some(node=>node instanceof HTMLAnchorElement&&Boolean(routeOf(node.href)&&routeOf(node.href)!=="https://chatgpt.com/"));
+      const wanted=recognized.length?recognized:historyNamed(popup)?inputs:linked||hasConversation?generic:[];
       return wanted.length===1&&wanted[0] instanceof HTMLInputElement?wanted[0]:null;
     };
+    const fileAdd=/^(?:Add photos & files|Add photos and files|Fotoğraf ve dosya ekle)$/iu;
+    const fileOther=/^(?:Space files|Web search|Search the web|Deep research|Alan dosyaları|Web'de ara|Web’de ara|Derin araştırma)$/iu;
+    const fileControlSelector='button,[role="button"],[role="menuitem"],[role="menuitemradio"],[role="option"]';
+    const fileSectionSelector='[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]';
     const filesNamed=(popup:Element)=>{
-      if(!popup.matches('[role="menu"],[role="dialog"]'))return false;
-      const controls=shown(popup,'button,[role="menuitem"],[role="menuitemradio"],[role="option"]');
-      const hasAdd=controls.some(node=>/^(?:Add photos & files|Add photos and files|Fotoğraf ve dosya ekle)$/iu.test(label(node)));
-      const hasOther=controls.some(node=>/^(?:Space files|Web search|Search the web|Deep research|Alan dosyaları|Web'de ara|Web’de ara|Derin araştırma)$/iu.test(label(node)));
-      const sections=Boolean(popup.querySelector('[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]'));
-      return hasAdd&&(hasOther||sections)||sections&&hasOther;
+      const controls=boundedShown(popup,fileControlSelector,96);
+      if(!controls)return false;
+      const hasAdd=controls.some(node=>Boolean(controlName(node,fileAdd)));
+      const hasOther=controls.some(node=>Boolean(controlName(node,fileOther)));
+      const sections=popup.matches(fileSectionSelector)||Boolean(popup.querySelector(fileSectionSelector));
+      return hasAdd&&hasOther&&(sections||popup.matches('[role="menu"],[role="dialog"],[role="listbox"],[data-state="open"],[data-radix-popper-content-wrapper]')||popup.hasAttribute("id"));
     };
+    function linkedRoot(state:NativeMenuWorld){
+      const id=state.anchor.getAttribute("aria-controls");
+      const target=id?document.getElementById(id):null;
+      return target instanceof HTMLElement&&active(target)&&visible(target)?target:null;
+    }
+    const safePopupRoot=(node:Element)=>node instanceof HTMLElement&&active(node)&&visible(node)&&
+      !node.matches('body,html,main,form,nav,aside,[role="alertdialog"]')&&!node.closest('[data-turn-key]');
+    function popupCandidates(kind:AssistantNativeMenuKind,linked:HTMLElement|null){
+      const candidates=new Set<Element>(menus());
+      if(linked)candidates.add(linked);
+      // Explicit provider semantic markers and known popup containers, not
+      // arbitrary page wrappers. Keep candidate traversal and label checks bounded.
+      const roots=boundedShown(document,'[data-state="open"][data-side],[data-state="open"][data-align],[data-radix-popper-content-wrapper],[aria-modal="true"],'+fileSectionSelector,96);
+      if(roots)for(const node of roots){
+        candidates.add(node);
+        if(kind==="files"&&node.matches(fileSectionSelector)){
+          let parent=node.parentElement;
+          for(let i=0;i<4&&parent&&safePopupRoot(parent);i++,parent=parent.parentElement)candidates.add(parent);
+        }
+      }
+      const admitted=Array.from(candidates).filter(safePopupRoot).filter(node=>{
+        if(linked&&node!==linked&&!linked.contains(node)&&!node.contains(linked))return false;
+        if(kind==="history"){
+          const linkedProof=Boolean(linked&&(node===linked||linked.contains(node)||node.contains(linked)));
+          return (node.matches('[role="dialog"],[aria-modal="true"]')||linkedProof)&&
+            (historyNamed(node)||Boolean(historyInput(node,linkedProof)));
+        }
+        return kind==="files"&&filesNamed(node);
+      });
+      // Prefer the exact aria-controls target when it independently proves
+      // the content. Otherwise use the unique smallest semantic root and
+      // refuse incomparable candidates.
+      if(linked&&admitted.includes(linked))return [linked];
+      return admitted.filter(node=>!admitted.some(other=>other!==node&&node.contains(other)));
+    }
+    function foreignPopup(root:HTMLElement,visibleMenus:Element[]){
+      return visibleMenus.some(node=>{
+        if(node===root)return false;
+        if(node.matches('[role="alertdialog"]'))return true;
+        if(root.contains(node))return node.matches('[role="alertdialog"]')||
+          node.matches('[role="dialog"]')&&!historyNamed(node)&&!historyInput(node)&&!filesNamed(node);
+        if(!node.contains(root))return true;
+        // A presentation-only outer modal wrapper may contain the exact
+        // semantic popup; any separately actionable content is unowned.
+        const controls=boundedShown(node,'button,[role="button"],[role="menuitem"],[role="option"],input,textarea,iframe,[data-testid*="approval"]',128);
+        return !controls||controls.some(control=>!root.contains(control)&&
+          !/^(?:Close|Dismiss|Cancel|Kapat|İptal)$/iu.test(label(control)));
+      });
+    }
     function popupFor(state:NativeMenuWorld):HTMLElement|null{
       const visibleMenus=menus();
       if(state.kind==="history"||state.kind==="files"){
-        // Search and the composer tool popover may be portalled without
-        // aria-controls. Bind only the unique newly shown, independently
-        // recognized semantic popup after our exact admitted trigger. Nested
-        // own menus are fine; unrelated dialogs are never closed.
-        const matching=visibleMenus.filter(node=>state.kind==="history"?
-          node.matches('[role="dialog"]')&&(historyNamed(node)||historyInput(node)):
-          filesNamed(node));
-        if(matching.length!==1||!(matching[0] instanceof HTMLElement)||visibleMenus.some(node=>node!==matching[0]&&!matching[0]!.contains(node)))return null;
+        const linked=linkedRoot(state),matching=popupCandidates(state.kind,linked);
+        if(matching.length!==1||!(matching[0] instanceof HTMLElement)||foreignPopup(matching[0],visibleMenus))return null;
         const found=matching[0];
-        const controls=state.anchor.getAttribute("aria-controls");
-        const linked=controls?document.getElementById(controls):null;
-        if(linked&&linked!==found&&!linked.contains(found)&&!found.contains(linked))return null;
         if(state.ownedPopup&&state.ownedPopup!==found)return null;
         state.ownedPopup=found;
         if(state.kind==="history")state.historyPopup=found;
         return found;
       }
       if(!state.anchor.isConnected||state.anchor.getAttribute("aria-expanded")!=="true")return null;
-      const controls=state.anchor.getAttribute("aria-controls"),popup=controls?document.getElementById(controls):null;
-      if(!(popup instanceof HTMLElement)||!popup.matches('[role="menu"],[role="dialog"]')||!active(popup)||!visible(popup))return null;
+      const popup=linkedRoot(state);
+      if(!popup||!popup.matches('[role="menu"],[role="dialog"]'))return null;
       if(visibleMenus.some(node=>node!==popup&&!popup.contains(node)))return null;
       if(state.kind==="model"||state.kind==="effort"){
         if(!popup.matches(pickerSelector)&&!popup.querySelector(pickerSelector+', [data-model-picker-view-toggle], [role="slider"][aria-valuenow], [role="menuitemradio"], [data-reasoning-slider]'))return null;
       }
-      // The exact genuine aria-controls owner can replace its own catalog
-      // panel after revealing the model or effort subview.
+      // The exact genuine aria-controls owner may replace its own subview.
       return popup;
     }
+    const popupDiagnostic=(state:NativeMenuWorld)=>{
+      const visibleMenus=menus(),linked=linkedRoot(state),id=state.anchor.getAttribute("aria-controls");
+      const target=id?document.getElementById(id):null;
+      const role=target?.getAttribute("role"),type=role==="menu"?"m":role==="dialog"?"d":role==="listbox"?"l":role==="alertdialog"?"a":"o";
+      const expanded=state.anchor.getAttribute("aria-expanded");
+      const candidates=popupCandidates(state.kind,linked);
+      const markers=boundedShown(document,fileSectionSelector,96);
+      return `native-menu-popup-d${countClass(visibleMenus.length)}-e${expanded==="true"?1:expanded==="false"?0:2}-c${id?1:0}-t${linked?1:target?2:0}-r${type}-k${countClass(candidates.length)}-m${countClass(markers?.length??2)}`;
+    };
     const triggerIdentity=(node:HTMLElement)=>JSON.stringify([node.getAttribute("aria-controls")??"",node.getAttribute("aria-expanded")??"",node.getAttribute("aria-label")??"",node.getAttribute("data-testid")??"",node.getAttribute("data-selected-reasoning-effort")??"",tidy(textOf(node),120)]);
     const canRetryTrigger=(state:NativeMenuWorld)=>!state.triggerRetried&&!state.ownedPopup&&state.kind==="files"&&
       state.anchor.isConnected&&controlShown(state.anchor)&&state.anchor.getAttribute("aria-expanded")!=="true"&&
       state.anchor.getAttribute("aria-disabled")!=="true"&&!(state.anchor instanceof HTMLButtonElement&&state.anchor.disabled)&&
-      !menus().length&&!modalReason()&&triggerIdentity(state.anchor)===state.triggerIdentity&&
-      !document.querySelector('[role="menu"][data-state="open"],[role="dialog"][data-state="open"]');
+      !menus().length&&!modalReason()&&!popupCandidates("files",linkedRoot(state)).length&&triggerIdentity(state.anchor)===state.triggerIdentity&&
+      !document.querySelector('[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="listbox"][data-state="open"],[data-state="open"][data-side],[data-state="open"][data-align]');
     const key=(node:HTMLElement,value:string)=>{node.focus({preventScroll:true});node.dispatchEvent(new KeyboardEvent("keydown",{key:value,code:value,bubbles:true,cancelable:true}));};
     if(request.operation==="recover-status"){
-      return result(!menus().length&&!modalReason()&&signedIn.length===1?
+      return result(!menus().length&&!modalReason()&&signedIn.length===1&&!popupCandidates("files",null).length&&!popupCandidates("history",null).length&&
+        !shown(document,'[data-state="open"][data-side],[data-state="open"][data-align]').length?
         {status:"closed"}:{status:"refused",reason:"native-menu-popup-owner"});
     }
     if(request.operation==="trigger"){
       if(same)return result({status:"waiting",reason:"native-menu-existing"});
       if(current?.anchor.isConnected&&current.anchor.getAttribute("aria-expanded")==="true")return result({status:"refused",reason:"native-menu-prior-expanded"});
-      if(signedIn.length!==1||menus().length||modalReason())return result({status:"refused",reason:"native-menu-trigger-context"});
+      if(signedIn.length!==1||menus().length||modalReason()||
+        (request.kind==="files"||request.kind==="history")&&popupCandidates(request.kind,null).length)return result({status:"refused",reason:"native-menu-trigger-context"});
       const form=signedIn[0]!,editors=shown(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
       const sidebar=document.querySelector("#app-shell-sidebar");
       if(editors.length!==1||outsideEditor(form,editors[0]!)||!sidebar||stopButtons(form)?.length!==0)return result({status:"refused",reason:"native-menu-composer-context"});
@@ -862,11 +927,11 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return result({status:"dispatched"});
     }
     if(!popup){
-      if(!menus().length&&(current.anchor.isConnected&&current.anchor.getAttribute("aria-expanded")!=="true"||
+      if(!menus().length&&!modalReason()&&!shown(document,'[data-state="open"][data-side],[data-state="open"][data-align]').length&&(current.anchor.isConnected&&current.anchor.getAttribute("aria-expanded")!=="true"||
         current.ownedPopup&&!current.ownedPopup.isConnected))
         return result({status:"closed",...(canRetryTrigger(current)?{reason:"native-menu-trigger-click-required"}:{}),...(current.toolIntent?{toolSelected:modeInComposer(current.toolIntent)}:{}),
           ...(current.removedMode?{toolAbsent:modeEvidence(current.removedMode)?.selected===false}:{})});
-      return result({status:"waiting",reason:menus().length?"native-menu-popup-owner":"native-menu-popup-pending"});
+      return result({status:"waiting",reason:popupDiagnostic(current)});
     }
     if(request.operation==="status")return result({status:"open"});
     const panelCandidates=all(popup,pickerSelector).filter(node=>active(node)&&visible(node));
@@ -875,29 +940,44 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const rows:NativeMenuRow[]=[];
     const isDisabled=(node:Element)=>node.getAttribute("aria-disabled")==="true"||node instanceof HTMLButtonElement&&node.disabled||node.hasAttribute("data-disabled");
     const modelRows=all(panel,'[role="menuitemradio"]').filter(eligible);
-    const sliderPosition=(node:Element):{min:number;max:number;value:number;valueText:string}|null=>{
-      const rawText=node.getAttribute("aria-valuetext")||node.getAttribute("aria-label")||"";
-      const spoken=[node.getAttribute("aria-valuetext"),node.getAttribute("aria-label")].map(value=>value?.trim().match(/^(.+?),?\s+(\d+)\s+(?:of|\/)\s+(\d+)(?:\.\s*Use Left and Right arrow keys to adjust power\.?)?$/iu)).find(Boolean);
+    const ordinalSpeech=(node:Element)=>{
+      const related=(node.getAttribute("aria-describedby")||"").split(/\s+/u).filter(Boolean).slice(0,4)
+        .map(id=>document.getElementById(id)).filter((target):target is HTMLElement=>target instanceof HTMLElement&&popup.contains(target))
+        .map(target=>target.textContent||"");
+      const values=[node.getAttribute("aria-valuetext"),node.getAttribute("aria-label"),label(node),...related];
+      const matches=values.map(value=>value?.replace(/\s+/gu," ").trim().match(/^(.+?),?\s+(\d+)\s*(?:of|\/)\s*(\d+)(?:\.\s*Use Left and Right arrow keys to adjust power\.?)?$/iu))
+        .filter((match):match is RegExpMatchArray=>Boolean(match))
+        .map(match=>({position:Number(match[2]),total:Number(match[3]),label:tidy(match[1]!.replace(/,$/u,""),80)}))
+        .filter(value=>Number.isInteger(value.position)&&Number.isInteger(value.total)&&value.position>=1&&value.position<=value.total&&value.total<=13);
+      if(!matches.length||matches.some(match=>match.position!==matches[0]!.position||match.total!==matches[0]!.total))return null;
+      return matches[0]!;
+    };
+    const numericSlider=(node:Element)=>{
       const v=node.getAttribute("aria-valuenow"),lo=node.getAttribute("aria-valuemin"),hi=node.getAttribute("aria-valuemax");
-      let min=lo===null?NaN:Number(lo),max=hi===null?NaN:Number(hi),value=v===null?NaN:Number(v);
-      let valueText=spoken?tidy(spoken[1]!.replace(/,$/u,""),80):tidy(rawText,80);
-      if(!Number.isInteger(min)||!Number.isInteger(max)||!Number.isInteger(value)){
-        if(!spoken)return null;
-        const position=Number(spoken[2]),total=Number(spoken[3]);
-        if(!Number.isInteger(position)||!Number.isInteger(total)||position<1||position>total||total>13)return null;
-        // Use actual numeric values if their offset matches the explicitly
-        // spoken position. Otherwise a focusable Power control exposes a
-        // genuine 1-based positional range through its accessibility text.
-        const offset=Number.isInteger(value)?value-position:0;
-        if(offset!==0&&offset!==-1)return null;
-        min=1+offset;max=total+offset;value=position+offset;
-        if(lo!==null&&Number(lo)!==min||hi!==null&&Number(hi)!==max)return null;
-      }
-      return Number.isInteger(min)&&Number.isInteger(max)&&Number.isInteger(value)&&min>=0&&max<=13&&max-min<=12&&value>=min&&value<=max?{min,max,value,valueText}:null;
+      if(v===null||lo===null||hi===null)return null;
+      const value=Number(v),min=Number(lo),max=Number(hi);
+      return Number.isInteger(min)&&Number.isInteger(max)&&Number.isInteger(value)&&min>=0&&max<=13&&max-min<=12&&value>=min&&value<=max?{min,max,value}:null;
+    };
+    const sliderPosition=(node:Element):{min:number;max:number;value:number;valueText:string}|null=>{
+      // The explicit accessible ordinal is the provider's user-visible
+      // sequence. Numeric values can be arbitrary model effort enums;
+      // arrows are verified against the next spoken position instead.
+      const spoken=ordinalSpeech(node);
+      if(spoken)return{min:1,max:spoken.total,value:spoken.position,valueText:spoken.label};
+      const numeric=numericSlider(node);
+      return numeric?{...numeric,valueText:tidy(node.getAttribute("aria-valuetext")||node.getAttribute("aria-label")||"",80)}:null;
     };
     const reportedSliders=all(panel,'[role="slider"],[data-reasoning-slider], [data-reasoning-slider] [tabindex], [data-reasoning-slider] [aria-valuetext], [data-reasoning-slider] [aria-label]').filter(eligible);
-    const sliders=reportedSliders.filter(node=>node instanceof HTMLElement&&Boolean(sliderPosition(node))&&
-      (node.getAttribute("role")==="slider"||node.tabIndex>=0&&Boolean(node.closest('[data-reasoning-slider]'))&&/power/i.test([node.getAttribute("aria-valuetext"),node.getAttribute("aria-label")].join(" "))));
+    const focusable=(node:Element)=>node instanceof HTMLElement&&node.tabIndex>=0;
+    const candidates=reportedSliders.filter(node=>node instanceof HTMLElement&&Boolean(sliderPosition(node))&&
+      (node.getAttribute("role")==="slider"||focusable(node)&&Boolean(node.closest('[data-reasoning-slider]'))&&Boolean(ordinalSpeech(node))));
+    const samePower=(a:Element,b:Element)=>{
+      const ar=sliderPosition(a),br=sliderPosition(b);
+      return Boolean(ar&&br&&ar.min===br.min&&ar.max===br.max&&ar.value===br.value);
+    };
+    const rank=(node:Element)=>(node.getAttribute("role")==="slider"?2:0)+(focusable(node)?1:0);
+    const sliders=candidates.filter(node=>!candidates.some(other=>other!==node&&(node.contains(other)||other.contains(node))&&samePower(node,other)&&rank(other)>rank(node)));
+    const effortDiagnostic=()=>`native-menu-effort-d${countClass(reportedSliders.length)}-r${countClass(reportedSliders.filter(node=>node.getAttribute("role")==="slider").length)}-f${countClass(reportedSliders.filter(focusable).length)}-s${countClass(reportedSliders.filter(node=>Boolean(ordinalSpeech(node))).length)}-n${countClass(reportedSliders.filter(node=>Boolean(numericSlider(node))).length)}-v${countClass(sliders.length)}`;
     const toggleCandidates=all(panel,'[data-model-picker-view-toggle],[role="menuitem"][aria-expanded]').filter(eligible);
     const catalogToggle=toggleCandidates.length===1&&toggleCandidates[0] instanceof HTMLElement?toggleCandidates[0]:null;
     if(request.kind==="effort"&&modelRows.length&&!sliders.length){
@@ -954,18 +1034,25 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const {min,max,value,valueText}=range;
       // Only use explicitly rendered, owned tick labels with exact values.
       const ticks=new Map<number,string>();
+      const spoken=ordinalSpeech(slider);
       const tickScope=slider.closest('[data-reasoning-slider]')??slider.parentElement;
       if(tickScope)for(const node of all(tickScope,'[data-value],[data-reasoning-effort-value],[aria-valuenow]')){
         if(node===slider||!eligible(node))continue;
         const v=node.getAttribute("data-reasoning-effort-value")??node.getAttribute("data-value")??node.getAttribute("aria-valuenow");
         const t=tidy(label(node),80),n=v===null?NaN:Number(v);
-        if(Number.isInteger(n)&&n>=min&&n<=max&&t&&!ticks.has(n))ticks.set(n,t);
+        // Only map a raw numeric tick to a spoken ordinal when the
+        // underlying numeric range itself is exactly the ordinal range.
+        const numeric=numericSlider(slider);
+        const offset=spoken&&numeric&&numeric.max-numeric.min===max-min&&numeric.value-numeric.min===value-min?min-numeric.min:NaN;
+        const mapped=spoken?n+offset:n;
+        if(Number.isInteger(mapped)&&mapped>=min&&mapped<=max&&t&&!ticks.has(mapped))ticks.set(mapped,t);
       }
       for(let n=min;n<=max;n++)rows.push({node:slider,value:n,item:{id:"level:"+n,label:ticks.get(n)||(n===value&&valueText?valueText:`${n-min+1} / ${max-min+1}`),selected:n===value,disabled:isDisabled(slider),kind:"choice"}});
     }else if(request.kind==="effort"){
-      if(request.operation!=="close")return result({status:"waiting",reason:reportedSliders.length?"native-menu-effort-range":"native-menu-effort-control"});
+      if(request.operation!=="close")return result({status:"waiting",reason:effortDiagnostic()});
     }else if(request.kind==="history"){
-      const input=historyInput(popup);
+      const linked=linkedRoot(current);
+      const input=historyInput(popup,Boolean(linked&&(linked===popup||linked.contains(popup)||popup.contains(linked))));
       if(!input&&request.operation!=="close")return result({status:"waiting",reason:"native-menu-history-input"});
       if(request.operation==="query"&&input){
         const value=request.query,last=current.last;
@@ -1013,12 +1100,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
       // authentication, subscription, approvals, external actions and
       // account mutations are not dispatched through a detached view.
       const whitelist=request.kind==="files"?/^(?:Add photos & files|Add photos and files|Space files|Web search|Search the web|Deep research|Create image|Create an image|Study and learn|Fotoğraf ve dosya ekle|Alan dosyaları|Web'de ara|Web’de ara|Web araması|Derin araştırma|Görsel oluştur|Çalış ve öğren)$/iu:/^(?:Settings|Personalization|Help|Ayarlar|Kişiselleştirme|Yardım)$/iu;
-      const candidates=all(popup,'[role="menuitem"],[role="menuitemradio"],[role="option"],button').filter(eligible);
+      const candidates=all(popup,fileControlSelector).filter(eligible);
       if(candidates.length>96)return result({status:"refused"});
       for(const node of candidates){
         if(!(node instanceof HTMLElement)||candidates.some(other=>other!==node&&other.contains(node)))continue;
-        const name=tidy(label(node),100);
-        if(!name||!whitelist.test(name))continue;
+        const name=controlName(node,whitelist);
+        if(!name)continue;
         const mode=request.kind==="files"?toolModeName(name):"";
         const modeSelected=Boolean(mode&&(current.activeModes?.includes(mode)||node.getAttribute("aria-checked")==="true"||node.getAttribute("aria-pressed")==="true"||node.getAttribute("aria-selected")==="true"));
         rows.push({node,item:{id:(mode?"mode:":"dialog:")+rows.length,label:name,disabled:!mode||isDisabled(node),kind:mode?"choice":"dialog",...(mode?{selected:modeSelected}:{})}});
@@ -1040,7 +1127,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return result({status:"dispatched"});
     }
     if(request.operation==="read"){
-      if((!rows.length&&request.kind!=="history")||rows.length>48||request.kind!=="history"&&new Set(rows.map(row=>row.item.label)).size!==rows.length)return result({status:"waiting",reason:"native-menu-rows-empty"});
+      if((!rows.length&&request.kind!=="history")||rows.length>48||request.kind!=="history"&&new Set(rows.map(row=>row.item.label)).size!==rows.length)return result({status:"waiting",reason:request.kind==="files"||request.kind==="history"?popupDiagnostic(current)+"-z":request.kind==="effort"?effortDiagnostic():"native-menu-rows-empty"});
       current.last={fingerprint:fingerprints,rows,popup};
       return result({status:"open",fingerprint:fingerprints,items:rows.map(row=>row.item),...(request.kind==="history"?{destinations:Object.fromEntries(rows.map(row=>[row.item.id,row.destination!]))}:{}),...(request.kind==="effort"&&sliders.length===1?{current:sliderPosition(sliders[0]!)?.value??-1}:{})});
     }
@@ -1913,7 +2000,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       if(!compatible()||!value?.documentNonce)return null;
       if(session.document!==undefined&&value.documentNonce!==session.document)return null;
       if(!session.document&&step==="status")session.document=value.documentNonce;
-      if(value.nativeMenu?.reason&&/^native-menu-[a-z-]{1,64}$/u.test(value.nativeMenu.reason))lastDiagnostic=value.nativeMenu.reason;
+      if(value.nativeMenu?.reason&&/^native-menu-[a-z0-9-]{1,80}$/u.test(value.nativeMenu.reason))lastDiagnostic=value.nativeMenu.reason;
       return value.nativeMenu??null;
     };
     const readUntil=async(session:NonNullable<typeof nativeSession>,accept:(result:NativeMenuProbe)=>boolean,ms=1500):Promise<NativeMenuProbe|null>=>{
