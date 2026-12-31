@@ -52,7 +52,7 @@ type HintObservation={document:string;route:string;node:HTMLElement;composer:HTM
 type HintRemoval={document:string;route:string;node:HTMLElement;composer:HTMLElement;nonce:string};
 type HintInsertion={owner:OwnedHint;text:string;baselineVisible:string;baselinePlain:string};
 type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number;destination?:string;hrefIdentity?:string;newTabTarget?:boolean;removeMode?:string};
-type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerForm?:Element;triggerComposer?:Element;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string;hint?:KnownHint}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyVerifiedQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string;hrefIdentity?:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
+type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerEvent?:"click"|"pointerdown";triggerForm?:Element;triggerComposer?:Element;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string;hint?:KnownHint}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyVerifiedQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string;hrefIdentity?:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput };
 type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string;removedToolNonce?:string;toolRemovalAbsent?:boolean; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe };
 
@@ -1079,6 +1079,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const triggerIdentity=(node:HTMLElement)=>JSON.stringify([node.getAttribute("aria-controls")??"",collapsed(node)?"collapsed":node.getAttribute("aria-expanded"),
       node.getAttribute("aria-label")??"",node.getAttribute("data-testid")??"",node.getAttribute("data-composer-navigation-target")??"",
       node.getAttribute("role")??"",node.getAttribute("type")??"",node.getAttribute("aria-haspopup")??"",node.getAttribute("data-selected-reasoning-effort")??"",tidy(textOf(node),120)]);
+    const pendingPopupSelector='[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="listbox"][data-state="open"],[data-state="open"][data-side],[data-state="open"][data-align]';
+    const noVisibleFileSections=()=>{const sections=boundedShown(document,fileSectionSelector,8);return sections!==null&&sections.length===0;};
     const retryGates=(state:NativeMenuWorld)=>{
       const anchor=state.anchor;
       const form=anchor.closest('form[data-chatgpt-composer]:not([data-logged-out])');
@@ -1088,25 +1090,32 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const pendingFileSections=boundedShown(document,fileSectionSelector,8);
       const formProof=Boolean(form&&form===state.triggerForm&&forms.length===1&&forms[0]===form&&editors.length===1&&editors[0]===state.triggerComposer&&
         !outsideEditor(form,editors[0]!)&&stopButtons(form)?.length===0);
-      return {r:!state.triggerRetried&&!state.ownedPopup&&state.kind==="files",c:anchor.isConnected,v:controlShown(anchor),e:collapsed(anchor),
+      return {r:state.triggerEvent!=="click"&&!state.triggerRetried&&!state.ownedPopup&&state.kind==="files",c:anchor.isConnected,v:controlShown(anchor),e:collapsed(anchor),
         i:triggerIdentity(anchor)===state.triggerIdentity,a:safeToolAction(anchor)&&anchor.getAttribute("aria-disabled")!=="true"&&!anchor.matches(":disabled"),
         f:formProof,p:pendingFileSections!==null&&pendingFileSections.length===0&&!menus().length&&!modalReason()&&!popupCandidates("files",linkedRoot(state)).length&&
-          !document.querySelector('[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="listbox"][data-state="open"],[data-state="open"][data-side],[data-state="open"][data-align]'),
+          !document.querySelector(pendingPopupSelector),
         g:Boolean(formProof&&form&&sidebar&&owner.scope&&!currentPairApproval(owner.scope)&&!outerLayoutApproval(owner.scope,form,sidebar))};
     };
     const canRetryTrigger=(state:NativeMenuWorld)=>Object.values(retryGates(state)).every(Boolean);
-    const filesClosedDiagnostic=(state:NativeMenuWorld)=>"native-menu-files-closed-"+Object.entries(retryGates(state)).map(([key,value])=>key+(value?1:0)).join("-");
+    const filesClosedDiagnostic=(state:NativeMenuWorld)=>{
+      const sections=boundedShown(document,fileSectionSelector,8),visiblePending=boundedShown(document,pendingPopupSelector,32);
+      const sectionCount=sections===null?3:countClass(sections.length),visibleCount=visiblePending===null?3:countClass(visiblePending.length);
+      const rawCount=countClass(document.querySelectorAll(pendingPopupSelector).length);
+      return "native-menu-files-closed-"+Object.entries(retryGates(state)).map(([key,value])=>key+(value?1:0)).join("-")+
+        `-s${sectionCount}-m${countClass(menus().length)}-o${modalReason()?1:0}-k${countClass(popupCandidates("files",linkedRoot(state)).length)}-h${rawCount}-w${visibleCount}-q${state.triggerEvent==="click"?1:0}`;
+    };
     const key=(node:HTMLElement,value:string)=>{node.focus({preventScroll:true});node.dispatchEvent(new KeyboardEvent("keydown",{key:value,code:value,bubbles:true,cancelable:true}));};
     if(request.operation==="recover-status"){
       return result(!menus().length&&!modalReason()&&signedIn.length===1&&!popupCandidates("files",null).length&&!popupCandidates("history",null).length&&
-        !shown(document,'[data-state="open"][data-side],[data-state="open"][data-align]').length?
+        !shown(document,'[data-state="open"][data-side],[data-state="open"][data-align]').length&&noVisibleFileSections()?
         {status:"closed"}:{status:"refused",reason:"native-menu-popup-owner"});
     }
     if(request.operation==="trigger"){
       if(same)return result({status:"waiting",reason:"native-menu-existing"});
       if(current?.anchor.isConnected&&current.anchor.getAttribute("aria-expanded")==="true")return result({status:"refused",reason:"native-menu-prior-expanded"});
       if(signedIn.length!==1||menus().length||modalReason()||
-        (request.kind==="files"||request.kind==="history")&&popupCandidates(request.kind,null).length)return result({status:"refused",reason:"native-menu-trigger-context"});
+        (request.kind==="files"||request.kind==="history")&&popupCandidates(request.kind,null).length||
+        request.kind==="files"&&(!noVisibleFileSections()||shown(document,pendingPopupSelector).length))return result({status:"refused",reason:"native-menu-trigger-context"});
       const form=signedIn[0]!,editors=shown(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
       const sidebar=document.querySelector("#app-shell-sidebar");
       if(editors.length!==1||outsideEditor(form,editors[0]!)||!sidebar||stopButtons(form)?.length!==0)return result({status:"refused",reason:"native-menu-composer-context"});
@@ -1132,7 +1141,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(candidates.length!==1)return result({status:"refused",reason:candidates.length?"native-menu-trigger-ambiguous":"native-menu-trigger-absent"});
       const anchor=candidates[0]!;
       if(!(anchor instanceof HTMLElement)||anchor.getAttribute("aria-expanded")==="true"||anchor.getAttribute("aria-disabled")==="true"||
-        anchor instanceof HTMLButtonElement&&anchor.disabled||!controlShown(anchor)||request.kind==="files"&&!safeToolAction(anchor)||
+        anchor instanceof HTMLButtonElement&&anchor.disabled||!controlShown(anchor)||request.kind==="files"&&(!safeToolAction(anchor)||!collapsed(anchor))||
         request.kind==="history"&&anchor instanceof HTMLAnchorElement&&Boolean(anchor.getAttribute("href"))&&anchor.getAttribute("href")!=="#"&&routeOf(anchor.href)!==originRoute)return result({status:"refused",reason:"native-menu-trigger-inactive"});
       // Preserve exact owner across the provider's Radix modal. The real
       // trigger opens on pointerdown, also in a hidden unfocused tab.
@@ -1146,9 +1155,15 @@ function providerOperation(input:ProbeInput):ProbeResult {
         // unknown markers, attachments or an unrelated provider draft.
         return hint?.mode===mode&&hintOnly(hint)?[{mode,node:hint.node,label:"Remove "+hint.label,hint}]:[];
       }):[];
-      const state:NativeMenuWorld={route:originRoute,session:request.session,kind:request.kind,anchor,triggerIdentity:triggerIdentity(anchor),...(request.kind==="files"?{triggerForm:form,triggerComposer:editors[0],activeModes:modes.filter(modeInComposer),removals}:{})};
+      // The provider's established add-context button is click-operated
+      // in both new and existing chats. Do not first send a speculative
+      // pointer event, or retry it after an uncertain click. Older genuine
+      // Radix trigger variants retain the positively unchanged fallback.
+      const clickTrigger=request.kind==="history"||request.kind==="files"&&anchor.matches('button[data-composer-navigation-target="add-context"]');
+      const state:NativeMenuWorld={route:originRoute,session:request.session,kind:request.kind,anchor,triggerIdentity:triggerIdentity(anchor),
+        triggerEvent:clickTrigger?"click":"pointerdown",...(request.kind==="files"?{triggerForm:form,triggerComposer:editors[0],activeModes:modes.filter(modeInComposer),removals}:{})};
       world.__equinoxAssistantNativeMenu=state;
-      if(request.kind==="history")anchor.click();
+      if(clickTrigger)anchor.click();
       else anchor.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,buttons:1,bubbles:true,cancelable:true}));
       return result({status:"dispatched"});
     }
@@ -1206,7 +1221,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return result({status:"dispatched"});
     }
     if(!popup){
-      if(!menus().length&&!modalReason()&&!shown(document,'[data-state="open"][data-side],[data-state="open"][data-align]').length&&(current.anchor.isConnected&&current.anchor.getAttribute("aria-expanded")!=="true"||
+      if(!menus().length&&!modalReason()&&!shown(document,'[data-state="open"][data-side],[data-state="open"][data-align]').length&&
+        (current.kind!=="files"||noVisibleFileSections())&&(current.anchor.isConnected&&current.anchor.getAttribute("aria-expanded")!=="true"||
         current.ownedPopup&&!current.ownedPopup.isConnected)){
         let selected=current.toolIntent?modeInComposer(current.toolIntent):false;
         if(current.toolIntent==="web-search"||current.toolIntent==="image"){
