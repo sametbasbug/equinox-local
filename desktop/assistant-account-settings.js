@@ -160,12 +160,13 @@ function pageSettings(input) {
         }
         if (new Set(fields).size !== 4)
             return null;
-        const buttons = shown(main, "button"), save = buttons.filter(n => ["Kaydet", "Save"].includes(label(n))), cancel = buttons.filter(n => ["İptal", "Cancel"].includes(label(n)));
+        const buttons = shown(main, "button"), save = buttons.filter(n => ["Kaydet", "Save"].includes(label(n))), cancel = buttons.filter(n => ["İptal", "Cancel"].includes(label(n))), back = buttons.filter(n => ["Geri", "Back"].includes(label(n)));
         if (save.length !== 1 || cancel.length !== 1 || !instructionButton(save[0]) || !instructionButton(cancel[0]) || instructionDisabled(cancel[0]))
             return null;
-        // Exact replacement editor owns only these four editable fields and
-        // two actions. A different physical structure is not a safe Save.
-        if (buttons.some(n => n !== save[0] && n !== cancel[0]) || shown(main, 'a[href],[role="button"],[role="switch"],[role="checkbox"]').some(n => n !== save[0] && n !== cancel[0]))
+        // Exact replacement editor owns four editable fields, two actions
+        // and at most one exact Back control (never dispatched here). A
+        // different physical structure is not a safe Save.
+        if (back.length > 1 || back.some(n => !instructionButton(n)) || buttons.some(n => n !== save[0] && n !== cancel[0] && !back.includes(n)) || shown(main, 'a[href],[role="button"],[role="switch"],[role="checkbox"]').some(n => n !== save[0] && n !== cancel[0] && !back.includes(n)))
             return null;
         const maxima = fields.map(field => field.maxLength > 0 ? Math.min(field.maxLength, 8192) : 8192);
         return { main, fields, save: save[0], cancel: cancel[0], maxima };
