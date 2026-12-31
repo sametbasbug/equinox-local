@@ -261,6 +261,15 @@ function pageSettings(input) {
     }
     const rows = [];
     let title = "Settings", partial = false;
+    const appendCategories = () => {
+        for (const node of uniqueCategories) {
+            const name = label(node);
+            const idx = categoryIndex(name);
+            if (idx < 0)
+                continue;
+            rows.push({ node, action: "navigate", value: categories[idx][0], item: { id: `category:${idx}`, label: name, selected: idx === sectionIndex, disabled: disabled(node), kind: "submenu" } });
+        }
+    };
     if (popup && drop) {
         title = drop.label;
         rows.push({ item: { id: "back", label: "Back to settings", kind: "submenu" }, node: drop.node, action: "back" });
@@ -283,17 +292,16 @@ function pageSettings(input) {
         }
     }
     else if (input.mode === "categories") {
-        for (const node of uniqueCategories) {
-            const name = label(node);
-            const idx = categoryIndex(name);
-            if (idx < 0)
-                continue;
-            rows.push({ node, action: "navigate", value: categories[idx][0], item: { id: `category:${idx}`, label: name, selected: idx === sectionIndex, disabled: disabled(node), kind: "submenu" } });
-        }
+        appendCategories();
     }
     else {
         title = display(heading);
+        // Keep the genuine category navigation available for the entire native
+        // settings workspace. Menus for provider controls remain isolated and
+        // never inherit these navigation actions while a popup is open.
+        appendCategories();
         rows.push({ item: { id: "back", label: "Back to settings", kind: "submenu" }, node: null, action: "back" });
+        const contentStart = rows.length;
         let total = 0, popups = 0, generic = 0, known = 0, switches = 0, selects = 0, closedTriggers = 0;
         if (region) {
             const observed = controlsIn(region);
@@ -362,7 +370,7 @@ function pageSettings(input) {
             else
                 partial = true;
         }
-        if (rows.length === 1) {
+        if (rows.length === contentStart) {
             partial = true;
             rows.push({ node: null, action: "unavailable", item: { id: "unavailable", label: "No supported controls in this section", detail: `settings-controls: region=${region ? 1 : 0}; scopes=${scopeCount}; depth=${scopeDepth}; shared=${scopeShared ? 1 : 0}; raw=${scopeRaw}; labels=${scopeLabels}; controls=${total}; popup=${popups}; closed=${closedTriggers}; generic=${generic}; switch=${switches}; select=${selects}; known=${known}`, kind: "dialog", disabled: true } });
         }
@@ -396,10 +404,10 @@ function pageSettings(input) {
     // the same source document/route/section and without a popup. Other
     // provider actions keep the original strict fingerprint and node checks.
     const previous = prior.rows.find(r => r.item.id === input.id);
-    const readOnlyCategory = input.mode === "categories" && !popup && row.action === "navigate" && previous?.action === "navigate" &&
+    const readOnlyCategory = !popup && row.action === "navigate" && previous?.action === "navigate" &&
         previous.item.label === row.item.label && previous.value === row.value && !previous.item.disabled;
     const localBack = input.mode === "section" && !popup && row.action === "back" && row.item.id === "back" && previous?.action === "back" && previous.item.id === "back" && previous.node === null && row.node === null;
-    if (!readOnlyCategory && !localBack && (input.fingerprint !== fingerprint || rows.length !== prior.rows.length || rows.some((r, i) => r.node !== prior.rows[i].node)))
+    if (!readOnlyCategory && !localBack && (input.fingerprint !== fingerprint || rows.length !== prior.rows.length || rows.some((r, i) => r.action !== "navigate" && r.node !== prior.rows[i].node)))
         return refuse("menu-node-changed");
     const node = row.node;
     delete state.last;
@@ -560,7 +568,7 @@ export function createAssistantAccountSettings(contents) {
                         positive = 1;
                     }
                     latest = view;
-                    const unsupported = view.items.every(item => item.id === "back" || item.disabled && item.kind === "dialog");
+                    const unsupported = view.items.every(item => item.id === "back" || /^category:\d+$/u.test(item.id) || item.disabled && item.kind === "dialog");
                     // Let slow provider rows hydrate before issuing an actionable menu
                     // token. A genuinely unknown category still yields a bounded result.
                     if (positive >= 3 && now - stableAt >= 340 && now - seenAt >= (unsupported ? 1800 : 1350))
@@ -603,9 +611,9 @@ export function createAssistantAccountSettings(contents) {
             // single dispatch; this tolerates a provider hydration/remount without
             // reusing a prior-document node. The destination must still be the
             // exact category originally offered to the user.
-            const requestedCategory = mode === "categories" && !view.popup ? view.navigation.find(row => row.id === id) : undefined;
+            const requestedCategory = !view.popup ? view.navigation.find(row => row.id === id) : undefined;
             if (requestedCategory) {
-                const fresh = await readUntil("categories", v => v.route === view.route && v.category === view.category && !v.popup &&
+                const fresh = await readUntil(mode, v => v.route === view.route && v.category === view.category && !v.popup &&
                     v.navigation.some(row => row.id === requestedCategory.id && row.label === requestedCategory.label && row.category === requestedCategory.category), 1800);
                 if (!fresh)
                     return refuse(`settings-navigation-preflight:${machineReason}`);
@@ -644,7 +652,7 @@ export function createAssistantAccountSettings(contents) {
                 // A multiselect remains open after a genuine choice. Verify the
                 // exact option's new visible selected state; never re-open a popup
                 // or implicitly close it when the provider behaves differently.
-                const next = await readUntil("section", v => v.route === view.route && v.popup && v.title === view.title && v.items.filter(item => item.label === result.label && item.selected === (result.expected === "true")).length === 1, 1900);
+                const next = await readUntil("section", v => v.route === view.route && v.popup && v.title === view.title && v.items.filter(item => item.id.startsWith("option:") && item.label === result.label && item.selected === (result.expected === "true")).length === 1, 1900);
                 if (next)
                     return present(next, "section");
                 const fresh = await readUntil("section", v => v.route === view.route, 500);
@@ -652,7 +660,7 @@ export function createAssistantAccountSettings(contents) {
             }
             // A genuine option/switch is never clicked a second time. Read only
             // after dispatch, and require the expected selected value or state.
-            const expected = (v) => v.route === view.route && v.items.some(item => result.action === "toggle" ? !v.popup && item.label === result.label && item.selected === (result.expected === "true") : v.popup ? v.title === result.label && item.label === result.expected && item.selected === true : item.selected && item.label === result.label || item.label === result.label && item.detail === result.expected);
+            const expected = (v) => v.route === view.route && v.items.some(item => result.action === "toggle" ? !v.popup && item.id.startsWith("control:") && item.label === result.label && item.selected === (result.expected === "true") : v.popup ? item.id.startsWith("option:") && v.title === result.label && item.label === result.expected && item.selected === true : item.id.startsWith("control:") && (item.selected && item.label === result.label || item.label === result.label && item.detail === result.expected));
             const next = await readUntil("section", expected, 2300);
             if (next)
                 return present(next, "section");
