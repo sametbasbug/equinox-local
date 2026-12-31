@@ -1866,6 +1866,7 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-project-conversation:hover:not(:disabled) { background:var(--workspace-hover); }
 .assistant-native-project-conversation:disabled { opacity:.6;cursor:default; }
 .assistant-native-project-sources { display:flex;flex-direction:column;align-items:center;gap:9px;text-align:center;padding:clamp(28px,7vh,60px) 14px;border:1px dashed var(--line-strong);border-radius:11px; }
+.assistant-native-project-add-source { margin-top:3px;align-self:center; }
 .assistant-native-project-sources svg { width:29px;height:29px;color:var(--muted); }
 .assistant-native-project-sources strong { font-size:14px;font-weight:600; }
 .assistant-native-project-sources p { max-width:440px;color:var(--muted);font-size:13px;line-height:1.55;margin:0; }

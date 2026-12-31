@@ -1063,36 +1063,52 @@ function currentProjectMenuOwner(id) {
 function projectMenuAvailable(id) {
     return !!window.equinoxShell?.assistantProjectMenu && !!currentProjectMenuOwner(id) && assistantPresentationEligible() &&
         !assistantNativeAction && !assistantMenuState && !assistantProviderOpen && !assistantReconcileBusy && !assistantUncertain.has(assistantSelectedTab ?? "") &&
-        !attachmentBlocksTab(assistantSelectedTab) && !projectOperationBlocked(assistantSelectedTab) && !assistantAuxiliaryBlocksTab(assistantSelectedTab);
+        !attachmentBlocksTab(assistantSelectedTab) && !projectOperationBlocked(assistantSelectedTab) && !assistantAuxiliaryBlocksTab(assistantSelectedTab) && !hasAssistantTabDraft(assistantSelectedTab ?? "");
 }
 function verifiedProjectMenu(menu) {
     return menu && typeof menu.token === "string" && menu.token.length > 0 && menu.token.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(menu.token) &&
         Array.isArray(menu.items) && menu.items.length <= 12 && menu.items.every(item => item && ["settings", "pin", "unpin", "share", "rename", "home", "delete"].includes(item.id) &&
         typeof item.label === "string" && item.label.length > 0 && item.label.length <= 120 && typeof item.disabled === "boolean") && new Set(menu.items.map(item => item.id)).size === menu.items.length ? menu : null;
 }
-function projectMenuHomeAvailable(menu, item) {
-    return item.id === "home" && !item.disabled && !hasAssistantTabDraft(menu.tabId) && verifiedProjectPage(assistantPresentationSnapshot?.snapshot)?.id !== menu.id;
+function projectMenuActionAvailable(menu, item) {
+    return !item.disabled && !hasAssistantTabDraft(menu.tabId) && ["home", "rename", "pin", "unpin"].includes(item.id) &&
+        (item.id !== "home" || verifiedProjectPage(assistantPresentationSnapshot?.snapshot)?.id !== menu.id);
 }
-async function invokeAssistantProjectMenu(menu, operation, action) {
+function verifiedProjectEditor(editor, original) {
+    return editor && typeof editor.token === "string" && editor.token.length > 0 && editor.token.length <= 256 && editor.label === "Project name" && editor.value === original &&
+        Number.isInteger(editor.maxLength) && editor.maxLength > 0 && editor.maxLength <= 200 && editor.value.length <= editor.maxLength ? editor : null;
+}
+function projectRenameTextValid(menu, text) {
+    return !!menu.projectEditor && typeof text === "string" && text.length > 0 && text.length <= menu.projectEditor.maxLength && text === text.trim() && text !== menu.projectEditor.value && !/[\u0000-\u001f\u007f]/u.test(text);
+}
+async function invokeAssistantProjectMenu(menu, operation, action, text) {
     const bridge = window.equinoxShell, current = assistantPresentationSnapshot;
     if (!bridge?.assistantProjectMenu || menu.project !== true || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab ||
         !assistantPresentationEligible() || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) ||
         assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) || projectOperationBlocked(menu.tabId) || current?.snapshot.route !== menu.route)
         return false;
     if (operation === "open") {
-        if (menu.uncertain || menu.projectMenu || !currentProjectMenuOwner(menu.id) || current?.snapshot.token !== menu.projectSnapshotToken)
+        if (menu.uncertain || menu.projectMenu || hasAssistantTabDraft(menu.tabId) || !currentProjectMenuOwner(menu.id) || current?.snapshot.token !== menu.projectSnapshotToken)
             return false;
     }
     else if (operation === "act") {
         const item = menu.projectMenu?.items.find(item => item.id === action);
-        if (menu.uncertain || !item || !projectMenuHomeAvailable(menu, item) || !menu.projectMenu?.token)
+        if (menu.uncertain || !item || !projectMenuActionAvailable(menu, item) || !menu.projectMenu?.token)
+            return false;
+    }
+    else if (operation === "rename-save" || operation === "rename-cancel") {
+        if (menu.uncertain || !menu.projectEditor || operation === "rename-save" && (hasAssistantTabDraft(menu.tabId) || !projectRenameTextValid(menu, text ?? "")))
             return false;
     }
     else if (operation === "close") {
-        if (menu.uncertain || !menu.projectMenu?.token)
+        if (menu.uncertain || !menu.projectMenu?.token || menu.projectEditor)
             return false;
     }
-    const token = operation === "open" ? menu.projectSnapshotToken : operation === "act" || operation === "close" ? menu.projectMenu?.token : undefined;
+    const token = operation === "open" ? menu.projectSnapshotToken : operation === "act" || operation === "close" ? menu.projectMenu?.token : operation === "rename-save" || operation === "rename-cancel" ? menu.projectEditor?.token : undefined;
+    if (operation === "rename-save")
+        menu.projectReview = { action: "rename", expected: text };
+    else if (operation === "act" && (action === "home" || action === "pin" || action === "unpin"))
+        menu.projectReview = { action, expected: menu.title };
     menu.busy = true;
     menu.notice = "";
     ++assistantPresentationEpoch;
@@ -1101,13 +1117,13 @@ async function invokeAssistantProjectMenu(menu, operation, action) {
     renderAssistantPresentation();
     let receipt = null;
     try {
-        receipt = await bridge.assistantProjectMenu({ tabId: menu.tabId, route: menu.route, id: menu.id, operation, ...(token ? { token } : {}), ...(action ? { action } : {}) });
+        receipt = await bridge.assistantProjectMenu({ tabId: menu.tabId, route: menu.route, id: menu.id, operation, ...(token ? { token } : {}), ...(action ? { action } : {}), ...(operation === "rename-save" && text !== undefined ? { text } : {}) });
     }
     catch { /* A lost project menu receipt cannot authorize another action. */ }
     if (assistantSidebarRowMenu !== menu)
         return false;
     menu.busy = false;
-    const fresh = verifiedProjectMenu(receipt?.menu);
+    const fresh = verifiedProjectMenu(receipt?.menu), editor = verifiedProjectEditor(receipt?.editor, menu.title);
     if (receipt?.outcome === "confirmed" && fresh && operation === "open") {
         menu.projectMenu = fresh;
         menu.uncertain = false;
@@ -1116,12 +1132,29 @@ async function invokeAssistantProjectMenu(menu, operation, action) {
         renderAssistantPresentation();
         return false;
     }
-    if (receipt?.outcome === "confirmed" && !receipt.menu && operation !== "open") {
+    if (receipt?.outcome === "confirmed" && editor && !receipt.menu && operation === "act" && action === "rename") {
+        menu.projectEditor = editor;
+        menu.rename = true;
+        menu.uncertain = false;
+        menu.notice = "";
+        sidebarRenameInput().value = editor.value;
+        renderSidebarRowMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && operation !== "open" && !(operation === "act" && action === "rename")) {
+        const navigation = operation === "act" && action === "home" || operation === "recover" && menu.projectReview?.action === "home";
         forgetSidebarRowMenu();
-        if (operation === "act" && action === "home")
+        if (navigation)
             closeCompactAssistantSidebar();
-        invalidateAssistantPresentation(operation !== "act");
+        invalidateAssistantPresentation(!navigation);
         syncEmbeddedChatLayout();
+        return true;
+    }
+    if (receipt?.outcome === "refused" && receipt.menuClosed === true && !receipt.menu && !receipt.editor) {
+        assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "The project action was not accepted." };
+        forgetSidebarRowMenu();
+        invalidateAssistantPresentation(true);
         return true;
     }
     if (receipt?.outcome === "refused" && !receipt.pending) {
@@ -1131,15 +1164,20 @@ async function invokeAssistantProjectMenu(menu, operation, action) {
             invalidateAssistantPresentation(true);
             return true;
         }
+        if (operation === "act" || operation === "rename-save")
+            delete menu.projectReview;
         menu.notice = "The project action was not accepted.";
         renderSidebarRowMenu(true);
         renderAssistantPresentation();
         return false;
     }
     menu.uncertain = true;
+    menu.projectReviewPolling = !!menu.projectReview;
     menu.notice = "The project action could not be verified. Recover the menu before continuing. No action will be repeated.";
     renderSidebarRowMenu(true);
     renderAssistantPresentation();
+    if (menu.projectReviewPolling)
+        scheduleAssistantPresentation(0);
     return false;
 }
 async function openAssistantProjectMenu(id, anchor) {
@@ -1151,8 +1189,91 @@ async function openAssistantProjectMenu(id, anchor) {
     renderSidebarRowMenu();
     await invokeAssistantProjectMenu(assistantSidebarRowMenu, "open");
 }
+function currentProjectSourceOwner(id) {
+    const current = assistantPresentationSnapshot, snapshot = current?.snapshot, page = verifiedProjectPage(snapshot);
+    return current?.tabId === assistantSelectedTab && page?.id === id && page.sourceCatalogue?.menuAvailable === true &&
+        currentProjectTab("project-tab:sources", snapshot)?.selected === true && !snapshot?.working &&
+        !assistantExternalDraftTabs.has(current.tabId) ? page : null;
+}
+function projectSourceMenuAvailable(id) {
+    return !!window.equinoxShell?.assistantProjectSources && !!currentProjectSourceOwner(id) && assistantPresentationEligible() &&
+        !assistantNativeAction && !assistantMenuState && !assistantProviderOpen && !assistantReconcileBusy && !assistantUncertain.has(assistantSelectedTab ?? "") &&
+        !attachmentBlocksTab(assistantSelectedTab) && !projectOperationBlocked(assistantSelectedTab) && !assistantAuxiliaryBlocksTab(assistantSelectedTab);
+}
+function verifiedProjectSourceMenu(menu) {
+    return menu && typeof menu.token === "string" && menu.token.length > 0 && menu.token.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(menu.token) &&
+        Array.isArray(menu.items) && menu.items.length === 5 && menu.items.every(item => item && ["upload-file", "paste-text", "space", "slack", "google-drive"].includes(item.id) &&
+        typeof item.label === "string" && item.label.length > 0 && item.label.length <= 120 && item.disabled === true) && new Set(menu.items.map(item => item.id)).size === 5 ? menu : null;
+}
+async function invokeAssistantProjectSources(menu, operation) {
+    const bridge = window.equinoxShell, current = assistantPresentationSnapshot;
+    if (!bridge?.assistantProjectSources || menu.projectSources !== true || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab ||
+        !assistantPresentationEligible() || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) ||
+        assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) || projectOperationBlocked(menu.tabId) || current?.snapshot.route !== menu.route)
+        return false;
+    if (operation === "open" && (menu.uncertain || menu.sourceMenu || !currentProjectSourceOwner(menu.id) || current?.snapshot.token !== menu.projectSnapshotToken))
+        return false;
+    if (operation === "close" && (menu.uncertain || !menu.sourceMenu?.token))
+        return false;
+    const token = operation === "open" ? menu.projectSnapshotToken : operation === "close" ? menu.sourceMenu?.token : undefined;
+    menu.busy = true;
+    menu.notice = "";
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    renderSidebarRowMenu();
+    renderAssistantPresentation();
+    let receipt = null;
+    try {
+        receipt = await bridge.assistantProjectSources({ tabId: menu.tabId, route: menu.route, id: menu.id, operation, ...(token ? { token } : {}) });
+    }
+    catch { /* Never repeat a lost provider popup action. */ }
+    if (assistantSidebarRowMenu !== menu)
+        return false;
+    menu.busy = false;
+    const fresh = verifiedProjectSourceMenu(receipt?.menu);
+    if (receipt?.outcome === "confirmed" && fresh && (operation === "open" || operation === "recover")) {
+        menu.sourceMenu = fresh;
+        menu.uncertain = false;
+        menu.notice = "";
+        renderSidebarRowMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    if (receipt?.outcome === "confirmed" && !receipt.menu && operation !== "open") {
+        forgetSidebarRowMenu();
+        invalidateAssistantPresentation(true);
+        syncEmbeddedChatLayout();
+        return true;
+    }
+    if (receipt?.outcome === "refused" && !receipt.pending && operation === "open") {
+        assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "Source choices could not be opened. Try again after the project refreshes." };
+        forgetSidebarRowMenu();
+        invalidateAssistantPresentation(true);
+        return true;
+    }
+    if (receipt?.outcome === "refused" && !receipt.pending && !menu.uncertain && operation === "close") {
+        menu.notice = "The source menu could not be closed.";
+        renderSidebarRowMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    menu.uncertain = true;
+    menu.notice = "The source menu could not be verified. Recover the menu before continuing.";
+    renderSidebarRowMenu(true);
+    renderAssistantPresentation();
+    return false;
+}
+async function openAssistantProjectSources(id, anchor) {
+    const current = assistantPresentationSnapshot, page = currentProjectSourceOwner(id);
+    if (!current?.snapshot.route || !current.snapshot.token || !page || !projectSourceMenuAvailable(id))
+        return;
+    assistantSidebarRowRefusal = null;
+    assistantSidebarRowMenu = { tabId: current.tabId, route: current.snapshot.route, id, title: localizeUiText("Add source"), anchor, busy: false, uncertain: false, notice: "", projectSources: true, projectSnapshotToken: current.snapshot.token };
+    renderSidebarRowMenu();
+    await invokeAssistantProjectSources(assistantSidebarRowMenu, "open");
+}
 function closeOrRecoverSidebarMenu(menu) {
-    return menu.project ? invokeAssistantProjectMenu(menu, menu.uncertain ? "recover" : "close") : invokeSidebarRowMenu(menu, menu.uncertain ? "recover" : "close");
+    return menu.projectSources ? invokeAssistantProjectSources(menu, menu.uncertain ? "recover" : "close") : menu.project ? invokeAssistantProjectMenu(menu, menu.uncertain ? "recover" : menu.projectEditor ? "rename-cancel" : "close") : invokeSidebarRowMenu(menu, menu.uncertain ? "recover" : "close");
 }
 function verifiedSidebarRowMenu(value) {
     const allowed = ["pin", "unpin", "rename", "archive", "share", "copy-link", "lock", "move-project", "delete"];
@@ -1202,17 +1323,21 @@ function renderSidebarRowMenu(focus = false) {
     $("assistant-native-sidebar-menu-recover").disabled = operationLocked;
     rename.hidden = !menu.rename;
     rows.hidden = !!menu.rename;
-    sidebarRenameInput().disabled = operationLocked || menu.uncertain;
-    $("assistant-native-sidebar-rename-save").disabled = operationLocked || menu.uncertain || !sidebarRenameInput().value.trim() || sidebarRenameInput().value === menu.title || sidebarRenameInput().value.length > 200;
-    $("assistant-native-sidebar-rename-cancel").disabled = operationLocked;
+    setText("assistant-native-sidebar-rename-label", menu.project ? "Project name" : "Rename conversation");
+    const renameInput = sidebarRenameInput();
+    renameInput.maxLength = menu.projectEditor?.maxLength ?? 200;
+    renameInput.disabled = !menu.projectEditor && (operationLocked || menu.uncertain);
+    renameInput.readOnly = !!menu.projectEditor && (operationLocked || menu.uncertain);
+    $("assistant-native-sidebar-rename-save").disabled = operationLocked || menu.uncertain || (menu.project ? !projectRenameTextValid(menu, renameInput.value) : !renameInput.value.trim() || renameInput.value === menu.title || renameInput.value.length > 200);
+    $("assistant-native-sidebar-rename-cancel").disabled = operationLocked || !!menu.projectEditor && menu.uncertain;
     const options = [];
-    rows.setAttribute("aria-label", localizeUiText(menu.project ? "Project actions" : "Conversation actions"));
+    rows.setAttribute("aria-label", localizeUiText(menu.projectSources ? "Add source" : menu.project ? "Project actions" : "Conversation actions"));
     if (menu.project) {
         for (const item of menu.projectMenu?.items ?? []) {
             const button = document.createElement("button");
             button.type = "button";
             button.className = "assistant-native-menu-item";
-            button.disabled = operationLocked || menu.uncertain || !projectMenuHomeAvailable(menu, item);
+            button.disabled = operationLocked || menu.uncertain || !projectMenuActionAvailable(menu, item);
             const label = document.createElement("span");
             label.textContent = localizeUiText(item.label);
             button.append(label);
@@ -1221,8 +1346,8 @@ function renderSidebarRowMenu(focus = false) {
                 unavailable.textContent = localizeUiText("Unavailable");
                 button.append(unavailable);
             }
-            button.addEventListener("click", event => { if (event.isTrusted && !button.disabled && assistantSidebarRowMenu === menu && item.id === "home")
-                void invokeAssistantProjectMenu(menu, "act", "home"); });
+            button.addEventListener("click", event => { if (event.isTrusted && !button.disabled && assistantSidebarRowMenu === menu && (item.id === "home" || item.id === "rename" || item.id === "pin" || item.id === "unpin"))
+                void invokeAssistantProjectMenu(menu, "act", item.id); });
             options.push(button);
         }
         if (menu.projectMenu && !menu.projectMenu.items.length) {
@@ -1232,7 +1357,27 @@ function renderSidebarRowMenu(focus = false) {
             options.push(note);
         }
     }
-    for (const item of menu.project ? [] : menu.menu?.items ?? []) {
+    if (menu.projectSources) {
+        for (const item of menu.sourceMenu?.items ?? []) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "assistant-native-menu-item";
+            button.disabled = true;
+            const label = document.createElement("span");
+            label.textContent = localizeUiText(item.label);
+            const unavailable = document.createElement("small");
+            unavailable.textContent = localizeUiText("Unavailable");
+            button.append(label, unavailable);
+            options.push(button);
+        }
+        if (menu.sourceMenu) {
+            const note = document.createElement("p");
+            note.className = "assistant-native-inline-note";
+            note.textContent = localizeUiText("These source choices are visible, but adding sources is not yet available in Assistant.");
+            options.push(note);
+        }
+    }
+    for (const item of menu.project || menu.projectSources ? [] : menu.menu?.items ?? []) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "assistant-native-menu-item";
@@ -1317,7 +1462,7 @@ function forgetSidebarRowMenu(restoreFocus = true) {
 }
 async function invokeSidebarRowMenu(menu, operation, action, text, projectId) {
     const bridge = window.equinoxShell;
-    if (!bridge?.assistantSidebarAction || menu.project || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab || !assistantPresentationEligible() ||
+    if (!bridge?.assistantSidebarAction || menu.project || menu.projectSources || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab || !assistantPresentationEligible() ||
         assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) || assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) ||
         projectOperationBlocked(menu.tabId) || assistantPresentationSnapshot?.snapshot.route !== menu.route)
         return false;
@@ -2429,10 +2574,15 @@ function renderAssistantProjectHome(snapshot) {
     const showSources = selected?.id === "project-tab:sources";
     source.hidden = !showSources;
     list.hidden = showSources;
+    const addSource = $("assistant-native-project-add-source");
+    addSource.hidden = !showSources || page.sourceCatalogue?.menuAvailable !== true || !window.equinoxShell?.assistantProjectSources;
+    addSource.disabled = !projectSourceMenuAvailable(page.id);
+    addSource.dataset.projectId = page.id;
+    addSource.setAttribute("aria-expanded", String(assistantSidebarRowMenu?.projectSources === true && assistantSidebarRowMenu.id === page.id));
     if (showSources) {
         const empty = page.sourceCatalogue?.state === "empty";
         setText("assistant-native-project-sources-title", empty ? "No sources in the displayed section" : "Sources unavailable in Assistant");
-        setText("assistant-native-project-sources-note", empty ? "Adding project sources is not yet available in Assistant." : "This source catalogue cannot be verified for display. Existing sources are preserved.");
+        setText("assistant-native-project-sources-note", empty ? (page.sourceCatalogue?.menuAvailable ? "Source types can be viewed. Adding sources is not yet available in Assistant." : "Adding project sources is not yet available in Assistant.") : "This source catalogue cannot be verified for display. Existing sources are preserved.");
         note.hidden = true;
         list.replaceChildren();
     }
@@ -4067,11 +4217,27 @@ function deferInitialProviderPane(result) {
     // bootstrap can be mistaken for a real provider route.
     return snap.reason === "provider-route" || snap.reason === "provider-hydrating" || snap.reason === "about-blank";
 }
+function sidebarMenuBlocksPresentationPoll() {
+    const menu = assistantSidebarRowMenu;
+    return !!menu && !(menu.project === true && menu.uncertain && !menu.busy && menu.projectReviewPolling === true && !!menu.projectReview);
+}
+function projectMenuReviewPositive(menu, result) {
+    const snap = result.snapshot, review = menu.projectReview;
+    if (!review || menu.tabId !== result.tabId || !assistantReadySnapshot(snap) || !snap.sidebar || snap.projectMenu || snap.projectSources)
+        return false;
+    const page = verifiedProjectPage(snap), source = currentSidebarProject(menu.id, snap);
+    if (review.action === "home")
+        return page?.id === menu.id && page.title === review.expected;
+    if (review.action === "rename")
+        return (snap.route === menu.route || page?.id === menu.id) &&
+            (source?.title === review.expected || page?.id === menu.id && page.title === review.expected);
+    return snap.route === menu.route && source?.title === review.expected && snap.sidebar.groups.some(group => group.kind === (review.action === "pin" ? "pinned" : "projects") && group.items.some(item => item.kind === "project" && item.id === menu.id && item.title === review.expected && item.actionable !== false));
+}
 async function pollAssistantPresentation() {
     const bridge = window.equinoxShell;
     if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || !bridge?.assistantPresentation)
         return;
-    if (assistantMenuState || assistantSidebarRowMenu || assistantReconcileBusy || assistantTranscriptAction && (assistantTranscriptAction.busy || !assistantTranscriptAction.needsMeta && !!assistantTranscriptAction.token))
+    if (assistantMenuState || sidebarMenuBlocksPresentationPoll() || assistantReconcileBusy || assistantTranscriptAction && (assistantTranscriptAction.busy || !assistantTranscriptAction.needsMeta && !!assistantTranscriptAction.token))
         return;
     if (assistantPresentationBusy) {
         scheduleAssistantPresentation(150);
@@ -4084,7 +4250,7 @@ async function pollAssistantPresentation() {
         // Interactive provider panes need only readiness polling, not a heavy
         // full transcript projection on every provider DOM change.
         const result = await bridge.assistantPresentation(true, assistantProviderOpen);
-        if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || assistantMenuState || assistantSidebarRowMenu || assistantTranscriptAction && (assistantTranscriptAction.busy || !assistantTranscriptAction.needsMeta && !!assistantTranscriptAction.token) || revision !== assistantPresentationEpoch)
+        if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || assistantMenuState || sidebarMenuBlocksPresentationPoll() || assistantTranscriptAction && (assistantTranscriptAction.busy || !assistantTranscriptAction.needsMeta && !!assistantTranscriptAction.token) || revision !== assistantPresentationEpoch)
             return;
         if (!result || !result.tabId || !result.snapshot) {
             assistantPresentationSnapshot = null;
@@ -4104,6 +4270,41 @@ async function pollAssistantPresentation() {
         assistantSelectedTab = result.tabId;
         if (restoreAssistantTranscriptAction(result)) {
             assistantPresentationSnapshot = result;
+            renderAssistantPresentation();
+            return;
+        }
+        const reviewing = assistantSidebarRowMenu?.projectReviewPolling && assistantSidebarRowMenu.project === true ? assistantSidebarRowMenu : null;
+        if (reviewing) {
+            const observed = result.snapshot.projectMenu;
+            if (observed && observed.route === reviewing.route && observed.id === reviewing.id && result.tabId === reviewing.tabId) {
+                // Existing exact menu still owns the operation; retain the local
+                // rename text and let the human explicitly recover that session.
+                reviewing.projectReviewPolling = false;
+                assistantPresentationSnapshot = result;
+                renderSidebarRowMenu(true);
+                renderAssistantPresentation();
+                return;
+            }
+            if (projectMenuReviewPositive(reviewing, result)) {
+                forgetSidebarRowMenu(false);
+                assistantNativeNotice = "Project action verified.";
+            }
+            else {
+                assistantPresentationSnapshot = result;
+                if (assistantDisplaySnapshot?.snapshot.route && result.snapshot.route && assistantDisplaySnapshot.snapshot.route !== result.snapshot.route)
+                    assistantDisplaySnapshot = null;
+                reviewing.notice = "The project action could not be verified. No action will be repeated. Close this tab if verification remains unavailable.";
+                renderSidebarRowMenu();
+                renderAssistantPresentation();
+                delay = 700;
+                return;
+            }
+        }
+        const restoredSources = result.snapshot.projectSources;
+        if (restoredSources && restoredSources.route === result.snapshot.route && typeof restoredSources.id === "string" && /^project:g-p-[a-f0-9]{32}$/u.test(restoredSources.id)) {
+            assistantPresentationSnapshot = result;
+            assistantSidebarRowMenu = { tabId: result.tabId, route: restoredSources.route, id: restoredSources.id, title: localizeUiText("Add source"), anchor: $("assistant-native-project-add-source"), busy: false, uncertain: true, notice: "Recover the source menu before continuing.", projectSources: true };
+            renderSidebarRowMenu(true);
             renderAssistantPresentation();
             return;
         }
@@ -4437,6 +4638,11 @@ function bindAssistantPresentation() {
     $("assistant-native-attachment-check").addEventListener("click", () => invalidateAssistantPresentation(true));
     $("assistant-native-attachment-ack").addEventListener("click", event => { if (event.isTrusted)
         void invokeAssistantAttachment("acknowledge"); });
+    $("assistant-native-project-add-source").addEventListener("click", event => {
+        const button = $("assistant-native-project-add-source"), id = button.dataset.projectId;
+        if (event.isTrusted && id && !button.disabled)
+            void openAssistantProjectSources(id, button);
+    });
     $("assistant-native-project-home-overflow").addEventListener("click", event => {
         const button = $("assistant-native-project-home-overflow"), id = button.dataset.projectId;
         if (event.isTrusted && id && !button.disabled)
@@ -4529,20 +4735,28 @@ function bindAssistantPresentation() {
         void closeOrRecoverSidebarMenu(menu); });
     sidebarRenameInput().addEventListener("input", () => { if (assistantSidebarRowMenu)
         renderSidebarRowMenu(); });
-    $("assistant-native-sidebar-rename-save").addEventListener("click", event => { const menu = assistantSidebarRowMenu; if (event.isTrusted && menu?.rename && !menu.uncertain)
-        void invokeSidebarRowMenu(menu, "act", "rename", sidebarRenameInput().value); });
+    $("assistant-native-sidebar-rename-save").addEventListener("click", event => { const menu = assistantSidebarRowMenu; if (event.isTrusted && menu?.rename && !menu.uncertain) {
+        if (menu.projectEditor)
+            void invokeAssistantProjectMenu(menu, "rename-save", undefined, sidebarRenameInput().value);
+        else if (!menu.project)
+            void invokeSidebarRowMenu(menu, "act", "rename", sidebarRenameInput().value);
+    } });
     $("assistant-native-sidebar-rename-cancel").addEventListener("click", event => { const menu = assistantSidebarRowMenu; if (event.isTrusted && menu && !menu.busy && !menu.uncertain) {
-        menu.rename = false;
-        renderSidebarRowMenu(true);
+        if (menu.projectEditor)
+            void invokeAssistantProjectMenu(menu, "rename-cancel");
+        else if (!menu.project) {
+            menu.rename = false;
+            renderSidebarRowMenu(true);
+        }
     } });
     $("assistant-native-sidebar-menu").addEventListener("keydown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || event.isComposing || event.key !== "Escape" || !menu || menu.busy)
-        return; event.preventDefault(); event.stopPropagation(); if (menu.rename && !menu.uncertain) {
+        return; event.preventDefault(); event.stopPropagation(); if (menu.rename && !menu.uncertain && !menu.project) {
         menu.rename = false;
         renderSidebarRowMenu(true);
     }
     else
         void closeOrRecoverSidebarMenu(menu); });
-    document.addEventListener("pointerdown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || !menu || menu.busy || menu.uncertain || !(event.target instanceof Element) || event.target.closest("#assistant-native-sidebar-menu") || event.target.closest(".assistant-native-row-overflow") || event.target.closest("#assistant-native-project-home-overflow"))
+    document.addEventListener("pointerdown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || !menu || menu.busy || menu.uncertain || !(event.target instanceof Element) || event.target.closest("#assistant-native-sidebar-menu") || event.target.closest(".assistant-native-row-overflow") || event.target.closest("#assistant-native-project-home-overflow") || event.target.closest("#assistant-native-project-add-source"))
         return; void closeOrRecoverSidebarMenu(menu); });
     window.addEventListener("resize", placeSidebarRowMenu);
     $("assistant-native-account-text-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.editor) {
