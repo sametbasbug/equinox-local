@@ -104,6 +104,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
                 return Promise.resolve({ outcome: "refused", reason: "project-source-user-gesture" });
             return ipcRenderer.invoke("equinox-shell:assistant-project-sources", value);
         },
+        assistantHistoryCatalogueOpen: (value) => navigator.userActivation?.isActive ? ipcRenderer.invoke("equinox-shell:assistant-history-catalogue-open", value) : Promise.resolve({ outcome: "refused", reason: "sidebar-history-user-gesture" }),
         assistantSidebarLoadMore: (value) => navigator.userActivation?.isActive ? ipcRenderer.invoke("equinox-shell:assistant-sidebar-load-more", value) : Promise.resolve({ outcome: "refused", reason: "sidebar-history-user-gesture" }),
         assistantProjectCreate: (value) => {
             const operation = value && typeof value === "object" ? value.operation : undefined;

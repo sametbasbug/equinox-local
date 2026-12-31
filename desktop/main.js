@@ -17,6 +17,7 @@ import { createCompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
 import { openAssistantSession, restorableAssistantUrl } from "./assistant-session.js";
 import { createEmbeddedChat } from "./embedded-chat.js";
+import { readOffscreenAssistantHistory, retireOffscreenAssistantHistory } from "./assistant-history-catalogue.js";
 import { createAssistantAttachmentHandoff } from "./assistant-attachment-handoff.js";
 import { openAssistantAttachmentStaging, assistantAttachmentStagingDiagnostic } from "./assistant-attachment-staging.js";
 import { createAssistantAttachmentSession } from "./assistant-attachment-session.js";
@@ -75,6 +76,20 @@ let assistantBounds = null;
 let assistantProjectionActive = false;
 let assistantSelectionEpoch = 0;
 let assistantHumanActionId = null;
+let assistantHistoryCatalogue = null;
+function clearAssistantHistoryCatalogue() { assistantHistoryCatalogue = null; retireOffscreenAssistantHistory(); }
+function exactRecentRows(snapshot) {
+    const groups = snapshot.sidebar?.groups.filter(group => group.kind === "recent" && group.expanded === true);
+    if (groups?.length !== 1)
+        return null;
+    const rows = groups[0].items;
+    if (!rows.length || rows.length > 120 || rows.some(row => row.kind !== "chat" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(row.id) || !row.title) || new Set(rows.map(row => row.id)).size !== rows.length)
+        return null;
+    return rows.map(row => ({ id: row.id, title: row.title }));
+}
+function sameHistoryRows(a, b) {
+    return a.length === b.length && a.every((row, index) => row.id === b[index]?.id && row.title === b[index]?.title);
+}
 let assistantAttachmentStaging = null;
 const instructionFieldIds = ["instructions", "nickname", "occupation", "about"];
 const instructionFieldLabels = { instructions: "ChatGPT instructions", nickname: "Nickname", occupation: "Occupation", about: "More about you" };
@@ -182,8 +197,10 @@ function setAssistantProjectionActive(active) {
     if (assistantProjectionActive === active)
         return;
     assistantProjectionActive = active;
-    if (!active)
+    if (!active) {
         closeAccountSettingsView("projection");
+        clearAssistantHistoryCatalogue();
+    }
     ++assistantSelectionEpoch;
     embeddedChat?.setProjectedPresentation(active);
 }
@@ -952,6 +969,7 @@ function selectAssistantTab(id) {
     if (selectedAssistantTab !== id && (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null || Boolean(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.transcriptSession || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || (assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectCreate())))))
         return false;
     if (selectedAssistantTab !== id) {
+        clearAssistantHistoryCatalogue();
         closeAccountSettingsView("tab-switch");
         embeddedChat?.setProjectedPresentation(false);
         embeddedChat?.setBounds(null);
@@ -1037,16 +1055,21 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
             }
         } });
     view.contents.on("did-start-navigation", details => { if (details.isMainFrame) {
+        if (assistantHistoryCatalogue?.tabId === id)
+            clearAssistantHistoryCatalogue();
         const tab = assistantTabs.get(id);
         tab?.attachmentSession?.documentChanged();
         if (tab) {
+            tab.historyGeneration = (tab.historyGeneration ?? 0) + 1;
             delete tab.transcriptTerminal;
             delete tab.transcriptCopyDigest;
             if (tab.transcriptSession)
                 tab.transcriptSession.phase = "uncertain";
         }
     } });
-    view.contents.on("render-process-gone", () => { const tab = assistantTabs.get(id); tab?.attachmentSession?.documentChanged(); if (tab) {
+    view.contents.on("render-process-gone", () => { if (assistantHistoryCatalogue?.tabId === id)
+        clearAssistantHistoryCatalogue(); const tab = assistantTabs.get(id); tab?.attachmentSession?.documentChanged(); if (tab) {
+        tab.historyGeneration = (tab.historyGeneration ?? 0) + 1;
         delete tab.transcriptTerminal;
         delete tab.transcriptCopyDigest;
         if (tab.transcriptSession)
@@ -1064,6 +1087,7 @@ function removeAssistantTab(id) {
     const ids = [...assistantTabs.keys()], index = ids.indexOf(id);
     assistantTabs.delete(id);
     if (selectedAssistantTab === id) {
+        clearAssistantHistoryCatalogue();
         closeAccountSettingsView("tab-removed");
         ++assistantSelectionEpoch;
         selectedAssistantTab = null;
@@ -1088,6 +1112,7 @@ function removeAssistantTab(id) {
     persistAssistantTabs();
 }
 function disposeAssistantTabs() {
+    clearAssistantHistoryCatalogue();
     closeAccountSettingsView("dispose");
     assistantBounds = null;
     assistantProjectionActive = false;
@@ -1522,11 +1547,21 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
     }
     if (!readinessOnly && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && snapshot.status === "ready" && snapshot.token && snapshot.route) {
         tab.readyEvidence = { token: snapshot.token, route: snapshot.route, lastUserId: snapshot.messages.findLast(message => message.role === "user")?.id ?? null, working: snapshot.working,
-            conversationIds: snapshot.conversations.map(row => row.id), historyAvailable: snapshot.sidebar?.pagination?.state === "available", ...(snapshot.sidebar?.projectCreateAvailable ? { projectCreateAvailable: true } : {}), ...(snapshot.sidebar?.projectPage?.sourceCatalogue?.menuAvailable ? { projectSource: { id: snapshot.sidebar.projectPage.id, title: snapshot.sidebar.projectPage.title } } : {}), ...(snapshot.sidebar ? { projects: [...snapshot.sidebar.groups.flatMap(group => [...group.items.flatMap(item => item.kind === "project" && item.actionable !== false ? [{ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}), ...(item.projectMenuOwner ? { projectMenuOwner: true } : {}) }] : []), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? [{ id: "group:" + group.id, title: group.label, expanded: group.expanded }] : [])]), ...(snapshot.sidebar.projectPage?.tabs?.map(tab => ({ id: tab.id, title: tab.label, expanded: tab.selected })) ?? [])] } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
+            conversationIds: snapshot.conversations.map(row => row.id), ...(exactRecentRows(snapshot) ? { recentRows: exactRecentRows(snapshot) } : {}), historyAvailable: snapshot.sidebar?.pagination?.state === "available", ...(snapshot.sidebar?.projectCreateAvailable ? { projectCreateAvailable: true } : {}), ...(snapshot.sidebar?.projectPage?.sourceCatalogue?.menuAvailable ? { projectSource: { id: snapshot.sidebar.projectPage.id, title: snapshot.sidebar.projectPage.title } } : {}), ...(snapshot.sidebar ? { projects: [...snapshot.sidebar.groups.flatMap(group => [...group.items.flatMap(item => item.kind === "project" && item.actionable !== false ? [{ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}), ...(item.projectMenuOwner ? { projectMenuOwner: true } : {}) }] : []), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? [{ id: "group:" + group.id, title: group.label, expanded: group.expanded }] : [])]), ...(snapshot.sidebar.projectPage?.tabs?.map(tab => ({ id: tab.id, title: tab.label, expanded: tab.selected })) ?? [])] } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
     }
     else if (!readinessOnly)
         delete tab.readyEvidence;
-    return { tabId: id, snapshot: tab.actionUncertain ? { ...presentation, status: "provider", reason: "action_uncertain", canSend: false, canStop: false, token: null } : tab.transcriptSession ? { ...presentation, transcriptAction: { ...tab.transcriptSession }, canSend: false, canStop: false, token: null } : presentation };
+    let historyCatalogue;
+    if (assistantHistoryCatalogue?.tabId === id && !readinessOnly) {
+        const state = assistantHistoryCatalogue, rows = exactRecentRows(snapshot);
+        if (snapshot.status === "ready" && snapshot.token && snapshot.route === state.route && epoch === state.epoch && (tab.historyGeneration ?? 0) === state.generation && rows && sameHistoryRows(rows, state.prefix) && !state.rows.slice(state.prefix.length).some(row => snapshot.conversations.some(primary => primary.id === row.id)) && !tab.actionUncertain && !tab.providerDraftPresent && !snapshot.working && !tab.attachmentSession?.hasState() && !tab.transcriptSession) {
+            historyCatalogue = { token: state.token, rows: state.rows.slice(state.prefix.length), state: state.state };
+        }
+        else if (snapshot.status !== "loading")
+            clearAssistantHistoryCatalogue();
+    }
+    const withCatalogue = historyCatalogue ? { ...presentation, historyCatalogue } : presentation;
+    return { tabId: id, snapshot: tab.actionUncertain ? { ...presentation, status: "provider", reason: "action_uncertain", canSend: false, canStop: false, token: null } : tab.transcriptSession ? { ...presentation, transcriptAction: { ...tab.transcriptSession }, canSend: false, canStop: false, token: null } : withCatalogue };
 });
 function parseAssistantProviderAction(value) {
     if (!value || typeof value !== "object" || Array.isArray(value))
@@ -1566,6 +1601,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
     if (assistantHumanActionId)
         return refuse("composer_busy");
     // Shared with continuation/Brain insertions but independent of all other tabs.
+    clearAssistantHistoryCatalogue();
     view.assistantProvider.retireProjectMenuTerminal();
     view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
@@ -1630,6 +1666,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project", async (event, value) =
         return refuse("sidebar-project-stale");
     view.assistantProvider.retireProjectMenuTerminal();
     view.assistantProvider.retireProjectCreateTerminal();
+    clearAssistantHistoryCatalogue();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1682,6 +1719,7 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
         return refuse("project-menu-stale");
     if (operation !== "recover")
         view.assistantProvider.retireProjectCreateTerminal();
+    clearAssistantHistoryCatalogue();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1746,6 +1784,7 @@ ipcMain.handle("equinox-shell:assistant-project-sources", async (event, value) =
     const source = tab.projectSources;
     if (!source)
         return refuse("project-source-unavailable");
+    clearAssistantHistoryCatalogue();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1805,6 +1844,7 @@ ipcMain.handle("equinox-shell:assistant-project-create", async (event, value) =>
         return refuse("project-create-stale");
     if (operation !== "recover")
         view.assistantProvider.retireProjectMenuTerminal();
+    clearAssistantHistoryCatalogue();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1836,9 +1876,10 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more", async (event, value)
         return refuse("sidebar-history-unavailable");
     const { tabId, route, token } = value;
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
+    const generation = tab?.historyGeneration ?? 0;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
-        id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !(tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) && !tab.projectSources?.isOpen() && !tab.transcriptSession &&
+        id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && (tab.historyGeneration ?? 0) === generation && view && embeddedChat === view &&
+        !tab.worker && !tab.actionUncertain && !tab.providerDraftPresent && !tab.working && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !(tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) && !tab.projectSources?.isOpen() && !tab.transcriptSession &&
         !accountSettingsView?.textEditor && !accountSettingsView?.privacyConfirmation && !accountSettingsView?.shortcutEditor && !accountSettingsView?.pluginToolConfirmation &&
         !view.assistantProvider.hasNativeMenu() && assistantBounds === null && !view.isProviderPresented() &&
         typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
@@ -1846,7 +1887,9 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more", async (event, value)
         tab.providerDraftPresent || tab.working || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("sidebar-history-stale");
     const prior = tab.readyEvidence;
-    if (prior?.token !== token || prior.route !== route || prior.working || !prior.historyAvailable)
+    const cached = assistantHistoryCatalogue;
+    const existing = cached?.tabId === id && cached.epoch === epoch && cached.generation === generation && cached.route === route && prior?.recentRows && sameHistoryRows(prior.recentRows, cached.prefix) ? cached : null;
+    if (prior?.token !== token || prior.route !== route || prior.working || !prior.recentRows || !(existing ? existing.state === "available" : prior.historyAvailable))
         return refuse("sidebar-history-stale");
     view.assistantProvider.retireProjectMenuTerminal();
     view.assistantProvider.retireProjectCreateTerminal();
@@ -1859,7 +1902,73 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more", async (event, value)
             // A scroll is read-only history discovery. An uncertain receipt does
             // not quarantine the conversation itself: the next fresh snapshot
             // can truthfully project newly loaded rows, but no scroll is replayed.
-            return view.assistantProvider.sidebarLoadMore(route, token, compatible).catch(() => ({ outcome: "uncertain", reason: "sidebar-history-unconfirmed" }));
+            let primary = { outcome: "refused", reason: "sidebar-history-render-unavailable" };
+            if (!existing) {
+                primary = await view.assistantProvider.sidebarLoadMore(route, token, compatible).catch(() => ({ outcome: "uncertain", reason: "sidebar-history-unconfirmed" }));
+                if (primary.outcome !== "refused" || primary.reason !== "sidebar-history-render-unavailable" || !compatible())
+                    return primary;
+            }
+            // Re-observe primary after its read-only attempt. Do not cross an auth,
+            // approval, draft or account/history change even in the same partition.
+            const fresh = await view.assistantProvider.snapshot();
+            const prefix = exactRecentRows(fresh);
+            if (!compatible() || fresh.status !== "ready" || fresh.route !== route || fresh.working || !prefix || !sameHistoryRows(prefix, prior.recentRows))
+                return primary;
+            const requested = existing?.rows ?? prefix;
+            const result = await readOffscreenAssistantHistory(view.contents.session, requested, compatible);
+            if (!compatible())
+                return primary;
+            const after = await view.assistantProvider.snapshot();
+            const afterRows = exactRecentRows(after);
+            if (!compatible() || after.status !== "ready" || after.route !== route || after.working || !afterRows || !sameHistoryRows(afterRows, prefix)) {
+                clearAssistantHistoryCatalogue();
+                return primary;
+            }
+            if (!result || result.rows.length <= requested.length || !sameHistoryRows(result.rows.slice(0, requested.length), requested) || result.rows.slice(prefix.length).some(row => after.conversations.some(primary => primary.id === row.id))) {
+                if (existing && assistantHistoryCatalogue === existing)
+                    existing.state = "unavailable";
+                retireOffscreenAssistantHistory();
+                return primary;
+            }
+            assistantHistoryCatalogue = { tabId: id, epoch, generation, route, token: randomUUID(), prefix, rows: result.rows, state: result.state };
+            return { outcome: "confirmed" };
+        }, refuse("composer_busy"));
+    }
+    finally {
+        if (assistantHumanActionId === id)
+            assistantHumanActionId = null;
+    }
+});
+ipcMain.handle("equinox-shell:assistant-history-catalogue-open", async (event, value) => {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 5)
+        return refuse("sidebar-history-catalogue-stale");
+    const { tabId, route, token, catalogueToken, id: target } = value, id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch;
+    const tab = id ? assistantTabs.get(id) : null, owner = assistantHistoryCatalogue;
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
+        !tab.worker && !tab.actionUncertain && !tab.providerDraftPresent && !tab.nativeDraftPresent && !tab.working && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !view.assistantProvider.hasNativeMenu() && !tab.projectSources?.isOpen() && !tab.transcriptSession &&
+        !accountSettingsView?.textEditor && !accountSettingsView?.privacyConfirmation && !accountSettingsView?.shortcutEditor && !accountSettingsView?.pluginToolConfirmation && assistantBounds === null && !view.isProviderPresented());
+    const prior = tab?.readyEvidence;
+    if (!compatible() || !id || !tab || !view || assistantHumanActionId || !owner || owner.tabId !== id || owner.epoch !== epoch || owner.generation !== (tab.historyGeneration ?? 0) || owner.route !== route || owner.token !== catalogueToken ||
+        typeof route !== "string" || typeof token !== "string" || typeof target !== "string" || restorableAssistantUrl(view.contents.getURL()) !== route || prior?.token !== token || prior.route !== route || !prior.recentRows || !sameHistoryRows(prior.recentRows, owner.prefix) ||
+        !owner.rows.slice(owner.prefix.length).some(row => row.id === target) || prior.conversationIds.includes(target))
+        return refuse("sidebar-history-catalogue-stale");
+    assistantHumanActionId = id;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!compatible() || assistantHistoryCatalogue !== owner || tab.readyEvidence !== prior || restorableAssistantUrl(view.contents.getURL()) !== route)
+                return refuse("sidebar-history-catalogue-stale");
+            // Consume the separate catalogue before dispatch. Exact fresh primary
+            // owner and destination are re-proved in the adapter's fixed world.
+            clearAssistantHistoryCatalogue();
+            delete tab.readyEvidence;
+            const result = await view.assistantProvider.openHistoryCatalogue(route, token, owner.prefix, target, compatible).catch(() => ({ outcome: "uncertain", reason: "sidebar-history-catalogue-navigation-unconfirmed" }));
+            if (assistantTabs.get(id) === tab) {
+                if (result.outcome === "uncertain")
+                    tab.actionUncertain = true;
+                tab.actionReview = { token, kind: "open", route, prior, outcome: result.outcome, targetRoute: "https://chatgpt.com" + target };
+            }
+            return result;
         }, refuse("composer_busy"));
     }
     finally {
@@ -1899,6 +2008,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
         return refuse("selection_changed");
     view.assistantProvider.retireProjectMenuTerminal();
     view.assistantProvider.retireProjectCreateTerminal();
+    clearAssistantHistoryCatalogue();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1973,6 +2083,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
         return refuse("sidebar-unavailable");
     view.assistantProvider.retireProjectMenuTerminal();
     view.assistantProvider.retireProjectCreateTerminal();
+    clearAssistantHistoryCatalogue();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2071,6 +2182,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
     let closeUnchangedWorkspace = false;
     view.assistantProvider.retireProjectMenuTerminal();
     view.assistantProvider.retireProjectCreateTerminal();
+    clearAssistantHistoryCatalogue();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2283,6 +2395,7 @@ ipcMain.handle("equinox-shell:assistant-attachment", async (event, value) => {
         return refuse("attachment-unavailable");
     view.assistantProvider.retireProjectMenuTerminal();
     view.assistantProvider.retireProjectCreateTerminal();
+    clearAssistantHistoryCatalogue();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2651,6 +2764,7 @@ ipcMain.handle("equinox-shell:assistant-sign-in", async (event, value) => {
         return false;
     view.assistantProvider.retireProjectMenuTerminal();
     view.assistantProvider.retireProjectCreateTerminal();
+    clearAssistantHistoryCatalogue();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2738,6 +2852,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-reconcile", async (event, v
         return unresolved;
     view.assistantProvider.retireProjectMenuTerminal();
     view.assistantProvider.retireProjectCreateTerminal();
+    clearAssistantHistoryCatalogue();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {

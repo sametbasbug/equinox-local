@@ -1911,6 +1911,23 @@ function providerOperation(input) {
     // Dedicated read-only catalogue: no transcript, profile, model or
     // account settings payload. A canonical empty home and the exact existing
     // sidebar context gates must hold before projecting or admitting scroll.
+    if (input.historyCatalogueOpen) {
+        const request = input.historyCatalogueOpen, observation = base("provider", "sidebar-history-catalogue-open", originRoute);
+        const refuse = () => ({ observation, documentNonce: docNonce, receipt: { outcome: "refused", reason: "sidebar-history-catalogue-stale" } });
+        if (input.expectedRoute !== originRoute || request.document !== docNonce || !input.expiresAt || Date.now() >= input.expiresAt || !request.baseline.length)
+            return refuse();
+        const sidebar = sidebarContext(), projection = sidebar ? sidebarProjection(sidebar) : null;
+        const groups = projection?.sidebar.groups.filter(group => group.kind === "recent" && group.expanded === true);
+        const rows = groups?.length === 1 ? groups[0].items : [];
+        const target = routeOf("https://chatgpt.com" + request.id);
+        if (!target || target === originRoute || target !== "https://chatgpt.com" + request.id || rows.length !== request.baseline.length || rows.some((row, index) => row.kind !== "chat" || row.id !== request.baseline[index]?.id || row.title !== request.baseline[index]?.title))
+            return refuse();
+        // The main process holds the separate exact offscreen catalogue token.
+        // This fixed primary document gate only navigates; no row mutation or
+        // unknown provider control is invoked.
+        location.assign(target);
+        return { observation, documentNonce: docNonce, stage: "clicked" };
+    }
     if (input.historyCatalogueOnly) {
         const result = (historyCatalogue) => ({ observation: base("provider", "sidebar-history-catalogue", originRoute), documentNonce: docNonce, ...(historyCatalogue ? { historyCatalogue } : {}) });
         if (originRoute !== "https://chatgpt.com/" || input.expectedRoute !== originRoute || !input.expiresAt || Date.now() >= input.expiresAt)
@@ -4910,7 +4927,7 @@ export function createAssistantProviderAdapter(contents) {
         const generation = runnerGeneration;
         // Never install a replacement world to perform an already admitted
         // mutation. A missing old document/runner is an uncertain/refused action.
-        const nativeMutation = Boolean(input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation) ||
+        const nativeMutation = Boolean(input.historyCatalogueOpen || input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation) ||
             input.nativeAttachment && ["remove", "insert", "click"].includes(input.nativeAttachment.operation) ||
             input.projectCreate && ["open", "prepare-save", "submit", "cancel"].includes(input.projectCreate.operation) || input.sidebarProject && ["toggle", "select-tab", "open-menu", "choose-home", "choose-rename", "choose-pin", "choose-unpin", "rename-save", "rename-cancel", "close-menu"].includes(input.sidebarProject.operation) || input.sidebarHistory && ["scroll", "notify"].includes(input.sidebarHistory.operation));
         if ((input.action || nativeMutation) && !installed)
@@ -5187,6 +5204,37 @@ export function createAssistantProviderAdapter(contents) {
                 await delay(80);
             }
             return { outcome: "uncertain", reason: request.kind === "send" ? "send-unconfirmed" : request.kind === "stop" ? "stop-unconfirmed" : request.kind === "remove-tool" ? "tool-remove-unconfirmed" : "navigation-unconfirmed" };
+        }
+        finally {
+            busy = false;
+            admitted = null;
+            cached = null;
+        }
+    }
+    async function openHistoryCatalogue(route, token, baseline, id, stillSelected) {
+        const previous = admitted, start = epoch, target = "https://chatgpt.com" + id;
+        const same = () => alive() && stillSelected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
+        if (!previous || previous.token !== token || previous.route !== route || busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !same() || canonicalRoute(target) !== target || target === route)
+            return { outcome: "refused", reason: "sidebar-history-catalogue-stale" };
+        busy = true;
+        projectionRevision++;
+        admitted = null;
+        cached = null;
+        capture = null;
+        try {
+            const receipt = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Date.now() + WAIT_MS, historyCatalogueOpen: { document: previous.documentNonce, baseline, id } });
+            if (receipt?.receipt?.outcome === "refused")
+                return receipt.receipt;
+            // A navigation can consume the old world before its response returns.
+            // Readiness must positively prove the new exact destination/document.
+            const deadline = Date.now() + 5000;
+            while (alive() && stillSelected() && Date.now() < deadline) {
+                const check = await evaluate({ nonce: randomUUID(), readinessOnly: true });
+                if (check?.navigationProof?.route === target && check.navigationProof.document !== previous.documentNonce && canonicalRoute(contents.getURL()) === target)
+                    return { outcome: "confirmed" };
+                await delay(100);
+            }
+            return { outcome: "uncertain", reason: "sidebar-history-catalogue-navigation-unconfirmed" };
         }
         finally {
             busy = false;
@@ -6369,5 +6417,5 @@ export function createAssistantProviderAdapter(contents) {
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
-    return { snapshot, readHistoryCatalogue, act, nativeMenu, sidebarProject, sidebarProjectMenu, projectCreate, sidebarLoadMore, hasProjectCreate: () => Boolean(projectCreateSession), observeProjectCreate: () => projectCreateSession ? { route: projectCreateSession.route, pending: projectCreateSession.phase !== "editing" } : null, observeProjectCreateTerminal: () => projectCreateTerminal ? { route: projectCreateTerminal.route, originRoute: projectCreateTerminal.originRoute } : null, retireProjectCreateTerminal: () => { projectCreateTerminal = null; }, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, observeProjectMenuTerminal: () => projectMenuTerminal ? { id: projectMenuTerminal.id, originRoute: projectMenuTerminal.originRoute, route: projectMenuTerminal.route } : null, retireProjectMenuTerminal: () => { projectMenuTerminal = null; }, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
+    return { snapshot, openHistoryCatalogue, readHistoryCatalogue, act, nativeMenu, sidebarProject, sidebarProjectMenu, projectCreate, sidebarLoadMore, hasProjectCreate: () => Boolean(projectCreateSession), observeProjectCreate: () => projectCreateSession ? { route: projectCreateSession.route, pending: projectCreateSession.phase !== "editing" } : null, observeProjectCreateTerminal: () => projectCreateTerminal ? { route: projectCreateTerminal.route, originRoute: projectCreateTerminal.originRoute } : null, retireProjectCreateTerminal: () => { projectCreateTerminal = null; }, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, observeProjectMenuTerminal: () => projectMenuTerminal ? { id: projectMenuTerminal.id, originRoute: projectMenuTerminal.originRoute, route: projectMenuTerminal.route } : null, retireProjectMenuTerminal: () => { projectMenuTerminal = null; }, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
 }

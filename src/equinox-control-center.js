@@ -1901,6 +1901,51 @@ async function openSidebarRowMenu(id, anchor) {
 }
 let assistantHistoryLoad = null;
 let assistantHistoryNotice = null;
+function verifiedHistoryCatalogue(snapshot) {
+    const catalogue = snapshot?.historyCatalogue, groups = snapshot?.sidebar?.groups.filter(group => group.kind === "recent" && group.expanded === true);
+    if (!catalogue || !catalogue.token || catalogue.token.length > 256 || !Array.isArray(catalogue.rows) || !catalogue.rows.length || catalogue.rows.length > 120 ||
+        !["available", "at-end", "limit", "unavailable"].includes(catalogue.state) || groups?.length !== 1)
+        return null;
+    const primary = new Set(snapshot.conversations.map(row => row.id)), seen = new Set();
+    for (const row of catalogue.rows) {
+        if (!row || typeof row.id !== "string" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(row.id) || typeof row.title !== "string" || !row.title || row.title.length > 300 || /[\u0000-\u001f\u007f]/u.test(row.title) || primary.has(row.id) || seen.has(row.id))
+            return null;
+        seen.add(row.id);
+    }
+    return catalogue;
+}
+async function openAssistantHistoryCatalogue(id) {
+    const current = assistantPresentationSnapshot, snapshot = current?.snapshot, catalogue = verifiedHistoryCatalogue(snapshot), bridge = window.equinoxShell;
+    if (!current || !snapshot?.route || !snapshot.token || !assistantReadySnapshot(snapshot) || !catalogue?.rows.some(row => row.id === id) || !bridge?.assistantHistoryCatalogueOpen ||
+        !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantMenuState || assistantUncertain.has(current.tabId) || snapshot.working || currentAssistantDraft().trim() ||
+        assistantExternalDraftTabs.has(current.tabId) || assistantAuxiliaryBlocksTab(current.tabId) || projectOperationBlocked(current.tabId) || attachmentBlocksTab(current.tabId))
+        return;
+    const pending = { tabId: current.tabId, key: currentAssistantDraftKey(), kind: "open", actionToken: snapshot.token };
+    saveAssistantDraft();
+    assistantNativeAction = pending;
+    assistantNativeNotice = "";
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    renderAssistantPresentation();
+    let outcome = "uncertain";
+    try {
+        const receipt = await bridge.assistantHistoryCatalogueOpen({ tabId: current.tabId, route: snapshot.route, token: snapshot.token, catalogueToken: catalogue.token, id });
+        if (receipt?.outcome === "confirmed" || receipt?.outcome === "refused")
+            outcome = receipt.outcome;
+    }
+    catch { /* No retry after a lost navigation reply. */ }
+    finally {
+        if (outcome === "uncertain")
+            assistantUncertain.set(current.tabId, pending);
+        if (outcome === "refused" && assistantSelectedTab === current.tabId)
+            assistantNativeNotice = "The action was not submitted. Review your conversation and try again.";
+        if (outcome === "confirmed" && assistantSelectedTab === current.tabId)
+            closeCompactAssistantSidebar();
+        assistantNativeAction = null;
+        invalidateAssistantPresentation(false);
+        syncEmbeddedChatLayout();
+    }
+}
 function recentSidebarIds(snapshot) {
     const groups = snapshot?.sidebar?.groups.filter(group => group.id === "recent" && group.kind === "recent");
     if (groups?.length !== 1 || groups[0]?.expanded !== true)
@@ -1908,13 +1953,13 @@ function recentSidebarIds(snapshot) {
     const rows = groups[0].items;
     if (!rows.length || rows.some(row => row.kind !== "chat" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(row.id)))
         return null;
-    const ids = rows.map(row => row.id);
+    const ids = [...rows.map(row => row.id), ...(verifiedHistoryCatalogue(snapshot)?.rows.map(row => row.id) ?? [])];
     return new Set(ids).size === ids.length ? ids : null;
 }
 function canLoadAssistantHistory() {
     const current = assistantPresentationSnapshot, snapshot = current?.snapshot;
     return !!window.equinoxShell?.assistantSidebarLoadMore && !!current && current.tabId === assistantSelectedTab && assistantReadySnapshot(snapshot) &&
-        !!snapshot?.route && !!snapshot.token && snapshot.sidebar?.pagination?.state === "available" && !!recentSidebarIds(snapshot) && !snapshot.working && assistantPresentationEligible() &&
+        !!snapshot?.route && !!snapshot.token && (verifiedHistoryCatalogue(snapshot)?.state ?? snapshot.sidebar?.pagination?.state) === "available" && !!recentSidebarIds(snapshot) && !snapshot.working && assistantPresentationEligible() &&
         !assistantHistoryLoad && !assistantNativeAction && !assistantMenuState && !assistantProviderOpen && !assistantReconcileBusy && !assistantUncertain.has(current.tabId) &&
         !assistantExternalDraftTabs.has(current.tabId) && !attachmentBlocksTab(current.tabId) && !projectOperationBlocked(current.tabId) && !assistantAuxiliaryBlocksTab(current.tabId) &&
         !$("assistant-native-search").value.trim();
@@ -2167,7 +2212,8 @@ function renderAssistantSidebar(snapshot) {
             continue;
         const available = group.items.filter(item => item && typeof item.title === "string" && typeof item.id === "string" &&
             (visibleChat(item) || item.kind === "project" && item.children?.some(visibleChat)));
-        if (!available.length && (search || !snapshot?.sidebar))
+        const catalogueMatches = group.kind === "recent" && verifiedHistoryCatalogue(snapshot)?.rows.some(item => !search || item.title.toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US").includes(search));
+        if (!available.length && !catalogueMatches && (search || !snapshot?.sidebar))
             continue;
         const groupKey = "section:" + group.id;
         let heading = old.get(groupKey);
@@ -2296,8 +2342,36 @@ function renderAssistantSidebar(snapshot) {
             else if (item.kind === "chat")
                 rowButton(item, groupKey + ":chat:" + item.id, 0);
         }
+        if (group.kind === "recent" && group.expanded === true)
+            for (const item of verifiedHistoryCatalogue(snapshot)?.rows ?? []) {
+                if (search && !item.title.toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US").includes(search))
+                    continue;
+                const key = groupKey + ":catalogue:" + item.id;
+                let row = old.get(key);
+                if (!row) {
+                    row = document.createElement("div");
+                    row.dataset.listKey = key;
+                    row.className = "assistant-native-chat-row";
+                    const button = document.createElement("button");
+                    button.type = "button";
+                    button.className = "assistant-native-conversation";
+                    button.append(document.createElement("span"));
+                    button.addEventListener("click", event => { if (event.isTrusted && !button.disabled && button.dataset.conversationId)
+                        void openAssistantHistoryCatalogue(button.dataset.conversationId); });
+                    row.append(button);
+                }
+                const button = row.querySelector("button");
+                button.dataset.conversationId = item.id;
+                button.querySelector("span").textContent = item.title;
+                button.title = item.title;
+                button.setAttribute("aria-label", item.title);
+                button.disabled = locked || !verifiedHistoryCatalogue(current)?.rows.some(candidate => candidate.id === item.id && candidate.title === item.title) || !window.equinoxShell?.assistantHistoryCatalogueOpen;
+                // No overflow: additional rows are not a physical primary owner.
+                place(row, key);
+                shownRows++;
+            }
     }
-    const pagination = snapshot?.sidebar?.pagination?.state;
+    const pagination = verifiedHistoryCatalogue(snapshot)?.state ?? snapshot?.sidebar?.pagination?.state;
     if (!search && pagination === "available" && window.equinoxShell?.assistantSidebarLoadMore) {
         const key = "history:load-more";
         let button = old.get(key);
@@ -2315,7 +2389,7 @@ function renderAssistantSidebar(snapshot) {
         button.disabled = !canLoadAssistantHistory();
         place(button, key);
     }
-    else if (!search && (pagination === "at-end" || pagination === "limit")) {
+    else if (!search && (pagination === "at-end" || pagination === "limit" || pagination === "unavailable")) {
         const key = "history:pagination-note";
         let footer = old.get(key);
         if (!footer) {
@@ -2323,7 +2397,7 @@ function renderAssistantSidebar(snapshot) {
             footer.dataset.listKey = key;
             footer.className = "assistant-native-sidebar-empty";
         }
-        footer.textContent = localizeUiText(pagination === "at-end" ? (/^history-wake events=\d{1,3}\/0 notify=1 frame=0 observer=0\/0 /u.test(historyWake) ? "The hidden conversation view could not load more. Use Search all chats." : "No more conversations are currently available in this view.") : "The displayed history limit has been reached. Use Search all chats to find earlier conversations.");
+        footer.textContent = localizeUiText(pagination === "unavailable" ? "The hidden conversation view could not load more. Use Search all chats." : pagination === "at-end" ? (/^history-wake events=\d{1,3}\/0 notify=1 frame=0 observer=0\/0 /u.test(historyWake) ? "The hidden conversation view could not load more. Use Search all chats." : "No more conversations are currently available in this view.") : "The displayed history limit has been reached. Use Search all chats to find earlier conversations.");
         place(footer, key);
     }
     for (const [key, node] of old)
