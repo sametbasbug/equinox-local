@@ -86,6 +86,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
                 return Promise.resolve({ outcome: "refused", reason: "sidebar-user-gesture" });
             return ipcRenderer.invoke("equinox-shell:assistant-sidebar-action", value);
         },
+        assistantSidebarProject: (value) => navigator.userActivation?.isActive ? ipcRenderer.invoke("equinox-shell:assistant-sidebar-project", value) : Promise.resolve({ outcome: "refused", reason: "sidebar-project-user-gesture" }),
         assistantAttachment: (value) => {
             // A file chooser/upload/removal/send must originate in a real local UI
             // gesture; acknowledgement only retires an already confirmed receipt.

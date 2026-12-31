@@ -64,13 +64,14 @@ let backgroundLaunch = process.argv.includes("--startup");
 let revealOnFirstLoad = !backgroundLaunch;
 let window: BrowserWindow | null = null;
 type AssistantView=ReturnType<typeof createEmbeddedChat>;
-type AssistantReadyEvidence={token:string;route:string;lastUserId:string|null;working:boolean;conversationIds:string[];toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean};
+type AssistantReadyEvidence={token:string;route:string;lastUserId:string|null;working:boolean;conversationIds:string[];projects?:Array<{id:string;title:string;expanded?:boolean}>;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean};
 type AssistantActionReview={token:string;kind:AssistantProviderAction["kind"];route:string;prior:AssistantReadyEvidence|null;
   outcome:AssistantProviderReceipt["outcome"];textHash?:string;targetRoute?:string};
 type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"tool-removed"|"refused"|"unresolved"};
+type AssistantSidebarProjectReview={id:string;title:string;route:string;operation:"expand"|"collapse"|"open"};
 type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
 type AssistantTab={id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;saved?:SavedAssistantTab;
-  readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>};
+  readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;sidebarProjectReview?:AssistantSidebarProjectReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>};
 let embeddedChat: AssistantView | null = null;
 const assistantTabs=new Map<string,AssistantTab>();
 let selectedAssistantTab:string|null=null;
@@ -1172,9 +1173,17 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
   // No provider draft or prompt text is retained by the shell for review.
   if(snapshot.reason==="provider-draft"||snapshot.eligibilityReason==="provider-draft-text"||snapshot.eligibilityReason==="provider-attachment")tab.providerDraftPresent=true;
   else if(snapshot.status==="ready")delete tab.providerDraftPresent;
+  const projectReview=tab.sidebarProjectReview;
+  if(projectReview&&!readinessOnly&&snapshot.status==="ready"&&snapshot.route&&snapshot.sidebar){
+    const project=snapshot.sidebar.groups.flatMap(group=>group.items).find(item=>item.kind==="project"&&item.id===projectReview.id);
+    const proved=projectReview.operation==="open"?snapshot.sidebar.projectPage?.id===projectReview.id&&
+      snapshot.sidebar.projectPage.title===projectReview.title&&/^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(snapshot.route):
+      snapshot.route===projectReview.route&&project?.kind==="project"&&project.title===projectReview.title&&project.expanded===(projectReview.operation==="expand");
+    if(proved){delete tab.sidebarProjectReview;tab.actionUncertain=false;}
+  }
   if(!readinessOnly&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&snapshot.status==="ready"&&snapshot.token&&snapshot.route){
     tab.readyEvidence={token:snapshot.token,route:snapshot.route,lastUserId:snapshot.messages.findLast(message=>message.role==="user")?.id??null,working:snapshot.working,
-      conversationIds:snapshot.conversations.map(row=>row.id),...(snapshot.toolRemovable===true&&snapshot.toolMode?{toolMode:snapshot.toolMode,toolRemovable:true}:{})};
+      conversationIds:snapshot.conversations.map(row=>row.id),...(snapshot.sidebar?{projects:snapshot.sidebar.groups.flatMap(group=>group.items).filter(item=>item.kind==="project").map(item=>({id:item.id,title:item.title,...(item.expanded!==undefined?{expanded:item.expanded}:{})}))}:{}),...(snapshot.toolRemovable===true&&snapshot.toolMode?{toolMode:snapshot.toolMode,toolRemovable:true}:{})};
   }else if(!readinessOnly)delete tab.readyEvidence;
   return {tabId:id,snapshot:tab.actionUncertain?{...presentation,status:"provider",reason:"action_uncertain",canSend:false,canStop:false,token:null}:presentation};
 });
@@ -1227,6 +1236,36 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async(event,value:unk
       return result;
     },refuse("composer_busy"));
   }finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
+});
+// Explicit native project disclosure or genuine Project home action. A
+// project identifier is an opaque observed sidebar row, never a guessed URL.
+ipcMain.handle("equinox-shell:assistant-sidebar-project",async(event,value:unknown):Promise<AssistantProviderReceipt>=>{
+  const refuse=(reason:string):AssistantProviderReceipt=>({outcome:"refused",reason});
+  if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==5)return refuse("sidebar-project-unavailable");
+  const {tabId,route,token,id:projectId,operation}=value as Record<string,unknown>;
+  const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
+  const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
+    id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
+    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&assistantBounds===null&&!view.isProviderPresented());
+  if(!compatible()||!id||!tab||!view||typeof route!=="string"||restorableAssistantUrl(route)!==route||
+    restorableAssistantUrl(view.contents.getURL())!==route||typeof token!=="string"||!token||token.length>256||
+    typeof projectId!=="string"||!/^project:g-p-[a-f0-9]{32}$/u.test(projectId)||
+    (operation!=="expand"&&operation!=="collapse"&&operation!=="open")||tab.providerDraftPresent||operation==="open"&&tab.nativeDraftPresent||
+    assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation)return refuse("sidebar-project-stale");
+  const prior=tab.readyEvidence,project=prior?.projects?.find(row=>row.id===projectId);
+  if(prior?.token!==token||prior.route!==route||prior.working||!project||typeof project.expanded!=="boolean")return refuse("sidebar-project-stale");
+  assistantHumanActionId=id;
+  try{return await view.workerContinuity.withProviderMutation(async()=>{
+    if(!compatible()||restorableAssistantUrl(view.contents.getURL())!==route)return refuse("sidebar-project-stale");
+    delete tab.readyEvidence;delete tab.actionReview;delete tab.terminalReview;
+    const result=await view.assistantProvider.sidebarProject(route,token,projectId,operation,compatible)
+      .catch(():AssistantProviderReceipt=>({outcome:"uncertain",reason:"sidebar-project-unconfirmed"}));
+    if(assistantTabs.get(id)===tab&&result.outcome==="uncertain"){
+      tab.actionUncertain=true;tab.sidebarProjectReview={id:projectId,title:project.title,route,operation};
+    }
+    return result;
+  },refuse("composer_busy"));}
+  finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });
 // Only the trusted local Assistant can open or act on an app-owned menu.
 // The adapter projects bounded, visible provider options and admits exact
