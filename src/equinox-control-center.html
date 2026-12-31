@@ -1596,6 +1596,18 @@
         <p id="assistant-native-history-empty" class="assistant-native-menu-status" role="status" hidden>No matching chats.</p>
         <p id="assistant-native-account-empty" class="assistant-native-account-empty" hidden>Choose a category to view its settings.</p>
         <p id="assistant-native-account-partial" class="assistant-native-account-empty" role="status" hidden>Some settings in this section are not available in Assistant yet.</p>
+        <section id="assistant-native-account-text-editor" class="assistant-native-account-text-editor" aria-labelledby="assistant-native-account-category-title" hidden>
+          <p>Tell ChatGPT what it should keep in mind when responding. Changes apply to your connected account.</p>
+          <label class="field" for="assistant-native-account-text-value"><span>Custom Instructions</span>
+            <textarea id="assistant-native-account-text-value" rows="8" spellcheck="true" autocomplete="off"></textarea>
+          </label>
+          <p id="assistant-native-account-text-clear-note" role="status" hidden>Clearing this setting is not available in Assistant yet.</p>
+          <div class="assistant-native-account-text-actions">
+            <span id="assistant-native-account-text-count" class="assistant-native-account-text-count" aria-live="polite"></span>
+            <button id="assistant-native-account-text-cancel" class="button secondary" type="button">Cancel</button>
+            <button id="assistant-native-account-text-save" class="button primary" type="button">Save</button>
+          </div>
+        </section>
         <div id="assistant-native-menu-items" class="assistant-native-menu-items" role="menu" aria-labelledby="assistant-native-menu-title"></div>
       </div>
     </div>

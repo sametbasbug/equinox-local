@@ -1728,6 +1728,14 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-account-switch[aria-checked="true"] .assistant-native-switch-thumb {transform:translateX(14px);background:white;}
 [dir="rtl"] .assistant-native-account-switch[aria-checked="true"] .assistant-native-switch-thumb {transform:translateX(-14px);}
 .assistant-native-account-empty {font-size:13px;line-height:1.5;color:var(--muted);margin:12px 0;}
+.assistant-native-account-text-editor { display:flex; flex-direction:column; gap:14px; min-width:0; }
+.assistant-native-account-text-editor[hidden],.assistant-native-menu-items[hidden] { display:none; }
+.assistant-native-account-text-editor > p { margin:0; font-size:13px; line-height:1.5; color:var(--muted); }
+.assistant-native-account-text-editor .field { display:grid; gap:7px; margin:0; }
+.assistant-native-account-text-editor textarea { width:100%; min-height:178px; max-height:48dvh; resize:vertical; padding:11px 12px; font:inherit; line-height:1.5; color:var(--text); border:1px solid var(--line); border-radius:9px; background:var(--sidebar); }
+.assistant-native-account-text-editor textarea:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.assistant-native-account-text-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
+.assistant-native-account-text-count { color:var(--muted); margin-inline-end:auto; font-size:12px; font-variant-numeric:tabular-nums; }
 .assistant-native-menu.is-account-settings .assistant-native-menu-status {padding:8px 0;font-size:13px;}
 @media(max-width:540px){
   .assistant-native-menu.is-account-settings {width:calc(100vw - 16px);height:min(550px,calc(100dvh - 16px));max-height:calc(100dvh - 16px);}
