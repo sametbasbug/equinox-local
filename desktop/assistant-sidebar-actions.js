@@ -110,7 +110,7 @@ function sidebarOperation(input) {
     const state = world.__equinoxNativeSidebarAction;
     if (!state || state.key !== input.key || state.document !== input.document || state.route !== input.route || state.id !== input.id)
         return no("sidebar-session");
-    if (input.op === "verify") {
+    if (input.op === "verify" || input.op === "verify-read") {
         if (!state.dispatched)
             return no("sidebar-action-unadmitted");
         const candidates = rows();
@@ -122,7 +122,7 @@ function sidebarOperation(input) {
                 delete world.__equinoxNativeSidebarAction;
                 return { status: "confirmed" };
             }
-            if (state.renameSaved)
+            if (state.renameSaved || input.op === "verify-read")
                 return { status: "waiting" };
             // A rename is allowed only in a positively linked, same-row inline form
             // with exact accessible input and Save/Cancel controls. Unknown provider
@@ -327,5 +327,33 @@ export function createAssistantSidebarActions(contents) {
             busy = false;
         }
     }
-    return { menu, act, close, isOpen: () => Boolean(session), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", invalidate); contents.removeListener("render-process-gone", gone); } };
+    async function recover(route, id, stillSelected) {
+        const a = session;
+        if (busy || !a || a.route !== route || a.id !== id || !stillSelected())
+            return refused("sidebar-recovery-unadmitted");
+        if (!a.pending)
+            return { outcome: "confirmed", menu: { token: a.token, items: a.items } };
+        busy = true;
+        try {
+            const expires = Date.now() + 2500;
+            const probe = await execute({ op: a.phase === "open" ? "read" : a.phase === "close" ? "close-proof" : "verify-read", key: a.key, route, id, document: a.document, expires }, stillSelected);
+            if (session !== a)
+                return uncertain("sidebar-session-changed");
+            if (a.phase === "open" && probe?.status === "open" && probe.items && Date.now() < a.expires) {
+                a.pending = false;
+                delete a.phase;
+                a.items = probe.items;
+                return { outcome: "confirmed", menu: { token: a.token, items: a.items } };
+            }
+            if (probe?.status === "closed" || probe?.status === "confirmed") {
+                session = null;
+                return { outcome: "confirmed" };
+            }
+            return uncertain("sidebar-recovery-unconfirmed");
+        }
+        finally {
+            busy = false;
+        }
+    }
+    return { menu, act, close, recover, isOpen: () => Boolean(session), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", invalidate); contents.removeListener("render-process-gone", gone); } };
 }
