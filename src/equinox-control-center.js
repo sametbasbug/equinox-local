@@ -928,8 +928,9 @@ function reconcileSidebarProject(result) {
     if (!pending || !assistantReadySnapshot(snapshot))
         return;
     const row = currentSidebarProject(pending.id, snapshot);
+    const projectRoute = /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(snapshot.route ?? "");
     const observed = pending.operation === "open" ? snapshot.sidebar?.projectPage?.id === pending.id && snapshot.sidebar.projectPage.title === pending.title &&
-        snapshot.route === "https://chatgpt.com/g/" + pending.id.slice("project:".length) + "/project" :
+        projectRoute?.[1] === pending.id.slice("project:".length) :
         snapshot.route === pending.route && row?.title === pending.title && row.expanded === (pending.operation === "expand");
     if (observed) {
         assistantProjectPending.delete(result.tabId);
@@ -1016,20 +1017,21 @@ function renderSidebarRowMenu(focus = false) {
     const status = $("assistant-native-sidebar-menu-status");
     status.hidden = !menu.busy && !menu.notice;
     setText("assistant-native-sidebar-menu-status", menu.busy ? "Loading options…" : menu.notice);
-    $("assistant-native-sidebar-menu-close").disabled = menu.busy;
+    const operationLocked = menu.busy || !!assistantNativeAction || !!assistantMenuState || assistantProviderOpen || projectOperationBlocked(menu.tabId);
+    $("assistant-native-sidebar-menu-close").disabled = operationLocked;
     $("assistant-native-sidebar-menu-recover").hidden = !menu.uncertain;
-    $("assistant-native-sidebar-menu-recover").disabled = menu.busy;
+    $("assistant-native-sidebar-menu-recover").disabled = operationLocked;
     rename.hidden = !menu.rename;
     rows.hidden = !!menu.rename;
-    sidebarRenameInput().disabled = menu.busy || menu.uncertain;
-    $("assistant-native-sidebar-rename-save").disabled = menu.busy || menu.uncertain || !sidebarRenameInput().value.trim() || sidebarRenameInput().value === menu.title || sidebarRenameInput().value.length > 200;
-    $("assistant-native-sidebar-rename-cancel").disabled = menu.busy;
+    sidebarRenameInput().disabled = operationLocked || menu.uncertain;
+    $("assistant-native-sidebar-rename-save").disabled = operationLocked || menu.uncertain || !sidebarRenameInput().value.trim() || sidebarRenameInput().value === menu.title || sidebarRenameInput().value.length > 200;
+    $("assistant-native-sidebar-rename-cancel").disabled = operationLocked;
     const options = [];
     for (const item of menu.menu?.items ?? []) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "assistant-native-menu-item";
-        button.disabled = menu.busy || menu.uncertain || !sidebarRowActionEnabled(item);
+        button.disabled = operationLocked || menu.uncertain || !sidebarRowActionEnabled(item);
         const label = document.createElement("span");
         label.textContent = localizeUiText(item.label);
         button.append(label);
@@ -1074,11 +1076,15 @@ function forgetSidebarRowMenu(restoreFocus = true) {
 }
 async function invokeSidebarRowMenu(menu, operation, action, text) {
     const bridge = window.equinoxShell;
-    if (!bridge?.assistantSidebarAction || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab)
+    if (!bridge?.assistantSidebarAction || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab || !assistantPresentationEligible() ||
+        assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) ||
+        projectOperationBlocked(menu.tabId) || assistantPresentationSnapshot?.snapshot.route !== menu.route)
+        return false;
+    if (operation === "open" && (menu.uncertain || menu.menu))
         return false;
     if (operation === "act") {
         const item = menu.menu?.items.find(row => row.id === action);
-        if (menu.uncertain || !item || !sidebarRowActionEnabled(item) || action === "rename" && (typeof text !== "string" || !text.trim() || text.length > 200 || text === menu.title || /[\u0000-\u001f\u007f]/u.test(text)))
+        if (menu.uncertain || !item || !sidebarRowActionEnabled(item) || action === "rename" && (!menu.rename || typeof text !== "string" || !text.trim() || text.length > 200 || text === menu.title || /[\u0000-\u001f\u007f]/u.test(text)))
             return false;
     }
     if ((operation === "act" || operation === "close") && !menu.menu?.token)
