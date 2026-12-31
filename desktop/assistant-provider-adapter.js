@@ -1113,6 +1113,84 @@ function providerOperation(input) {
             groups.push(group);
         } return group; };
         const projectId = (value) => /^g-p-[a-f0-9]{32}$/u.test(value ?? "") ? value : null;
+        // Detached provider WebContents can return an empty innerText even on
+        // a structurally visible project button. Fall back only to bounded,
+        // locally rendered direct text nodes within that exact button. Never
+        // use unfiltered textContent, a hidden helper or unrelated row text.
+        const projectVisibleTitle = (button) => {
+            const inner = textOf(button);
+            if (inner.trim())
+                return clean(inner);
+            let visited = 0, invalid = false;
+            const fragments = [];
+            const paintedTextParent = (element) => {
+                if (!element.isConnected || element.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))
+                    return false;
+                for (let part = element, depth = 0; part && depth < 24; part = part.parentElement, depth++) {
+                    const css = getComputedStyle(part);
+                    if (css.display === "none" || css.visibility !== "visible" || Number(css.opacity) === 0 || css.clip !== "auto" ||
+                        /^(?:inset\(50%|circle\(0)/u.test(css.clipPath))
+                        return false;
+                }
+                const style = getComputedStyle(element);
+                return Number.parseFloat(style.fontSize) > 0 && style.color !== "transparent" && !/^rgba\([^)]*,\s*0(?:\.0+)?\)$/u.test(style.color) &&
+                    Math.abs(Number.parseFloat(style.textIndent) || 0) < 1000;
+            };
+            const walk = (node, depth) => {
+                if (invalid || ++visited > 96 || depth > 10) {
+                    invalid = true;
+                    return;
+                }
+                if (node.nodeType === Node.TEXT_NODE) {
+                    const raw = node.nodeValue ?? "";
+                    if (!raw.trim()) {
+                        if (fragments.length)
+                            fragments.push(raw);
+                        return;
+                    }
+                    const parent = node.parentElement;
+                    if (!parent || !paintedTextParent(parent))
+                        return;
+                    if (!/^(?:BUTTON|DIV|SPAN|P|STRONG|B|EM|I|SMALL)$/u.test(parent.tagName)) {
+                        invalid = true;
+                        return;
+                    }
+                    const range = document.createRange();
+                    range.selectNodeContents(node);
+                    const rects = Array.from(range.getClientRects());
+                    const painted = rects.some(rect => rect.width > 0 && rect.height > 0);
+                    // A detached view may not expose text-range geometry; a positive
+                    // visible leaf box with only this local direct text is independent
+                    // structural evidence. Text in layout wrappers needs range proof.
+                    const exactLeaf = parent.children.length === 0 && visible(parent) && Array.from(parent.childNodes).filter(child => child.nodeType === Node.TEXT_NODE && Boolean(child.nodeValue?.trim())).length === 1;
+                    if (!painted && !exactLeaf) {
+                        invalid = true;
+                        return;
+                    }
+                    fragments.push(raw);
+                    return;
+                }
+                if (!(node instanceof Element))
+                    return;
+                if (node !== button && !paintedTextParent(node))
+                    return;
+                if (node !== button && node.matches('a[href],button,input,select,textarea,[contenteditable="true"],iframe,[role="button"],[role="link"]')) {
+                    invalid = true;
+                    return;
+                }
+                if (node.tagName.toLowerCase() === "svg") {
+                    // Decorative geometry is not a project name; a visible SVG text
+                    // element is contradictory/unclassified text rather than proof.
+                    if (node.querySelector("text"))
+                        invalid = true;
+                    return;
+                }
+                for (const child of node.childNodes)
+                    walk(child, depth + 1);
+            };
+            walk(button, 0);
+            return invalid ? "" : clean(fragments.join(""));
+        };
         // Static structural diagnostics only. Never reveal titles, routes, IDs,
         // labels, attributes, account details, text or raw DOM.
         const projectGate = { section: 0, row: 0, identity: 0, button: 0, title: 0, textMissing: 0, textConflict: 0, ariaMissing: 0, ariaConflict: 0, extraConflict: 0, expanded: 0, admitted: 0 };
@@ -1148,7 +1226,7 @@ function providerOperation(input) {
                     continue;
                 }
                 const button = buttons[0], title = clean(row.getAttribute("data-app-action-sidebar-project-label") ?? ""), expanded = button.getAttribute("aria-expanded");
-                const visibleTitle = clean(textOf(button)), ariaTitle = clean(button.getAttribute("aria-label") ?? "");
+                const visibleTitle = projectVisibleTitle(button), ariaTitle = clean(button.getAttribute("aria-label") ?? "");
                 const labelEvidence = [button.getAttribute("data-sidebar-row-label"), row.getAttribute("aria-label")]
                     .filter(value => Boolean(value?.trim())).map(value => clean(value));
                 if (!title || visibleTitle !== title || ariaTitle !== title || !labelEvidence.every(value => value === title) || !["true", "false"].includes(expanded ?? "")) {
