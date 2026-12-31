@@ -1574,8 +1574,11 @@ function pageSettings(input:PageInput):PageResult {
     const frequency=new Map<string,number>();for(const row of rows){const key=row.name.toLowerCase();frequency.set(key,(frequency.get(key)||0)+1);}
     info.duplicateMax=Math.max(0,...frequency.values());info.duplicateGroups=Array.from(frequency.values()).filter(n=>n>1).length;
     diagnostic(!groupExact?"radio-group":rows.length!==inputs.length?"row":info.uniqueNames!==rows.length?"name-ambiguity":"confirmed");
-    if(!groupExact||rows.length!==inputs.length||info.uniqueNames!==rows.length)return null;
-    return {group,rows};
+    if(!groupExact||rows.length!==inputs.length)return null;
+    // All physical radio/label owners are confirmed. A duplicate display
+    // name does not invalidate other unique choices; withhold only the
+    // indistinguishable rows and never invent identifying names or IDs.
+    return {group,rows:rows.map(pet=>{const ambiguous=(frequency.get(pet.name.toLowerCase())||0)>1;return{...pet,ambiguous,disabled:pet.disabled||ambiguous};})};
   };
   // Never read a value while discovering this editor. Only explicitly
   // associated visible fields in the exact Personalization section qualify.
@@ -2514,7 +2517,10 @@ function pageSettings(input:PageInput):PageResult {
     }
     if(category==="Pets"){
       const pets=petsEvidence();
-      if(pets)for(const [i,pet] of pets.rows.entries())rows.push({node:pet.target,petRadio:pet.radio,petGroup:pets.group,action:"pet-select",value:pet.name,item:{id:"pet:"+i,label:pet.name,selected:pet.selected,disabled:pet.disabled,kind:"choice"}});
+      if(pets)for(const [i,pet] of pets.rows.entries()){
+        if(pet.ambiguous)partial=true;
+        rows.push({node:pet.target,petRadio:pet.radio,petGroup:pets.group,action:"pet-select",value:pet.name,item:{id:"pet:"+i,label:pet.name,selected:pet.selected,disabled:pet.disabled,kind:"choice",...(pet.ambiguous?{detail:"Another pet has the same visible name; exact selection is unavailable."}:{})}});
+      }
       else {partial=true;rows.push({node:null,action:"unavailable",item:{id:"pets-unavailable",label:"Pet choices unavailable",detail:petDiagnostic,disabled:true,kind:"dialog"}});}
       const uploads=document.querySelectorAll('#chatgpt-pet-upload');
       if(uploads.length===1&&region?.contains(uploads[0]!)&&visible(uploads[0]!)){
