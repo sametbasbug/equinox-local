@@ -1671,7 +1671,7 @@ async function returnAssistantProvider() {
             return;
         acceptAssistantPresentation(value);
         if (!assistantReadySnapshot(value.snapshot)) {
-            assistantProviderReason = value.snapshot.eligibilityReason && value.snapshot.eligibilityReason.startsWith("provider-") ? "Finish or close the ChatGPT controls before returning." : "Some conversation content is not available in the local view yet.";
+            assistantProviderReason = ["provider-popup", "provider-outside-editor", "provider-draft-text", "provider-attachment", "provider-approval-button", "provider-iframe", "provider-input-control"].includes(value.snapshot.eligibilityReason ?? "") ? "Finish or close the ChatGPT controls before returning." : "Some conversation content is not available in the local view yet.";
             return;
         }
         assistantProviderOpen = false;

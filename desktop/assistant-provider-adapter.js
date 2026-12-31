@@ -121,7 +121,7 @@ function providerOperation(input) {
         if (!found)
             return null;
         const buttons = found;
-        const explicit = buttons.filter(button => semanticControlShown(button) && (button.matches('button[data-testid="stop-button"],button[data-testid="stop-generating-button"]') || stopLabel.test(label(button))));
+        const explicit = buttons.filter(button => semanticControlShown(button, true) && (button.matches('button[data-testid="stop-button"],button[data-testid="stop-generating-button"]') || stopLabel.test(label(button))));
         if (explicit.length)
             return explicit;
         // A visual square fallback applies only to an otherwise unlabeled

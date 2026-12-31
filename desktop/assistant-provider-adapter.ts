@@ -143,7 +143,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const found=boundedShown(form,"button",128);
     if(!found)return null;
     const buttons=found as HTMLButtonElement[];
-    const explicit=buttons.filter(button=>semanticControlShown(button)&&(button.matches('button[data-testid="stop-button"],button[data-testid="stop-generating-button"]')||stopLabel.test(label(button))));
+    const explicit=buttons.filter(button=>semanticControlShown(button,true)&&(button.matches('button[data-testid="stop-button"],button[data-testid="stop-generating-button"]')||stopLabel.test(label(button))));
     if(explicit.length)return explicit;
     // A visual square fallback applies only to an otherwise unlabeled
     // primary provider action. A known Voice/Send action cannot be Stop.
