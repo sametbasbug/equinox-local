@@ -1946,7 +1946,7 @@ function providerOperation(input) {
             if (request.operation === "read-rename")
                 return field.value === action.owner.item.title ? result("confirmed", action.owner.item.title) : result("refused", undefined, "project-rename-current");
             if (request.operation === "rename-cancel") {
-                if (!enabled(cancel))
+                if (!enabled(cancel) || field.value !== action.owner.item.title)
                     return result("refused", undefined, "project-rename-cancel");
                 state.cancelled = true;
                 cancel.click();
@@ -1969,7 +1969,10 @@ function providerOperation(input) {
             field.dispatchEvent(new Event("input", { bubbles: true }));
             if (!state.dialog.isConnected || !form.contains(field) || !form.contains(save) || field.form !== form || save.form !== form || field.value !== text || !enabled(save) || !exact(save, ["Save", "Kaydet"], "submit", form) || !exact(cancel, ["Cancel", "İptal"], "button", form) ||
                 !controlShown(field) || field.hasAttribute("type") || field.hasAttribute("name") || Boolean(field.id) || field.maxLength !== -1 || field.disabled || field.readOnly || field.hasAttribute("aria-labelledby") || !["Project name", "Proje adı"].includes(field.getAttribute("aria-label") ?? "") || field.getAttribute("placeholder") !== field.getAttribute("aria-label") ||
-                shown(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]').length !== 1 || !d.contains(h) || !["Rename project", "Projeyi yeniden adlandır"].includes(ownedCompactText(h, 100)) ||
+                shown(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]').length !== 1 ||
+                shown(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')[0] !== d ||
+                d.querySelectorAll("form").length !== 1 || d.querySelector("form") !== form || !d.contains(h) || !["Rename project", "Projeyi yeniden adlandır"].includes(ownedCompactText(h, 100)) ||
+                document.querySelector('base[target]:not([target="_self"])') || navigationRouteOf(location.href) !== originRoute || world.__equinoxAssistantAdapterDocument !== docNonce || request.document !== docNonce ||
                 form.querySelectorAll("input,textarea,select,[contenteditable=true]").length !== 1 || form.querySelector("input") !== field || form.querySelectorAll('button[type="submit"]').length !== 1 || form.querySelector('button[type="submit"]') !== save ||
                 ["action", "method", "target", "enctype", "name", "novalidate"].some(attr => form.hasAttribute(attr)) || form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]') || navigationRouteOf(form.action) !== originRoute ||
                 Date.now() >= input.expiresAt)
@@ -4266,6 +4269,7 @@ export function createAssistantProviderAdapter(contents) {
     let modelCache = null;
     let attachmentAdmission = null;
     let ownedAttachment = null;
+    let projectMenuTerminal = null;
     let projectMenuSession = null;
     let nativeSession = null;
     let admitted = null;
@@ -4278,7 +4282,7 @@ export function createAssistantProviderAdapter(contents) {
     const installScript = "(()=>{const key=" + JSON.stringify(runnerKey) + ",owner=" + JSON.stringify(owner) +
         ";const old=globalThis[key];if(old?.owner===owner&&typeof old.run==='function')return owner;Object.defineProperty(globalThis,key,{configurable:true,value:Object.freeze({owner,run:(" + providerOperation.toString() + ")})});return owner})()";
     let installed = false, runnerGeneration = 0, installing = null;
-    const invalidate = () => { epoch++; projectionRevision++; nativeSession = null; projectMenuSession = null; attachmentAdmission = null; ownedAttachment = null; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
+    const invalidate = () => { epoch++; projectionRevision++; nativeSession = null; projectMenuSession = null; projectMenuTerminal = null; attachmentAdmission = null; ownedAttachment = null; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
     const resetRunner = () => { runnerGeneration++; installed = false; installing = null; };
     const onNavigation = (details) => {
         if (!details.isMainFrame)
@@ -4515,6 +4519,7 @@ export function createAssistantProviderAdapter(contents) {
             return { outcome: "refused", reason: "provider-changed" };
         }
         const start = epoch;
+        projectMenuTerminal = null;
         busy = true;
         projectionRevision++;
         admitted = null;
@@ -4634,6 +4639,7 @@ export function createAssistantProviderAdapter(contents) {
         const sameDocument = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
         if (!previous || previous.token !== token || previous.route !== route || !previous.historyAvailable || busy || nativeSession || projectMenuSession || attachmentAdmission || ownedAttachment || !sameDocument())
             return { outcome: "refused", reason: "sidebar-history-stale" };
+        projectMenuTerminal = null;
         busy = true;
         projectionRevision++;
         admitted = null;
@@ -4678,6 +4684,7 @@ export function createAssistantProviderAdapter(contents) {
         if (!previous || previous.token !== token || previous.route !== route || !previous.projectIds.has(id) || !/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent)|project-tab:(?:chats|sources))$/u.test(id) || id.startsWith("group:") && operation === "open" ||
             id.startsWith("project-tab:") !== (operation === "select") || !["expand", "collapse", "open", "select"].includes(operation) || busy || nativeSession || projectMenuSession || attachmentAdmission || ownedAttachment || !sameDocument())
             return refused("sidebar-project-stale");
+        projectMenuTerminal = null;
         busy = true;
         projectionRevision++;
         admitted = null;
@@ -4781,9 +4788,16 @@ export function createAssistantProviderAdapter(contents) {
         }
     }
     async function sidebarProjectMenu(route, id, operation, token, choice, stillSelected, text) {
-        const refused = (reason) => ({ outcome: "refused", reason });
+        const refused = (reason, closed = false) => ({ outcome: "refused", reason, pending: Boolean(projectMenuSession), ...(closed ? { menuClosed: true } : {}) });
         const uncertain = (reason) => ({ outcome: "uncertain", reason, pending: Boolean(projectMenuSession) });
         const start = epoch, selected = () => alive() && stillSelected(), same = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
+        if (operation === "recover" && !projectMenuSession && projectMenuTerminal) {
+            const terminal = projectMenuTerminal;
+            if (!busy && selected() && stableDocument() && terminal.id === id && terminal.epoch === epoch && (route === terminal.originRoute || route === terminal.route) &&
+                canonicalRoute(contents.getURL()) === terminal.route && token === undefined && choice === undefined && text === undefined)
+                return { outcome: "confirmed", pending: false, menuClosed: true };
+            return refused("project-menu-terminal-stale");
+        }
         if (!/^project:g-p-[a-f0-9]{32}$/u.test(id) || busy || nativeSession || attachmentAdmission || ownedAttachment || !same())
             return refused("project-menu-unavailable");
         const previous = admitted;
@@ -4791,6 +4805,7 @@ export function createAssistantProviderAdapter(contents) {
         if (operation === "open") {
             if (session || !previous || previous.route !== route || previous.token !== token || !previous.projectIds.has(id) || choice !== undefined)
                 return refused("project-menu-stale");
+            projectMenuTerminal = null;
             session = { route, id, epoch: start, document: previous.documentNonce, phase: "opening" };
             projectMenuSession = session;
         }
@@ -4811,12 +4826,27 @@ export function createAssistantProviderAdapter(contents) {
                 sidebarProject: { id, document: session.document, operation: step, menuOnly: true, ...(renameText !== undefined ? { text: renameText } : {}) } });
             return receipt?.documentNonce === session.document ? receipt.sidebarProject ?? null : null;
         };
+        // The terminal contains no project name, entered text or editor
+        // state. Preserve only the exact action identity and actually verified
+        // resulting route/epoch, so a lost IPC receipt never forces a replay.
+        const finish = (observedRoute = route) => {
+            if (!selected() || !stableDocument() || canonicalRoute(contents.getURL()) !== observedRoute)
+                return uncertain("project-menu-terminal-unconfirmed");
+            projectMenuTerminal = { id, originRoute: route, route: observedRoute, epoch };
+            if (projectMenuSession === session)
+                projectMenuSession = null;
+            return { outcome: "confirmed", pending: false, menuClosed: true };
+        };
+        const observedClosed = async () => {
+            if ((await probe("verify-close"))?.status !== "confirmed")
+                return false;
+            projectMenuSession = null;
+            return true;
+        };
         const close = async () => {
             session.phase = "closing";
-            if ((await probe("verify-close"))?.status === "confirmed") {
-                projectMenuSession = null;
+            if (await observedClosed())
                 return true;
-            }
             const dispatched = await probe("close-menu");
             if (dispatched?.status !== "dispatched")
                 return false;
@@ -4830,7 +4860,52 @@ export function createAssistantProviderAdapter(contents) {
             return false;
         };
         try {
-            if (operation === "rename-save" || operation === "rename-cancel" || (operation === "close" || operation === "recover") && ["rename-opening", "editing"].includes(session.phase)) {
+            // Recovery is strictly observational. It may rotate a positively
+            // observed menu/editor token, retire a positively confirmed close or
+            // postcondition, or report uncertainty. It never dispatches Escape,
+            // Cancel, a selection, text insertion or any provider mutation.
+            if (operation === "recover") {
+                const pending = session.pendingChoice;
+                if (pending === "pin" || pending === "unpin" || pending === "rename" && session.expectedTitle) {
+                    const observed = await probe(pending === "rename" ? "verify-rename" : "verify-transfer");
+                    if (observed?.status === "confirmed" && observed.title === (pending === "rename" ? session.expectedTitle : session.title)) {
+                        return finish();
+                    }
+                    return uncertain("project-menu-action-unconfirmed");
+                }
+                if (pending === "home") {
+                    const current = canonicalRoute(contents.getURL());
+                    if (current === route && stableDocument() && (await probe("verify-close"))?.status === "confirmed") {
+                        const check = await evaluate({ nonce: randomUUID(), readinessOnly: true, expiresAt: Math.min(deadline, Date.now() + WAIT_MS) });
+                        if (same() && check?.navigationProof?.route === current && check.observation.sidebar?.projectPage?.id === id && check.observation.sidebar.projectPage.title === session.title) {
+                            return finish();
+                        }
+                    }
+                    return uncertain("project-menu-navigation-unconfirmed");
+                }
+                if (["rename-opening", "editing"].includes(session.phase)) {
+                    const read = await probe("read-rename");
+                    if (read?.status === "confirmed" && read.title && read.title === session.title) {
+                        session.phase = "editing";
+                        session.editorToken = randomUUID();
+                        delete session.token;
+                        return { outcome: "confirmed", editor: { token: session.editorToken, label: "Project name", value: read.title, maxLength: 200 } };
+                    }
+                    return uncertain("project-rename-dialog-unconfirmed");
+                }
+                const read = await probe("read-menu");
+                if (read?.status === "confirmed" && read.title && (!session.title || session.title === read.title) && read.items?.length === 6) {
+                    session.title = read.title;
+                    session.items = read.items;
+                    session.token = randomUUID();
+                    session.phase = "open";
+                    return { outcome: "confirmed", menu: { token: session.token, items: read.items } };
+                }
+                if (await observedClosed())
+                    return finish();
+                return uncertain("project-menu-state-unconfirmed");
+            }
+            if (operation === "rename-save" || operation === "rename-cancel") {
                 const save = operation === "rename-save", expected = save ? text : session.title;
                 session.phase = "acting";
                 session.pendingChoice = "rename";
@@ -4846,17 +4921,15 @@ export function createAssistantProviderAdapter(contents) {
                 while (selected() && Date.now() < deadline) {
                     if (same()) {
                         const check = await probe("verify-rename");
-                        if (check?.status === "confirmed" && check.title === expected) {
-                            projectMenuSession = null;
-                            return { outcome: "confirmed" };
-                        }
+                        if (check?.status === "confirmed" && check.title === expected)
+                            return finish();
                     }
                     else if (save && stableDocument()) {
                         const current = canonicalRoute(contents.getURL());
                         if (current && /^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(current)) {
                             const check = await evaluate({ nonce: randomUUID(), readinessOnly: true, expiresAt: Math.min(deadline, Date.now() + WAIT_MS) });
                             if (selected() && canonicalRoute(contents.getURL()) === current && check?.observation.sidebar?.projectPage?.id === id && check.observation.sidebar.projectPage.title === expected)
-                                return { outcome: "confirmed" };
+                                return finish(current);
                         }
                     }
                     await delay(100);
@@ -4865,22 +4938,11 @@ export function createAssistantProviderAdapter(contents) {
                     session.phase = "uncertain";
                 return uncertain("project-rename-unconfirmed");
             }
-            if (operation === "close" || operation === "recover") {
-                if (session.phase === "uncertain" && session.pendingChoice) {
-                    const pending = session.pendingChoice;
-                    if (pending === "pin" || pending === "unpin" || pending === "rename" && session.expectedTitle) {
-                        const observed = await probe(pending === "rename" ? "verify-rename" : "verify-transfer");
-                        if (observed?.status === "confirmed" && observed.title === (pending === "rename" ? session.expectedTitle : session.title)) {
-                            projectMenuSession = null;
-                            return { outcome: "confirmed" };
-                        }
-                        return uncertain("project-menu-action-unconfirmed");
-                    }
-                }
-                if (session.phase === "acting")
-                    return uncertain("project-menu-navigation-pending");
+            if (operation === "close") {
+                if (session.phase === "acting" || session.pendingChoice || ["rename-opening", "editing"].includes(session.phase))
+                    return uncertain("project-menu-action-pending");
                 if (await close())
-                    return { outcome: "confirmed" };
+                    return finish();
                 session.phase = "uncertain";
                 return uncertain("project-menu-close-unconfirmed");
             }
@@ -4911,8 +4973,8 @@ export function createAssistantProviderAdapter(contents) {
                         break;
                     await delay(90);
                 }
-                if (await close())
-                    return refused(reason);
+                if (await observedClosed())
+                    return refused(reason, true);
                 session.phase = "uncertain";
                 return uncertain(reason);
             }
@@ -4920,8 +4982,8 @@ export function createAssistantProviderAdapter(contents) {
                 session.phase = "rename-opening";
                 const dispatch = await probe("choose-rename");
                 if (dispatch?.status === "refused") {
-                    if (await close())
-                        return refused(dispatch.reason ?? "project-rename-unavailable");
+                    if (await observedClosed())
+                        return refused(dispatch.reason ?? "project-rename-unavailable", true);
                     session.phase = "uncertain";
                     return uncertain("project-rename-unavailable");
                 }
@@ -4931,6 +4993,7 @@ export function createAssistantProviderAdapter(contents) {
                     if (read?.status === "confirmed" && read.title && read.title === session.title) {
                         session.phase = "editing";
                         session.editorToken = randomUUID();
+                        delete session.token;
                         return { outcome: "confirmed", editor: { token: session.editorToken, label: "Project name", value: read.title, maxLength: 200 } };
                     }
                     if (read?.status === "refused")
@@ -4944,17 +5007,15 @@ export function createAssistantProviderAdapter(contents) {
                 session.pendingChoice = choice;
                 const dispatch = await probe(choice === "pin" ? "choose-pin" : "choose-unpin");
                 if (dispatch?.status === "refused") {
-                    if (await close())
-                        return refused(dispatch.reason ?? "project-pin-unavailable");
+                    if (await observedClosed())
+                        return refused(dispatch.reason ?? "project-pin-unavailable", true);
                     session.phase = "uncertain";
                     return uncertain("project-pin-unavailable");
                 }
                 while (same() && Date.now() < deadline) {
                     const check = await probe("verify-transfer");
-                    if (check?.status === "confirmed" && check.title === session.title) {
-                        projectMenuSession = null;
-                        return { outcome: "confirmed" };
-                    }
+                    if (check?.status === "confirmed" && check.title === session.title)
+                        return finish();
                     await delay(100);
                 }
                 if (projectMenuSession === session)
@@ -4965,8 +5026,8 @@ export function createAssistantProviderAdapter(contents) {
             session.pendingChoice = "home";
             const dispatch = await probe("choose-home");
             if (dispatch?.status === "refused") {
-                if (await close())
-                    return refused(dispatch.reason ?? "project-menu-home-unavailable");
+                if (await observedClosed())
+                    return refused(dispatch.reason ?? "project-menu-home-unavailable", true);
                 session.phase = "uncertain";
                 return uncertain("project-menu-home-unconfirmed");
             }
@@ -4979,9 +5040,7 @@ export function createAssistantProviderAdapter(contents) {
                     if (closed) {
                         const check = await evaluate({ nonce: randomUUID(), readinessOnly: true, expiresAt: Math.min(deadline, Date.now() + WAIT_MS) });
                         if (selected() && canonicalRoute(contents.getURL()) === current && check?.navigationProof?.route === current && check.observation.sidebar?.projectPage?.id === id && check.observation.sidebar.projectPage.title === session.title) {
-                            if (projectMenuSession === session)
-                                projectMenuSession = null;
-                            return { outcome: "confirmed" };
+                            return finish(current);
                         }
                     }
                 }
@@ -5016,6 +5075,7 @@ export function createAssistantProviderAdapter(contents) {
         if (operation === "select" && (!id || !nativeSession?.items?.some(item => item.id === id && (!item.disabled && item.kind === "choice" || Boolean(attachmentTabId && nativeSession?.allowAttachment && !item.disabled && item.id.startsWith("attach:") && item.kind === "dialog")))))
             return refused("native-menu-choice");
         const prior = nativeSession;
+        projectMenuTerminal = null;
         if (prior)
             prior.token = null; // One admitted operation, no duplicate dispatch.
         busy = true;
@@ -5515,5 +5575,5 @@ export function createAssistantProviderAdapter(contents) {
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
-    return { snapshot, act, nativeMenu, sidebarProject, sidebarProjectMenu, sidebarLoadMore, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
+    return { snapshot, act, nativeMenu, sidebarProject, sidebarProjectMenu, sidebarLoadMore, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, observeProjectMenuTerminal: () => projectMenuTerminal ? { id: projectMenuTerminal.id, originRoute: projectMenuTerminal.originRoute, route: projectMenuTerminal.route } : null, retireProjectMenuTerminal: () => { projectMenuTerminal = null; }, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
 }

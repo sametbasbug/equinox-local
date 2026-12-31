@@ -1239,7 +1239,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async(event,value:unk
   if(action.kind==="open"&&(tab.nativeDraftPresent||tab.providerDraftPresent))return refuse("native_draft");
   if(assistantHumanActionId)return refuse("composer_busy");
   // Shared with continuation/Brain insertions but independent of all other tabs.
-  assistantHumanActionId=id;
+  view.assistantProvider.retireProjectMenuTerminal();assistantHumanActionId=id;
   try{
     return await view.workerContinuity.withProviderMutation(async()=>{
       if(!compatible())return refuse("selection_changed");
@@ -1284,7 +1284,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project",async(event,value:unkno
     assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("sidebar-project-stale");
   const prior=tab.readyEvidence,project=prior?.projects?.find(row=>row.id===projectId);
   if(prior?.token!==token||prior.route!==route||prior.working||!project||typeof project.expanded!=="boolean")return refuse("sidebar-project-stale");
-  assistantHumanActionId=id;
+  view.assistantProvider.retireProjectMenuTerminal();assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible()||restorableAssistantUrl(view.contents.getURL())!==route)return refuse("sidebar-project-stale");
     delete tab.readyEvidence;delete tab.actionReview;delete tab.terminalReview;
@@ -1311,20 +1311,24 @@ ipcMain.handle("equinox-shell:assistant-project-menu",async(event,value:unknown)
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
     !tab.worker&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.projectSources?.isOpen()&&!tab.transcriptSession&&assistantBounds===null&&!view.isProviderPresented());
-  if(!shape||!compatible()||!id||!tab||!view||typeof route!=="string"||restorableAssistantUrl(route)!==route||restorableAssistantUrl(view.contents.getURL())!==route||
+  const terminal=view?.assistantProvider.observeProjectMenuTerminal();
+  const terminalRecovery=()=>Boolean(operation==="recover"&&terminal&&terminal.id===projectId&&(route===terminal.originRoute||route===terminal.route)&&view&&restorableAssistantUrl(view.contents.getURL())===terminal.route);
+  const routeMatches=()=>Boolean(view&&(restorableAssistantUrl(view.contents.getURL())===route||terminalRecovery()));
+  if(!shape||!compatible()||!id||!tab||!view||typeof route!=="string"||restorableAssistantUrl(route)!==route||!routeMatches()||
     typeof projectId!=="string"||!/^project:g-p-[a-f0-9]{32}$/u.test(projectId)||assistantHumanActionId!==null||
     accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("project-menu-stale");
   const before=view.assistantProvider.observeProjectMenu(),project=tab.readyEvidence?.projects?.find(row=>row.id===projectId);
   if(operation==="open"&&(tab.actionUncertain||tab.providerDraftPresent||tab.nativeDraftPresent||tab.working||tab.readyEvidence?.route!==route||
     tab.readyEvidence.token!==token||tab.readyEvidence.working||project?.projectMenuOwner!==true||view.assistantProvider.hasNativeMenu())||
-    operation!=="open"&&(!before||before.id!==projectId||before.route!==route)||
+    operation!=="open"&&!terminalRecovery()&&(!before||before.id!==projectId||before.route!==route)||
     (operation==="act"||operation==="rename-save")&&(tab.actionUncertain||tab.providerDraftPresent||tab.nativeDraftPresent))return refuse("project-menu-stale");
   assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
-    if(!compatible()||restorableAssistantUrl(view.contents.getURL())!==route)return refuse("project-menu-stale");
+    if(!compatible()||!routeMatches())return refuse("project-menu-stale");
     delete tab.readyEvidence;delete tab.actionReview;delete tab.terminalReview;
     const result=await view.assistantProvider.sidebarProjectMenu(route,projectId,operation as "open"|"act"|"close"|"recover"|"rename-save"|"rename-cancel",typeof token==="string"?token:undefined,typeof action==="string"?action:undefined,compatible,typeof text==="string"?text:undefined)
       .catch(():AssistantProjectMenuReceipt=>({outcome:"uncertain",reason:"project-menu-unconfirmed",pending:view.assistantProvider.hasProjectMenu()}));
+    if(operation==="recover"&&terminalRecovery()&&result.outcome==="confirmed"&&tab.sidebarProjectReview?.id===projectId){delete tab.sidebarProjectReview;tab.actionUncertain=false;}
     // An uncertain actual navigation may have invalidated the old menu
     // document. Do not silently admit another action in that case.
     if(assistantTabs.get(id)===tab&&(operation==="act"||operation==="rename-save")&&result.outcome==="uncertain"&&!view.assistantProvider.hasProjectMenu()){
@@ -1388,7 +1392,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more",async(event,value:unk
     tab.providerDraftPresent||tab.working||assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("sidebar-history-stale");
   const prior=tab.readyEvidence;
   if(prior?.token!==token||prior.route!==route||prior.working||!prior.historyAvailable)return refuse("sidebar-history-stale");
-  assistantHumanActionId=id;
+  view.assistantProvider.retireProjectMenuTerminal();assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible()||tab.readyEvidence!==prior||tab.readyEvidence.token!==token)return refuse("sidebar-history-stale");
     delete tab.readyEvidence;
@@ -1423,7 +1427,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
     (operation!=="open"&&operation!=="select"&&operation!=="close"&&operation!=="query"&&operation!=="recover")||kind==="history"&&operation==="select"&&tab.nativeDraftPresent||
     tab.providerDraftPresent&&kind!=="account"&&operation!=="close"&&operation!=="recover"||!compatible()||assistantHumanActionId!==null)
     return refuse("selection_changed");
-  assistantHumanActionId=id;
+  view.assistantProvider.retireProjectMenuTerminal();assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return refuse("selection_changed");
     if((accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)&&!(kind==="account"&&operation==="recover"))return refuse("account-setting-confirmation-active");
@@ -1474,7 +1478,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action",async(event,value:unknow
     tab.sidebarActions??=createAssistantSidebarActions(view.contents,url=>{clipboard.writeText(url);return true;});
   }
   const sidebar=tab.sidebarActions;if(!sidebar)return refuse("sidebar-unavailable");
-  assistantHumanActionId=id;
+  view.assistantProvider.retireProjectMenuTerminal();assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible()||tab.sidebarActions!==sidebar||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("sidebar-selection-changed");
     if(operation==="open"){
@@ -1532,7 +1536,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
     if((request.operation==="submit-edit"||request.operation==="confirm-retry"||request.operation==="abandon-edit")&&(tab.nativeDraftPresent||tab.working))return refuse("transcript-provider-busy");
   }
   let closeUnchangedWorkspace=false;
-  assistantHumanActionId=id;
+  view.assistantProvider.retireProjectMenuTerminal();assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return refuse("transcript-selection-changed");
     tab.transcriptActions??=createAssistantTranscriptActions(view.contents);
@@ -1676,7 +1680,7 @@ ipcMain.handle("equinox-shell:assistant-attachment",async(event,value:unknown):P
   }
   const attachment=tab.attachmentSession;
   if(!attachment)return refuse("attachment-unavailable");
-  assistantHumanActionId=id;
+  view.assistantProvider.retireProjectMenuTerminal();assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible()||restorableAssistantUrl(view.contents.getURL())!==route)return refuse("attachment-selection-changed");
     delete tab.readyEvidence;delete tab.actionReview;delete tab.terminalReview;
@@ -1906,7 +1910,7 @@ ipcMain.handle("equinox-shell:assistant-sign-in",async(event,value:unknown)=>{
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     tabId===id&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&assistantBounds===null);
   if(!tab||tab.worker||!view||tab.actionUncertain||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.view.assistantProvider.hasProjectMenu()||tab.projectSources?.isOpen()||tab.transcriptSession||assistantHumanActionId!==null||!compatible())return false;
-  assistantHumanActionId=id;
+  view.assistantProvider.retireProjectMenuTerminal();assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return false;
     const snapshot=await view.assistantProvider.snapshot().catch(()=>null);
@@ -1968,7 +1972,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-reconcile",async(event,valu
     return {outcome:terminal.outcome};
   if(!review||
     (input.actionToken!==undefined?input.actionToken!==review.token:!tab.actionUncertain))return unresolved;
-  assistantHumanActionId=id;
+  view.assistantProvider.retireProjectMenuTerminal();assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return unresolved;
     // Readiness invalidates the short projection cache, followed by a fresh

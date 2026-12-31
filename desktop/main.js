@@ -1553,6 +1553,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
     if (assistantHumanActionId)
         return refuse("composer_busy");
     // Shared with continuation/Brain insertions but independent of all other tabs.
+    view.assistantProvider.retireProjectMenuTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1613,6 +1614,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project", async (event, value) =
     const prior = tab.readyEvidence, project = prior?.projects?.find(row => row.id === projectId);
     if (prior?.token !== token || prior.route !== route || prior.working || !project || typeof project.expanded !== "boolean")
         return refuse("sidebar-project-stale");
+    view.assistantProvider.retireProjectMenuTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1650,26 +1652,33 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
         !tab.worker && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
-    if (!shape || !compatible() || !id || !tab || !view || typeof route !== "string" || restorableAssistantUrl(route) !== route || restorableAssistantUrl(view.contents.getURL()) !== route ||
+    const terminal = view?.assistantProvider.observeProjectMenuTerminal();
+    const terminalRecovery = () => Boolean(operation === "recover" && terminal && terminal.id === projectId && (route === terminal.originRoute || route === terminal.route) && view && restorableAssistantUrl(view.contents.getURL()) === terminal.route);
+    const routeMatches = () => Boolean(view && (restorableAssistantUrl(view.contents.getURL()) === route || terminalRecovery()));
+    if (!shape || !compatible() || !id || !tab || !view || typeof route !== "string" || restorableAssistantUrl(route) !== route || !routeMatches() ||
         typeof projectId !== "string" || !/^project:g-p-[a-f0-9]{32}$/u.test(projectId) || assistantHumanActionId !== null ||
         accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("project-menu-stale");
     const before = view.assistantProvider.observeProjectMenu(), project = tab.readyEvidence?.projects?.find(row => row.id === projectId);
     if (operation === "open" && (tab.actionUncertain || tab.providerDraftPresent || tab.nativeDraftPresent || tab.working || tab.readyEvidence?.route !== route ||
         tab.readyEvidence.token !== token || tab.readyEvidence.working || project?.projectMenuOwner !== true || view.assistantProvider.hasNativeMenu()) ||
-        operation !== "open" && (!before || before.id !== projectId || before.route !== route) ||
+        operation !== "open" && !terminalRecovery() && (!before || before.id !== projectId || before.route !== route) ||
         (operation === "act" || operation === "rename-save") && (tab.actionUncertain || tab.providerDraftPresent || tab.nativeDraftPresent))
         return refuse("project-menu-stale");
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
-            if (!compatible() || restorableAssistantUrl(view.contents.getURL()) !== route)
+            if (!compatible() || !routeMatches())
                 return refuse("project-menu-stale");
             delete tab.readyEvidence;
             delete tab.actionReview;
             delete tab.terminalReview;
             const result = await view.assistantProvider.sidebarProjectMenu(route, projectId, operation, typeof token === "string" ? token : undefined, typeof action === "string" ? action : undefined, compatible, typeof text === "string" ? text : undefined)
                 .catch(() => ({ outcome: "uncertain", reason: "project-menu-unconfirmed", pending: view.assistantProvider.hasProjectMenu() }));
+            if (operation === "recover" && terminalRecovery() && result.outcome === "confirmed" && tab.sidebarProjectReview?.id === projectId) {
+                delete tab.sidebarProjectReview;
+                tab.actionUncertain = false;
+            }
             // An uncertain actual navigation may have invalidated the old menu
             // document. Do not silently admit another action in that case.
             if (assistantTabs.get(id) === tab && (operation === "act" || operation === "rename-save") && result.outcome === "uncertain" && !view.assistantProvider.hasProjectMenu()) {
@@ -1758,6 +1767,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more", async (event, value)
     const prior = tab.readyEvidence;
     if (prior?.token !== token || prior.route !== route || prior.working || !prior.historyAvailable)
         return refuse("sidebar-history-stale");
+    view.assistantProvider.retireProjectMenuTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1801,6 +1811,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
         (operation !== "open" && operation !== "select" && operation !== "close" && operation !== "query" && operation !== "recover") || kind === "history" && operation === "select" && tab.nativeDraftPresent ||
         tab.providerDraftPresent && kind !== "account" && operation !== "close" && operation !== "recover" || !compatible() || assistantHumanActionId !== null)
         return refuse("selection_changed");
+    view.assistantProvider.retireProjectMenuTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1872,6 +1883,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
     const sidebar = tab.sidebarActions;
     if (!sidebar)
         return refuse("sidebar-unavailable");
+    view.assistantProvider.retireProjectMenuTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1966,6 +1978,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
             return refuse("transcript-provider-busy");
     }
     let closeUnchangedWorkspace = false;
+    view.assistantProvider.retireProjectMenuTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2176,6 +2189,7 @@ ipcMain.handle("equinox-shell:assistant-attachment", async (event, value) => {
     const attachment = tab.attachmentSession;
     if (!attachment)
         return refuse("attachment-unavailable");
+    view.assistantProvider.retireProjectMenuTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2527,6 +2541,7 @@ ipcMain.handle("equinox-shell:assistant-sign-in", async (event, value) => {
         tabId === id && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab && assistantBounds === null);
     if (!tab || tab.worker || !view || tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.view.assistantProvider.hasProjectMenu() || tab.projectSources?.isOpen() || tab.transcriptSession || assistantHumanActionId !== null || !compatible())
         return false;
+    view.assistantProvider.retireProjectMenuTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2612,6 +2627,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-reconcile", async (event, v
     if (!review ||
         (input.actionToken !== undefined ? input.actionToken !== review.token : !tab.actionUncertain))
         return unresolved;
+    view.assistantProvider.retireProjectMenuTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
