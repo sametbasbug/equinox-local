@@ -584,8 +584,8 @@ function pageSettings(input) {
             if (value.length > field.maxLength)
                 return refuse("text-editor-unverified");
             state.editor = { token: input.editor, field, form, save, baseline: value, maxLength: field.maxLength, route, heading, document: state.document };
-            const lease = state.editor;
-            setTimeout(() => { if (state.editor === lease)
+            const lease = state.editor.token;
+            setTimeout(() => { if (state.editor?.token === lease)
                 delete state.editor; }, 600_000);
             return { status: "text-open", value, maxLength: field.maxLength };
         }
@@ -608,7 +608,8 @@ function pageSettings(input) {
         // the provider accepted that exact change. No generic form injection.
         editor.expected = input.text;
         editor.baseline = "";
-        setTimeout(() => { if (state.editor === editor)
+        const lease = editor.token;
+        setTimeout(() => { if (state.editor?.token === lease)
             delete state.editor; }, 6000);
         const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(field, input.text);

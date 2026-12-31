@@ -430,7 +430,7 @@ function pageSettings(input:PageInput):PageResult {
       const value=field.value;
       if(value.length>field.maxLength)return refuse("text-editor-unverified");
       state.editor={token:input.editor,field,form,save,baseline:value,maxLength:field.maxLength,route,heading,document:state.document};
-      const lease=state.editor;setTimeout(()=>{if(state.editor===lease)delete state.editor;},600_000);
+      const lease=state.editor.token;setTimeout(()=>{if(state.editor?.token===lease)delete state.editor;},600_000);
       return{status:"text-open",value,maxLength:field.maxLength};
     }
     const editor=state.editor;
@@ -447,7 +447,7 @@ function pageSettings(input:PageInput):PageResult {
     // explicit edit is the sole dirty change and post-Save disabled means
     // the provider accepted that exact change. No generic form injection.
     editor.expected=input.text;editor.baseline="";
-    setTimeout(()=>{if(state.editor===editor)delete state.editor;},6000);
+    const lease=editor.token;setTimeout(()=>{if(state.editor?.token===lease)delete state.editor;},6000);
     const proto=field instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto,"value")?.set?.call(field,input.text);
     field.dispatchEvent(new Event("input",{bubbles:true}));
