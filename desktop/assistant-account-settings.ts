@@ -352,28 +352,45 @@ function pageSettings(input:PageInput):PageResult {
       !/\b(?:start|open|click|preview|play|call|record|test|navigate|manage|account|settings|cancel|save|reset|remove|disconnect)\b/iu.test(name)?name:"";
   };
   // Some multilingual option renderers have no HTMLElement.innerText.
-  // Accept fallback text only where a real rendered range or generated
-  // textual CSS literal belongs to this exact visible semantic option.
+  // Accept fallback text only where a real rendered range belongs to
+  // this exact visible semantic option. Generated CSS text is diagnostic
+  // or conflicting evidence only; it cannot independently admit a row.
   const renderedLanguageEvidence=(node:HTMLElement)=>{
     const stats={tagOption:node instanceof HTMLOptionElement?1:0,child:0,range:0,pseudo:0,title:node.hasAttribute("title")?1:0,lang:node.hasAttribute("lang")?1:0};
     const elements=Array.from(node.querySelectorAll("*"));stats.child=Math.min(elements.length,99);
     if(elements.length>80)return{name:"",stats};
-    const candidates:string[]=[];
+    const candidates:string[]=[];const generated:string[]=[];
     const visual=(element:Element)=>{
       if(!visible(element))return false;
       for(let n:Element|null=element;n;n=n.parentElement){
-        const s=getComputedStyle(n);if(s.display==="none"||s.visibility!=="visible"||Number(s.opacity)===0||s.contentVisibility==="hidden")return false;
-        if(n===node)break;
+        const s=getComputedStyle(n);
+        if(s.display==="none"||s.visibility!=="visible"||Number(s.opacity)===0||s.contentVisibility==="hidden"||
+          s.clipPath!=="none"||s.clip!=="auto")return false;
       }
       return true;
     };
     const box=node.getBoundingClientRect();
+    const textVisible=(element:Element)=>{
+      const s=getComputedStyle(element);
+      const transparent=(value:string)=>value==="transparent"||/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(value)||/\/\s*0(?:\.0+)?%?\s*\)$/u.test(value);
+      return parseFloat(s.fontSize)>0&&!transparent(s.color)&&!transparent(s.webkitTextFillColor);
+    };
+    const unClipped=(r:DOMRect,parent:Element)=>{
+      let left=Math.max(r.left,box.left),right=Math.min(r.right,box.right),top=Math.max(r.top,box.top),bottom=Math.min(r.bottom,box.bottom);
+      for(let element:Element|null=parent;element;element=element.parentElement){
+        const s=getComputedStyle(element),b=element.getBoundingClientRect();
+        if(/^(?:hidden|clip|scroll|auto)$/u.test(s.overflowX)){left=Math.max(left,b.left);right=Math.min(right,b.right);}
+        if(/^(?:hidden|clip|scroll|auto)$/u.test(s.overflowY)){top=Math.max(top,b.top);bottom=Math.min(bottom,b.bottom);}
+        if(right<=left||bottom<=top)return false;
+      }
+      return right>left&&bottom>top;
+    };
     const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
     let count=0;for(let text=walker.nextNode();text&&count<120;text=walker.nextNode(),count++){
       const parent=text.parentElement,raw=text.nodeValue||"";
-      if(!parent||!normalize(raw)||!visual(parent)||parent.closest("script,style,template,textarea,[contenteditable]"))continue;
+      if(!parent||!normalize(raw)||!visual(parent)||!textVisible(parent)||parent.closest("script,style,template,textarea,[contenteditable]"))continue;
       const range=document.createRange();range.selectNodeContents(text);
-      const shown=Array.from(range.getClientRects()).some(r=>r.width>0&&r.height>0&&r.right>box.left&&r.left<box.right&&r.bottom>box.top&&r.top<box.bottom);
+      const shown=Array.from(range.getClientRects()).some(r=>r.width>0&&r.height>0&&unClipped(r,parent));
       if(shown){stats.range++;const name=languageName(raw);if(!name)return{name:"",stats};candidates.push(name);}
     }
     if(count>=120)return{name:"",stats};
@@ -387,11 +404,11 @@ function pageSettings(input:PageInput):PageResult {
         if(!content.startsWith('"')||!content.endsWith('"'))return{name:"",stats};
         let raw:unknown;try{raw=JSON.parse(content);}catch{return{name:"",stats};}
         if(typeof raw!=="string"||!normalize(raw))continue;
-        stats.pseudo++;const name=languageName(raw);if(!name)return{name:"",stats};candidates.push(name);
+        stats.pseudo++;const name=languageName(raw);if(!name)return{name:"",stats};generated.push(name);
       }
     }
     const unique=[...new Set(candidates)];
-    return{name:unique.length===1?unique[0]!:"",stats};
+    return{name:unique.length===1&&generated.every(name=>name===unique[0])?unique[0]!:"",stats};
   };
   const optionPresentation=(node:HTMLElement,field:string):{name:string;detail?:string;reason?:string;rendered?:ReturnType<typeof renderedLanguageEvidence>["stats"]}=>{
     const standard=label(node),rawAria=node.getAttribute("aria-label")||"",rawVisible=node.innerText||"";

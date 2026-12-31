@@ -380,8 +380,9 @@ function pageSettings(input) {
             !/\b(?:start|open|click|preview|play|call|record|test|navigate|manage|account|settings|cancel|save|reset|remove|disconnect)\b/iu.test(name) ? name : "";
     };
     // Some multilingual option renderers have no HTMLElement.innerText.
-    // Accept fallback text only where a real rendered range or generated
-    // textual CSS literal belongs to this exact visible semantic option.
+    // Accept fallback text only where a real rendered range belongs to
+    // this exact visible semantic option. Generated CSS text is diagnostic
+    // or conflicting evidence only; it cannot independently admit a row.
     const renderedLanguageEvidence = (node) => {
         const stats = { tagOption: node instanceof HTMLOptionElement ? 1 : 0, child: 0, range: 0, pseudo: 0, title: node.hasAttribute("title") ? 1 : 0, lang: node.hasAttribute("lang") ? 1 : 0 };
         const elements = Array.from(node.querySelectorAll("*"));
@@ -389,28 +390,50 @@ function pageSettings(input) {
         if (elements.length > 80)
             return { name: "", stats };
         const candidates = [];
+        const generated = [];
         const visual = (element) => {
             if (!visible(element))
                 return false;
             for (let n = element; n; n = n.parentElement) {
                 const s = getComputedStyle(n);
-                if (s.display === "none" || s.visibility !== "visible" || Number(s.opacity) === 0 || s.contentVisibility === "hidden")
+                if (s.display === "none" || s.visibility !== "visible" || Number(s.opacity) === 0 || s.contentVisibility === "hidden" ||
+                    s.clipPath !== "none" || s.clip !== "auto")
                     return false;
-                if (n === node)
-                    break;
             }
             return true;
         };
         const box = node.getBoundingClientRect();
+        const textVisible = (element) => {
+            const s = getComputedStyle(element);
+            const transparent = (value) => value === "transparent" || /rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(value) || /\/\s*0(?:\.0+)?%?\s*\)$/u.test(value);
+            return parseFloat(s.fontSize) > 0 && !transparent(s.color) && !transparent(s.webkitTextFillColor);
+        };
+        const unClipped = (r, parent) => {
+            let left = Math.max(r.left, box.left), right = Math.min(r.right, box.right), top = Math.max(r.top, box.top), bottom = Math.min(r.bottom, box.bottom);
+            for (let element = parent; element; element = element.parentElement) {
+                const s = getComputedStyle(element), b = element.getBoundingClientRect();
+                if (/^(?:hidden|clip|scroll|auto)$/u.test(s.overflowX)) {
+                    left = Math.max(left, b.left);
+                    right = Math.min(right, b.right);
+                }
+                if (/^(?:hidden|clip|scroll|auto)$/u.test(s.overflowY)) {
+                    top = Math.max(top, b.top);
+                    bottom = Math.min(bottom, b.bottom);
+                }
+                if (right <= left || bottom <= top)
+                    return false;
+            }
+            return right > left && bottom > top;
+        };
         const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
         let count = 0;
         for (let text = walker.nextNode(); text && count < 120; text = walker.nextNode(), count++) {
             const parent = text.parentElement, raw = text.nodeValue || "";
-            if (!parent || !normalize(raw) || !visual(parent) || parent.closest("script,style,template,textarea,[contenteditable]"))
+            if (!parent || !normalize(raw) || !visual(parent) || !textVisible(parent) || parent.closest("script,style,template,textarea,[contenteditable]"))
                 continue;
             const range = document.createRange();
             range.selectNodeContents(text);
-            const shown = Array.from(range.getClientRects()).some(r => r.width > 0 && r.height > 0 && r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom);
+            const shown = Array.from(range.getClientRects()).some(r => r.width > 0 && r.height > 0 && unClipped(r, parent));
             if (shown) {
                 stats.range++;
                 const name = languageName(raw);
@@ -445,11 +468,11 @@ function pageSettings(input) {
                 const name = languageName(raw);
                 if (!name)
                     return { name: "", stats };
-                candidates.push(name);
+                generated.push(name);
             }
         }
         const unique = [...new Set(candidates)];
-        return { name: unique.length === 1 ? unique[0] : "", stats };
+        return { name: unique.length === 1 && generated.every(name => name === unique[0]) ? unique[0] : "", stats };
     };
     const optionPresentation = (node, field) => {
         const standard = label(node), rawAria = node.getAttribute("aria-label") || "", rawVisible = node.innerText || "";
