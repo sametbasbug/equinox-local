@@ -20,7 +20,7 @@ type AssistantNativeMenuItem = {id:string;label:string;detail?:string;selected?:
 type AssistantNativeMenu = {token:string;title:string;items:AssistantNativeMenuItem[]};
 type AssistantNativeMenuReceipt = AssistantProviderReceipt & {menu?:AssistantNativeMenu};
 type AssistantContextInsertion = {tabId:string;route:string;text:string};
-type AssistantNativeMenuRequest = {tabId:string;route:string;kind:AssistantNativeMenuKind;operation:"open"|"select"|"close";token?:string;id?:string};
+type AssistantNativeMenuRequest = {tabId:string;route:string;kind:AssistantNativeMenuKind;operation:"open"|"select"|"close"|"query";token?:string;id?:string;query?:string};
 type AssistantProviderBlock = {kind:"paragraph"|"heading"|"code"|"quote"|"list"|"table";text?:string;level?:number;ordered?:boolean;items?:string[];rows?:string[][];language?:string;runs?:AssistantProviderRun[]};
 type AssistantProviderSnapshot = {
   status:"ready"|"provider"|"loading";route:string|null;token:string|null;title:string;
@@ -622,7 +622,7 @@ let assistantAwaitingRefresh="";
 const assistantMenuAnchors:Readonly<Record<AssistantNativeMenuKind,string>>={
   model:"assistant-native-model",effort:"assistant-native-effort",files:"assistant-native-attachments",account:"assistant-native-account",history:"assistant-native-history"
 };
-type AssistantNativeMenuState={tabId:string;route:string;kind:AssistantNativeMenuKind;menu?:AssistantNativeMenu;busy:boolean;notice:string};
+type AssistantNativeMenuState={tabId:string;route:string;kind:AssistantNativeMenuKind;menu?:AssistantNativeMenu;busy:boolean;notice:string;query?:string;queried?:boolean};
 let assistantMenuState:AssistantNativeMenuState|null=null;
 let assistantAccountInertOwned=false;
 let assistantDraftPanelOpen=false;
@@ -1116,7 +1116,7 @@ function positionAssistantMenu(){
     return;
   }
   const rect=anchor.getBoundingClientRect(),space=8;
-  const width=Math.min(menu.kind==="model"?326:288,Math.max(150,innerWidth-space*2));
+  const width=Math.min(menu.kind==="history"?410:menu.kind==="model"?326:288,Math.max(150,innerWidth-space*2));
   popup.style.width=width+"px";
   const left=Math.max(space,Math.min(rect.left,innerWidth-width-space));
   const below=innerHeight-rect.bottom-space*2,above=rect.top-space*2;
@@ -1126,11 +1126,12 @@ function positionAssistantMenu(){
   popup.style.top=opensUp?"auto":Math.max(space,rect.bottom+space)+"px";
   popup.style.bottom=opensUp?Math.max(space,innerHeight-rect.top+space)+"px":"auto";
 }
-function renderAssistantMenu(focus=false){
+function renderAssistantMenu(focus=false,focusHistorySearch=false){
   const popup=$("assistant-native-menu"),menu=assistantMenuState,account=menu?.kind==="account";
   const shell=document.querySelector<HTMLElement>(".app-shell");
   popup.hidden=!menu;
   popup.classList.toggle("is-account-settings",account);
+  popup.classList.toggle("is-history-search",menu?.kind==="history");
   $("assistant-native-account-backdrop").hidden=!account;
   if(account){
     popup.setAttribute("role","dialog");popup.setAttribute("aria-modal","true");
@@ -1155,6 +1156,12 @@ function renderAssistantMenu(focus=false){
   status.hidden=!status.textContent;
   popup.setAttribute("aria-busy",String(menu.busy));
   $("assistant-native-menu-close").disabled=menu.busy;
+  const history=menu.kind==="history",search=$("assistant-native-history-query") as unknown as HTMLInputElement;
+  $("assistant-native-history-form").hidden=!history;
+  search.disabled=!history||menu.busy||!menu.menu?.token;
+  $("assistant-native-history-submit").disabled=search.disabled;
+  if(history&&search.value!==(menu.query??""))search.value=menu.query??"";
+  $("assistant-native-history-empty").hidden=!history||menu.busy||!menu.queried||!menu.menu||menu.menu.items.length>0;
   const rows:HTMLElement[]=[],navigation:HTMLElement[]=[];
   function buildOption(option:AssistantNativeMenuItem,categoryRow:boolean){
     const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";
@@ -1191,7 +1198,8 @@ function renderAssistantMenu(focus=false){
     if(account){
       const first=popup.querySelector('button.is-selected:not(:disabled)')||categories.querySelector("button:not(:disabled)")||items.querySelector("button:not(:disabled)")||$("assistant-native-menu-close");
       (first as HTMLElement).focus();
-    }else((items.querySelector('button[aria-checked="true"]:not(:disabled)')||items.querySelector("button:not(:disabled)")||$("assistant-native-menu-close")) as HTMLElement).focus();
+    }else if(history&&focusHistorySearch&&!search.disabled)search.focus();
+    else((items.querySelector('button[aria-checked="true"]:not(:disabled)')||items.querySelector("button:not(:disabled)")||(history&&!search.disabled?search:$("assistant-native-menu-close"))) as HTMLElement).focus();
   });
 }
 function forgetAssistantMenu(restoreFocus=false){
@@ -1201,18 +1209,22 @@ function forgetAssistantMenu(restoreFocus=false){
   if(restoreFocus&&old)$(assistantMenuAnchors[old.kind]).focus();
   scheduleAssistantPresentation(0);
 }
-async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:AssistantNativeMenuRequest["operation"],id?:string,restoreFocus=true){
+async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:AssistantNativeMenuRequest["operation"],id?:string,restoreFocus=true,query?:string){
   const bridge=window.equinoxShell;
   if(!bridge?.assistantNativeMenu||!sameAssistantMenu(menu)||menu.busy)return false;
   const token=menu.menu?.token;
   if(operation!=="open"&&!token){if(operation==="close")forgetAssistantMenu(restoreFocus);return operation==="close";}
   if(operation==="select"&&!menu.menu?.items.some(item=>item.id===id&&!item.disabled&&item.kind!=="dialog"))return false;
+  if(operation==="query"){
+    if(menu.kind!=="history"||typeof query!=="string"||query.length>160||query.includes("\0")||hasAssistantTabDraft(menu.tabId))return false;
+    menu.query=query;
+  }
   menu.busy=true;menu.notice="";
   renderAssistantMenu();renderAssistantPresentation();
   // Pause transcript polling while the exact hidden provider menu is owned.
   ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
   let result:AssistantNativeMenuReceipt={outcome:"uncertain"};
-  try{result=await bridge.assistantNativeMenu({tabId:menu.tabId,route:menu.route,kind:menu.kind,operation,...(token?{token}:{}),...(id?{id}:{})});}
+  try{result=await bridge.assistantNativeMenu({tabId:menu.tabId,route:menu.route,kind:menu.kind,operation,...(token?{token}:{}),...(id?{id}:{}),...(operation==="query"&&query!==undefined?{query}:{})});}
   catch{/* A lost response is not permission to repeat the action. */}
   if(!sameAssistantMenu(menu))return false;
   menu.busy=false;
@@ -1224,7 +1236,8 @@ async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:Assis
   }
   if(result.outcome==="confirmed"&&result.menu&&typeof result.menu.token==="string"&&!!result.menu.token&&typeof result.menu.title==="string"&&Array.isArray(result.menu.items)&&result.menu.items.length<=100&&result.menu.items.every(item=>typeof item.id==="string"&&typeof item.label==="string")){
     menu.menu=result.menu;
-    renderAssistantMenu(true);renderAssistantPresentation();
+    if(operation==="query")menu.queried=true;
+    renderAssistantMenu(true,operation==="open");renderAssistantPresentation();
     return false;
   }
   // A refused/uncertain mutation invalidates its menu token. Never
@@ -1256,7 +1269,7 @@ async function openAssistantMenu(kind:AssistantNativeMenuKind){
   if(!value?.snapshot.route||value.tabId!==assistantSelectedTab||!window.equinoxShell?.assistantNativeMenu)return;
   if(kind==="history"&&hasAssistantTabDraft(value.tabId)){assistantNativeNotice="Finish this draft or start a new tab before switching chats.";renderAssistantPresentation();return;}
   saveAssistantDraft();
-  assistantMenuState={tabId:value.tabId,route:value.snapshot.route,kind,busy:false,notice:""};
+  assistantMenuState={tabId:value.tabId,route:value.snapshot.route,kind,busy:false,notice:"",...(kind==="history"?{query:""}:{})};
   renderAssistantMenu(true);
   await invokeAssistantMenu(assistantMenuState,"open");
 }
@@ -1592,6 +1605,14 @@ function bindAssistantPresentation(){
   });
   for(const [kind,id] of Object.entries(assistantMenuAnchors))$(id).addEventListener("click",()=>void openAssistantMenu(kind as AssistantNativeMenuKind));
   $("assistant-native-menu-close").addEventListener("click",()=>void dismissAssistantMenu());
+  $("assistant-native-history-query").addEventListener("input",()=>{
+    const menu=assistantMenuState;if(menu?.kind==="history"&&!menu.busy)menu.query=$("assistant-native-history-query").value;
+  });
+  $("assistant-native-history-form").addEventListener("submit",event=>{
+    event.preventDefault();
+    const menu=assistantMenuState,query=$("assistant-native-history-query").value;
+    if(menu?.kind==="history"&&!menu.busy&&menu.menu?.token&&query.length<=160)void invokeAssistantMenu(menu,"query",undefined,true,query);
+  });
   $("assistant-native-review-draft").addEventListener("click",()=>{
     if(assistantPresentationSnapshot?.snapshot.reason==="provider-draft")
       openAssistantRequiredReview("draft","Review the prepared draft before sending.");
@@ -1599,6 +1620,7 @@ function bindAssistantPresentation(){
   $("assistant-native-menu").addEventListener("keydown",event=>{
     if(event.key==="Escape"){event.preventDefault();event.stopPropagation();void dismissAssistantMenu();return;}
     const account=assistantMenuState?.kind==="account";
+    if(event.target===$("assistant-native-history-query")&&event.key!=="ArrowDown")return;
     if(account&&event.key==="Tab"){
       const controls=[...$("assistant-native-menu").querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
       const index=controls.findIndex(control=>control===document.activeElement);

@@ -1728,3 +1728,8 @@ body:not(.chat-workspace-active) .service-list {
 }
 
 .assistant-native-partial-note {font-size:12px;line-height:1.45;color:var(--muted);padding:9px 12px;margin:8px auto 13px;width:min(100%,var(--assistant-content-width,720px));border:1px solid var(--line);border-radius:8px;background:var(--surface);}
+
+.assistant-native-menu.is-history-search .assistant-native-menu-header {padding:6px 8px;}
+.assistant-native-history-form {display:flex;align-items:center;gap:6px;padding:5px 6px 7px;min-width:0;}
+.assistant-native-history-form input {flex:1;min-width:0;border-radius:7px;padding:8px 9px;font-size:12px;}
+.assistant-native-history-form .button {flex:none;min-height:34px;font-size:12px;}

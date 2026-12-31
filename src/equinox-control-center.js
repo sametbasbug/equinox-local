@@ -1295,7 +1295,7 @@ function positionAssistantMenu() {
         return;
     }
     const rect = anchor.getBoundingClientRect(), space = 8;
-    const width = Math.min(menu.kind === "model" ? 326 : 288, Math.max(150, innerWidth - space * 2));
+    const width = Math.min(menu.kind === "history" ? 410 : menu.kind === "model" ? 326 : 288, Math.max(150, innerWidth - space * 2));
     popup.style.width = width + "px";
     const left = Math.max(space, Math.min(rect.left, innerWidth - width - space));
     const below = innerHeight - rect.bottom - space * 2, above = rect.top - space * 2;
@@ -1305,11 +1305,12 @@ function positionAssistantMenu() {
     popup.style.top = opensUp ? "auto" : Math.max(space, rect.bottom + space) + "px";
     popup.style.bottom = opensUp ? Math.max(space, innerHeight - rect.top + space) + "px" : "auto";
 }
-function renderAssistantMenu(focus = false) {
+function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     const popup = $("assistant-native-menu"), menu = assistantMenuState, account = menu?.kind === "account";
     const shell = document.querySelector(".app-shell");
     popup.hidden = !menu;
     popup.classList.toggle("is-account-settings", account);
+    popup.classList.toggle("is-history-search", menu?.kind === "history");
     $("assistant-native-account-backdrop").hidden = !account;
     if (account) {
         popup.setAttribute("role", "dialog");
@@ -1343,6 +1344,13 @@ function renderAssistantMenu(focus = false) {
     status.hidden = !status.textContent;
     popup.setAttribute("aria-busy", String(menu.busy));
     $("assistant-native-menu-close").disabled = menu.busy;
+    const history = menu.kind === "history", search = $("assistant-native-history-query");
+    $("assistant-native-history-form").hidden = !history;
+    search.disabled = !history || menu.busy || !menu.menu?.token;
+    $("assistant-native-history-submit").disabled = search.disabled;
+    if (history && search.value !== (menu.query ?? ""))
+        search.value = menu.query ?? "";
+    $("assistant-native-history-empty").hidden = !history || menu.busy || !menu.queried || !menu.menu || menu.menu.items.length > 0;
     const rows = [], navigation = [];
     function buildOption(option, categoryRow) {
         const button = document.createElement("button");
@@ -1402,8 +1410,10 @@ function renderAssistantMenu(focus = false) {
                 const first = popup.querySelector('button.is-selected:not(:disabled)') || categories.querySelector("button:not(:disabled)") || items.querySelector("button:not(:disabled)") || $("assistant-native-menu-close");
                 first.focus();
             }
+            else if (history && focusHistorySearch && !search.disabled)
+                search.focus();
             else
-                (items.querySelector('button[aria-checked="true"]:not(:disabled)') || items.querySelector("button:not(:disabled)") || $("assistant-native-menu-close")).focus();
+                (items.querySelector('button[aria-checked="true"]:not(:disabled)') || items.querySelector("button:not(:disabled)") || (history && !search.disabled ? search : $("assistant-native-menu-close"))).focus();
         });
 }
 function forgetAssistantMenu(restoreFocus = false) {
@@ -1415,7 +1425,7 @@ function forgetAssistantMenu(restoreFocus = false) {
         $(assistantMenuAnchors[old.kind]).focus();
     scheduleAssistantPresentation(0);
 }
-async function invokeAssistantMenu(menu, operation, id, restoreFocus = true) {
+async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, query) {
     const bridge = window.equinoxShell;
     if (!bridge?.assistantNativeMenu || !sameAssistantMenu(menu) || menu.busy)
         return false;
@@ -1427,6 +1437,11 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true) {
     }
     if (operation === "select" && !menu.menu?.items.some(item => item.id === id && !item.disabled && item.kind !== "dialog"))
         return false;
+    if (operation === "query") {
+        if (menu.kind !== "history" || typeof query !== "string" || query.length > 160 || query.includes("\0") || hasAssistantTabDraft(menu.tabId))
+            return false;
+        menu.query = query;
+    }
     menu.busy = true;
     menu.notice = "";
     renderAssistantMenu();
@@ -1436,7 +1451,7 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true) {
     clearTimeout(assistantPresentationTimer);
     let result = { outcome: "uncertain" };
     try {
-        result = await bridge.assistantNativeMenu({ tabId: menu.tabId, route: menu.route, kind: menu.kind, operation, ...(token ? { token } : {}), ...(id ? { id } : {}) });
+        result = await bridge.assistantNativeMenu({ tabId: menu.tabId, route: menu.route, kind: menu.kind, operation, ...(token ? { token } : {}), ...(id ? { id } : {}), ...(operation === "query" && query !== undefined ? { query } : {}) });
     }
     catch { /* A lost response is not permission to repeat the action. */ }
     if (!sameAssistantMenu(menu))
@@ -1450,7 +1465,9 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true) {
     }
     if (result.outcome === "confirmed" && result.menu && typeof result.menu.token === "string" && !!result.menu.token && typeof result.menu.title === "string" && Array.isArray(result.menu.items) && result.menu.items.length <= 100 && result.menu.items.every(item => typeof item.id === "string" && typeof item.label === "string")) {
         menu.menu = result.menu;
-        renderAssistantMenu(true);
+        if (operation === "query")
+            menu.queried = true;
+        renderAssistantMenu(true, operation === "open");
         renderAssistantPresentation();
         return false;
     }
@@ -1500,7 +1517,7 @@ async function openAssistantMenu(kind) {
         return;
     }
     saveAssistantDraft();
-    assistantMenuState = { tabId: value.tabId, route: value.snapshot.route, kind, busy: false, notice: "" };
+    assistantMenuState = { tabId: value.tabId, route: value.snapshot.route, kind, busy: false, notice: "", ...(kind === "history" ? { query: "" } : {}) };
     renderAssistantMenu(true);
     await invokeAssistantMenu(assistantMenuState, "open");
 }
@@ -1981,6 +1998,17 @@ function bindAssistantPresentation() {
     for (const [kind, id] of Object.entries(assistantMenuAnchors))
         $(id).addEventListener("click", () => void openAssistantMenu(kind));
     $("assistant-native-menu-close").addEventListener("click", () => void dismissAssistantMenu());
+    $("assistant-native-history-query").addEventListener("input", () => {
+        const menu = assistantMenuState;
+        if (menu?.kind === "history" && !menu.busy)
+            menu.query = $("assistant-native-history-query").value;
+    });
+    $("assistant-native-history-form").addEventListener("submit", event => {
+        event.preventDefault();
+        const menu = assistantMenuState, query = $("assistant-native-history-query").value;
+        if (menu?.kind === "history" && !menu.busy && menu.menu?.token && query.length <= 160)
+            void invokeAssistantMenu(menu, "query", undefined, true, query);
+    });
     $("assistant-native-review-draft").addEventListener("click", () => {
         if (assistantPresentationSnapshot?.snapshot.reason === "provider-draft")
             openAssistantRequiredReview("draft", "Review the prepared draft before sending.");
@@ -1993,6 +2021,8 @@ function bindAssistantPresentation() {
             return;
         }
         const account = assistantMenuState?.kind === "account";
+        if (event.target === $("assistant-native-history-query") && event.key !== "ArrowDown")
+            return;
         if (account && event.key === "Tab") {
             const controls = [...$("assistant-native-menu").querySelectorAll("button:not(:disabled)")];
             const index = controls.findIndex(control => control === document.activeElement);

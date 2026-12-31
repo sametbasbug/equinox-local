@@ -7,6 +7,8 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "Search chats": "Sohbetlerde ara",
+    "No matching chats.": "Eşleşen sohbet bulunamadı.",
     "Limited conversation view": "Sınırlı sohbet görünümü",
     "Only verified conversation content is displayed. Some content or actions may be unavailable.": "Yalnızca doğrulanmış sohbet içeriği gösteriliyor. Bazı içerikler veya işlemler kullanılamayabilir.",
     "Conversation actions are unavailable until the current state can be verified.": "Mevcut durum doğrulanana kadar sohbet işlemleri kullanılamıyor.",

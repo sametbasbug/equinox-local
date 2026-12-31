@@ -1572,7 +1572,12 @@
       <nav id="assistant-native-account-categories" class="assistant-native-account-categories" aria-label="Account categories" hidden></nav>
       <div id="assistant-native-menu-main" class="assistant-native-menu-main">
         <h2 id="assistant-native-account-category-title" hidden></h2>
+        <form id="assistant-native-history-form" class="assistant-native-history-form" role="search" hidden>
+          <input type="search" id="assistant-native-history-query" aria-label="Search chats" placeholder="Search chats" maxlength="160" autocomplete="off">
+          <button id="assistant-native-history-submit" class="button secondary compact" type="submit">Search</button>
+        </form>
         <p id="assistant-native-menu-status" class="assistant-native-menu-status" role="status" hidden></p>
+        <p id="assistant-native-history-empty" class="assistant-native-menu-status" role="status" hidden>No matching chats.</p>
         <p id="assistant-native-account-empty" class="assistant-native-account-empty" hidden>Choose a category to view its settings.</p>
         <div id="assistant-native-menu-items" class="assistant-native-menu-items" role="menu" aria-labelledby="assistant-native-menu-title"></div>
       </div>
