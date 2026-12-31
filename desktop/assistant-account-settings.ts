@@ -760,7 +760,8 @@ function pageSettings(input:PageInput):PageResult {
         const competing=shown(labelBranch,'label,[data-setting-label],h2,h3,p,span,div').filter(n=>n!==primary&&!n.contains(primary)&&!primary.contains(n)&&!Array.from(n.children).some(visible));
         if(competing.length>40||competing.some(n=>{
           const text=display(n);if(!text)return false;
-          const known=Object.values(names).flat().some(field=>equal(field,text))||/^(?:Voice|Dot voice|Enable dictation|Dictation shortcut|Dictionary|Ses|Dikteyi etkinleştir|Dikte kısayolu|Sözlük)$/iu.test(text);
+          const known=Object.values(names).flat().some(field=>equal(field,text))||
+            /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70}|Voice|Dot voice|Enable dictation|Dictation shortcut|Dictionary|Ses|Dikteyi etkinleştir|Dikte kısayolu|Sözlük)$/iu.test(text);
           const activation=/^(?:Start|Preview|Play|Record|Enable microphone|Open microphone|Start voice|Başlat|Önizle|Oynat|Kaydet|Mikrofonu aç|Sesi başlat|Konuşmayı başlat)(?:\s|$)/iu.test(text);
           return known||activation||n.matches('label,[data-setting-label],h2,h3')&&!isField(text);
         }))return fail("row-competition");
@@ -768,10 +769,15 @@ function pageSettings(input:PageInput):PageResult {
       }
     }
     if(positive&&(id==="voice-account-voice"||id==="voice-dot-voice")){
-      const captions=id==="voice-account-voice"?["Sesli sohbet ve sesli okuma için kullanılacak sesi seç","Choose the voice used for voice chats and read aloud"]:
-        ["dot'un için bir ses seç","Choose a voice for your dot"];
+      // The uniquely owned primary field label and actual current trigger
+      // are affirmative evidence. Captions can vary with the provider's
+      // locale or rollout; an unknown caption is not authority, nor a
+      // reason to discard that positive evidence. A known contradictory
+      // caption, competing primary label or activation still refuses.
+      const opposite=id==="voice-account-voice"?["dot'un için bir ses seç","Choose a voice for your dot"]:
+        ["Sesli sohbet ve sesli okuma için kullanılacak sesi seç","Choose the voice used for voice chats and read aloud"];
       const leaves=shown(entry,'p,span,div').filter(n=>!node.contains(n)&&!n.contains(node)&&!Array.from(n.children).some(visible));
-      if(leaves.filter(n=>captions.some(text=>equal(display(n),text))).length!==1)return fail("static-caption");
+      if(leaves.length>40||leaves.some(n=>opposite.some(text=>equal(display(n),text))))return fail("contradictory-caption");
     }
     voiceMeaningDiagnostics[id]=positive?"proven":"no-positive";return positive?{current}:null;
   };
@@ -1087,12 +1093,14 @@ function pageSettings(input:PageInput):PageResult {
     const withoutTab=petActionable.replace(/,\[tabindex\]$/u,"");
     const tabOnly=(node:Element|null)=>Boolean(node?.matches('[tabindex]')&&!node.matches(withoutTab));
     // The actual verified pet fieldset uses passive keyboard-focus wrappers.
-    // Accept a tabindex ancestor only when it is inside the exact fieldset,
-    // a plain DIV with no explicit role or action semantics and a genuine
-    // passive tabindex value. Never relax the label itself, any other
+    // Accept only the observed exact owned FIELDSET with tabindex=-1
+    // (search-entry marker, no role/action), or a passive in-group DIV.
+    // Never relax any other fieldset or unrelated focus wrapper. Never relax the label itself, any other
     // interactive ancestor, or a wrapper outside the positively owned group.
-    const passivePetAncestor=(node:Element|null):boolean=>Boolean(node&&group.contains(node)&&node!==group&&node.tagName==="DIV"&&
-      tabOnly(node)&&!node.hasAttribute("role")&&["0","-1"].includes(node.getAttribute("tabindex")||"")&&
+    const passivePetAncestor=(node:Element|null):boolean=>Boolean(node&&group.contains(node)&&
+      (node===group?node.tagName==="FIELDSET"&&node.id==="pets-options"&&node.hasAttribute("data-settings-search-entry")&&node.getAttribute("tabindex")==="-1":
+        node.tagName==="DIV"&&["0","-1"].includes(node.getAttribute("tabindex")||""))&&
+      tabOnly(node)&&!node.hasAttribute("role")&&
       !node.hasAttribute("aria-haspopup")&&!node.hasAttribute("aria-expanded")&&!node.hasAttribute("aria-controls")&&!node.hasAttribute("aria-owns")&&
       !node.hasAttribute("onclick")&&!node.hasAttribute("onkeydown")&&!node.hasAttribute("onkeyup")&&!node.hasAttribute("onkeypress")&&!node.hasAttribute("onpointerdown")&&!node.hasAttribute("onmousedown"));
     const forbiddenAncestor=(node:Element|null)=>{
