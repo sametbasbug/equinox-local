@@ -437,9 +437,54 @@ function pageSettings(input:PageInput):PageResult {
   // semantic rows attached to an exact catalog label, never serialize
   // app names, IDs, permission values, links, or arbitrary account text.
   function pluginCatalogDiagnostics(){
-    const counts={region:0,lists:0,labelled:0,rows:0,linked:0,permissionLabels:0,ambiguous:0};
-    const diagnostic=()=>`plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}`;
-    if(category!=="Plugins"||popup||!region||!region.contains(heading)||!visible(heading))return diagnostic();
+    const counts={region:0,lists:0,labelled:0,rows:0,linked:0,permissionLabels:0,ambiguous:0,globalLinks:0,regionLinks:0,outerLinks:0,sectionOwned:0,rowCluster:0,clusterRows:0,duplicateLinks:0};
+    const diagnostic=()=>`plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}`;
+    if(category!=="Plugins"||popup||!visible(heading)||!navRoot)return diagnostic();
+    // First count only visible exact source-known settings links outside
+    // navigation, independent of the ranked content region. Never read
+    // anchor text, app identifiers or permissions into a returned receipt.
+    const exactPluginLink=(link:Element):link is HTMLAnchorElement=>{
+      if(!(link instanceof HTMLAnchorElement)||link.hasAttribute("download")||link.target&&link.target!=="_self")return false;
+      try{const u=new URL(link.href);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&
+        /^\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(u.pathname);}catch{return false;}
+    };
+    const globalCandidates=shown(document,'a[href^="/settings/plugins-settings/plugin_asdk_app_"],a[href^="https://chatgpt.com/settings/plugins-settings/plugin_asdk_app_"]').filter(outsideNav).filter(exactPluginLink);
+    counts.globalLinks=Math.min(globalCandidates.length,99);
+    counts.regionLinks=Math.min(globalCandidates.filter(link=>region?.contains(link)).length,99);
+    counts.outerLinks=Math.min(globalCandidates.filter(link=>!region?.contains(link)).length,99);
+    if(globalCandidates.length>80){counts.ambiguous=1;return diagnostic();}
+    const seenGlobal=new Set(globalCandidates.map(link=>link.href));
+    counts.duplicateLinks=globalCandidates.length-seenGlobal.size;
+    // A cluster is diagnostic only, not a new action/content scope. Every
+    // candidate must belong to one exact heading-owned settings layout,
+    // bounded before body or a second H1. Do not accept a detached sidebar
+    // or unrelated document area simply because it uses the same URL family.
+    if(globalCandidates.length){
+      let owner:HTMLElement|null=null;
+      for(let ancestor=heading.parentElement,depth=0;ancestor&&ancestor!==document.body&&depth<16&&outsideNav(ancestor);ancestor=ancestor.parentElement,depth++){
+        const heads=shown(ancestor,'h1,[role="heading"][aria-level="1"]').filter(outsideNav);
+        if(heads.length!==1||heads[0]!==heading)break;
+        if(globalCandidates.every(link=>ancestor.contains(link))){owner=ancestor;break;}
+        if(ancestor.contains(navRoot))break;
+      }
+      if(owner){
+        counts.sectionOwned=globalCandidates.length;
+        if(globalCandidates.length>=2&&counts.duplicateLinks===0){
+          let cluster:HTMLElement|null=null;
+          for(let ancestor=globalCandidates[0]!.parentElement,depth=0;ancestor&&owner.contains(ancestor)&&depth<12;ancestor=ancestor.parentElement,depth++){
+            if(ancestor.contains(heading)||ancestor.contains(navRoot))break;
+            if(globalCandidates.every(link=>ancestor.contains(link))){cluster=ancestor;break;}
+          }
+          if(cluster){
+            const rowChildren=Array.from(cluster.children).filter(child=>globalCandidates.some(link=>child.contains(link)));
+            if(rowChildren.length===globalCandidates.length&&rowChildren.every(child=>globalCandidates.filter(link=>child.contains(link)).length===1)){
+              counts.rowCluster=1;counts.clusterRows=rowChildren.length;
+            }else counts.ambiguous=1;
+          }
+        }
+      }
+    }
+    if(!region||!region.contains(heading))return diagnostic();
     counts.region=1;
     const catalogLabel=(value:string)=>/^(?:Connected apps|Installed apps|Connected plugins|Bağlı uygulamalar|Yüklü uygulamalar|Bağlı eklentiler)$/u.test(value);
     const permissionLabel=(value:string)=>/^(?:Permission|Permissions|İzin|İzinler)$/u.test(value);
@@ -460,11 +505,7 @@ function pageSettings(input:PageInput):PageResult {
       !row.parentElement?.closest(rowSelector)&&!row.matches('tr:has(th),[role="row"]:has([role="columnheader"])'));
     counts.rows=Math.min(rows.length,99);
     if(rows.length>80){counts.ambiguous=1;return diagnostic();}
-    const linksFor=(row:Element)=>shown(row,'a[href]').filter(link=>{
-      if(!(link instanceof HTMLAnchorElement)||link.hasAttribute("download")||link.target&&link.target!=="_self")return false;
-      try{const u=new URL(link.href);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&
-        /^\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(u.pathname);}catch{return false;}
-    });
+    const linksFor=(row:Element)=>shown(row,'a[href]').filter(exactPluginLink);
     const seenLinks=new Set<string>();
     for(const row of rows){
       const links=linksFor(row);
