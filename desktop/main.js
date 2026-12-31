@@ -103,11 +103,12 @@ function accountSettingsRoute(value) {
         return false;
     }
 }
-function closeAccountSettingsView() {
+function closeAccountSettingsView(cause = "explicit") {
     const current = accountSettingsView;
     accountSettingsView = null;
     if (!current)
         return;
+    current.closeCause = cause;
     current.adapter.dispose();
     if (!current.view.webContents.isDestroyed())
         current.view.webContents.close();
@@ -115,7 +116,7 @@ function closeAccountSettingsView() {
 async function openAccountSettingsView(tabId, source, route) {
     // A new explicit open always observes a fresh settings document. It must
     // not inherit a popup or an uncertain previous selection.
-    closeAccountSettingsView();
+    closeAccountSettingsView("replaced");
     const settings = new WebContentsView({ webPreferences: { session: source.contents.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
     settings.setBounds({ x: 0, y: 0, width: 1080, height: 760 });
     settings.setVisible(false);
@@ -128,20 +129,30 @@ async function openAccountSettingsView(tabId, source, route) {
     contents.on("will-redirect", event => { if (!allowedRoute(event.url))
         event.preventDefault(); });
     accountSettingsView = entry;
-    const invalidRoute = (_event, url) => { if (accountSettingsView === entry && !allowedRoute(url))
-        closeAccountSettingsView(); };
+    const invalidRoute = (_event, url) => {
+        if (accountSettingsView !== entry || allowedRoute(url))
+            return;
+        let cause = "route-other";
+        try {
+            const u = new URL(url);
+            if (u.origin === "https://chatgpt.com" && u.pathname.startsWith("/settings/"))
+                cause = u.search || u.hash ? "route-query" : "route-nested";
+        }
+        catch { }
+        closeAccountSettingsView(cause);
+    };
     contents.on("did-navigate", invalidRoute);
     contents.on("did-navigate-in-page", (_event, url, isMainFrame) => { if (isMainFrame)
         invalidRoute(_event, url); });
     contents.on("render-process-gone", () => { if (accountSettingsView === entry)
-        closeAccountSettingsView(); });
+        closeAccountSettingsView("render-gone"); });
     let timeout;
     try {
         const loaded = await Promise.race([contents.loadURL("https://chatgpt.com/settings/account").then(() => true).catch(() => false), new Promise(resolve => { timeout = setTimeout(() => resolve(false), 12000); })]);
         if (loaded && accountSettingsView === entry && !contents.isDestroyed() && accountSettingsRoute(contents.getURL()))
             return entry;
         if (accountSettingsView === entry)
-            closeAccountSettingsView();
+            closeAccountSettingsView("load-failed");
         return null;
     }
     finally {
@@ -154,7 +165,7 @@ function setAssistantProjectionActive(active) {
         return;
     assistantProjectionActive = active;
     if (!active)
-        closeAccountSettingsView();
+        closeAccountSettingsView("projection");
     ++assistantSelectionEpoch;
     embeddedChat?.setProjectedPresentation(active);
 }
@@ -923,7 +934,7 @@ function selectAssistantTab(id) {
     if (selectedAssistantTab !== id && (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null || Boolean(selectedAssistantTab && assistantTabs.get(selectedAssistantTab)?.transcriptSession)))
         return false;
     if (selectedAssistantTab !== id) {
-        closeAccountSettingsView();
+        closeAccountSettingsView("tab-switch");
         embeddedChat?.setProjectedPresentation(false);
         embeddedChat?.setBounds(null);
         ++assistantSelectionEpoch;
@@ -973,7 +984,7 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
     }, runtimeRole === "source", activityHistory, (nextUrl) => {
         if (selectedAssistantTab === id) {
             if (accountSettingsView?.tabId === id && accountSettingsView.route !== restorableAssistantUrl(nextUrl))
-                closeAccountSettingsView();
+                closeAccountSettingsView("conversation-route");
             cancelAssistantDraftContext();
             brainReview = null;
             ++brainReviewEpoch;
@@ -1035,7 +1046,7 @@ function removeAssistantTab(id) {
     const ids = [...assistantTabs.keys()], index = ids.indexOf(id);
     assistantTabs.delete(id);
     if (selectedAssistantTab === id) {
-        closeAccountSettingsView();
+        closeAccountSettingsView("tab-removed");
         ++assistantSelectionEpoch;
         selectedAssistantTab = null;
         embeddedChat = null;
@@ -1058,7 +1069,7 @@ function removeAssistantTab(id) {
     persistAssistantTabs();
 }
 function disposeAssistantTabs() {
-    closeAccountSettingsView();
+    closeAccountSettingsView("dispose");
     assistantBounds = null;
     assistantProjectionActive = false;
     ++assistantSelectionEpoch;
@@ -1680,7 +1691,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
                     return refuse("account-settings-unavailable");
                 if (operation === "recover") {
                     if (accountSettingsView?.tabId === id && accountSettingsView.route === route)
-                        closeAccountSettingsView();
+                        closeAccountSettingsView("recover");
                     return { outcome: "confirmed" };
                 }
                 const settings = operation === "open" ? await openAccountSettingsView(id, view, route) : accountSettingsView;
@@ -1690,13 +1701,13 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
                 const receipt = await settings.adapter.act(operation, typeof token === "string" ? token : undefined, typeof optionId === "string" ? optionId : undefined, current)
                     .catch(() => ({ outcome: "uncertain", reason: "account-settings-unavailable" }));
                 if ((operation === "close" || receipt.outcome !== "confirmed" && !receipt.menu) && accountSettingsView === settings)
-                    closeAccountSettingsView();
+                    closeAccountSettingsView("menu-receipt");
                 else if (accountSettingsView === settings)
                     accountSettingTargets(settings, receipt);
                 return receipt;
             }
             if (operation === "open")
-                closeAccountSettingsView();
+                closeAccountSettingsView("other-menu");
             const sessionReady = !tab.attachmentSession || tab.attachmentSession.canPick(), mac = process.platform === "darwin";
             const receipt = await view.assistantProvider.nativeMenu(kind, route, operation, typeof token === "string" ? token : undefined, typeof optionId === "string" ? optionId : undefined, sameOwner, typeof query === "string" ? query : undefined, undefined, Boolean(assistantAttachmentStaging && mac && sessionReady))
                 .catch(() => ({ outcome: "uncertain", reason: "provider_unavailable" }));
@@ -1747,7 +1758,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
             if (operation === "open") {
                 if (tab.providerDraftPresent || tab.working || tab.readyEvidence?.route !== route || !tab.readyEvidence.conversationIds.includes(rowId) || view.assistantProvider.hasNativeMenu())
                     return refuse("sidebar-row-unavailable");
-                closeAccountSettingsView();
+                closeAccountSettingsView("sidebar");
                 delete tab.readyEvidence;
                 cancelAssistantDraftContext();
                 brainReview = null;
@@ -2070,7 +2081,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
         if (typeof route !== "string" || restorableAssistantUrl(route) !== route || restorableAssistantUrl(view.contents.getURL()) !== route)
             return "conversation-route";
         if (!settings || accountSettingsView !== settings || settings.tabId !== tabIdNow || settings.route !== route)
-            return "settings-owner";
+            return settings?.closeCause ? "settings-owner-" + settings.closeCause : "settings-owner";
         if (settings.view.webContents.isDestroyed() || !accountSettingsRoute(settings.view.webContents.getURL()))
             return "settings-document";
         return null;

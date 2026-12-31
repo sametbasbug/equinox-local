@@ -1284,8 +1284,8 @@ function pageSettings(input) {
     // every Edit/Create/Clear control as a generic settings candidate.
     const shortcutButton = (row, name, kind) => {
         const names = {
-            edit: ["Edit", "Edit shortcut", "Düzenle", "Kısayolu düzenle", `Edit shortcut for ${name}`, `${name} için kısayolu düzenle`, `${name} için kısayolu değiştir`],
-            create: ["Create", "Create shortcut", "Set shortcut", "Oluştur", "Kısayol oluştur", `Set shortcut for ${name}`, `${name} için kısayol ayarla`, `${name} için yeni kısayol oluştur`],
+            edit: ["Edit", "Edit shortcut", "Düzenle", "Kısayolu düzenle", `Edit shortcut for ${name}`, `Change shortcut for ${name}`, `Change keyboard shortcut for ${name}`, `Edit keyboard shortcut for ${name}`, `Change ${name} shortcut`, `Edit ${name} shortcut`, `${name} için kısayolu düzenle`, `${name} için kısayolu değiştir`],
+            create: ["Create", "Create shortcut", "Set shortcut", "Oluştur", "Kısayol oluştur", `Set shortcut for ${name}`, `Create shortcut for ${name}`, `Create a new shortcut for ${name}`, `Set keyboard shortcut for ${name}`, `Set ${name} shortcut`, `${name} için kısayol ayarla`, `${name} için yeni kısayol oluştur`],
             cancel: ["Cancel", "Cancel shortcut", "İptal", "Kısayolu iptal et", `Cancel shortcut for ${name}`, `${name} için kısayolu iptal et`],
         };
         const candidates = shown(row, "button").filter((node) => {
@@ -1351,9 +1351,9 @@ function pageSettings(input) {
         return actualKeys.length === 1 && actualKeys[0] === expectedKey && actualMods.length === expectedMods.length && new Set(actualMods).size === actualMods.length && expectedMods.every(mod => actualMods.includes(mod));
     };
     const keyboardCatalogue = () => {
-        const stats = { rows: 0, owned: 0, named: 0, keys: 0, unassigned: 0, ambiguous: 0 };
+        const stats = { rows: 0, owned: 0, named: 0, keys: 0, unassigned: 0, ambiguous: 0, buttons: 0, buttonType: 0, local: 0, explicit: 0, editable: 0, sampleButtons: 0, sampleType: 0, sampleLocal: 0, sampleAria: 0, sampleTitle: 0, sampleKnown: 0 };
         const items = [];
-        const result = () => ({ items, detail: `keyboard-catalog: rows=${stats.rows}; owned=${stats.owned}; named=${stats.named}; keys=${stats.keys}; unassigned=${stats.unassigned}; ambiguous=${stats.ambiguous}` });
+        const result = () => ({ items, detail: `keyboard-catalog: rows=${stats.rows}; owned=${stats.owned}; named=${stats.named}; keys=${stats.keys}; unassigned=${stats.unassigned}; ambiguous=${stats.ambiguous}; editGates=${stats.buttons}/${stats.buttonType}/${stats.local}/${stats.explicit}/${stats.editable}; firstRow=${stats.sampleButtons}/${stats.sampleType}/${stats.sampleLocal}/${stats.sampleAria}/${stats.sampleTitle}/${stats.sampleKnown}` });
         if (category !== "Keyboard" || popup || route !== "https://chatgpt.com/settings/keyboard-shortcuts" || !navRoot || !visible(heading) || !["Keyboard", "Klavye"].includes(display(heading)))
             return result();
         const candidates = shown(document, '[id^="keyboard-shortcut-"]').filter((n) => n instanceof HTMLElement && outsideNav(n) && /^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/u.test(n.id));
@@ -1397,7 +1397,22 @@ function pageSettings(input) {
                 stats.ambiguous++;
                 continue;
             }
+            const buttons = shown(row, "button");
+            stats.buttons += buttons.length;
+            stats.buttonType += buttons.filter(n => n instanceof HTMLButtonElement && n.type === "button" && !n.form).length;
+            stats.local += buttons.filter(n => n instanceof HTMLElement && localAction(n) && !disabled(n)).length;
+            stats.explicit += buttons.filter(n => n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby") || n.hasAttribute("title")).length;
             const edit = shortcutButton(row, name, keys.length ? "edit" : "create");
+            if (edit)
+                stats.editable++;
+            if (row.id === "keyboard-shortcut-newTask") {
+                stats.sampleButtons = buttons.length;
+                stats.sampleType = buttons.filter(n => n instanceof HTMLButtonElement && n.type === "button" && !n.form).length;
+                stats.sampleLocal = buttons.filter(n => n instanceof HTMLElement && localAction(n) && !disabled(n)).length;
+                stats.sampleAria = buttons.filter(n => n.hasAttribute("aria-label")).length;
+                stats.sampleTitle = buttons.filter(n => n.hasAttribute("title")).length;
+                stats.sampleKnown = Number(Boolean(edit));
+            }
             if (keys.length) {
                 stats.keys++;
                 proposed.push({ name, detail: keys.join(" + "), row, keys, ...(edit ? { button: edit } : {}) });
@@ -1817,38 +1832,52 @@ function pageSettings(input) {
                                 // Only this proven pair may use DOM-rendered text evidence;
                                 // arbitrary sibling labels still require renderedParts.
                                 const primaryPairText = (link, title, description) => {
-                                    const parts = [];
-                                    let descriptionCount = 0, allOwned = true, scanned = 0;
-                                    const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
-                                    for (let text = walker.nextNode(); text && scanned < 100; text = walker.nextNode(), scanned++) {
-                                        const parent = text.parentElement, raw = text.nodeValue || "";
-                                        if (!parent || !normalize(raw) || !link.contains(parent) || parent.closest('script,style,template,textarea,[contenteditable],[hidden],[inert],[aria-hidden="true"]'))
-                                            continue;
-                                        let clear = true;
-                                        for (let element = parent; element; element = element.parentElement) {
-                                            const style = getComputedStyle(element);
-                                            if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 || style.contentVisibility === "hidden" || style.clipPath !== "none" || style.clip !== "auto") {
-                                                clear = false;
-                                                break;
+                                    // innerText on the exact independent pair is the layout
+                                    // evidence. A detached WebContents may have no painted
+                                    // Range; inspect only this pair's bounded owned text nodes.
+                                    const clean = (target) => {
+                                        const displayed = normalize(target.innerText || "");
+                                        if (!displayed || displayed.length > 600 || !visible(target))
+                                            return false;
+                                        const pieces = [];
+                                        let scanned = 0;
+                                        const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+                                        for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+                                            if (++scanned > 80)
+                                                return false;
+                                            const parent = text.parentElement, raw = text.nodeValue || "";
+                                            if (!parent || !normalize(raw))
+                                                continue;
+                                            if (parent.closest('script,style,template,textarea,[contenteditable],[hidden],[inert],[aria-hidden="true"]'))
+                                                return false;
+                                            for (let element = parent; element && link.contains(element); element = element.parentElement) {
+                                                const style = getComputedStyle(element);
+                                                if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 || style.contentVisibility === "hidden" ||
+                                                    Boolean(style.clipPath && style.clipPath !== "none") || Boolean(style.clip && style.clip !== "auto"))
+                                                    return false;
                                             }
+                                            const style = getComputedStyle(parent), transparent = (value) => value === "transparent" || /rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(value) || /\/\s*0(?:\.0+)?%?\s*\)$/u.test(value);
+                                            if (parseFloat(style.fontSize) <= 0 || transparent(style.color) || transparent(style.webkitTextFillColor))
+                                                return false;
+                                            pieces.push(raw);
                                         }
-                                        if (!clear)
+                                        return pieces.length > 0 && normalize(pieces.join("")) === displayed;
+                                    };
+                                    let allOwned = true, scanned = 0;
+                                    const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+                                    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+                                        if (++scanned > 100)
+                                            return null;
+                                        const parent = text.parentElement, raw = text.nodeValue || "";
+                                        if (!parent || !normalize(raw) || title.contains(parent) || description.contains(parent))
                                             continue;
-                                        const style = getComputedStyle(parent), transparent = (value) => value === "transparent" || /rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(value) || /\/\s*0(?:\.0+)?%?\s*\)$/u.test(value);
-                                        if (parseFloat(style.fontSize) <= 0 || transparent(style.color) || transparent(style.webkitTextFillColor))
+                                        // Decorative SVG or explicitly hidden text is not a
+                                        // third visible field; other text makes the pair ambiguous.
+                                        if (parent.closest('svg,[hidden],[inert],[aria-hidden="true"]'))
                                             continue;
-                                        if (title.contains(parent)) {
-                                            const part = bounded(raw);
-                                            if (!part)
-                                                return null;
-                                            parts.push(part);
-                                        }
-                                        else if (description.contains(parent))
-                                            descriptionCount++;
-                                        else
-                                            allOwned = false;
+                                        allOwned = false;
                                     }
-                                    return scanned < 100 ? { parts, descriptionCount, allOwned } : null;
+                                    return { nameProof: clean(title), detailProof: clean(description), allOwned };
                                 };
                                 // The actual connected-app settings row uses a linked title
                                 // DIV with exact typography tokens next to a separate
@@ -1867,8 +1896,8 @@ function pageSettings(input) {
                                         return { status: "conflict" };
                                     counts.primaryPairs++;
                                     const node = candidates[0], description = descriptions[0], name = appName(display(node)), evidence = primaryPairText(link, node, description);
-                                    const nameProof = Boolean(name && evidence?.parts.length && new Set(evidence.parts).size === evidence.parts.length && normalize(evidence.parts.join(" ")) === name);
-                                    const detailProof = Boolean(evidence?.descriptionCount), allProof = Boolean(evidence?.allOwned);
+                                    const nameProof = Boolean(name && evidence?.nameProof);
+                                    const detailProof = Boolean(evidence?.detailProof), allProof = Boolean(evidence?.allOwned);
                                     if (name)
                                         counts.primaryName++;
                                     if (nameProof)

@@ -94,7 +94,8 @@ type AccountTextReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:strin
 type AccountPrivacyConfirmation={token:string;label:"Improve the model for everyone";from:boolean;to:boolean};
 type AccountPrivacyReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;confirmation?:AccountPrivacyConfirmation;menu?:NonNullable<AssistantNativeMenuReceipt["menu"]>};
 type AccountTextAdapter=ReturnType<typeof createAssistantAccountSettings>&{actText?:(operation:"open"|"save"|"cancel",token:string,id:string|undefined,text:string|InstructionValues|undefined,stillSelected:()=>boolean)=>Promise<AccountTextReceipt>;actPrivacy?:(operation:"prepare"|"confirm"|"cancel",token:string,id:string|undefined,stillSelected:()=>boolean)=>Promise<AccountPrivacyReceipt>};
-type AccountSettingsView={tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number;fields?:Record<InstructionFieldId,number>};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation;shortcutTarget?:{token:string;rows:Array<{id:string;label:string}>};shortcutEditor?:{token:string;label:string}};
+type AccountSettingsCloseCause="replaced"|"route-query"|"route-nested"|"route-other"|"render-gone"|"load-failed"|"projection"|"tab-switch"|"conversation-route"|"tab-removed"|"dispose"|"recover"|"menu-receipt"|"other-menu"|"sidebar"|"editor-receipt"|"explicit";
+type AccountSettingsView={closeCause?:AccountSettingsCloseCause;tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number;fields?:Record<InstructionFieldId,number>};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation;shortcutTarget?:{token:string;rows:Array<{id:string;label:string}>};shortcutEditor?:{token:string;label:string}};
 let accountSettingsView:AccountSettingsView|null=null;
 function accountSettingTargets(settings:AccountSettingsView,receipt:AssistantNativeMenuReceipt){
   delete settings.textTarget;delete settings.privacyTarget;delete settings.shortcutTarget;
@@ -110,34 +111,40 @@ function accountSettingTargets(settings:AccountSettingsView,receipt:AssistantNat
 function accountSettingsRoute(value:string){
   try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80}|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname);}catch{return false;}
 }
-function closeAccountSettingsView(){
+function closeAccountSettingsView(cause:AccountSettingsCloseCause="explicit"){
   const current=accountSettingsView;accountSettingsView=null;
   if(!current)return;
+  current.closeCause=cause;
   current.adapter.dispose();
   if(!current.view.webContents.isDestroyed())current.view.webContents.close();
 }
 async function openAccountSettingsView(tabId:string,source:AssistantView,route:string){
   // A new explicit open always observes a fresh settings document. It must
   // not inherit a popup or an uncertain previous selection.
-  closeAccountSettingsView();
+  closeAccountSettingsView("replaced");
   const settings=new WebContentsView({webPreferences:{session:source.contents.session,sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
   settings.setBounds({x:0,y:0,width:1080,height:760});settings.setVisible(false);
   const contents=settings.webContents;
   contents.setWindowOpenHandler(()=>({action:"deny"}));
-  const entry={tabId,route,view:settings,adapter:createAssistantAccountSettings(contents,process.platform==="darwin"&&window&&assistantAttachmentStaging?{parent:window,staging:assistantAttachmentStaging,language:language==="tr"?"tr":"en"}:undefined)};
+  const entry:AccountSettingsView={tabId,route,view:settings,adapter:createAssistantAccountSettings(contents,process.platform==="darwin"&&window&&assistantAttachmentStaging?{parent:window,staging:assistantAttachmentStaging,language:language==="tr"?"tr":"en"}:undefined)};
   const allowedRoute=(url:string)=>accountSettingsRoute(url)&&(!/\/settings\/plugins-settings\/plugin_asdk_app_/u.test(new URL(url).pathname)||entry.adapter.allowsPluginRoute(url));
   contents.on("will-navigate",event=>{if(!allowedRoute(event.url))event.preventDefault();});
   contents.on("will-redirect",event=>{if(!allowedRoute(event.url))event.preventDefault();});
   accountSettingsView=entry;
-  const invalidRoute=(_event:unknown,url:string)=>{if(accountSettingsView===entry&&!allowedRoute(url))closeAccountSettingsView();};
+  const invalidRoute=(_event:unknown,url:string)=>{
+    if(accountSettingsView!==entry||allowedRoute(url))return;
+    let cause:AccountSettingsCloseCause="route-other";
+    try{const u=new URL(url);if(u.origin==="https://chatgpt.com"&&u.pathname.startsWith("/settings/"))cause=u.search||u.hash?"route-query":"route-nested";}catch{}
+    closeAccountSettingsView(cause);
+  };
   contents.on("did-navigate",invalidRoute);
   contents.on("did-navigate-in-page",(_event,url,isMainFrame)=>{if(isMainFrame)invalidRoute(_event,url);});
-  contents.on("render-process-gone",()=>{if(accountSettingsView===entry)closeAccountSettingsView();});
+  contents.on("render-process-gone",()=>{if(accountSettingsView===entry)closeAccountSettingsView("render-gone");});
   let timeout:ReturnType<typeof setTimeout>|undefined;
   try{
     const loaded=await Promise.race([contents.loadURL("https://chatgpt.com/settings/account").then(()=>true).catch(()=>false),new Promise<false>(resolve=>{timeout=setTimeout(()=>resolve(false),12000);})]);
     if(loaded&&accountSettingsView===entry&&!contents.isDestroyed()&&accountSettingsRoute(contents.getURL()))return entry;
-    if(accountSettingsView===entry)closeAccountSettingsView();
+    if(accountSettingsView===entry)closeAccountSettingsView("load-failed");
     return null;
   }finally{if(timeout)clearTimeout(timeout);}
 }
@@ -145,7 +152,7 @@ async function openAccountSettingsView(tabId:string,source:AssistantView,route:s
 function setAssistantProjectionActive(active:boolean){
   if(assistantProjectionActive===active)return;
   assistantProjectionActive=active;
-  if(!active)closeAccountSettingsView();
+  if(!active)closeAccountSettingsView("projection");
   ++assistantSelectionEpoch;
   embeddedChat?.setProjectedPresentation(active);
 }
@@ -766,7 +773,7 @@ function selectAssistantTab(id:string){
   if(!tab||!window||window.isDestroyed())return false;
   if(selectedAssistantTab!==id&&(assistantHumanActionId===selectedAssistantTab&&assistantHumanActionId!==null||Boolean(selectedAssistantTab&&assistantTabs.get(selectedAssistantTab)?.transcriptSession)))return false;
   if(selectedAssistantTab!==id){
-    closeAccountSettingsView();
+    closeAccountSettingsView("tab-switch");
     embeddedChat?.setProjectedPresentation(false);
     embeddedChat?.setBounds(null);
     ++assistantSelectionEpoch;
@@ -803,7 +810,7 @@ function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:
   },remaining=>{
     if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:native-turn-budget",remaining);
   },runtimeRole==="source",activityHistory,(nextUrl)=>{
-    if(selectedAssistantTab===id){if(accountSettingsView?.tabId===id&&accountSettingsView.route!==restorableAssistantUrl(nextUrl))closeAccountSettingsView();cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed",{tabId:id,route:typeof nextUrl==="string"?restorableAssistantUrl(nextUrl):null});}
+    if(selectedAssistantTab===id){if(accountSettingsView?.tabId===id&&accountSettingsView.route!==restorableAssistantUrl(nextUrl))closeAccountSettingsView("conversation-route");cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed",{tabId:id,route:typeof nextUrl==="string"?restorableAssistantUrl(nextUrl):null});}
   },{worker,reviewer,hasNativeDraft:()=>{const current=assistantTabs.get(id);return Boolean(current&&(current.nativeDraftPresent||current.actionUncertain||current.transcriptSession||current.attachmentSession?.hasState()||current.sidebarActions?.isOpen()));},...(saved?{initialUrl:saved.url,savedIdentity:{instanceId:saved.instanceId,tabId:saved.tabId}}:
     binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),
     onTabLocation:url=>{
@@ -833,7 +840,7 @@ function removeAssistantTab(id:string){
   const tab=assistantTabs.get(id);if(!tab||assistantHumanActionId===id)return;
   const ids=[...assistantTabs.keys()],index=ids.indexOf(id);
   assistantTabs.delete(id);
-  if(selectedAssistantTab===id){closeAccountSettingsView();++assistantSelectionEpoch;selectedAssistantTab=null;embeddedChat=null;}
+  if(selectedAssistantTab===id){closeAccountSettingsView("tab-removed");++assistantSelectionEpoch;selectedAssistantTab=null;embeddedChat=null;}
   tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();
   if(!selectedAssistantTab){
     const next=ids[index-1]??ids[index+1];
@@ -844,7 +851,7 @@ function removeAssistantTab(id:string){
   persistAssistantTabs();
 }
 function disposeAssistantTabs(){
-  closeAccountSettingsView();
+  closeAccountSettingsView("dispose");
   assistantBounds=null;assistantProjectionActive=false;++assistantSelectionEpoch;assistantHumanActionId=null;selectedAssistantTab=null;embeddedChat=null;
   for(const tab of assistantTabs.values()){tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();}
   assistantTabs.clear();
@@ -1333,17 +1340,17 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
     if((accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor)&&!(kind==="account"&&operation==="recover"))return refuse("account-setting-confirmation-active");
     if(kind==="account"){
       if(operation==="query"||operation==="select"&&(optionId==="custom-instructions"||optionId==="model-improvement"||typeof optionId==="string"&&/^keyboard-catalog:\d+$/u.test(optionId)))return refuse("account-settings-unavailable");
-      if(operation==="recover"){if(accountSettingsView?.tabId===id&&accountSettingsView.route===route)closeAccountSettingsView();return {outcome:"confirmed"} as AssistantNativeMenuReceipt;}
+      if(operation==="recover"){if(accountSettingsView?.tabId===id&&accountSettingsView.route===route)closeAccountSettingsView("recover");return {outcome:"confirmed"} as AssistantNativeMenuReceipt;}
       const settings=operation==="open"?await openAccountSettingsView(id!,view,route):accountSettingsView;
       if(!settings||settings.tabId!==id||settings.route!==route||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
       const current=()=>compatible()&&accountSettingsView===settings&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL());
       const receipt=await settings.adapter.act(operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,current)
         .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"account-settings-unavailable"}));
-      if((operation==="close"||receipt.outcome!=="confirmed"&&!receipt.menu)&&accountSettingsView===settings)closeAccountSettingsView();
+      if((operation==="close"||receipt.outcome!=="confirmed"&&!receipt.menu)&&accountSettingsView===settings)closeAccountSettingsView("menu-receipt");
       else if(accountSettingsView===settings)accountSettingTargets(settings,receipt);
       return receipt;
     }
-    if(operation==="open")closeAccountSettingsView();
+    if(operation==="open")closeAccountSettingsView("other-menu");
     const sessionReady=!tab.attachmentSession||tab.attachmentSession.canPick(),mac=process.platform==="darwin";
     const receipt=await view.assistantProvider.nativeMenu(kind,route,operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,sameOwner,typeof query==="string"?query:undefined,undefined,
       Boolean(assistantAttachmentStaging&&mac&&sessionReady))
@@ -1383,7 +1390,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action",async(event,value:unknow
     if(!compatible()||tab.sidebarActions!==sidebar||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor)return refuse("sidebar-selection-changed");
     if(operation==="open"){
       if(tab.providerDraftPresent||tab.working||tab.readyEvidence?.route!==route||!tab.readyEvidence.conversationIds.includes(rowId)||view.assistantProvider.hasNativeMenu())return refuse("sidebar-row-unavailable");
-      closeAccountSettingsView();delete tab.readyEvidence;cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;
+      closeAccountSettingsView("sidebar");delete tab.readyEvidence;cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;
       return sidebar.menu(route,rowId,compatible);
     }
     if(operation==="recover")return sidebar.recover(route,rowId,compatible);
@@ -1590,7 +1597,7 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
     if(tab.transcriptSession)return "transcript";
     if(assistantBounds!==null||view.isProviderPresented())return "provider-visible";
     if(typeof route!=="string"||restorableAssistantUrl(route)!==route||restorableAssistantUrl(view.contents.getURL())!==route)return "conversation-route";
-    if(!settings||accountSettingsView!==settings||settings.tabId!==tabIdNow||settings.route!==route)return "settings-owner";
+    if(!settings||accountSettingsView!==settings||settings.tabId!==tabIdNow||settings.route!==route)return settings?.closeCause?"settings-owner-"+settings.closeCause:"settings-owner";
     if(settings.view.webContents.isDestroyed()||!accountSettingsRoute(settings.view.webContents.getURL()))return "settings-document";
     return null;
   };
