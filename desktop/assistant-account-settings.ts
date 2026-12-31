@@ -152,6 +152,10 @@ function pageSettings(input:PageInput):PageResult {
   };
   const mutableLabel=(section:string,value:string)=>section!=="Data controls"&&safeLabel(section,value)&&!(section==="Voice"&&/^(?:Background conversations|Start with Voice)$/iu.test(value));
   const safeOption=(text:string)=>Boolean(text&&text.length<=100&&!/(?:delete|remove account|reset account|close account|manage account|log.?out|sign.?out|erase|clear history|permission|allow access|purchase|subscribe|upgrade|billing|payment|password|security key|authorize|disable security|\bsil\b|hesabı kaldır|oturumu kapat|izin ver|satın al|abone ol|yükselt|ödeme|parola|yetkilendir)/iu.test(text));
+  // Voice settings are preference selectors, not a way to start playback,
+  // a conversation, recording or microphone access. No inferred voice names.
+  const safeVoiceOption=(text:string)=>category!=="Voice"||!/(?:\b(?:start|preview|play|call|record|listen|speak|test|microphone|enable mic|voice chat|conversation)\b|başlat|önizle|oynat|ara(?:ma)?\b|kaydet|dinle|konuş|mikrofon)/iu.test(text);
+  const safeChoice=(text:string)=>safeOption(text)&&safeVoiceOption(text);
   const popupSelector='[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"],button[aria-haspopup="dialog"],button[aria-haspopup="true"],[role="button"][aria-haspopup="listbox"],[role="button"][aria-haspopup="menu"],[role="button"][aria-haspopup="dialog"],[role="button"][aria-haspopup="true"],button[aria-controls][aria-expanded],[role="button"][aria-controls][aria-expanded],a[href][aria-haspopup="listbox"][aria-controls],a[href][aria-haspopup="menu"][aria-controls],a[href][aria-haspopup="dialog"][aria-controls]';
   const controlSelector='select,input[type="checkbox"],input[type="color"],[role="switch"],[role="checkbox"],'+popupSelector;
   const popupControl=(node:HTMLElement)=>node.matches(popupSelector)&&(!(node instanceof HTMLAnchorElement)||node.getAttribute('role')==='button'&&(!node.getAttribute('href')||node.getAttribute('href')==='#'||node.href===location.href));
@@ -270,12 +274,12 @@ function pageSettings(input:PageInput):PageResult {
         continue;
       }
       if(extra&&(!leafField||!leaf(node))){leafRejected++;skipped++;continue;}
-      const name=label(node);if(!safeOption(name)){labelRejected++;skipped++;continue;}
+      const name=label(node);if(!safeChoice(name)){labelRejected++;skipped++;continue;}
       const role=node.getAttribute("role");
       if(role==="option")optionRole++;else if(role==="radio"||role==="menuitemradio")radioRole++;else if(role==="menuitemcheckbox")checkRole++;
       const check=role==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&role==="option";
       const status=role==="option"?node.getAttribute("aria-selected"):node.getAttribute("aria-checked")??node.getAttribute("aria-selected");
-      if((check||role==="radio")&&status!=="true"&&status!=="false"){stateRejected++;skipped++;continue;}
+      if((check||role==="radio"||category==="Voice"&&/^(?:Voice|Voice selection|Ses|Ses seçimi)$/iu.test(drop.label))&&status!=="true"&&status!=="false"){stateRejected++;skipped++;continue;}
       const selected=status==="true"||status===null&&Boolean(currentValue)&&equal(name,currentValue);
       admitted.push({node,name,generic:extra,check,selected,disabled:disabled(node)});
     }
@@ -329,7 +333,7 @@ function pageSettings(input:PageInput):PageResult {
           else if(node instanceof HTMLSelectElement){
             if(node.multiple||node.options.length<1||node.options.length>70){partial=true;continue;}
             const selectable=Array.from(node.options).filter(o=>!o.hidden&&!o.closest('[hidden]')).map(option=>({option,name:bounded(option.label)}));
-            for(const entry of selectable){if(!safeOption(entry.name)){partial=true;continue;}rows.push({node,action:"option",value:String(entry.option.index),item:{id:`control:${rows.length}`,label:`${name}: ${entry.name}`,selected:entry.option.selected,disabled:disabled(node)||entry.option.disabled||Boolean(entry.option.parentElement?.hasAttribute("disabled")),kind:"choice"}});}
+            for(const entry of selectable){if(!safeChoice(entry.name)){partial=true;continue;}rows.push({node,action:"option",value:String(entry.option.index),item:{id:`control:${rows.length}`,label:`${name}: ${entry.name}`,selected:entry.option.selected,disabled:disabled(node)||entry.option.disabled||Boolean(entry.option.parentElement?.hasAttribute("disabled")),kind:"choice"}});}
           }else if(popupControl(node)&&localAction(node)){
             rows.push({node,action:"dropdown",value:name,item:{id:`control:${rows.length}`,label:name,...(value&&safeOption(value)?{detail:value}:{}),disabled:disabled(node),kind:"submenu"}});
           }else{
@@ -403,18 +407,18 @@ function pageSettings(input:PageInput):PageResult {
     return{status:"dispatched",action:"dropdown",label:row.item.label};
   }
   if(row.action==="option"&&node instanceof HTMLSelectElement&&!popup){
-    const index=Number(row.value),option=node.options[index];if(!option||option.disabled||option.hidden||!safeOption(bounded(option.label)))return refuse();
+    const index=Number(row.value),option=node.options[index];if(!option||option.disabled||option.hidden||!safeChoice(bounded(option.label)))return refuse();
     const before=controlValue(node),expected=bounded(option.label);if(!option.selected){node.selectedIndex=index;node.dispatchEvent(new Event("input",{bubbles:true}));node.dispatchEvent(new Event("change",{bubbles:true}));}
     return{status:"dispatched",action:"option",label:row.item.label,before,expected};
   }
-  if(row.action==="check-option"&&popup&&drop&&popup.contains(node)&&localAction(node)&&mutableLabel(category,drop.label)&&safeOption(row.item.label)){
+  if(row.action==="check-option"&&popup&&drop&&popup.contains(node)&&localAction(node)&&mutableLabel(category,drop.label)&&safeChoice(row.item.label)){
     const before=String(row.item.selected===true);
     node.focus({preventScroll:true});
     if(!localAction(node)||!visible(node)||disabled(node)||popupFor(drop.node)!==popup||!popup.contains(node))return refuse("control-unavailable");
     node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"check-option",label:row.item.label,before,expected:row.value!};
   }
-  if(row.action==="option"&&popup&&drop&&popup.contains(node)&&localAction(node)&&mutableLabel(category,drop.label)&&safeOption(row.item.label)){
+  if(row.action==="option"&&popup&&drop&&popup.contains(node)&&localAction(node)&&mutableLabel(category,drop.label)&&safeChoice(row.item.label)){
     const before=controlValue(drop.node,drop.label);node.focus({preventScroll:true});
     if(!localAction(node)||!visible(node)||disabled(node)||popupFor(drop.node)!==popup||!popup.contains(node))return refuse("control-unavailable");
     if(node.getAttribute("role")==="radio"||node instanceof HTMLButtonElement&&!node.hasAttribute("data-radix-collection-item")&&!node.hasAttribute("data-state")&&!node.matches('[role="option"],[role="menuitemradio"]'))node.click();

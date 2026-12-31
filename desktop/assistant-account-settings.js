@@ -171,6 +171,10 @@ function pageSettings(input) {
     };
     const mutableLabel = (section, value) => section !== "Data controls" && safeLabel(section, value) && !(section === "Voice" && /^(?:Background conversations|Start with Voice)$/iu.test(value));
     const safeOption = (text) => Boolean(text && text.length <= 100 && !/(?:delete|remove account|reset account|close account|manage account|log.?out|sign.?out|erase|clear history|permission|allow access|purchase|subscribe|upgrade|billing|payment|password|security key|authorize|disable security|\bsil\b|hesabı kaldır|oturumu kapat|izin ver|satın al|abone ol|yükselt|ödeme|parola|yetkilendir)/iu.test(text));
+    // Voice settings are preference selectors, not a way to start playback,
+    // a conversation, recording or microphone access. No inferred voice names.
+    const safeVoiceOption = (text) => category !== "Voice" || !/(?:\b(?:start|preview|play|call|record|listen|speak|test|microphone|enable mic|voice chat|conversation)\b|başlat|önizle|oynat|ara(?:ma)?\b|kaydet|dinle|konuş|mikrofon)/iu.test(text);
+    const safeChoice = (text) => safeOption(text) && safeVoiceOption(text);
     const popupSelector = '[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"],button[aria-haspopup="dialog"],button[aria-haspopup="true"],[role="button"][aria-haspopup="listbox"],[role="button"][aria-haspopup="menu"],[role="button"][aria-haspopup="dialog"],[role="button"][aria-haspopup="true"],button[aria-controls][aria-expanded],[role="button"][aria-controls][aria-expanded],a[href][aria-haspopup="listbox"][aria-controls],a[href][aria-haspopup="menu"][aria-controls],a[href][aria-haspopup="dialog"][aria-controls]';
     const controlSelector = 'select,input[type="checkbox"],input[type="color"],[role="switch"],[role="checkbox"],' + popupSelector;
     const popupControl = (node) => node.matches(popupSelector) && (!(node instanceof HTMLAnchorElement) || node.getAttribute('role') === 'button' && (!node.getAttribute('href') || node.getAttribute('href') === '#' || node.href === location.href));
@@ -348,7 +352,7 @@ function pageSettings(input) {
                     continue;
                 }
                 const name = label(node);
-                if (!safeOption(name)) {
+                if (!safeChoice(name)) {
                     labelRejected++;
                     skipped++;
                     continue;
@@ -362,7 +366,7 @@ function pageSettings(input) {
                     checkRole++;
                 const check = role === "menuitemcheckbox" || popup.getAttribute("aria-multiselectable") === "true" && role === "option";
                 const status = role === "option" ? node.getAttribute("aria-selected") : node.getAttribute("aria-checked") ?? node.getAttribute("aria-selected");
-                if ((check || role === "radio") && status !== "true" && status !== "false") {
+                if ((check || role === "radio" || category === "Voice" && /^(?:Voice|Voice selection|Ses|Ses seçimi)$/iu.test(drop.label)) && status !== "true" && status !== "false") {
                     stateRejected++;
                     skipped++;
                     continue;
@@ -451,7 +455,7 @@ function pageSettings(input) {
                         }
                         const selectable = Array.from(node.options).filter(o => !o.hidden && !o.closest('[hidden]')).map(option => ({ option, name: bounded(option.label) }));
                         for (const entry of selectable) {
-                            if (!safeOption(entry.name)) {
+                            if (!safeChoice(entry.name)) {
                                 partial = true;
                                 continue;
                             }
@@ -560,7 +564,7 @@ function pageSettings(input) {
     }
     if (row.action === "option" && node instanceof HTMLSelectElement && !popup) {
         const index = Number(row.value), option = node.options[index];
-        if (!option || option.disabled || option.hidden || !safeOption(bounded(option.label)))
+        if (!option || option.disabled || option.hidden || !safeChoice(bounded(option.label)))
             return refuse();
         const before = controlValue(node), expected = bounded(option.label);
         if (!option.selected) {
@@ -570,7 +574,7 @@ function pageSettings(input) {
         }
         return { status: "dispatched", action: "option", label: row.item.label, before, expected };
     }
-    if (row.action === "check-option" && popup && drop && popup.contains(node) && localAction(node) && mutableLabel(category, drop.label) && safeOption(row.item.label)) {
+    if (row.action === "check-option" && popup && drop && popup.contains(node) && localAction(node) && mutableLabel(category, drop.label) && safeChoice(row.item.label)) {
         const before = String(row.item.selected === true);
         node.focus({ preventScroll: true });
         if (!localAction(node) || !visible(node) || disabled(node) || popupFor(drop.node) !== popup || !popup.contains(node))
@@ -578,7 +582,7 @@ function pageSettings(input) {
         node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
         return { status: "dispatched", action: "check-option", label: row.item.label, before, expected: row.value };
     }
-    if (row.action === "option" && popup && drop && popup.contains(node) && localAction(node) && mutableLabel(category, drop.label) && safeOption(row.item.label)) {
+    if (row.action === "option" && popup && drop && popup.contains(node) && localAction(node) && mutableLabel(category, drop.label) && safeChoice(row.item.label)) {
         const before = controlValue(drop.node, drop.label);
         node.focus({ preventScroll: true });
         if (!localAction(node) || !visible(node) || disabled(node) || popupFor(drop.node) !== popup || !popup.contains(node))
