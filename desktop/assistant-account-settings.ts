@@ -152,9 +152,10 @@ function pageSettings(input:PageInput):PageResult {
   const headings=shown(document,'h1,[role="heading"][aria-level="1"]').filter(n=>categoryIndex(display(n))>=0);
   if(!popup&&headings.length===0){
     // Some routes do not expose a recognized section H1. Do not read their
-    // page content or guess a heading. A positively selected exact current
-    // anchor in one semantic category navigation cluster can still support
-    // a read-only catalogue and an explicit subsequent navigation.
+    // page content or guess a heading. One exact canonical current-route
+    // anchor in the uniquely verified semantic category cluster proves
+    // read-only navigation even if the provider omits its selected marker.
+    // An explicit contradictory selected marker still forbids admission.
     const roots=shown(document,'nav,[role="navigation"],aside').filter((node):node is HTMLElement=>node instanceof HTMLElement);
     if(roots.length>40||navCandidates.length>160)return waiting("section-heading-unverified");
     const candidates=roots.map(root=>{
@@ -166,9 +167,22 @@ function pageSettings(input:PageInput):PageResult {
     const minimal=maximal.filter(entry=>!maximal.some(other=>other!==entry&&entry.root.contains(other.root)&&other.unique.length===entry.unique.length));
     if(minimal.length!==1)return waiting("section-heading-unverified");
     const cluster=minimal[0]!;
-    const selected=navCandidates.filter(node=>cluster.root.contains(node)&&(node.getAttribute("aria-current")==="page"||node.getAttribute("aria-selected")==="true"));
-    if(selected.length!==1||!cluster.unique.includes(selected[0]!)||!(selected[0] instanceof HTMLAnchorElement)||categoryDestination(selected[0])!==route)return waiting("section-heading-unverified");
-    const currentIndex=categoryIndex(label(selected[0])),currentCategory=categories[currentIndex]?.[0];
+    const anchors=cluster.root.querySelectorAll('a[href]'),markers=cluster.root.querySelectorAll('[aria-current],[aria-selected]');
+    if(anchors.length>160||markers.length>160)return waiting("section-heading-unverified");
+    const matching=Array.from(anchors).filter(node=>node instanceof HTMLAnchorElement&&visible(node)&&categoryDestination(node)===route);
+    if(matching.length!==1||!(matching[0] instanceof HTMLAnchorElement)||!cluster.unique.includes(matching[0])||
+      !safeCategoryClick(matching[0]))return waiting("section-heading-unverified");
+    const currentAnchor=matching[0];
+    // A selected marker is optional, not inferior evidence of ownership.
+    // But any positive selection on another visible element, multiple
+    // selected nodes, or an explicit negative state on this exact anchor
+    // contradicts the current-route proof and remains unverified.
+    const selected=Array.from(markers).filter(node=>visible(node)&&(
+      Boolean(node.getAttribute("aria-current")&&node.getAttribute("aria-current")!=="false")||node.getAttribute("aria-selected")==="true"));
+    if(selected.length>1||selected.some(node=>node!==currentAnchor)||
+      currentAnchor.getAttribute("aria-current")==="false"||currentAnchor.getAttribute("aria-selected")==="false")
+      return waiting("section-heading-unverified");
+    const currentIndex=categoryIndex(label(currentAnchor)),currentCategory=categories[currentIndex]?.[0];
     if(!currentCategory)return waiting("section-heading-unverified");
     const fallbackRows:PageRow[]=cluster.unique.map(node=>{
       const name=label(node),idx=categoryIndex(name),destination=categoryDestination(node),safe=safeCategoryClick(node);
@@ -178,7 +192,7 @@ function pageSettings(input:PageInput):PageResult {
     if(input.mode==="section")fallbackRows.push({node:null,action:"back",item:{id:"back",label:"Back to settings",kind:"submenu"}},
       {node:null,action:"unavailable",item:{id:"section-unavailable",label:"Section contents unavailable",disabled:true,kind:"dialog"}});
     const fingerprint=JSON.stringify([state.document,route,input.mode,currentCategory,"catalogue-only",fallbackRows.map(r=>[r.item,r.value,r.destination])]);
-    const view:PageRead={route,document:state.document,category:currentCategory,title:input.mode==="categories"?"Settings":label(selected[0]),fingerprint,
+    const view:PageRead={route,document:state.document,category:currentCategory,title:input.mode==="categories"?"Settings":label(currentAnchor),fingerprint,
       items:fallbackRows.map(row=>row.item),popup:false,partial:input.mode==="section",popupPage:null,popupDiagnostic:"section-heading-unverified",
       navigation:fallbackRows.filter(row=>row.action==="navigate"&&!row.item.disabled).map(row=>({id:row.item.id,label:row.item.label,category:row.value!,...(row.destination?{destination:row.destination}:{})}))};
     if(input.operation==="read"){state.last={fingerprint,rows:fallbackRows,mode:input.mode,route,category:currentCategory};return{status:"ready",view};}
