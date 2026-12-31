@@ -1547,7 +1547,26 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
     }
     return result;
   },refuse("composer_busy"));}
-  finally{if(assistantHumanActionId===id)assistantHumanActionId=null;if(closeUnchangedWorkspace){if(assistantTabs.get(id)!==tab||tab.transcriptSession!==active||!compatible())return refuse("edit-abandon-selection-changed");removeAssistantTab(id);if(assistantTabs.has(id))return refuse("edit-abandon-close-unverified");}}
+  finally{
+    if(closeUnchangedWorkspace){
+      const safeToCheck=()=>assistantHumanActionId===id&&assistantTabs.get(id)===tab&&tab.transcriptSession===active&&active?.phase==="editing"&&
+        !tab.nativeDraftPresent&&!tab.working&&!tab.attachmentSession?.hasState()&&compatible();
+      let lastProof:AssistantTranscriptReceipt=refuse("edit-abandon-selection-changed");
+      if(safeToCheck()&&active&&tab.transcriptActions){
+        // Re-enter the shared mutation lane for the final read-only proof
+        // after the first admission. Keep the tab-specific human fence until
+        // the last read completes so no other shell action can intervene.
+        lastProof=await view.workerContinuity.withProviderMutation(
+          ()=>safeToCheck()?tab.transcriptActions!.checkAbandonEdit(active.token,safeToCheck):Promise.resolve(refuse("edit-abandon-selection-changed")),
+          refuse("edit-abandon-provider-busy")).catch(()=>refuse("edit-abandon-unverified"));
+      }
+      const closeAllowed=lastProof.outcome==="confirmed"&&safeToCheck();
+      if(assistantHumanActionId===id)assistantHumanActionId=null;
+      if(!closeAllowed)return refuse(lastProof.reason??"edit-abandon-selection-changed");
+      // No await between the final exact owner/draft proof and disposal.
+      removeAssistantTab(id);if(assistantTabs.has(id))return refuse("edit-abandon-close-unverified");
+    }else if(assistantHumanActionId===id)assistantHumanActionId=null;
+  }
 });
 // Explicit local attachment actions only. No renderer path, provider
 // document identity, file bytes or arbitrary debugger operation is accepted.

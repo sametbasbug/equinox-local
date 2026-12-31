@@ -678,13 +678,46 @@ function transcriptOperation(input) {
             return "edit-cancel-other-editor";
         return routeLive() && ownerLive() ? null : "edit-cancel-owner-changed";
     };
+    const abandonWorkspaceIssue = (editor) => {
+        // Closing a whole local workspace, unlike Cancel, must also positively
+        // exclude an independent draft in the ordinary composer. A missing,
+        // ambiguous or unrendered composer does not prove it is empty.
+        const forms = bounded(document, 'form[data-chatgpt-composer]', 8);
+        if (forms?.length !== 1 || !visible(forms[0]) || forms[0].hasAttribute("data-logged-out"))
+            return "edit-abandon-main-composer-unverified";
+        const form = forms[0];
+        const fields = bounded(form, '#prompt-textarea[contenteditable="true"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]', 8)?.filter(visible);
+        if (fields?.length !== 1 || fields[0] === editor || !(fields[0] instanceof HTMLElement))
+            return "edit-abandon-main-editor-unverified";
+        const composer = fields[0], meaningful = (value) => Boolean(value?.replace(/[\s\u200b\ufeff]/gu, ""));
+        // Detached innerText can be empty while textContent retains an actual
+        // draft. Require both independent observations to be empty.
+        if (meaningful(composer.innerText) || meaningful(composer.textContent) || composer.querySelector(forbidden))
+            return "edit-abandon-main-draft-active";
+        const attachments = '[class*="group/composer-attachment"],[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="image-preview"],[class*="resource-card"],[data-system-hint-type],[data-prompt-link-href]';
+        const fileInputs = bounded(document, 'input[type="file"]', 32);
+        if (!fileInputs || fileInputs.some(n => n instanceof HTMLInputElement && Boolean(n.files?.length)) || form.querySelector(attachments))
+            return "edit-abandon-attachment-or-tool-active";
+        const controls = bounded(form, 'button,[role="button"],[role="switch"],[role="checkbox"],[role="radio"],input', 128);
+        if (!controls || controls.some(n => potentialVisible(n) && (["aria-pressed", "aria-checked", "aria-selected"].some(a => n.getAttribute(a) === "true") || ["on", "checked"].includes(n.getAttribute("data-state") ?? "") || n instanceof HTMLInputElement && ["checkbox", "radio"].includes(n.type) && n.checked)))
+            return "edit-abandon-selected-control-active";
+        const otherEditors = bounded(document, '[contenteditable="true"],textarea', 64);
+        if (!otherEditors || otherEditors.some(n => potentialVisible(n) && n !== editor && n !== composer && !editor.contains(n) && !composer.contains(n)))
+            return "edit-abandon-other-draft-active";
+        if (!noPending(editor))
+            return "edit-abandon-provider-pending";
+        return routeLive() && ownerLive() ? null : "edit-abandon-owner-changed";
+    };
     if (input.operation === "abandon-edit-check") {
         // This is only a read-only preflight for explicitly closing the native
         // app-owned workspace. Never invoke provider Cancel or Send here.
         if (state.phase !== "editing" || !state.editor)
             return refuse("edit-abandon-unavailable");
         const issue = unchangedOwnedEditor(state.editor);
-        return issue ? refuse(issue) : { status: "ready" };
+        if (issue)
+            return refuse(issue);
+        const workspaceIssue = abandonWorkspaceIssue(state.editor);
+        return workspaceIssue ? refuse(workspaceIssue) : { status: "ready" };
     }
     if (input.operation === "cancel") {
         const { editor, cancel } = state;
