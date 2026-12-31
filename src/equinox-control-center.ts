@@ -63,7 +63,7 @@ type AssistantSidebarRowAction="pin"|"unpin"|"rename"|"archive"|"share"|"copy-li
 type AssistantSidebarProjectTarget={id:string;label:string;disabled:boolean};
 type AssistantSidebarRowMenu={token:string;items:Array<{id:AssistantSidebarRowAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean;detail?:string}>;projectTargets?:AssistantSidebarProjectTarget[]};
 type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebarRowMenu;pending?:boolean;menuClosed?:boolean};
-type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover"|"move-project";id:string;token?:string;action?:AssistantSidebarRowAction;text?:string;projectId?:string};
+type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover"|"move-project";id:string;token?:string;action?:AssistantSidebarRowAction;text?:string;projectId?:string;confirmed?:true};
 type AssistantTranscriptTarget={route:string;messageId:string;role:"user"|"assistant";turnId?:string|undefined};
 type AssistantTranscriptMeta=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"editing"|"uncertain"};
 type AssistantTranscriptMenu={token:string;title:string;kind?:"message"|"response"|"more"|"feedback"|"fork";items:Array<{id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"retry"|"unavailable"|"information";disabled:boolean}>};
@@ -1029,7 +1029,7 @@ async function invokeAssistantSidebarProject(id:string,operation:AssistantSideba
     invalidateAssistantPresentation(operation!=="open");syncEmbeddedChatLayout();
   }
 }
-type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;rename?:boolean;copyAttempted?:boolean;project?:true;projectMenu?:AssistantProjectMenuData;projectSnapshotToken?:string;projectEditor?:AssistantProjectMenuEditor;projectSources?:true;sourceMenu?:AssistantProjectSourceMenu;sourceUpload?:AssistantProjectSourceUpload;sourceUploadAttempted?:boolean;sourceOperation?:AssistantProjectSourceRequest["operation"];sourceProjectTitle?:string;projectReview?:{action:"home"|"rename"|"pin"|"unpin";expected:string};projectReviewPolling?:boolean};
+type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;rename?:boolean;copyAttempted?:boolean;archiveConfirm?:boolean;archiveAttempted?:boolean;project?:true;projectMenu?:AssistantProjectMenuData;projectSnapshotToken?:string;projectEditor?:AssistantProjectMenuEditor;projectSources?:true;sourceMenu?:AssistantProjectSourceMenu;sourceUpload?:AssistantProjectSourceUpload;sourceUploadAttempted?:boolean;sourceOperation?:AssistantProjectSourceRequest["operation"];sourceProjectTitle?:string;projectReview?:{action:"home"|"rename"|"pin"|"unpin";expected:string};projectReviewPolling?:boolean};
 let assistantSidebarRowMenu:AssistantSidebarRowState|null=null;
 let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string;notice?:string}|null=null;
 // Debug output is strictly structural and bounded. Never include provider
@@ -1048,7 +1048,7 @@ function sidebarSafeActionReason(value:unknown){
     "sidebar-unavailable","sidebar-selection-changed","sidebar-row-unavailable","sidebar-token-unavailable","sidebar-action-unavailable","composer_busy",
     "sidebar-action-changed","sidebar-action-pending","sidebar-action-unadmitted","sidebar-menu-shape","sidebar-popup-conflict","sidebar-rename-changed","sidebar-rename-input",
     "sidebar-route","sidebar-row-changed","sidebar-row-identity","sidebar-session","sidebar-trigger-state","sidebar-busy","sidebar-close-unadmitted","sidebar-recovery-unadmitted",
-    "sidebar-menu-unavailable","sidebar-action-refused","sidebar-copy-failed","sidebar-copy-not-performed"
+    "sidebar-menu-unavailable","sidebar-action-refused","sidebar-copy-failed","sidebar-copy-not-performed","sidebar-archive-source-unverified","sidebar-archive-result-unverified"
   ]).has(value)?value:"";
 }
 function sidebarSafeProjectionReason(value:unknown){
@@ -1275,6 +1275,7 @@ async function openAssistantProjectSources(id:string,anchor:HTMLElement){
   renderSidebarRowMenu();await invokeAssistantProjectSources(assistantSidebarRowMenu,"open");
 }
 function closeOrRecoverSidebarMenu(menu:AssistantSidebarRowState){
+  if(menu.archiveConfirm&&!menu.busy&&!menu.uncertain){menu.archiveConfirm=false;renderSidebarRowMenu(true);return;}
   return menu.projectSources?menu.sourceUpload&&!menu.uncertain?Promise.resolve(false):invokeAssistantProjectSources(menu,menu.uncertain?"recover":"close"):menu.project?invokeAssistantProjectMenu(menu,menu.uncertain?"recover":menu.projectEditor?"rename-cancel":"close"):invokeSidebarRowMenu(menu,menu.uncertain?"recover":"close");
 }
 function verifiedSidebarRowMenu(value:AssistantSidebarRowMenu|undefined):AssistantSidebarRowMenu|null{
@@ -1287,7 +1288,7 @@ function verifiedSidebarRowMenu(value:AssistantSidebarRowMenu|undefined):Assista
       new Set(value.projectTargets.map(target=>target.id)).size===value.projectTargets.length)?value:null;
 }
 function sidebarRowActionEnabled(item:AssistantSidebarRowMenu["items"][number]){
-  return !item.disabled&&(item.id==="pin"||item.id==="unpin"||item.id==="rename"||item.id==="move-project"||item.id==="copy-link")&&!item.confirmation;
+  return !item.disabled&&(item.id==="archive"?item.confirmation===true:(item.id==="pin"||item.id==="unpin"||item.id==="rename"||item.id==="move-project"||item.id==="copy-link")&&!item.confirmation);
 }
 function sidebarRenameInput(){return $("assistant-native-sidebar-rename-value") as unknown as HTMLInputElement;}
 function placeSidebarRowMenu(){
@@ -1366,10 +1367,20 @@ function renderSidebarRowMenu(focus=false){
         "Choose files first, then explicitly upload them to this project.":"These source choices are visible, but adding sources is not yet available in Assistant.");options.push(note);}
     }
   }
-  for(const item of menu.project||menu.projectSources?[]:menu.menu?.items??[]){
+  if(menu.archiveConfirm){
+    const warning=document.createElement("p");warning.className="assistant-native-inline-note";
+    warning.textContent=localizeUiText("Archive this conversation? It will leave your recent chats if the provider accepts the action. This does not delete it; the result may need checking in archived conversations.");
+    options.push(warning);
+    const confirm=document.createElement("button");confirm.type="button";confirm.className="assistant-native-menu-item";confirm.textContent=localizeUiText("Archive conversation");confirm.disabled=operationLocked||menu.uncertain||!!menu.archiveAttempted;
+    confirm.addEventListener("click",event=>{if(event.isTrusted&&!confirm.disabled&&assistantSidebarRowMenu===menu&&menu.archiveConfirm)void invokeSidebarRowMenu(menu,"act","archive");});
+    const cancel=document.createElement("button");cancel.type="button";cancel.className="assistant-native-menu-item";cancel.textContent=localizeUiText("Cancel");cancel.disabled=operationLocked||menu.uncertain;
+    cancel.addEventListener("click",event=>{if(event.isTrusted&&!cancel.disabled&&assistantSidebarRowMenu===menu){menu.archiveConfirm=false;renderSidebarRowMenu(true);}});
+    options.push(confirm,cancel);
+  }
+  for(const item of menu.project||menu.projectSources||menu.archiveConfirm?[]:menu.menu?.items??[]){
     const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";
-    button.disabled=operationLocked||menu.uncertain||!sidebarRowActionEnabled(item)||item.id==="copy-link"&&!!menu.copyAttempted;
-    const label=document.createElement("span");label.textContent=localizeUiText(item.id==="copy-link"?"Copy conversation link":item.label);button.append(label);
+    button.disabled=operationLocked||menu.uncertain||!sidebarRowActionEnabled(item)||item.id==="copy-link"&&!!menu.copyAttempted||item.id==="archive"&&!!menu.archiveAttempted;
+    const label=document.createElement("span");label.textContent=localizeUiText(item.id==="copy-link"?"Copy conversation link":item.id==="archive"?"Archive conversation":item.label);button.append(label);
     if(item.id==="copy-link")button.title=localizeUiText("Copies the conversation link, not a public share link.");
     if(!sidebarRowActionEnabled(item)){
       const unavailable=document.createElement("small");unavailable.textContent=localizeUiText("Unavailable");button.append(unavailable);
@@ -1378,6 +1389,7 @@ function renderSidebarRowMenu(focus=false){
     }
     button.addEventListener("click",event=>{if(!event.isTrusted||button.disabled||assistantSidebarRowMenu!==menu)return;
       if(item.id==="rename"){menu.rename=true;sidebarRenameInput().value=menu.title;renderSidebarRowMenu(true);}
+      else if(item.id==="archive"){menu.archiveConfirm=true;renderSidebarRowMenu(true);}
       else void invokeSidebarRowMenu(menu,"act",item.id);
     });options.push(button);
   }
@@ -1395,6 +1407,7 @@ function renderSidebarRowMenu(focus=false){
   rows.replaceChildren(...options);placeSidebarRowMenu();
   if(focus)requestAnimationFrame(()=>{if(assistantSidebarRowMenu!==menu)return;
     if(menu.rename&&!menu.uncertain)sidebarRenameInput().focus();
+    else if(menu.archiveConfirm){(rows.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")[1]??$("assistant-native-sidebar-menu-close")).focus();}
     else(popup.querySelector<HTMLElement>(menu.uncertain?"#assistant-native-sidebar-menu-recover:not(:disabled)":"#assistant-native-sidebar-menu-items button:not(:disabled)")??$("assistant-native-sidebar-menu-close")).focus();
   });
 }
@@ -1410,16 +1423,17 @@ async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:Assi
   if(operation==="open"&&(menu.uncertain||menu.menu))return false;
   if(operation==="act"){
     const item=menu.menu?.items.find(row=>row.id===action);
-    if(menu.uncertain||!item||!sidebarRowActionEnabled(item)||action==="copy-link"&&menu.copyAttempted||action==="rename"&&(!menu.rename||typeof text!=="string"||!text.trim()||text.length>200||text===menu.title||/[\u0000-\u001f\u007f]/u.test(text)))return false;
+    if(menu.uncertain||!item||!sidebarRowActionEnabled(item)||action==="copy-link"&&menu.copyAttempted||action==="archive"&&(!menu.archiveConfirm||menu.archiveAttempted||item.confirmation!==true)||action==="rename"&&(!menu.rename||typeof text!=="string"||!text.trim()||text.length>200||text===menu.title||/[\u0000-\u001f\u007f]/u.test(text)))return false;
   }
   if(operation==="move-project"&&(menu.uncertain||typeof projectId!=="string"||!/^project:g-p-[a-f0-9]{32}$/u.test(projectId)||!menu.menu?.projectTargets?.some(target=>target.id===projectId&&!target.disabled)))return false;
   if(operation!=="move-project"&&projectId!==undefined)return false;
   if((operation==="act"||operation==="close"||operation==="move-project")&&!menu.menu?.token)return false;
   if(operation==="close"&&menu.uncertain)return false;
-  menu.busy=true;menu.notice="";if(operation==="act"&&action==="copy-link")menu.copyAttempted=true;++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderSidebarRowMenu();renderAssistantPresentation();
+  menu.busy=true;menu.notice="";if(operation==="act"&&action==="copy-link")menu.copyAttempted=true;
+  if(operation==="act"&&action==="archive"){menu.archiveAttempted=true;menu.archiveConfirm=false;}++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderSidebarRowMenu();renderAssistantPresentation();
   let receipt:AssistantSidebarRowReceipt|null=null;
   try{receipt=await bridge.assistantSidebarAction({tabId:menu.tabId,route:menu.route,id:menu.id,operation,
-    ...(operation==="act"||operation==="close"||operation==="move-project"?{token:menu.menu!.token}:{}),...(action?{action}:{}),...(text!==undefined?{text}:{}),...(projectId!==undefined?{projectId}:{})});}
+    ...(operation==="act"||operation==="close"||operation==="move-project"?{token:menu.menu!.token}:{}),...(action?{action}:{}),...(text!==undefined?{text}:{}),...(projectId!==undefined?{projectId}:{}),...(operation==="act"&&action==="archive"?{confirmed:true as const}:{})});}
   catch{/* No retry of an ambiguous provider action. */}
   if(assistantSidebarRowMenu!==menu)return false;
   menu.busy=false;
@@ -1428,7 +1442,11 @@ async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:Assi
   if(receipt?.outcome==="confirmed"&&fresh&&(operation==="open"&&fresh.projectTargets===undefined||
     operation==="recover"&&(menu.menu?.projectTargets===undefined||fresh.projectTargets!==undefined||restoredParent)||
     operation==="act"&&action==="move-project"&&fresh.projectTargets!==undefined||operation==="close"&&restoredParent)){
-    menu.menu=fresh;menu.rename=false;menu.uncertain=false;menu.notice=menu.copyAttempted?"Copy could not be verified. No action was repeated.":"";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
+    menu.menu=fresh;menu.rename=false;menu.archiveConfirm=false;menu.uncertain=false;menu.notice=menu.archiveAttempted?"Archive could not be verified. No action was repeated.":menu.copyAttempted?"Copy could not be verified. No action was repeated.":"";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
+  }
+  if(receipt?.menuClosed===true&&receipt.outcome==="uncertain"&&receipt.pending===false&&!receipt.menu&&receipt.reason==="sidebar-archive-result-unverified"){
+    assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"Archive could not be verified. No action was repeated. Check archived conversations."};
+    forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
   }
   if(receipt?.menuClosed===true&&!receipt.menu&&(receipt.outcome==="confirmed"&&operation==="act"&&action==="copy-link"||
     receipt.outcome==="refused"&&(receipt.reason==="sidebar-copy-failed"||receipt.reason==="sidebar-copy-not-performed"))){
@@ -1437,7 +1455,8 @@ async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:Assi
   }
   if(receipt?.outcome==="confirmed"&&!receipt.menu&&operation!=="open"&&!(operation==="act"&&(action==="copy-link"||action==="move-project"))){
     // A read-only recovery proves closure, not that a clipboard write occurred.
-    if(menu.copyAttempted)assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"Copy could not be verified. No action was repeated."};
+    if(menu.archiveAttempted)assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"Archive could not be verified. No action was repeated."};
+    else if(menu.copyAttempted)assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"Copy could not be verified. No action was repeated."};
     forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
   }
   if(receipt?.outcome==="refused"&&!receipt.pending){
@@ -1447,6 +1466,7 @@ async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:Assi
       forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
     }
     if(operation==="act"&&action==="copy-link")menu.copyAttempted=false;
+    if(operation==="act"&&action==="archive")menu.archiveAttempted=false;
     menu.notice="The conversation action was not accepted.";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
   }
   menu.uncertain=true;menu.notice="The conversation action could not be verified. Recover the menu before continuing. No action will be repeated.";
