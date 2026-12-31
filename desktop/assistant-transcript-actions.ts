@@ -9,16 +9,16 @@ export type AssistantTranscriptReceipt={
   editor?:{token:string;text:string;maxLength:number;canSubmit:boolean};
   deliveredMessageId?:string;copied?:boolean;
 };
-type Input={owner:string;token:string;target:AssistantTranscriptTarget;operation:"read"|"copy"|"more"|"read-more"|"feedback"|"read-feedback"|"fork"|"read-fork"|"edit"|"read-edit"|"cancel"|"read-cancel"|"close"|"read-close"|"insert-edit"|"submit-edit"|"verify-edit";expires:number;text?:string};
+type Input={owner:string;token:string;target:AssistantTranscriptTarget;operation:"read"|"copy"|"more"|"read-more"|"feedback"|"read-feedback"|"fork"|"read-fork"|"edit"|"read-edit"|"cancel"|"read-cancel"|"abandon-edit-check"|"close"|"read-close"|"insert-edit"|"submit-edit"|"verify-edit";expires:number;text?:string};
 type Row={item:AssistantTranscriptItem;button:HTMLButtonElement};
-type WorldState={owner:string;token:string;target:AssistantTranscriptTarget;root:Element;transcript:Element;rows:Row[];more?:HTMLButtonElement;moreId?:string;moreLabel?:string;popup?:Element;popupId?:string;rootMenuKind?:"more"|"feedback";fork?:HTMLElement;forkId?:string;forkLabel?:string;forkPopup?:Element;forkPopupId?:string;closingKind?:"more"|"feedback"|"fork";forkBack?:boolean;editor?:HTMLElement;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;original?:string;prefix?:string[];index?:number;expected?:string;phase:"menu"|"more"|"feedback"|"fork"|"editing"|"edit-inserted"|"edit-submitted"|"cancelled"|"closing"};
+type WorldState={owner:string;token:string;target:AssistantTranscriptTarget;root:Element;transcript:Element;rows:Row[];more?:HTMLButtonElement;moreId?:string;moreLabel?:string;popup?:Element;popupId?:string;rootMenuKind?:"more"|"feedback";fork?:HTMLElement;forkId?:string;forkLabel?:string;forkPopup?:Element;forkPopupId?:string;closingKind?:"more"|"feedback"|"fork";forkBack?:boolean;editor?:HTMLElement;editorBaseline?:string;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;original?:string;prefix?:string[];index?:number;expected?:string;phase:"menu"|"more"|"feedback"|"fork"|"editing"|"edit-inserted"|"edit-submitted"|"cancelled"|"closing"};
 type TerminalState={owner:string;token:string;target:AssistantTranscriptTarget;document:Document;operation:"verify-edit"|"read-cancel"|"read-close";deliveredMessageId?:string};
 type Result={status:"ready"|"dispatched"|"waiting"|"refused";reason?:string;items?:AssistantTranscriptItem[];menuKind?:"more"|"feedback"|"fork";text?:string;canSubmit?:boolean;deliveredMessageId?:string};
 const TRANSCRIPT_WORLD=1017;
 const MAX_DRAFT=12000;
 export type AssistantTranscriptIpcRequest=
   |{tabId:string;route:string;operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}
-  |{tabId:string;route:string;operation:"begin-edit"|"open-more"|"open-feedback"|"open-fork"|"cancel-edit"|"close"|"recover"|"copy";token:string}
+  |{tabId:string;route:string;operation:"begin-edit"|"open-more"|"open-feedback"|"open-fork"|"cancel-edit"|"abandon-edit"|"close"|"recover"|"copy";token:string}
   |{tabId:string;route:string;operation:"submit-edit";token:string;text:string};
 const validText=(value:unknown):value is string=>typeof value==="string"&&Boolean(value.trim())&&value.length<=MAX_DRAFT&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(value);
 // The preload must synchronously require real user activation for each
@@ -36,7 +36,7 @@ export function parseAssistantTranscriptRequest(value:unknown):AssistantTranscri
   }
   if(!opaque(v.token,256))return null;
   if(v.operation==="submit-edit"&&Object.keys(v).length===5&&validText(v.text))return {tabId:v.tabId,route:v.route,operation:v.operation,token:v.token,text:v.text};
-  if(Object.keys(v).length===4&&(v.operation==="begin-edit"||v.operation==="open-more"||v.operation==="open-feedback"||v.operation==="open-fork"||v.operation==="cancel-edit"||v.operation==="close"||v.operation==="recover"||v.operation==="copy"))return {tabId:v.tabId,route:v.route,operation:v.operation,token:v.token};
+  if(Object.keys(v).length===4&&(v.operation==="begin-edit"||v.operation==="open-more"||v.operation==="open-feedback"||v.operation==="open-fork"||v.operation==="cancel-edit"||v.operation==="abandon-edit"||v.operation==="close"||v.operation==="recover"||v.operation==="copy"))return {tabId:v.tabId,route:v.route,operation:v.operation,token:v.token};
   return null;
 }
 
@@ -374,7 +374,8 @@ function transcriptOperation(input:Input):Result {
     if(state.editor&&(state.editor!==field||state.cancel!==cancels[0]||state.submit!==submits[0]))return refuse("edit-owner-changed");
     const draft=field.innerText.replace(/\r\n?/gu,"\n");
     if(draft.length>12000)return refuse("edit-draft-bounded");
-    state.editor=field;state.cancel=cancels[0] as HTMLButtonElement;state.submit=submits[0] as HTMLButtonElement;
+    if(state.editorBaseline!==undefined&&state.editorBaseline!==draft)return refuse("edit-draft-changed");
+    state.editorBaseline=draft;state.editor=field;state.cancel=cancels[0] as HTMLButtonElement;state.submit=submits[0] as HTMLButtonElement;
     return {status:"ready",text:draft,canSubmit:state.original===draft&&state.index!==undefined&&safeEditor(field,state.cancel,state.submit)};
   }
   if(input.operation==="insert-edit"||input.operation==="submit-edit"){
@@ -397,9 +398,42 @@ function transcriptOperation(input:Input):Result {
     state.phase="edit-submitted";submit.click(); // one dispatch; never replay
     return {status:"dispatched"};
   }
+  const unchangedOwnedEditor=(editor:HTMLElement):string|null=>{
+    if(!routeLive()||!ownerLive()||!root?.contains(editor)||editor.closest('[data-accepted-prompt-id]')!==root)return "edit-cancel-owner-changed";
+    const editors=bounded(root,'div[contenteditable="true"][data-composer-markdown][aria-label]',8)?.filter(n=>visible(n)&&equal(n,["Mesajı düzenle","Edit message"]));
+    if(editors?.length!==1||editors[0]!==editor||!visible(editor))return "edit-cancel-editor-unverified";
+    if(state.editorBaseline===undefined||editor.innerText.replace(/\r\n?/gu,"\n")!==state.editorBaseline)return "edit-cancel-draft-changed";
+    const modal=popups();if(!modal||modal.length)return "edit-cancel-popup-active";
+    const approval=bounded(document,'button,[role="button"],[role="menuitem"]',600);
+    if(!approval||approval.some(n=>potentialVisible(n)&&anyName(n,/^(?:Stop|Durdur|Stop generating|Stop streaming|Stop response|Yanıtı durdur|Oluşturmayı durdur|Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir)$/iu)))return "edit-cancel-approval-active";
+    const islands=bounded(transcript,'iframe,input:not([type="hidden"]),select,textarea,[data-testid*="approval"],[role="alertdialog"],[role="dialog"]',128);
+    if(!islands||islands.some(potentialVisible))return "edit-cancel-provider-control-active";
+    const edits=bounded(transcript,'[contenteditable="true"]',16)?.filter(potentialVisible);
+    if(!edits||edits.some(n=>n!==editor))return "edit-cancel-other-editor";
+    return routeLive()&&ownerLive()?null:"edit-cancel-owner-changed";
+  };
+  if(input.operation==="abandon-edit-check"){
+    // This is only a read-only preflight for explicitly closing the native
+    // app-owned workspace. Never invoke provider Cancel or Send here.
+    if(state.phase!=="editing"||!state.editor)return refuse("edit-abandon-unavailable");
+    const issue=unchangedOwnedEditor(state.editor);
+    return issue?refuse(issue):{status:"ready"};
+  }
   if(input.operation==="cancel"){
-    const {editor,cancel,submit}=state;
-    if((state.phase!=="editing"&&state.phase!=="edit-inserted")||!editor||!cancel||!submit||!safeEditor(editor,cancel,submit)||!routeLive())return refuse("edit-cancel-unverified");
+    const {editor,cancel}=state;
+    if(state.phase!=="editing"||!editor||!cancel)return refuse("edit-cancel-phase-unavailable");
+    const issue=unchangedOwnedEditor(editor);if(issue)return refuse(issue);
+    const buttons=bounded(root,'button',128)?.filter(n=>visible(n)&&equal(n,["İptal et","Cancel"]));
+    if(buttons?.length!==1||buttons[0]!==cancel||cancel.closest('[data-accepted-prompt-id]')!==root)return refuse("edit-cancel-button-unverified");
+    if(cancel.type!=="button"||!enabled(cancel)||!equal(cancel,["İptal et","Cancel"])||!visible(cancel))return refuse("edit-cancel-button-disabled");
+    if(!noFormOverrides(cancel)||cancel.querySelector(nestedAction))return refuse("edit-cancel-button-overrides");
+    const parentForm=cancel.form,editorForm=editor.closest("form");
+    if(parentForm&&(!root.contains(parentForm)||!parentForm.contains(cancel)||parentForm.matches('[data-chatgpt-composer]'))||
+      editorForm&&(!root.contains(editorForm)||editorForm.matches('[data-chatgpt-composer]'))||parentForm&&editorForm&&parentForm!==editorForm||!parentForm&&!localButton(cancel))return refuse("edit-cancel-form-unverified");
+    if(!routeLive()||!ownerLive())return refuse("edit-cancel-owner-changed");
+    // A local type=button Cancel cannot submit. Its safety does not depend
+    // on Send being valid, enabled, or sharing its form. Never dispatch Send
+    // or change either editor for this operation.
     state.phase="cancelled";cancel.click();return {status:"dispatched"};
   }
   if(input.operation==="read-cancel"){
@@ -608,6 +642,13 @@ export function createAssistantTranscriptActions(contents:WebContents){
     if(current===session)current=null;
     return {outcome:"confirmed"};
   });
+  const checkAbandonEdit=async(token:string,stillSelected=()=>true):Promise<AssistantTranscriptReceipt>=>run(async()=>{
+    const session=current,generation=epoch;
+    if(!session||session.token!==token||session.phase!=="editing"||session.closing||!stillSelected())return refuse("edit-abandon-token-invalid");
+    const proof=await evaluate({owner,token,target:session.target,operation:"abandon-edit-check",expires:Date.now()+2000});
+    if(epoch!==generation||current!==session||!stillSelected()||!proof)return refuse("edit-abandon-unverified");
+    return proof.status==="ready"?{outcome:"confirmed"}:refuse(proof.reason??"edit-abandon-unverified");
+  });
   const admitCopy=async(token:string,stillSelected=()=>true):Promise<AssistantTranscriptReceipt>=>run(async()=>{
     const session=current,generation=epoch;
     if(!session||session.token!==token||session.phase!=="menu"||session.closing||!stillSelected())return refuse("copy-token-invalid");
@@ -650,5 +691,5 @@ export function createAssistantTranscriptActions(contents:WebContents){
     if((session.phase==="more"||session.phase==="feedback"||session.phase==="fork")&&proof.menuKind===session.phase&&proof.items)return {outcome:"confirmed",menu:{token,title:titleFor(session.phase),kind:session.phase,items:proof.items}};
     return uncertain("transcript-recovery-unverified");
   });
-  return {menu,openMore:(token:string)=>open(token,"more"),openFeedback:(token:string)=>open(token,"feedback"),openFork:(token:string)=>open(token,"fork"),beginEdit:(token:string)=>open(token,"editing"),cancelEdit:(token:string)=>finish(token,true),submitEdit,admitCopy,recover,close:(token:string)=>finish(token,false),dispose(){disposed=true;invalidate();contents.removeListener("did-start-navigation",navigation);contents.removeListener("render-process-gone",invalidate);}};
+  return {menu,openMore:(token:string)=>open(token,"more"),openFeedback:(token:string)=>open(token,"feedback"),openFork:(token:string)=>open(token,"fork"),beginEdit:(token:string)=>open(token,"editing"),cancelEdit:(token:string)=>finish(token,true),submitEdit,checkAbandonEdit,admitCopy,recover,close:(token:string)=>finish(token,false),dispose(){disposed=true;invalidate();contents.removeListener("did-start-navigation",navigation);contents.removeListener("render-process-gone",invalidate);}};
 }

@@ -22,7 +22,7 @@ export function parseAssistantTranscriptRequest(value) {
         return null;
     if (v.operation === "submit-edit" && Object.keys(v).length === 5 && validText(v.text))
         return { tabId: v.tabId, route: v.route, operation: v.operation, token: v.token, text: v.text };
-    if (Object.keys(v).length === 4 && (v.operation === "begin-edit" || v.operation === "open-more" || v.operation === "open-feedback" || v.operation === "open-fork" || v.operation === "cancel-edit" || v.operation === "close" || v.operation === "recover" || v.operation === "copy"))
+    if (Object.keys(v).length === 4 && (v.operation === "begin-edit" || v.operation === "open-more" || v.operation === "open-feedback" || v.operation === "open-fork" || v.operation === "cancel-edit" || v.operation === "abandon-edit" || v.operation === "close" || v.operation === "recover" || v.operation === "copy"))
         return { tabId: v.tabId, route: v.route, operation: v.operation, token: v.token };
     return null;
 }
@@ -497,6 +497,9 @@ function transcriptOperation(input) {
         const draft = field.innerText.replace(/\r\n?/gu, "\n");
         if (draft.length > 12000)
             return refuse("edit-draft-bounded");
+        if (state.editorBaseline !== undefined && state.editorBaseline !== draft)
+            return refuse("edit-draft-changed");
+        state.editorBaseline = draft;
         state.editor = field;
         state.cancel = cancels[0];
         state.submit = submits[0];
@@ -538,10 +541,59 @@ function transcriptOperation(input) {
         submit.click(); // one dispatch; never replay
         return { status: "dispatched" };
     }
+    const unchangedOwnedEditor = (editor) => {
+        if (!routeLive() || !ownerLive() || !root?.contains(editor) || editor.closest('[data-accepted-prompt-id]') !== root)
+            return "edit-cancel-owner-changed";
+        const editors = bounded(root, 'div[contenteditable="true"][data-composer-markdown][aria-label]', 8)?.filter(n => visible(n) && equal(n, ["Mesajı düzenle", "Edit message"]));
+        if (editors?.length !== 1 || editors[0] !== editor || !visible(editor))
+            return "edit-cancel-editor-unverified";
+        if (state.editorBaseline === undefined || editor.innerText.replace(/\r\n?/gu, "\n") !== state.editorBaseline)
+            return "edit-cancel-draft-changed";
+        const modal = popups();
+        if (!modal || modal.length)
+            return "edit-cancel-popup-active";
+        const approval = bounded(document, 'button,[role="button"],[role="menuitem"]', 600);
+        if (!approval || approval.some(n => potentialVisible(n) && anyName(n, /^(?:Stop|Durdur|Stop generating|Stop streaming|Stop response|Yanıtı durdur|Oluşturmayı durdur|Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir)$/iu)))
+            return "edit-cancel-approval-active";
+        const islands = bounded(transcript, 'iframe,input:not([type="hidden"]),select,textarea,[data-testid*="approval"],[role="alertdialog"],[role="dialog"]', 128);
+        if (!islands || islands.some(potentialVisible))
+            return "edit-cancel-provider-control-active";
+        const edits = bounded(transcript, '[contenteditable="true"]', 16)?.filter(potentialVisible);
+        if (!edits || edits.some(n => n !== editor))
+            return "edit-cancel-other-editor";
+        return routeLive() && ownerLive() ? null : "edit-cancel-owner-changed";
+    };
+    if (input.operation === "abandon-edit-check") {
+        // This is only a read-only preflight for explicitly closing the native
+        // app-owned workspace. Never invoke provider Cancel or Send here.
+        if (state.phase !== "editing" || !state.editor)
+            return refuse("edit-abandon-unavailable");
+        const issue = unchangedOwnedEditor(state.editor);
+        return issue ? refuse(issue) : { status: "ready" };
+    }
     if (input.operation === "cancel") {
-        const { editor, cancel, submit } = state;
-        if ((state.phase !== "editing" && state.phase !== "edit-inserted") || !editor || !cancel || !submit || !safeEditor(editor, cancel, submit) || !routeLive())
-            return refuse("edit-cancel-unverified");
+        const { editor, cancel } = state;
+        if (state.phase !== "editing" || !editor || !cancel)
+            return refuse("edit-cancel-phase-unavailable");
+        const issue = unchangedOwnedEditor(editor);
+        if (issue)
+            return refuse(issue);
+        const buttons = bounded(root, 'button', 128)?.filter(n => visible(n) && equal(n, ["İptal et", "Cancel"]));
+        if (buttons?.length !== 1 || buttons[0] !== cancel || cancel.closest('[data-accepted-prompt-id]') !== root)
+            return refuse("edit-cancel-button-unverified");
+        if (cancel.type !== "button" || !enabled(cancel) || !equal(cancel, ["İptal et", "Cancel"]) || !visible(cancel))
+            return refuse("edit-cancel-button-disabled");
+        if (!noFormOverrides(cancel) || cancel.querySelector(nestedAction))
+            return refuse("edit-cancel-button-overrides");
+        const parentForm = cancel.form, editorForm = editor.closest("form");
+        if (parentForm && (!root.contains(parentForm) || !parentForm.contains(cancel) || parentForm.matches('[data-chatgpt-composer]')) ||
+            editorForm && (!root.contains(editorForm) || editorForm.matches('[data-chatgpt-composer]')) || parentForm && editorForm && parentForm !== editorForm || !parentForm && !localButton(cancel))
+            return refuse("edit-cancel-form-unverified");
+        if (!routeLive() || !ownerLive())
+            return refuse("edit-cancel-owner-changed");
+        // A local type=button Cancel cannot submit. Its safety does not depend
+        // on Send being valid, enabled, or sharing its form. Never dispatch Send
+        // or change either editor for this operation.
         state.phase = "cancelled";
         cancel.click();
         return { status: "dispatched" };
@@ -873,6 +925,15 @@ export function createAssistantTranscriptActions(contents) {
             current = null;
         return { outcome: "confirmed" };
     });
+    const checkAbandonEdit = async (token, stillSelected = () => true) => run(async () => {
+        const session = current, generation = epoch;
+        if (!session || session.token !== token || session.phase !== "editing" || session.closing || !stillSelected())
+            return refuse("edit-abandon-token-invalid");
+        const proof = await evaluate({ owner, token, target: session.target, operation: "abandon-edit-check", expires: Date.now() + 2000 });
+        if (epoch !== generation || current !== session || !stillSelected() || !proof)
+            return refuse("edit-abandon-unverified");
+        return proof.status === "ready" ? { outcome: "confirmed" } : refuse(proof.reason ?? "edit-abandon-unverified");
+    });
     const admitCopy = async (token, stillSelected = () => true) => run(async () => {
         const session = current, generation = epoch;
         if (!session || session.token !== token || session.phase !== "menu" || session.closing || !stillSelected())
@@ -936,5 +997,5 @@ export function createAssistantTranscriptActions(contents) {
             return { outcome: "confirmed", menu: { token, title: titleFor(session.phase), kind: session.phase, items: proof.items } };
         return uncertain("transcript-recovery-unverified");
     });
-    return { menu, openMore: (token) => open(token, "more"), openFeedback: (token) => open(token, "feedback"), openFork: (token) => open(token, "fork"), beginEdit: (token) => open(token, "editing"), cancelEdit: (token) => finish(token, true), submitEdit, admitCopy, recover, close: (token) => finish(token, false), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", navigation); contents.removeListener("render-process-gone", invalidate); } };
+    return { menu, openMore: (token) => open(token, "more"), openFeedback: (token) => open(token, "feedback"), openFork: (token) => open(token, "fork"), beginEdit: (token) => open(token, "editing"), cancelEdit: (token) => finish(token, true), submitEdit, checkAbandonEdit, admitCopy, recover, close: (token) => finish(token, false), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", navigation); contents.removeListener("render-process-gone", invalidate); } };
 }
