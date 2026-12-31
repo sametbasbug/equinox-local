@@ -973,21 +973,47 @@ function pageSettings(input:PageInput):PageResult {
                   if(title!==null&&appName(title)!==accessible)return "";
                   return accessible;
                 };
+                // The exact observed primary/description pair remains
+                // legitimate in the detached settings view even when its
+                // Range is clipped outside the current scroll viewport.
+                // Only this proven pair may use DOM-rendered text evidence;
+                // arbitrary sibling labels still require renderedParts.
+                const primaryPairText=(link:HTMLAnchorElement,title:Element,description:Element)=>{
+                  const parts:string[]=[];let descriptionCount=0,allOwned=true,scanned=0;
+                  const walker=document.createTreeWalker(link,NodeFilter.SHOW_TEXT);
+                  for(let text=walker.nextNode();text&&scanned<100;text=walker.nextNode(),scanned++){
+                    const parent=text.parentElement,raw=text.nodeValue||"";
+                    if(!parent||!normalize(raw)||!link.contains(parent)||parent.closest('script,style,template,textarea,[contenteditable],[hidden],[inert],[aria-hidden="true"]'))continue;
+                    let clear=true;for(let element:Element|null=parent;element;element=element.parentElement){
+                      const style=getComputedStyle(element);
+                      if(style.display==="none"||style.visibility!=="visible"||Number(style.opacity)===0||style.contentVisibility==="hidden"||style.clipPath!=="none"||style.clip!=="auto"){clear=false;break;}
+                    }
+                    if(!clear)continue;
+                    const style=getComputedStyle(parent),transparent=(value:string)=>value==="transparent"||/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(value)||/\/\s*0(?:\.0+)?%?\s*\)$/u.test(value);
+                    if(parseFloat(style.fontSize)<=0||transparent(style.color)||transparent(style.webkitTextFillColor))continue;
+                    if(title.contains(parent)){const part=bounded(raw);if(!part)return null;parts.push(part);}
+                    else if(description.contains(parent))descriptionCount++;
+                    else allOwned=false;
+                  }
+                  return scanned<100?{parts,descriptionCount,allOwned}:null;
+                };
                 // The actual connected-app settings row uses a linked title
                 // DIV with exact typography tokens next to a separate
                 // description DIV. Both are independently rendered; do not
                 // concatenate status, account or permission strings into a name.
                 const primaryTitle=(link:HTMLAnchorElement,row:Element):{status:"absent"|"conflict"}|{status:"valid";name:string}=>{
+                  if(!row.contains(link))return{status:"conflict"};
                   const candidates=shown(link,'div.text-default.font-medium.break-words').filter(n=>outsideNav(n)&&!n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
                   const descriptions=shown(link,'div.text-xs.leading-4.text-secondary').filter(n=>outsideNav(n)&&!n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
                   counts.primaryCandidates+=candidates.length;counts.primaryDescriptions+=descriptions.length;
                   if(!candidates.length)return{status:"absent"};
                   if(candidates.length!==1||descriptions.length!==1||candidates[0]!.parentElement!==descriptions[0]!.parentElement||candidates[0]!.contains(descriptions[0]!)||descriptions[0]!.contains(candidates[0]!))return{status:"conflict"};
                   counts.primaryPairs++;
-                  const node=candidates[0]!,description=descriptions[0]!,name=appName(display(node)),parts=renderedParts(node,row);
-                  const detail=renderedParts(description,row),all=renderedParts(link,row);
-                  if(name)counts.primaryName++;if(name&&parts?.length===1&&parts[0]===name)counts.primaryPart++;if(detail?.some(Boolean))counts.primaryDetail++;if(all&&name&&all.filter(x=>x===name).length===1&&!all.some(p=>p&&p!==name&&!detail?.includes(p)))counts.primaryAll++;
-                  if(!name||!parts||parts.length!==1||parts[0]!==name||!detail||!detail.some(Boolean)||!all||all.filter(x=>x===name).length!==1||all.some(p=>p&&p!==name&&!detail.includes(p)))return{status:"conflict"};
+                  const node=candidates[0]!,description=descriptions[0]!,name=appName(display(node)),evidence=primaryPairText(link,node,description);
+                  const nameProof=Boolean(name&&evidence?.parts.length&&new Set(evidence.parts).size===evidence.parts.length&&normalize(evidence.parts.join(" "))===name);
+                  const detailProof=Boolean(evidence?.descriptionCount),allProof=Boolean(evidence?.allOwned);
+                  if(name)counts.primaryName++;if(nameProof)counts.primaryPart++;if(detailProof)counts.primaryDetail++;if(allProof)counts.primaryAll++;
+                  if(!name||!nameProof||!detailProof||!allProof)return{status:"conflict"};
                   for(const attr of ["aria-label","title"]){const actual=link.getAttribute(attr);if(actual!==null&&bounded(actual)!==name&&!titleAction(actual))return{status:"conflict"};}
                   const labelled=link.getAttribute("aria-labelledby");if(labelled!==null){const ids=labelled.split(/\s+/u).filter(Boolean);if(ids.length!==1||document.querySelectorAll('#'+CSS.escape(ids[0]!)).length!==1||document.getElementById(ids[0]!)!==node)return{status:"conflict"};}
                   counts.primaryTitle++;return{status:"valid",name};

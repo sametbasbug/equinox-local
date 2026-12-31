@@ -1336,11 +1336,52 @@ function pageSettings(input) {
                                         return "";
                                     return accessible;
                                 };
+                                // The exact observed primary/description pair remains
+                                // legitimate in the detached settings view even when its
+                                // Range is clipped outside the current scroll viewport.
+                                // Only this proven pair may use DOM-rendered text evidence;
+                                // arbitrary sibling labels still require renderedParts.
+                                const primaryPairText = (link, title, description) => {
+                                    const parts = [];
+                                    let descriptionCount = 0, allOwned = true, scanned = 0;
+                                    const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+                                    for (let text = walker.nextNode(); text && scanned < 100; text = walker.nextNode(), scanned++) {
+                                        const parent = text.parentElement, raw = text.nodeValue || "";
+                                        if (!parent || !normalize(raw) || !link.contains(parent) || parent.closest('script,style,template,textarea,[contenteditable],[hidden],[inert],[aria-hidden="true"]'))
+                                            continue;
+                                        let clear = true;
+                                        for (let element = parent; element; element = element.parentElement) {
+                                            const style = getComputedStyle(element);
+                                            if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 || style.contentVisibility === "hidden" || style.clipPath !== "none" || style.clip !== "auto") {
+                                                clear = false;
+                                                break;
+                                            }
+                                        }
+                                        if (!clear)
+                                            continue;
+                                        const style = getComputedStyle(parent), transparent = (value) => value === "transparent" || /rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(value) || /\/\s*0(?:\.0+)?%?\s*\)$/u.test(value);
+                                        if (parseFloat(style.fontSize) <= 0 || transparent(style.color) || transparent(style.webkitTextFillColor))
+                                            continue;
+                                        if (title.contains(parent)) {
+                                            const part = bounded(raw);
+                                            if (!part)
+                                                return null;
+                                            parts.push(part);
+                                        }
+                                        else if (description.contains(parent))
+                                            descriptionCount++;
+                                        else
+                                            allOwned = false;
+                                    }
+                                    return scanned < 100 ? { parts, descriptionCount, allOwned } : null;
+                                };
                                 // The actual connected-app settings row uses a linked title
                                 // DIV with exact typography tokens next to a separate
                                 // description DIV. Both are independently rendered; do not
                                 // concatenate status, account or permission strings into a name.
                                 const primaryTitle = (link, row) => {
+                                    if (!row.contains(link))
+                                        return { status: "conflict" };
                                     const candidates = shown(link, 'div.text-default.font-medium.break-words').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
                                     const descriptions = shown(link, 'div.text-xs.leading-4.text-secondary').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
                                     counts.primaryCandidates += candidates.length;
@@ -1350,17 +1391,18 @@ function pageSettings(input) {
                                     if (candidates.length !== 1 || descriptions.length !== 1 || candidates[0].parentElement !== descriptions[0].parentElement || candidates[0].contains(descriptions[0]) || descriptions[0].contains(candidates[0]))
                                         return { status: "conflict" };
                                     counts.primaryPairs++;
-                                    const node = candidates[0], description = descriptions[0], name = appName(display(node)), parts = renderedParts(node, row);
-                                    const detail = renderedParts(description, row), all = renderedParts(link, row);
+                                    const node = candidates[0], description = descriptions[0], name = appName(display(node)), evidence = primaryPairText(link, node, description);
+                                    const nameProof = Boolean(name && evidence?.parts.length && new Set(evidence.parts).size === evidence.parts.length && normalize(evidence.parts.join(" ")) === name);
+                                    const detailProof = Boolean(evidence?.descriptionCount), allProof = Boolean(evidence?.allOwned);
                                     if (name)
                                         counts.primaryName++;
-                                    if (name && parts?.length === 1 && parts[0] === name)
+                                    if (nameProof)
                                         counts.primaryPart++;
-                                    if (detail?.some(Boolean))
+                                    if (detailProof)
                                         counts.primaryDetail++;
-                                    if (all && name && all.filter(x => x === name).length === 1 && !all.some(p => p && p !== name && !detail?.includes(p)))
+                                    if (allProof)
                                         counts.primaryAll++;
-                                    if (!name || !parts || parts.length !== 1 || parts[0] !== name || !detail || !detail.some(Boolean) || !all || all.filter(x => x === name).length !== 1 || all.some(p => p && p !== name && !detail.includes(p)))
+                                    if (!name || !nameProof || !detailProof || !allProof)
                                         return { status: "conflict" };
                                     for (const attr of ["aria-label", "title"]) {
                                         const actual = link.getAttribute(attr);
