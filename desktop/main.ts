@@ -777,7 +777,7 @@ function selectAssistantTab(id:string){
       contents.send("equinox-shell:native-turn-budget",null);
     }
   }
-  if(tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen())assistantBounds=null;
+  if(tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.transcriptSession)assistantBounds=null;
   const state=tab.view.setBounds(assistantBounds);
   if(assistantBounds)window.webContents.send("equinox-shell:embedded-chat-status",state);
   sendAssistantTabs();
@@ -1250,7 +1250,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project",async(event,value:unkno
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
-    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&assistantBounds===null&&!view.isProviderPresented());
+    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&assistantBounds===null&&!view.isProviderPresented());
   if(!compatible()||!id||!tab||!view||typeof route!=="string"||restorableAssistantUrl(route)!==route||
     restorableAssistantUrl(view.contents.getURL())!==route||typeof token!=="string"||!token||token.length>256||
     typeof projectId!=="string"||!/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent))$/u.test(projectId)||projectId.startsWith("group:")&&operation==="open"||
@@ -1371,7 +1371,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&request.tabId===id&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&view&&embeddedChat===view&&tab&&assistantTabs.get(id)===tab&&
-    assistantBounds===null&&!view.isProviderPresented()&&restorableAssistantUrl(view.contents.getURL())===request.route);
+    assistantBounds===null&&!view.isProviderPresented()&&!tab.sidebarActions?.isOpen()&&!tab.sidebarProjectReview&&restorableAssistantUrl(view.contents.getURL())===request.route);
   if(!id||!tab||!view||tab.worker||tab.sidebarActions?.isOpen()||!compatible()||assistantHumanActionId!==null||tab.actionUncertain||tab.attachmentSession?.hasState()||
     accountSettingsView||brainReview||brainReviewBusy||assistantDraftBusy||assistantDraftContext)return refuse("transcript-selection-changed");
   const active=tab.transcriptSession;
@@ -1636,7 +1636,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-reconcile",async(event,valu
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&assistantBounds===null&&
     id===input.tabId&&selectedAssistantTab===id&&embeddedChat===view&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&
     tab?.actionReview===review&&!view?.isProviderPresented()&&view&&restorableAssistantUrl(view.contents.getURL())===input.route);
-  if(!id||!tab||tab.worker||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||!view||!compatible())return unresolved;
+  if(!id||!tab||tab.worker||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.transcriptSession||!view||!compatible())return unresolved;
   // A positive proof remains available even if IPC delivery or selection
   // changed after recording it. Keep one bounded terminal result per tab,
   // tied to the proof route and exact action token (hash only).
