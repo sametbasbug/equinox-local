@@ -40,7 +40,7 @@ export type AssistantNativeMenuItem={id:string;label:string;detail?:string;selec
 export type AssistantNativeMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;title:string;items:AssistantNativeMenuItem[]}};
 type NativeMenuProbe={status:"open"|"closed"|"refused"|"dispatched"|"waiting"|"reveal";reason?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];current?:number;target?:number;toolSelected?:boolean;toolAbsent?:boolean;removal?:boolean;destinations?:Record<string,string>};
 type NativeMenuInput={kind:AssistantNativeMenuKind;session:string;document?:string;operation:"trigger"|"retry-trigger"|"read"|"status"|"recover-status"|"reveal"|"select"|"close"|"query"|"remove";expected?:string;id?:string;query?:string};
-type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number;destination?:string;removeMode?:string};
+type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number;destination?:string;newTabTarget?:boolean;removeMode?:string};
 type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput };
 type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe };
@@ -800,6 +800,16 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const searchName=(value:string)=>/^(?:Search chats|Search conversations|Search chat history|Search history|Sohbetlerde ara|Sohbetleri ara|Sohbet ara|Sohbet geçmişinde ara)(?:…|\.\.\.)?$/iu.test(value.trim());
     const genericSearch=(value:string)=>/^(?:Search|Ara)(?:…|\.\.\.)?$/iu.test(value.trim());
     const controlName=(node:Element,pattern:RegExp)=>{
+      if(node.matches('button[data-list-navigation-item]')&&node.closest('[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]')&&visible(node)){
+        const candidates=all(node,'span.truncate.shrink-0').filter(span=>span.isConnected&&!span.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'));
+        if(candidates.length===1){
+          const exact=candidates[0]!,style=getComputedStyle(exact);
+          const range=document.createRange();range.selectNodeContents(exact);
+          const painted=Array.from(range.getClientRects()).some(rect=>rect.width>0&&rect.height>0);
+          const text=tidy(exact.textContent||"",120);
+          if(style.display!=="none"&&style.visibility==="visible"&&painted&&pattern.test(text))return text;
+        }
+      }
       // Provider rows can render a subtitle or keyboard shortcut below
       // their primary label. Only an exact accessible or first visible
       // line may establish the requested action.
@@ -812,6 +822,18 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const exact=Array.from(new Set(leaves.filter(leaf=>!shown(leaf,'span,div,p').length)
         .map(leaf=>tidy(textOf(leaf),120)).filter(value=>pattern.test(value))));
       return exact.length===1?exact[0]!:"";
+    };
+    const historyTitle=(node:HTMLAnchorElement)=>{
+      const explicit=boundedShown(node,'[data-conversation-title],[data-testid="conversation-title"],[role="heading"],h1,h2,h3,h4',16);
+      if(explicit?.length===1){const title=tidy(textOf(explicit[0]!),160);if(title)return title;}
+      const first=tidy(textOf(node).split(/\n/u)[0]??"",160);
+      if(first)return first;
+      const accessible=tidy(node.getAttribute("aria-label")||node.getAttribute("title")||"",160);
+      if(accessible)return accessible;
+      const leaves=boundedShown(node,'span,div,p',64);
+      if(!leaves)return "";
+      return leaves.filter(leaf=>!shown(leaf,'span,div,p').length)
+        .map(leaf=>tidy(textOf(leaf),160)).find(Boolean)??"";
     };
     const historyNamed=(popup:Element)=>searchName(label(popup))||
       shown(popup,'h1,h2,h3,[role="heading"]').some(node=>searchName(label(node)));
@@ -826,7 +848,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return wanted.length===1&&wanted[0] instanceof HTMLInputElement?wanted[0]:null;
     };
     const fileAdd=/^(?:Add photos & files|Add photos and files|Fotoğraf ve dosya ekle)$/iu;
-    const fileOther=/^(?:Space files|Web search|Search the web|Deep research|Alan dosyaları|Web'de ara|Web’de ara|Derin araştırma)$/iu;
+    const fileOther=/^(?:Space files|Web search|Search the web|Deep research|Create image|Alan dosyaları|Web'de ara|Web’de ara|Web araması|Derin araştırma|Görsel oluştur)$/iu;
     const fileControlSelector='button,[role="button"],[role="menuitem"],[role="menuitemradio"],[role="option"],[data-mention-item-id],[data-mention-item],[data-mention-item-kind],[data-mention-section-id] [tabindex]';
     const fileSectionSelector='[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]';
     const filesNamed=(popup:Element)=>{
@@ -835,7 +857,11 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const hasAdd=controls.some(node=>Boolean(controlName(node,fileAdd)));
       const hasOther=controls.some(node=>Boolean(controlName(node,fileOther)));
       const sections=popup.matches(fileSectionSelector)||Boolean(popup.querySelector(fileSectionSelector));
-      return hasAdd&&hasOther&&(sections||popup.matches('[role="menu"],[role="dialog"],[role="listbox"],[data-state="open"],[data-radix-popper-content-wrapper]')||popup.hasAttribute("id"));
+      const primary=shown(popup,'[data-mention-section-id="chatgpt-primary"]');
+      const plugins=shown(popup,'[data-mention-section-id="plugins"]');
+      const provenTool=primary.length===1&&shown(primary[0]!,'button[data-list-navigation-item]').some(node=>Boolean(controlName(node,fileOther)));
+      const paired=primary.length===1&&plugins.length===1&&provenTool;
+      return paired||hasAdd&&hasOther&&(sections||popup.matches('[role="menu"],[role="dialog"],[role="listbox"],[data-state="open"],[data-radix-popper-content-wrapper]')||popup.hasAttribute("id"));
     };
     function linkedRoot(state:NativeMenuWorld){
       const id=state.anchor.getAttribute("aria-controls");
@@ -948,7 +974,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     };
     const triggerIdentity=(node:HTMLElement)=>JSON.stringify([node.getAttribute("aria-controls")??"",node.getAttribute("aria-expanded")??"",node.getAttribute("aria-label")??"",node.getAttribute("data-testid")??"",node.getAttribute("data-selected-reasoning-effort")??"",tidy(textOf(node),120)]);
     const canRetryTrigger=(state:NativeMenuWorld)=>!state.triggerRetried&&!state.ownedPopup&&state.kind==="files"&&
-      state.anchor.isConnected&&controlShown(state.anchor)&&state.anchor.getAttribute("aria-expanded")!=="true"&&
+      state.anchor.isConnected&&controlShown(state.anchor)&&safeToolAction(state.anchor)&&state.anchor.getAttribute("aria-expanded")!=="true"&&
       state.anchor.getAttribute("aria-disabled")!=="true"&&!(state.anchor instanceof HTMLButtonElement&&state.anchor.disabled)&&
       !menus().length&&!modalReason()&&!popupCandidates("files",linkedRoot(state)).length&&triggerIdentity(state.anchor)===state.triggerIdentity&&
       !document.querySelector('[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="listbox"][data-state="open"],[data-state="open"][data-side],[data-state="open"][data-align]');
@@ -980,7 +1006,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const candidates=request.kind==="model"||request.kind==="effort"?
         shown(form,'button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]'):
         request.kind==="files"?shown(form,'button').filter(node=>node.getAttribute("type")!=="submit"&&(
-          node.matches('[data-testid="composer-plus-btn"],[data-testid="composer-plus-button"],[data-composer-navigation-target="add-attachments"]')||
+          node.matches('[data-testid="composer-plus-btn"],[data-testid="composer-plus-button"],[data-composer-navigation-target="add-attachments"],[data-composer-navigation-target="add-context"]')||
           /^(?:Add files and more|Dosya ve daha fazlasını ekle)$/iu.test(label(node)))):request.kind==="account"?
           shown(sidebar,'button[aria-label="Open profile menu" i],button[aria-label="Profil menüsünü aç" i]'):
           shown(sidebar,'button,[role="button"],a').filter(node=>node.matches('[data-initial-home-action="search"],[data-testid="search-chats-button"]')||
@@ -988,7 +1014,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(candidates.length!==1)return result({status:"refused",reason:candidates.length?"native-menu-trigger-ambiguous":"native-menu-trigger-absent"});
       const anchor=candidates[0]!;
       if(!(anchor instanceof HTMLElement)||anchor.getAttribute("aria-expanded")==="true"||anchor.getAttribute("aria-disabled")==="true"||
-        anchor instanceof HTMLButtonElement&&anchor.disabled||!controlShown(anchor)||
+        anchor instanceof HTMLButtonElement&&anchor.disabled||!controlShown(anchor)||request.kind==="files"&&!safeToolAction(anchor)||
         request.kind==="history"&&anchor instanceof HTMLAnchorElement&&Boolean(anchor.getAttribute("href"))&&anchor.getAttribute("href")!=="#"&&routeOf(anchor.href)!==originRoute)return result({status:"refused",reason:"native-menu-trigger-inactive"});
       // Preserve exact owner across the provider's Radix modal. The real
       // trigger opens on pointerdown, also in a hidden unfocused tab.
@@ -1030,7 +1056,15 @@ function providerOperation(input:ProbeInput):ProbeResult {
     if(request.operation==="status")return result({status:"open"});
     const panelCandidates=all(popup,pickerSelector).filter(node=>active(node)&&visible(node));
     const panel=panelCandidates.length===1?panelCandidates[0]!:popup;
-    const eligible=(node:Element)=>active(node)&&visible(node)&&popup.contains(node);
+    const eligible=(node:Element)=>{
+      if(!visible(node)||!popup.contains(node))return false;
+      // Only the proven provider list row may carry its own closed
+      // submenu state while remaining a visible interactive row.
+      return request.kind==="files"&&node.matches('button[data-list-navigation-item]')&&
+        Boolean(node.closest('[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]'))?
+        node.isConnected&&!node.closest('[hidden],[inert],[aria-hidden="true"]')&&!node.parentElement?.closest('[data-state="closed"]'):
+        active(node);
+    };
     const rows:NativeMenuRow[]=[];
     const isDisabled=(node:Element)=>node.getAttribute("aria-disabled")==="true"||node.matches(":disabled")||node.hasAttribute("data-disabled");
     const modelRows=all(panel,'[role="menuitemradio"]').filter(eligible);
@@ -1207,13 +1241,14 @@ function providerOperation(input:ProbeInput):ProbeResult {
         const links=boundedShown(popup,'a[href]',96);
         if(!links||input.value!==(current.historyQuery??input.value))return result({status:"waiting",reason:"native-menu-history-input-state"});
         for(const node of links){
-          if(!(node instanceof HTMLAnchorElement)||!eligible(node)||node.hasAttribute("download")||
-            node.getAttribute("target")&&node.getAttribute("target")!=="_self")continue;
+          if(!(node instanceof HTMLAnchorElement)||!eligible(node)||node.hasAttribute("download"))continue;
+          const target=node.getAttribute("target")?.toLowerCase()??"";
+          if(target&&target!=="_self"&&target!=="_blank")continue;
           const destination=routeOf(node.href);
           if(!destination||destination==="https://chatgpt.com/")continue;
-          const name=tidy(textOf(node).split(/\n/u)[0]||label(node),160);
+          const name=historyTitle(node);
           if(!name)continue;
-          rows.push({node,destination,item:{id:"history:"+rows.length,label:name,selected:destination===originRoute,disabled:destination===originRoute,kind:"choice"}});
+          rows.push({node,destination,newTabTarget:target==="_blank",item:{id:"history:"+rows.length,label:name,selected:destination===originRoute,disabled:destination===originRoute,kind:"choice"}});
         }
         if(rows.length>48||new Set(rows.map(row=>row.destination)).size!==rows.length)return result({status:"waiting"});
         if(popup.matches('[aria-busy="true"]')||shown(popup,'[aria-busy="true"]').length)return result({status:"waiting"});
@@ -1224,7 +1259,17 @@ function providerOperation(input:ProbeInput):ProbeResult {
           const changed=rows.length!==before.length||rows.some((row,i)=>row.node!==before[i]?.node||row.destination!==before[i]?.destination);
           const empty=!rows.length&&shown(popup,'p,div,[role="status"]').some(node=>
             /^(?:No results|No results found|No conversations found|No chats found|Sonuç yok|Sonuç bulunamadı|Sohbet bulunamadı)$/iu.test(tidy(textOf(node),100)));
-          if(!changed&&!empty||!rows.length&&!empty)return result({status:"waiting",reason:`native-menu-history-results-l${countClass(links.length)}-r${countClass(rows.length)}-b${countClass(before.length)}-e${empty?1:0}`});
+          if(!changed&&!empty||!rows.length&&!empty){
+            const facts=links.filter((node):node is HTMLAnchorElement=>node instanceof HTMLAnchorElement).map(node=>{
+              let same=false,path=false,decorated=false;
+              try{const u=new URL(node.href);same=u.origin==="https://chatgpt.com"&&!u.username&&!u.password;
+                path=same&&/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(u.pathname);
+                decorated=path&&Boolean(u.search||u.hash);
+              }catch{}
+              return{same,path,decorated,target:node.getAttribute("target")?.toLowerCase()??"",eligible:eligible(node),title:Boolean(historyTitle(node))};
+            });
+            return result({status:"waiting",reason:`native-menu-history-d${countClass(links.length)}-r${countClass(rows.length)}-s${countClass(facts.filter(x=>x.same).length)}-p${countClass(facts.filter(x=>x.path).length)}-q${countClass(facts.filter(x=>x.decorated).length)}-t${countClass(facts.filter(x=>x.target&&x.target!=="_self").length)}-v${countClass(facts.filter(x=>x.eligible).length)}-n${countClass(facts.filter(x=>x.title).length)}`});
+          }
           delete current.historyBefore;
         }
       }
@@ -1254,7 +1299,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
           rows.push({node:remove.node,removeMode:remove.mode,item:{id:"remove-mode:"+remove.mode,label:remove.label,kind:"choice",disabled:false}});
       }
     }
-    const fingerprints=JSON.stringify([docNonce,originRoute,request.session,request.kind,rows.map(row=>[row.item.id,row.item.label,row.item.detail??"",row.item.disabled??false,row.item.selected??false,row.value??null,row.destination??null,row.removeMode??null])]);
+    const fingerprints=JSON.stringify([docNonce,originRoute,request.session,request.kind,rows.map(row=>[row.item.id,row.item.label,row.item.detail??"",row.item.disabled??false,row.item.selected??false,row.value??null,row.destination??null,row.newTabTarget??false,row.removeMode??null])]);
     if(request.operation==="close"){
       // Close the exact owned popup; unrelated modals never receive Escape.
       delete current.last;
@@ -1297,8 +1342,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return result({status:"dispatched",removal:true});
     }
     if(request.kind==="history"){
-      if(!(row.node instanceof HTMLAnchorElement)||!row.destination||routeOf(row.node.href)!==row.destination||row.destination===originRoute)return result({status:"refused"});
-      row.node.click();
+      if(!(row.node instanceof HTMLAnchorElement)||!row.destination||routeOf(row.node.href)!==row.destination||row.destination===originRoute||row.node.hasAttribute("download"))return result({status:"refused"});
+      const target=row.node.getAttribute("target")?.toLowerCase()??"";
+      if(row.newTabTarget?target!=="_blank":target&&target!=="_self")return result({status:"refused"});
+      // The local app owns the selected tab. Use only the explicitly
+      // admitted, exact same-origin conversation href, not a guessed path.
+      if(row.newTabTarget)location.assign(row.destination);else row.node.click();
     }else if(request.kind==="files"){
       const mode=toolModeName(row.item.label);
       if(!mode||!safeToolAction(row.node)||isDisabled(row.node))return result({status:"refused"});
