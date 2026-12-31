@@ -11,7 +11,7 @@ export type AssistantAccountSettingsReceipt = {
 };
 
 type Operation = "open"|"select"|"close";
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"back";value?:string};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back";value?:string};
 type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean};
 type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string}|{status:"refused"|"waiting"};
 type PageInput = {owner:string;nonce:string;operation:"read"|"choose"|"dismiss";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number};
@@ -76,15 +76,17 @@ function pageSettings(input:PageInput):PageResult {
     // until added deliberately; permissions, training, auth and purchases
     // have no generic switch path.
     const map:Record<string,RegExp>={
-      General:/^(?:Language|App language|Display language|Spoken language|Show additional models|Show legacy models|Dil|Uygulama dili|Görüntüleme dili|Konuşma dili|Ek modelleri göster|Eski modelleri göster)$/iu,
-      Appearance:/^(?:Theme|Color theme|Color scheme|Accent color|Text size|Font size|Display density|Tema|Renk teması|Renk düzeni|Vurgu rengi|Metin boyutu|Yazı tipi boyutu|Görüntü yoğunluğu)$/iu,
-      Notifications:/^(?:Responses|Task notifications|Tasks|Recommendations|Email notifications|Push notifications|Desktop notifications|Yanıtlar|Görev bildirimleri|Görevler|Öneriler|E-posta bildirimleri|Anlık bildirimler|Masaüstü bildirimleri)$/iu,
+      General:/^(?:Language|App language|Display language|Spoken language|Show additional models|Show legacy models|Open Space files in desktop app|Show predictions|Send message|Automatic Higher Intelligence|Available reasoning levels|Dil|Uygulama dili|Görüntüleme dili|Konuşma dili|Ek modelleri göster|Eski modelleri göster)$/iu,
+      Appearance:/^(?:Theme|Color theme|Color scheme|Accent color|Text size|Font size|Display density|Color mode|High contrast mode|(?:Light|Dark) (?:code theme|accent color|background color|foreground color)|Tema|Renk teması|Renk düzeni|Vurgu rengi|Metin boyutu|Yazı tipi boyutu|Görüntü yoğunluğu)$/iu,
+      Notifications:/^(?:Responses|Task notifications|Tasks|Recommendations|Email notifications|Push notifications|Desktop notifications|Codex|dots|Group chats|Health|Library|Marketing|Personalized tips|Projects|Usage|Yanıtlar|Görev bildirimleri|Görevler|Öneriler|E-posta bildirimleri|Anlık bildirimler|Masaüstü bildirimleri)$/iu,
       Keyboard:/^(?:Enter to send|Send with Enter|Keyboard shortcuts|Enter ile gönder|Klavye kısayolları)$/iu,
       Personalization:/^(?:Base style and tone|Style and tone|Characteristics|Warm|Enthusiastic|Headers & Lists|Emoji|Temel stil ve ton|Stil ve ton|Özellikler|Samimi|Coşkulu|Başlıklar ve listeler|Emoji)$/iu,
       Voice:/^(?:Voice|Voice selection|Ses|Ses seçimi)$/iu,
+      "Data controls":/^(?:Improve the model for everyone|Allow Work network access|Global Privacy Control \(GPC\))$/iu,
     };
     return Boolean(map[section]?.test(value));
   };
+  const mutableLabel=(section:string,value:string)=>section!=="Data controls"&&safeLabel(section,value);
   const fieldLabel=(node:HTMLElement)=>{
     const explicit=label(node);if(safeLabel(category,explicit))return explicit;
     if(node instanceof HTMLInputElement||node instanceof HTMLSelectElement){const labels=Array.from(node.labels??[]).filter(visible);if(labels.length===1){const value=display(labels[0]!);if(safeLabel(category,value))return value;}}
@@ -109,9 +111,15 @@ function pageSettings(input:PageInput):PageResult {
   if(popup&&drop){
     title=drop.label;
     rows.push({item:{id:"back",label:"Back to settings",kind:"submenu"},node:drop.node,action:"back"});
-    const opts=shown(popup,'[role="option"],[role="menuitemradio"]').filter(n=>n instanceof HTMLElement);
+    const opts=shown(popup,'[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"]').filter(n=>n instanceof HTMLElement);
     if(!opts.length||opts.length>70)return waiting();
-    for(const node of opts as HTMLElement[]){const name=label(node);if(!safeOption(name))continue;rows.push({node,action:"option",value:name,item:{id:`option:${rows.length}`,label:name,selected:node.getAttribute("aria-selected")==="true"||node.getAttribute("aria-checked")==="true",disabled:disabled(node),kind:"choice"}});}
+    for(const node of opts as HTMLElement[]){
+      const name=label(node);if(!safeOption(name))continue;
+      const check=node.getAttribute("role")==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&node.getAttribute("role")==="option";
+      const status=node.getAttribute(node.getAttribute("role")==="option"?"aria-selected":"aria-checked");
+      if(check&&status!=="true"&&status!=="false")continue;
+      rows.push({node,action:check?"check-option":"option",value:check?String(status!=="true"):name,item:{id:`option:${rows.length}`,label:name,selected:status==="true",disabled:disabled(node),kind:"choice"}});
+    }
   }else if(input.mode==="categories"){
     for(const node of uniqueCategories){const name=label(node);const idx=categoryIndex(name);if(idx<0)continue;
       rows.push({node,action:"navigate",value:categories[idx]![0]!,item:{id:`category:${idx}`,label:name,selected:idx===sectionIndex,disabled:disabled(node),kind:"submenu"}});}
@@ -125,7 +133,8 @@ function pageSettings(input:PageInput):PageResult {
         if(controls.some(other=>other!==node&&other.contains(node)))continue;
         const name=fieldLabel(node);if(!name||used.has(name))continue;used.add(name);
         const value=controlValue(node);const toggle=(node instanceof HTMLInputElement&&node.type==="checkbox")||node.getAttribute("role")==="switch";
-        if(toggle){if(value!=="true"&&value!=="false")continue;rows.push({node,action:"toggle",value:value==="true"?"false":"true",item:{id:`control:${rows.length}`,label:name,selected:value==="true",disabled:disabled(node),kind:"choice"}});}
+        if(toggle){if(value!=="true"&&value!=="false")continue;rows.push({node,action:"toggle",value:value==="true"?"false":"true",item:{id:`control:${rows.length}`,label:name,selected:value==="true",disabled:disabled(node)||!mutableLabel(category,name),kind:"choice"}});}
+        else if(!mutableLabel(category,name))continue;
         else if(node instanceof HTMLSelectElement){
           if(node.multiple||node.options.length<1||node.options.length>70)continue;
           // Each genuine select-option is represented directly, with the
@@ -165,10 +174,10 @@ function pageSettings(input:PageInput):PageResult {
     if(row.value===category)return{status:"dispatched",action:"navigate",category};
     node.click();return{status:"dispatched",action:"navigate",category:row.value!};
   }
-  if(row.action==="toggle"&&safeLabel(category,row.item.label)&&!popup){
+  if(row.action==="toggle"&&mutableLabel(category,row.item.label)&&!popup){
     const before=controlValue(node);node.click();return{status:"dispatched",action:"toggle",label:row.item.label,before,expected:row.value!};
   }
-  if(row.action==="dropdown"&&!popup&&safeLabel(category,row.item.label)&&node.getAttribute("aria-expanded")!=="true"){
+  if(row.action==="dropdown"&&!popup&&mutableLabel(category,row.item.label)&&node.getAttribute("aria-expanded")!=="true"){
     state.drop={node,heading,label:row.item.label,route,category};
     node.focus({preventScroll:true});node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"dropdown",label:row.item.label};
@@ -178,7 +187,12 @@ function pageSettings(input:PageInput):PageResult {
     const before=controlValue(node),expected=bounded(option.label);if(!option.selected){node.selectedIndex=index;node.dispatchEvent(new Event("input",{bubbles:true}));node.dispatchEvent(new Event("change",{bubbles:true}));}
     return{status:"dispatched",action:"option",label:row.item.label,before,expected};
   }
-  if(row.action==="option"&&popup&&drop&&popup.contains(node)&&safeLabel(category,drop.label)&&safeOption(row.item.label)){
+  if(row.action==="check-option"&&popup&&drop&&popup.contains(node)&&mutableLabel(category,drop.label)&&safeOption(row.item.label)){
+    const before=String(row.item.selected===true);
+    node.focus({preventScroll:true});node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
+    return{status:"dispatched",action:"check-option",label:row.item.label,before,expected:row.value!};
+  }
+  if(row.action==="option"&&popup&&drop&&popup.contains(node)&&mutableLabel(category,drop.label)&&safeOption(row.item.label)){
     const before=controlValue(drop.node);node.focus({preventScroll:true});node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"option",label:drop.label,before,expected:row.value!};
   }
@@ -245,6 +259,15 @@ export function createAssistantAccountSettings(contents:WebContents) {
       }
       if(result.action==="dropdown"){
         const next=await readUntil("section",v=>v.popup&&v.title===result.label&&v.route===view.route,1700);return next?present(next,"section"):uncertain("settings-options-unconfirmed");
+      }
+      if(result.action==="check-option"){
+        // A multiselect remains open after a genuine choice. Verify the
+        // exact option's new visible selected state; never re-open a popup
+        // or implicitly close it when the provider behaves differently.
+        const next=await readUntil("section",v=>v.route===view.route&&v.popup&&v.title===view.title&&v.items.filter(item=>item.label===result.label&&item.selected===(result.expected==="true")).length===1,1900);
+        if(next)return present(next,"section");
+        const fresh=await readUntil("section",v=>v.route===view.route,500);
+        return fresh?present(fresh,"section","uncertain","settings-multiselect-unconfirmed"):uncertain("settings-multiselect-unconfirmed");
       }
       // A genuine option/switch is never clicked a second time. Read only
       // after dispatch, and require the expected selected value or state.
