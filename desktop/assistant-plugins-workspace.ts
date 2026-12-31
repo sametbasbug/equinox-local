@@ -69,7 +69,8 @@ function pagePluginsWorkspace(query: string, expiresAt: number): PageResult {
     for (let ancestor: Element | null = node; ancestor; ancestor = ancestor.parentElement) {
       const style = getComputedStyle(ancestor);
       if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) <= 0 ||
-        style.contentVisibility === "hidden" || style.clipPath && style.clipPath !== "none" || style.clip && style.clip !== "auto") return null;
+        style.contentVisibility === "hidden" || style.clipPath && style.clipPath !== "none" || style.clip && style.clip !== "auto" ||
+        /opacity\(\s*0(?:\.0+)?%?\s*\)/iu.test(style.filter) || style.maskImage && style.maskImage !== "none") return null;
       if (ancestor !== node && (clips(style.overflowX) || clips(style.overflowY))) {
         const r = ancestor.getBoundingClientRect();
         if (clips(style.overflowX)) {
@@ -134,8 +135,20 @@ function pagePluginsWorkspace(query: string, expiresAt: number): PageResult {
   };
   // Never read an underlying directory through an active foreign popup
   // or modal. No popup is opened or dismissed by this read-only adapter.
+  const popupActive = (node: Element) => {
+    if (node.matches("dialog[open]")) return true;
+    if (visible(node)) return true;
+    // An explicit modal/open popup can temporarily have opacity zero
+    // during animation and still own the interaction surface. Fail
+    // closed rather than reading the underlying directory during that
+    // transition; known closed/hidden stale overlays are excluded.
+    if (!node.matches('[aria-modal="true"],[role="dialog"],[role="alertdialog"],[data-state="open"]') ||
+      node.closest('[hidden],[inert],[data-state="closed"]')) return false;
+    const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
+    return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility === "visible";
+  };
   const popupNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]');
-  if (popupNodes.length > 80 || Array.from(popupNodes).some(node => node.matches("dialog[open]") || visible(node))) return refuse("plugins-workspace-popup");
+  if (popupNodes.length > 80 || Array.from(popupNodes).some(popupActive)) return refuse("plugins-workspace-popup");
   const outsideNav = (node: Element) => !node.closest('nav,aside,[role="navigation"],[role="complementary"]');
   const headings = shown(document, "main h1,main [role=heading][aria-level='1'],[role=main] h1").filter(outsideNav);
   const ownerHeads = headings.filter(node => ["Plugins", "Eklentiler"].includes(display(node, 80)));
@@ -224,7 +237,7 @@ function pagePluginsWorkspace(query: string, expiresAt: number): PageResult {
     if (group) item.group = group;
     rows.push(item);
   }
-  if (Array.from(document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]')).some(node => node.matches("dialog[open]") || visible(node))) return refuse("plugins-workspace-popup");
+  if (Array.from(document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]')).some(popupActive)) return refuse("plugins-workspace-popup");
   if (!rows.length) return wait("plugins-workspace-card-proof");
   // Only the loaded public cards are known. No claim that an infinite
   // directory, category preview or search result has been fully loaded.
