@@ -1,4 +1,4 @@
-import { clipboard, app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification as DesktopNotification, screen, session, shell, Tray } from "electron";
+import { clipboard, app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification as DesktopNotification, screen, session, shell, Tray } from "electron";
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from "electron";
 import fs from "node:fs";
 import { randomInt, randomUUID } from "node:crypto";
@@ -23,6 +23,7 @@ import { openShellPreferences } from "./shell-preferences.js";
 import { openAssistantSession, restorableAssistantUrl, type SavedAssistantTab } from "./assistant-session.js";
 import { createEmbeddedChat, type EmbeddedChatLoadState } from "./embedded-chat.js";
 import type { AssistantProviderAction, AssistantProviderReceipt, AssistantProviderSnapshot, AssistantNativeMenuReceipt } from "./assistant-provider-adapter.js";
+import { createAssistantAccountSettings } from "./assistant-account-settings.js";
 import { installContextMenu } from "./context-menu.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
@@ -69,9 +70,46 @@ let assistantBounds:Electron.Rectangle|null=null;
 let assistantProjectionActive=false;
 let assistantSelectionEpoch=0;
 let assistantHumanActionId:string|null=null;
+// Account preferences are a separate, non-presented provider document in
+// the existing isolated session. Never replace the conversation document.
+let accountSettingsView:{tabId:string;view:WebContentsView;adapter:ReturnType<typeof createAssistantAccountSettings>}|null=null;
+function accountSettingsRoute(value:string){
+  try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80})?\/?$/u.test(u.pathname);}catch{return false;}
+}
+function closeAccountSettingsView(){
+  const current=accountSettingsView;accountSettingsView=null;
+  if(!current)return;
+  current.adapter.dispose();
+  if(!current.view.webContents.isDestroyed())current.view.webContents.close();
+}
+async function openAccountSettingsView(tabId:string,source:AssistantView){
+  if(accountSettingsView?.tabId===tabId&&!accountSettingsView.view.webContents.isDestroyed())return accountSettingsView;
+  closeAccountSettingsView();
+  const settings=new WebContentsView({webPreferences:{session:source.contents.session,sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
+  settings.setBounds({x:0,y:0,width:1080,height:760});settings.setVisible(false);
+  const contents=settings.webContents;
+  contents.setWindowOpenHandler(()=>({action:"deny"}));
+  contents.on("will-navigate",event=>{if(!accountSettingsRoute(event.url))event.preventDefault();});
+  contents.on("will-redirect",event=>{if(!accountSettingsRoute(event.url))event.preventDefault();});
+  const entry={tabId,view:settings,adapter:createAssistantAccountSettings(contents)};
+  accountSettingsView=entry;
+  const invalidRoute=(_event:unknown,url:string)=>{if(accountSettingsView===entry&&!accountSettingsRoute(url))closeAccountSettingsView();};
+  contents.on("did-navigate",invalidRoute);
+  contents.on("did-navigate-in-page",(_event,url,isMainFrame)=>{if(isMainFrame)invalidRoute(_event,url);});
+  contents.on("render-process-gone",()=>{if(accountSettingsView===entry)closeAccountSettingsView();});
+  let timeout:ReturnType<typeof setTimeout>|undefined;
+  try{
+    const loaded=await Promise.race([contents.loadURL("https://chatgpt.com/settings/account").then(()=>true).catch(()=>false),new Promise<false>(resolve=>{timeout=setTimeout(()=>resolve(false),12000);})]);
+    if(loaded&&accountSettingsView===entry&&!contents.isDestroyed()&&accountSettingsRoute(contents.getURL()))return entry;
+    if(accountSettingsView===entry)closeAccountSettingsView();
+    return null;
+  }finally{if(timeout)clearTimeout(timeout);}
+}
+
 function setAssistantProjectionActive(active:boolean){
   if(assistantProjectionActive===active)return;
   assistantProjectionActive=active;
+  if(!active)closeAccountSettingsView();
   ++assistantSelectionEpoch;
   embeddedChat?.setProjectedPresentation(active);
 }
@@ -692,6 +730,7 @@ function selectAssistantTab(id:string){
   if(!tab||!window||window.isDestroyed())return false;
   if(assistantHumanActionId===selectedAssistantTab&&assistantHumanActionId!==null&&selectedAssistantTab!==id)return false;
   if(selectedAssistantTab!==id){
+    closeAccountSettingsView();
     embeddedChat?.setProjectedPresentation(false);
     embeddedChat?.setBounds(null);
     ++assistantSelectionEpoch;
@@ -755,7 +794,7 @@ function removeAssistantTab(id:string){
   const tab=assistantTabs.get(id);if(!tab||assistantHumanActionId===id)return;
   const ids=[...assistantTabs.keys()],index=ids.indexOf(id);
   assistantTabs.delete(id);
-  if(selectedAssistantTab===id){++assistantSelectionEpoch;selectedAssistantTab=null;embeddedChat=null;}
+  if(selectedAssistantTab===id){closeAccountSettingsView();++assistantSelectionEpoch;selectedAssistantTab=null;embeddedChat=null;}
   tab.view.dispose();
   if(!selectedAssistantTab){
     const next=ids[index-1]??ids[index+1];
@@ -766,6 +805,7 @@ function removeAssistantTab(id:string){
   persistAssistantTabs();
 }
 function disposeAssistantTabs(){
+  closeAccountSettingsView();
   assistantBounds=null;assistantProjectionActive=false;++assistantSelectionEpoch;assistantHumanActionId=null;selectedAssistantTab=null;embeddedChat=null;
   for(const tab of assistantTabs.values())tab.view.dispose();
   assistantTabs.clear();
@@ -1150,6 +1190,15 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
   assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return refuse("selection_changed");
+    if(kind==="account"){
+      const settings=operation==="open"?await openAccountSettingsView(id!,view):accountSettingsView;
+      if(!settings||settings.tabId!==id||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
+      const current=()=>compatible()&&accountSettingsView===settings&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL());
+      const receipt=await settings.adapter.act(operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,current)
+        .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"account-settings-unavailable"}));
+      if(operation==="close"&&receipt.outcome==="confirmed"&&accountSettingsView===settings)closeAccountSettingsView();
+      return receipt;
+    }
     return view.assistantProvider.nativeMenu(kind,route,operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,compatible)
       .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"provider_unavailable"}));
   },refuse("composer_busy"));}
