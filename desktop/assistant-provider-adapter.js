@@ -1032,6 +1032,210 @@ function providerOperation(input) {
         const returnReady = !dirty && !popup && !approval && Boolean(owner.scope) && visible(composer) && Boolean(stops && stops.length <= 1);
         return { observation: { ...base("provider", reason, route), working, title: (document.title || "ChatGPT").trim().slice(0, 200), returnReady, ...(eligibilityReason ? { eligibilityReason } : {}) }, documentNonce: docNonce, navigationProof };
     };
+    const validAttachmentFiles = (files, allowEmpty = false) => Array.isArray(files) && files.length <= (20) &&
+        (allowEmpty || files.length > 0) && files.every(file => file && typeof file.name === "string" && Boolean(file.name) && file.name.length <= 255 &&
+        !/[\u0000-\u001f\u007f]/u.test(file.name) && Number.isSafeInteger(file.size) && file.size >= 0) &&
+        new Set(files.map(file => file.name.normalize("NFC").toLowerCase())).size === files.length && files.reduce((sum, file) => sum + file.size, 0) <= 512 * 1024 * 1024;
+    const sameAttachmentFiles = (a, b) => a.length === b.length &&
+        a.every((file, i) => file.name === b[i].name && file.size === b[i].size);
+    const validAttachmentText = (text) => typeof text === "string" && Boolean(text.trim()) && text.length <= 12000 &&
+        !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(text);
+    const attachmentContext = (requireEmpty) => {
+        if (document.readyState === "loading" || modalReason() || shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-state="open"][data-side],[data-state="open"][data-align],[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]').length)
+            return null;
+        const forms = shown(document, 'form[data-chatgpt-composer]'), sidebar = document.querySelector("#app-shell-sidebar");
+        if (forms.length !== 1 || !(forms[0] instanceof HTMLFormElement) || forms[0].hasAttribute("data-logged-out") ||
+            !sidebar || !sidebar.querySelector('[data-sidebar-navigation-root],.sidebar-navigation'))
+            return null;
+        const form = forms[0], editors = shown(form, '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+        const inputs = all(form, 'input[type="file"]');
+        if (editors.length !== 1 || !(editors[0] instanceof HTMLElement) || inputs.length !== 1 || !(inputs[0] instanceof HTMLInputElement))
+            return null;
+        const composer = editors[0], fileInput = inputs[0];
+        if (!form.contains(composer) || outsideEditor(form, composer) || (requireEmpty ? !emptyEditor(composer) : editorHasObjects(composer)) ||
+            stopButtons(form)?.length !== 0 || !fileInput.isConnected || fileInput.form !== form || !fileInput.multiple || fileInput.hasAttribute("accept") ||
+            fileInput.matches(":disabled") || fileInput.files === null)
+            return null;
+        const transcript = transcriptOwner(originRoute);
+        if (!transcript.scope || currentPairApproval(transcript.scope) || outerLayoutApproval(transcript.scope, form, sidebar))
+            return null;
+        const cards = boundedShown(form, 'span[class*="group/composer-attachment"],img[alt]', 64), buttons = boundedShown(form, 'button[aria-label]', 128);
+        if (!cards || !buttons)
+            return null;
+        const uploadBusy = form.matches('[aria-busy="true"],[data-testid*="upload-progress"]') || Boolean(form.querySelector('[aria-busy="true"],[data-testid*="upload-progress"]'));
+        return { form, composer, fileInput, cards, buttons, uploadBusy };
+    };
+    const attachmentEvidence = (context, files) => {
+        const { form, composer, fileInput, cards, buttons, uploadBusy } = context;
+        if (fileInput.files.length && (fileInput.files.length !== files.length || files.some(expected => Array.from(fileInput.files).filter(file => expected.name === file.name && expected.size === file.size).length !== 1)))
+            return { status: "refused" };
+        if (uploadBusy || cards.length !== files.length)
+            return { status: "waiting" };
+        const attachmentMarkers = all(form, attachmentSelector);
+        if (attachmentMarkers.length > 96 || attachmentMarkers.some(marker => !cards.some(card => card === marker || card.contains(marker) || marker.contains(card))))
+            return { status: "refused" };
+        const matched = [];
+        for (const { name } of files) {
+            const named = [...buttons.filter(node => node.getAttribute("aria-label") === name), ...cards.filter(node => node instanceof HTMLImageElement && node.alt === name)];
+            const removes = buttons.filter(node => {
+                const value = node.getAttribute("aria-label") ?? "";
+                return value.startsWith(name + " ") && /(?:remove|kaldır)/iu.test(value.slice(name.length + 1));
+            });
+            if (named.length !== 1 || removes.length !== 1)
+                return { status: "waiting" };
+            const card = cards.filter(node => node === named[0] || node.contains(named[0]));
+            if (card.length !== 1 || matched.includes(card[0]))
+                return { status: "refused" };
+            let scope = card[0], ownedRemove = false;
+            for (let depth = 0; scope && scope !== form && depth < 4; depth++, scope = scope.parentElement) {
+                if (cards.some(other => other !== card[0] && scope.contains(other)) || scope.contains(composer))
+                    break;
+                if (scope.contains(removes[0])) {
+                    ownedRemove = true;
+                    break;
+                }
+            }
+            if (!ownedRemove || !(removes[0] instanceof HTMLButtonElement) || removes[0].type === "submit" || !controlShown(removes[0]) || !enabled(removes[0]) ||
+                removes[0].querySelector('a[href]'))
+                return { status: "refused" };
+            matched.push(card[0], named[0], removes[0]);
+        }
+        return { status: "confirmed", nodes: matched };
+    };
+    const sameAttachmentNodes = (actual, expected) => actual.length === expected.length && actual.every((node, i) => node === expected[i]);
+    if (input.nativeAttachment) {
+        const request = input.nativeAttachment;
+        const result = (value) => ({ observation: base("provider", "native-attachment", originRoute), nativeAttachment: value, documentNonce: docNonce });
+        if (input.expectedRoute !== originRoute || request.document !== docNonce || !input.expiresAt || Date.now() >= input.expiresAt || !request.composerIdentity)
+            return result({ status: "refused" });
+        const context = attachmentContext(request.operation !== "click");
+        if (!context)
+            return result({ status: "refused" });
+        const { form, composer, fileInput, uploadBusy } = context;
+        const empty = !form.querySelector(attachmentSelector + ',img[alt]') && fileInput.files.length === 0 && !uploadBusy;
+        const prior = world.__equinoxAssistantNativeAttachment;
+        if (request.operation === "admit") {
+            const menu = world.__equinoxAssistantNativeMenu;
+            if (!empty || !menu || menu.kind !== "files" || menu.route !== originRoute || menu.triggerForm !== form || menu.triggerComposer !== composer || menu.attachmentInput !== fileInput)
+                return result({ status: "refused" });
+            world.__equinoxAssistantNativeAttachment = { document: docNonce, route: originRoute, identity: request.composerIdentity, form, composer, input: fileInput };
+            return result({ status: "admitted", identity: request.composerIdentity });
+        }
+        const exactOwner = (current) => Boolean(current && prior && prior.document === docNonce && prior.route === originRoute && prior.identity === request.composerIdentity &&
+            prior.form === current.form && prior.composer === current.composer && prior.input === current.fileInput);
+        if (!prior || !exactOwner(context))
+            return result({ status: "refused" });
+        if (request.operation === "check")
+            return result(empty && !prior.owned && !prior.removing && !prior.clicked ? { status: "admitted", identity: prior.identity } : { status: "refused" });
+        const files = request.files, removalProof = request.operation === "remove-proof" || request.operation === "finish-remove";
+        if (!files || !validAttachmentFiles(files, removalProof))
+            return result({ status: "refused" });
+        const evidence = attachmentEvidence(context, files);
+        if (evidence.status !== "confirmed" || !evidence.nodes)
+            return result({ status: evidence.status });
+        const nodes = evidence.nodes, names = files.map(file => file.name);
+        const observe = () => {
+            if (!prior.observed || !sameAttachmentNodes(nodes, prior.observed.nodes) || names.length !== prior.observed.names.length || names.some((name, i) => name !== prior.observed.names[i]))
+                prior.observed = { nodes, identity: input.nonce, names };
+            return prior.observed.identity;
+        };
+        if (request.operation === "confirm" || request.operation === "own") {
+            if (prior.owned || prior.removing || prior.clicked)
+                return result({ status: "refused" });
+            const identity = observe();
+            if (request.operation === "own") {
+                if (identity !== request.proofIdentity)
+                    return result({ status: "refused" });
+                prior.owned = { files: files.map(file => ({ ...file })), nodes: [...nodes], identity };
+            }
+            return result({ status: "confirmed", identity });
+        }
+        const owned = prior.owned;
+        if (!owned || prior.clicked || request.proofIdentity !== owned.identity)
+            return result({ status: "refused" });
+        if (removalProof) {
+            const removing = prior.removing;
+            if (!removing || !sameAttachmentFiles(files, removing.remaining) || !sameAttachmentNodes(nodes, removing.remainingNodes) || removing.removed.isConnected)
+                return result({ status: "refused" });
+            const identity = observe();
+            if (request.operation === "finish-remove") {
+                if (request.completionIdentity !== identity)
+                    return result({ status: "refused" });
+                delete prior.removing;
+                if (files.length)
+                    prior.owned = { files: files.map(file => ({ ...file })), nodes: [...nodes], identity };
+                else {
+                    delete prior.owned;
+                    delete world.__equinoxAssistantNativeAttachment;
+                }
+            }
+            return result({ status: "confirmed", identity });
+        }
+        if (prior.removing || !sameAttachmentFiles(files, owned.files) || !sameAttachmentNodes(nodes, owned.nodes))
+            return result({ status: "refused" });
+        if (request.operation === "remove") {
+            if (prior.insertion)
+                return result({ status: "refused" });
+            const index = owned.files.findIndex(file => file.name === request.name);
+            if (index < 0)
+                return result({ status: "refused" });
+            const remove = nodes[index * 3 + 2];
+            if (!(remove instanceof HTMLButtonElement) || !remove.isConnected || !enabled(remove) || !controlShown(remove) || remove.type === "submit" ||
+                Date.now() >= input.expiresAt || routeOf(location.href) !== originRoute)
+                return result({ status: "refused" });
+            prior.removing = { name: owned.files[index].name, remaining: owned.files.filter((_, i) => i !== index),
+                remainingNodes: owned.nodes.filter((_, i) => Math.floor(i / 3) !== index), removed: owned.nodes[index * 3], nonce: input.nonce };
+            delete prior.observed;
+            remove.click(); // One exact, user-admitted named card removal.
+            return result({ status: "dispatched" });
+        }
+        if (!validAttachmentText(request.text))
+            return result({ status: "refused" });
+        const text = request.text, check = inspect();
+        const observation = check.observation;
+        if (!observation.identity || observation.route !== originRoute || check.activeInteractive || observation.working || check.composer !== composer || !check.attachment)
+            return result({ status: "refused" });
+        if (request.operation === "insert") {
+            if (prior.insertion || !emptyEditor(composer))
+                return result({ status: "refused" });
+            composer.focus();
+            const fresh = attachmentContext(true), next = fresh ? attachmentEvidence(fresh, files) : null;
+            const focused = inspect();
+            if (document.activeElement !== composer || !exactOwner(fresh) || next?.status !== "confirmed" || !next.nodes || !sameAttachmentNodes(next.nodes, owned.nodes) ||
+                focused.observation.identity !== observation.identity || focused.activeInteractive || focused.observation.working || Date.now() >= input.expiresAt)
+                return result({ status: "refused" });
+            prior.insertion = { text, userIdentity: observation.lastUser, observationIdentity: observation.identity };
+            try {
+                if (!document.execCommand("insertText", false, text))
+                    return result({ status: "waiting" });
+            }
+            catch {
+                return result({ status: "waiting" });
+            }
+            const after = attachmentContext(false), proof = after ? attachmentEvidence(after, files) : null;
+            if (!exactOwner(after) || proof?.status !== "confirmed" || !proof.nodes || !sameAttachmentNodes(proof.nodes, owned.nodes) || exactText(composer) !== text)
+                return result({ status: "waiting" });
+            return result({ status: "inserted", userIdentity: observation.lastUser });
+        }
+        const insertion = prior.insertion;
+        if (request.operation !== "click" || !insertion || insertion.text !== text || insertion.observationIdentity !== observation.identity ||
+            insertion.userIdentity !== observation.lastUser || exactText(composer) !== text || document.activeElement !== composer)
+            return result({ status: "refused" });
+        const send = check.send;
+        if (!send || send.form !== form || send.type !== "submit" || !enabled(send) || !controlShown(send))
+            return result({ status: "waiting" });
+        if (Date.now() >= input.expiresAt || routeOf(location.href) !== originRoute)
+            return result({ status: "refused" });
+        if (originRoute === "https://chatgpt.com/" && observation.lastUser === null) {
+            const roots = boundedShown(document, '[data-chatgpt-conversation-selection-target]', 8);
+            const alias = roots?.length === 1 ? roots[0].getAttribute("data-chatgpt-conversation-selection-target") : null;
+            world.__equinoxAssistantAliasAdmission = { document: docNonce, expiresAt: Date.now() + 15000, expectedText: text, ...(alias?.startsWith("local-chatgpt:") ? { alias } : {}) };
+        }
+        prior.clicked = true;
+        delete prior.insertion;
+        send.click(); // Never retry a dispatched or ambiguous click.
+        return result({ status: "dispatched", userIdentity: observation.lastUser, identity: owned.identity });
+    }
     if (input.nativeMenu) {
         const request = input.nativeMenu;
         const result = (value) => ({ observation: base("provider", "native-menu", originRoute), nativeMenu: value, documentNonce: docNonce });
@@ -1407,8 +1611,11 @@ function providerOperation(input) {
             // pointer event, or retry it after an uncertain click. Older genuine
             // Radix trigger variants retain the positively unchanged fallback.
             const clickTrigger = request.kind === "history" || request.kind === "files" && anchor.matches('button[data-composer-navigation-target="add-context"]');
+            const attachContext = request.kind === "files" && request.allowAttachment ? attachmentContext(true) : null;
+            const attachmentInput = attachContext && attachContext.form === form && attachContext.composer === editors[0] && !attachContext.uploadBusy &&
+                !form.querySelector(attachmentSelector + ',img[alt]') && attachContext.fileInput.files?.length === 0 ? attachContext.fileInput : null;
             const state = { route: originRoute, session: request.session, kind: request.kind, anchor, triggerIdentity: triggerIdentity(anchor),
-                triggerEvent: clickTrigger ? "click" : "pointerdown", ...(request.kind === "files" ? { triggerForm: form, triggerComposer: editors[0], activeModes: modes.filter(modeInComposer), removals } : {}) };
+                triggerEvent: clickTrigger ? "click" : "pointerdown", ...(request.kind === "files" ? { triggerForm: form, triggerComposer: editors[0], ...(attachmentInput ? { attachmentInput } : {}), activeModes: modes.filter(modeInComposer), removals } : {}) };
             world.__equinoxAssistantNativeMenu = state;
             if (clickTrigger)
                 anchor.click();
@@ -1822,7 +2029,13 @@ function providerOperation(input) {
                     continue;
                 const mode = request.kind === "files" ? toolModeName(name) : "";
                 const modeSelected = Boolean(mode && (current.activeModes?.includes(mode) || node.getAttribute("aria-checked") === "true" || node.getAttribute("aria-pressed") === "true" || node.getAttribute("aria-selected") === "true"));
-                rows.push({ node, item: { id: (mode ? "mode:" : "dialog:") + rows.length, label: name, disabled: !mode || isDisabled(node), kind: mode ? "choice" : "dialog", ...(mode ? { selected: modeSelected } : {}) } });
+                const input = current.attachmentInput, form = current.triggerForm;
+                const attachment = request.kind === "files" && request.allowAttachment && fileAdd.test(name) && !isDisabled(node) && Boolean(input && form instanceof HTMLFormElement && form.isConnected && current.triggerComposer?.isConnected && input.isConnected && input.form === form &&
+                    all(form, 'input[type="file"]').length === 1 && all(form, 'input[type="file"]')[0] === input && input.multiple && !input.hasAttribute("accept") &&
+                    !input.matches(":disabled") && input.files?.length === 0 && !form.querySelector(attachmentSelector + ',img[alt]'));
+                // The genuine menu row is available only after a current exact
+                // pre-popup form/input proof and main-owned platform capability.
+                rows.push({ node, ...(attachment ? { attachment: true } : {}), item: { id: (mode ? "mode:" : attachment ? "attach:" : "dialog:") + rows.length, label: name, disabled: !(mode || attachment) || isDisabled(node), kind: mode ? "choice" : "dialog", ...(mode ? { selected: modeSelected } : {}) } });
             }
             if (request.kind === "files")
                 for (const remove of current.removals ?? []) {
@@ -1836,7 +2049,7 @@ function providerOperation(input) {
                         rows.push({ node: remove.node, removeMode: remove.mode, item: { id: "remove-mode:" + remove.mode, label: remove.label, kind: "choice", disabled: false } });
                 }
         }
-        const fingerprints = JSON.stringify([docNonce, originRoute, request.session, request.kind, rows.map(row => [row.item.id, row.item.label, row.item.detail ?? "", row.item.disabled ?? false, row.item.selected ?? false, row.value ?? null, row.destination ?? null, row.newTabTarget ?? false, row.removeMode ?? null])]);
+        const fingerprints = JSON.stringify([docNonce, originRoute, request.session, request.kind, rows.map(row => [row.item.id, row.item.label, row.item.detail ?? "", row.item.disabled ?? false, row.item.selected ?? false, row.value ?? null, row.destination ?? null, row.newTabTarget ?? false, row.removeMode ?? null, row.attachment ?? false])]);
         if (request.operation === "close") {
             // Close the exact owned popup; unrelated modals never receive Escape.
             delete current.last;
@@ -1880,10 +2093,19 @@ function providerOperation(input) {
             target = rows.filter(row => row.node === matches[0] && row.destination === admitted.destination && row.item.label === admitted.item.label &&
                 row.newTabTarget === admitted.newTabTarget);
         }
-        if (target.length !== 1 || target[0].item.disabled || target[0].item.kind !== "choice")
+        if (target.length !== 1 || !target[0].attachment && (target[0].item.disabled || target[0].item.kind !== "choice"))
             return result({ status: "refused", reason: "native-menu-selection-choice" });
         const row = target[0];
         delete current.last;
+        if (row.attachment) {
+            if (request.kind !== "files" || !safeToolAction(row.node) || isDisabled(row.node) || !fileAdd.test(controlName(row.node, fileAdd)))
+                return result({ status: "refused" });
+            // Never click the detached provider chooser. Close only this exact
+            // menu and let trusted main own the native picker and fixed handoff.
+            const focus = document.activeElement;
+            key(focus instanceof HTMLElement && popup.contains(focus) ? focus : popup, "Escape");
+            return result({ status: "dispatched", attachment: true });
+        }
         if (row.item.selected) {
             if (request.kind === "files") {
                 const mode = toolModeName(row.item.label);
@@ -1966,7 +2188,7 @@ function providerOperation(input) {
         paintedUnsupportedMemo = new WeakMap();
         const route = routeOf(location.href);
         const result = { observation: base("loading", "provider-loading", route), composer: null, send: null,
-            stop: null, links: new Map(), attachment: false, draft: false, activeInteractive: false, latestText: null, knownHint: null, ownedHint: null };
+            stop: null, links: new Map(), attachment: false, draft: false, activeInteractive: false, latestText: null, knownHint: null, ownedHint: null, attachmentDeliveredUser: null };
         const fallback = (reason, detail = reason) => {
             const transient = transientReasons.has(reason) && (Date.now() - hydration.since < 6000 || Date.now() - hydration.lastWorking < 2000);
             result.observation = { ...base(transient ? "loading" : "provider", transient ? "provider-hydrating" : reason, route), eligibilityReason: detail };
@@ -2090,6 +2312,29 @@ function providerOperation(input) {
             }
             const messageId = id + ":" + role;
             seen.add(messageId);
+            if (role === "user") {
+                result.attachmentDeliveredUser = null;
+                const expected = input.attachmentDelivery;
+                if (expected && validAttachmentFiles(expected.files) && validAttachmentText(expected.text) && bodies.length === 1 && exactText(bodies[0]) === expected.text) {
+                    const body = bodies[0];
+                    const docs = boundedShown(unit, 'button[aria-label][class*="resource-card"]', 32);
+                    const images = boundedShown(unit, 'button[aria-haspopup="dialog"] > img[alt]', 32);
+                    const markers = boundedShown(unit, unsupportedTurn, 128);
+                    const proof = projectBlocks(body, false, false);
+                    if (docs && images && markers && proof.plainSafe && !proof.reason && !proof.providerControls && docs.length + images.length === expected.files.length) {
+                        const objects = [...docs, ...images];
+                        const names = [...docs.map(node => node.getAttribute("aria-label") ?? ""), ...images.map(node => node.getAttribute("alt") ?? "")];
+                        const exactNames = expected.files.every(file => names.filter(name => name === file.name).length === 1);
+                        const knownMarkers = markers.filter(paintedIsland).every(marker => !marker.matches(activityIsland) &&
+                            objects.some(node => node === marker || node.contains(marker) || marker.contains(node)));
+                        const outsideText = objects.every(node => !body.contains(node) && !node.contains(body));
+                        const otherResources = boundedShown(unit, 'a[href],img,video,audio,iframe,canvas,math,[role="img"]', 128);
+                        const knownResources = Boolean(otherResources && otherResources.every(node => body.contains(node) || objects.some(object => object === node || object.contains(node))));
+                        if (exactNames && knownMarkers && outsideText && knownResources)
+                            result.attachmentDeliveredUser = turnId ? "turn:" + turnId : "message:" + id;
+                    }
+                }
+            }
             const unsupported = unit.querySelectorAll(unsupportedTurn);
             if (unsupported.length > 128) {
                 bounded = true;
@@ -2615,8 +2860,10 @@ function providerOperation(input) {
         // Preserve recognized content for passive review when an active
         // control blocks action. An unresolved outer boundary must never
         // establish a send/delivery identity from that observation.
-        if (layoutApproval)
+        if (layoutApproval) {
             result.latestText = null;
+            result.attachmentDeliveredUser = null;
+        }
         result.observation = { status, route, identity: layoutApproval ? null : identity, lastUser: layoutApproval ? null : lastUser, title: (document.title || "ChatGPT").trim().slice(0, 200), working,
             canSend: status === "ready" && !working && (!result.knownHint || Boolean(result.ownedHint)) && Boolean(result.send || buttons.filter(button => button.matches('[data-composer-body] button.bg-composer-primary') && voiceLabel.test(label(button))).length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
             messages, conversations: availableConversations, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(result.knownHint ? { toolLabel: result.knownHint.label, toolMode: result.knownHint.mode, toolOwned: Boolean(result.ownedHint), ...(status === "ready" && !working && hintOnly(result.knownHint) && toolRemovalPopupAbsent() ? { toolRemovable: true } : {}) } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(activeInteractive ? { reason: "active-interactive" } : dirty ? { reason: "provider-draft" } : complex ? { reason: "rich-content" } : {}) };
@@ -2628,7 +2875,8 @@ function providerOperation(input) {
             !removal.node.isConnected && state.observation.route === originRoute && state.observation.status === "ready" && !state.observation.working &&
             !state.draft && !state.attachment && !state.activeInteractive && !state.knownHint && emptyEditor(removal.composer) && toolRemovalPopupAbsent();
         return { observation: state.observation, latestText: state.latestText, draft: state.draft || state.attachment, documentNonce: docNonce,
-            ...(absent ? { removedToolNonce: removal.nonce, toolRemovalAbsent: true } : {}) };
+            ...(absent ? { removedToolNonce: removal.nonce, toolRemovalAbsent: true } : {}),
+            ...(state.attachmentDeliveredUser && state.attachmentDeliveredUser === state.observation.lastUser ? { attachmentDeliveredUser: state.attachmentDeliveredUser } : {}) };
     };
     const receipt = (outcome, reason) => ({ ...project(inspect()), receipt: { outcome, ...(reason ? { reason } : {}) } });
     const stage = (value) => ({ ...project(inspect()), stage: value });
@@ -2799,6 +3047,8 @@ function signInRoute(value) {
 export function createAssistantProviderAdapter(contents) {
     let disposed = false, busy = false, epoch = 0, projectionRevision = 0, hydratingSince = Date.now();
     let modelCache = null;
+    let attachmentAdmission = null;
+    let ownedAttachment = null;
     let nativeSession = null;
     let admitted = null;
     let cached = null;
@@ -2810,7 +3060,7 @@ export function createAssistantProviderAdapter(contents) {
     const installScript = "(()=>{const key=" + JSON.stringify(runnerKey) + ",owner=" + JSON.stringify(owner) +
         ";const old=globalThis[key];if(old?.owner===owner&&typeof old.run==='function')return owner;Object.defineProperty(globalThis,key,{configurable:true,value:Object.freeze({owner,run:(" + providerOperation.toString() + ")})});return owner})()";
     let installed = false, runnerGeneration = 0, installing = null;
-    const invalidate = () => { epoch++; projectionRevision++; nativeSession = null; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
+    const invalidate = () => { epoch++; projectionRevision++; nativeSession = null; attachmentAdmission = null; ownedAttachment = null; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
     const resetRunner = () => { runnerGeneration++; installed = false; installing = null; };
     const onNavigation = (details) => {
         if (!details.isMainFrame)
@@ -2880,7 +3130,8 @@ export function createAssistantProviderAdapter(contents) {
         const generation = runnerGeneration;
         // Never install a replacement world to perform an already admitted
         // mutation. A missing old document/runner is an uncertain/refused action.
-        const nativeMutation = Boolean(input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation));
+        const nativeMutation = Boolean(input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation) ||
+            input.nativeAttachment && ["remove", "insert", "click"].includes(input.nativeAttachment.operation));
         if ((input.action || nativeMutation) && !installed)
             return null;
         if (!await ensureRunner(deadline) || !stableDocument() || Date.now() >= deadline || generation !== runnerGeneration)
@@ -2972,6 +3223,10 @@ export function createAssistantProviderAdapter(contents) {
         return value;
     }
     async function snapshot(options = {}) {
+        if (attachmentAdmission)
+            return { ...unavailable("loading", "native-attachment-pending"), route: attachmentAdmission.expected.route };
+        if (ownedAttachment?.operation)
+            return { ...unavailable("loading", "native-attachment-pending"), route: ownedAttachment.expected.route };
         if (nativeSession && !busy && stableDocument()) {
             // Never silently dismiss a menu while polling. A positive closed
             // observation only releases stale admission after user/provider close.
@@ -3017,7 +3272,7 @@ export function createAssistantProviderAdapter(contents) {
     }
     async function act(action, stillSelected = () => true) {
         const compatible = () => stableDocument() && stillSelected();
-        if (!compatible() || busy || nativeSession || !action || typeof action !== "object" || !admitted || action.token !== admitted.token)
+        if (!compatible() || busy || nativeSession || attachmentAdmission || ownedAttachment || !action || typeof action !== "object" || !admitted || action.token !== admitted.token)
             return { outcome: "refused", reason: "stale-or-busy" };
         const previous = admitted;
         let request;
@@ -3135,11 +3390,11 @@ export function createAssistantProviderAdapter(contents) {
             cached = null;
         }
     }
-    async function nativeMenu(kind, route, operation, token, id, stillSelected, query) {
+    async function nativeMenu(kind, route, operation, token, id, stillSelected, query, attachmentTabId, allowAttachment = false) {
         const refused = (reason) => ({ outcome: "refused", reason });
         const uncertain = (reason) => ({ outcome: "uncertain", reason });
         if (!["model", "effort", "files", "account", "history"].includes(kind) || !["open", "select", "close", "query", "recover"].includes(operation) ||
-            operation === "query" && (kind !== "history" || typeof query !== "string" || query.length > 160 || /[\u0000-\u001f\u007f]/u.test(query)) || !stableDocument() || !stillSelected() || canonicalRoute(contents.getURL()) !== route || busy)
+            operation === "query" && (kind !== "history" || typeof query !== "string" || query.length > 160 || /[\u0000-\u001f\u007f]/u.test(query)) || !stableDocument() || !stillSelected() || canonicalRoute(contents.getURL()) !== route || busy || attachmentAdmission || ownedAttachment || attachmentTabId && (kind !== "files" || operation !== "select" || !id?.startsWith("attach:")))
             return refused("native-menu-unavailable");
         const start = epoch;
         const compatible = () => stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === route;
@@ -3149,7 +3404,7 @@ export function createAssistantProviderAdapter(contents) {
             return refused("native-menu-stale");
         if (operation === "recover" && token && nativeSession?.token !== token)
             return refused("native-menu-stale");
-        if (operation === "select" && (!id || !nativeSession?.items?.some(item => item.id === id && !item.disabled && item.kind === "choice")))
+        if (operation === "select" && (!id || !nativeSession?.items?.some(item => item.id === id && (!item.disabled && item.kind === "choice" || Boolean(attachmentTabId && nativeSession?.allowAttachment && !item.disabled && item.id.startsWith("attach:") && item.kind === "dialog")))))
             return refused("native-menu-choice");
         const prior = nativeSession;
         if (prior)
@@ -3166,7 +3421,7 @@ export function createAssistantProviderAdapter(contents) {
             if (!compatible() || Date.now() >= deadline)
                 return null;
             const value = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), nativeMenu: {
-                    kind: session.kind, session: session.id, operation: step, ...(session.document ? { document: session.document } : {}), ...(expected ? { expected } : {}), ...(choice ? { id: choice } : {}), ...(search !== undefined ? { query: search } : {})
+                    kind: session.kind, session: session.id, operation: step, ...(session.document ? { document: session.document } : {}), ...(expected ? { expected } : {}), ...(choice ? { id: choice } : {}), ...(search !== undefined ? { query: search } : {}), ...(session.allowAttachment ? { allowAttachment: true } : {})
                 } });
             if (!compatible() || !value?.documentNonce)
                 return null;
@@ -3256,7 +3511,7 @@ export function createAssistantProviderAdapter(contents) {
                         return uncertain("native-menu-unconfirmed");
                 }
                 if (!session) {
-                    session = { kind, route, id: randomUUID(), epoch: start, token: null };
+                    session = { kind, route, id: randomUUID(), epoch: start, token: null, ...(kind === "files" && allowAttachment ? { allowAttachment: true } : {}) };
                     nativeSession = session;
                     // Observe the actual isolated document nonce before admitting the
                     // first menu mutation. Reload at the same route is still stale.
@@ -3359,6 +3614,22 @@ export function createAssistantProviderAdapter(contents) {
                 return await close(session) ? { outcome: "confirmed" } : uncertain("native-menu-close");
             if (step.status !== "dispatched")
                 return uncertain("native-menu-selection");
+            if (step.attachment) {
+                if (!attachmentTabId || !session.document)
+                    return refused("native-attachment-admission");
+                const closed = await readUntil(session, value => value.status === "closed", 1500);
+                if (!closed || !compatible())
+                    return uncertain("native-attachment-menu-close");
+                const expected = { tabId: attachmentTabId, route, documentNonce: session.document, composerIdentity: randomUUID() };
+                const proof = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS),
+                    nativeAttachment: { operation: "admit", document: expected.documentNonce, composerIdentity: expected.composerIdentity } });
+                if (!compatible() || proof?.documentNonce !== expected.documentNonce || proof.nativeAttachment?.status !== "admitted" ||
+                    proof.nativeAttachment.identity !== expected.composerIdentity)
+                    return refused("native-attachment-admission");
+                nativeSession = null;
+                attachmentAdmission = { expected, epoch: start };
+                return { outcome: "confirmed" };
+            }
             if (step.removal) {
                 const closed = await readUntil(session, value => value.status === "closed", 1500);
                 if (!closed)
@@ -3433,6 +3704,199 @@ export function createAssistantProviderAdapter(contents) {
             cached = null;
         }
     }
+    const sameAttachmentAdmission = (expected, stillSelected) => Boolean(attachmentAdmission && attachmentAdmission.epoch === epoch && stableDocument() && stillSelected() && canonicalRoute(contents.getURL()) === expected.route &&
+        attachmentAdmission.expected.tabId === expected.tabId && attachmentAdmission.expected.route === expected.route &&
+        attachmentAdmission.expected.documentNonce === expected.documentNonce && attachmentAdmission.expected.composerIdentity === expected.composerIdentity);
+    async function prepareAttachment(tabId, route, menuToken, id, stillSelected) {
+        if (!tabId || tabId.length > 256 || !id.startsWith("attach:"))
+            return null;
+        const receipt = await nativeMenu("files", route, "select", menuToken, id, stillSelected, undefined, tabId);
+        return receipt.outcome === "confirmed" && attachmentAdmission ? { ...attachmentAdmission.expected } : null;
+    }
+    async function checkAttachmentAdmission(expected, stillSelected) {
+        if (!sameAttachmentAdmission(expected, stillSelected))
+            return false;
+        const proof = await evaluate({ nonce: randomUUID(), expectedRoute: expected.route, expiresAt: Date.now() + WAIT_MS,
+            nativeAttachment: { operation: "check", document: expected.documentNonce, composerIdentity: expected.composerIdentity } });
+        return sameAttachmentAdmission(expected, stillSelected) && proof?.documentNonce === expected.documentNonce &&
+            proof.nativeAttachment?.status === "admitted" && proof.nativeAttachment.identity === expected.composerIdentity;
+    }
+    async function confirmAttachment(expected, files, stillSelected) {
+        if (!sameAttachmentAdmission(expected, stillSelected) || files.length < 1 || files.length > 20 ||
+            files.some(file => typeof file.name !== "string" || !file.name || file.name.length > 255 || /[\u0000-\u001f\u007f]/u.test(file.name) || !Number.isSafeInteger(file.size) || file.size < 0) ||
+            new Set(files.map(file => file.name.normalize("NFC").toLowerCase())).size !== files.length || files.reduce((sum, file) => sum + file.size, 0) > 512 * 1024 * 1024)
+            return false;
+        const deadline = Date.now() + 18000, known = files.map(file => ({ name: file.name, size: file.size }));
+        let identity, stable = 0;
+        while (sameAttachmentAdmission(expected, stillSelected) && Date.now() < deadline) {
+            const proof = await evaluate({ nonce: randomUUID(), expectedRoute: expected.route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS),
+                nativeAttachment: { operation: "confirm", document: expected.documentNonce, composerIdentity: expected.composerIdentity, files: known } });
+            if (!sameAttachmentAdmission(expected, stillSelected) || proof?.documentNonce !== expected.documentNonce || proof.nativeAttachment?.status === "refused")
+                return false;
+            const next = proof.nativeAttachment?.status === "confirmed" ? proof.nativeAttachment.identity : undefined;
+            stable = next ? next === identity ? stable + 1 : 1 : 0;
+            identity = next;
+            if (stable >= 4 && identity) {
+                // Seal only the same independently stable physical cards. A
+                // fresh read must still prove the exact input/form/editor and nodes.
+                const sealed = await evaluate({ nonce: randomUUID(), expectedRoute: expected.route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS),
+                    nativeAttachment: { operation: "own", document: expected.documentNonce, composerIdentity: expected.composerIdentity, files: known, proofIdentity: identity } });
+                if (!sameAttachmentAdmission(expected, stillSelected) || sealed?.documentNonce !== expected.documentNonce || sealed.nativeAttachment?.status !== "confirmed" || sealed.nativeAttachment.identity !== identity || !identity)
+                    return false;
+                ownedAttachment = { expected: { ...expected }, epoch, files: known, proofIdentity: identity };
+                attachmentAdmission = null;
+                admitted = null;
+                cached = null;
+                capture = null;
+                projectionRevision++;
+                return true;
+            }
+            await delay(180);
+        }
+        // Uncertain upload remains fenced. No automatic clearing or replay.
+        return false;
+    }
+    function cancelAttachment(expected, _stillSelected) {
+        // Trusted caller invokes only before dispatch (picker cancelled or
+        // positively refused). Never clear an uncertain upload admission.
+        // Selection may have changed while the native picker was open; a
+        // trusted positive cancellation can retire only the matching internal
+        // admission without touching any provider state.
+        const prior = attachmentAdmission;
+        if (!prior || prior.epoch !== epoch || prior.expected.tabId !== expected.tabId || prior.expected.route !== expected.route ||
+            prior.expected.documentNonce !== expected.documentNonce || prior.expected.composerIdentity !== expected.composerIdentity)
+            return false;
+        attachmentAdmission = null;
+        admitted = null;
+        cached = null;
+        capture = null;
+        projectionRevision++;
+        return true;
+    }
+    const ownedAttachmentMatches = (expected, stillSelected) => Boolean(ownedAttachment && ownedAttachment.epoch === epoch && stableDocument() && stillSelected() &&
+        canonicalRoute(contents.getURL()) === expected.route && ownedAttachment.expected.tabId === expected.tabId && ownedAttachment.expected.route === expected.route &&
+        ownedAttachment.expected.documentNonce === expected.documentNonce && ownedAttachment.expected.composerIdentity === expected.composerIdentity);
+    async function removeOwnedAttachment(expected, name, stillSelected) {
+        const record = ownedAttachment;
+        if (!record || record.operation || busy || !ownedAttachmentMatches(expected, stillSelected) || !record.files.some(file => file.name === name))
+            return { outcome: "refused", reason: "attachment-remove-unavailable" };
+        const remaining = record.files.filter(file => file.name !== name), deadline = Date.now() + 10000;
+        const read = (operation, files, completionIdentity) => ownedAttachmentMatches(expected, stillSelected) ?
+            evaluate({ nonce: randomUUID(), expectedRoute: expected.route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS),
+                nativeAttachment: { operation, document: expected.documentNonce, composerIdentity: expected.composerIdentity, files, proofIdentity: record.proofIdentity, name, ...(completionIdentity ? { completionIdentity } : {}) } }) : Promise.resolve(null);
+        busy = true;
+        record.operation = "remove";
+        projectionRevision++;
+        admitted = null;
+        cached = null;
+        capture = null;
+        try {
+            const dispatch = await read("remove", record.files);
+            if (dispatch?.nativeAttachment?.status === "refused") {
+                delete record.operation;
+                return { outcome: "refused", reason: "attachment-remove-stale" };
+            }
+            if (dispatch?.nativeAttachment?.status !== "dispatched")
+                return { outcome: "uncertain", reason: "attachment-remove-unconfirmed" };
+            let identity, stable = 0;
+            while (ownedAttachmentMatches(expected, stillSelected) && Date.now() < deadline) {
+                const current = await read("remove-proof", remaining);
+                if (current?.documentNonce !== expected.documentNonce || current.nativeAttachment?.status === "refused")
+                    return { outcome: "uncertain", reason: "attachment-remove-unconfirmed" };
+                const next = current.nativeAttachment?.status === "confirmed" ? current.nativeAttachment.identity : undefined;
+                stable = next ? identity === next ? stable + 1 : 1 : 0;
+                identity = next;
+                if (stable >= 4 && identity) {
+                    const sealed = await read("finish-remove", remaining, identity);
+                    if (!ownedAttachmentMatches(expected, stillSelected) || sealed?.nativeAttachment?.status !== "confirmed" || sealed.nativeAttachment.identity !== identity)
+                        return { outcome: "uncertain", reason: "attachment-remove-unconfirmed" };
+                    if (remaining.length) {
+                        record.files = remaining;
+                        record.proofIdentity = identity;
+                        delete record.operation;
+                    }
+                    else
+                        ownedAttachment = null;
+                    return { outcome: "confirmed" };
+                }
+                await delay(180);
+            }
+            return { outcome: "uncertain", reason: "attachment-remove-unconfirmed" };
+        }
+        finally {
+            busy = false;
+            admitted = null;
+            cached = null;
+        }
+    }
+    async function sendOwnedAttachment(expected, text, stillSelected) {
+        const record = ownedAttachment;
+        if (!record || record.operation || busy || !ownedAttachmentMatches(expected, stillSelected) || typeof text !== "string" || !text.trim() || text.length > 12000 ||
+            /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(text))
+            return { outcome: "refused", reason: "attachment-send-unavailable" };
+        const deadline = Date.now() + 10000;
+        const read = (operation) => ownedAttachmentMatches(expected, stillSelected) ?
+            evaluate({ nonce: randomUUID(), expectedRoute: expected.route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS),
+                nativeAttachment: { operation, document: expected.documentNonce, composerIdentity: expected.composerIdentity, files: record.files, proofIdentity: record.proofIdentity, text } }) : Promise.resolve(null);
+        busy = true;
+        record.operation = "send";
+        projectionRevision++;
+        admitted = null;
+        cached = null;
+        capture = null;
+        try {
+            const inserted = await read("insert");
+            if (inserted?.nativeAttachment?.status === "refused") {
+                delete record.operation;
+                return { outcome: "refused", reason: "attachment-send-stale" };
+            }
+            if (inserted?.nativeAttachment?.status !== "inserted")
+                return { outcome: "uncertain", reason: "attachment-insertion-unconfirmed" };
+            const previous = inserted.nativeAttachment.userIdentity;
+            if (previous !== null && typeof previous !== "string")
+                return { outcome: "uncertain", reason: "attachment-insertion-unconfirmed" };
+            let clicked = false;
+            const clickDeadline = Math.min(deadline, Date.now() + 3500);
+            while (ownedAttachmentMatches(expected, stillSelected) && Date.now() < clickDeadline) {
+                const dispatch = await read("click");
+                if (dispatch?.nativeAttachment?.status === "dispatched" && dispatch.nativeAttachment.userIdentity === previous && dispatch.nativeAttachment.identity === record.proofIdentity) {
+                    clicked = true;
+                    break;
+                }
+                if (dispatch?.nativeAttachment?.status !== "waiting")
+                    return { outcome: "uncertain", reason: "attachment-send-unconfirmed" };
+                await delay(60);
+            }
+            if (!clicked)
+                return { outcome: "uncertain", reason: "attachment-send-unconfirmed" };
+            // Exact visible user card identity and exact text are required after
+            // dispatch. A provider that only exposes an anonymous image count can
+            // never establish named attachment delivery, even if it did send.
+            while (alive() && stillSelected() && Date.now() < deadline) {
+                const current = canonicalRoute(contents.getURL());
+                const routeOk = expected.route === "https://chatgpt.com/" ? Boolean(current && /^https:\/\/chatgpt\.com\/c\//u.test(current)) : current === expected.route;
+                if (current !== expected.route && !routeOk)
+                    return { outcome: "uncertain", reason: "attachment-send-route-changed" };
+                const observed = await evaluate({ nonce: randomUUID(), attachmentDelivery: { files: record.files, text }, expiresAt: Math.min(deadline, Date.now() + WAIT_MS) });
+                const next = observed?.observation;
+                if (routeOk && next && next.route === current && next.lastUser && next.lastUser !== previous &&
+                    (previous === null || next.lastUser.startsWith("turn:") === previous.startsWith("turn:")) &&
+                    observed?.attachmentDeliveredUser === next.lastUser && observed.draft === false) {
+                    ownedAttachment = null;
+                    return { outcome: "confirmed" };
+                }
+                await delay(80);
+            }
+            return { outcome: "uncertain", reason: "attachment-send-unconfirmed" };
+        }
+        finally {
+            busy = false;
+            admitted = null;
+            cached = null;
+            capture = null;
+            projectionRevision++;
+        }
+    }
     function dispose() {
         if (disposed)
             return;
@@ -3442,5 +3906,5 @@ export function createAssistantProviderAdapter(contents) {
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
-    return { snapshot, act, nativeMenu, dispose };
+    return { snapshot, act, nativeMenu, prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
 }

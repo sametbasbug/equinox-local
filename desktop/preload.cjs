@@ -80,6 +80,14 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
         assistantPresentation: (active = true, readinessOnly = false) => ipcRenderer.invoke("equinox-shell:assistant-presentation", active, readinessOnly),
         assistantPresentationAct: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-act", value),
         assistantNativeMenu: (value) => ipcRenderer.invoke("equinox-shell:assistant-native-menu", value),
+        assistantAttachment: (value) => {
+            // A file chooser/upload/removal/send must originate in a real local UI
+            // gesture; acknowledgement only retires an already confirmed receipt.
+            const operation = value && typeof value === "object" ? value.operation : undefined;
+            if (operation !== "acknowledge" && !navigator.userActivation?.isActive)
+                return Promise.resolve({ outcome: "refused", reason: "attachment-user-gesture" });
+            return ipcRenderer.invoke("equinox-shell:assistant-attachment", value);
+        },
         assistantAccountText: (value) => ipcRenderer.invoke("equinox-shell:assistant-account-text", value),
         assistantAccountPrivacy: (value) => ipcRenderer.invoke("equinox-shell:assistant-account-privacy", value),
         assistantSignIn: (value) => ipcRenderer.invoke("equinox-shell:assistant-sign-in", value),
