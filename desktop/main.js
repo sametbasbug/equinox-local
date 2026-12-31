@@ -1,6 +1,6 @@
 import { clipboard, app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification as DesktopNotification, screen, session, shell, Tray } from "electron";
 import fs from "node:fs";
-import { randomInt, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import os from "node:os";
 import { execFile as execFileCallback } from "node:child_process";
 import path from "node:path";
@@ -1407,6 +1407,18 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
     if (!stillCurrent() || snapshot.route && restorableAssistantUrl(view.contents.getURL()) !== snapshot.route)
         return null;
     const presentation = activity.length ? { ...snapshot, activity } : snapshot;
+    // Retain only the last actual admitted ready token and message identity.
+    // No provider draft or prompt text is retained by the shell for review.
+    if (snapshot.reason === "provider-draft" || snapshot.eligibilityReason === "provider-draft-text" || snapshot.eligibilityReason === "provider-attachment")
+        tab.providerDraftPresent = true;
+    else if (snapshot.status === "ready")
+        delete tab.providerDraftPresent;
+    if (!readinessOnly && !tab.actionUncertain && snapshot.status === "ready" && snapshot.token && snapshot.route) {
+        tab.readyEvidence = { token: snapshot.token, route: snapshot.route, lastUserId: snapshot.messages.findLast(message => message.role === "user")?.id ?? null, working: snapshot.working,
+            conversationIds: snapshot.conversations.map(row => row.id) };
+    }
+    else if (!readinessOnly)
+        delete tab.readyEvidence;
     return { tabId: id, snapshot: tab.actionUncertain ? { ...presentation, status: "provider", reason: "action_uncertain", canSend: false, canStop: false, token: null } : presentation };
 });
 function parseAssistantProviderAction(value) {
@@ -1437,7 +1449,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
         return refuse("selection_changed");
     if (tab.actionUncertain)
         return refuse("action_uncertain");
-    if (action.kind === "open" && tab.nativeDraftPresent)
+    if (action.kind === "open" && (tab.nativeDraftPresent || tab.providerDraftPresent))
         return refuse("native_draft");
     if (assistantHumanActionId)
         return refuse("composer_busy");
@@ -1447,9 +1459,25 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
         return await view.workerContinuity.withProviderMutation(async () => {
             if (!compatible())
                 return refuse("selection_changed");
+            const route = restorableAssistantUrl(view.contents.getURL()), prior = tab.readyEvidence?.token === action.token && tab.readyEvidence.route === route ? tab.readyEvidence : null;
+            if (tab.terminalReview && !prior)
+                return refuse("selection_changed");
+            if (prior)
+                delete tab.terminalReview;
+            delete tab.readyEvidence;
             const result = await view.assistantProvider.act(action, compatible).catch(() => ({ outcome: "uncertain", reason: "provider_unavailable" }));
-            if (result.outcome === "uncertain" && assistantTabs.get(tab.id) === tab)
-                tab.actionUncertain = true;
+            if (assistantTabs.get(tab.id) === tab) {
+                if (result.outcome === "uncertain")
+                    tab.actionUncertain = true;
+                // Also retain the terminal receipt until the next action. A lost
+                // renderer reply may need reconciliation even when main confirmed.
+                if (route)
+                    tab.actionReview = { token: action.token, kind: action.kind, route, prior, outcome: result.outcome,
+                        ...(action.kind === "send" ? { textHash: createHash("sha256").update(action.text).digest("hex") } : {}),
+                        ...(action.kind === "open" && (result.outcome === "confirmed" || prior?.conversationIds.includes(action.id)) ? { targetRoute: "https://chatgpt.com" + action.id } : {}) };
+                else
+                    delete tab.actionReview;
+            }
             return result;
         }, refuse("composer_busy"));
     }
@@ -1481,7 +1509,8 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
     if (!shape || input.tabId !== id || !tab || tab.worker || !view || tab.actionUncertain ||
         typeof route !== "string" || restorableAssistantUrl(route) !== route ||
         (kind !== "model" && kind !== "effort" && kind !== "files" && kind !== "history" && kind !== "account") ||
-        (operation !== "open" && operation !== "select" && operation !== "close" && operation !== "query" && operation !== "recover") || kind === "history" && operation === "select" && tab.nativeDraftPresent || !compatible() || assistantHumanActionId !== null)
+        (operation !== "open" && operation !== "select" && operation !== "close" && operation !== "query" && operation !== "recover") || kind === "history" && operation === "select" && tab.nativeDraftPresent ||
+        tab.providerDraftPresent && kind !== "account" && operation !== "close" && operation !== "recover" || !compatible() || assistantHumanActionId !== null)
         return refuse("selection_changed");
     assistantHumanActionId = id;
     try {
@@ -1542,19 +1571,94 @@ ipcMain.handle("equinox-shell:assistant-sign-in", async (event, value) => {
             assistantHumanActionId = null;
     }
 });
-// Uncertain results are quarantined in main until a human inspects the
-// actual provider pane for this same tab. Reconciliation never sends.
-ipcMain.handle("equinox-shell:assistant-presentation-reconcile", (event, value) => {
+// Read-only native reconciliation of an exact earlier dispatch. No
+// provider pane, new action token, retry, draft manipulation or user assertion
+// is sufficient to clear uncertainty without positive observation.
+function assistantReviewOutcome(review, snapshot) {
+    const route = snapshot.route;
+    if (!route || snapshot.status === "loading" || snapshot.reason === "sign-in")
+        return "unresolved";
+    const sameRoute = route === review.route;
+    if (review.outcome === "refused" && sameRoute)
+        return review.kind === "send" ? "not-sent" : "refused";
+    const intended = review.kind === "open" ? route === review.targetRoute :
+        sameRoute || review.kind === "send" && review.route === "https://chatgpt.com/" && /^https:\/\/chatgpt\.com\/c\/[A-Za-z0-9_-]{8,160}$/u.test(route);
+    if (!intended)
+        return "unresolved";
+    if (review.outcome === "confirmed")
+        return review.kind === "send" ? "sent" : review.kind === "stop" ? "stopped" : "opened";
+    if (!review.prior || review.prior.route !== review.route)
+        return "unresolved";
+    const ready = snapshot.status === "ready";
+    const approval = snapshot.status === "provider" && snapshot.reason === "active-interactive" && snapshot.eligibilityReason === "provider-approval-button";
+    if (review.kind === "open")
+        return (ready || snapshot.messages.length > 0 || snapshot.conversations.some(row => row.active && "https://chatgpt.com" + row.id === route)) ? "opened" : "unresolved";
+    if (!ready && !approval)
+        return "unresolved";
+    const latest = snapshot.messages.findLast(message => message.role === "user");
+    if (review.kind === "stop")
+        return !snapshot.working && review.prior.working && sameRoute && latest?.id === review.prior.lastUserId ? "stopped" : "unresolved";
+    if (!latest || latest.complex || latest.projectionReason || latest.blocks?.some(block => block.kind === "opaque") || !review.textHash ||
+        latest.id === review.prior.lastUserId || createHash("sha256").update(latest.text).digest("hex") !== review.textHash)
+        return "unresolved";
+    if (review.prior.lastUserId && (!sameRoute || latest.id.startsWith("turn:") !== review.prior.lastUserId.startsWith("turn:") || !snapshot.messages.some(message => message.role === "user" && message.id === review.prior.lastUserId)))
+        return "unresolved";
+    if (!review.prior.lastUserId && review.prior.route !== "https://chatgpt.com/")
+        return "unresolved";
+    return "sent";
+}
+ipcMain.handle("equinox-shell:assistant-presentation-reconcile", async (event, value) => {
+    const unresolved = { outcome: "unresolved" };
     if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value) || assistantHumanActionId !== null)
-        return false;
+        return unresolved;
     const input = value;
-    if (Object.keys(input).length !== 1 || typeof input.tabId !== "string" || input.tabId !== selectedAssistantTab)
-        return false;
-    const tab = assistantTabs.get(input.tabId);
-    if (!tab || tab.worker || tab.view !== embeddedChat || !tab.view.isProviderPresented())
-        return false;
-    tab.actionUncertain = false;
-    return true;
+    if (Object.keys(input).length !== (input.actionToken === undefined ? 3 : 4) || input.decision !== "verify" || typeof input.tabId !== "string" ||
+        typeof input.route !== "string" || restorableAssistantUrl(input.route) !== input.route ||
+        input.actionToken !== undefined && (typeof input.actionToken !== "string" || !input.actionToken || input.actionToken.length > 256 || input.actionToken.includes("\0")))
+        return unresolved;
+    const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null, review = tab?.actionReview;
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && assistantBounds === null &&
+        id === input.tabId && selectedAssistantTab === id && embeddedChat === view && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab &&
+        tab?.actionReview === review && !view?.isProviderPresented() && view && restorableAssistantUrl(view.contents.getURL()) === input.route);
+    if (!id || !tab || tab.worker || !view || !compatible())
+        return unresolved;
+    // A positive proof remains available even if IPC delivery or selection
+    // changed after recording it. Keep one bounded terminal result per tab,
+    // tied to the proof route and exact action token (hash only).
+    const terminal = tab.terminalReview;
+    if (!review && terminal && terminal.route === input.route &&
+        (typeof input.actionToken === "string" ? terminal.tokenHash === createHash("sha256").update(input.actionToken).digest("hex") : terminal.tokenless))
+        return { outcome: terminal.outcome };
+    if (!review ||
+        (input.actionToken !== undefined ? input.actionToken !== review.token : !tab.actionUncertain))
+        return unresolved;
+    assistantHumanActionId = id;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!compatible())
+                return unresolved;
+            // Readiness invalidates the short projection cache, followed by a fresh
+            // bounded transcript observation. Neither step dispatches an action.
+            await view.assistantProvider.snapshot({ readinessOnly: true }).catch(() => null);
+            if (!compatible())
+                return unresolved;
+            const observed = await view.assistantProvider.snapshot().catch(() => null);
+            if (!observed || !compatible() || observed.route !== input.route)
+                return unresolved;
+            const outcome = assistantReviewOutcome(review, observed);
+            if (outcome === "unresolved")
+                return unresolved;
+            tab.terminalReview = { tokenHash: createHash("sha256").update(review.token).digest("hex"), route: observed.route, tokenless: input.actionToken === undefined, outcome };
+            tab.actionUncertain = false;
+            delete tab.actionReview;
+            delete tab.readyEvidence;
+            return { outcome };
+        }, unresolved);
+    }
+    finally {
+        if (assistantHumanActionId === id)
+            assistantHumanActionId = null;
+    }
 });
 ipcMain.handle("equinox-shell:assistant-draft-presence", (event, value) => {
     if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value))
