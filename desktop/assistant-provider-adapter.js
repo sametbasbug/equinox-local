@@ -1040,6 +1040,56 @@ function providerOperation(input) {
         a.every((file, i) => file.name === b[i].name && file.size === b[i].size);
     const validAttachmentText = (text) => typeof text === "string" && Boolean(text.trim()) && text.length <= 12000 &&
         !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(text);
+    const tidy = (value, limit = 150) => { const t = value.replace(/\s+/gu, " ").trim(); return t && t.length <= limit && !/[\u0000-\u001f\u007f@]/u.test(t) ? t : ""; };
+    const toolModeName = (value) => {
+        const norm = value.replace(/\s+/gu, " ").trim().toLowerCase();
+        if (/^(?:web search|search the web|search|web'de ara|web’de ara|web araması)$/iu.test(norm))
+            return "web-search";
+        if (/^(?:deep research|derin araştırma)$/iu.test(norm))
+            return "deep-research";
+        if (/^(?:create image|create an image|görsel oluştur)$/iu.test(norm))
+            return "image";
+        if (/^(?:study and learn|çalış ve öğren)$/iu.test(norm))
+            return "study";
+        return "";
+    };
+    const safeToolAction = (node) => !(node instanceof HTMLAnchorElement && Boolean(node.getAttribute("href"))) &&
+        !(node instanceof HTMLButtonElement && (node.getAttribute("type") === "submit" || node.type === "submit" && node.form !== null)) &&
+        !Array.from(node.querySelectorAll('a[href]')).some(link => Boolean(link.getAttribute("href")));
+    const modeEvidence = (mode) => {
+        // A selected chip is distinct from a merely named tool option. Only
+        // an explicit accessible remove action or selected provider button
+        // within the exact signed-in composer is positive evidence.
+        const forms = shown(document, 'form[data-chatgpt-composer]:not([data-logged-out])');
+        if (forms.length !== 1 || !mode)
+            return null;
+        const hint = hintFromForm(forms[0]);
+        const controls = boundedShown(forms[0], 'button,[role="button"],[role="switch"]', 128);
+        if (!controls)
+            return null;
+        const matches = controls.map(node => {
+            const title = tidy(label(node), 120);
+            const prefix = title.match(/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+(.+)$/iu);
+            const suffix = title.match(/^(.+?)(?:\s+kaldır|\s+devre dışı bırak)$/iu);
+            const remove = Boolean(prefix && toolModeName(prefix[1]) === mode || suffix && toolModeName(suffix[1]) === mode);
+            const selected = remove || toolModeName(title) === mode && (node.getAttribute("aria-pressed") === "true" || node.getAttribute("aria-checked") === "true" || node.getAttribute("aria-selected") === "true");
+            return { node, remove, selected };
+        }).filter(item => item.selected);
+        const removals = matches.filter(item => item.remove);
+        if (removals.length > 1)
+            return null;
+        const item = removals[0];
+        const remove = item?.node instanceof HTMLElement && safeToolAction(item.node) && !item.node.matches(":disabled") && item.node.getAttribute("aria-disabled") !== "true" &&
+            !(item.node instanceof HTMLButtonElement && item.node.disabled) ? item.node : null;
+        return { selected: matches.length > 0 || Boolean(hint && hint.mode === mode && hintOnly(hint)), remove };
+    };
+    const modeInComposer = (mode) => modeEvidence(mode)?.selected === true;
+    const knownToolModes = ["web-search", "deep-research", "image", "study"];
+    const attachmentModesAbsent = (form) => !hintFromForm(form) && knownToolModes.every(mode => {
+        const evidence = modeEvidence(mode);
+        // Missing/ambiguous evidence is not proof of the absence of a mode.
+        return evidence !== null && !evidence.selected;
+    });
     const attachmentFormSafe = (form) => {
         const method = form.getAttribute("method");
         const baseTarget = document.querySelector('base[target]')?.getAttribute("target");
@@ -1067,7 +1117,7 @@ function providerOperation(input) {
         if (editors.length !== 1 || !(editors[0] instanceof HTMLElement) || inputs.length !== 1 || !(inputs[0] instanceof HTMLInputElement))
             return null;
         const composer = editors[0], fileInput = inputs[0];
-        if (!attachmentFormSafe(form) || !form.contains(composer) || outsideEditor(form, composer) || (requireEmpty ? !emptyEditor(composer) : editorHasObjects(composer)) ||
+        if (!attachmentFormSafe(form) || !attachmentModesAbsent(form) || !form.contains(composer) || outsideEditor(form, composer) || (requireEmpty ? !emptyEditor(composer) : editorHasObjects(composer)) ||
             stopButtons(form)?.length !== 0 || !fileInput.isConnected || fileInput.form !== form || !fileInput.multiple || fileInput.hasAttribute("accept") ||
             fileInput.matches(":disabled") || fileInput.files === null)
             return null;
@@ -1195,7 +1245,7 @@ function providerOperation(input) {
             // action at dispatch. Reset, form overrides and link wrappers never
             // acquire click rights even inside an otherwise verified card.
             if (!attachmentButtonSafe(remove, form, "button") || !attachmentRemoveLabel(remove, owned.files[index].name) || !enabled(remove) || !controlShown(remove) ||
-                !attachmentFormSafe(form) || Date.now() >= input.expiresAt || routeOf(location.href) !== originRoute)
+                !attachmentFormSafe(form) || !attachmentModesAbsent(form) || Date.now() >= input.expiresAt || routeOf(location.href) !== originRoute)
                 return result({ status: "refused" });
             prior.removing = { name: owned.files[index].name, remaining: owned.files.filter((_, i) => i !== index),
                 remainingNodes: owned.nodes.filter((_, i) => Math.floor(i / 3) !== index), removed: owned.nodes[index * 3], nonce: input.nonce };
@@ -1241,7 +1291,7 @@ function providerOperation(input) {
             return result({ status: "waiting" });
         // The provider's actual submit may appear only after text insertion.
         // A present but unsafe submit is a refusal, not a retryable wait.
-        if (!attachmentFormSafe(form) || !attachmentButtonSafe(send, form, "submit"))
+        if (!attachmentFormSafe(form) || !attachmentModesAbsent(form) || !attachmentButtonSafe(send, form, "submit"))
             return result({ status: "refused" });
         if (!enabled(send) || !controlShown(send))
             return result({ status: "waiting" });
@@ -1266,52 +1316,8 @@ function providerOperation(input) {
         const active = (node) => node.isConnected && !node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]');
         const menus = () => shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').filter(active);
         const signedIn = shown(document, 'form[data-chatgpt-composer]:not([data-logged-out])');
-        const tidy = (value, limit = 150) => { const t = value.replace(/\s+/gu, " ").trim(); return t && t.length <= limit && !/[\u0000-\u001f\u007f@]/u.test(t) ? t : ""; };
         const pickerSelector = '[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]';
         const current = world.__equinoxAssistantNativeMenu;
-        const toolModeName = (value) => {
-            const norm = value.replace(/\s+/gu, " ").trim().toLowerCase();
-            if (/^(?:web search|search the web|search|web'de ara|web’de ara|web araması)$/iu.test(norm))
-                return "web-search";
-            if (/^(?:deep research|derin araştırma)$/iu.test(norm))
-                return "deep-research";
-            if (/^(?:create image|create an image|görsel oluştur)$/iu.test(norm))
-                return "image";
-            if (/^(?:study and learn|çalış ve öğren)$/iu.test(norm))
-                return "study";
-            return "";
-        };
-        const safeToolAction = (node) => !(node instanceof HTMLAnchorElement && Boolean(node.getAttribute("href"))) &&
-            !(node instanceof HTMLButtonElement && (node.getAttribute("type") === "submit" || node.type === "submit" && node.form !== null)) &&
-            !Array.from(node.querySelectorAll('a[href]')).some(link => Boolean(link.getAttribute("href")));
-        const modeEvidence = (mode) => {
-            // A selected chip is distinct from a merely named tool option. Only
-            // an explicit accessible remove action or selected provider button
-            // within the exact signed-in composer is positive evidence.
-            const forms = shown(document, 'form[data-chatgpt-composer]:not([data-logged-out])');
-            if (forms.length !== 1 || !mode)
-                return null;
-            const hint = hintFromForm(forms[0]);
-            const controls = boundedShown(forms[0], 'button,[role="button"],[role="switch"]', 128);
-            if (!controls)
-                return null;
-            const matches = controls.map(node => {
-                const title = tidy(label(node), 120);
-                const prefix = title.match(/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+(.+)$/iu);
-                const suffix = title.match(/^(.+?)(?:\s+kaldır|\s+devre dışı bırak)$/iu);
-                const remove = Boolean(prefix && toolModeName(prefix[1]) === mode || suffix && toolModeName(suffix[1]) === mode);
-                const selected = remove || toolModeName(title) === mode && (node.getAttribute("aria-pressed") === "true" || node.getAttribute("aria-checked") === "true" || node.getAttribute("aria-selected") === "true");
-                return { node, remove, selected };
-            }).filter(item => item.selected);
-            const removals = matches.filter(item => item.remove);
-            if (removals.length > 1)
-                return null;
-            const item = removals[0];
-            const remove = item?.node instanceof HTMLElement && safeToolAction(item.node) && !item.node.matches(":disabled") && item.node.getAttribute("aria-disabled") !== "true" &&
-                !(item.node instanceof HTMLButtonElement && item.node.disabled) ? item.node : null;
-            return { selected: matches.length > 0 || Boolean(hint && hint.mode === mode && hintOnly(hint)), remove };
-        };
-        const modeInComposer = (mode) => modeEvidence(mode)?.selected === true;
         const same = Boolean(current && current.route === originRoute && current.session === request.session && current.kind === request.kind);
         const countClass = (n) => Math.min(2, n);
         const searchName = (value) => /^(?:Search chats|Search conversations|Search chat history|Search history|Sohbetlerde ara|Sohbetleri ara|Sohbet ara|Sohbet geçmişinde ara)(?:…|\.\.\.)?$/iu.test(value.trim());
@@ -1616,7 +1622,7 @@ function providerOperation(input) {
                 return result({ status: "refused", reason: "native-menu-trigger-inactive" });
             // Preserve exact owner across the provider's Radix modal. The real
             // trigger opens on pointerdown, also in a hidden unfocused tab.
-            const modes = ["web-search", "deep-research", "image", "study"];
+            const modes = knownToolModes;
             const removals = request.kind === "files" ? modes.flatMap(mode => {
                 const remove = modeEvidence(mode)?.remove;
                 if (remove)
