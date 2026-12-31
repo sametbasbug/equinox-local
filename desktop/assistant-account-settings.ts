@@ -376,9 +376,9 @@ function pageSettings(input:PageInput):PageResult {
     if(!node.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]')||!visible(node)||disabled(node)||!localAction(node)||node.getAttribute("aria-busy")==="true"||node.getAttribute("aria-haspopup")&&node.getAttribute("aria-haspopup")!=="false"||node.hasAttribute("aria-expanded"))return null;
     const expected="Improve the model for everyone",aria=node.getAttribute("aria-label"),linked=node.getAttribute("aria-labelledby");
     if(aria!==null&&bounded(aria)!==expected)return null;
-    let positive=display(node)===expected;
+    const ownLabel=display(node);let positive=ownLabel===expected;
     const known=(name:string)=>safeLabel("Data controls",name);
-    const visibleLabels:string[]=[];
+    const visibleLabels:string[]=known(ownLabel)?[ownLabel]:[];
     if(linked!==null){
       const ids=linked.split(/\s+/u).filter(Boolean);
       if(ids.length!==1)return null;

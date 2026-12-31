@@ -454,9 +454,10 @@ function pageSettings(input) {
         const expected = "Improve the model for everyone", aria = node.getAttribute("aria-label"), linked = node.getAttribute("aria-labelledby");
         if (aria !== null && bounded(aria) !== expected)
             return null;
-        let positive = display(node) === expected;
+        const ownLabel = display(node);
+        let positive = ownLabel === expected;
         const known = (name) => safeLabel("Data controls", name);
-        const visibleLabels = [];
+        const visibleLabels = known(ownLabel) ? [ownLabel] : [];
         if (linked !== null) {
             const ids = linked.split(/\s+/u).filter(Boolean);
             if (ids.length !== 1)
