@@ -52,7 +52,9 @@ type AssistantSidebarItem={id:string;title:string;kind:"chat"|"project";active:b
 type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:AssistantSidebarItem[];expanded?:boolean;actionable?:boolean};
 type AssistantProjectTab={id:"project-tab:chats"|"project-tab:sources";label:string;selected:boolean};
 type AssistantProjectPage={id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:AssistantProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}};
-type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;historyWakeDiagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
+type AssistantWorkspaceItem={id:"scheduled"|"space"|"plugins"|"images"|"more"|"temporary"|"new-project"|"new-space"|"mode-chat"|"mode-work";label:string;kind:"navigation"|"menu"|"create"|"toggle"|"mode";enabled:false;selected?:boolean};
+type AssistantWorkspaceCatalog={items:AssistantWorkspaceItem[]};
+type AssistantSidebar={workspace?:AssistantWorkspaceCatalog;groups:AssistantSidebarGroup[];partial:boolean;projectCreateAvailable?:true;diagnostic?:string;historyDiagnostic?:string;historyWakeDiagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
 type AssistantProjectMenuItem={id:"settings"|"pin"|"unpin"|"share"|"rename"|"home"|"delete";label:string;disabled:boolean};
 type AssistantProjectMenuData={token:string;items:AssistantProjectMenuItem[]};
 type AssistantProjectMenuEditor={token:string;label:"Project name";value:string;maxLength:number};
@@ -1543,6 +1545,33 @@ function reconcileAssistantHistory(result:{tabId:string;snapshot:AssistantProvid
   if(ids.length>pending.ids.length){assistantHistoryNotice={tabId:pending.tabId,route:pending.route,text:"More conversations are now displayed."};}
   else if(pending.outcome==="confirmed"){assistantHistoryNotice={tabId:pending.tabId,route:pending.route,text:"Additional conversations could not be verified. No request was repeated."};}
 }
+const assistantWorkspaceKinds:Readonly<Record<AssistantWorkspaceItem["id"],AssistantWorkspaceItem["kind"]>>={
+  scheduled:"navigation",space:"navigation",plugins:"navigation",images:"navigation",more:"menu",temporary:"toggle",
+  "new-project":"create","new-space":"menu","mode-chat":"mode","mode-work":"mode"
+};
+function verifiedAssistantWorkspace(catalogue:AssistantWorkspaceCatalog|undefined){
+  const items=catalogue?.items;
+  if(!Array.isArray(items)||items.length>10||items.some(item=>!item||!Object.hasOwn(assistantWorkspaceKinds,item.id)||
+    assistantWorkspaceKinds[item.id]!==item.kind||typeof item.label!=="string"||!item.label||item.label.length>100||
+    /[\u0000-\u001f\u007f]/u.test(item.label)||item.enabled!==false||item.selected!==undefined&&
+    (typeof item.selected!=="boolean"||item.kind!=="mode"&&item.kind!=="toggle"))||new Set(items.map(item=>item.id)).size!==items.length)return [];
+  const modes=items.filter(item=>item.kind==="mode");
+  // Do not claim a selected mode from a partial or contradictory pair.
+  return modes.length&&(modes.length!==2||modes.filter(item=>item.selected===true).length!==1||modes.filter(item=>item.selected===false).length!==1)?
+    items.filter(item=>item.kind!=="mode"):items;
+}
+const assistantWorkspaceIcons:Readonly<Record<AssistantWorkspaceItem["id"],string>>={
+  scheduled:"M5 5h14v15H5zM8 3v4m8-4v4M5 9h14m-7 3v4l3 1",
+  space:"M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  plugins:"M8 7h8v6a4 4 0 0 1-8 0zM10 3v4m4-4v4m-2 10v4",
+  images:"M4 5h16v14H4zM7 15l4-4 3 3 2-2 4 4M15 9h.01",
+  more:"M5 12h.01M12 12h.01M19 12h.01",
+  temporary:"M12 3a9 9 0 1 0 9 9m-9-5v5l3 2m3-10 3 3m0-4v4h-4",
+  "new-project":"M3 6h7l2 2h9v12H3zM12 11v6m-3-3h6",
+  "new-space":"M4 4h16v16H4zM12 8v8m-4-4h8",
+  "mode-chat":"M4 5h16v12H9l-5 4z",
+  "mode-work":"M4 7h16v13H4zM9 7V4h6v3m-11 5h16"
+};
 function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const host=$("assistant-native-conversations"),search=($("assistant-native-search").value||"").trim().toLocaleLowerCase(state.language==="tr"?"tr-TR":"en-US");
   const current=assistantPresentationSnapshot?.tabId===assistantSelectedTab?assistantPresentationSnapshot?.snapshot:undefined;
@@ -1557,6 +1586,53 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   $("assistant-native-search").disabled=assistantAuxiliaryBlocksTab(assistantSelectedTab);
   const visibleChat=(item:AssistantSidebarItem)=>!search||item.title.toLocaleLowerCase(state.language==="tr"?"tr-TR":"en-US").includes(search);
   function place(node:HTMLElement,key:string){if(host.children[position]!==node)host.insertBefore(node,host.children[position]??null);wanted.add(key);++position;}
+  const workspace=verifiedAssistantWorkspace(snapshot?.sidebar?.workspace);
+  const projectCreate=workspace.find(item=>item.id==="new-project");
+  const projectSection=groups.some(group=>group.kind==="projects"&&group.id==="projects");
+  function workspaceHeading(key:string,label:string){
+    let heading=old.get(key);
+    if(!heading){heading=document.createElement("p");heading.dataset.listKey=key;heading.className="assistant-native-workspace-heading";}
+    heading.textContent=localizeUiText(label);place(heading,key);
+  }
+  function workspaceEntry(item:AssistantWorkspaceItem,key:string,inProject=false){
+    let row=old.get(key) as HTMLButtonElement|undefined;
+    if(!row){
+      row=document.createElement("button");row.type="button";row.dataset.listKey=key;row.className="assistant-native-workspace-entry";
+      const label=document.createElement("span"),status=document.createElement("small");
+      row.append(assistantIcon(assistantWorkspaceIcons[item.id]),label,status);
+    }
+    row.classList.toggle("is-project-create",inProject);
+    row.querySelector("span")!.textContent=localizeUiText(item.label);
+    row.querySelector("small")!.textContent=localizeUiText("Unavailable");
+    row.title=localizeUiText(item.label)+" · "+localizeUiText("Unavailable in Assistant");
+    row.setAttribute("aria-label",row.title);row.disabled=true;
+    if(item.kind==="toggle"&&item.selected!==undefined)row.setAttribute("aria-pressed",String(item.selected));else row.removeAttribute("aria-pressed");
+    // These are real provider-observed controls, not a fallback navigation
+    // path. No action is dispatched before its own typed adapter exists.
+    place(row,key);
+  }
+  if(!search&&workspace.length){
+    const modes=workspace.filter(item=>item.kind==="mode");
+    if(modes.length===2){
+      const key="workspace:modes";let mode=old.get(key);
+      if(!mode){mode=document.createElement("div");mode.dataset.listKey=key;mode.className="assistant-native-workspace-modes";mode.setAttribute("role","group");}
+      mode.setAttribute("aria-label",localizeUiText("Provider conversation mode"));
+      const currentModes=new Map([...mode.children].map(node=>[(node as HTMLElement).dataset.modeId,node as HTMLButtonElement]));
+      for(const item of modes){
+        let control=currentModes.get(item.id);
+        if(!control){control=document.createElement("button");control.type="button";control.dataset.modeId=item.id;control.append(assistantIcon(assistantWorkspaceIcons[item.id]),document.createElement("span"));mode.append(control);}
+        control.lastElementChild!.textContent=localizeUiText(item.label);
+        control.disabled=true;control.setAttribute("aria-pressed",String(item.selected===true));
+        control.title=localizeUiText(item.label)+" · "+localizeUiText(item.selected?"Current provider mode":"Unavailable in Assistant");
+        control.setAttribute("aria-label",control.title);
+      }
+      place(mode,key);
+    }
+    const top=workspace.filter(item=>item.kind!=="mode"&&(item.id!=="new-project"||!projectSection));
+    if(top.length){workspaceHeading("workspace:heading","Workspace");for(const item of top)workspaceEntry(item,"workspace:"+item.id);}
+    if(groups.length)workspaceHeading("workspace:history-heading","Conversation history");
+  }
+
   function rowButton(item:AssistantSidebarItem,key:string,level:number){
     let wrapper=old.get(key);
     if(!wrapper){
@@ -1612,6 +1688,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
     heading.setAttribute("aria-expanded",String(expanded));heading.disabled=!!search||disclosureLocked||(observed?!admitted:!localDisclosure);
     heading.firstElementChild!.textContent=group.label;heading.lastElementChild!.textContent=observed||localDisclosure?expanded?"⌄":"›":"";
     place(heading,groupKey);
+    if(!search&&group.kind==="projects"&&group.id==="projects"&&projectCreate)workspaceEntry(projectCreate,groupKey+":new-project",true);
     if(!expanded)continue;
     if(!search&&snapshot?.sidebar&&available.length===0){
       const emptyKey=groupKey+":empty";let empty=old.get(emptyKey);

@@ -9,7 +9,9 @@ export type AssistantSidebarProject={id:string;title:string;kind:"project";activ
 export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean;actionable?:boolean};
 type ProjectTabId="project-tab:chats"|"project-tab:sources";
 type ProjectTab={id:ProjectTabId;label:string;selected:boolean};
-export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;projectCreateAvailable?:true;diagnostic?:string;historyDiagnostic?:string;historyWakeDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}}};
+export type AssistantWorkspaceItem={id:"scheduled"|"space"|"plugins"|"images"|"more"|"temporary"|"new-project"|"new-space"|"mode-chat"|"mode-work";label:string;kind:"navigation"|"menu"|"create"|"toggle"|"mode";enabled:false;selected?:boolean};
+export type AssistantWorkspaceCatalog={items:AssistantWorkspaceItem[]};
+export type AssistantSidebar={workspace?:AssistantWorkspaceCatalog;groups:AssistantSidebarGroup[];partial:boolean;projectCreateAvailable?:true;diagnostic?:string;historyDiagnostic?:string;historyWakeDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}}};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
   route: string | null;
@@ -943,6 +945,98 @@ function providerOperation(input:ProbeInput):ProbeResult {
       ownedCompactText(button)||button.parentElement?.tagName!=="DIV")return null;
     return{button,sidebar,nav};
   };
+  // Read-only workspace discovery. A matching label alone is not a
+  // destination: each item must be the unique actual semantic control under
+  // its admitted owner, and URL-based items must have the exact provider href.
+  // No navigation or unsupported action token is issued here.
+  const workspaceProjection=(sidebar:Element,sections:Array<{content:Element;heading:Element;group:AssistantSidebarGroup}>):AssistantWorkspaceCatalog|undefined=>{
+    if(sidebar.id!=="app-shell-sidebar"||document.querySelectorAll("#app-shell-sidebar").length!==1||!visible(sidebar))return undefined;
+    // The provider mounts a mirrored compact rail as well as the real flat
+    // history navigation. Choose the positively marked flat owner, never
+    // deduplicate two equal labels/URLs across physical mirrors.
+    const roots=shown(sidebar,'[data-sidebar-navigation-root="true"][data-sidebar-flat="true"]');
+    if(roots.length!==1)return undefined;
+    const nav=roots[0]!,primary=shown(nav,'[data-sidebar-primary-navigation="true"]');
+    if(primary.length!==1)return undefined;
+    const lists=shown(primary[0]!,'[data-sidebar-nav-list]');
+    if(lists.length!==1)return undefined;
+    const list=lists[0]!,items:AssistantWorkspaceItem[]=[];
+    const clean=(value:string)=>{const text=value.replace(/\s+/gu," ").trim();return text&&text.length<=100&&!/[\u0000-\u001f\u007f]/u.test(text)?text:"";};
+    const actualName=(node:Element)=>{
+      const direct=clean(node.getAttribute("aria-label")??""),painted=ownedCompactText(node,100),title=clean(node.getAttribute("title")??"");
+      const refs=(node.getAttribute("aria-labelledby")??"").trim().split(/\s+/u).filter(Boolean);
+      const labels=refs.length<=4?refs.map(id=>{const found=document.querySelectorAll("#"+CSS.escape(id));return found.length===1&&visible(found[0]!)?ownedCompactText(found[0]!,100):"";}):[];
+      if(refs.length&&(!labels.length||labels.some(value=>!value)))return "";
+      const named=clean(labels.join(" ")),evidence=[direct,named,painted,title].filter(Boolean);
+      return evidence.length&&evidence.every(value=>value===evidence[0])?evidence[0]!:"";
+    };
+    const maybe=(node:Element,pattern:RegExp)=>pattern.test(clean(node.getAttribute("aria-label")??""))||pattern.test(clean(node.getAttribute("title")??""))||pattern.test(clean(node.textContent??""))||pattern.test(clean(label(node)));
+    const safeButton=(node:Element)=>node instanceof HTMLButtonElement&&controlShown(node)&&!node.form&&!["submit","reset"].includes((node.getAttribute("type")??"").toLowerCase())&&
+      !node.closest('a[href],[role="link"],form,[contenteditable], [role="menu"],[role="dialog"],[role="listbox"]')&&
+      !["form","formaction","formtarget","formmethod","formenctype","formnovalidate","target"].some(attribute=>node.hasAttribute(attribute))&&
+      !node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="link"]');
+    const outsideHistory=(node:Element)=>!sections.some(section=>section.content.contains(node)||section.heading.contains(node))&&
+      !node.closest('[data-sidebar-project-container-id],[data-sidebar-archive-chatgpt-id],[data-interactive-row-link],[data-thread-title-trigger]');
+    const raw=all(list,'button,a[href]');
+    if(raw.length>32)return undefined;
+    function uniqueButton(pattern:RegExp,scope:(node:Element)=>boolean,needsMenu=false){
+      const matches=raw.filter(node=>scope(node)&&maybe(node,pattern)&&safeButton(node)&&pattern.test(actualName(node))&&
+        (!needsMenu||node.getAttribute("aria-haspopup")==="menu"&&node.getAttribute("aria-expanded")==="false"&&node.getAttribute("data-state")==="closed"));
+      return matches.length===1?matches[0]!:null;
+    }
+    function uniqueLink(pattern:RegExp,path:string,destination:string){
+      const matches=raw.filter(node=>{
+        if(!(node instanceof HTMLAnchorElement)||node.getAttribute("data-sidebar-destination")!==destination||!node.hasAttribute("data-sidebar-cycle-item")||
+          !outsideHistory(node)||!maybe(node,pattern)||!controlShown(node)||node.hasAttribute("download")||
+          node.closest('[role="menu"],[role="dialog"],[role="listbox"],form,[contenteditable]')||node.querySelector('button,input,select,textarea,[role="button"]')||!pattern.test(actualName(node)))return false;
+        try{const url=new URL(node.href);return url.origin==="https://chatgpt.com"&&!url.username&&!url.password&&!url.search&&!url.hash&&url.pathname.replace(/\/$/u,"")===path;}catch{return false;}
+      });
+      return matches.length===1?matches[0]!:null;
+    }
+    const add=(id:AssistantWorkspaceItem["id"],kind:AssistantWorkspaceItem["kind"],node:Element|null,selected?:boolean)=>{
+      if(node){const name=actualName(node);if(name)items.push({id,label:name,kind,enabled:false,...(selected!==undefined?{selected}:{})});}
+    };
+    add("scheduled","navigation",uniqueButton(/^(?:Scheduled|Scheduled tasks|Zamanlananlar|Zamanlanmış görevler|Planlanan görevler)$/u,node=>
+      outsideHistory(node)&&node.parentElement===list&&node.getAttribute("data-sidebar-destination")==="builtin:automations"&&node.hasAttribute("data-sidebar-cycle-item")));
+    const space=uniqueLink(/^(?:Space|Spaces|Alan|Alanlar)$/u,"/space","builtin:space");
+    add("space","navigation",space);
+    add("new-space","menu",uniqueButton(/^(?:Create in Space|Create Space|New Space|Space'te oluştur|Space’te oluştur|Alan oluştur|Yeni alan)$/u,node=>
+      !!space&&space.parentElement?.parentElement===list&&space.parentElement.contains(node)&&outsideHistory(node)&&!node.hasAttribute("data-sidebar-destination"),true));
+    add("plugins","navigation",uniqueLink(/^(?:Plugins|Eklentiler)$/u,"/plugins","builtin:skills"));
+    add("images","navigation",uniqueLink(/^(?:Images|Görseller|Görselleştirme)$/u,"/images","builtin:images"));
+    add("more","menu",uniqueButton(/^(?:More|Daha fazla)$/u,node=>outsideHistory(node)&&node.parentElement===list&&!node.hasAttribute("data-sidebar-destination"),true));
+    const projectSections=shown(nav,'section[data-sidebar-recents="false"][data-app-action-sidebar-section][data-app-action-sidebar-section-heading="Projects"]');
+    if(projectSections.length===1){
+      const section=projectSections[0]!,create=shown(section,'button[data-app-action-sidebar-project-create]');
+      const candidate=create.length===1?create[0]!:null;
+      if(candidate&&safeButton(candidate)&&candidate.getAttribute("type")==="button"&&candidate.getAttribute("aria-haspopup")==="dialog"&&
+        /^(?:Add new project|Add project|New project|Yeni proje ekle|Yeni proje)$/u.test(actualName(candidate))&&
+        candidate.closest('[data-chatgpt-project-conversation-drop-target]')&&!candidate.closest('[data-sidebar-project-container-id],[data-sidebar-archive-chatgpt-id]'))add("new-project","create",candidate);
+    }
+    // The exact app-shell header context surface independently establishes
+    // the global header owner. Temporary is in that surface; the paired
+    // mode controls are sibling buttons in its same actual main header.
+    const contexts=shown(document,'[data-testid="app-shell-header-context-menu-surface"]');
+    const header=contexts.length===1?contexts[0]!.closest("header"):null;
+    if(header&&visible(header)&&header.parentElement?.tagName==="MAIN"&&!header.closest('[data-message-id],[data-turn],[data-message-author-role]')){
+      const buttons=boundedShown(header,"button",80);
+      if(buttons){
+        const exact=(pattern:RegExp)=>buttons.filter(node=>maybe(node,pattern)&&safeButton(node)&&pattern.test(actualName(node)));
+        const temporary=exact(/^(?:Temporary chat|Turn on temporary chat|Turn off temporary chat|Geçici sohbet|Geçici sohbeti aç|Geçici sohbeti kapat)$/u).filter(node=>contexts[0]!.contains(node));
+        if(temporary.length===1){const node=temporary[0]!,pressed=node.getAttribute("aria-pressed");add("temporary","toggle",node,pressed==="true"?true:pressed==="false"?false:undefined);}
+        const chats=exact(/^(?:Chat|Sohbet)$/u),works=exact(/^(?:Work|Çalışma)$/u);
+        if(chats.length===1&&works.length===1&&chats[0]!==works[0]){
+          const chat=chats[0]!,work=works[0]!,owner=chat.parentElement;
+          const c=chat.getAttribute("aria-pressed"),w=work.getAttribute("aria-pressed");
+          if(owner&&owner===work.parentElement&&owner.getAttribute("role")==="group"&&owner.querySelectorAll("button").length===2&&
+            (c==="true"&&w==="false"||c==="false"&&w==="true")){
+            add("mode-chat","mode",chat,c==="true");add("mode-work","mode",work,w==="true");
+          }
+        }
+      }
+    }
+    return items.length?{items}:undefined;
+  };
   const sidebarProjection=(sidebar:Element)=>{
     const links=new Map<string,HTMLAnchorElement>(),conversations:Observation["conversations"]=[];
     const projectOwners=new Map<string,NativeSidebarProjectOwner>(),ambiguousProjects=new Set<string>(),groups:AssistantSidebarGroup[]=[];
@@ -1168,8 +1262,9 @@ function providerOperation(input:ProbeInput):ProbeResult {
       " markers="+boundedCount(nav,'[data-app-action-sidebar-project-row]')+"/"+boundedCount(nav,'[data-app-action-sidebar-project-id]')+"/"+boundedCount(nav,'[data-sidebar-project-container-id]')+
       " reject="+[projectGate.section,projectGate.row,projectGate.identity,projectGate.button,projectGate.title,projectGate.textMissing,projectGate.textConflict,projectGate.ariaMissing,projectGate.ariaConflict,projectGate.extraConflict,projectGate.expanded].join("/")+
       " ok="+projectGate.admitted:undefined;
+    const workspace=workspaceProjection(sidebar,sections);
     const create=projectCreateOwner(sidebar)??undefined;
-    return{links,conversations,projectOwners,groupOwners,history,create,sidebar:{groups,partial,...(create?{projectCreateAvailable:true as const}:{}),...(history?{pagination:{state:history.state}}:{}),...(historyDiagnostic?{historyDiagnostic}:{}),...(world.__equinoxAssistantSidebarHistoryAction?.route===originRoute&&world.__equinoxAssistantSidebarHistoryAction.document===docNonce?{historyWakeDiagnostic:historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction)}:{}),...(diagnostic?{diagnostic}:{}),...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
+    return{links,conversations,projectOwners,groupOwners,history,create,sidebar:{groups,partial,...(workspace?{workspace}:{}),...(create?{projectCreateAvailable:true as const}:{}),...(history?{pagination:{state:history.state}}:{}),...(historyDiagnostic?{historyDiagnostic}:{}),...(world.__equinoxAssistantSidebarHistoryAction?.route===originRoute&&world.__equinoxAssistantSidebarHistoryAction.document===docNonce?{historyWakeDiagnostic:historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction)}:{}),...(diagnostic?{diagnostic}:{}),...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
   };
   const safeSidebarButton=(node:HTMLButtonElement,hoverAction=false)=>node.isConnected&&(controlShown(node)||hoverAction&&semanticControlShown(node,true)&&node.getBoundingClientRect().width>=2&&node.getBoundingClientRect().height>=2)&&enabled(node)&&!node.form&&
     !["submit","reset"].includes((node.getAttribute("type")??"").toLowerCase())&&!node.closest('a,area,[href],[role="link"]')&&

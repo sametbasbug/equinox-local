@@ -1876,3 +1876,19 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-project-sources svg { width:29px;height:29px;color:var(--muted); }
 .assistant-native-project-sources strong { font-size:14px;font-weight:600; }
 .assistant-native-project-sources p { max-width:440px;color:var(--muted);font-size:13px;line-height:1.55;margin:0; }
+
+/* The observed native workspace catalogue and the conversation history
+   share a scroll region; quick chat/search controls remain outside it. */
+.assistant-native-workspace-heading { flex:none;color:var(--muted);font-size:11px;font-weight:650;letter-spacing:.015em;margin:0;padding:12px 8px 4px; }
+.assistant-native-workspace-heading:first-child { padding-top:2px; }
+.assistant-native-workspace-entry { display:flex;flex:none;align-items:center;gap:8px;min-width:0;width:100%;min-height:31px;padding:5px 8px;border:0;border-radius:6px;background:transparent;text-align:start;font:inherit;font-size:12px;color:var(--text-2); }
+.assistant-native-workspace-entry svg { width:16px;height:16px;flex:none;color:var(--muted); }
+.assistant-native-workspace-entry span { flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.assistant-native-workspace-entry small { flex:none;font-size:10px;color:var(--muted); }
+.assistant-native-workspace-entry:disabled { color:var(--muted);cursor:default; }
+.assistant-native-workspace-entry.is-project-create { margin:0 0 3px; }
+.assistant-native-workspace-modes { flex:none;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:3px;padding:3px;margin:0 4px 4px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2); }
+.assistant-native-workspace-modes button { display:flex;align-items:center;justify-content:center;gap:5px;min-width:0;min-height:28px;padding:4px 6px;border:0;border-radius:5px;background:transparent;color:var(--muted);font:inherit;font-size:12px;cursor:default; }
+.assistant-native-workspace-modes button svg { flex:none;width:14px;height:14px; }
+.assistant-native-workspace-modes button span { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.assistant-native-workspace-modes button[aria-pressed="true"] { background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 3px color-mix(in srgb,var(--text) 9%,transparent); }
