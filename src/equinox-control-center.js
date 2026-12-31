@@ -5807,9 +5807,11 @@ function closeTerminalDock() {
     syncEmbeddedChatLayout();
 }
 function toggleTerminalDock() {
-    if (window.matchMedia("(max-width:680px)").matches && (!$("assistant-task-panel").hidden || !$("workspace-review-panel").hidden)) {
+    if (window.matchMedia("(max-width:680px)").matches && (!$("assistant-task-panel").hidden || !$("workspace-review-panel").hidden || !$("assistant-draft-panel").hidden || !$("brain-review-panel").hidden)) {
         closeAssistantTaskPanel();
         closeWorkspaceReview();
+        closeAssistantDraftPanel();
+        closeBrainReview();
         if (!$("terminal-dock").hidden)
             return;
     }
@@ -5958,6 +5960,7 @@ function toggleWorkspaceReview() {
         return;
     closeAssistantTaskPanel();
     closeBrainReview();
+    closeAssistantDraftPanel();
     populateWorkspaceReviewProjects();
     resetWorkspaceReview();
     $("workspace-review-panel").hidden = false;
@@ -6118,6 +6121,8 @@ function toggleAssistantTaskPanel() {
     if ($("assistant-task-toggle").hidden)
         return;
     closeWorkspaceReview();
+    closeAssistantDraftPanel();
+    closeBrainReview();
     $("assistant-task-panel").hidden = false;
     $("assistant-task-toggle").setAttribute("aria-expanded", "true");
     syncEmbeddedChatLayout();
@@ -6271,6 +6276,8 @@ async function toggleAssistantDraftPanel() {
     if ($("assistant-draft-toggle").hidden || !bridge?.prepareAssistantDraft)
         return;
     closeBrainReview();
+    closeWorkspaceReview();
+    closeAssistantTaskPanel();
     $("assistant-draft-panel").hidden = false;
     $("assistant-draft-toggle").setAttribute("aria-expanded", "true");
     const select = $("assistant-draft-project-select");
@@ -6278,6 +6285,7 @@ async function toggleAssistantDraftPanel() {
     for (const [id, project] of Object.entries((state.config?.projects ?? {})))
         select.append(new Option(project.name + " (" + id + ")", id));
     $("assistant-draft-close").focus();
+    syncEmbeddedChatLayout();
     await loadAssistantDraftContext();
 }
 async function loadAssistantDraftContext() {
@@ -6407,7 +6415,6 @@ function invalidateBrainReview() {
     syncEmbeddedChatLayout();
 }
 function toggleBrainReview() {
-    closeWorkspaceReview();
     if (!$("brain-review-panel").hidden) {
         closeBrainReview();
         return;
@@ -6415,6 +6422,8 @@ function toggleBrainReview() {
     if ($("brain-review-toggle").hidden)
         return;
     closeAssistantDraftPanel();
+    closeWorkspaceReview();
+    closeAssistantTaskPanel();
     $("brain-review-panel").hidden = false;
     $("brain-review-toggle").setAttribute("aria-expanded", "true");
     $("brain-review-query").focus();
@@ -8344,6 +8353,30 @@ function bindEvents() {
         closeCompactWorkspaceNavigation();
         $("local-sidebar-toggle").focus();
     };
+    const closeAssistantAccessoryOnEscape = (event) => {
+        if (event.key !== "Escape" || state.activeSection !== "chat" || document.querySelector("dialog[open]"))
+            return;
+        const target = event.target;
+        if (!(target instanceof Element))
+            return;
+        const accessories = [
+            ["assistant-draft-panel", "assistant-draft-toggle", closeAssistantDraftPanel],
+            ["brain-review-panel", "brain-review-toggle", closeBrainReview],
+            ["assistant-task-panel", "assistant-task-toggle", closeAssistantTaskPanel],
+            ["workspace-review-panel", "workspace-review-toggle", closeWorkspaceReview],
+            ["terminal-dock", "terminal-dock-toggle", closeTerminalDock],
+        ];
+        for (const [pane, toggle, close] of accessories) {
+            if ($(pane).hidden || !($(pane).contains(target) || $(toggle).contains(target)))
+                continue;
+            event.preventDefault();
+            close();
+            $(toggle).focus();
+            break;
+        }
+    };
+    document.addEventListener("keydown", closeAssistantAccessoryOnEscape);
+    window.addEventListener("pagehide", () => document.removeEventListener("keydown", closeAssistantAccessoryOnEscape), { once: true });
     document.addEventListener("keydown", closeWorkspaceNavigationOnEscape);
     window.addEventListener("pagehide", () => document.removeEventListener("keydown", closeWorkspaceNavigationOnEscape), { once: true });
     $("local-sidebar-toggle").addEventListener("click", () => {

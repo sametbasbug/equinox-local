@@ -248,11 +248,31 @@ function providerOperation(input:ProbeInput):ProbeResult {
     }
     return{scope:document};
   };
+  const authorSelector=(role:"user"|"assistant")=>'[data-chatgpt-search-unit-key$=":'+role+'"],[data-content-search-unit-key$=":'+role+'"],[data-message-author-role="'+role+'"],section[data-turn="'+role+'"][data-testid],[data-conversation-role="'+role+'"][data-chatgpt-selection-message-id]';
   const currentTurnOwner=(scope:ParentNode=document):Element|undefined=>{
     const modern=boundedShown(scope,'[data-turn-key]',128);
     if(!modern)return undefined;
     const parents=modern.filter(node=>!modern.some(other=>other!==node&&other.contains(node)));
     return parents.at(-1)??shown(scope,'[data-message-author-role="assistant"]').at(-1);
+  };
+  const currentPairApproval=(scope:ParentNode):string|null=>{
+    const modern=boundedShown(scope,'[data-turn-key]',128);
+    if(!modern)return "provider-control-bounded";
+    const parents=modern.filter(node=>!modern.some(other=>other!==node&&other.contains(node)));
+    const latest=parents.at(-1)??currentTurnOwner(scope);
+    const approval=approvalReason(latest);
+    if(approval)return approval;
+    const previous=parents.at(-2);
+    if(!latest||!previous)return null;
+    const userSelector=authorSelector("user")+',.bg-user-message.text-user-message,[data-user-message-bubble]';
+    const assistantSelector=authorSelector("assistant")+', [data-markdown-text-style="assistant-message"]';
+    const owns=(wrapper:Element,selector:string)=>wrapper.matches(selector)||Boolean(wrapper.querySelector(selector));
+    // A directly preceding explicit user-only wrapper is part of the latest
+    // split display pair for conservative approval detection, not a new
+    // owner of the assistant's tool/activity data.
+    if(!owns(latest,userSelector)&&owns(latest,assistantSelector)&&owns(previous,userSelector)&&!owns(previous,assistantSelector))
+      return approvalReason(previous);
+    return null;
   };
   // The response body is already an exact provider-owned public prose scope.
   // Project only visible semantic nodes. Structural wrappers can change their
@@ -504,7 +524,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const dirty=dirtyText||attachment;
     const popup=modalReason()??(outsideEditor(form,composer)?"provider-outside-editor":null);
     const owner=transcriptOwner(route);
-    const approval=owner.scope?approvalReason(currentTurnOwner(owner.scope)):null;
+    const approval=owner.scope?currentPairApproval(owner.scope):null;
     const reason=dirty?"provider-draft":popup||!stops?"provider-controls":approval?"active-interactive":!owner.scope?"history-unavailable":"provider-pane-ready";
     const eligibilityReason=dirtyText?"provider-draft-text":attachment?"provider-attachment":popup??(!stops?"composer-control-bounded":null)??approval??owner.reason;
     const returnReady=!dirty&&!popup&&!approval&&Boolean(owner.scope)&&visible(composer)&&Boolean(stops&&stops.length<=1);
@@ -700,11 +720,42 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const currentApproval=approvalReason(latest);
     if(currentApproval)return fallback("active-interactive",currentApproval);
     const units=(turn:Element,role:"user"|"assistant")=>{
-      const selector='[data-chatgpt-search-unit-key$=":'+role+'"],[data-content-search-unit-key$=":'+role+'"],[data-message-author-role="'+role+'"]';
+      const selector=authorSelector(role);
       const observed=boundedShown(turn,selector,128);
       if(!observed)return null;
+      // querySelectorAll does not include the scope itself. In the provider's
+      // per-message layout the outer data-turn-key can be the author unit.
+      if(turn.matches(selector)&&visible(turn))observed.unshift(turn);
       const candidates=observed.filter(node=>!node.closest(unsupportedTurn));
       return candidates.filter(node=>!candidates.some(other=>other!==node&&other.contains(node)));
+    };
+    const messageId=(node:Element)=>idOf(node.getAttribute("data-chatgpt-search-message-ids"))??idOf(node.getAttribute("data-message-id"))??idOf(node.getAttribute("data-chatgpt-selection-message-id"));
+    const userMessageIdentity=(unit:Element,body:Element|null,key:string):{id:string;conflict:boolean}=>{
+      const markers=boundedShown(unit,authorSelector("user"),128);
+      if(!markers)return{id:key,conflict:true};
+      const selected=body?.closest('[data-chatgpt-selection-message-id],[data-message-id],[data-chatgpt-search-message-ids]');
+      const identities=new Set([messageId(unit),...markers.map(messageId),selected&&unit.contains(selected)?messageId(selected):null].filter((value):value is string=>Boolean(value)));
+      return{id:identities.values().next().value??key,conflict:identities.size>1};
+    };
+    const userBodyOf=(unit:Element,key:string)=>{
+      const selector='.bg-user-message.text-user-message,[data-user-message-bubble]';
+      const insideUser=(node:Element)=>!node.closest(unsupportedTurn)&&!node.closest(authorSelector("assistant"))&&!node.querySelector(authorSelector("assistant"));
+      const bounded=(selector:string,limit:number)=>{
+        const candidates=boundedShown(unit,selector,limit);
+        if(candidates&&unit.matches(selector)&&visible(unit))candidates.unshift(unit);
+        return candidates?.filter(insideUser)??null;
+      };
+      const candidates=bounded(selector,16),selection=bounded('[data-chatgpt-selection-message-id]',16),legacy=bounded('.whitespace-pre-wrap',16);
+      if(!candidates||!selection||!legacy)return null;
+      const bubbles=candidates.filter(body=>!candidates.some(other=>other!==body&&other.contains(body)));
+      if(bubbles.length===1)return bubbles[0]!;
+      if(bubbles.length)return null;
+      if(selection.length===1){
+        const selected=selection[0]!,own=selected.closest(authorSelector("user"));
+        const id=messageId(own&&unit.contains(own)?own:unit)??messageId(unit)??key;
+        return messageId(selected)===id?selected:null;
+      }
+      return selection.length===0&&legacy.length===1?legacy[0]!:null;
     };
     const assistantBodies=(turn:Element,userUnit:Element,assistantUnits:Element[])=>{
       const proseSelector='[data-markdown-text-style="assistant-message"],.markdown,[class*="MarkdownRoot"],[data-d-component="table"],[data-d-table-viewport],[data-code-block="true"],table,[role="table"],pre';
@@ -713,11 +764,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
       // assistant unit or exact response slot in this verified parent turn.
       const observed=boundedShown(turn,proseSelector,256);
       if(!observed)return null;
+      if(turn.matches(proseSelector)&&visible(turn))observed.unshift(turn);
       const turnKey=turn.getAttribute("data-turn-key");
-      const afterUser=(body:Element)=>!userUnit.contains(body)&&Boolean(userUnit.compareDocumentPosition(body)&Node.DOCUMENT_POSITION_FOLLOWING)&&
+      const afterUser=(body:Element)=>!userUnit.contains(body)&&!body.contains(userUnit)&&Boolean(userUnit.compareDocumentPosition(body)&Node.DOCUMENT_POSITION_FOLLOWING)&&
         body.closest('[data-turn-key]')?.getAttribute("data-turn-key")===turnKey;
       const attributable=(body:Element)=>afterUser(body)&&!body.closest(unsupportedTurn)&&!body.querySelector(unsupportedTurn)&&
-        !body.closest('[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"],[data-content-search-unit-key$=":user"]');
+        !body.closest(authorSelector("user"));
       const attributed=observed.filter(body=>{
         if(!attributable(body))return false;
         if(body.matches('[data-markdown-text-style="assistant-message"]')||assistantUnits.some(unit=>unit.contains(body)))return true;
@@ -731,7 +783,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const candidates=Array.from(new Set(attributed.map(body=>{
         const slot=body.closest('[data-response-body]');
         if(!slot||!turn.contains(slot)||!afterUser(slot)||!visible(slot)||slot.closest(unsupportedTurn)||slot.querySelector(unsupportedTurn)||
-          slot.querySelector('[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"],[data-content-search-unit-key$=":user"]'))return body;
+          slot.querySelector(authorSelector("user")))return body;
         const controls=boundedShown(slot,'button,[role="button"],iframe,input,textarea,select,[role="dialog"],[role="alertdialog"]',128);
         if(!controls||controls.some(control=>semanticControlShown(control)&&!attributed.some(part=>part.contains(control))&&
           !((control.tagName==="BUTTON")&&/^(?:Copy code|Kodu kopyala|Copy table|Tabloyu kopyala|Copy|Kopyala)$/iu.test(label(control))&&
@@ -749,36 +801,87 @@ function providerOperation(input:ProbeInput):ProbeResult {
         if(Number.isFinite(offset)&&offset>64&&scroller?.contains(node))return fallback("history-virtualized","virtualized-spacer");
       }
       const turns=new Set<string>();
+      const splitState:{pending:{unit:Element;wrapper:Element;key:string}|null}={pending:null};
       for(const [index,turn] of modern.entries()){
         const turnKey=idOf(turn.getAttribute("data-turn-key"));
-        if(!turnKey||turns.has(turnKey))return fallback("turn-ambiguous","turn-id-duplicate-or-missing");
-        turns.add(turnKey);lastTurn=turnKey;
-        const user=units(turn,"user"),assistant=units(turn,"assistant");
+        if(!turnKey)return fallback("turn-ambiguous","turn-id-missing");
+        let user=units(turn,"user");const assistant=units(turn,"assistant");
         if(!user||!assistant)return fallback("history-bounded","turn-unit-count-bounded");
-        if(user.length!==1)return fallback("turn-unavailable","turn-user-unit-count");
-        const userUnit=user[0]!;
-        const userCandidates=shown(userUnit,'.bg-user-message.text-user-message,[data-user-message-bubble]');
-        const userBodies=userCandidates.filter(body=>!userCandidates.some(other=>other!==body&&other.contains(body)));
-        const selection=shown(userUnit,'[data-chatgpt-selection-message-id]');
-        const legacyUser=shown(userUnit,'.whitespace-pre-wrap');
-        const userBody=userBodies.length===1?userBodies[0]!:userBodies.length===0&&selection.length===1?selection[0]!:userBodies.length===0&&selection.length===0&&legacyUser.length===1?legacyUser[0]!:null;
-        const userId=idOf(userUnit.getAttribute("data-chatgpt-search-message-ids"))??idOf(userUnit.getAttribute("data-message-id"))??turnKey;
-        push("user",userId,userUnit,userBody?[userBody]:[],turnKey);
+        // A positive, uniquely owned user bubble is also a user unit when
+        // the provider omits its role wrapper. Require its selection/message
+        // ID to be the physical turn key; no text-based identity hypothesis.
+        if(!user.length){
+          const bubbles=boundedShown(turn,'.bg-user-message.text-user-message,[data-user-message-bubble]',8);
+          if(!bubbles)return fallback("history-bounded","turn-user-bubble-count-bounded");
+          const outer=bubbles.filter(node=>!bubbles.some(other=>other!==node&&other.contains(node)));
+          if(outer.length){
+            if(outer.length!==1)return fallback("turn-unavailable","turn-user-bubble-multiple");
+            const bubble=outer[0]!,selected=bubble.closest('[data-chatgpt-selection-message-id],[data-message-id],[data-chatgpt-search-message-ids]');
+            if(!selected||!turn.contains(selected)||messageId(selected)!==turnKey||bubble.closest(unsupportedTurn)||bubble.closest(authorSelector("assistant")))
+              return fallback("turn-unavailable","turn-user-bubble-owner-unverified");
+            user=[bubble];
+          }
+        }
+        if(user.length>1){
+          // Duplicate role metadata can be emitted beside the actual rendered
+          // body. Collapse only empty same-ID metadata, not repeated text or
+          // two distinct visible bodies, even if both claim the same ID.
+          const bodies=user.filter(unit=>Boolean(userBodyOf(unit,turnKey)));
+          const assigned=bodies.length===1?messageId(bodies[0]!):null;
+          if(!assigned||user.some(unit=>messageId(unit)!==assigned||unit!==bodies[0]&&exactText(unit).trim()!=="" ))
+            return fallback("turn-unavailable","turn-user-unit-multiple");
+          user=bodies;
+        }
+        if(turn.matches(authorSelector("user"))&&assistant.length||turn.matches(authorSelector("assistant"))&&user.length)
+          return fallback("turn-ambiguous","turn-role-conflict");
+        if(user.length&&assistant.some(node=>node.contains(user[0]!)||user[0]!.contains(node)))
+          return fallback("turn-ambiguous","turn-role-conflict");
+        const split=Boolean(splitState.pending);
+        if(turns.has(turnKey)&&!(split&&splitState.pending?.key===turnKey&&!user.length))return fallback("turn-ambiguous","turn-id-duplicate");
+        turns.add(turnKey);lastTurn=turnKey;
+        if(user.length){
+          if(splitState.pending)return fallback("turn-unavailable","turn-split-user-order");
+          const userUnit=user[0]!,userBody=userBodyOf(userUnit,turnKey);
+          const userIdentity=userMessageIdentity(userUnit,userBody,turnKey);
+          if(userIdentity.conflict)return fallback("turn-ambiguous","turn-user-identity-conflict");
+          push("user",userIdentity.id,userUnit,userBody?[userBody]:[],turnKey);
+          splitState.pending={unit:userUnit,wrapper:turn,key:turnKey};
+        }
+        if(!splitState.pending)return fallback("turn-unavailable",assistant.length?"turn-split-assistant-order":"turn-user-unit-zero");
+        const pending=splitState.pending,userUnit=pending.unit;
+        // When separate physical messages carry distinct keys, preserve
+        // their exact identities independently. Native tool placement uses
+        // a same-key user/assistant pair only; do not infer a tool owner from
+        // display order or rename a physical provider key.
+        const splitAssistant=pending.wrapper!==turn;
         const bodies=assistantBodies(turn,userUnit,assistant);
         if(!bodies)return fallback("history-bounded","turn-prose-count-bounded");
-        const hasIsland=Boolean(turn.querySelector(unsupportedTurn)||shown(turn,'img,video,audio,iframe,canvas').some(node=>!userUnit.contains(node)));
-        // Each assistant unit is positively owned by this exact parent turn.
-        // Preserve separately attributed public prose and provider islands
-        // rather than declaring multiple partial-final units ambiguous.
+        const islands=turn.querySelectorAll(unsupportedTurn);
+        if(islands.length>128)return fallback("history-bounded","turn-island-count-bounded");
+        const hasIsland=Array.from(islands).some(node=>!userUnit.contains(node))||shown(turn,'img,video,audio,iframe,canvas').some(node=>!userUnit.contains(node));
+        if(splitAssistant&&!assistant.length&&!bodies.length)
+          return fallback("turn-unavailable","turn-split-assistant-unverified");
+        // A separate assistant wrapper must have an actual assistant marker
+        // or explicitly attributed public assistant prose. An arbitrary
+        // intervening tool widget cannot become a fabricated answer.
+        if(splitAssistant&&!assistant.length&&bodies.length&&!bodies.some(body=>body.matches('[data-markdown-text-style="assistant-message"]')||body.querySelector('[data-markdown-text-style="assistant-message"]')))
+          return fallback("turn-unavailable","turn-split-assistant-unverified");
         const slotControls=boundedShown(turn,'[data-response-body] button,[data-response-body] [role="button"],[data-response-body] iframe,[data-response-body] input,[data-response-body] textarea,[data-response-body] select',128);
         const omittedControls=!slotControls||slotControls.some(node=>!userUnit.contains(node)&&semanticControlShown(node)&&!bodies.some(body=>body.contains(node)));
         const unprojected=omittedControls||assistant.some(unit=>!bodies.some(body=>unit.contains(body)||body.contains(unit)));
-        const assistantId=assistant.length===1?idOf(assistant[0]!.getAttribute("data-chatgpt-search-message-ids"))??idOf(assistant[0]!.getAttribute("data-message-id"))??turnKey:turnKey;
-        if(bodies.length)push("assistant",assistantId,turn,bodies,turnKey,hasIsland||unprojected);
+        const assistantId=assistant.length===1?messageId(assistant[0]!)??turnKey:turnKey;
+        if(bodies.length){push("assistant",assistantId,turn,bodies,turnKey,hasIsland||unprojected);splitState.pending=null;}
         else if(hasIsland||assistant.length){
           if(seen.has(assistantId+":assistant")){ambiguous=true;historyDetail="assistant-id-duplicate";}
           else{seen.add(assistantId+":assistant");complex=true;messages.push({id:assistantId+":assistant",role:"assistant",text:"",complex:true,providerControls:true,projectionReason:hasIsland?"provider-island":"assistant-body-unavailable",turnId:turnKey});}
-        }else if(!working||index!==modern.length-1){ambiguous=true;historyDetail="assistant-unit-unavailable";}
+          splitState.pending=null;
+        }else if(index===modern.length-1&&!working){
+          return fallback("turn-unavailable","turn-split-assistant-missing");
+        }
+        if(index===modern.length-1&&splitAssistant){
+          const splitApproval=approvalReason(pending.wrapper);
+          if(splitApproval)return fallback("active-interactive",splitApproval);
+        }
       }
     } else {
       // The previous provider rendering identifies every actual message.
@@ -850,8 +953,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const availableConversations=conversations;
     const identity=JSON.stringify([docNonce,route,lastTurn,lastUser,messages.at(-1)?.id??null,working]);
     const dirty=result.draft||result.attachment;
-    const currentTurn=modern.at(-1)??currentTurnOwner(transcript);
-    const unresolved=approvalReason(currentTurn);
+    const unresolved=currentPairApproval(transcript);
     // A known opaque interactive island may require the real pane while it
     // is generating. An ordinary rich parser/shape mismatch is a placeholder,
     // not evidence that human interaction or approval is required.
