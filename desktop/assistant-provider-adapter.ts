@@ -1085,11 +1085,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const editors=form?shown(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]'):[];
       const forms=shown(document,'form[data-chatgpt-composer]');
       const owner=transcriptOwner(originRoute),sidebar=document.querySelector("#app-shell-sidebar");
+      const pendingFileSections=boundedShown(document,fileSectionSelector,8);
       const formProof=Boolean(form&&form===state.triggerForm&&forms.length===1&&forms[0]===form&&editors.length===1&&editors[0]===state.triggerComposer&&
         !outsideEditor(form,editors[0]!)&&stopButtons(form)?.length===0);
       return {r:!state.triggerRetried&&!state.ownedPopup&&state.kind==="files",c:anchor.isConnected,v:controlShown(anchor),e:collapsed(anchor),
         i:triggerIdentity(anchor)===state.triggerIdentity,a:safeToolAction(anchor)&&anchor.getAttribute("aria-disabled")!=="true"&&!anchor.matches(":disabled"),
-        f:formProof,p:!menus().length&&!modalReason()&&!popupCandidates("files",linkedRoot(state)).length&&
+        f:formProof,p:pendingFileSections!==null&&pendingFileSections.length===0&&!menus().length&&!modalReason()&&!popupCandidates("files",linkedRoot(state)).length&&
           !document.querySelector('[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="listbox"][data-state="open"],[data-state="open"][data-side],[data-state="open"][data-align]'),
         g:Boolean(formProof&&form&&sidebar&&owner.scope&&!currentPairApproval(owner.scope)&&!outerLayoutApproval(owner.scope,form,sidebar))};
     };
