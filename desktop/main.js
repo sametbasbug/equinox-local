@@ -121,7 +121,7 @@ async function openAccountSettingsView(tabId, source, route) {
     settings.setVisible(false);
     const contents = settings.webContents;
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
-    const entry = { tabId, route, view: settings, adapter: createAssistantAccountSettings(contents) };
+    const entry = { tabId, route, view: settings, adapter: createAssistantAccountSettings(contents, process.platform === "darwin" && window && assistantAttachmentStaging ? { parent: window, staging: assistantAttachmentStaging, language: language === "tr" ? "tr" : "en" } : undefined) };
     const allowedRoute = (url) => accountSettingsRoute(url) && (!/\/settings\/plugins-settings\/plugin_asdk_app_/u.test(new URL(url).pathname) || entry.adapter.allowsPluginRoute(url));
     contents.on("will-navigate", event => { if (!allowedRoute(event.url))
         event.preventDefault(); });
