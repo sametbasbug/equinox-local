@@ -1130,7 +1130,7 @@ function renderAssistantPresentation(){
   const working=snapshot?.working===true||(!ready&&display?.working===true);
   $("assistant-native-send").hidden=working;
   $("assistant-native-stop").hidden=!working;
-  $("assistant-native-send").disabled=input.disabled||!snapshot?.canSend||!input.value.trim();
+  $("assistant-native-send").disabled=input.disabled||!snapshot?.canSend||Boolean(snapshot.toolLabel&&!snapshot.toolOwned)||!input.value.trim();
   $("assistant-native-stop").disabled=!assistantPresentationActive||!ready||!snapshot?.canStop||!!assistantNativeAction||!!uncertain||assistantProviderOpen||!!assistantMenuState;
   $("assistant-native-new").disabled=!!assistantNativeAction||!!assistantMenuState?.busy;
   const canOpenMenu=assistantPresentationActive&&!!snapshot?.route&&!assistantProviderOpen&&!assistantNativeAction&&!uncertain&&!!window.equinoxShell?.assistantNativeMenu;
@@ -1601,7 +1601,7 @@ async function actAssistantPresentation(kind:AssistantProviderAction["kind"],id?
   const key=currentAssistantDraftKey(),text=kind==="send"?($("assistant-native-input") as unknown as HTMLTextAreaElement).value:undefined;
   let action:AssistantProviderAction;
   if(kind==="send"){
-    if(!snapshot!.canSend||snapshot!.working||!text?.trim()||text.length>12000)return;
+    if(!snapshot!.canSend||snapshot!.toolLabel&&!snapshot!.toolOwned||snapshot!.working||!text?.trim()||text.length>12000)return;
     action={kind,token,text};
   }else if(kind==="stop"){
     if(!snapshot!.canStop)return;
@@ -1702,7 +1702,7 @@ function bindAssistantPresentation(){
   input.addEventListener("input",()=>{
     assistantNativeNotice="";saveAssistantDraft();resizeAssistantInput();
     const snap=assistantPresentationSnapshot?.snapshot;
-    $("assistant-native-send").disabled=input.disabled||!snap?.canSend||!input.value.trim();
+    $("assistant-native-send").disabled=input.disabled||!snap?.canSend||Boolean(snap.toolLabel&&!snap.toolOwned)||!input.value.trim();
     $("assistant-native-notice").hidden=true;
     document.querySelector<HTMLElement>(".assistant-native-shortcut")!.hidden=!input.value.trim();
     renderAssistantSidebar(assistantDisplaySnapshot?.snapshot??snap);
