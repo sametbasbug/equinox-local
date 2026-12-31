@@ -9,7 +9,7 @@ type Probe = {
   lastUserMatches: boolean; performed: boolean;
   finalText?:string;truncated?:boolean;
 };
-type Expected = { worker?:boolean; canonicalUrl?: string; home?: string; userEpoch: string | null; assistantTurnKey: string | null; prompt: string; expiresAt: number; freshUrl?: string; returnUrl?:string; reviewId?:string; appendText?:string };
+type Expected = { worker?:boolean; canonicalUrl?: string; home?: string; userEpoch: string | null; assistantTurnKey: string | null; prompt: string; expiresAt: number; freshUrl?: string; returnUrl?:string };
 type Request = {
   id: string; instanceId: string; method: "continuation.deliver" | "resume.create"; expiresAt: number;
   args: { tabId: number; conversationId: string; canonicalUrl: string; userEpoch: string; assistantTurnKey: string; prompt: string };
@@ -21,7 +21,7 @@ const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 
 /** Fixed isolated-world DOM operation, never a script or selector supplied by
  * the runtime, provider, renderer or MCP caller. Returns only identity/booleans. */
-function providerProbe(action: "inspect" | "focus" | "submit" | "fresh" | "return" | "brainCapture" | "brainAppend" | "workerResult" | "workerSubmit" | "submitReady" | "discardInsertedDraft", expected?: Expected): Probe {
+function providerProbe(action: "inspect" | "focus" | "submit" | "fresh" | "return" | "workerResult" | "workerSubmit" | "submitReady" | "discardInsertedDraft", expected?: Expected): Probe {
   const last = (items: Element[]) => items.at(-1) ?? null;
   const id = (value: string | null | undefined) => {
     const token = String(value || "").trim().split(/\s+/u)[0] || "";
@@ -101,31 +101,7 @@ function providerProbe(action: "inspect" | "focus" | "submit" | "fresh" | "retur
   if (action === "inspect" || !expected || Date.now() >= expected.expiresAt || !composer || generationActive || attachments
     || (expected.home ? home !== expected.home || canonicalUrl !== null : canonicalUrl !== expected.canonicalUrl)
     || userEpoch !== expected.userEpoch || assistantTurnKey !== expected.assistantTurnKey) return result;
-  if(action==="brainCapture"||action==="brainAppend"){
-    // The exact draft stays in this isolated world only. Never return its
-    // contents to the local renderer, runtime or an agent.
-    const scope=window as unknown as {__equinoxBrainReview?:{id:string;html:string;expiresAt:number}};
-    if(!expected.reviewId||composer.closest('form')?.hasAttribute('data-logged-out'))return result;
-    if(action==="brainCapture"){
-      if(composer.innerHTML.length>64000)return result;
-      const captured={id:expected.reviewId,html:composer.innerHTML,expiresAt:expected.expiresAt};
-      scope.__equinoxBrainReview=captured;
-      setTimeout(()=>{if(scope.__equinoxBrainReview===captured)delete scope.__equinoxBrainReview;},Math.max(0,captured.expiresAt-Date.now()));
-      result.performed=true;return result;
-    }
-    const captured=scope.__equinoxBrainReview;
-    delete scope.__equinoxBrainReview;
-    if(!captured||captured.id!==expected.reviewId||Date.now()>=captured.expiresAt||captured.html!==composer.innerHTML||!expected.appendText||expected.appendText.length>12000)return result;
-    // Synchronous compare-and-insert in the same DOM operation; never submit.
-    const before=composer.innerText;
-    composer.focus();
-    const selection=getSelection();if(!selection||document.activeElement!==composer||captured.html!==composer.innerHTML)return result;
-    const range=document.createRange();range.selectNodeContents(composer);range.collapse(false);selection.removeAllRanges();selection.addRange(range);
-    const suffix=(before.trim()?"\n\n":"")+expected.appendText;
-    const accepted=document.execCommand("insertText",false,suffix);
-    const normalized=(value:string)=>value.replace(/\s+/gu," ").trim();
-    result.performed=accepted&&normalized(composer.innerText)===normalized(before+suffix);
-  } else if(action==="return"&&result.composerEmpty&&expected.returnUrl){
+  if(action==="return"&&result.composerEmpty&&expected.returnUrl){
     const destination=new URL(expected.returnUrl);
     if(destination.origin===url.origin&&!destination.username&&!destination.password&&!destination.search&&!destination.hash&&
       /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9-]{8,160}\/?$/u.test(destination.pathname)){
@@ -196,7 +172,7 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
   const inspectable = () => alive() && !contents.isLoadingMainFrame()
     && (() => { try {return new URL(contents.getURL()).origin === ORIGIN;} catch {return false;} })();
   const usable = () => aliveVisible() && inspectable();
-  async function probe(action: "inspect" | "focus" | "submit" | "fresh" | "return" | "brainCapture" | "brainAppend" | "workerResult" | "workerSubmit" | "submitReady" | "discardInsertedDraft" = "inspect", expected?: Expected): Promise<Probe | null> {
+  async function probe(action: "inspect" | "focus" | "submit" | "fresh" | "return" | "workerResult" | "workerSubmit" | "submitReady" | "discardInsertedDraft" = "inspect", expected?: Expected): Promise<Probe | null> {
     const available = action === "inspect" || action==="return" || action==="fresh" || action==="workerSubmit" || (action==="submit"||action==="submitReady"||action==="discardInsertedDraft")&&expected?.worker || worker&&action==="workerResult" ? inspectable : usable;
     if (!available()) return null;
     const before = contents.getURL();
@@ -434,16 +410,21 @@ export function createNativeChatContinuity(win: BrowserWindow, contents: WebCont
       return route?{browserContext:"native",browserInstanceId:instanceId,tabId:tabId,
         conversationId:route.conversationId,canonicalUrl:route.canonicalUrl}:null;
     },
-    async captureBrainReview(reviewId:string):Promise<Expected|null>{
-      if(!usable()||hasNativeDraft())return null;
+    // The trusted renderer owns the human draft. Reserve only an observed
+    // empty provider composer and exact public turn identity; no provider
+    // draft markup is captured, and revalidation performs no DOM mutation.
+    async captureNativeDraftReview():Promise<Expected|null>{
+      if(!usable())return null;
       const current=await probe();
-      if(!current||current.generationActive||!current.composerReady||(!current.canonicalUrl&&!current.home))return null;
-      const expected:Expected={...(current.canonicalUrl?{canonicalUrl:current.canonicalUrl}:{home:current.home!}),userEpoch:current.userEpoch,assistantTurnKey:current.assistantTurnKey,prompt:"",expiresAt:Date.now()+180000,reviewId};
-      return (await probe("brainCapture",expected))?.performed?expected:null;
+      if(!current||!usable()||current.generationActive||!current.composerReady||!current.composerEmpty||(!current.canonicalUrl&&!current.home))return null;
+      return {...(current.canonicalUrl?{canonicalUrl:current.canonicalUrl}:{home:current.home!}),userEpoch:current.userEpoch,assistantTurnKey:current.assistantTurnKey,prompt:"",expiresAt:Date.now()+180000};
     },
-    async appendBrainReview(expected:Expected,text:string):Promise<boolean>{
-      if(!usable()||hasNativeDraft()||!expected.reviewId||Date.now()>=expected.expiresAt)return false;
-      return withProviderMutation(async()=> !hasNativeDraft()&&(await probe("brainAppend",{...expected,appendText:text}))?.performed===true,false);
+    async verifyNativeDraftReview(expected:Expected):Promise<boolean>{
+      if(!usable()||Date.now()>=expected.expiresAt)return false;
+      const current=await probe();
+      return Boolean(current&&usable()&&Date.now()<expected.expiresAt&&current.composerReady&&current.composerEmpty&&!current.generationActive&&
+        (expected.home?current.home===expected.home&&current.canonicalUrl===null:current.canonicalUrl===expected.canonicalUrl)&&
+        current.userEpoch===expected.userEpoch&&current.assistantTurnKey===expected.assistantTurnKey);
     },
     async returnToConversation(canonicalUrl:string,conversationId:string):Promise<boolean>{
       return withProviderMutation(async()=>{
