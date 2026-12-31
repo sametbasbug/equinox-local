@@ -870,6 +870,14 @@
                     <button id="assistant-native-verify-outcome" class="button secondary compact" type="button">Verify action outcome</button>
                   </section>
                   <div class="assistant-native-composer">
+                    <section id="assistant-native-attachment-panel" class="assistant-native-attachment-panel" aria-label="Attachments for ChatGPT" hidden>
+                      <div id="assistant-native-attachment-chips" class="assistant-native-attachment-chips"></div>
+                      <p id="assistant-native-attachment-status" role="status"></p>
+                      <div class="assistant-native-attachment-actions">
+                        <button id="assistant-native-attachment-check" class="button secondary compact" type="button" hidden>Check attachment state</button>
+                        <button id="assistant-native-attachment-ack" class="button secondary compact" type="button" hidden>Dismiss verified result</button>
+                      </div>
+                    </section>
                     <textarea id="assistant-native-input" rows="1" maxlength="12000" aria-label="Message" placeholder="Message your agent…" disabled></textarea>
                     <div class="assistant-native-toolbar">
                       <div id="assistant-native-tool-group" class="assistant-native-tool-group">
