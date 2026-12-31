@@ -242,6 +242,8 @@ const DYNAMIC_TEXT_IDS = new Set([
     "agent-browser-control-state", "open-agent-browser-button", "agent-browser-note", "browser-page-badge", "browser-page-version", "browser-connected-at",
     "browser-control-state", "apply-browser-settings", "browser-settings-note", "permissions-list", "agent-access-badge",
     "draft-dialog-copy", "draft-dialog-save", "task-draft-note", "chat-provider-status",
+    "assistant-native-title", "assistant-native-status", "assistant-native-history-note", "assistant-native-welcome",
+    "assistant-native-empty-note", "assistant-native-notice", "assistant-native-home-avatar", "assistant-provider-note", "assistant-provider-reconcile-note",
     "agent-control-badge", "agent-control-copy", "active-terminal-count", "active-process-count", "active-work-count",
     "turn-budget-badge", "turn-budget-copy", "turn-budget-elapsed", "turn-budget-remaining", "turn-budget-stage", "turn-budget-fallback-reset", "auto-continue-max-hops", "save-turn-budget-button",
     "local-execution-badge", "save-agent-access-button", "uninstall-badge",
@@ -286,6 +288,7 @@ function applyStaticLanguage() {
     const select = $("language-select");
     if (select)
         select.value = state.language;
+    renderAssistantPresentation();
 }
 function renderLastRefreshed() {
     setText("last-refreshed", state.lastRefreshedAt
@@ -516,7 +519,7 @@ let nativeBudgetExpiry;
 function renderNativeTurnBudget(remainingMs) {
     clearTimeout(nativeBudgetExpiry);
     const label = $("native-turn-budget");
-    if (remainingMs === null || state.activeSection !== "chat" || lastEmbeddedLayout === "null" || chatLoadState !== "ready") {
+    if (remainingMs === null || state.activeSection !== "chat" || !assistantPresentationActive || (assistantProviderOpen ? chatLoadState !== "ready" : !assistantReadySnapshot(assistantPresentationSnapshot?.snapshot))) {
         label.hidden = true;
         label.textContent = "";
         return;
@@ -528,7 +531,7 @@ function renderNativeTurnBudget(remainingMs) {
 }
 function renderChatLoadState(value = chatLoadState) {
     chatLoadState = value;
-    if (value !== "ready")
+    if (value !== "ready" && assistantProviderOpen)
         renderNativeTurnBudget(null);
     $("chat-provider-fallback").hidden = value === "ready";
     $("chat-provider-retry").hidden = value !== "offline" && value !== "failed";
@@ -541,26 +544,722 @@ function syncEmbeddedChatLayout() {
     if (!bridge)
         return;
     const host = $("chat-provider-host");
-    const visible = state.activeSection === "chat" && !state.setupMode && !document.body.classList.contains("control-loading") && !document.querySelector("dialog[open]");
+    syncAssistantPresentation();
+    const visible = assistantPresentationActive && assistantProviderOpen && !assistantNativeAction && !!assistantSelectedTab;
     const r = host.getBoundingClientRect();
     const bounds = visible && r.width > 0 && r.height > 0 ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
-    const key = JSON.stringify(bounds);
-    if (!bounds)
+    const key = bounds ? JSON.stringify([assistantSelectedTab, bounds]) : "null";
+    if (!assistantPresentationActive)
         renderNativeTurnBudget(null);
     if (key === lastEmbeddedLayout)
         return;
     lastEmbeddedLayout = key;
     const revision = chatStatusRevision;
-    void bridge(bounds).then(value => {
-        if (value && lastEmbeddedLayout === key && revision === chatStatusRevision)
+    void bridge(bounds, assistantSelectedTab).then(value => {
+        if (value && lastEmbeddedLayout === key && revision === chatStatusRevision) {
             renderChatLoadState(value);
+            renderAssistantPresentation();
+        }
     }).catch(() => {
         if (lastEmbeddedLayout !== key)
             return;
         lastEmbeddedLayout = "";
-        if (bounds)
+        if (bounds) {
             renderChatLoadState("failed");
+            renderAssistantPresentation();
+        }
     });
+}
+let assistantPresentationActive = false, assistantPresentationDisposed = false;
+let assistantPresentationEpoch = 0, assistantPresentationBusy = false;
+let assistantPresentationTimer;
+let assistantPresentationSnapshot = null;
+let assistantSelectedTab = null;
+let assistantProviderOpen = false, assistantProviderReason = "";
+let assistantNativeAction = null;
+let assistantReconcileBusy = false, assistantReturnBusy = false;
+let assistantNativeNotice = "";
+let assistantVisibleDraftKey = null;
+let assistantAgentIdentity = { name: "Equinox", avatar: null };
+const assistantDrafts = new Map();
+const assistantUncertain = new Map();
+const assistantDraftPresence = new Map();
+const assistantMessageBlocks = new WeakMap();
+function syncAssistantDraftPresence(tabId) {
+    const hasDraft = hasAssistantTabDraft(tabId);
+    if (assistantDraftPresence.get(tabId) === hasDraft)
+        return;
+    assistantDraftPresence.set(tabId, hasDraft);
+    // Dirty state is a per-tab boolean only, never the draft text. Sending
+    // changes in renderer order protects automatic continuation while typing.
+    void window.equinoxShell?.assistantDraftPresence?.({ tabId, hasDraft }).catch(() => {
+        // Retry only latest boolean presence on the next eligible render, never
+        // the text or an assistant action.
+        if (assistantDraftPresence.get(tabId) === hasDraft)
+            assistantDraftPresence.delete(tabId);
+    });
+}
+const assistantDraftKey = (tabId, route) => JSON.stringify([tabId, route]);
+function hasAssistantTabDraft(tabId) {
+    for (const key of assistantDrafts.keys())
+        if (JSON.parse(key)[0] === tabId)
+            return true;
+    return false;
+}
+function currentAssistantDraftKey() {
+    const value = assistantPresentationSnapshot;
+    return value && value.snapshot.route !== null ? assistantDraftKey(value.tabId, value.snapshot.route) : null;
+}
+function currentAssistantDraft() {
+    const key = currentAssistantDraftKey() ?? assistantVisibleDraftKey;
+    return key ? assistantDrafts.get(key) ?? "" : "";
+}
+function saveAssistantDraft() {
+    const input = $("assistant-native-input");
+    if (!input || !assistantVisibleDraftKey)
+        return;
+    if (input.value)
+        assistantDrafts.set(assistantVisibleDraftKey, input.value);
+    else
+        assistantDrafts.delete(assistantVisibleDraftKey);
+    syncAssistantDraftPresence(JSON.parse(assistantVisibleDraftKey)[0]);
+}
+function setAssistantDraftKey(next) {
+    if (next === assistantVisibleDraftKey)
+        return;
+    saveAssistantDraft();
+    assistantVisibleDraftKey = next;
+    const input = $("assistant-native-input");
+    input.value = next ? assistantDrafts.get(next) ?? "" : "";
+    if (next)
+        syncAssistantDraftPresence(JSON.parse(next)[0]);
+    resizeAssistantInput();
+}
+function resizeAssistantInput() {
+    const input = $("assistant-native-input");
+    if (!input)
+        return;
+    input.style.height = "auto";
+    input.style.height = Math.min(180, Math.max(48, input.scrollHeight)) + "px";
+}
+function assistantPresentationEligible() {
+    return !assistantPresentationDisposed && state.activeSection === "chat" && !state.setupMode &&
+        document.visibilityState !== "hidden" && !document.body.classList.contains("control-loading") && !document.querySelector("dialog[open]");
+}
+function assistantReadySnapshot(snapshot) {
+    return snapshot?.status === "ready" && snapshot.route !== null && typeof snapshot.token === "string" && !!snapshot.token;
+}
+function applyAssistantAvatar(element, identity, fallback) {
+    // Only validated profile PNG/data image URLs from the trusted native shell;
+    // never load a remote avatar URL or page HTML into the local renderer.
+    const image = identity.avatar && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/u.test(identity.avatar) && identity.avatar.length <= 750000
+        ? identity.avatar : null;
+    const initial = Array.from(identity.name.trim())[0] ?? fallback;
+    const label = image ? "" : initial.toLocaleUpperCase();
+    const background = image ? "url(" + JSON.stringify(image) + ")" : "";
+    if (element.textContent !== label)
+        element.textContent = label;
+    if (element.style.backgroundImage !== background)
+        element.style.backgroundImage = background;
+}
+function renderAssistantSidebar(snapshot) {
+    const host = $("assistant-native-conversations"), search = ($("assistant-native-search").value || "").trim().toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US");
+    const conversations = (snapshot?.conversations ?? []).filter(item => !search || item.title.toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US").includes(search));
+    const old = new Map([...host.children].map(node => [node.dataset.conversationId, node]));
+    const order = conversations.map(item => item.id);
+    let i = 0;
+    for (const item of conversations) {
+        let button = old.get(item.id);
+        if (!button) {
+            button = document.createElement("button");
+            button.type = "button";
+            button.className = "assistant-native-conversation";
+            button.dataset.conversationId = item.id;
+            const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+            icon.setAttribute("viewBox", "0 0 24 24");
+            icon.setAttribute("fill", "none");
+            icon.setAttribute("stroke", "currentColor");
+            icon.setAttribute("stroke-width", "1.6");
+            icon.setAttribute("aria-hidden", "true");
+            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            path.setAttribute("d", "M20 11a8 8 0 0 1-8 8H5l1.5-4A8 8 0 1 1 20 11Z");
+            icon.append(path);
+            const label = document.createElement("span");
+            button.append(icon, label);
+            button.addEventListener("click", () => void actAssistantPresentation("open", item.id));
+        }
+        const label = button.querySelector("span");
+        if (label.textContent !== item.title)
+            label.textContent = item.title;
+        button.title = item.title;
+        if (item.active)
+            button.setAttribute("aria-current", "page");
+        else
+            button.removeAttribute("aria-current");
+        button.disabled = !assistantReadySnapshot(snapshot) || !!assistantNativeAction || !!assistantUncertain.get(assistantSelectedTab ?? "") || !!currentAssistantDraft().trim() || item.active;
+        if (!item.active && currentAssistantDraft().trim())
+            button.title = localizeUiText("Finish this draft or start a new tab before switching chats.");
+        if (host.children[i] !== button)
+            host.insertBefore(button, host.children[i] ?? null);
+        ++i;
+    }
+    const ids = new Set(order);
+    for (const [id, node] of old)
+        if (!id || !ids.has(id))
+            node.remove();
+    setText("assistant-native-history-note", search && !conversations.length ? "No matching recent chats." : "Only chats available in this view.");
+}
+function renderAssistantMessageBlocks(host, item) {
+    const signature = JSON.stringify([state.language, item.complex, item.complex ? "" : item.blocks?.length ? item.blocks : item.text]);
+    if (assistantMessageBlocks.get(host) === signature)
+        return false;
+    assistantMessageBlocks.set(host, signature);
+    if (item.complex) {
+        host.classList.remove("is-plain");
+        const placeholder = document.createElement("div");
+        placeholder.className = "assistant-native-interactive";
+        const description = document.createElement("p");
+        description.textContent = localizeUiText("This message contains interactive ChatGPT content.");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "assistant-native-outline";
+        button.textContent = localizeUiText("View interactive content in ChatGPT");
+        button.addEventListener("click", () => openAssistantProvider("Inspect the interactive message in the genuine ChatGPT conversation."));
+        placeholder.append(description, button);
+        host.replaceChildren(placeholder);
+        return true;
+    }
+    if (!item.blocks?.length) {
+        host.textContent = item.text;
+        host.classList.add("is-plain");
+        return true;
+    }
+    host.classList.remove("is-plain");
+    const nodes = [];
+    for (const block of item.blocks) {
+        if (block.kind === "paragraph" || block.kind === "heading" || block.kind === "quote") {
+            const element = document.createElement(block.kind === "heading" ? "h3" : block.kind === "quote" ? "blockquote" : "p");
+            if (block.kind === "heading") {
+                const level = Number.isInteger(block.level) ? Math.max(1, Math.min(6, block.level)) : 3;
+                element.setAttribute("aria-level", String(level));
+                element.dataset.level = String(level);
+            }
+            element.textContent = block.text ?? "";
+            nodes.push(element);
+        }
+        else if (block.kind === "code") {
+            const box = document.createElement("div");
+            box.className = "assistant-native-code";
+            const bar = document.createElement("div");
+            bar.className = "assistant-native-code-head";
+            const label = document.createElement("span");
+            label.textContent = localizeUiText("Code");
+            const copy = document.createElement("button");
+            copy.type = "button";
+            copy.className = "assistant-native-subtle";
+            copy.textContent = localizeUiText("Copy code");
+            const text = block.text ?? "";
+            copy.addEventListener("click", () => { void window.equinoxShell?.copyText(text).then(ok => { if (ok)
+                showToast("Code copied."); }).catch(() => { }); });
+            bar.append(label, copy);
+            const pre = document.createElement("pre"), code = document.createElement("code");
+            code.textContent = text;
+            pre.append(code);
+            box.append(bar, pre);
+            nodes.push(box);
+        }
+        else if (block.kind === "list") {
+            const list = document.createElement(block.ordered ? "ol" : "ul");
+            for (const item of block.items ?? []) {
+                const li = document.createElement("li");
+                li.textContent = item;
+                list.append(li);
+            }
+            nodes.push(list);
+        }
+        else if (block.kind === "table") {
+            const scroller = document.createElement("div");
+            scroller.className = "assistant-native-table";
+            scroller.tabIndex = 0;
+            const table = document.createElement("table"), head = document.createElement("thead"), body = document.createElement("tbody");
+            for (const [index, row] of (block.rows ?? []).entries()) {
+                const tr = document.createElement("tr");
+                for (const cell of row) {
+                    const td = document.createElement(index === 0 ? "th" : "td");
+                    td.textContent = cell;
+                    if (index === 0)
+                        td.setAttribute("scope", "col");
+                    tr.append(td);
+                }
+                (index === 0 ? head : body).append(tr);
+            }
+            table.append(head, body);
+            scroller.append(table);
+            nodes.push(scroller);
+        }
+    }
+    if (nodes.length)
+        host.replaceChildren(...nodes);
+    else {
+        host.textContent = item.text;
+        host.classList.add("is-plain");
+    }
+    return true;
+}
+function renderAssistantMessages(snapshot) {
+    const host = $("assistant-native-messages"), feed = $("assistant-native-feed");
+    // A fully identified past complex turn is represented only by an explicit
+    // placeholder at its position. Incomplete history and active interactive
+    // states are not projected at all; those stay in the genuine provider panel.
+    const messages = assistantReadySnapshot(snapshot) ? snapshot.messages : [];
+    const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 100;
+    const old = new Map([...host.children].map(node => [node.dataset.messageId, node]));
+    const want = new Set(messages.map(item => item.id));
+    const user = snapshot?.user?.name ? { name: snapshot.user.name, avatar: snapshot.user.avatar ?? null } : { name: localizeUiText("You"), avatar: null };
+    let index = 0, changed = false;
+    for (const item of messages) {
+        let row = old.get(item.id);
+        if (!row) {
+            row = document.createElement("article");
+            row.className = "assistant-native-message";
+            row.dataset.messageId = item.id;
+            row.dataset.role = item.role;
+            const avatar = document.createElement("span");
+            avatar.className = "assistant-native-avatar";
+            avatar.setAttribute("aria-hidden", "true");
+            const body = document.createElement("div");
+            body.className = "assistant-native-message-body";
+            const name = document.createElement("span");
+            name.className = "assistant-native-message-name";
+            const copy = document.createElement("div");
+            copy.className = "assistant-native-message-copy";
+            body.append(name, copy);
+            row.append(avatar, body);
+            changed = true;
+        }
+        row.dataset.role = item.role;
+        const identity = item.role === "user" ? user : assistantAgentIdentity;
+        const name = row.querySelector(".assistant-native-message-name");
+        const avatar = row.querySelector(".assistant-native-avatar");
+        const copy = row.querySelector(".assistant-native-message-copy");
+        if (name.textContent !== identity.name)
+            name.textContent = identity.name;
+        applyAssistantAvatar(avatar, identity, item.role === "user" ? "U" : "E");
+        if (renderAssistantMessageBlocks(copy, item))
+            changed = true;
+        if (host.children[index] !== row) {
+            host.insertBefore(row, host.children[index] ?? null);
+            changed = true;
+        }
+        ++index;
+    }
+    for (const [id, node] of old)
+        if (!id || !want.has(id)) {
+            node.remove();
+            changed = true;
+        }
+    $("assistant-native-empty").hidden = messages.length > 0;
+    const home = $("assistant-native-home-avatar");
+    home.hidden = window.equinoxShell?.getAssistantHome?.() === "type";
+    applyAssistantAvatar(home, assistantAgentIdentity, "E");
+    setText("assistant-native-welcome", assistantReadySnapshot(snapshot) ? "What can we work on?" : "Connecting to ChatGPT…");
+    const unavailable = !snapshot && (chatLoadState === "offline" || chatLoadState === "failed");
+    setText("assistant-native-empty-note", assistantReadySnapshot(snapshot) ? "Send a message to start your conversation." : unavailable ? "ChatGPT could not be opened. Try reconnecting." : "Connecting to your ChatGPT session.");
+    $("assistant-native-retry").hidden = !unavailable;
+    if (changed && nearBottom && !assistantProviderOpen)
+        feed.scrollTop = feed.scrollHeight;
+}
+function renderAssistantPresentation() {
+    if (!$("assistant-presentation"))
+        return;
+    const value = assistantPresentationSnapshot, snapshot = value?.snapshot;
+    const uncertain = assistantSelectedTab ? assistantUncertain.get(assistantSelectedTab) : undefined;
+    const ready = assistantReadySnapshot(snapshot);
+    $("assistant-native-layout").hidden = assistantProviderOpen;
+    $("assistant-provider-panel").hidden = !assistantProviderOpen;
+    $("assistant-native-title").textContent = snapshot?.title || localizeUiText("New chat");
+    setText("assistant-native-status", !snapshot ? (chatLoadState === "failed" || chatLoadState === "offline" ? "ChatGPT connection unavailable" : "Connecting to ChatGPT…") : snapshot.working ? "Agent is responding…" : ready ? "Connected to ChatGPT" : "ChatGPT features required");
+    renderAssistantSidebar(snapshot);
+    renderAssistantMessages(snapshot);
+    const key = currentAssistantDraftKey();
+    if (key)
+        setAssistantDraftKey(key);
+    const input = $("assistant-native-input");
+    input.disabled = !assistantPresentationActive || !ready || !!assistantNativeAction || !!uncertain || assistantProviderOpen;
+    $("assistant-native-send").hidden = snapshot?.working === true;
+    $("assistant-native-stop").hidden = snapshot?.working !== true;
+    $("assistant-native-send").disabled = input.disabled || !snapshot?.canSend || !input.value.trim();
+    $("assistant-native-stop").disabled = !assistantPresentationActive || !ready || !snapshot?.canStop || !!assistantNativeAction || !!uncertain || assistantProviderOpen;
+    $("assistant-native-new").disabled = !!assistantNativeAction;
+    for (const button of document.querySelectorAll(".assistant-native-interactive button"))
+        button.disabled = !!assistantNativeAction;
+    for (const id of ["assistant-native-history", "assistant-native-features", "assistant-native-attachments", "assistant-native-model"])
+        $(id).disabled = !!assistantNativeAction;
+    if (assistantSelectedTab && assistantPresentationActive)
+        syncAssistantDraftPresence(assistantSelectedTab);
+    const notice = assistantNativeNotice;
+    $("assistant-native-notice").hidden = !notice;
+    setText("assistant-native-notice", notice);
+    const draft = currentAssistantDraft();
+    const reason = assistantProviderReason || (ready ? "The genuine ChatGPT controls for this conversation." : "This conversation contains features that need ChatGPT’s interactive view.");
+    let providerNote = localizeUiText(reason);
+    if (draft)
+        providerNote += " " + localizeUiText("Your Assistant draft is saved separately; copy it into ChatGPT if needed.");
+    $("assistant-provider-note").textContent = providerNote;
+    $("assistant-provider-copy-draft").hidden = !draft;
+    $("assistant-provider-discard-draft").hidden = !draft || !!uncertain;
+    $("assistant-provider-return").disabled = !ready || !!assistantNativeAction || !!uncertain || assistantReturnBusy || assistantReconcileBusy;
+    $("assistant-provider-reconcile").hidden = !uncertain;
+    $("assistant-provider-sent").hidden = uncertain?.kind !== "send";
+    $("assistant-provider-not-sent").hidden = uncertain?.kind !== "send";
+    $("assistant-provider-checked").hidden = !uncertain || uncertain.kind === "send";
+    const reconciliationDisabled = !!assistantNativeAction || assistantReconcileBusy || chatLoadState !== "ready" || !assistantPresentationActive;
+    $("assistant-provider-sent").disabled = reconciliationDisabled;
+    $("assistant-provider-not-sent").disabled = reconciliationDisabled;
+    $("assistant-provider-checked").disabled = reconciliationDisabled;
+    setText("assistant-provider-reconcile-note", uncertain?.kind === "send"
+        ? "Delivery could not be confirmed. Check the genuine conversation before deciding whether the saved message was sent. It will not be retried automatically."
+        : "The last action could not be confirmed. Check the genuine conversation before continuing. It will not be retried automatically.");
+}
+function openAssistantProvider(reason = "The genuine ChatGPT controls for this conversation.") {
+    if (assistantNativeAction)
+        return;
+    saveAssistantDraft();
+    assistantProviderOpen = true;
+    assistantProviderReason = reason;
+    invalidateAssistantPresentation();
+    syncEmbeddedChatLayout();
+}
+function mayAppendProviderDraft(statusId) {
+    // Existing exact provider draft insertion must not silently split or
+    // overwrite a user's first-party text draft.
+    if ((assistantSelectedTab && hasAssistantTabDraft(assistantSelectedTab)) || assistantNativeAction || assistantUncertain.has(assistantSelectedTab ?? "")) {
+        setText(statusId, "Finish your saved Assistant draft before adding context to the ChatGPT composer.");
+        return false;
+    }
+    return true;
+}
+function invalidateAssistantPresentation() {
+    ++assistantPresentationEpoch;
+    assistantPresentationSnapshot = null;
+    setAssistantDraftKey(null);
+    renderAssistantPresentation();
+    scheduleAssistantPresentation(0);
+}
+function observeAssistantTabSelection(value) {
+    const changed = assistantSelectedTab !== value.activeId;
+    if (changed) {
+        saveAssistantDraft();
+        assistantVisibleDraftKey = null;
+        $("assistant-native-input").value = "";
+    }
+    const wanted = new Set(value.tabs.map(tab => tab.id));
+    for (const key of assistantDrafts.keys()) {
+        const [tabId] = JSON.parse(key);
+        if (!wanted.has(tabId))
+            assistantDrafts.delete(key);
+    }
+    for (const tabId of assistantUncertain.keys())
+        if (!wanted.has(tabId))
+            assistantUncertain.delete(tabId);
+    for (const tabId of assistantDraftPresence.keys())
+        if (!wanted.has(tabId))
+            assistantDraftPresence.delete(tabId);
+    if (!changed)
+        return;
+    assistantSelectedTab = value.activeId;
+    lastEmbeddedLayout = "";
+    if (assistantSelectedTab)
+        assistantDraftPresence.delete(assistantSelectedTab);
+    assistantProviderOpen = !!value.activeId && assistantUncertain.has(value.activeId);
+    assistantProviderReason = "";
+    assistantNativeNotice = "";
+    $("assistant-native-search").value = "";
+    $("assistant-native-layout").classList.remove("is-sidebar-open");
+    $("assistant-native-sidebar-toggle").setAttribute("aria-expanded", "false");
+    invalidateAssistantPresentation();
+    syncEmbeddedChatLayout();
+}
+function scheduleAssistantPresentation(delay) {
+    clearTimeout(assistantPresentationTimer);
+    if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction)
+        return;
+    assistantPresentationTimer = setTimeout(() => void pollAssistantPresentation(), delay);
+}
+async function pollAssistantPresentation() {
+    const bridge = window.equinoxShell;
+    if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || !bridge?.assistantPresentation)
+        return;
+    if (assistantReturnBusy) {
+        scheduleAssistantPresentation(150);
+        return;
+    }
+    if (assistantPresentationBusy) {
+        scheduleAssistantPresentation(150);
+        return;
+    }
+    assistantPresentationBusy = true;
+    const revision = assistantPresentationEpoch;
+    let delay = 2_500;
+    try {
+        const result = await bridge.assistantPresentation(true);
+        if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || assistantReturnBusy || revision !== assistantPresentationEpoch)
+            return;
+        if (!result || !result.tabId || !result.snapshot) {
+            assistantPresentationSnapshot = null;
+            delay = 700;
+            return;
+        }
+        if (assistantSelectedTab && assistantSelectedTab !== result.tabId) {
+            delay = 500;
+            return;
+        }
+        assistantSelectedTab = result.tabId;
+        assistantPresentationSnapshot = result;
+        const snap = result.snapshot;
+        if (snap.reason === "action_uncertain" && !assistantUncertain.has(result.tabId)) {
+            assistantUncertain.set(result.tabId, { tabId: result.tabId, key: null, kind: "open" });
+        }
+        if (snap.status === "provider" || assistantUncertain.has(result.tabId)) {
+            assistantProviderOpen = true;
+            if (!assistantProviderReason)
+                assistantProviderReason = "This conversation contains features that need ChatGPT’s interactive view.";
+        }
+        delay = snap.working || snap.status === "loading" ? 500 : assistantProviderOpen ? 1000 : 2500;
+    }
+    catch {
+        if (revision === assistantPresentationEpoch) {
+            assistantPresentationSnapshot = null;
+            delay = 2500;
+        }
+    }
+    finally {
+        assistantPresentationBusy = false;
+        if (assistantPresentationActive && !assistantPresentationDisposed) {
+            if (revision === assistantPresentationEpoch && !assistantNativeAction) {
+                renderAssistantPresentation();
+                syncEmbeddedChatLayout();
+            }
+            scheduleAssistantPresentation(revision === assistantPresentationEpoch ? delay : 0);
+        }
+    }
+}
+function syncAssistantPresentation() {
+    const active = assistantPresentationEligible();
+    if (active === assistantPresentationActive)
+        return;
+    assistantPresentationActive = active;
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    saveAssistantDraft();
+    assistantPresentationSnapshot = null;
+    setAssistantDraftKey(null);
+    if (!active) {
+        void window.equinoxShell?.assistantPresentation?.(false).catch(() => { });
+        renderNativeTurnBudget(null);
+    }
+    else {
+        void window.equinoxShell?.getChatIdentity?.().then(identity => { assistantAgentIdentity = identity; renderAssistantPresentation(); }).catch(() => { });
+        scheduleAssistantPresentation(0);
+    }
+    renderAssistantPresentation();
+}
+function disposeAssistantPresentation() {
+    assistantPresentationDisposed = true;
+    assistantPresentationActive = false;
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    void window.equinoxShell?.assistantPresentation?.(false).catch(() => { });
+    assistantDrafts.clear();
+    assistantUncertain.clear();
+    // A destroyed renderer has no remaining local draft. Clear only the
+    // presence bits owned by this presentation, not any provider composer.
+    for (const tabId of assistantDraftPresence.keys())
+        syncAssistantDraftPresence(tabId);
+    assistantDraftPresence.clear();
+    assistantPresentationSnapshot = null;
+    document.removeEventListener("visibilitychange", syncEmbeddedChatLayout);
+}
+async function actAssistantPresentation(kind, id) {
+    const bridge = window.equinoxShell, value = assistantPresentationSnapshot, snapshot = value?.snapshot;
+    if (!bridge?.assistantPresentationAct || !value || !assistantReadySnapshot(snapshot) || !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantUncertain.has(value.tabId))
+        return;
+    const token = snapshot.token;
+    const key = currentAssistantDraftKey(), text = kind === "send" ? $("assistant-native-input").value : undefined;
+    let action;
+    if (kind === "send") {
+        if (!snapshot.canSend || snapshot.working || !text?.trim() || text.length > 12000)
+            return;
+        action = { kind, token, text };
+    }
+    else if (kind === "stop") {
+        if (!snapshot.canStop)
+            return;
+        action = { kind, token };
+    }
+    else {
+        if (currentAssistantDraft().trim() || !id || !snapshot.conversations.some(item => item.id === id && !item.active))
+            return;
+        action = { kind, token, id };
+    }
+    saveAssistantDraft();
+    const pending = { tabId: value.tabId, key, kind, ...(text !== undefined ? { text } : {}) };
+    assistantNativeAction = pending;
+    assistantNativeNotice = "";
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    renderAssistantPresentation();
+    let outcome = "uncertain";
+    try {
+        const receipt = await bridge.assistantPresentationAct({ tabId: value.tabId, action });
+        if (receipt && (receipt.outcome === "confirmed" || receipt.outcome === "refused"))
+            outcome = receipt.outcome;
+    }
+    catch { /* A lost reply after dispatch is uncertain, never retry it. */ }
+    finally {
+        if (outcome === "confirmed" && kind === "send" && key && assistantDrafts.get(key) === text) {
+            assistantDrafts.delete(key);
+            syncAssistantDraftPresence(value.tabId);
+            if (assistantVisibleDraftKey === key) {
+                $("assistant-native-input").value = "";
+                resizeAssistantInput();
+            }
+        }
+        if (outcome === "uncertain") {
+            assistantUncertain.set(value.tabId, pending);
+            if (assistantSelectedTab === value.tabId) {
+                assistantProviderOpen = true;
+                assistantProviderReason = "Check the genuine conversation before continuing.";
+            }
+        }
+        if (outcome === "refused" && assistantSelectedTab === value.tabId)
+            assistantNativeNotice = "The action was not submitted. Review your conversation and try again.";
+        assistantNativeAction = null;
+        invalidateAssistantPresentation();
+        syncEmbeddedChatLayout();
+    }
+}
+async function reconcileAssistantAction(sent) {
+    const tabId = assistantSelectedTab;
+    const bridge = window.equinoxShell;
+    if (!bridge?.assistantPresentationReconcile || !assistantProviderOpen || !tabId || !assistantPresentationEligible() || assistantNativeAction || assistantReconcileBusy || chatLoadState !== "ready")
+        return;
+    const pending = assistantUncertain.get(tabId);
+    if (!pending || (pending.kind === "send" && sent === null) || (pending.kind !== "send" && sent !== null))
+        return;
+    assistantReconcileBusy = true;
+    renderAssistantPresentation();
+    try {
+        if (!await bridge.assistantPresentationReconcile({ tabId }))
+            return;
+        if (sent === true && pending.key && assistantDrafts.get(pending.key) === pending.text) {
+            assistantDrafts.delete(pending.key);
+            syncAssistantDraftPresence(tabId);
+            if (assistantVisibleDraftKey === pending.key)
+                $("assistant-native-input").value = "";
+        }
+        assistantUncertain.delete(tabId);
+        // Reconciliation is explicit user review. Never replay the original action,
+        // even if they confirm it was not sent.
+        if (assistantSelectedTab === tabId)
+            assistantNativeNotice = sent === false ? "Your unsent draft is saved. Send it only when you are ready." : "";
+    }
+    catch { /* Keep the uncertainty fence if reconciliation itself failed. */ }
+    finally {
+        assistantReconcileBusy = false;
+        invalidateAssistantPresentation();
+    }
+}
+async function returnAssistantProvider() {
+    const bridge = window.equinoxShell, tabId = assistantSelectedTab;
+    if (!bridge?.assistantPresentation || !tabId || !assistantProviderOpen || !assistantPresentationEligible() || assistantReturnBusy || assistantReconcileBusy || assistantNativeAction || assistantUncertain.has(tabId))
+        return;
+    assistantReturnBusy = true;
+    renderAssistantPresentation();
+    const epoch = assistantPresentationEpoch;
+    try {
+        // Re-read the genuine conversation immediately before closing the panel,
+        // rather than relying on a stale interval snapshot while a user edits.
+        const value = await bridge.assistantPresentation(true);
+        if (!value || value.tabId !== tabId || assistantSelectedTab !== tabId || epoch !== assistantPresentationEpoch || !assistantPresentationEligible())
+            return;
+        assistantPresentationSnapshot = value;
+        if (!assistantReadySnapshot(value.snapshot)) {
+            assistantProviderReason = "Finish or close the ChatGPT controls before returning.";
+            return;
+        }
+        assistantProviderOpen = false;
+        assistantProviderReason = "";
+        invalidateAssistantPresentation();
+        syncEmbeddedChatLayout();
+        $("assistant-native-features").focus();
+    }
+    catch { /* Keep the genuine surface accessible if return cannot be confirmed. */ }
+    finally {
+        assistantReturnBusy = false;
+        renderAssistantPresentation();
+    }
+}
+function discardAssistantDraftInProvider() {
+    const tabId = assistantSelectedTab, key = currentAssistantDraftKey();
+    if (!tabId || !key || !assistantProviderOpen || assistantUncertain.has(tabId) || !currentAssistantDraft())
+        return;
+    if (!window.confirm(localizeUiText("Discard this saved Assistant draft?")))
+        return;
+    assistantDrafts.delete(key);
+    if (assistantVisibleDraftKey === key) {
+        $("assistant-native-input").value = "";
+        resizeAssistantInput();
+    }
+    syncAssistantDraftPresence(tabId);
+    renderAssistantPresentation();
+}
+function bindAssistantPresentation() {
+    const input = $("assistant-native-input");
+    const toggle = $("assistant-native-sidebar-toggle"), layout = $("assistant-native-layout");
+    toggle.addEventListener("click", () => {
+        const open = layout.classList.toggle("is-sidebar-open");
+        toggle.setAttribute("aria-expanded", String(open));
+        if (open)
+            $("assistant-native-search").focus();
+    });
+    input.addEventListener("input", () => {
+        assistantNativeNotice = "";
+        saveAssistantDraft();
+        resizeAssistantInput();
+        const snap = assistantPresentationSnapshot?.snapshot;
+        $("assistant-native-send").disabled = input.disabled || !snap?.canSend || !input.value.trim();
+        $("assistant-native-notice").hidden = true;
+        renderAssistantSidebar(snap);
+    });
+    input.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            if (!$("assistant-native-send").disabled && !$("assistant-native-send").hidden)
+                void actAssistantPresentation("send");
+        }
+    });
+    $("assistant-native-form").addEventListener("submit", event => { event.preventDefault(); void actAssistantPresentation("send"); });
+    $("assistant-native-stop").addEventListener("click", () => void actAssistantPresentation("stop"));
+    $("assistant-native-search").addEventListener("input", () => renderAssistantSidebar(assistantPresentationSnapshot?.snapshot));
+    $("assistant-native-new").addEventListener("click", () => $("assistant-tab-new").click());
+    $("assistant-native-retry").addEventListener("click", () => openAssistantProvider("ChatGPT could not be opened. Try reconnecting."));
+    $("assistant-native-history").addEventListener("click", () => openAssistantProvider("Use ChatGPT’s account history, search, and projects here."));
+    $("assistant-native-features").addEventListener("click", () => openAssistantProvider());
+    $("assistant-native-attachments").addEventListener("click", () => openAssistantProvider("Use ChatGPT’s attachments, apps, and tools here."));
+    $("assistant-native-model").addEventListener("click", () => openAssistantProvider("Choose the available model and thinking options in ChatGPT."));
+    $("assistant-provider-copy-draft").addEventListener("click", () => {
+        const draft = currentAssistantDraft();
+        if (draft)
+            void window.equinoxShell?.copyText(draft).then(ok => { if (ok)
+                showToast("Saved draft copied."); }).catch(() => { });
+    });
+    $("assistant-provider-return").addEventListener("click", () => void returnAssistantProvider());
+    $("assistant-provider-discard-draft").addEventListener("click", discardAssistantDraftInProvider);
+    $("assistant-provider-sent").addEventListener("click", () => reconcileAssistantAction(true));
+    $("assistant-provider-not-sent").addEventListener("click", () => reconcileAssistantAction(false));
+    $("assistant-provider-checked").addEventListener("click", () => reconcileAssistantAction(null));
+    renderAssistantPresentation();
 }
 function bindAssistantTabs() {
     const bridge = window.equinoxShell;
@@ -573,6 +1272,7 @@ function bindAssistantTabs() {
             return;
         if (!snapshot || !Array.isArray(snapshot.tabs))
             return;
+        observeAssistantTabSelection(snapshot);
         const existing = new Map([...host.children].map(child => [child.dataset.tabId, child]));
         const wanted = new Set(snapshot.tabs.map(tab => tab.id));
         for (const [id, child] of existing)
@@ -630,7 +1330,11 @@ function bindAssistantTabs() {
         add.setAttribute("aria-label", add.title);
     }
     async function action(action, id) {
-        if (pending)
+        if (pending || assistantNativeAction)
+            return;
+        if (action === "close" && id && hasAssistantTabDraft(id) && !window.confirm(localizeUiText("Close this tab and discard its saved draft?")))
+            return;
+        if (action === "close" && id && assistantUncertain.has(id) && !window.confirm(localizeUiText("This tab has an unconfirmed action. Close it without verifying?")))
             return;
         pending = true;
         try {
@@ -652,11 +1356,13 @@ function bindEmbeddedChatLayout() {
     const unsubscribeStatus = window.equinoxShell?.onEmbeddedChatStatus(value => {
         chatStatusRevision += 1;
         renderChatLoadState(value);
+        renderAssistantPresentation();
     });
     const unsubscribeBudget = window.equinoxShell?.onNativeTurnBudget(renderNativeTurnBudget);
     const unsubscribeTaskIdentity = window.equinoxShell?.onAssistantConversationChanged(() => {
         invalidateAssistantTaskPanel();
         closeAssistantDraftPanel();
+        invalidateAssistantPresentation();
     });
     $("chat-provider-retry").addEventListener("click", () => {
         if (lastEmbeddedLayout)
@@ -673,6 +1379,9 @@ function bindEmbeddedChatLayout() {
         visibility.observe(dialog, { attributes: true, attributeFilter: ["open"] });
     window.addEventListener("resize", syncEmbeddedChatLayout);
     window.addEventListener("scroll", syncEmbeddedChatLayout, { passive: true });
+    document.addEventListener("visibilitychange", syncEmbeddedChatLayout);
+    bindAssistantPresentation();
+    syncEmbeddedChatLayout();
     window.addEventListener("pagehide", () => {
         observer.disconnect();
         visibility.disconnect();
@@ -680,6 +1389,7 @@ function bindEmbeddedChatLayout() {
         unsubscribeBudget?.();
         unsubscribeTaskIdentity?.();
         renderNativeTurnBudget(null);
+        disposeAssistantPresentation();
     }, { once: true });
 }
 let lastLocalSection = "dashboard";
@@ -5040,6 +5750,8 @@ async function appendAssistantDraft() {
     const bridge = window.equinoxShell;
     if (!bridge || !assistantDraftSelection || $("assistant-draft-add").disabled)
         return;
+    if (!mayAppendProviderDraft("assistant-draft-status"))
+        return;
     const revision = assistantDraftRevision;
     const request = { id: assistantDraftSelection.id, skillId: $("assistant-draft-skill").value || null, includeProject: $("assistant-draft-project").checked };
     assistantDraftPending = true;
@@ -5050,6 +5762,7 @@ async function appendAssistantDraft() {
             throw new Error(assistantDraftUnconfirmed);
         if (revision === assistantDraftRevision) {
             closeAssistantDraftPanel();
+            openAssistantProvider("Context added to the ChatGPT draft. Review it before sending.");
             showToast("Context added to draft. Review before sending.");
         }
     }
@@ -5188,6 +5901,8 @@ async function findBrainReview(event) {
 async function appendBrainReview() {
     if (brainReviewBusy || !brainReviewId)
         return;
+    if (!mayAppendProviderDraft("brain-review-status"))
+        return;
     const records = [...$("brain-review-records").querySelectorAll('input:checked')].map(input => input.value);
     if (!records.length)
         return;
@@ -5203,6 +5918,7 @@ async function appendBrainReview() {
         await window.equinoxShell.appendBrainReview({ id, records });
         if (revision === brainReviewRevision) {
             closeBrainReview();
+            openAssistantProvider("Context added to the ChatGPT draft. Review it before sending.");
             showToast("Memory added to draft. Review before sending.");
         }
     }
@@ -7072,6 +7788,8 @@ function bindEvents() {
     }
     const settingsDialog = $("settings-dialog");
     function renderChatIdentity(identity) {
+        assistantAgentIdentity = identity;
+        renderAssistantPresentation();
         $("chat-agent-name").value = identity.name;
         const preview = $("chat-agent-preview");
         preview.textContent = identity.avatar ? "" : (identity.name.trim()[0] || "A").toUpperCase();
@@ -7154,6 +7872,7 @@ function bindEvents() {
                 control.disabled = true;
             try {
                 renderAssistantHome(await shell.setAssistantHome(value));
+                renderAssistantPresentation();
             }
             catch (error) {
                 renderAssistantHome(shell.getAssistantHome());
@@ -7182,6 +7901,7 @@ function bindEvents() {
             settingsDialog.close();
     });
     $("chat-microphone-button").addEventListener("click", async () => {
+        openAssistantProvider("Use ChatGPT’s voice controls here.");
         try {
             await window.equinoxShell?.requestEmbeddedChatMicrophone();
         }
