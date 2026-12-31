@@ -1375,14 +1375,14 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
     // Shared with continuation/Brain insertions but independent of all other tabs.
     assistantHumanActionId = id;
     try {
-        const result = await view.workerContinuity.withProviderMutation(async () => {
+        return await view.workerContinuity.withProviderMutation(async () => {
             if (!compatible())
                 return refuse("selection_changed");
-            return view.assistantProvider.act(action, compatible).catch(() => ({ outcome: "uncertain", reason: "provider_unavailable" }));
+            const result = await view.assistantProvider.act(action, compatible).catch(() => ({ outcome: "uncertain", reason: "provider_unavailable" }));
+            if (result.outcome === "uncertain" && assistantTabs.get(tab.id) === tab)
+                tab.actionUncertain = true;
+            return result;
         }, refuse("composer_busy"));
-        if (result.outcome === "uncertain" && assistantTabs.get(tab.id) === tab)
-            tab.actionUncertain = true;
-        return result;
     }
     finally {
         if (assistantHumanActionId === id)
