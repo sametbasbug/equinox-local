@@ -123,6 +123,46 @@ function pageSettings(input) {
             return null;
         }
     };
+    // Category navigation is already owned by the uniquely verified settings
+    // cluster. Unlike a preference mutation, its control may have an
+    // interactive wrapper or a SPA-only anchor. Keep the established single
+    // semantic click unless a canonical direct destination is proven. Fence
+    // external/download links and form submission at observation and dispatch.
+    const safeCategoryClick = (node) => {
+        if (!(node instanceof HTMLButtonElement || node instanceof HTMLAnchorElement && node.hasAttribute("href") ||
+            node.matches('div[role="button"],span[role="button"],li[role="button"]')))
+            return false;
+        if (node.closest('input,select,textarea,label,summary,area,form,[form]') ||
+            node.querySelector('input,select,textarea,label,summary,area,form,[form]'))
+            return false;
+        if (node.closest('[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]') ||
+            node.querySelector('[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))
+            return false;
+        if (node instanceof HTMLButtonElement && node.form && node.type !== "button" || node.closest("form") && !(node instanceof HTMLButtonElement && node.type === "button"))
+            return false;
+        const anchors = new Set(Array.from(node.querySelectorAll('a[href]')));
+        const ancestor = node.closest('a[href]');
+        if (ancestor instanceof HTMLAnchorElement)
+            anchors.add(ancestor);
+        if (node instanceof HTMLAnchorElement)
+            anchors.add(node);
+        if (anchors.size > 8)
+            return false;
+        for (const anchor of anchors) {
+            if (!anchor.hasAttribute("href") || anchor.hasAttribute("download") || anchor.target && anchor.target !== "_self")
+                return false;
+            try {
+                const u = new URL(anchor.href);
+                if (u.origin !== "https://chatgpt.com" || u.username || u.password ||
+                    !/^\/settings(?:\/[a-z0-9-]+)?\/?$/u.test(u.pathname))
+                    return false;
+            }
+            catch {
+                return false;
+            }
+        }
+        return true;
+    };
     const headings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => categoryIndex(display(n)) >= 0);
     if (!popup && headings.length === 0) {
         // Some routes do not expose a recognized section H1. Do not read their
@@ -149,7 +189,7 @@ function pageSettings(input) {
         if (!currentCategory)
             return waiting("section-heading-unverified");
         const fallbackRows = cluster.unique.map(node => {
-            const name = label(node), idx = categoryIndex(name), destination = categoryDestination(node), safe = node instanceof HTMLAnchorElement ? Boolean(destination) : localAction(node);
+            const name = label(node), idx = categoryIndex(name), destination = categoryDestination(node), safe = safeCategoryClick(node);
             return { node, action: "navigate", value: categories[idx][0], ...(destination ? { destination } : {}), item: { id: `category:${idx}`, label: name, selected: idx === currentIndex,
                     disabled: node.hasAttribute("disabled") || node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled") || !safe, kind: "submenu" } };
         });
@@ -177,14 +217,14 @@ function pageSettings(input) {
             return refuse("category-target-unavailable");
         if (row.value === currentCategory)
             return { status: "dispatched", action: "navigate", category: currentCategory, ...(row.destination ? { destination: row.destination } : {}) };
-        if (node instanceof HTMLAnchorElement) {
-            if (!row.destination || categoryDestination(node) !== row.destination)
+        if (!safeCategoryClick(node))
+            return refuse("category-target-unavailable");
+        if (row.destination) {
+            if (categoryDestination(node) !== row.destination)
                 return refuse("category-destination-changed");
             location.assign(row.destination);
             return { status: "dispatched", action: "navigate", category: row.value, destination: row.destination };
         }
-        if (!localAction(node))
-            return refuse("category-target-unavailable");
         node.click();
         return { status: "dispatched", action: "navigate", category: row.value };
     }
@@ -326,6 +366,17 @@ function pageSettings(input) {
         }
         return "";
     };
+    const voicePreferencePopup = (node, name) => {
+        if (category !== "Voice")
+            return true;
+        if (!/^(?:Voice|Voice selection|Language|Intelligence|Ses|Ses seçimi)$/iu.test(name))
+            return false;
+        const kind = node.getAttribute("aria-haspopup"), value = controlValue(node, name);
+        // Only proven preference list/menu triggers, never anonymous dialog,
+        // start/play/preview controls or a direct voice action.
+        const ordinary = /^(?:Language|Intelligence)$/iu.test(name);
+        return (ordinary || kind === "listbox" || kind === "menu" || node.getAttribute("role") === "combobox" && (!kind || kind === "listbox")) && Boolean(value) && safeVoiceOption(value);
+    };
     const rawControlSelector = controlSelector + ',button,[role="button"],a[href][aria-haspopup]';
     const controlsIn = (scope) => {
         const all = scope.querySelectorAll(rawControlSelector);
@@ -391,7 +442,7 @@ function pageSettings(input) {
     // arbitrary button content to diagnose the unavailable editor.
     const textStructureDiagnostic = () => {
         if (category !== "Personalization" || route !== "https://chatgpt.com/settings/personalization" || popup)
-            return "";
+            return { detail: "", evidence: false };
         const clamp = (n) => Math.min(n, 99);
         const count = (selector, scope = document) => {
             const all = Array.from(scope.querySelectorAll(selector)).filter(outsideNav);
@@ -401,12 +452,12 @@ function pageSettings(input) {
         const editor = '[role="textbox"],[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]';
         const triggers = Array.from(document.querySelectorAll('button,[role="button"]')).filter(n => outsideNav(n) && visible(n));
         if (triggers.length > 350)
-            return "; structure=over-budget";
+            return { detail: "; structure=over-budget", evidence: false };
         // XPath returns only exact matching static label elements; no account
         // instruction or preview string is projected into this diagnostic.
         const result = document.evaluate(".//*[not(*) and normalize-space(text())='Custom Instructions']", document.body, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
         if (result.snapshotLength > 40)
-            return "; structure=over-budget";
+            return { detail: "; structure=over-budget", evidence: false };
         const labels = [];
         for (let i = 0; i < result.snapshotLength; i++) {
             const n = result.snapshotItem(i);
@@ -431,7 +482,7 @@ function pageSettings(input) {
                 if (buttons.length > 1)
                     break;
             }
-        return `; structure: native=${count(native)}; scoped=${region ? count(native, region) : "0/0"}; alt=${count(editor)}; labels=${clamp(labels.length)}; scoped-labels=${clamp(labels.filter(n => region?.contains(n)).length)}; triggers=${clamp(exactTrigger.length)}; dialog=${clamp(dialogTrigger.length)}; closed=${clamp(closedTriggers.length)}; row=${clamp(rowButtons.size)}`;
+        return { detail: `; structure: native=${count(native)}; scoped=${region ? count(native, region) : "0/0"}; alt=${count(editor)}; labels=${clamp(labels.length)}; scoped-labels=${clamp(labels.filter(n => region?.contains(n)).length)}; triggers=${clamp(exactTrigger.length)}; dialog=${clamp(dialogTrigger.length)}; closed=${clamp(closedTriggers.length)}; row=${clamp(rowButtons.size)}`, evidence: labels.length > 0 || exactTrigger.length > 0 };
     };
     const textEvidence = () => {
         if (category !== "Personalization" || popup || route !== "https://chatgpt.com/settings/personalization" || !region ||
@@ -480,6 +531,84 @@ function pageSettings(input) {
         textDiagnostic += `; clean=${disabled(save) ? 1 : 0}`;
         return { field, form, save };
     };
+    // Connected-app structure diagnostics only. Prior QA confirmed a real
+    // Plugins directory and per-app settings, not its list/permission DOM.
+    // The existing connector-refresh module independently admits the exact
+    // development-app settings URL family. Count only bounded visible
+    // semantic rows attached to an exact catalog label, never serialize
+    // app names, IDs, permission values, links, or arbitrary account text.
+    function pluginCatalogDiagnostics() {
+        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0 };
+        const diagnostic = () => `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}`;
+        if (category !== "Plugins" || popup || !region || !region.contains(heading) || !visible(heading))
+            return diagnostic();
+        counts.region = 1;
+        const catalogLabel = (value) => /^(?:Connected apps|Installed apps|Connected plugins|Bağlı uygulamalar|Yüklü uygulamalar|Bağlı eklentiler)$/u.test(value);
+        const permissionLabel = (value) => /^(?:Permission|Permissions|İzin|İzinler)$/u.test(value);
+        const containers = shown(region, 'ul,ol,[role="list"],table,[role="table"]').filter(outsideNav);
+        counts.lists = Math.min(containers.length, 99);
+        if (containers.length > 60) {
+            counts.ambiguous = 1;
+            return diagnostic();
+        }
+        const labelled = containers.filter(container => {
+            const ids = (container.getAttribute("aria-labelledby") || "").split(/\s+/u).filter(Boolean);
+            if (ids.length !== 1)
+                return false;
+            const matches = document.querySelectorAll('#' + CSS.escape(ids[0])), label = matches.length === 1 ? matches[0] : null;
+            return Boolean(label && region.contains(label) && outsideNav(label) && visible(label) && catalogLabel(display(label)));
+        });
+        counts.labelled = labelled.length;
+        if (labelled.length !== 1) {
+            counts.ambiguous = labelled.length > 1 ? 1 : 0;
+            return diagnostic();
+        }
+        const container = labelled[0];
+        const rowSelector = container.matches('table,[role="table"]') ? 'tr,[role="row"]' : 'li,[role="listitem"]';
+        const rows = shown(container, rowSelector).filter(row => outsideNav(row) && row.closest('ul,ol,[role="list"],table,[role="table"]') === container &&
+            !row.parentElement?.closest(rowSelector) && !row.matches('tr:has(th),[role="row"]:has([role="columnheader"])'));
+        counts.rows = Math.min(rows.length, 99);
+        if (rows.length > 80) {
+            counts.ambiguous = 1;
+            return diagnostic();
+        }
+        const linksFor = (row) => shown(row, 'a[href]').filter(link => {
+            if (!(link instanceof HTMLAnchorElement) || link.hasAttribute("download") || link.target && link.target !== "_self")
+                return false;
+            try {
+                const u = new URL(link.href);
+                return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash &&
+                    /^\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(u.pathname);
+            }
+            catch {
+                return false;
+            }
+        });
+        const seenLinks = new Set();
+        for (const row of rows) {
+            const links = linksFor(row);
+            if (links.length !== 1) {
+                if (links.length > 1)
+                    counts.ambiguous = 1;
+                continue;
+            }
+            const href = links[0].href;
+            if (seenLinks.has(href)) {
+                counts.ambiguous = 1;
+                continue;
+            }
+            seenLinks.add(href);
+            counts.linked++;
+            // Only the presence of an exact field label on the same semantic row
+            // is counted; connection status/permission choices are not inferred.
+            const labels = shown(row, 'dt,label,[data-setting-label]').filter(node => outsideNav(node) && permissionLabel(display(node)));
+            if (labels.length === 1)
+                counts.permissionLabels++;
+            else if (labels.length > 1)
+                counts.ambiguous = 1;
+        }
+        return diagnostic();
+    }
     const languageField = (name) => (category === "General" || category === "Voice") && /^(?:App language|Language|Display language|Spoken language|Uygulama dili|Dil|Görüntüleme dili|Konuşma dili)$/iu.test(name);
     const stripLanguageDirection = (value) => {
         // Direction isolates and embeddings are ordinary wrappers around
@@ -619,10 +748,13 @@ function pageSettings(input) {
         if (languageField(field)) {
             // When rendered language labels have directional wrappers, recover
             // the actual text, not a guessed language catalog or hidden value.
-            const fallback = !normalize(rawVisible) ? renderedLanguageEvidence(node) : null;
-            const actual = languageName(rawVisible) || fallback?.name || "";
-            const rejectedLanguage = () => ({ ...rejected(), ...(fallback ? { rendered: fallback.stats } : {}) });
-            if (!actual)
+            // Even ordinary innerText may describe a clipped offscreen option.
+            // Require actual positive rendered text evidence at admission and
+            // again after focus; scroll discovery alone supplies no click right.
+            const fallback = renderedLanguageEvidence(node), ordinary = languageName(rawVisible);
+            const actual = fallback.name;
+            const rejectedLanguage = () => ({ ...rejected(), rendered: fallback.stats });
+            if (!actual || normalize(rawVisible) && ordinary !== actual)
                 return rejectedLanguage();
             if (rawAria) {
                 const accessible = languageName(rawAria);
@@ -634,7 +766,7 @@ function pageSettings(input) {
             const title = node.getAttribute("title");
             if (title !== null && languageName(title) !== actual)
                 return rejectedLanguage();
-            return { name: actual, ...(fallback ? { rendered: fallback.stats } : {}) };
+            return { name: actual, rendered: fallback.stats };
         }
         if (category === "Personalization") {
             const base = /^(?:Base style and tone|Style and tone)$/iu.test(field);
@@ -731,8 +863,162 @@ function pageSettings(input) {
         }
         return checked === "true" || checked === "false" ? { node, value: checked === "true" } : null;
     };
+    // Archived chats are user-owned records, not generic setting controls.
+    // The provider's established UI groups rows (including No project) with
+    // separate Unarchive/Delete buttons. Delete is never admitted here.
+    const archiveRestoreLabel = /^(?:Unarchive|Unarchive chat|Arşivden çıkar|Arşivden kaldır)$/iu;
+    const archiveDeleteLabel = /^(?:Delete|Delete chat|Sil|Sohbeti sil)$/iu;
+    const archiveRoute = "https://chatgpt.com/settings/archived-chats";
+    const archiveDestination = (node) => {
+        try {
+            const url = new URL(node.href);
+            return url.origin === "https://chatgpt.com" && !url.username && !url.password &&
+                /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(url.pathname) ? url.origin + url.pathname.replace(/\/$/u, "") : null;
+        }
+        catch {
+            return null;
+        }
+    };
+    const archiveEvidence = () => {
+        if (category !== "Archived chats" || popup || route !== archiveRoute || canonicalSettingsAction(location.href) !== route || !region || !region.isConnected ||
+            !heading.isConnected || !region.contains(heading) || !visible(heading) || livePopups().length || Date.now() >= input.expiresAt)
+            return null;
+        const currentHeadings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(node => categoryIndex(display(node)) >= 0);
+        if (currentHeadings.length !== 1 || currentHeadings[0] !== heading)
+            return null;
+        const allButtons = region.querySelectorAll('button,[role="button"]');
+        if (allButtons.length > 400)
+            return null;
+        const actions = Array.from(allButtons).filter(node => node instanceof HTMLButtonElement && visible(node) && outsideNav(node));
+        const restoreButtons = actions.filter(node => archiveRestoreLabel.test(label(node))), deleteButtons = actions.filter(node => archiveDeleteLabel.test(label(node)));
+        const semanticRow = (node) => node.matches('tr,[role="row"],li,[role="listitem"],[data-sidebar-archive-chatgpt-id]');
+        const safeArchiveButton = (node) => visible(node) && !disabled(node) && !node.matches(":disabled") && localAction(node) &&
+            !node.form && !["submit", "reset"].includes((node.getAttribute("type") ?? "").toLowerCase()) && !node.hasAttribute("aria-haspopup") && !node.hasAttribute("aria-expanded") && node.getAttribute("aria-busy") !== "true";
+        const readTitle = (row) => {
+            const links = shown(row, 'a[href]').filter((node) => node instanceof HTMLAnchorElement && !node.hasAttribute("download") &&
+                (!node.target || node.target === "_self") && Boolean(archiveDestination(node)) && Boolean(display(node)));
+            if (links.length > 1)
+                return null;
+            const link = links[0];
+            if (link) {
+                const title = display(link), destination = archiveDestination(link);
+                if (!title || !destination)
+                    return null;
+                const marker = row.getAttribute("data-sidebar-archive-chatgpt-id");
+                if (marker !== null && destination.split("/").at(-1) !== marker)
+                    return null;
+                return { title, link, destination, hrefIdentity: link.href };
+            }
+            // Explicit title/row-header markup can be displayed read-only. It
+            // cannot authorize restoring a chat without its exact conversation link.
+            const titles = shown(row, '[data-conversation-title],[data-thread-title-trigger],[role="rowheader"],th[scope="row"]')
+                .filter(node => !archiveRestoreLabel.test(display(node)) && !archiveDeleteLabel.test(display(node)) && Boolean(display(node)));
+            const unique = titles.filter(node => !titles.some(other => other !== node && node.contains(other)));
+            return unique.length === 1 ? { title: display(unique[0]) } : null;
+        };
+        const groupOf = (row) => {
+            for (let parent = row.parentElement, depth = 0; parent && parent !== region && depth < 8; parent = parent.parentElement, depth++) {
+                const headings = shown(parent, 'h2,h3,[role="heading"]').filter(node => node !== heading && !row.contains(node));
+                if (headings.length === 1) {
+                    const name = display(headings[0]);
+                    if (/^(?:No project|Proje yok)$/iu.test(name))
+                        return name;
+                    if (name && parent.matches('section,[role="group"],[aria-labelledby]'))
+                        return name;
+                }
+                if (headings.length > 1)
+                    break;
+            }
+            return undefined;
+        };
+        const result = [];
+        let unsupported = 0;
+        for (const button of restoreButtons.slice(0, 50)) {
+            let row = null, deleteButton, titleProof = null;
+            for (let candidate = button.parentElement, depth = 0; candidate && candidate !== region && depth < 8; candidate = candidate.parentElement, depth++) {
+                if (!visible(candidate) || !outsideNav(candidate) || candidate.contains(heading) || candidate.contains(navRoot))
+                    break;
+                const restores = restoreButtons.filter(node => candidate.contains(node)), deletes = deleteButtons.filter(node => candidate.contains(node));
+                if (restores.length > 1 || deletes.length > 1)
+                    break;
+                if (restores.length !== 1 || restores[0] !== button || deletes.length !== 1)
+                    continue;
+                const proof = readTitle(candidate);
+                if (!proof)
+                    continue;
+                // A genuine semantic row or an exact pair plus unique conversation
+                // link is positive row ownership. No arbitrary surrounding panel.
+                if (!semanticRow(candidate) && !proof.link)
+                    continue;
+                row = candidate;
+                deleteButton = deletes[0];
+                titleProof = proof;
+                break;
+            }
+            if (!row || !deleteButton || !titleProof || result.some(item => item.node === row || item.button === button || item.deleteButton === deleteButton)) {
+                unsupported++;
+                continue;
+            }
+            const group = groupOf(row);
+            const rowActions = actions.filter(node => row.contains(node));
+            const mutable = Boolean(titleProof.link && titleProof.destination && semanticRow(row) && rowActions.length === 2 && safeArchiveButton(button) &&
+                // The permanent Delete button positively identifies the row pair but
+                // receives no dispatch path.
+                rowActions.includes(deleteButton) && !row.querySelector('input,textarea,select,form,[contenteditable="true"],[aria-busy="true"]'));
+            result.push({ node: row, button, deleteButton, ...titleProof, ...(group ? { group } : {}), mutable });
+        }
+        for (const row of result) {
+            if (result.some(other => other !== row && (other.node.contains(row.node) || row.node.contains(other.node) || Boolean(row.destination && other.destination === row.destination) ||
+                other.title === row.title && other.group === row.group)))
+                row.mutable = false;
+        }
+        const textCandidates = region.querySelectorAll('p,span,[role="status"],[role="alert"]');
+        if (textCandidates.length > 2400)
+            return null;
+        const visibleTexts = Array.from(textCandidates).filter(node => visible(node) && outsideNav(node)).map(display);
+        const empty = visibleTexts.some(text => /^(?:No archived chats|You have no archived chats|Arşivlenmiş sohbet yok|Arşivlenmiş sohbetiniz yok)$/iu.test(text));
+        const cloudWarning = visibleTexts.some(text => /^(?:Couldn't load cloud chats|Could not load cloud chats|Bulut sohbetleri yüklenemedi)$/iu.test(text));
+        const virtual = Array.from(region.querySelectorAll('[aria-rowcount],[data-virtualized],[data-virtualized-list],[data-testid*="virtualized"]')).some(node => node.hasAttribute("aria-rowcount") ? (!/^\d+$/u.test(node.getAttribute("aria-rowcount") ?? "") || Number(node.getAttribute("aria-rowcount")) > result.length) : true);
+        const busy = region.matches('[aria-busy="true"]') || Boolean(region.querySelector('[aria-busy="true"],[role="progressbar"],[data-testid*="loading"]'));
+        const settled = !busy && !virtual && restoreButtons.length === result.length && deleteButtons.length === result.length && unsupported === 0 && restoreButtons.length <= 50;
+        return { rows: result, empty, cloudWarning, settled, partial: !settled || cloudWarning, region,
+            diagnostic: `archive-rows:r${Math.min(restoreButtons.length, 99)}-d${Math.min(deleteButtons.length, 99)}-a${result.length}-u${Math.min(unsupported, 99)}-b${busy ? 1 : 0}-v${virtual ? 1 : 0}-c${cloudWarning ? 1 : 0}` };
+    };
+    const sameArchiveRow = (a, b) => a.node === b.node && a.button === b.button && a.deleteButton === b.deleteButton &&
+        a.link === b.link && a.destination === b.destination && a.hrefIdentity === b.hrefIdentity && a.title === b.title && a.group === b.group;
+    const languageDisabled = (node, field) => {
+        if (!languageField(field))
+            return disabled(node);
+        if (node.getAttribute("aria-disabled") === "true" || node.hasAttribute("disabled") || node.matches(":disabled") ||
+            node.parentElement?.closest('[aria-disabled="true"],[disabled],[data-disabled]') || getComputedStyle(node).pointerEvents === "none")
+            return true;
+        const data = node.getAttribute("data-disabled");
+        return data !== null && !(data === "false" && node.getAttribute("aria-disabled") === "false");
+    };
+    const languageViewport = (popup, field) => {
+        if (!languageField(field))
+            return null;
+        const options = shown(popup, '[role="option"],[role="menuitemradio"],[role="radio"],[role="menuitem"]');
+        if (options.length < 2 || options.length > 350)
+            return null;
+        const ancestors = [];
+        for (let node = options[0].parentElement; node && popup.contains(node); node = node.parentElement) {
+            if (node instanceof HTMLElement && options.every(option => node.contains(option)) && visible(node) &&
+                /^(?:auto|scroll)$/u.test(getComputedStyle(node).overflowY) && node.clientHeight >= 32 && node.scrollHeight - node.clientHeight >= 8)
+                ancestors.push(node);
+            if (node === popup)
+                break;
+        }
+        // Never guess among nested competing scroll regions.
+        if (ancestors.length !== 1)
+            return null;
+        const node = ancestors[0], max = Math.max(0, node.scrollHeight - node.clientHeight), top = node.scrollTop, step = Math.max(24, Math.floor(node.clientHeight * .78));
+        if (!Number.isFinite(top) || top < 0 || top > max + 2)
+            return null;
+        return { node, max, top, previous: Math.max(0, Math.round(top - step)), next: Math.min(max, Math.round(top + step)) };
+    };
     const rows = [];
-    let title = "Settings", partial = false, popupPage = null, popupDiagnostic = popupOwnerDiagnostic;
+    let title = "Settings", partial = false, popupPage = null, popupScroll, popupDiagnostic = popupOwnerDiagnostic;
     const appendCategories = () => {
         for (const node of uniqueCategories) {
             const name = label(node);
@@ -740,7 +1026,7 @@ function pageSettings(input) {
             if (idx < 0)
                 continue;
             const anchor = node instanceof HTMLAnchorElement, destination = anchor ? categoryDestination(node) : null;
-            const safeNavigation = anchor ? Boolean(destination) : localAction(node);
+            const safeNavigation = safeCategoryClick(node);
             rows.push({ node, action: "navigate", value: categories[idx][0], ...(destination ? { destination } : {}), item: { id: `category:${idx}`, label: name, selected: idx === sectionIndex, disabled: disabled(node) || !safeNavigation, kind: "submenu" } });
         }
     };
@@ -763,6 +1049,7 @@ function pageSettings(input) {
         let generic = 0, standard = 0, skipped = 0, nested = 0, actionRejected = 0, leafRejected = 0, labelRejected = 0, stateRejected = 0, optionRole = 0, radioRole = 0, checkRole = 0, unsafeLink = 0, unsafeForm = 0, unsafeChild = 0, unsafeAncestor = 0;
         const rejectionCounts = { empty: 0, length: 0, direction: 0, control: 0, private: 0, unsafe: 0 };
         const renderedCounts = { tested: 0, admitted: 0, tagOption: 0, child: 0, range: 0, pseudo: 0, title: 0, lang: 0 };
+        const disabledCounts = { ariaTrue: 0, ariaFalse: 0, native: 0, dataEmpty: 0, dataTrue: 0, dataFalse: 0, dataOther: 0, pointer: 0, ancestor: 0, ambiguous: 0 };
         const currentValue = controlValue(drop.node, drop.label);
         if (candidates.length <= 350)
             for (const node of candidates) {
@@ -822,19 +1109,44 @@ function pageSettings(input) {
                     skipped++;
                     continue;
                 }
-                admitted.push({ node, name, ...(presentation.detail ? { detail: presentation.detail } : {}), generic: extra, check, selected, disabled: disabled(node) });
+                const ariaDisabled = node.getAttribute("aria-disabled"), dataDisabled = node.getAttribute("data-disabled");
+                if (ariaDisabled === "true")
+                    disabledCounts.ariaTrue++;
+                if (ariaDisabled === "false")
+                    disabledCounts.ariaFalse++;
+                if (node.hasAttribute("disabled") || node.matches(":disabled"))
+                    disabledCounts.native++;
+                if (dataDisabled === "")
+                    disabledCounts.dataEmpty++;
+                else if (dataDisabled === "true")
+                    disabledCounts.dataTrue++;
+                else if (dataDisabled === "false")
+                    disabledCounts.dataFalse++;
+                else if (dataDisabled !== null)
+                    disabledCounts.dataOther++;
+                if (getComputedStyle(node).pointerEvents === "none")
+                    disabledCounts.pointer++;
+                if (node.parentElement?.closest('[aria-disabled="true"],[disabled],[data-disabled]'))
+                    disabledCounts.ancestor++;
+                admitted.push({ node, name, ...(presentation.detail ? { detail: presentation.detail } : {}), generic: extra, check, selected, disabled: languageDisabled(node, drop.label) });
             }
         const limit = 160, pageSize = 80, available = admitted.slice(0, limit);
         const maxPage = Math.max(0, Math.ceil(available.length / pageSize) - 1);
         drop.page = Math.min(drop.page, maxPage);
         popupPage = drop.page;
         const start = drop.page * pageSize, end = Math.min(start + pageSize, available.length);
+        disabledCounts.ambiguous = available.filter(x => admitted.filter(y => equal(x.name, y.name)).length !== 1).length;
         const enabled = available.filter(x => !x.disabled && admitted.filter(y => equal(x.name, y.name)).length === 1).length;
-        popupDiagnostic = `popup-options: raw=${Math.min(candidates.length, 999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};labelReasons=${Object.values(rejectionCounts).join("/")};rendered=${Object.values(renderedCounts).map(x => Math.min(x, 9999)).join("/")};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page + 1}/${maxPage + 1}`;
+        const viewport = languageViewport(popup, drop.label);
+        if (viewport)
+            popupScroll = viewport.top;
+        popupDiagnostic = `popup-options: raw=${Math.min(candidates.length, 999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};labelReasons=${Object.values(rejectionCounts).join("/")};rendered=${Object.values(renderedCounts).map(x => Math.min(x, 9999)).join("/")};disabled=${Object.values(disabledCounts).join("/")};scroll=${viewport ? 1 : 0};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page + 1}/${maxPage + 1}`;
         partial = skipped > 0 || candidates.length > 350 || admitted.length > limit || enabled === 0;
         if (currentValue && safeChoice(currentValue) && !admitted.some(x => x.selected || equal(x.name, currentValue)) && !(popup.getAttribute("aria-multiselectable") === "true" || admitted.some(x => x.check))) {
             rows.push({ node: null, action: "unavailable", item: { id: "current-value", label: currentValue, detail: "Current setting", selected: true, disabled: true, kind: "choice" } });
         }
+        if (viewport && viewport.top >= 2)
+            rows.push({ node: viewport.node, action: "scroll-page", value: String(viewport.previous), item: { id: "scroll:previous", label: "Scroll up", kind: "submenu" } });
         if (drop.page > 0)
             rows.push({ node: drop.node, action: "page", value: String(drop.page - 1), item: { id: "page:previous", label: "Previous options", kind: "submenu" } });
         for (let i = start; i < end; i++) {
@@ -844,6 +1156,8 @@ function pageSettings(input) {
                 partial = true;
             rows.push({ node: option.node, action: option.check ? "check-option" : "option", value: option.check ? String(!option.selected) : option.name, item: { id: `option:${i}`, label: option.name, ...(option.detail ? { detail: option.detail } : {}), selected: option.selected, disabled: option.disabled || ambiguous, kind: "choice", ...(option.check ? { control: "switch" } : {}) } });
         }
+        if (viewport && viewport.max - viewport.top >= 2)
+            rows.push({ node: viewport.node, action: "scroll-page", value: String(viewport.next), item: { id: "scroll:next", label: "Scroll down", kind: "submenu" } });
         if (drop.page < maxPage)
             rows.push({ node: drop.node, action: "page", value: String(drop.page + 1), item: { id: "page:next", label: "More options", kind: "submenu" } });
         if (enabled === 0)
@@ -893,6 +1207,16 @@ function pageSettings(input) {
                             partial = true;
                             continue;
                         }
+                        if (category === "Voice") {
+                            const checked = node instanceof HTMLInputElement && node.type === "checkbox" && !node.indeterminate ? String(node.checked) : node.getAttribute("aria-checked");
+                            if (checked !== "true" && checked !== "false") {
+                                partial = true;
+                                continue;
+                            }
+                            partial = true;
+                            rows.push({ node, action: "unavailable", item: { id: `control:${rows.length}`, label: name, selected: checked === "true", disabled: true, kind: "choice", control: "switch" } });
+                            continue;
+                        }
                         if (category === "Data controls" && name === "Improve the model for everyone") {
                             const proof = privacyEvidence();
                             if (proof?.node === node) {
@@ -922,7 +1246,7 @@ function pageSettings(input) {
                             rows.push({ node, action: "option", value: String(entry.option.index), item: { id: `control:${rows.length}`, label: `${name}: ${entry.name}`, selected: entry.option.selected, disabled: disabled(node) || entry.option.disabled || Boolean(entry.option.parentElement?.hasAttribute("disabled")), kind: "choice" } });
                         }
                     }
-                    else if (popupControl(node) && localAction(node)) {
+                    else if (popupControl(node) && localAction(node) && voicePreferencePopup(node, name)) {
                         rows.push({ node, action: "dropdown", value: name, item: { id: `control:${rows.length}`, label: name, ...(value && safeOption(value) ? { detail: value } : {}), disabled: disabled(node), kind: "submenu" } });
                     }
                     else {
@@ -937,13 +1261,52 @@ function pageSettings(input) {
             else
                 partial = true;
         }
+        if (category === "Voice" && partial && region) {
+            // Bounded structural counts only: no voice names, current values,
+            // descriptions, markup, account data or guessed provider controls.
+            const fields = ["Voice", "Voice selection", "Language", "Intelligence", "Background conversations", "Start with Voice"];
+            const controls = controlsIn(region)?.outer ?? [];
+            const labelNodes = shown(region, 'label,[data-setting-label],h2,h3,p,span,div').filter(outsideNav);
+            const capped = labelNodes.slice(0, 2400);
+            const evidence = fields.map(name => {
+                const labels = capped.filter(n => display(n) === name).length;
+                const explicit = controls.filter(n => splitField(label(n))?.name === name).length;
+                const associated = controls.filter(n => fieldLabel(n, region) === name).length;
+                return [labels, explicit, associated].map(x => Math.min(x, 99)).join("/");
+            }).join(";");
+            const raw = controls.length, aria = controls.filter(n => Boolean(n.getAttribute("aria-label"))).length, linked = controls.filter(n => Boolean(n.getAttribute("aria-labelledby"))).length;
+            rows.push({ node: null, action: "unavailable", item: { id: "voice-unverified", label: "Some voice settings are unavailable", detail: `voice-fields labels/explicit/associated (Voice; Voice selection; Language; Intelligence; Background conversations; Start with Voice): ${evidence}; raw=${raw}; aria=${aria}; linked=${linked}`, disabled: true, kind: "dialog" } });
+        }
         if (category === "Personalization") {
             const editor = textEvidence();
             if (editor && disabled(editor.save))
                 rows.push({ node: editor.field, action: "edit-text", item: { id: "custom-instructions", label: "Custom Instructions", kind: "dialog", control: "text" } });
             else {
                 partial = true;
-                rows.push({ node: null, action: "unavailable", item: { id: "custom-instructions", label: "Custom Instructions", detail: `Explicit text field and Save ownership not verified (${textDiagnostic}${textStructureDiagnostic()})`, kind: "dialog", control: "text", disabled: true } });
+                const structure = textStructureDiagnostic();
+                if (structure.evidence)
+                    rows.push({ node: null, action: "unavailable", item: { id: "custom-instructions", label: "Custom Instructions", detail: `Explicit text field and Save ownership not verified (${textDiagnostic}${structure.detail})`, kind: "dialog", control: "text", disabled: true } });
+            }
+        }
+        if (category === "Plugins") {
+            partial = true;
+            rows.push({ node: null, action: "unavailable", item: { id: "plugin-catalog-diagnostic", label: "Connected app catalog unavailable", detail: pluginCatalogDiagnostics(), disabled: true, kind: "dialog" } });
+        }
+        if (category === "Archived chats") {
+            const archive = archiveEvidence();
+            if (archive) {
+                // No claim of complete account history: this is only actual visible
+                // rows. The provider's cloud warning remains visible as a read-only fact.
+                partial = true;
+                for (const [index, row] of archive.rows.entries())
+                    rows.push({ node: row.button, action: row.mutable && archive.settled ? "archive-prepare" : "unavailable", archive: row,
+                        item: { id: `archive:${index}`, label: row.title, ...(row.group ? { detail: row.group } : {}), kind: "dialog", disabled: true } });
+                if (archive.empty && !archive.rows.length)
+                    rows.push({ node: null, action: "unavailable", item: { id: "archive-empty", label: "No archived chats", kind: "dialog", disabled: true } });
+                if (archive.cloudWarning)
+                    rows.push({ node: null, action: "unavailable", item: { id: "archive-cloud-warning", label: "Couldn't load cloud chats", kind: "dialog", disabled: true } });
+                if (!archive.rows.length && !archive.empty || !archive.settled)
+                    rows.push({ node: null, action: "unavailable", item: { id: "archive-unverified", label: "Some archived chat rows unavailable", detail: archive.diagnostic, kind: "dialog", disabled: true } });
             }
         }
         if (rows.length === contentStart) {
@@ -953,8 +1316,8 @@ function pageSettings(input) {
     }
     if (rows.length === 0 || rows.length > 100 || new Set(rows.map(r => r.item.id)).size !== rows.length)
         return refuse("rows-unverified");
-    const fingerprint = JSON.stringify([state.document, route, input.mode, category, Boolean(popup), partial, rows.map(r => [r.item, r.action, r.value, r.destination])]);
-    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), partial, popupPage, popupDiagnostic, navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value, ...(r.destination ? { destination: r.destination } : {}) })) };
+    const fingerprint = JSON.stringify([state.document, route, input.mode, category, Boolean(popup), partial, popupScroll ?? null, rows.map(r => [r.item, r.action, r.value, r.destination])]);
+    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), partial, popupPage, ...(popupScroll !== undefined ? { popupScroll } : {}), popupDiagnostic, ...(category === "Archived chats" ? { archiveRestorable: rows.filter(r => r.action === "archive-prepare").map(r => r.item.id) } : {}), navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value, ...(r.destination ? { destination: r.destination } : {}) })) };
     if (input.operation === "read") {
         state.last = { fingerprint, rows, mode: input.mode, route, category };
         return { status: "ready", view };
@@ -1068,6 +1431,63 @@ function pageSettings(input) {
         final.node.click();
         return { status: "privacy-dispatched" };
     }
+    if (input.operation === "archive-prepare" || input.operation === "archive-confirm" || input.operation === "archive-cancel" || input.operation === "archive-verify") {
+        if (category !== "Archived chats" || route !== archiveRoute || popup || !input.archive)
+            return refuse("archive-unverified");
+        const grant = state.archive;
+        if (input.operation === "archive-cancel") {
+            if (grant?.token !== input.archive)
+                return refuse("archive-stale");
+            delete state.archive;
+            return { status: "archive-confirmed" };
+        }
+        const proof = archiveEvidence();
+        if (!proof || !proof.settled)
+            return refuse("archive-unverified");
+        if (input.operation === "archive-prepare") {
+            const prior = state.last, row = prior?.rows.find(candidate => candidate.item.id === input.id);
+            const matches = proof.rows.filter(candidate => row?.archive && sameArchiveRow(candidate, row.archive) && candidate.mutable);
+            if (!prior || prior.fingerprint !== input.fingerprint || fingerprint !== input.fingerprint || row?.action !== "archive-prepare" ||
+                matches.length !== 1 || !matches[0].destination || prior.rows.filter(candidate => candidate.archive?.destination === matches[0].destination).length !== 1)
+                return refuse("archive-stale");
+            delete state.last;
+            const chosen = matches[0];
+            state.archive = { token: input.archive, row: chosen, remaining: proof.rows.filter(candidate => candidate !== chosen), heading, region: proof.region, route, document: state.document, expires: Date.now() + 60_000, dispatched: false };
+            const lease = input.archive;
+            setTimeout(() => { if (state.archive?.token === lease)
+                delete state.archive; }, 60_000);
+            return { status: "archive-prepared", title: chosen.title, ...(chosen.group ? { group: chosen.group } : {}) };
+        }
+        if (!grant || grant.token !== input.archive || grant.route !== route || grant.document !== state.document || grant.heading !== heading || grant.region !== proof.region ||
+            Date.now() >= grant.expires)
+            return refuse("archive-stale");
+        const unchangedRemaining = (items) => items.length === grant.remaining.length && grant.remaining.every(row => items.filter(item => sameArchiveRow(item, row)).length === 1);
+        if (input.operation === "archive-verify") {
+            // A row merely becoming hidden/virtualized or another row moving
+            // is not proof of restoration. Last-row removal additionally needs
+            // the provider's genuine visible empty state.
+            const remainingLinks = proof.region.querySelectorAll('a[href]');
+            const targetAbsent = remainingLinks.length <= 512 && !Array.from(remainingLinks).some(node => node instanceof HTMLAnchorElement && archiveDestination(node) === grant.row.destination);
+            const absent = grant.dispatched && !grant.row.node.isConnected && !grant.row.button.isConnected && targetAbsent &&
+                !proof.rows.some(row => row.destination === grant.row.destination) && unchangedRemaining(proof.rows) &&
+                (proof.rows.length > 0 || proof.empty);
+            return absent ? { status: "archive-confirmed" } : waiting("archive-value-unconfirmed");
+        }
+        if (grant.dispatched)
+            return refuse("archive-stale");
+        const matching = proof.rows.filter(row => sameArchiveRow(row, grant.row) && row.mutable);
+        if (matching.length !== 1 || !unchangedRemaining(proof.rows.filter(row => row !== matching[0])))
+            return refuse("archive-stale");
+        const final = archiveEvidence();
+        if (!final || !final.settled || final.region !== grant.region || final.rows.filter(row => sameArchiveRow(row, grant.row) && row.mutable).length !== 1 ||
+            !unchangedRemaining(final.rows.filter(row => !sameArchiveRow(row, grant.row))) || Date.now() >= input.expiresAt)
+            return refuse("archive-stale");
+        // Consume human confirmation before the only click. Never invoke the
+        // adjacent Delete button or a provider confirmation popup.
+        grant.dispatched = true;
+        grant.row.button.click();
+        return { status: "archive-dispatched" };
+    }
     const prior = state.last;
     if (!prior || prior.fingerprint !== input.fingerprint || prior.mode !== input.mode || prior.route !== route || prior.category !== category)
         return refuse("menu-evidence-changed");
@@ -1087,6 +1507,15 @@ function pageSettings(input) {
         return refuse("menu-node-changed");
     const node = row.node;
     delete state.last;
+    if (row.action === "scroll-page" && popup && drop && node && row.value !== undefined) {
+        const viewport = languageViewport(popup, drop.label), target = Number(row.value);
+        if (!viewport || viewport.node !== node || !Number.isFinite(target) || target !== (row.item.id === "scroll:previous" ? viewport.previous : row.item.id === "scroll:next" ? viewport.next : -1) || Math.abs(target - viewport.top) < 2 || popupFor(drop.node) !== popup)
+            return refuse("popup-scroll-unverified");
+        // A single reversible offset change in the actual owned viewport.
+        // No focus, keyboard/selection action, global scroll or retry.
+        node.scrollTo({ top: target, behavior: "instant" });
+        return { status: "dispatched", action: "scroll-page", expected: String(target) };
+    }
     if (row.action === "page" && popup && drop && row.node === drop.node && row.value !== undefined) {
         const page = Number(row.value);
         if (!Number.isInteger(page) || page < 0 || page > 1 || Math.abs(page - drop.page) !== 1)
@@ -1102,36 +1531,46 @@ function pageSettings(input) {
         }
         return { status: "dispatched", action: "back" };
     }
-    if (!node || !visible(node) || disabled(node))
+    if (!node || !visible(node) || (popup && drop && (row.action === "option" || row.action === "check-option") ? languageDisabled(node, drop.label) : disabled(node)))
         return refuse("control-unavailable");
     if (row.action === "navigate") {
         if (row.value === category)
             return { status: "dispatched", action: "navigate", category, ...(row.destination ? { destination: row.destination } : {}) };
-        if (node instanceof HTMLAnchorElement) {
-            if (!row.destination || categoryDestination(node) !== row.destination)
+        if (!safeCategoryClick(node))
+            return refuse("category-target-unavailable");
+        if (row.destination) {
+            if (categoryDestination(node) !== row.destination)
                 return refuse("category-destination-changed");
             location.assign(row.destination);
             return { status: "dispatched", action: "navigate", category: row.value, destination: row.destination };
         }
-        if (!localAction(node))
-            return refuse("category-target-unavailable");
         node.click();
         return { status: "dispatched", action: "navigate", category: row.value };
     }
-    if (row.action === "toggle" && mutableLabel(category, row.item.label) && !popup) {
+    if (row.action === "toggle" && category !== "Voice" && mutableLabel(category, row.item.label) && !popup) {
         const before = controlValue(node);
         node.click();
         return { status: "dispatched", action: "toggle", label: row.item.label, before, expected: row.value };
     }
-    if (row.action === "dropdown" && !popup && mutableLabel(category, row.item.label) && popupControl(node) && localAction(node) && node.getAttribute("aria-expanded") !== "true") {
+    if (row.action === "dropdown" && !popup && mutableLabel(category, row.item.label) && popupControl(node) && localAction(node) && voicePreferencePopup(node, row.item.label) && node.getAttribute("aria-expanded") !== "true") {
         // Native non-Radix button activation is click-based; a synthetic Enter
         // does not trigger its browser default action. Radix keyboard controls
         // and custom ARIA controls retain their proven keyboard path. Dispatch
         // exactly once, then observe rather than guessing a second action.
         const dispatch = node.getAttribute("aria-haspopup") === "dialog" || node instanceof HTMLButtonElement && !node.hasAttribute("data-state") ? "click" : "key";
-        node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || disabled(node) || livePopups().length || node.getAttribute("aria-expanded") === "true")
+        const voiceSnapshot = () => ({ field: fieldLabel(node, region), name: label(node), value: controlValue(node, row.item.label),
+            semantics: ["role", "aria-haspopup", "aria-controls", "aria-owns", "aria-expanded", "data-state"].map(attr => node.getAttribute(attr)) });
+        const beforeVoice = category === "Voice" ? voiceSnapshot() : null;
+        if (beforeVoice && beforeVoice.field !== row.item.label)
             return refuse("control-unavailable");
+        node.focus({ preventScroll: true });
+        if (!localAction(node) || !visible(node) || disabled(node) || livePopups().length || !popupControl(node) || !voicePreferencePopup(node, row.item.label) || node.getAttribute("aria-expanded") === "true")
+            return refuse("control-unavailable");
+        if (beforeVoice) {
+            const fresh = voiceSnapshot();
+            if (fresh.field !== row.item.label || fresh.name !== beforeVoice.name || fresh.value !== beforeVoice.value || !fresh.semantics.every((value, i) => value === beforeVoice.semantics[i]))
+                return refuse("control-unavailable");
+        }
         state.drop = { node, heading, label: row.item.label, route, category, page: 0, opened: false, dispatch };
         if (dispatch === "click")
             node.click();
@@ -1157,7 +1596,7 @@ function pageSettings(input) {
             return false;
         const beforeSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
         node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || disabled(node) || popupFor(field) !== popup || !popup.contains(node))
+        if (!localAction(node) || !visible(node) || languageDisabled(node, fieldName) || popupFor(field) !== popup || !popup.contains(node))
             return false;
         const afterPresentation = optionPresentation(node, fieldName), afterLabel = afterPresentation.name, afterValue = controlValue(field, fieldName), after = popupOptionState(node, popup, afterLabel, afterValue);
         const afterSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
@@ -1197,12 +1636,13 @@ export function createAssistantAccountSettings(contents) {
     let disposed = false, busy = false;
     let textEditor = null;
     let privacyGrant = null;
+    let archiveGrant = null;
     let current = null;
     const refuse = (reason) => ({ outcome: "refused", reason });
     const uncertain = (reason) => ({ outcome: "uncertain", reason });
     const alive = () => !disposed && !contents.isDestroyed();
     async function act(operation, token, id, stillSelected) {
-        if (!alive() || !stillSelected() || busy || textEditor || privacyGrant)
+        if (!alive() || !stillSelected() || busy || textEditor || privacyGrant || archiveGrant)
             return refuse("settings-unavailable");
         if (operation !== "open" && (!current || current.token !== token))
             return refuse("settings-stale");
@@ -1415,6 +1855,10 @@ export function createAssistantAccountSettings(contents) {
                 const next = await readSettledPopup(v => v.popup && v.title === result.label && v.route === view.route, 3300);
                 return next ? present(next, "section") : uncertain(`settings-options-unconfirmed:${machineReason}`);
             }
+            if (result.action === "scroll-page") {
+                const next = await readSettledPopup(v => v.popup && v.title === view.title && v.route === view.route && typeof v.popupScroll === "number" && Math.abs(v.popupScroll - Number(result.expected)) <= 2, 3100);
+                return next ? present(next, "section") : uncertain(`settings-options-scroll-unconfirmed:${machineReason}`);
+            }
             if (result.action === "page") {
                 const next = await readSettledPopup(v => v.popup && v.title === view.title && v.route === view.route && v.popupPage === Number(result.expected), 1800);
                 return next ? present(next, "section") : uncertain(`settings-options-page-unconfirmed:${machineReason}`);
@@ -1443,7 +1887,7 @@ export function createAssistantAccountSettings(contents) {
         }
     }
     async function actText(operation, token, id, value, stillSelected) {
-        if (!alive() || !stillSelected() || busy || privacyGrant)
+        if (!alive() || !stillSelected() || busy || privacyGrant || archiveGrant)
             return refuse("settings-unavailable");
         if (operation === "open") {
             if (textEditor || !current || current.token !== token || id !== "custom-instructions" || value !== undefined || !current.view.items.some(item => item.id === id && !item.disabled && item.control === "text"))
@@ -1528,7 +1972,7 @@ export function createAssistantAccountSettings(contents) {
         }
     }
     async function actPrivacy(operation, token, id, stillSelected) {
-        if (!alive() || !stillSelected() || busy || textEditor)
+        if (!alive() || !stillSelected() || busy || textEditor || archiveGrant)
             return refuse("settings-unavailable");
         if (privacyGrant && Date.now() >= privacyGrant.expires)
             privacyGrant = null;
@@ -1617,5 +2061,97 @@ export function createAssistantAccountSettings(contents) {
             busy = false;
         }
     }
-    return { act, actText, actPrivacy, dispose() { disposed = true; current = null; textEditor = null; privacyGrant = null; } };
+    // Main-only until the native restore confirmation is wired and the
+    // exact provider row shape is verified live. Generic settings selections
+    // cannot invoke this separate human confirmation action.
+    async function actArchive(operation, token, id, stillSelected) {
+        if (!alive() || !stillSelected() || busy || textEditor || privacyGrant)
+            return refuse("settings-unavailable");
+        if (archiveGrant && Date.now() >= archiveGrant.expires)
+            archiveGrant = null;
+        if (operation === "prepare") {
+            if (archiveGrant || !current || current.token !== token || !id || !current.view.archiveRestorable?.includes(id))
+                return refuse("archive-stale");
+        }
+        else if (!archiveGrant || archiveGrant.token !== token || id !== undefined)
+            return refuse("archive-stale");
+        const prior = current, grant = archiveGrant;
+        current = null;
+        archiveGrant = null;
+        busy = true;
+        const deadline = Date.now() + 6000, route = prior?.view.route ?? grant?.route, document = prior?.view.document ?? grant?.document;
+        const compatible = () => Boolean(route && document && alive() && stillSelected() && Date.now() < deadline && canonicalSettingsRoute(contents.getURL()) === route && !contents.isLoadingMainFrame());
+        async function call(request) {
+            if (!compatible())
+                return null;
+            const expiresAt = Math.min(deadline, Date.now() + 1200);
+            let timer;
+            try {
+                const script = `(${pageSettings.toString()})(${JSON.stringify({ ...request, owner, nonce: randomUUID(), route, document, mode: "section", expiresAt })})`;
+                const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004, [{ code: script }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
+                return compatible() && result && typeof result.status === "string" ? result : null;
+            }
+            catch {
+                return null;
+            }
+            finally {
+                if (timer)
+                    clearTimeout(timer);
+            }
+        }
+        async function menu(outcome, reason) {
+            const result = await call({ operation: "read" });
+            if (result?.status !== "ready" || result.view.category !== "Archived chats" || result.view.popup)
+                return { outcome, ...(reason ? { reason } : {}) };
+            const next = randomUUID();
+            current = { token: next, view: result.view, mode: "section" };
+            return { outcome, ...(reason ? { reason } : {}), menu: { token: next, title: result.view.title, items: result.view.items, partial: true } };
+        }
+        try {
+            if (operation === "prepare" && prior) {
+                const next = randomUUID(), result = await call({ operation: "archive-prepare", archive: next, id: id, fingerprint: prior.view.fingerprint });
+                const selected = prior.view.items.find(item => item.id === id);
+                if (result?.status !== "archive-prepared" || result.title !== selected?.label || result.group !== selected?.detail)
+                    return menu("refused", "archive-unverified");
+                archiveGrant = { token: next, route: prior.view.route, document: prior.view.document, title: result.title, ...(result.group ? { group: result.group } : {}), expires: Date.now() + 60_000 };
+                setTimeout(() => { if (archiveGrant?.token === next)
+                    archiveGrant = null; }, 60_000);
+                return { outcome: "confirmed", confirmation: { token: next, label: "Unarchive chat", title: result.title, ...(result.group ? { group: result.group } : {}) } };
+            }
+            if (!grant)
+                return refuse("archive-stale");
+            if (operation === "cancel") {
+                const result = await call({ operation: "archive-cancel", archive: grant.token });
+                return menu(result?.status === "archive-confirmed" ? "confirmed" : "uncertain", result?.status === "archive-confirmed" ? undefined : "archive-close-unconfirmed");
+            }
+            const dispatch = await call({ operation: "archive-confirm", archive: grant.token });
+            if (dispatch?.status !== "archive-dispatched")
+                return menu(dispatch?.status === "refused" ? "refused" : "uncertain", "archive-confirm-unverified");
+            let stable = 0, observations = 0;
+            while (compatible()) {
+                const proof = await call({ operation: "archive-verify", archive: grant.token });
+                if (proof?.status === "refused" && proof.reason.startsWith("unowned-popup"))
+                    return uncertain("archive-provider-confirmation-unverified");
+                if (proof?.status === "archive-confirmed") {
+                    if (!stable)
+                        stable = Date.now();
+                    observations++;
+                    if (observations >= 3 && Date.now() - stable >= 500) {
+                        await call({ operation: "archive-cancel", archive: grant.token });
+                        return menu("confirmed");
+                    }
+                }
+                else {
+                    stable = 0;
+                    observations = 0;
+                }
+                await sleep(120);
+            }
+            return uncertain("archive-value-unconfirmed");
+        }
+        finally {
+            busy = false;
+        }
+    }
+    return { act, actText, actPrivacy, actArchive, dispose() { disposed = true; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; } };
 }
