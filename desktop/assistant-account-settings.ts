@@ -60,24 +60,47 @@ function pageSettings(input:PageInput):PageResult {
   if(activePopups.length&&!popup)return refuse("unowned-popup");
   if(drop&&!popup&&drop.node.getAttribute("aria-expanded")==="false")delete state.drop;
   const navCandidates=shown(document,'button,[role="button"],a[href]').filter(n=>categoryIndex(label(n))>=0) as HTMLElement[];
-  // Exact catalog entries only: a duplicated or unproven visible button is
-  // not a navigation target. Require a real multi-section settings sidebar,
-  // unless our previously proven popup has just obscured its owner.
-  const uniqueCategories=categories.map((_,i)=>navCandidates.filter(n=>categoryIndex(label(n))===i)).filter(nodes=>nodes.length===1).map(nodes=>nodes[0]!);
+  const navIndices=new Map(navCandidates.map(node=>[node,categoryIndex(label(node))]));
   const headings=shown(document,'h1,[role="heading"][aria-level="1"]').filter(n=>categoryIndex(display(n))>=0);
-  if(!popup&&uniqueCategories.length<5)return waiting("category-catalog-unverified");
   if(!popup&&headings.length!==1)return waiting("section-heading-unverified");
   const heading=popup&&drop?drop.heading:headings[0]!;
   const sectionIndex=categoryIndex(display(heading));
   const category=categories[sectionIndex]?.[0]??null;
   if(!category||popup&&drop?.category!==category)return waiting("section-identity-unverified");
-  // A section-control projection includes only the actual region containing
-  // the exact page heading, never other sidebars nor hidden account data.
-  let region:HTMLElement|null=null;
-  if(!popup)for(let n=heading.parentElement;n&&n!==document.body;n=n.parentElement){
-    if(uniqueCategories.some(button=>n.contains(button)))break;
-    region=n;
+  // A single matching category label can be an ordinary setting button
+  // (for example, Notifications > Usage). Prove one actual navigation
+  // cluster, containing at least five distinct exact categories and not
+  // the selected section heading, before deriving the content boundary.
+  let navRoot:HTMLElement|null=null;
+  let uniqueCategories:HTMLElement[]=[];
+  if(!popup&&navCandidates.length<=160){
+    const groups=new Set<HTMLElement>();
+    for(const node of navCandidates)for(let ancestor=node.parentElement,depth=0;ancestor&&ancestor!==document.body&&depth<16;ancestor=ancestor.parentElement,depth++){
+      if(ancestor.contains(heading))break;
+      groups.add(ancestor);
+    }
+    const candidates:Array<{root:HTMLElement;items:HTMLElement[];semantic:boolean}>=[];
+    for(const root of groups){
+      const inside=navCandidates.filter(node=>root.contains(node));
+      const distinct=categories.map((_,i)=>inside.filter(node=>navIndices.get(node)===i)).filter(nodes=>nodes.length===1).map(nodes=>nodes[0]!);
+      if(distinct.length>=5)candidates.push({root,items:distinct,semantic:root.matches('nav,[role="navigation"],aside')});
+    }
+    const size=Math.max(0,...candidates.map(x=>x.items.length));
+    const strongest=candidates.filter(x=>x.items.length===size);
+    // Among equally strong nested ancestors use the smallest exact group.
+    // Two independent equally strong navigation groups remain ambiguous.
+    const minimal=strongest.filter(x=>!strongest.some(y=>x!==y&&x.root.contains(y.root)));
+    const best=minimal.length===1?minimal[0]:minimal.filter(x=>x.semantic).length===1?minimal.find(x=>x.semantic):undefined;
+    if(best){navRoot=best.root;uniqueCategories=best.items;}
   }
+  if(!popup&&!navRoot)return waiting("category-catalog-unverified");
+  const outsideNav=(node:Element)=>{
+    if(navRoot?.contains(node))return false;
+    const otherNavigation=node.closest('nav,[role="navigation"],aside,[role="complementary"]');
+    return !otherNavigation||otherNavigation.contains(heading);
+  };
+  let region:HTMLElement|null=null;
+  let scopeDepth=0,scopeShared=false,scopeCount=0,scopeLabels=0,scopeRaw=0;
   const disabled=(node:Element)=>node.getAttribute("aria-disabled")==="true"||node.hasAttribute("disabled")||node.hasAttribute("data-disabled");
   const safeLabel=(section:string,value:string)=>{
     // Known benign setting families only. New controls remain unavailable
@@ -96,8 +119,9 @@ function pageSettings(input:PageInput):PageResult {
   };
   const mutableLabel=(section:string,value:string)=>section!=="Data controls"&&safeLabel(section,value);
   const safeOption=(text:string)=>Boolean(text&&text.length<=100&&!/(?:delete|remove account|sign.?out|permission|allow access|purchase|subscribe|upgrade|billing|payment|password|security key|authorize|disable security|sil|hesabı kaldır|oturumu kapat|izin ver|satın al|abone ol|yükselt|ödeme|parola|yetkilendir)/iu.test(text));
-  const popupSelector='[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"],button[aria-haspopup="dialog"],button[aria-haspopup="true"],[role="button"][aria-haspopup="listbox"],[role="button"][aria-haspopup="menu"],[role="button"][aria-haspopup="dialog"],[role="button"][aria-haspopup="true"],button[aria-controls][aria-expanded],[role="button"][aria-controls][aria-expanded]';
+  const popupSelector='[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"],button[aria-haspopup="dialog"],button[aria-haspopup="true"],[role="button"][aria-haspopup="listbox"],[role="button"][aria-haspopup="menu"],[role="button"][aria-haspopup="dialog"],[role="button"][aria-haspopup="true"],button[aria-controls][aria-expanded],[role="button"][aria-controls][aria-expanded],a[href][aria-haspopup="listbox"][aria-controls],a[href][aria-haspopup="menu"][aria-controls],a[href][aria-haspopup="dialog"][aria-controls]';
   const controlSelector='select,input[type="checkbox"],input[type="color"],[role="switch"],[role="checkbox"],'+popupSelector;
+  const popupControl=(node:HTMLElement)=>node.matches(popupSelector)&&(!(node instanceof HTMLAnchorElement)||node.getAttribute('role')==='button'&&(!node.getAttribute('href')||node.getAttribute('href')==='#'||node.href===location.href));
   // Match only a known complete field name, optionally followed by a single
   // bounded visible terminal state. This handles genuine accessible button
   // names such as "App language Auto detect" without forwarding whole rows.
@@ -107,7 +131,8 @@ function pageSettings(input:PageInput):PageResult {
     for(let i=words.length-1;i>0;i--){const name=words.slice(0,i).join(" "),terminal=words.slice(i).join(" ");if(safeLabel(category,name)&&safeOption(terminal))return{name,terminal};}
     return null;
   };
-  const fieldLabel=(node:HTMLElement)=>{
+  const fieldLabel=(node:HTMLElement,scope=region)=>{
+    if(!outsideNav(node))return "";
     const name=label(node),explicit=splitField(name);if(explicit)return explicit.name;
     if(name&&!safeOption(name))return "";
     if(node instanceof HTMLInputElement||node instanceof HTMLSelectElement){const labels=Array.from(node.labels??[]).filter(visible);if(labels.length===1){const value=display(labels[0]!);if(safeLabel(category,value))return value;}}
@@ -115,9 +140,9 @@ function pageSettings(input:PageInput):PageResult {
     // row, without projecting descriptions or other account data. A generic
     // button can contribute read-only evidence but never gain click rights
     // without explicit popup semantics.
-    for(let ancestor=node.parentElement,depth=0;ancestor&&ancestor!==region&&depth<7;ancestor=ancestor.parentElement,depth++){
-      const candidates=shown(ancestor,'label,[data-setting-label],h2,h3,p,span,div').filter(n=>!n.contains(node)&&!node.contains(n)&&n.children.length===0).map(display).filter(x=>safeLabel(category,x));
-      const controls=shown(ancestor,controlSelector+',button,[role="button"]').filter(n=>n===node||!node.contains(n)).filter(n=>!n.contains(node)||n===node);
+    for(let ancestor=node.parentElement,depth=0;ancestor&&ancestor!==scope&&depth<7&&outsideNav(ancestor);ancestor=ancestor.parentElement,depth++){
+      const candidates=shown(ancestor,'label,[data-setting-label],h2,h3,p,span,div').filter(n=>outsideNav(n)&&!n.contains(node)&&!node.contains(n)).map(display).filter(x=>safeLabel(category,x));
+      const controls=shown(ancestor,controlSelector+',button,[role="button"]').filter(outsideNav).filter(n=>n===node||!node.contains(n)).filter(n=>!n.contains(node)||n===node);
       if(controls.length===1&&controls[0]===node&&new Set(candidates).size===1)return candidates[0]!;
     }
     return "";
@@ -135,6 +160,46 @@ function pageSettings(input:PageInput):PageResult {
     }
     return "";
   };
+  const rawControlSelector=controlSelector+',button,[role="button"],a[href][aria-haspopup]';
+  const controlsIn=(scope:HTMLElement)=>{
+    const all=scope.querySelectorAll(rawControlSelector);
+    if(all.length>350)return null;
+    const controls=Array.from(all).filter((n):n is HTMLElement=>n instanceof HTMLElement&&visible(n)&&outsideNav(n));
+    const semantic=controls.filter(node=>node.matches(controlSelector));
+    const outer=controls.filter(node=>node.matches(controlSelector)?!semantic.some(other=>other!==node&&other.contains(node)):!semantic.some(other=>other.contains(node)||node.contains(other))&&!controls.some(other=>other!==node&&other.contains(node)));
+    return{outer,raw:controls.length};
+  };
+  if(!popup&&input.mode==="section"){
+    const candidateScopes:Array<{node:HTMLElement;depth:number;shared:boolean;known:number;labels:number;raw:number}>=[];
+    for(let node=heading.parentElement,depth=1;node&&node!==document.body&&depth<=16;node=node.parentElement,depth++){
+      if(!outsideNav(node))break;
+      const shared=Boolean(navRoot&&node.contains(navRoot));
+      // A candidate owns this exact unique visible section H1. Allow at
+      // most the first shared settings layout, excluding its proven nav
+      // subtree entirely. Never ascend to the document body or into other
+      // visible page regions. A shared layout is used only when it proves
+      // more actual current-section fields than every separate candidate.
+      const sectionHeads=shown(node,'h1,[role="heading"][aria-level="1"]').filter(outsideNav);
+      if(sectionHeads.length===1&&sectionHeads[0]===heading){
+        const controls=controlsIn(node);
+        const labelNodes=node.querySelectorAll('label,[data-setting-label],h2,h3,p,span,div');
+        if(controls&&controls.outer.length<=160&&labelNodes.length<=2400){
+          const names=controls.outer.map(control=>fieldLabel(control,node)).filter(Boolean);
+          const distinctNames=new Set(names.map(x=>x.toLowerCase()));
+          const exactLabels=new Set(Array.from(labelNodes).filter(n=>outsideNav(n)&&visible(n)).map(display).filter(x=>safeLabel(category,x)).map(x=>x.toLowerCase()));
+          candidateScopes.push({node,depth,shared,known:distinctNames.size,labels:exactLabels.size,raw:controls.raw});
+        }
+      }
+      if(shared)break;
+    }
+    scopeCount=candidateScopes.length;
+    const isolated=candidateScopes.filter(x=>!x.shared);
+    const ranked=[...isolated].sort((a,b)=>b.known-a.known||b.labels-a.labels||b.depth-a.depth);
+    const bestIsolated=ranked[0];
+    const shared=candidateScopes.find(x=>x.shared);
+    const best=shared&&shared.known>(bestIsolated?.known??0)?shared:bestIsolated??shared;
+    if(best){region=best.node;scopeDepth=best.depth;scopeShared=best.shared;scopeLabels=best.labels;scopeRaw=best.raw;}
+  }
   const rows:PageRow[]=[];
   let title="Settings",partial=false;
   if(popup&&drop){
@@ -157,15 +222,14 @@ function pageSettings(input:PageInput):PageResult {
     rows.push({item:{id:"back",label:"Back to settings",kind:"submenu"},node:null,action:"back"});
     let total=0,popups=0,generic=0,known=0,switches=0,selects=0;
     if(region){
-      const controls=shown(region,controlSelector+',button,[role="button"]').filter(n=>n instanceof HTMLElement) as HTMLElement[];
-      const semantic=controls.filter(node=>node.matches(controlSelector));
-      const outer=controls.filter(node=>node.matches(controlSelector)?!semantic.some(other=>other!==node&&other.contains(node)):!semantic.some(other=>other.contains(node)||node.contains(other))&&!controls.some(other=>other!==node&&other.contains(node)));
+      const observed=controlsIn(region);
+      const outer=observed?.outer??[];
       total=Math.min(outer.length,999);popups=Math.min(outer.filter(n=>n.matches(popupSelector)).length,999);
       generic=Math.min(outer.filter(n=>!n.matches(controlSelector)).length,999);
       switches=Math.min(outer.filter(n=>n.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]')).length,999);
       selects=Math.min(outer.filter(n=>n instanceof HTMLSelectElement).length,999);
-      if(outer.length<=160){
-        const candidates=outer.map(node=>({node,name:fieldLabel(node)}));
+      if(observed&&outer.length<=160){
+        const candidates=outer.map(node=>({node,name:fieldLabel(node,region)}));
         known=candidates.filter(x=>Boolean(x.name)).length;
         for(const {node,name} of candidates){
           if(!name){if(node.matches(controlSelector))partial=true;continue;}
@@ -178,7 +242,7 @@ function pageSettings(input:PageInput):PageResult {
             if(node.multiple||node.options.length<1||node.options.length>70){partial=true;continue;}
             const selectable=Array.from(node.options).filter(o=>!o.hidden&&!o.closest('[hidden]')).map(option=>({option,name:bounded(option.label)}));
             for(const entry of selectable){if(!safeOption(entry.name)){partial=true;continue;}rows.push({node,action:"option",value:String(entry.option.index),item:{id:`control:${rows.length}`,label:`${name}: ${entry.name}`,selected:entry.option.selected,disabled:disabled(node)||entry.option.disabled||Boolean(entry.option.parentElement?.hasAttribute("disabled")),kind:"choice"}});}
-          }else if(node.matches(popupSelector)){
+          }else if(popupControl(node)){
             rows.push({node,action:"dropdown",value:name,item:{id:`control:${rows.length}`,label:name,...(value&&safeOption(value)?{detail:value}:{}),disabled:disabled(node),kind:"submenu"}});
           }else{
             // Actual known field and state, but no established selectable
@@ -190,7 +254,7 @@ function pageSettings(input:PageInput):PageResult {
         }
       }else partial=true;
     }
-    if(rows.length===1){partial=true;rows.push({node:null,action:"unavailable",item:{id:"unavailable",label:"No supported controls in this section",detail:`settings-controls: region=${region?1:0}; controls=${total}; popup=${popups}; generic=${generic}; switch=${switches}; select=${selects}; known=${known}`,kind:"dialog",disabled:true}});}
+    if(rows.length===1){partial=true;rows.push({node:null,action:"unavailable",item:{id:"unavailable",label:"No supported controls in this section",detail:`settings-controls: region=${region?1:0}; scopes=${scopeCount}; depth=${scopeDepth}; shared=${scopeShared?1:0}; raw=${scopeRaw}; labels=${scopeLabels}; controls=${total}; popup=${popups}; generic=${generic}; switch=${switches}; select=${selects}; known=${known}`,kind:"dialog",disabled:true}});}
 
   }
   if(rows.length===0||rows.length>100||new Set(rows.map(r=>r.item.id)).size!==rows.length)return refuse("rows-unverified");
@@ -233,7 +297,7 @@ function pageSettings(input:PageInput):PageResult {
   if(row.action==="toggle"&&mutableLabel(category,row.item.label)&&!popup){
     const before=controlValue(node);node.click();return{status:"dispatched",action:"toggle",label:row.item.label,before,expected:row.value!};
   }
-  if(row.action==="dropdown"&&!popup&&mutableLabel(category,row.item.label)&&node.getAttribute("aria-expanded")!=="true"){
+  if(row.action==="dropdown"&&!popup&&mutableLabel(category,row.item.label)&&popupControl(node)&&node.getAttribute("aria-expanded")!=="true"){
     state.drop={node,heading,label:row.item.label,route,category};
     node.focus({preventScroll:true});
     if(node.getAttribute("aria-haspopup")==="dialog")node.click();
