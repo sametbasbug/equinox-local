@@ -295,7 +295,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
           if(items.some(item=>!item))fail("list-shape");
           add({kind:"list",ordered:tag==="OL",items});
         }else if(isTable(node)||isTableWrapper(node))table(node,depth);
-        else if(wrappers.has(tag)&&benignRoles.has(node.getAttribute("role")||"")&&!node.hasAttribute("aria-haspopup")&&!node.hasAttribute("tabindex")){
+        else if(wrappers.has(tag)&&benignRoles.has(node.getAttribute("role")||"")&&!node.hasAttribute("aria-haspopup")&&(!node.hasAttribute("tabindex")||node.getAttribute("tabindex")==="-1")){
           // Scrollable code/table wrappers legitimately have tabindex.
           // No arbitrary interactive descendants or unknown roles are skipped.
           walk(node,depth+1);
