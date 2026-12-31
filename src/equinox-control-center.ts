@@ -39,7 +39,7 @@ type AssistantNativeMenuRequest = {tabId:string;route:string;kind:AssistantNativ
 type AssistantProviderBlock = {kind:"paragraph"|"heading"|"code"|"quote"|"list"|"table"|"opaque";omissionReason?:string;text?:string;level?:number;ordered?:boolean;items?:string[];rows?:string[][];language?:string;runs?:AssistantProviderRun[]};
 type AssistantSidebarItem={id:string;title:string;kind:"chat"|"project";active:boolean;projectId?:string;actionable?:boolean;children?:AssistantSidebarItem[];expanded?:boolean};
 type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:AssistantSidebarItem[];expanded?:boolean;actionable?:boolean};
-type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;projectPage?:{id:string;title:string}};
+type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;projectPage?:{id:string;title:string}};
 type AssistantSidebarRowAction="pin"|"unpin"|"rename"|"archive"|"share"|"copy-link"|"lock"|"move-project"|"delete";
 type AssistantSidebarRowMenu={token:string;items:Array<{id:AssistantSidebarRowAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean}>};
 type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebarRowMenu;pending?:boolean};
@@ -982,6 +982,28 @@ async function invokeAssistantSidebarProject(id:string,operation:AssistantSideba
 }
 type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;rename?:boolean};
 let assistantSidebarRowMenu:AssistantSidebarRowState|null=null;
+let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string}|null=null;
+// Debug output is strictly structural and bounded. Never include provider
+// labels, route identifiers, or arbitrary receipt error text.
+function sidebarSafeDiagnostic(value:unknown){
+  return typeof value==="string"&&value.length<=180&&/^project-gate nav=\d{1,3} out=\d{1,3}\/\d{1,3}\/\d{1,3} markers=\d{1,3}\/\d{1,3}\/\d{1,3} reject=\d{1,3}(?:\/\d{1,3}){10} ok=\d{1,3}$/u.test(value)?value:"";
+}
+function sidebarSafeActionReason(value:unknown){
+  return typeof value==="string"&&new Set([
+    "sidebar-unavailable","sidebar-selection-changed","sidebar-row-unavailable","sidebar-token-unavailable","sidebar-action-unavailable","composer_busy",
+    "sidebar-action-changed","sidebar-action-pending","sidebar-action-unadmitted","sidebar-menu-shape","sidebar-popup-conflict","sidebar-rename-changed","sidebar-rename-input",
+    "sidebar-route","sidebar-row-changed","sidebar-row-identity","sidebar-session","sidebar-trigger-state","sidebar-busy","sidebar-close-unadmitted","sidebar-recovery-unadmitted",
+    "sidebar-menu-unavailable","sidebar-action-refused"
+  ]).has(value)?value:"";
+}
+function sidebarSafeProjectionReason(value:unknown){
+  return typeof value==="string"&&new Set([
+    "provider-route","provider-hydrating","provider-changed","provider-draft","provider-draft-text","provider-attachment","provider-selection-changed","provider-controls",
+    "provider-approval-button","provider-unowned-activity","provider-opaque-working","conversation-unavailable","project-catalog-unavailable","load_failed",
+    "rich-content","active-interactive","transcript-owner-ambiguous","transcript-owner-bounded","transcript-owner-unmarked","message-id-unavailable","message-id-duplicate",
+    "user-body-unavailable","assistant-body-unavailable","action_uncertain","sidebar-menu-active","sign-in"
+  ]).has(value)?value:"";
+}
 function sidebarRowBlocksTab(tabId:string|null){return !!tabId&&assistantSidebarRowMenu?.tabId===tabId;}
 function assistantAuxiliaryBlocksTab(tabId:string|null){return sidebarRowBlocksTab(tabId)||transcriptBlocksTab(tabId);}
 function currentSidebarChat(id:string){
@@ -989,6 +1011,9 @@ function currentSidebarChat(id:string){
   if(!current||current.tabId!==assistantSelectedTab||!assistantReadySnapshot(current.snapshot)||!/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(id))return null;
   const matches=current.snapshot.conversations.filter(item=>item.id===id);
   return matches.length===1?matches[0]!:null;
+}
+function sidebarRowMenuAvailable(itemId:string){
+  return !!currentSidebarChat(itemId)&&assistantPresentationSnapshot?.snapshot.working!==true&&!assistantExternalDraftTabs.has(assistantSelectedTab??"");
 }
 function verifiedSidebarRowMenu(value:AssistantSidebarRowMenu|undefined):AssistantSidebarRowMenu|null{
   const allowed=["pin","unpin","rename","archive","share","copy-link","lock","move-project","delete"];
@@ -1068,7 +1093,11 @@ async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:Assi
     forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
   }
   if(receipt?.outcome==="refused"&&!receipt.pending){
-    if(operation==="open"){forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;}
+    if(operation==="open"){
+      const reason=sidebarSafeActionReason(receipt.reason);
+      assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,...(reason?{reason}:{})};
+      forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
+    }
     menu.notice="The conversation action was not accepted.";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
   }
   menu.uncertain=true;menu.notice="The conversation action could not be verified. Recover the menu before continuing. No action will be repeated.";
@@ -1076,13 +1105,17 @@ async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:Assi
 }
 async function openSidebarRowMenu(id:string,anchor:HTMLElement){
   const current=assistantPresentationSnapshot,chat=currentSidebarChat(id);
-  if(!window.equinoxShell?.assistantSidebarAction||!chat||!current?.snapshot.route||!assistantPresentationEligible()||assistantSidebarRowMenu||transcriptBlocksTab(current.tabId)||assistantNativeAction||assistantMenuState||assistantProviderOpen||assistantReconcileBusy||assistantUncertain.has(current.tabId)||attachmentBlocksTab(current.tabId)||projectOperationBlocked(current.tabId))return;
+  if(!window.equinoxShell?.assistantSidebarAction||!chat||!sidebarRowMenuAvailable(id)||!current?.snapshot.route||!assistantPresentationEligible()||assistantSidebarRowMenu||transcriptBlocksTab(current.tabId)||assistantNativeAction||assistantMenuState||assistantProviderOpen||assistantReconcileBusy||assistantUncertain.has(current.tabId)||attachmentBlocksTab(current.tabId)||projectOperationBlocked(current.tabId))return;
+  assistantSidebarRowRefusal=null;
   assistantSidebarRowMenu={tabId:current.tabId,route:current.snapshot.route,id,title:chat.title,anchor,busy:false,uncertain:false,notice:""};
   renderSidebarRowMenu();await invokeSidebarRowMenu(assistantSidebarRowMenu,"open");
 }
 function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const host=$("assistant-native-conversations"),search=($("assistant-native-search").value||"").trim().toLocaleLowerCase(state.language==="tr"?"tr-TR":"en-US");
-  const ready=assistantReadySnapshot(assistantPresentationSnapshot?.snapshot),groups=assistantSidebarGroups(snapshot);
+  const current=assistantPresentationSnapshot?.tabId===assistantSelectedTab?assistantPresentationSnapshot?.snapshot:undefined;
+  const ready=assistantReadySnapshot(current),groups=assistantSidebarGroups(snapshot);
+  const diagnostic=sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic);
+  const refusal=assistantSidebarRowRefusal?.tabId===assistantSelectedTab&&assistantSidebarRowRefusal.route===(current?.route??snapshot?.route)?assistantSidebarRowRefusal:null;
   const old=new Map([...host.children].map(node=>[(node as HTMLElement).dataset.listKey,node as HTMLElement]));
   const wanted=new Set<string>();let position=0,shownRows=0;
   const locked=!ready||!!assistantNativeAction||!!assistantMenuState||!!assistantUncertain.get(assistantSelectedTab??"")||!!currentAssistantDraft().trim()||attachmentBlocksTab(assistantSelectedTab)||projectOperationBlocked(assistantSelectedTab)||assistantAuxiliaryBlocksTab(assistantSelectedTab);
@@ -1106,8 +1139,8 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
     const admitted=currentSidebarChat(item.id);
     button.disabled=locked||assistantAuxiliaryBlocksTab(assistantSelectedTab)||item.active||item.actionable===false||!admitted;
     more.hidden=!window.equinoxShell?.assistantSidebarAction;
-    more.disabled=item.actionable===false||!admitted||!!assistantNativeAction||!!assistantMenuState||assistantProviderOpen||!!assistantUncertain.get(assistantSelectedTab??"")||attachmentBlocksTab(assistantSelectedTab)||projectOperationBlocked(assistantSelectedTab)||assistantAuxiliaryBlocksTab(assistantSelectedTab);
-    more.title=localizeUiText("Conversation actions")+": "+item.title;more.setAttribute("aria-label",more.title);more.setAttribute("aria-expanded",String(assistantSidebarRowMenu?.id===item.id));
+    more.disabled=item.actionable===false||!sidebarRowMenuAvailable(item.id)||!!assistantNativeAction||!!assistantMenuState||assistantProviderOpen||!!assistantUncertain.get(assistantSelectedTab??"")||attachmentBlocksTab(assistantSelectedTab)||projectOperationBlocked(assistantSelectedTab)||assistantAuxiliaryBlocksTab(assistantSelectedTab);
+    more.title=localizeUiText(current?.working?"Conversation actions unavailable while responding.":assistantExternalDraftTabs.has(assistantSelectedTab??"")?"Conversation actions unavailable while a provider draft is present.":"Conversation actions")+": "+item.title;more.setAttribute("aria-label",more.title);more.setAttribute("aria-expanded",String(assistantSidebarRowMenu?.id===item.id));
     if(!item.active&&attachmentBlocksTab(assistantSelectedTab))button.title=localizeUiText("Finish this attachment batch before switching conversations.");
     else if(!item.active&&currentAssistantDraft().trim())button.title=localizeUiText("Finish this draft or start a new tab before switching chats.");
     place(wrapper,key);shownRows++;
@@ -1145,6 +1178,11 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
     heading.firstElementChild!.textContent=group.label;heading.lastElementChild!.textContent=observed||localDisclosure?expanded?"⌄":"›":"";
     place(heading,groupKey);
     if(!expanded)continue;
+    if(!search&&snapshot?.sidebar&&available.length===0){
+      const emptyKey=groupKey+":empty";let empty=old.get(emptyKey);
+      if(!empty){empty=document.createElement("p");empty.dataset.listKey=emptyKey;empty.className="assistant-native-sidebar-empty";}
+      empty.textContent=localizeUiText(group.kind==="projects"||group.kind==="pinned"?"No verified items in this section.":"No displayed chats in this section.");place(empty,emptyKey);
+    }
     for(const item of available){
       if(item.kind==="project"){
         const projectKey=groupKey+":project:"+item.id,children=(item.children??[]).filter(visibleChat);
@@ -1179,8 +1217,12 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
     }
   }
   for(const [key,node] of old)if(!key||!wanted.has(key))node.remove();
-  const note=projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?"Loading conversations…":search&&!shownRows?"No matching displayed chats.":snapshot.sidebar?.partial?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"";
+  const note=refusal?"Conversation actions could not be opened. Try again after the sidebar refreshes.":projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?(current?.status==="provider"?"The conversation list is currently unavailable in Assistant.":"Loading conversations…"):search&&!shownRows?"No matching displayed chats.":(snapshot.sidebar?.partial||diagnostic)?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"";
   $("assistant-native-history-note").hidden=!note;setText("assistant-native-history-note",note);
+  const diagnosticParts=[diagnostic,refusal?.reason,!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
+  const details=$("assistant-native-sidebar-diagnostic");
+  details.hidden=diagnosticParts.length===0;
+  details.textContent=diagnosticParts.length?localizeUiText("Sidebar diagnostic")+": "+diagnosticParts.join("; "):"";
   const user=observedAssistantUser(snapshot);
   $("assistant-native-account").hidden=!snapshot&&!assistantPresentationSnapshot?.snapshot.route;
   $("assistant-native-account").disabled=transcriptBlocksTab(assistantSelectedTab)||!!assistantNativeAction||!!assistantMenuState?.busy;
@@ -2308,6 +2350,7 @@ function invalidateAssistantPresentation(keepDisplay=false){
   scheduleAssistantPresentation(0);
 }
 function acceptAssistantPresentation(result:{tabId:string;snapshot:AssistantProviderSnapshot},readinessOnly=false){
+  if(assistantSidebarRowRefusal&&(assistantSidebarRowRefusal.tabId!==result.tabId||result.snapshot.route!==null&&assistantSidebarRowRefusal.route!==result.snapshot.route))assistantSidebarRowRefusal=null;
   const before=assistantPresentationSnapshot??assistantDisplaySnapshot;
   assistantPresentationSnapshot=result;
   const snap=result.snapshot,code=snap.eligibilityReason;
@@ -2379,7 +2422,7 @@ function observeAssistantTabSelection(value:AssistantTabSnapshot){
   if(assistantTranscriptAction&&!wanted.has(assistantTranscriptAction.tabId))forgetAssistantTranscriptAction();
   if(!changed)return;
   if(assistantTranscriptAction)forgetAssistantTranscriptAction();
-  assistantSelectedTab=value.activeId;assistantAttachmentReceiptView=null;lastEmbeddedLayout="";
+  assistantSelectedTab=value.activeId;assistantSidebarRowRefusal=null;assistantAttachmentReceiptView=null;lastEmbeddedLayout="";
   if(assistantMenuState)forgetAssistantMenu();
   if(assistantSidebarRowMenu)forgetSidebarRowMenu(false);
   assistantDraftPanelOpen=false;assistantAwaitingRefresh="";
