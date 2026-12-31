@@ -23,9 +23,9 @@ export type AssistantAccountPrivacyReceipt = {
 type PrivacyOperation="prepare"|"confirm"|"cancel";
 type TextOperation="open"|"save"|"cancel";
 type Operation = "open"|"select"|"close";
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"edit-text"|"privacy-prepare";value?:string};
-type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupDiagnostic:string;navigation:Array<{id:string;label:string;category:string}>};
-type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"refused"|"waiting";reason:string};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"edit-text"|"privacy-prepare";value?:string;destination?:string};
+type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupDiagnostic:string;navigation:Array<{id:string;label:string;category:string;destination?:string}>};
+type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"refused"|"waiting";reason:string};
 type PageInput = {owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;editor?:string;privacy?:string};
 
 // The renderer can choose only an opaque item from a previously observed
@@ -107,7 +107,66 @@ function pageSettings(input:PageInput):PageResult {
   if(drop&&!popup&&drop.opened)delete state.drop;
   const navCandidates=shown(document,'button,[role="button"],a[href]').filter(n=>categoryIndex(label(n))>=0) as HTMLElement[];
   const navIndices=new Map(navCandidates.map(node=>[node,categoryIndex(label(node))]));
+  // Genuine category anchors already identify their exact same-origin
+  // settings route. Admit only self-navigation; reject downloads, external
+  // destinations, fragments, query parameters and nested actionable nodes.
+  // No route is inferred from a category label.
+  const categoryDestination=(node:HTMLElement):string|null=>{
+    if(!(node instanceof HTMLAnchorElement))return null;
+    if(!node.hasAttribute("href")||node.hasAttribute("download")||node.target&&node.target!=="_self"||
+      node.closest('form,[role="link"] [href]')||node.querySelector('button,a,input,textarea,select,[role="button"],[role="link"],[contenteditable]'))return null;
+    try{const u=new URL(node.href);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&
+      /^\/settings(?:\/[a-z0-9-]+)?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}
+  };
   const headings=shown(document,'h1,[role="heading"][aria-level="1"]').filter(n=>categoryIndex(display(n))>=0);
+  if(!popup&&headings.length===0){
+    // Some routes do not expose a recognized section H1. Do not read their
+    // page content or guess a heading. A positively selected exact current
+    // anchor in one semantic category navigation cluster can still support
+    // a read-only catalogue and an explicit subsequent navigation.
+    const roots=shown(document,'nav,[role="navigation"],aside').filter((node):node is HTMLElement=>node instanceof HTMLElement);
+    if(roots.length>40||navCandidates.length>160)return waiting("section-heading-unverified");
+    const candidates=roots.map(root=>{
+      const inside=navCandidates.filter(node=>root.contains(node));
+      const unique=categories.map((_,idx)=>inside.filter(node=>navIndices.get(node)===idx)).filter(nodes=>nodes.length===1).map(nodes=>nodes[0]!);
+      return{root,unique};
+    }).filter(entry=>entry.unique.length>=5);
+    const maximal=candidates.filter(entry=>!candidates.some(other=>other!==entry&&other.unique.length>entry.unique.length&&other.root.contains(entry.root)));
+    const minimal=maximal.filter(entry=>!maximal.some(other=>other!==entry&&entry.root.contains(other.root)&&other.unique.length===entry.unique.length));
+    if(minimal.length!==1)return waiting("section-heading-unverified");
+    const cluster=minimal[0]!;
+    const selected=navCandidates.filter(node=>cluster.root.contains(node)&&(node.getAttribute("aria-current")==="page"||node.getAttribute("aria-selected")==="true"));
+    if(selected.length!==1||!cluster.unique.includes(selected[0]!)||!(selected[0] instanceof HTMLAnchorElement)||categoryDestination(selected[0])!==route)return waiting("section-heading-unverified");
+    const currentIndex=categoryIndex(label(selected[0])),currentCategory=categories[currentIndex]?.[0];
+    if(!currentCategory)return waiting("section-heading-unverified");
+    const fallbackRows:PageRow[]=cluster.unique.map(node=>{
+      const name=label(node),idx=categoryIndex(name),destination=categoryDestination(node),safe=node instanceof HTMLAnchorElement?Boolean(destination):localAction(node);
+      return{node,action:"navigate",value:categories[idx]![0]!,...(destination?{destination}:{}),item:{id:`category:${idx}`,label:name,selected:idx===currentIndex,
+        disabled:node.hasAttribute("disabled")||node.getAttribute("aria-disabled")==="true"||node.hasAttribute("data-disabled")||!safe,kind:"submenu"}};
+    });
+    if(input.mode==="section")fallbackRows.push({node:null,action:"back",item:{id:"back",label:"Back to settings",kind:"submenu"}},
+      {node:null,action:"unavailable",item:{id:"section-unavailable",label:"Section contents unavailable",disabled:true,kind:"dialog"}});
+    const fingerprint=JSON.stringify([state.document,route,input.mode,currentCategory,"catalogue-only",fallbackRows.map(r=>[r.item,r.value,r.destination])]);
+    const view:PageRead={route,document:state.document,category:currentCategory,title:input.mode==="categories"?"Settings":label(selected[0]),fingerprint,
+      items:fallbackRows.map(row=>row.item),popup:false,partial:input.mode==="section",popupPage:null,popupDiagnostic:"section-heading-unverified",
+      navigation:fallbackRows.filter(row=>row.action==="navigate"&&!row.item.disabled).map(row=>({id:row.item.id,label:row.item.label,category:row.value!,...(row.destination?{destination:row.destination}:{})}))};
+    if(input.operation==="read"){state.last={fingerprint,rows:fallbackRows,mode:input.mode,route,category:currentCategory};return{status:"ready",view};}
+    if(input.operation!=="choose")return refuse("section-content-unavailable");
+    const previousView=state.last,previous=previousView?.rows.find(row=>row.item.id===input.id),row=fallbackRows.find(row=>row.item.id===input.id);
+    if(!previousView||previousView.fingerprint!==input.fingerprint||previousView.mode!==input.mode||previousView.route!==route||previousView.category!==currentCategory||
+      !previous||!row||previous.item.disabled||row.item.disabled||previous.action!==row.action||previous.item.label!==row.item.label||previous.value!==row.value||previous.destination!==row.destination)
+      return refuse("menu-evidence-changed");
+    delete state.last;
+    if(row.action==="back"&&input.mode==="section")return{status:"dispatched",action:"back"};
+    const node=row.node;if(row.action!=="navigate"||!node||!visible(node))return refuse("category-target-unavailable");
+    if(row.value===currentCategory)return{status:"dispatched",action:"navigate",category:currentCategory,...(row.destination?{destination:row.destination}:{})};
+    if(node instanceof HTMLAnchorElement){
+      if(!row.destination||categoryDestination(node)!==row.destination)return refuse("category-destination-changed");
+      location.assign(row.destination);return{status:"dispatched",action:"navigate",category:row.value!,destination:row.destination};
+    }
+    if(!localAction(node))return refuse("category-target-unavailable");
+    node.click();return{status:"dispatched",action:"navigate",category:row.value!};
+  }
   if(!popup&&headings.length!==1)return waiting("section-heading-unverified");
   const heading=popup&&drop?drop.heading:headings[0]!;
   const sectionIndex=categoryIndex(display(heading));
@@ -254,6 +313,45 @@ function pageSettings(input:PageInput):PageResult {
   // associated visible fields in the exact Personalization section qualify.
   const canonicalSettingsAction=(value:string)=>{try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}};
   let textDiagnostic="field=0; associated=0; form=0; save=0";
+  // Structural diagnostics only: distinguish a field outside the ranked
+  // section, an alternative editor type and a closed owned editor trigger.
+  // Never read a text-field value, preview, accessible description or
+  // arbitrary button content to diagnose the unavailable editor.
+  const textStructureDiagnostic=()=>{
+    if(category!=="Personalization"||route!=="https://chatgpt.com/settings/personalization"||popup)return "";
+    const clamp=(n:number)=>Math.min(n,99);
+    const count=(selector:string,scope:ParentNode=document)=>{
+      const all=Array.from(scope.querySelectorAll(selector)).filter(outsideNav);
+      return `${clamp(all.filter(visible).length)}/${clamp(all.length)}`;
+    };
+    const native='textarea,input[type="text"],input:not([type])';
+    const editor='[role="textbox"],[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]';
+    const triggers=Array.from(document.querySelectorAll<HTMLElement>('button,[role="button"]')).filter(n=>outsideNav(n)&&visible(n));
+    if(triggers.length>350)return "; structure=over-budget";
+    // XPath returns only exact matching static label elements; no account
+    // instruction or preview string is projected into this diagnostic.
+    const result=document.evaluate(".//*[not(*) and normalize-space(text())='Custom Instructions']",document.body,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);
+    if(result.snapshotLength>40)return "; structure=over-budget";
+    const labels:Element[]=[];
+    for(let i=0;i<result.snapshotLength;i++){
+      const n=result.snapshotItem(i);
+      if(n instanceof Element&&visible(n)&&outsideNav(n)&&!n.closest('textarea,input,[contenteditable],[role="textbox"]'))labels.push(n);
+    }
+    const exactTrigger=triggers.filter(n=>n.getAttribute("aria-label")==="Custom Instructions"||
+      labels.some(labelNode=>n.contains(labelNode)||Boolean(labelNode.id&&document.querySelectorAll('#'+CSS.escape(labelNode.id)).length===1&&
+        (n.getAttribute("aria-labelledby")||"").split(/\s+/u).includes(labelNode.id))));
+    const dialogTrigger=exactTrigger.filter(n=>n.getAttribute("aria-haspopup")==="dialog"||[...(n.getAttribute("aria-controls")||"").split(/\s+/u),...(n.getAttribute("aria-owns")||"").split(/\s+/u)].some(id=>id&&document.querySelectorAll('#'+CSS.escape(id)).length===1&&document.getElementById(id)?.matches('[role="dialog"]')));
+    const closedTriggers=dialogTrigger.filter(n=>n.getAttribute("aria-expanded")==="false"||n.getAttribute("data-state")==="closed");
+    // Generic sibling buttons are counted only as possible row evidence;
+    // they are NOT eligible for activation or owner promotion here.
+    const rowButtons=new Set<HTMLElement>();
+    for(const labelNode of labels)for(let ancestor=labelNode.parentElement,depth=0;ancestor&&ancestor!==document.body&&depth<5&&outsideNav(ancestor);ancestor=ancestor.parentElement,depth++){
+      const buttons=triggers.filter(n=>ancestor!.contains(n));
+      if(buttons.length===1){rowButtons.add(buttons[0]!);break;}
+      if(buttons.length>1)break;
+    }
+    return `; structure: native=${count(native)}; scoped=${region?count(native,region):"0/0"}; alt=${count(editor)}; labels=${clamp(labels.length)}; scoped-labels=${clamp(labels.filter(n=>region?.contains(n)).length)}; triggers=${clamp(exactTrigger.length)}; dialog=${clamp(dialogTrigger.length)}; closed=${clamp(closedTriggers.length)}; row=${clamp(rowButtons.size)}`;
+  };
   const textEvidence=()=>{
     if(category!=="Personalization"||popup||route!=="https://chatgpt.com/settings/personalization"||!region||
       Date.now()>=input.expiresAt||canonicalSettingsAction(location.href)!==route||!heading.isConnected||!region.isConnected||
@@ -312,7 +410,66 @@ function pageSettings(input:PageInput):PageResult {
     return name&&safeChoice(name)&&/\p{L}/u.test(name)&&/^[\p{L}\p{M}\p{Zs}\p{Nd}()（）.,'’·・\-–]+$/u.test(name)&&
       !/\b(?:start|open|click|preview|play|call|record|test|navigate|manage|account|settings|cancel|save|reset|remove|disconnect)\b/iu.test(name)?name:"";
   };
-  const optionPresentation=(node:HTMLElement,field:string):{name:string;detail?:string;reason?:string}=>{
+  // Some multilingual option renderers have no HTMLElement.innerText.
+  // Accept fallback text only where a real rendered range belongs to
+  // this exact visible semantic option. Generated CSS text is diagnostic
+  // or conflicting evidence only; it cannot independently admit a row.
+  const renderedLanguageEvidence=(node:HTMLElement)=>{
+    const stats={tagOption:node instanceof HTMLOptionElement?1:0,child:0,range:0,pseudo:0,title:node.hasAttribute("title")?1:0,lang:node.hasAttribute("lang")?1:0};
+    const elements=Array.from(node.querySelectorAll("*"));stats.child=Math.min(elements.length,99);
+    if(elements.length>80)return{name:"",stats};
+    const candidates:string[]=[];const generated:string[]=[];
+    const visual=(element:Element)=>{
+      if(!visible(element))return false;
+      for(let n:Element|null=element;n;n=n.parentElement){
+        const s=getComputedStyle(n);
+        if(s.display==="none"||s.visibility!=="visible"||Number(s.opacity)===0||s.contentVisibility==="hidden"||
+          s.clipPath!=="none"||s.clip!=="auto")return false;
+      }
+      return true;
+    };
+    const box=node.getBoundingClientRect();
+    const textVisible=(element:Element)=>{
+      const s=getComputedStyle(element);
+      const transparent=(value:string)=>value==="transparent"||/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(value)||/\/\s*0(?:\.0+)?%?\s*\)$/u.test(value);
+      return parseFloat(s.fontSize)>0&&!transparent(s.color)&&!transparent(s.webkitTextFillColor);
+    };
+    const unClipped=(r:DOMRect,parent:Element)=>{
+      let left=Math.max(r.left,box.left),right=Math.min(r.right,box.right),top=Math.max(r.top,box.top),bottom=Math.min(r.bottom,box.bottom);
+      for(let element:Element|null=parent;element;element=element.parentElement){
+        const s=getComputedStyle(element),b=element.getBoundingClientRect();
+        if(/^(?:hidden|clip|scroll|auto)$/u.test(s.overflowX)){left=Math.max(left,b.left);right=Math.min(right,b.right);}
+        if(/^(?:hidden|clip|scroll|auto)$/u.test(s.overflowY)){top=Math.max(top,b.top);bottom=Math.min(bottom,b.bottom);}
+        if(right<=left||bottom<=top)return false;
+      }
+      return right>left&&bottom>top;
+    };
+    const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
+    let count=0;for(let text=walker.nextNode();text&&count<120;text=walker.nextNode(),count++){
+      const parent=text.parentElement,raw=text.nodeValue||"";
+      if(!parent||!normalize(raw)||!visual(parent)||!textVisible(parent)||parent.closest("script,style,template,textarea,[contenteditable]"))continue;
+      const range=document.createRange();range.selectNodeContents(text);
+      const shown=Array.from(range.getClientRects()).some(r=>r.width>0&&r.height>0&&unClipped(r,parent));
+      if(shown){stats.range++;const name=languageName(raw);if(!name)return{name:"",stats};candidates.push(name);}
+    }
+    if(count>=120)return{name:"",stats};
+    for(const element of [node,...elements]){
+      if(!visual(element))continue;
+      for(const pseudo of ["::before","::after"]){
+        const style=getComputedStyle(element,pseudo),content=style.content;
+        if(style.display==="none"||style.visibility!=="visible"||Number(style.opacity)===0||parseFloat(style.fontSize)<=0||!content||content==="none"||content==="normal"||content==='""')continue;
+        // A resolved, single quoted CSS text literal only; no image, URL,
+        // counter, raw attributes or generated markup is projected.
+        if(!content.startsWith('"')||!content.endsWith('"'))return{name:"",stats};
+        let raw:unknown;try{raw=JSON.parse(content);}catch{return{name:"",stats};}
+        if(typeof raw!=="string"||!normalize(raw))continue;
+        stats.pseudo++;const name=languageName(raw);if(!name)return{name:"",stats};generated.push(name);
+      }
+    }
+    const unique=[...new Set(candidates)];
+    return{name:unique.length===1&&generated.every(name=>name===unique[0])?unique[0]!:"",stats};
+  };
+  const optionPresentation=(node:HTMLElement,field:string):{name:string;detail?:string;reason?:string;rendered?:ReturnType<typeof renderedLanguageEvidence>["stats"]}=>{
     const standard=label(node),rawAria=node.getAttribute("aria-label")||"",rawVisible=node.innerText||"";
     const explicitLinked=node.getAttribute("aria-labelledby");
     const refs=(explicitLinked||"").split(/\s+/u).filter(Boolean);
@@ -325,14 +482,17 @@ function pageSettings(input:PageInput):PageResult {
     if(languageField(field)){
       // When rendered language labels have directional wrappers, recover
       // the actual text, not a guessed language catalog or hidden value.
-      const actual=languageName(rawVisible);
-      if(!actual)return rejected();
+      const fallback=!normalize(rawVisible)?renderedLanguageEvidence(node):null;
+      const actual=languageName(rawVisible)||fallback?.name||"";
+      const rejectedLanguage=()=>({...rejected(),...(fallback?{rendered:fallback.stats}:{})});
+      if(!actual)return rejectedLanguage();
       if(rawAria){
         const accessible=languageName(rawAria);
-        if(!accessible||accessible!==actual)return rejected();
+        if(!accessible||accessible!==actual)return rejectedLanguage();
       }
-      if(explicitLinked!==null&&languageName(linkedLabel)!==actual)return rejected();
-      return{name:actual};
+      if(explicitLinked!==null&&languageName(linkedLabel)!==actual)return rejectedLanguage();
+      const title=node.getAttribute("title");if(title!==null&&languageName(title)!==actual)return rejectedLanguage();
+      return{name:actual,...(fallback?{rendered:fallback.stats}:{})};
     }
     if(category==="Personalization"){
       const base=/^(?:Base style and tone|Style and tone)$/iu.test(field);
@@ -411,7 +571,9 @@ function pageSettings(input:PageInput):PageResult {
   let title="Settings",partial=false,popupPage:number|null=null,popupDiagnostic=popupOwnerDiagnostic;
   const appendCategories=()=>{
     for(const node of uniqueCategories){const name=label(node);const idx=categoryIndex(name);if(idx<0)continue;
-      rows.push({node,action:"navigate",value:categories[idx]![0]!,item:{id:`category:${idx}`,label:name,selected:idx===sectionIndex,disabled:disabled(node),kind:"submenu"}});}
+      const anchor=node instanceof HTMLAnchorElement,destination=anchor?categoryDestination(node):null;
+      const safeNavigation=anchor?Boolean(destination):localAction(node);
+      rows.push({node,action:"navigate",value:categories[idx]![0]!,...(destination?{destination}:{}),item:{id:`category:${idx}`,label:name,selected:idx===sectionIndex,disabled:disabled(node)||!safeNavigation,kind:"submenu"}});}
   };
   if(popup&&drop){
     title=drop.label;
@@ -431,6 +593,7 @@ function pageSettings(input:PageInput):PageResult {
     const admitted:Array<{node:HTMLElement;name:string;detail?:string;generic:boolean;check:boolean;selected:boolean;disabled:boolean}>=[];
     let generic=0,standard=0,skipped=0,nested=0,actionRejected=0,leafRejected=0,labelRejected=0,stateRejected=0,optionRole=0,radioRole=0,checkRole=0,unsafeLink=0,unsafeForm=0,unsafeChild=0,unsafeAncestor=0;
     const rejectionCounts:Record<string,number>={empty:0,length:0,direction:0,control:0,private:0,unsafe:0};
+    const renderedCounts={tested:0,admitted:0,tagOption:0,child:0,range:0,pseudo:0,title:0,lang:0};
     const currentValue=controlValue(drop.node,drop.label);
     if(candidates.length<=350)for(const node of candidates){
       if(candidates.some(other=>other!==node&&other.contains(node))){nested++;skipped++;continue;}
@@ -446,6 +609,7 @@ function pageSettings(input:PageInput):PageResult {
       }
       if(extra&&(!leafField||!leaf(node))){leafRejected++;skipped++;continue;}
       const presentation=optionPresentation(node,drop.label),name=presentation.name;
+      if(presentation.rendered){renderedCounts.tested++;if(name)renderedCounts.admitted++;for(const key of ["tagOption","child","range","pseudo","title","lang"] as const)renderedCounts[key]+=presentation.rendered[key];}
       if(!safeChoice(name)){labelRejected++;skipped++;const reason=presentation.reason??"unsafe";rejectionCounts[reason]=(rejectionCounts[reason]??0)+1;continue;}
       const {role,check,status,selected}=popupOptionState(node,popup,name,currentValue);
       if(role==="option")optionRole++;else if(role==="radio"||role==="menuitemradio")radioRole++;else if(role==="menuitemcheckbox")checkRole++;
@@ -457,7 +621,7 @@ function pageSettings(input:PageInput):PageResult {
     drop.page=Math.min(drop.page,maxPage);popupPage=drop.page;
     const start=drop.page*pageSize,end=Math.min(start+pageSize,available.length);
     const enabled=available.filter(x=>!x.disabled&&admitted.filter(y=>equal(x.name,y.name)).length===1).length;
-    popupDiagnostic=`popup-options: raw=${Math.min(candidates.length,999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};labelReasons=${Object.values(rejectionCounts).join("/")};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page+1}/${maxPage+1}`;
+    popupDiagnostic=`popup-options: raw=${Math.min(candidates.length,999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};labelReasons=${Object.values(rejectionCounts).join("/")};rendered=${Object.values(renderedCounts).map(x=>Math.min(x,9999)).join("/")};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page+1}/${maxPage+1}`;
     partial=skipped>0||candidates.length>350||admitted.length>limit||enabled===0;
     if(currentValue&&safeChoice(currentValue)&&!admitted.some(x=>x.selected||equal(x.name,currentValue))&&!(popup.getAttribute("aria-multiselectable")==="true"||admitted.some(x=>x.check))){
       rows.push({node:null,action:"unavailable",item:{id:"current-value",label:currentValue,detail:"Current setting",selected:true,disabled:true,kind:"choice"}});
@@ -525,14 +689,14 @@ function pageSettings(input:PageInput):PageResult {
     if(category==="Personalization"){
       const editor=textEvidence();
       if(editor&&disabled(editor.save))rows.push({node:editor.field,action:"edit-text",item:{id:"custom-instructions",label:"Custom Instructions",kind:"dialog",control:"text"}});
-      else {partial=true;rows.push({node:null,action:"unavailable",item:{id:"custom-instructions",label:"Custom Instructions",detail:`Explicit text field and Save ownership not verified (${textDiagnostic})`,kind:"dialog",control:"text",disabled:true}});}
+      else {partial=true;rows.push({node:null,action:"unavailable",item:{id:"custom-instructions",label:"Custom Instructions",detail:`Explicit text field and Save ownership not verified (${textDiagnostic}${textStructureDiagnostic()})`,kind:"dialog",control:"text",disabled:true}});}
     }
     if(rows.length===contentStart){partial=true;rows.push({node:null,action:"unavailable",item:{id:"unavailable",label:"No supported controls in this section",detail:`settings-controls: region=${region?1:0}; scopes=${scopeCount}; depth=${scopeDepth}; shared=${scopeShared?1:0}; raw=${scopeRaw}; labels=${scopeLabels}; controls=${total}; popup=${popups}; closed=${closedTriggers}; generic=${generic}; switch=${switches}; select=${selects}; known=${known}`,kind:"dialog",disabled:true}});}
 
   }
   if(rows.length===0||rows.length>100||new Set(rows.map(r=>r.item.id)).size!==rows.length)return refuse("rows-unverified");
-  const fingerprint=JSON.stringify([state.document,route,input.mode,category,Boolean(popup),partial,rows.map(r=>[r.item,r.action,r.value])]);
-  const view:PageRead={route,document:state.document,category,title,fingerprint,items:rows.map(r=>r.item),popup:Boolean(popup),partial,popupPage,popupDiagnostic,navigation:rows.filter(r=>r.action==="navigate"&&r.value&&!r.item.disabled).map(r=>({id:r.item.id,label:r.item.label,category:r.value!}))};
+  const fingerprint=JSON.stringify([state.document,route,input.mode,category,Boolean(popup),partial,rows.map(r=>[r.item,r.action,r.value,r.destination])]);
+  const view:PageRead={route,document:state.document,category,title,fingerprint,items:rows.map(r=>r.item),popup:Boolean(popup),partial,popupPage,popupDiagnostic,navigation:rows.filter(r=>r.action==="navigate"&&r.value&&!r.item.disabled).map(r=>({id:r.item.id,label:r.item.label,category:r.value!,...(r.destination?{destination:r.destination}:{})}))};
   if(input.operation==="read"){
     state.last={fingerprint,rows,mode:input.mode,route,category};return{status:"ready",view};
   }
@@ -625,7 +789,7 @@ function pageSettings(input:PageInput):PageResult {
   // provider actions keep the original strict fingerprint and node checks.
   const previous=prior.rows.find(r=>r.item.id===input.id);
   const readOnlyCategory=!popup&&row.action==="navigate"&&previous?.action==="navigate"&&
-    previous.item.label===row.item.label&&previous.value===row.value&&!previous.item.disabled;
+    previous.item.label===row.item.label&&previous.value===row.value&&previous.destination===row.destination&&!previous.item.disabled;
   const localBack=input.mode==="section"&&!popup&&row.action==="back"&&row.item.id==="back"&&previous?.action==="back"&&previous.item.id==="back"&&previous.node===null&&row.node===null;
   if(!readOnlyCategory&&!localBack&&(input.fingerprint!==fingerprint||rows.length!==prior.rows.length||rows.some((r,i)=>r.action!=="navigate"&&r.node!==prior.rows[i]!.node)))return refuse("menu-node-changed");
   const node=row.node;
@@ -640,7 +804,13 @@ function pageSettings(input:PageInput):PageResult {
   }
   if(!node||!visible(node)||disabled(node))return refuse("control-unavailable");
   if(row.action==="navigate"){
-    if(row.value===category)return{status:"dispatched",action:"navigate",category};
+    if(row.value===category)return{status:"dispatched",action:"navigate",category,...(row.destination?{destination:row.destination}:{})};
+    if(node instanceof HTMLAnchorElement){
+      if(!row.destination||categoryDestination(node)!==row.destination)return refuse("category-destination-changed");
+      location.assign(row.destination);
+      return{status:"dispatched",action:"navigate",category:row.value!,destination:row.destination};
+    }
+    if(!localAction(node))return refuse("category-target-unavailable");
     node.click();return{status:"dispatched",action:"navigate",category:row.value!};
   }
   if(row.action==="toggle"&&mutableLabel(category,row.item.label)&&!popup){
@@ -789,17 +959,32 @@ export function createAssistantAccountSettings(contents:WebContents) {
       const requestedCategory=!view.popup?view.navigation.find(row=>row.id===id):undefined;
       if(requestedCategory){
         const fresh=await readUntil(mode,v=>v.route===view.route&&v.category===view.category&&!v.popup&&
-          v.navigation.some(row=>row.id===requestedCategory.id&&row.label===requestedCategory.label&&row.category===requestedCategory.category),1800);
-        if(!fresh)return refuse(`settings-navigation-preflight:${machineReason}`);
+          v.navigation.some(row=>row.id===requestedCategory.id&&row.label===requestedCategory.label&&row.category===requestedCategory.category&&row.destination===requestedCategory.destination),1800);
+        if(!fresh){
+          const reason=`settings-navigation-preflight:${machineReason}`;
+          const source=await readUntil(mode,v=>v.route===view.route&&v.category===view.category&&!v.popup,700);
+          return source?present(source,mode,"refused",reason):refuse(reason);
+        }
         const dispatch=await call({operation:"choose",mode,route:fresh.route,document:fresh.document,fingerprint:fresh.fingerprint,id:requestedCategory.id});
         const dispatchReason=machineReason;
-        if(dispatch&&dispatch.status!=="dispatched")return refuse(`settings-navigation-dispatch:${dispatchReason}`);
-        if(dispatch?.status==="dispatched"&&(dispatch.action!=="navigate"||dispatch.category!==requestedCategory.category))return uncertain("settings-navigation-receipt-mismatch");
+        if(dispatch&&dispatch.status!=="dispatched"){
+          const reason=`settings-navigation-dispatch:${dispatchReason}`;
+          const source=await readUntil(mode,v=>v.route===view.route&&v.category===view.category&&!v.popup,700);
+          return source?present(source,mode,"refused",reason):refuse(reason);
+        }
+        if(dispatch?.status==="dispatched"&&(dispatch.action!=="navigate"||dispatch.category!==requestedCategory.category||dispatch.destination!==requestedCategory.destination))return uncertain("settings-navigation-receipt-mismatch");
         // A full navigation can destroy the click's isolated context before
         // its receipt returns. Never click again. A later exact destination
         // observation is sufficient only for this non-mutating navigation.
-        const next=await readSettledSection(v=>v.category===requestedCategory.category&&!v.popup,5000);
-        return next?present(next,"section"):uncertain(`settings-navigation-unconfirmed:${dispatchReason}:${machineReason}`);
+        const next=await readSettledSection(v=>v.category===requestedCategory.category&&!v.popup&&
+          (!requestedCategory.destination||v.route===requestedCategory.destination),5000);
+        if(next)return present(next,"section");
+        const reason=`settings-navigation-unconfirmed:${dispatchReason}:${machineReason}`;
+        // A failed destination observation is not proof of closure or a
+        // second click. Keep only a newly observed exact source menu so the
+        // user can explicitly choose a different category without reopening.
+        const source=await readUntil(mode,v=>v.route===view.route&&v.category===view.category&&!v.popup,900);
+        return source?present(source,mode,"uncertain",reason):uncertain(reason);
       }
       const result=await call({operation:"choose",mode,route:view.route,document:view.document,fingerprint:view.fingerprint,id:id!});
       if(!result)return uncertain(`settings-selection-unconfirmed:${machineReason}`);
