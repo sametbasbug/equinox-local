@@ -380,8 +380,15 @@ function pageSettings(input) {
     };
     const optionPresentation = (node, field) => {
         const standard = label(node), rawAria = node.getAttribute("aria-label") || "", rawVisible = node.innerText || "";
-        const raw = rawAria || rawVisible;
+        const explicitLinked = node.getAttribute("aria-labelledby");
+        const refs = (explicitLinked || "").split(/\s+/u).filter(Boolean);
+        const linkedNodes = refs.map(id => document.querySelectorAll('#' + CSS.escape(id)));
+        const validLinks = explicitLinked === null || refs.length > 0 && refs.length <= 8 && new Set(refs).size === refs.length && linkedNodes.every(nodes => nodes.length === 1 && visible(nodes[0]));
+        const linkedLabel = validLinks && explicitLinked !== null ? linkedNodes.map(nodes => nodes[0].innerText || "").join(" ") : "";
+        const raw = rawAria || linkedLabel || rawVisible;
         const rejected = () => ({ name: "", reason: !normalize(raw) ? "empty" : normalize(raw).length > 100 ? "length" : /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/u.test(raw) ? "direction" : /[\u0000-\u001f\u007f]/u.test(normalize(raw)) ? "control" : /@|https?:\/\/|\b\d{7,}\b/iu.test(raw) ? "private" : "unsafe" });
+        if (!validLinks || explicitLinked !== null && !normalize(linkedLabel))
+            return rejected();
         if (languageField(field)) {
             // When rendered language labels have directional wrappers, recover
             // the actual text, not a guessed language catalog or hidden value.
@@ -393,6 +400,8 @@ function pageSettings(input) {
                 if (!accessible || accessible !== actual)
                     return rejected();
             }
+            if (explicitLinked !== null && languageName(linkedLabel) !== actual)
+                return rejected();
             return { name: actual };
         }
         if (category === "Personalization") {
@@ -407,7 +416,8 @@ function pageSettings(input) {
                 if (primary.length === 1) {
                     const name = primary[0], detail = sl === name ? "" : sl.slice(name.length + 1);
                     const leaves = shown(node, "span,div,p,strong").filter(n => !n.children.length && display(n) === name);
-                    if ((!detail || leaves.length === 1) && safeChoice(name) && (!detail || safeChoice(detail)) && (!rawAria || standard === sl || standard === name) && (!standard || standard === sl || standard === name))
+                    if ((!detail || leaves.length === 1) && safeChoice(name) && (!detail || safeChoice(detail)) && (!rawAria || standard === sl || standard === name) && (!standard || standard === sl || standard === name) &&
+                        (explicitLinked === null || bounded(linkedLabel) === sl || bounded(linkedLabel) === name))
                         return { name, ...(detail ? { detail } : {}) };
                 }
                 return rejected();
