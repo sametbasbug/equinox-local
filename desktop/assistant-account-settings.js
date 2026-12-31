@@ -302,7 +302,12 @@ function pageSettings(input) {
     } };
     let textDiagnostic = "field=0; associated=0; form=0; save=0";
     const textEvidence = () => {
-        if (category !== "Personalization" || popup || route !== "https://chatgpt.com/settings/personalization" || !region)
+        if (category !== "Personalization" || popup || route !== "https://chatgpt.com/settings/personalization" || !region ||
+            Date.now() >= input.expiresAt || canonicalSettingsAction(location.href) !== route || !heading.isConnected || !region.isConnected ||
+            !region.contains(heading) || !visible(heading) || display(heading) !== "Personalization" || livePopups().length)
+            return null;
+        const liveHeadings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => categoryIndex(display(n)) >= 0);
+        if (liveHeadings.length !== 1 || liveHeadings[0] !== heading)
             return null;
         const fieldNodes = shown(region, 'textarea,input[type="text"],input:not([type])').filter((n) => (n instanceof HTMLInputElement || n instanceof HTMLTextAreaElement) && outsideNav(n));
         textDiagnostic = `field=${Math.min(fieldNodes.length, 99)}; associated=0; form=0; save=0`;
