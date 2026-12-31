@@ -497,7 +497,8 @@ function pageSettings(input:PageInput):PageResult {
                   const name=bounded(value);
                   if(!name||!/\p{L}/u.test(name)||/(?:plugin_asdk_app_|[a-f0-9]{24,}|(?:https?:\/\/|@))/iu.test(name)||
                     /^(?:Settings|Manage|Configure|Details|Open|Connect|Disconnect|Enable|Disable|Permission|Permissions|Connected|Installed|Enabled|Disabled|Active|Inactive|Allow|Deny|Always|Never|Automatic|Ask|Ayarlar|Yönet|Ayrıntılar|Bağla|Bağlantıyı kes|Bağlı|Yüklü|Etkin|Devre dışı)$/iu.test(name)||
-                    /\b(?:always allow|always ask|ask each time|ask every time|never allow|permission|permissions|disconnect|grant access|revoke access|open settings|manage app)\b/iu.test(name))return "";
+                    /\b(?:always allow|always ask|ask each time|ask every time|never allow|permission|permissions|disconnect|grant access|revoke access|open settings|manage app)\b/iu.test(name)||
+                    /^(?:Connected (?:to|with)|Installed (?:on|in)|Bağlı olduğu|Bağlantı kuruldu|Yüklendiği yer)\b/iu.test(name))return "";
                   return name;
                 };
                 const renderedParts=(root:Element,row:Element)=>{
@@ -556,7 +557,7 @@ function pageSettings(input:PageInput):PageResult {
                   return accessible;
                 };
                 const titleAction=(value:string)=>/^(?:Settings|App settings|Plugin settings|Open settings|Manage|Manage app|Configure|Details|Ayarlar|Uygulama ayarları|Eklenti ayarları|Yönet|Ayrıntılar)$/iu.test(bounded(value));
-                const siblingName=(link:HTMLAnchorElement,row:Element)=>{
+                const siblingName=(link:HTMLAnchorElement,row:Element):{status:"absent"|"conflict"}|{status:"valid";name:string}=>{
                   const headingNodes=shown(row,'h2,h3,h4,h5,h6,[role="heading"][aria-level]').filter(n=>outsideNav(n)&&!link.contains(n)&&!n.contains(link));
                   const markedNodes=shown(row,'[data-app-name],[data-plugin-name],[data-app-title],[data-plugin-title],[data-testid="app-name"],[data-testid="plugin-name"],[data-testid="app-title"],[data-testid="plugin-title"],[data-slot="card-title"]').filter(n=>outsideNav(n)&&!link.contains(n)&&!n.contains(link));
                   const validTitle=(node:Element)=>{
@@ -572,32 +573,34 @@ function pageSettings(input:PageInput):PageResult {
                   if(link.hasAttribute("aria-label"))counts.linkAriaRows++;
                   if(link.hasAttribute("aria-labelledby"))counts.linkLinkedRows++;
                   const candidates=[...new Map([...headings,...marked].map(x=>[x.node,x])).values()];
-                  if(candidates.length!==1){if(candidates.length>1)counts.ambiguousTitles++;return "";}
+                  if(candidates.length===0)return{status:"absent"};
+                  if(candidates.length>1){counts.ambiguousTitles++;return{status:"conflict"};}
                   const name=candidates[0]!.name;
                   // A separate exact title is not enough if the link itself
                   // explicitly identifies another app. A known generic
                   // Settings action label is not an app identity.
                   for(const attr of ["aria-label","title"]){
-                    const value=link.getAttribute(attr);if(value!==null&&bounded(value)!==name&&!titleAction(value))return "";
+                    const value=link.getAttribute(attr);if(value!==null&&bounded(value)!==name&&!titleAction(value))return{status:"conflict"};
                   }
                   const linked=link.getAttribute("aria-labelledby");
                   if(linked!==null){
-                    const ids=linked.split(/\s+/u).filter(Boolean);if(ids.length!==1)return "";
+                    const ids=linked.split(/\s+/u).filter(Boolean);if(ids.length!==1)return{status:"conflict"};
                     const matches=document.querySelectorAll('#'+CSS.escape(ids[0]!));
                     const target=matches.length===1?matches[0]:null;
-                    if(!target||!row.contains(target)||!visible(target)||!outsideNav(target))return "";
+                    if(!target||!row.contains(target)||!visible(target)||!outsideNav(target))return{status:"conflict"};
                     const text=display(target),parts=renderedParts(target,row);
-                    if(!parts||parts.length!==1||parts[0]!==text||text!==name&&!titleAction(text))return "";
+                    if(!parts||parts.length!==1||parts[0]!==text||text!==name&&!titleAction(text))return{status:"conflict"};
                   }
-                  if(!linkParts||linkParts.some(part=>part&&/\p{L}/u.test(part)&&part!==name&&!titleAction(part)))return "";
-                  return name;
+                  if(!linkParts||linkParts.some(part=>part&&/\p{L}/u.test(part)&&part!==name&&!titleAction(part)))return{status:"conflict"};
+                  return{status:"valid",name};
                 };
                 const proposed=rowChildren.map(row=>{
                   const link=globalCandidates.find(link=>row.contains(link))!;
                   const sibling=siblingName(link,row),direct=exactName(link,row);
-                  if(direct)return sibling&&sibling!==direct?"":direct;
-                  if(sibling)counts.siblingNamed++;
-                  return sibling;
+                  if(sibling.status==="conflict")return "";
+                  if(direct)return sibling.status==="valid"&&sibling.name!==direct?"":direct;
+                  if(sibling.status==="valid"){counts.siblingNamed++;return sibling.name;}
+                  return "";
                 });
                 names=proposed.filter(name=>Boolean(name)&&proposed.filter(other=>equal(other,name)).length===1);
                 counts.named=names.length;counts.unnamed=proposed.length-names.length;

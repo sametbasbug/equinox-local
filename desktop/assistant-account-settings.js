@@ -619,7 +619,8 @@ function pageSettings(input) {
                                     const name = bounded(value);
                                     if (!name || !/\p{L}/u.test(name) || /(?:plugin_asdk_app_|[a-f0-9]{24,}|(?:https?:\/\/|@))/iu.test(name) ||
                                         /^(?:Settings|Manage|Configure|Details|Open|Connect|Disconnect|Enable|Disable|Permission|Permissions|Connected|Installed|Enabled|Disabled|Active|Inactive|Allow|Deny|Always|Never|Automatic|Ask|Ayarlar|Yönet|Ayrıntılar|Bağla|Bağlantıyı kes|Bağlı|Yüklü|Etkin|Devre dışı)$/iu.test(name) ||
-                                        /\b(?:always allow|always ask|ask each time|ask every time|never allow|permission|permissions|disconnect|grant access|revoke access|open settings|manage app)\b/iu.test(name))
+                                        /\b(?:always allow|always ask|ask each time|ask every time|never allow|permission|permissions|disconnect|grant access|revoke access|open settings|manage app)\b/iu.test(name) ||
+                                        /^(?:Connected (?:to|with)|Installed (?:on|in)|Bağlı olduğu|Bağlantı kuruldu|Yüklendiği yer)\b/iu.test(name))
                                         return "";
                                     return name;
                                 };
@@ -740,10 +741,11 @@ function pageSettings(input) {
                                     if (link.hasAttribute("aria-labelledby"))
                                         counts.linkLinkedRows++;
                                     const candidates = [...new Map([...headings, ...marked].map(x => [x.node, x])).values()];
-                                    if (candidates.length !== 1) {
-                                        if (candidates.length > 1)
-                                            counts.ambiguousTitles++;
-                                        return "";
+                                    if (candidates.length === 0)
+                                        return { status: "absent" };
+                                    if (candidates.length > 1) {
+                                        counts.ambiguousTitles++;
+                                        return { status: "conflict" };
                                     }
                                     const name = candidates[0].name;
                                     // A separate exact title is not enough if the link itself
@@ -752,33 +754,37 @@ function pageSettings(input) {
                                     for (const attr of ["aria-label", "title"]) {
                                         const value = link.getAttribute(attr);
                                         if (value !== null && bounded(value) !== name && !titleAction(value))
-                                            return "";
+                                            return { status: "conflict" };
                                     }
                                     const linked = link.getAttribute("aria-labelledby");
                                     if (linked !== null) {
                                         const ids = linked.split(/\s+/u).filter(Boolean);
                                         if (ids.length !== 1)
-                                            return "";
+                                            return { status: "conflict" };
                                         const matches = document.querySelectorAll('#' + CSS.escape(ids[0]));
                                         const target = matches.length === 1 ? matches[0] : null;
                                         if (!target || !row.contains(target) || !visible(target) || !outsideNav(target))
-                                            return "";
+                                            return { status: "conflict" };
                                         const text = display(target), parts = renderedParts(target, row);
                                         if (!parts || parts.length !== 1 || parts[0] !== text || text !== name && !titleAction(text))
-                                            return "";
+                                            return { status: "conflict" };
                                     }
                                     if (!linkParts || linkParts.some(part => part && /\p{L}/u.test(part) && part !== name && !titleAction(part)))
-                                        return "";
-                                    return name;
+                                        return { status: "conflict" };
+                                    return { status: "valid", name };
                                 };
                                 const proposed = rowChildren.map(row => {
                                     const link = globalCandidates.find(link => row.contains(link));
                                     const sibling = siblingName(link, row), direct = exactName(link, row);
+                                    if (sibling.status === "conflict")
+                                        return "";
                                     if (direct)
-                                        return sibling && sibling !== direct ? "" : direct;
-                                    if (sibling)
+                                        return sibling.status === "valid" && sibling.name !== direct ? "" : direct;
+                                    if (sibling.status === "valid") {
                                         counts.siblingNamed++;
-                                    return sibling;
+                                        return sibling.name;
+                                    }
+                                    return "";
                                 });
                                 names = proposed.filter(name => Boolean(name) && proposed.filter(other => equal(other, name)).length === 1);
                                 counts.named = names.length;
