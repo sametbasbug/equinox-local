@@ -845,28 +845,33 @@ function providerOperation(input) {
                 return "study";
             return "";
         };
-        const modeInComposer = (mode) => {
+        const modeEvidence = (mode) => {
             // A selected chip is distinct from a merely named tool option. Only
             // an explicit accessible remove action or selected provider button
             // within the exact signed-in composer is positive evidence.
             const forms = shown(document, 'form[data-chatgpt-composer]:not([data-logged-out])');
             if (forms.length !== 1 || !mode)
-                return false;
+                return null;
             const controls = boundedShown(forms[0], 'button,[role="button"],[role="switch"]', 128);
             if (!controls)
-                return false;
-            const matches = controls.filter(node => {
+                return null;
+            const matches = controls.map(node => {
                 const title = tidy(label(node), 120);
-                const removed = title.match(/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+(.+)$/iu);
-                if (removed && toolModeName(removed[1]) === mode)
-                    return true;
+                const prefix = title.match(/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+(.+)$/iu);
                 const suffix = title.match(/^(.+?)(?:\s+kaldır|\s+devre dışı bırak)$/iu);
-                if (suffix && toolModeName(suffix[1]) === mode)
-                    return true;
-                return toolModeName(title) === mode && (node.getAttribute("aria-pressed") === "true" || node.getAttribute("aria-checked") === "true" || node.getAttribute("aria-selected") === "true");
-            });
-            return matches.length === 1;
+                const remove = Boolean(prefix && toolModeName(prefix[1]) === mode || suffix && toolModeName(suffix[1]) === mode);
+                const selected = remove || toolModeName(title) === mode && (node.getAttribute("aria-pressed") === "true" || node.getAttribute("aria-checked") === "true" || node.getAttribute("aria-selected") === "true");
+                return { node, remove, selected };
+            }).filter(item => item.selected);
+            const removals = matches.filter(item => item.remove);
+            if (removals.length > 1)
+                return null;
+            const item = removals[0];
+            const remove = item?.node instanceof HTMLElement && item.node.getAttribute("aria-disabled") !== "true" &&
+                !(item.node instanceof HTMLButtonElement && item.node.disabled) ? item.node : null;
+            return { selected: matches.length > 0, remove };
         };
+        const modeInComposer = (mode) => modeEvidence(mode)?.selected === true;
         const same = Boolean(current && current.route === originRoute && current.session === request.session && current.kind === request.kind);
         const historyInput = (popup) => {
             const inputs = shown(popup, 'input[type="text"],input[type="search"],input:not([type])').filter(node => [node.getAttribute("placeholder"), node.getAttribute("aria-label")].some(value => /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)(?:…|\.\.\.)?$/iu.test(value?.trim() ?? "")));
@@ -946,7 +951,12 @@ function providerOperation(input) {
                 return result({ status: "refused" });
             // Preserve exact owner across the provider's Radix modal. The real
             // trigger opens on pointerdown, also in a hidden unfocused tab.
-            const state = { route: originRoute, session: request.session, kind: request.kind, anchor, ...(request.kind === "files" ? { activeModes: ["web-search", "deep-research", "image", "study"].filter(modeInComposer) } : {}) };
+            const modes = ["web-search", "deep-research", "image", "study"];
+            const removals = request.kind === "files" ? modes.flatMap(mode => {
+                const remove = modeEvidence(mode)?.remove;
+                return remove ? [{ mode, node: remove, label: tidy(label(remove), 120) }] : [];
+            }) : [];
+            const state = { route: originRoute, session: request.session, kind: request.kind, anchor, ...(request.kind === "files" ? { activeModes: modes.filter(modeInComposer), removals } : {}) };
             world.__equinoxAssistantNativeMenu = state;
             if (request.kind === "history")
                 anchor.click();
@@ -957,9 +967,23 @@ function providerOperation(input) {
         if (!same || !current)
             return result({ status: "refused" });
         const popup = popupFor(current);
+        if (request.operation === "remove") {
+            const intent = current.removeIntent;
+            if (popup || menus().length || current.anchor.getAttribute("aria-expanded") === "true" || modalReason() || !intent || request.id !== intent.id)
+                return result({ status: "refused" });
+            const admitted = current.removals?.find(row => row.mode === intent.mode);
+            const observed = modeEvidence(intent.mode);
+            if (!admitted || !observed?.selected || observed.remove !== admitted.node || tidy(label(admitted.node), 120) !== admitted.label)
+                return result({ status: "refused" });
+            delete current.removeIntent;
+            current.removedMode = intent.mode;
+            admitted.node.click();
+            return result({ status: "dispatched" });
+        }
         if (!popup) {
             if (!menus().length && current.anchor.isConnected && current.anchor.getAttribute("aria-expanded") !== "true")
-                return result({ status: "closed", ...(current.toolIntent ? { toolSelected: modeInComposer(current.toolIntent) } : {}) });
+                return result({ status: "closed", ...(current.toolIntent ? { toolSelected: modeInComposer(current.toolIntent) } : {}),
+                    ...(current.removedMode ? { toolAbsent: modeEvidence(current.removedMode)?.selected === false } : {}) });
             return result({ status: "waiting" });
         }
         if (request.operation === "status")
@@ -1104,8 +1128,16 @@ function providerOperation(input) {
                 const modeSelected = Boolean(mode && (current.activeModes?.includes(mode) || node.getAttribute("aria-checked") === "true" || node.getAttribute("aria-pressed") === "true" || node.getAttribute("aria-selected") === "true"));
                 rows.push({ node, item: { id: (mode ? "mode:" : "dialog:") + rows.length, label: name, disabled: !mode || isDisabled(node), kind: mode ? "choice" : "dialog", ...(mode ? { selected: modeSelected } : {}) } });
             }
+            if (request.kind === "files")
+                for (const remove of current.removals ?? []) {
+                    // The owned composer may be temporarily inert while its popup is
+                    // open. The admitted exact removal button will be revalidated after
+                    // closing the popup, not clicked through inert DOM.
+                    if (remove.node.isConnected && remove.label && tidy(label(remove.node), 120) === remove.label)
+                        rows.push({ node: remove.node, removeMode: remove.mode, item: { id: "remove-mode:" + remove.mode, label: remove.label, kind: "choice", disabled: false } });
+                }
         }
-        const fingerprints = JSON.stringify([docNonce, originRoute, request.session, request.kind, rows.map(row => [row.item.id, row.item.label, row.item.detail ?? "", row.item.disabled ?? false, row.item.selected ?? false, row.value ?? null, row.destination ?? null])]);
+        const fingerprints = JSON.stringify([docNonce, originRoute, request.session, request.kind, rows.map(row => [row.item.id, row.item.label, row.item.detail ?? "", row.item.disabled ?? false, row.item.selected ?? false, row.value ?? null, row.destination ?? null, row.removeMode ?? null])]);
         if (request.operation === "close") {
             // Close the exact owned popup; unrelated modals never receive Escape.
             delete current.last;
@@ -1137,6 +1169,12 @@ function providerOperation(input) {
             key(row.node, arrow);
             row.node.dispatchEvent(new KeyboardEvent("keyup", { key: arrow, code: arrow, bubbles: true }));
             return result({ status: "dispatched", current: value, target: row.value });
+        }
+        if (request.kind === "files" && row.removeMode) {
+            current.removeIntent = { mode: row.removeMode, id: row.item.id };
+            const focus = document.activeElement;
+            key(focus instanceof HTMLElement && popup.contains(focus) ? focus : popup, "Escape");
+            return result({ status: "dispatched", removal: true });
         }
         if (request.kind === "history") {
             if (!(row.node instanceof HTMLAnchorElement) || !row.destination || routeOf(row.node.href) !== row.destination || row.destination === originRoute)
@@ -2000,7 +2038,7 @@ export function createAssistantProviderAdapter(contents) {
         const generation = runnerGeneration;
         // Never install a replacement world to perform an already admitted
         // mutation. A missing old document/runner is an uncertain/refused action.
-        const nativeMutation = Boolean(input.nativeMenu && ["trigger", "reveal", "select", "close", "query"].includes(input.nativeMenu.operation));
+        const nativeMutation = Boolean(input.nativeMenu && ["trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation));
         if ((input.action || nativeMutation) && !installed)
             return null;
         if (!await ensureRunner(deadline) || !stableDocument() || Date.now() >= deadline || generation !== runnerGeneration)
@@ -2437,6 +2475,19 @@ export function createAssistantProviderAdapter(contents) {
                 return await close(session) ? { outcome: "confirmed" } : uncertain("native-menu-close");
             if (step.status !== "dispatched")
                 return uncertain("native-menu-selection");
+            if (step.removal) {
+                const closed = await readUntil(session, value => value.status === "closed", 1500);
+                if (!closed)
+                    return uncertain("native-menu-close");
+                const removed = await probe(session, "remove", undefined, id);
+                if (removed?.status !== "dispatched") {
+                    nativeSession = null;
+                    return removed?.status === "refused" ? refused("native-menu-remove-stale") : uncertain("native-menu-remove-unconfirmed");
+                }
+                const proof = await readUntil(session, value => value.status === "closed" && value.toolAbsent === true, 1500);
+                nativeSession = null;
+                return proof ? { outcome: "confirmed" } : uncertain("native-menu-remove-unconfirmed");
+            }
             if (step.current !== undefined && step.target !== undefined) {
                 // Each step is a distinct part of one explicit slider selection. Do
                 // not repeat a key if its exact +1/-1 change cannot be observed.
