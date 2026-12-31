@@ -7,11 +7,11 @@ import { protectWindowsPrivateStatePath } from "./equinox-local-private-state.js
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 
 // Reviewed upstream release; never resolve `latest` or execute an unpinned URL.
-export const BRAIN_RELEASE = Object.freeze({version:"3.45.2",bytes:1349831,
-  sha256:"e3f9730c28c6317c54f474553fe4352b70df11fdb6f63e42b6547d77f63e07f1",
-  url:"https://github.com/avenoxai/avenoxbeyin/releases/download/v3.45.2/beyin-v3-3.45.2.zip"});
+export const BRAIN_RELEASE = Object.freeze({version:"3.45.3",bytes:1352647,
+  sha256:"b7c38c7ddad8d6b50fde7a9031f095f7db69558c2cd9c746684be83aa42ddd1f",
+  url:"https://github.com/avenoxai/avenoxbeyin/releases/download/v3.45.3/beyin-v3-3.45.3.zip"});
 // These official manifests share runtime schema 1 with no package migrations.
-export const BRAIN_COMPATIBLE_VERSIONS = Object.freeze(["3.17.0","3.18.0","3.19.0","3.20.0","3.21.0","3.21.1","3.21.2","3.22.0","3.23.0","3.24.0","3.25.0","3.25.1","3.25.2","3.26.0","3.27.0","3.28.0","3.28.1","3.28.2","3.29.0","3.30.0","3.31.0","3.32.0","3.33.0","3.34.0","3.35.0","3.36.0","3.37.0","3.38.0","3.39.0","3.40.0","3.40.1","3.41.0","3.41.1","3.41.2","3.42.0","3.42.1","3.42.2","3.42.3","3.42.4","3.43.0","3.43.1","3.43.2","3.43.3","3.43.4","3.44.0","3.44.1","3.44.2","3.45.0","3.45.1","3.45.2"]);
+export const BRAIN_COMPATIBLE_VERSIONS = Object.freeze(["3.17.0","3.18.0","3.19.0","3.20.0","3.21.0","3.21.1","3.21.2","3.22.0","3.23.0","3.24.0","3.25.0","3.25.1","3.25.2","3.26.0","3.27.0","3.28.0","3.28.1","3.28.2","3.29.0","3.30.0","3.31.0","3.32.0","3.33.0","3.34.0","3.35.0","3.36.0","3.37.0","3.38.0","3.39.0","3.40.0","3.40.1","3.41.0","3.41.1","3.41.2","3.42.0","3.42.1","3.42.2","3.42.3","3.42.4","3.43.0","3.43.1","3.43.2","3.43.3","3.43.4","3.44.0","3.44.1","3.44.2","3.45.0","3.45.1","3.45.2","3.45.3"]);
 export function brainVersionCompatible(version:string):boolean {return BRAIN_COMPATIBLE_VERSIONS.includes(version);}
 export function brainUpdateAvailable(version:string):boolean {
   if(!/^3\.\d+\.\d+$/u.test(version))return false;
