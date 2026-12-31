@@ -348,6 +348,75 @@ function pageSettings(input) {
         textDiagnostic += `; clean=${disabled(save) ? 1 : 0}`;
         return { field, form, save };
     };
+    const languageField = (name) => (category === "General" || category === "Voice") && /^(?:App language|Language|Display language|Spoken language|Uygulama dili|Dil|Görüntüleme dili|Konuşma dili)$/iu.test(name);
+    const stripLanguageDirection = (value) => {
+        // Direction isolates and embeddings are ordinary wrappers around
+        // multilingual text. Only remove balanced non-overriding wrappers;
+        // directional overrides, unmatched closers and arbitrary controls fail.
+        const stack = [];
+        let plain = "";
+        for (const ch of value) {
+            if (ch === "\u202d" || ch === "\u202e")
+                return "";
+            if (["\u202a", "\u202b", "\u2066", "\u2067", "\u2068"].includes(ch)) {
+                stack.push(ch === "\u202a" || ch === "\u202b" ? "\u202c" : "\u2069");
+                continue;
+            }
+            if (ch === "\u202c" || ch === "\u2069") {
+                if (stack.pop() !== ch)
+                    return "";
+                continue;
+            }
+            if (ch === "\u200e" || ch === "\u200f" || ch === "\u061c")
+                continue;
+            plain += ch;
+        }
+        return stack.length ? "" : plain;
+    };
+    const languageName = (value) => {
+        const name = bounded(stripLanguageDirection(value));
+        return name && safeChoice(name) && /\p{L}/u.test(name) && /^[\p{L}\p{M}\p{Zs}\p{Nd}()（）.,'’·・\-–]+$/u.test(name) &&
+            !/\b(?:start|open|click|preview|play|call|record|test|navigate|manage|account|settings|cancel|save|reset|remove|disconnect)\b/iu.test(name) ? name : "";
+    };
+    const optionPresentation = (node, field) => {
+        const standard = label(node), rawAria = node.getAttribute("aria-label") || "", rawVisible = node.innerText || "";
+        const raw = rawAria || rawVisible;
+        const rejected = () => ({ name: "", reason: !normalize(raw) ? "empty" : normalize(raw).length > 100 ? "length" : /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/u.test(raw) ? "direction" : /[\u0000-\u001f\u007f]/u.test(normalize(raw)) ? "control" : /@|https?:\/\/|\b\d{7,}\b/iu.test(raw) ? "private" : "unsafe" });
+        if (languageField(field)) {
+            // When rendered language labels have directional wrappers, recover
+            // the actual text, not a guessed language catalog or hidden value.
+            const actual = languageName(rawVisible);
+            if (!actual)
+                return rejected();
+            if (rawAria) {
+                const accessible = languageName(rawAria);
+                if (!accessible || accessible !== actual)
+                    return rejected();
+            }
+            return { name: actual };
+        }
+        if (category === "Personalization") {
+            const base = /^(?:Base style and tone|Style and tone)$/iu.test(field);
+            const levels = /^(?:Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers)$/iu.test(field);
+            const names = base ? ["Default", "Professional", "Friendly", "Candid", "Quirky", "Efficient", "Cynical"] : levels ? ["More", "Default", "Less"] : [];
+            if (names.length) {
+                const sl = bounded(rawVisible);
+                const primary = names.filter(x => sl === x || sl.startsWith(x + " "));
+                // A genuine visible primary leaf must independently prove a split.
+                // A compound arbitrary row is never promoted to a guessed option.
+                if (primary.length === 1) {
+                    const name = primary[0], detail = sl === name ? "" : sl.slice(name.length + 1);
+                    const leaves = shown(node, "span,div,p,strong").filter(n => !n.children.length && display(n) === name);
+                    if ((!detail || leaves.length === 1) && safeChoice(name) && (!detail || safeChoice(detail)) && (!rawAria || standard === sl || standard === name) && (!standard || standard === sl || standard === name))
+                        return { name, ...(detail ? { detail } : {}) };
+                }
+                return rejected();
+            }
+        }
+        if (rawAria && !bounded(rawAria))
+            return rejected();
+        return standard && safeChoice(standard) ? { name: standard } : rejected();
+    };
     const popupOptionState = (node, popup, name, currentValue) => {
         const role = node.getAttribute("role");
         const check = role === "menuitemcheckbox" || popup.getAttribute("aria-multiselectable") === "true" && role === "option";
@@ -383,6 +452,7 @@ function pageSettings(input) {
             !node.hasAttribute("aria-expanded") && !node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"]');
         const admitted = [];
         let generic = 0, standard = 0, skipped = 0, nested = 0, actionRejected = 0, leafRejected = 0, labelRejected = 0, stateRejected = 0, optionRole = 0, radioRole = 0, checkRole = 0, unsafeLink = 0, unsafeForm = 0, unsafeChild = 0, unsafeAncestor = 0;
+        const rejectionCounts = { empty: 0, length: 0, direction: 0, control: 0, private: 0, unsafe: 0 };
         const currentValue = controlValue(drop.node, drop.label);
         if (candidates.length <= 350)
             for (const node of candidates) {
@@ -415,10 +485,12 @@ function pageSettings(input) {
                     skipped++;
                     continue;
                 }
-                const name = label(node);
+                const presentation = optionPresentation(node, drop.label), name = presentation.name;
                 if (!safeChoice(name)) {
                     labelRejected++;
                     skipped++;
+                    const reason = presentation.reason ?? "unsafe";
+                    rejectionCounts[reason] = (rejectionCounts[reason] ?? 0) + 1;
                     continue;
                 }
                 const { role, check, status, selected } = popupOptionState(node, popup, name, currentValue);
@@ -433,7 +505,7 @@ function pageSettings(input) {
                     skipped++;
                     continue;
                 }
-                admitted.push({ node, name, generic: extra, check, selected, disabled: disabled(node) });
+                admitted.push({ node, name, ...(presentation.detail ? { detail: presentation.detail } : {}), generic: extra, check, selected, disabled: disabled(node) });
             }
         const limit = 160, pageSize = 80, available = admitted.slice(0, limit);
         const maxPage = Math.max(0, Math.ceil(available.length / pageSize) - 1);
@@ -441,8 +513,11 @@ function pageSettings(input) {
         popupPage = drop.page;
         const start = drop.page * pageSize, end = Math.min(start + pageSize, available.length);
         const enabled = available.filter(x => !x.disabled && admitted.filter(y => equal(x.name, y.name)).length === 1).length;
-        popupDiagnostic = `popup-options: raw=${Math.min(candidates.length, 999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page + 1}/${maxPage + 1}`;
+        popupDiagnostic = `popup-options: raw=${Math.min(candidates.length, 999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};labelReasons=${Object.values(rejectionCounts).join("/")};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page + 1}/${maxPage + 1}`;
         partial = skipped > 0 || candidates.length > 350 || admitted.length > limit || enabled === 0;
+        if (currentValue && safeChoice(currentValue) && !admitted.some(x => x.selected || equal(x.name, currentValue)) && !(popup.getAttribute("aria-multiselectable") === "true" || admitted.some(x => x.check))) {
+            rows.push({ node: null, action: "unavailable", item: { id: "current-value", label: currentValue, detail: "Current setting", selected: true, disabled: true, kind: "choice" } });
+        }
         if (drop.page > 0)
             rows.push({ node: drop.node, action: "page", value: String(drop.page - 1), item: { id: "page:previous", label: "Previous options", kind: "submenu" } });
         for (let i = start; i < end; i++) {
@@ -450,7 +525,7 @@ function pageSettings(input) {
             const ambiguous = admitted.filter(other => equal(other.name, option.name)).length !== 1;
             if (ambiguous)
                 partial = true;
-            rows.push({ node: option.node, action: option.check ? "check-option" : "option", value: option.check ? String(!option.selected) : option.name, item: { id: `option:${i}`, label: option.name, selected: option.selected, disabled: option.disabled || ambiguous, kind: "choice", ...(option.check ? { control: "switch" } : {}) } });
+            rows.push({ node: option.node, action: option.check ? "check-option" : "option", value: option.check ? String(!option.selected) : option.name, item: { id: `option:${i}`, label: option.name, ...(option.detail ? { detail: option.detail } : {}), selected: option.selected, disabled: option.disabled || ambiguous, kind: "choice", ...(option.check ? { control: "switch" } : {}) } });
         }
         if (drop.page < maxPage)
             rows.push({ node: drop.node, action: "page", value: String(drop.page + 1), item: { id: "page:next", label: "More options", kind: "submenu" } });
@@ -704,16 +779,16 @@ function pageSettings(input) {
         return { status: "dispatched", action: "option", label: row.item.label, before, expected };
     }
     const focusOption = (node, popup, field, fieldName, row) => {
-        const beforeLabel = label(node), beforeValue = controlValue(field, fieldName), before = popupOptionState(node, popup, beforeLabel, beforeValue);
-        if (beforeLabel !== row.item.label || !safeChoice(beforeLabel) || before.selected !== row.item.selected || before.check !== (row.action === "check-option"))
+        const beforePresentation = optionPresentation(node, fieldName), beforeLabel = beforePresentation.name, beforeValue = controlValue(field, fieldName), before = popupOptionState(node, popup, beforeLabel, beforeValue);
+        if (beforeLabel !== row.item.label || beforePresentation.detail !== row.item.detail || !safeChoice(beforeLabel) || before.selected !== row.item.selected || before.check !== (row.action === "check-option"))
             return false;
         const beforeSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
         node.focus({ preventScroll: true });
         if (!localAction(node) || !visible(node) || disabled(node) || popupFor(field) !== popup || !popup.contains(node))
             return false;
-        const afterLabel = label(node), afterValue = controlValue(field, fieldName), after = popupOptionState(node, popup, afterLabel, afterValue);
+        const afterPresentation = optionPresentation(node, fieldName), afterLabel = afterPresentation.name, afterValue = controlValue(field, fieldName), after = popupOptionState(node, popup, afterLabel, afterValue);
         const afterSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
-        return afterLabel === row.item.label && safeChoice(afterLabel) && beforeValue === afterValue &&
+        return afterLabel === row.item.label && afterPresentation.detail === row.item.detail && safeChoice(afterLabel) && beforeValue === afterValue &&
             before.role === after.role && before.check === after.check && before.status === after.status && before.selected === after.selected &&
             beforeSemantics.every((value, i) => value === afterSemantics[i]);
     };
