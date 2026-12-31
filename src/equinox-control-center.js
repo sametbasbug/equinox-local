@@ -1502,7 +1502,103 @@ async function openAssistantProjectSources(id, anchor) {
     renderSidebarRowMenu();
     await invokeAssistantProjectSources(assistantSidebarRowMenu, "open");
 }
+function verifiedSidebarOptions(value) {
+    const choices = { root: ["sort", "arrangement", "filters", "sections", "expand-all"], sort: ["updated", "manual"], arrangement: ["by-project", "single-list"], filters: ["chatgpt", "codex", "pages", "slides", "spreadsheets", "files", "project-chats", "dot-chats", "scheduled"], sections: ["pinned", "projects"] };
+    if (!value || typeof value.token !== "string" || !value.token || value.token.length > 256 || !Object.hasOwn(choices, value.level) || !Array.isArray(value.items) || value.items.length === 0 || value.items.length > 9 ||
+        new Set(value.items.map(row => row.id)).size !== value.items.length)
+        return null;
+    const ids = choices[value.level];
+    if (!value.items.every(row => row && ids.includes(row.id) && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 120 && typeof row.disabled === "boolean" &&
+        (value.level === "root" ? row.id === "expand-all" ? row.kind === "unavailable" && row.disabled : row.kind === "submenu" && row.selected === undefined :
+            value.level === "sort" || value.level === "arrangement" ? row.kind === "choice" && typeof row.selected === "boolean" : row.kind === "toggle" && typeof row.selected === "boolean")))
+        return null;
+    if (value.level !== "root" && value.items.length !== ids.length || ["sort", "arrangement"].includes(value.level) && value.items.filter(row => row.selected).length !== 1)
+        return null;
+    return value;
+}
+function sidebarOptionsAvailable(id) {
+    const current = assistantPresentationSnapshot, snapshot = current?.snapshot, kind = id === "group:projects-options" ? "projects" : id === "group:recent-options" ? "recent" : null;
+    return Boolean(kind && current && current.tabId === assistantSelectedTab && assistantReadySnapshot(snapshot) && snapshot?.route && snapshot.sidebar?.groups.filter(group => group.kind === kind && group.optionsAvailable === true).length === 1 &&
+        !snapshot.working && assistantPresentationEligible() && !assistantNativeAction && !assistantMenuState && !assistantProviderOpen && !assistantReconcileBusy && !assistantUncertain.has(current.tabId) &&
+        !assistantExternalDraftTabs.has(current.tabId) && !attachmentBlocksTab(current.tabId) && !projectOperationBlocked(current.tabId) && !assistantAuxiliaryBlocksTab(current.tabId) && !hasAssistantTabDraft(current.tabId));
+}
+async function invokeSidebarOptions(menu, operation, choice) {
+    const bridge = window.equinoxShell;
+    if (!bridge?.assistantSidebarAction || !menu.sectionOptions || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab || !assistantPresentationEligible() ||
+        assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) || assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) ||
+        projectOperationBlocked(menu.tabId) || assistantPresentationSnapshot?.snapshot.route !== menu.route)
+        return false;
+    const old = menu.optionMenu;
+    if (operation === "options-open" && (old || menu.uncertain))
+        return false;
+    if (operation !== "options-open" && operation !== "options-recover" && (!old || menu.uncertain))
+        return false;
+    if (operation === "options-submenu" && (!old || old.level !== "root" || !old.items.some(row => row.id === choice && row.kind === "submenu" && !row.disabled)))
+        return false;
+    if (operation === "options-select" && (!old || old.level === "root" || !old.items.some(row => row.id === choice && !row.disabled && (row.kind === "choice" || row.kind === "toggle"))))
+        return false;
+    if (operation === "options-back" && old?.level === "root" || operation === "options-close" && old?.level !== "root")
+        return false;
+    menu.busy = true;
+    menu.notice = "";
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    renderSidebarRowMenu();
+    renderAssistantPresentation();
+    let receipt = null;
+    try {
+        receipt = await bridge.assistantSidebarAction({ tabId: menu.tabId, route: menu.route, id: menu.id, operation, ...(operation !== "options-open" && operation !== "options-recover" ? { token: old.token } : {}), ...(choice ? { choice } : {}) });
+    }
+    catch { /* Never replay a preference change. */ }
+    if (assistantSidebarRowMenu !== menu)
+        return false;
+    menu.busy = false;
+    const verified = verifiedSidebarOptions(receipt?.options);
+    if (verified && (receipt?.outcome === "confirmed" || receipt?.outcome === "uncertain" && receipt.pending === false)) {
+        menu.optionMenu = verified;
+        menu.uncertain = false;
+        menu.notice = receipt.outcome === "uncertain" ? "Sidebar preference could not be verified. No change was repeated." : "";
+        renderSidebarRowMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    if (receipt?.menuClosed === true && !receipt.options && (receipt.outcome === "confirmed" || receipt.outcome === "uncertain" && receipt.pending === false)) {
+        if (receipt.outcome === "uncertain")
+            assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "Sidebar preference could not be verified. No change was repeated." };
+        forgetSidebarRowMenu();
+        invalidateAssistantPresentation(true);
+        return true;
+    }
+    if (receipt?.outcome === "refused" && !receipt.pending && !menu.uncertain) {
+        if (operation === "options-open") {
+            assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "Sidebar options could not be opened. Try again after the sidebar refreshes." };
+            forgetSidebarRowMenu();
+            invalidateAssistantPresentation(true);
+            return true;
+        }
+        menu.notice = "The sidebar preference was not accepted.";
+        renderSidebarRowMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    menu.uncertain = true;
+    menu.notice = "Sidebar preference could not be verified. Recover the menu before continuing. No change will be repeated.";
+    renderSidebarRowMenu(true);
+    renderAssistantPresentation();
+    return false;
+}
+async function openSidebarOptions(id, anchor) {
+    if (!sidebarOptionsAvailable(id) || !window.equinoxShell?.assistantSidebarAction)
+        return;
+    const current = assistantPresentationSnapshot;
+    assistantSidebarRowRefusal = null;
+    assistantSidebarRowMenu = { tabId: current.tabId, route: current.snapshot.route, id, title: localizeUiText(id === "group:projects-options" ? "Project sidebar options" : "Chat sidebar options"), anchor, busy: false, uncertain: false, notice: "", sectionOptions: true };
+    renderSidebarRowMenu();
+    await invokeSidebarOptions(assistantSidebarRowMenu, "options-open");
+}
 function closeOrRecoverSidebarMenu(menu) {
+    if (menu.sectionOptions)
+        return invokeSidebarOptions(menu, menu.uncertain ? "options-recover" : menu.optionMenu?.level === "root" ? "options-close" : "options-back");
     if (menu.archiveConfirm && !menu.busy && !menu.uncertain) {
         menu.archiveConfirm = false;
         renderSidebarRowMenu(true);
@@ -1549,11 +1645,11 @@ function renderSidebarRowMenu(focus = false) {
     status.hidden = !menu.busy && !menu.notice;
     setText("assistant-native-sidebar-menu-status", menu.busy ? (menu.sourceOperation === "choose-files" ? "Choosing project files…" : menu.sourceOperation === "upload-files" ? "Uploading project files…" : menu.sourceOperation === "cancel-files" ? "Cancelling selected files…" : "Loading options…") : menu.notice);
     const operationLocked = menu.busy || !!assistantNativeAction || !!assistantMenuState || assistantProviderOpen || projectOperationBlocked(menu.tabId) || transcriptBlocksTab(menu.tabId);
-    const close = $("assistant-native-sidebar-menu-close"), submenu = menu.menu?.projectTargets !== undefined;
+    const close = $("assistant-native-sidebar-menu-close"), submenu = menu.menu?.projectTargets !== undefined || !!menu.optionMenu && menu.optionMenu.level !== "root";
     close.hidden = (!!menu.sourceUpload || !!menu.createEditor) && !menu.uncertain;
     close.disabled = operationLocked;
     close.textContent = menu.uncertain ? "↻" : submenu ? "‹" : "×";
-    close.title = localizeUiText(menu.uncertain ? "Recover menu" : submenu ? "Back to conversation actions" : "Close");
+    close.title = localizeUiText(menu.uncertain ? "Recover menu" : submenu ? menu.sectionOptions ? "Back" : "Back to conversation actions" : "Close");
     close.setAttribute("aria-label", close.title);
     $("assistant-native-sidebar-menu-recover").hidden = !menu.uncertain;
     $("assistant-native-sidebar-menu-recover").disabled = operationLocked;
@@ -1572,7 +1668,30 @@ function renderSidebarRowMenu(focus = false) {
     $("assistant-native-sidebar-rename-save").disabled = operationLocked || menu.uncertain || (menu.projectCreate ? !projectCreateTextValid(menu, renameInput.value) || menu.createExpected !== undefined : menu.project ? !projectRenameTextValid(menu, renameInput.value) : !renameInput.value.trim() || renameInput.value === menu.title || renameInput.value.length > 200);
     $("assistant-native-sidebar-rename-cancel").disabled = operationLocked || (!!menu.projectEditor || !!menu.createEditor) && menu.uncertain;
     const options = [];
-    rows.setAttribute("aria-label", localizeUiText(menu.projectCreate ? "New project" : menu.projectSources ? "Add source" : menu.project ? "Project actions" : "Conversation actions"));
+    rows.setAttribute("aria-label", localizeUiText(menu.sectionOptions ? menu.title : menu.projectCreate ? "New project" : menu.projectSources ? "Add source" : menu.project ? "Project actions" : "Conversation actions"));
+    if (menu.sectionOptions) {
+        for (const item of menu.optionMenu?.items ?? []) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "assistant-native-menu-item";
+            button.disabled = operationLocked || menu.uncertain || item.disabled;
+            if (item.kind === "choice" || item.kind === "toggle") {
+                button.setAttribute("role", item.kind === "choice" ? "menuitemradio" : "menuitemcheckbox");
+                button.setAttribute("aria-checked", String(item.selected === true));
+            }
+            const text = document.createElement("span");
+            text.textContent = localizeUiText(item.label);
+            button.append(text);
+            if (item.kind === "submenu" || item.selected === true || item.kind === "unavailable") {
+                const indicator = document.createElement("small");
+                indicator.textContent = item.kind === "submenu" ? "›" : item.selected === true ? "✓" : localizeUiText("Unavailable");
+                button.append(indicator);
+            }
+            button.addEventListener("click", event => { if (event.isTrusted && !button.disabled && assistantSidebarRowMenu === menu)
+                void invokeSidebarOptions(menu, item.kind === "submenu" ? "options-submenu" : "options-select", item.id); });
+            options.push(button);
+        }
+    }
     if (menu.project) {
         for (const item of menu.projectMenu?.items ?? []) {
             const button = document.createElement("button");
@@ -1698,7 +1817,7 @@ function renderSidebarRowMenu(focus = false) {
         } });
         options.push(confirm, cancel);
     }
-    for (const item of menu.project || menu.projectSources || menu.archiveConfirm ? [] : menu.menu?.items ?? []) {
+    for (const item of menu.project || menu.projectSources || menu.archiveConfirm || menu.sectionOptions ? [] : menu.menu?.items ?? []) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "assistant-native-menu-item";
@@ -2227,11 +2346,13 @@ function renderAssistantSidebar(snapshot) {
         if (!available.length && !catalogueMatches && (search || !snapshot?.sidebar))
             continue;
         const groupKey = "section:" + group.id;
-        let heading = old.get(groupKey);
-        if (!heading) {
-            heading = document.createElement("button");
+        let head = old.get(groupKey);
+        if (!head || !head.matches(".assistant-native-group-header")) {
+            head = document.createElement("div");
+            head.dataset.listKey = groupKey;
+            head.className = "assistant-native-group-header";
+            const heading = document.createElement("button");
             heading.type = "button";
-            heading.dataset.listKey = groupKey;
             heading.className = "assistant-native-conversation-group";
             const caption = document.createElement("span"), chevron = document.createElement("span");
             chevron.className = "assistant-native-group-chevron";
@@ -2253,7 +2374,16 @@ function renderAssistantSidebar(snapshot) {
                     assistantSidebarCollapsed.add(groupKey);
                 renderAssistantSidebar(assistantDisplaySnapshot?.snapshot ?? assistantPresentationSnapshot?.snapshot);
             });
+            const options = document.createElement("button");
+            options.type = "button";
+            options.className = "assistant-native-row-overflow assistant-native-group-options";
+            options.setAttribute("aria-haspopup", "menu");
+            options.append(assistantIcon("M4 7h16M4 17h16M9 4v6m6 4v6"));
+            options.addEventListener("click", event => { const id = options.dataset.optionsId; if (event.isTrusted && id && !options.disabled)
+                void openSidebarOptions(id, options); });
+            head.append(heading, options);
         }
+        const heading = head.querySelector(".assistant-native-conversation-group"), options = head.querySelector(".assistant-native-group-options");
         const observed = typeof group.expanded === "boolean", actualGroup = currentSidebarGroup("group:" + group.id);
         const localDisclosure = !observed && group.kind === "other" && available.length > 0;
         const expanded = observed ? group.expanded === true : !localDisclosure || !!search || !assistantSidebarCollapsed.has(groupKey);
@@ -2267,7 +2397,14 @@ function renderAssistantSidebar(snapshot) {
         heading.disabled = !!search || disclosureLocked || (observed ? !admitted : !localDisclosure);
         heading.firstElementChild.textContent = group.label;
         heading.lastElementChild.textContent = observed || localDisclosure ? expanded ? "⌄" : "›" : "";
-        place(heading, groupKey);
+        const optionsId = group.kind === "projects" ? "group:projects-options" : group.kind === "recent" ? "group:recent-options" : "";
+        options.dataset.optionsId = optionsId;
+        options.hidden = !optionsId || group.optionsAvailable !== true;
+        options.disabled = !!search || !sidebarOptionsAvailable(optionsId);
+        options.title = localizeUiText(group.kind === "projects" ? "Project sidebar options" : "Chat sidebar options");
+        options.setAttribute("aria-label", options.title);
+        options.setAttribute("aria-expanded", String(assistantSidebarRowMenu?.id === optionsId));
+        place(head, groupKey);
         if (!search && group.kind === "projects" && group.id === "projects" && projectCreate)
             workspaceEntry(projectCreate, groupKey + ":new-project", true);
         if (!expanded)
@@ -5014,6 +5151,14 @@ async function pollAssistantPresentation() {
             return;
         }
         const restored = result.sidebarAction;
+        if (restored && restored.route === result.snapshot.route && ["group:projects-options", "group:recent-options"].includes(restored.id)) {
+            const anchor = Array.from(document.querySelectorAll(".assistant-native-group-options")).find(node => node.dataset.optionsId === restored.id) ?? $("assistant-native-sidebar");
+            assistantPresentationSnapshot = result;
+            assistantSidebarRowMenu = { tabId: result.tabId, route: restored.route, id: restored.id, title: localizeUiText(restored.id === "group:projects-options" ? "Project sidebar options" : "Chat sidebar options"), anchor, busy: false, uncertain: true, notice: "Recover the sidebar options before continuing.", sectionOptions: true };
+            renderSidebarRowMenu(true);
+            renderAssistantPresentation();
+            return;
+        }
         if (restored && restored.route === result.snapshot.route && typeof restored.id === "string" && /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(restored.id)) {
             const old = assistantDisplaySnapshot?.tabId === result.tabId ? assistantDisplaySnapshot.snapshot.conversations.find(row => row.id === restored.id) : undefined;
             const anchor = Array.from(document.querySelectorAll(".assistant-native-row-overflow")).find(node => node.dataset.conversationId === restored.id) ?? $("assistant-native-sidebar");

@@ -49,7 +49,7 @@ type AssistantContextInsertion = {tabId:string;route:string;text:string};
 type AssistantNativeMenuRequest = {tabId:string;route:string;kind:AssistantNativeMenuKind;operation:"open"|"select"|"close"|"query"|"recover";token?:string;id?:string;query?:string;petDraft?:{name:string;description:string}};
 type AssistantProviderBlock = {kind:"paragraph"|"heading"|"code"|"quote"|"list"|"table"|"opaque";omissionReason?:string;text?:string;level?:number;ordered?:boolean;items?:string[];rows?:string[][];language?:string;runs?:AssistantProviderRun[]};
 type AssistantSidebarItem={id:string;title:string;kind:"chat"|"project";active:boolean;projectId?:string;actionable?:boolean;projectMenuOwner?:true;childPagination?:{state:"available"|"at-end"|"limit"};children?:AssistantSidebarItem[];expanded?:boolean};
-type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:AssistantSidebarItem[];expanded?:boolean;actionable?:boolean};
+type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:AssistantSidebarItem[];expanded?:boolean;actionable?:boolean;optionsAvailable?:true};
 type AssistantProjectTab={id:"project-tab:chats"|"project-tab:sources";label:string;selected:boolean};
 type AssistantProjectPage={id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:AssistantProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}};
 type AssistantWorkspaceItem={id:"scheduled"|"space"|"plugins"|"images"|"more"|"temporary"|"new-project"|"new-space"|"mode-chat"|"mode-work";label:string;kind:"navigation"|"menu"|"create"|"toggle"|"mode";enabled:false;selected?:boolean};
@@ -71,8 +71,11 @@ type AssistantProjectSourceRequest={tabId:string;route:string;id:string;operatio
 type AssistantSidebarRowAction="pin"|"unpin"|"rename"|"archive"|"share"|"copy-link"|"lock"|"move-project"|"delete";
 type AssistantSidebarProjectTarget={id:string;label:string;disabled:boolean};
 type AssistantSidebarRowMenu={token:string;items:Array<{id:AssistantSidebarRowAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean;detail?:string}>;projectTargets?:AssistantSidebarProjectTarget[]};
-type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebarRowMenu;pending?:boolean;menuClosed?:boolean};
-type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover"|"move-project";id:string;token?:string;action?:AssistantSidebarRowAction;text?:string;projectId?:string;confirmed?:true};
+type SidebarOptionLevel="root"|"sort"|"arrangement"|"filters"|"sections";
+type SidebarOptionMenu={token:string;level:SidebarOptionLevel;items:Array<{id:string;label:string;kind:"submenu"|"choice"|"toggle"|"unavailable";selected?:boolean;disabled:boolean}>};
+type SidebarOptionOperation="options-open"|"options-submenu"|"options-select"|"options-back"|"options-close"|"options-recover";
+type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebarRowMenu;options?:SidebarOptionMenu;pending?:boolean;menuClosed?:boolean};
+type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover"|"move-project"|SidebarOptionOperation;id:string;token?:string;action?:AssistantSidebarRowAction;text?:string;projectId?:string;confirmed?:true;choice?:string};
 type AssistantTranscriptTarget={route:string;messageId:string;role:"user"|"assistant";turnId?:string|undefined};
 type AssistantTranscriptMeta=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"editing"|"uncertain"};
 type AssistantTranscriptMenu={token:string;title:string;kind?:"message"|"response"|"more"|"feedback"|"fork";diagnostic?:string;items:Array<{id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"retry"|"unavailable"|"information";disabled:boolean;detail?:string}>};
@@ -1038,7 +1041,7 @@ async function invokeAssistantSidebarProject(id:string,operation:AssistantSideba
     invalidateAssistantPresentation(operation!=="open");syncEmbeddedChatLayout();
   }
 }
-type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;rename?:boolean;copyAttempted?:boolean;archiveConfirm?:boolean;archiveAttempted?:boolean;project?:true;projectTitleKnown?:boolean;projectMenu?:AssistantProjectMenuData;projectSnapshotToken?:string;projectEditor?:AssistantProjectMenuEditor;projectSources?:true;sourceMenu?:AssistantProjectSourceMenu;sourceUpload?:AssistantProjectSourceUpload;sourceUploadAttempted?:boolean;sourceOperation?:AssistantProjectSourceRequest["operation"];sourceProjectTitle?:string;projectReview?:{action:"home"|"rename"|"pin"|"unpin";expected:string};projectReviewPolling?:boolean;projectCreate?:true;createEditor?:AssistantProjectCreateEditor;createExpected?:string;createBaselineIds?:string[];createReviewPolling?:boolean};
+type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;sectionOptions?:true;optionMenu?:SidebarOptionMenu;rename?:boolean;copyAttempted?:boolean;archiveConfirm?:boolean;archiveAttempted?:boolean;project?:true;projectTitleKnown?:boolean;projectMenu?:AssistantProjectMenuData;projectSnapshotToken?:string;projectEditor?:AssistantProjectMenuEditor;projectSources?:true;sourceMenu?:AssistantProjectSourceMenu;sourceUpload?:AssistantProjectSourceUpload;sourceUploadAttempted?:boolean;sourceOperation?:AssistantProjectSourceRequest["operation"];sourceProjectTitle?:string;projectReview?:{action:"home"|"rename"|"pin"|"unpin";expected:string};projectReviewPolling?:boolean;projectCreate?:true;createEditor?:AssistantProjectCreateEditor;createExpected?:string;createBaselineIds?:string[];createReviewPolling?:boolean};
 let assistantSidebarRowMenu:AssistantSidebarRowState|null=null;
 let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string;notice?:string}|null=null;
 // Debug output is strictly structural and bounded. Never include provider
@@ -1372,7 +1375,65 @@ async function openAssistantProjectSources(id:string,anchor:HTMLElement){
   assistantSidebarRowMenu={tabId:current.tabId,route:current.snapshot.route,id,title:localizeUiText("Add source"),anchor,busy:false,uncertain:false,notice:"",projectSources:true,projectSnapshotToken:current.snapshot.token,sourceProjectTitle:page.title};
   renderSidebarRowMenu();await invokeAssistantProjectSources(assistantSidebarRowMenu,"open");
 }
+function verifiedSidebarOptions(value:SidebarOptionMenu|undefined):SidebarOptionMenu|null{
+  const choices:Record<SidebarOptionLevel,string[]>={root:["sort","arrangement","filters","sections","expand-all"],sort:["updated","manual"],arrangement:["by-project","single-list"],filters:["chatgpt","codex","pages","slides","spreadsheets","files","project-chats","dot-chats","scheduled"],sections:["pinned","projects"]};
+  if(!value||typeof value.token!=="string"||!value.token||value.token.length>256||!Object.hasOwn(choices,value.level)||!Array.isArray(value.items)||value.items.length===0||value.items.length>9||
+    new Set(value.items.map(row=>row.id)).size!==value.items.length)return null;
+  const ids=choices[value.level];
+  if(!value.items.every(row=>row&&ids.includes(row.id)&&typeof row.label==="string"&&row.label.length>0&&row.label.length<=120&&typeof row.disabled==="boolean"&&
+    (value.level==="root"?row.id==="expand-all"?row.kind==="unavailable"&&row.disabled:row.kind==="submenu"&&row.selected===undefined:
+      value.level==="sort"||value.level==="arrangement"?row.kind==="choice"&&typeof row.selected==="boolean":row.kind==="toggle"&&typeof row.selected==="boolean")))return null;
+  if(value.level!=="root"&&value.items.length!==ids.length||["sort","arrangement"].includes(value.level)&&value.items.filter(row=>row.selected).length!==1)return null;
+  return value;
+}
+function sidebarOptionsAvailable(id:string){
+  const current=assistantPresentationSnapshot,snapshot=current?.snapshot,kind=id==="group:projects-options"?"projects":id==="group:recent-options"?"recent":null;
+  return Boolean(kind&&current&&current.tabId===assistantSelectedTab&&assistantReadySnapshot(snapshot)&&snapshot?.route&&snapshot.sidebar?.groups.filter(group=>group.kind===kind&&group.optionsAvailable===true).length===1&&
+    !snapshot.working&&assistantPresentationEligible()&&!assistantNativeAction&&!assistantMenuState&&!assistantProviderOpen&&!assistantReconcileBusy&&!assistantUncertain.has(current.tabId)&&
+    !assistantExternalDraftTabs.has(current.tabId)&&!attachmentBlocksTab(current.tabId)&&!projectOperationBlocked(current.tabId)&&!assistantAuxiliaryBlocksTab(current.tabId)&&!hasAssistantTabDraft(current.tabId));
+}
+async function invokeSidebarOptions(menu:AssistantSidebarRowState,operation:SidebarOptionOperation,choice?:string){
+  const bridge=window.equinoxShell;
+  if(!bridge?.assistantSidebarAction||!menu.sectionOptions||assistantSidebarRowMenu!==menu||menu.busy||menu.tabId!==assistantSelectedTab||!assistantPresentationEligible()||
+    assistantNativeAction||assistantMenuState||assistantProviderOpen||assistantReconcileBusy||transcriptBlocksTab(menu.tabId)||assistantUncertain.has(menu.tabId)||attachmentBlocksTab(menu.tabId)||
+    projectOperationBlocked(menu.tabId)||assistantPresentationSnapshot?.snapshot.route!==menu.route)return false;
+  const old=menu.optionMenu;
+  if(operation==="options-open"&&(old||menu.uncertain))return false;
+  if(operation!=="options-open"&&operation!=="options-recover"&&(!old||menu.uncertain))return false;
+  if(operation==="options-submenu"&&(!old||old.level!=="root"||!old.items.some(row=>row.id===choice&&row.kind==="submenu"&&!row.disabled)))return false;
+  if(operation==="options-select"&&(!old||old.level==="root"||!old.items.some(row=>row.id===choice&&!row.disabled&&(row.kind==="choice"||row.kind==="toggle"))))return false;
+  if(operation==="options-back"&&old?.level==="root"||operation==="options-close"&&old?.level!=="root")return false;
+  menu.busy=true;menu.notice="";++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderSidebarRowMenu();renderAssistantPresentation();
+  let receipt:AssistantSidebarRowReceipt|null=null;
+  try{receipt=await bridge.assistantSidebarAction({tabId:menu.tabId,route:menu.route,id:menu.id,operation,...(operation!=="options-open"&&operation!=="options-recover"?{token:old!.token}:{}),...(choice?{choice}:{})});}catch{/* Never replay a preference change. */}
+  if(assistantSidebarRowMenu!==menu)return false;menu.busy=false;
+  const verified=verifiedSidebarOptions(receipt?.options);
+  if(verified&&(receipt?.outcome==="confirmed"||receipt?.outcome==="uncertain"&&receipt.pending===false)){
+    menu.optionMenu=verified;menu.uncertain=false;menu.notice=receipt.outcome==="uncertain"?"Sidebar preference could not be verified. No change was repeated.":"";
+    renderSidebarRowMenu(true);renderAssistantPresentation();return false;
+  }
+  if(receipt?.menuClosed===true&&!receipt.options&&(receipt.outcome==="confirmed"||receipt.outcome==="uncertain"&&receipt.pending===false)){
+    if(receipt.outcome==="uncertain")assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"Sidebar preference could not be verified. No change was repeated."};
+    forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
+  }
+  if(receipt?.outcome==="refused"&&!receipt.pending&&!menu.uncertain){
+    if(operation==="options-open"){
+      assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"Sidebar options could not be opened. Try again after the sidebar refreshes."};
+      forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
+    }
+    menu.notice="The sidebar preference was not accepted.";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
+  }
+  menu.uncertain=true;menu.notice="Sidebar preference could not be verified. Recover the menu before continuing. No change will be repeated.";
+  renderSidebarRowMenu(true);renderAssistantPresentation();return false;
+}
+async function openSidebarOptions(id:string,anchor:HTMLElement){
+  if(!sidebarOptionsAvailable(id)||!window.equinoxShell?.assistantSidebarAction)return;
+  const current=assistantPresentationSnapshot!;assistantSidebarRowRefusal=null;
+  assistantSidebarRowMenu={tabId:current.tabId,route:current.snapshot.route!,id,title:localizeUiText(id==="group:projects-options"?"Project sidebar options":"Chat sidebar options"),anchor,busy:false,uncertain:false,notice:"",sectionOptions:true};
+  renderSidebarRowMenu();await invokeSidebarOptions(assistantSidebarRowMenu,"options-open");
+}
 function closeOrRecoverSidebarMenu(menu:AssistantSidebarRowState){
+  if(menu.sectionOptions)return invokeSidebarOptions(menu,menu.uncertain?"options-recover":menu.optionMenu?.level==="root"?"options-close":"options-back");
   if(menu.archiveConfirm&&!menu.busy&&!menu.uncertain){menu.archiveConfirm=false;renderSidebarRowMenu(true);return;}
   return menu.projectCreate?invokeAssistantProjectCreate(menu,menu.uncertain?"recover":"cancel"):menu.projectSources?menu.sourceUpload&&!menu.uncertain?Promise.resolve(false):invokeAssistantProjectSources(menu,menu.uncertain?"recover":"close"):menu.project?invokeAssistantProjectMenu(menu,menu.uncertain?"recover":menu.projectEditor?"rename-cancel":"close"):invokeSidebarRowMenu(menu,menu.uncertain?"recover":"close");
 }
@@ -1402,8 +1463,8 @@ function renderSidebarRowMenu(focus=false){
   $("assistant-native-sidebar-menu-title").textContent=menu.sourceUpload?localizeUiText("Project source files"):menu.menu?.projectTargets!==undefined?localizeUiText("Move to project"):menu.title;popup.setAttribute("aria-busy",String(menu.busy));
   const status=$("assistant-native-sidebar-menu-status");status.hidden=!menu.busy&&!menu.notice;setText("assistant-native-sidebar-menu-status",menu.busy?(menu.sourceOperation==="choose-files"?"Choosing project files…":menu.sourceOperation==="upload-files"?"Uploading project files…":menu.sourceOperation==="cancel-files"?"Cancelling selected files…":"Loading options…"):menu.notice);
   const operationLocked=menu.busy||!!assistantNativeAction||!!assistantMenuState||assistantProviderOpen||projectOperationBlocked(menu.tabId)||transcriptBlocksTab(menu.tabId);
-  const close=$("assistant-native-sidebar-menu-close"),submenu=menu.menu?.projectTargets!==undefined;
-  close.hidden=(!!menu.sourceUpload||!!menu.createEditor)&&!menu.uncertain;close.disabled=operationLocked;close.textContent=menu.uncertain?"↻":submenu?"‹":"×";close.title=localizeUiText(menu.uncertain?"Recover menu":submenu?"Back to conversation actions":"Close");close.setAttribute("aria-label",close.title);
+  const close=$("assistant-native-sidebar-menu-close"),submenu=menu.menu?.projectTargets!==undefined||!!menu.optionMenu&&menu.optionMenu.level!=="root";
+  close.hidden=(!!menu.sourceUpload||!!menu.createEditor)&&!menu.uncertain;close.disabled=operationLocked;close.textContent=menu.uncertain?"↻":submenu?"‹":"×";close.title=localizeUiText(menu.uncertain?"Recover menu":submenu?menu.sectionOptions?"Back":"Back to conversation actions":"Close");close.setAttribute("aria-label",close.title);
   $("assistant-native-sidebar-menu-recover").hidden=!menu.uncertain;
   $("assistant-native-sidebar-menu-recover").disabled=operationLocked;
   rename.hidden=!menu.rename;rows.hidden=!!menu.rename;
@@ -1417,7 +1478,18 @@ function renderSidebarRowMenu(focus=false){
   $("assistant-native-sidebar-rename-save").disabled=operationLocked||menu.uncertain||(menu.projectCreate?!projectCreateTextValid(menu,renameInput.value)||menu.createExpected!==undefined:menu.project? !projectRenameTextValid(menu,renameInput.value):!renameInput.value.trim()||renameInput.value===menu.title||renameInput.value.length>200);
   $("assistant-native-sidebar-rename-cancel").disabled=operationLocked||(!!menu.projectEditor||!!menu.createEditor)&&menu.uncertain;
   const options:HTMLElement[]=[];
-  rows.setAttribute("aria-label",localizeUiText(menu.projectCreate?"New project":menu.projectSources?"Add source":menu.project?"Project actions":"Conversation actions"));
+  rows.setAttribute("aria-label",localizeUiText(menu.sectionOptions?menu.title:menu.projectCreate?"New project":menu.projectSources?"Add source":menu.project?"Project actions":"Conversation actions"));
+  if(menu.sectionOptions){
+    for(const item of menu.optionMenu?.items??[]){
+      const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";
+      button.disabled=operationLocked||menu.uncertain||item.disabled;
+      if(item.kind==="choice"||item.kind==="toggle"){button.setAttribute("role",item.kind==="choice"?"menuitemradio":"menuitemcheckbox");button.setAttribute("aria-checked",String(item.selected===true));}
+      const text=document.createElement("span");text.textContent=localizeUiText(item.label);button.append(text);
+      if(item.kind==="submenu"||item.selected===true||item.kind==="unavailable"){const indicator=document.createElement("small");indicator.textContent=item.kind==="submenu"?"›":item.selected===true?"✓":localizeUiText("Unavailable");button.append(indicator);}
+      button.addEventListener("click",event=>{if(event.isTrusted&&!button.disabled&&assistantSidebarRowMenu===menu)void invokeSidebarOptions(menu,item.kind==="submenu"?"options-submenu":"options-select",item.id);});
+      options.push(button);
+    }
+  }
   if(menu.project){
     for(const item of menu.projectMenu?.items??[]){
       const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";
@@ -1479,7 +1551,7 @@ function renderSidebarRowMenu(focus=false){
     cancel.addEventListener("click",event=>{if(event.isTrusted&&!cancel.disabled&&assistantSidebarRowMenu===menu){menu.archiveConfirm=false;renderSidebarRowMenu(true);}});
     options.push(confirm,cancel);
   }
-  for(const item of menu.project||menu.projectSources||menu.archiveConfirm?[]:menu.menu?.items??[]){
+  for(const item of menu.project||menu.projectSources||menu.archiveConfirm||menu.sectionOptions?[]:menu.menu?.items??[]){
     const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";
     button.disabled=operationLocked||menu.uncertain||!sidebarRowActionEnabled(item)||item.id==="copy-link"&&!!menu.copyAttempted||item.id==="archive"&&!!menu.archiveAttempted;
     const label=document.createElement("span");label.textContent=localizeUiText(item.id==="copy-link"?"Copy conversation link":item.id==="archive"?"Archive conversation":item.label);button.append(label);
@@ -1798,9 +1870,10 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
     const catalogueMatches=group.kind==="recent"&&verifiedHistoryCatalogue(snapshot)?.rows.some(item=>!search||item.title.toLocaleLowerCase(state.language==="tr"?"tr-TR":"en-US").includes(search));
     if(!available.length&&!catalogueMatches&&(search||!snapshot?.sidebar))continue;
     const groupKey="section:"+group.id;
-    let heading=old.get(groupKey) as HTMLButtonElement|undefined;
-    if(!heading){
-      heading=document.createElement("button");heading.type="button";heading.dataset.listKey=groupKey;heading.className="assistant-native-conversation-group";
+    let head=old.get(groupKey);
+    if(!head||!head.matches(".assistant-native-group-header")){
+      head=document.createElement("div");head.dataset.listKey=groupKey;head.className="assistant-native-group-header";
+      const heading=document.createElement("button");heading.type="button";heading.className="assistant-native-conversation-group";
       const caption=document.createElement("span"),chevron=document.createElement("span");chevron.className="assistant-native-group-chevron";chevron.setAttribute("aria-hidden","true");heading.append(caption,chevron);
       heading.addEventListener("click",event=>{
         if(!event.isTrusted)return;
@@ -1810,7 +1883,12 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
         if(assistantSidebarCollapsed.has(groupKey))assistantSidebarCollapsed.delete(groupKey);else assistantSidebarCollapsed.add(groupKey);
         renderAssistantSidebar(assistantDisplaySnapshot?.snapshot??assistantPresentationSnapshot?.snapshot);
       });
+      const options=document.createElement("button");options.type="button";options.className="assistant-native-row-overflow assistant-native-group-options";options.setAttribute("aria-haspopup","menu");
+      options.append(assistantIcon("M4 7h16M4 17h16M9 4v6m6 4v6"));
+      options.addEventListener("click",event=>{const id=options.dataset.optionsId;if(event.isTrusted&&id&&!options.disabled)void openSidebarOptions(id,options);});
+      head.append(heading,options);
     }
+    const heading=head.querySelector<HTMLButtonElement>(".assistant-native-conversation-group")!,options=head.querySelector<HTMLButtonElement>(".assistant-native-group-options")!;
     const observed=typeof group.expanded==="boolean",actualGroup=currentSidebarGroup("group:"+group.id);
     const localDisclosure=!observed&&group.kind==="other"&&available.length>0;
     const expanded=observed?group.expanded===true:!localDisclosure||!!search||!assistantSidebarCollapsed.has(groupKey);
@@ -1823,7 +1901,11 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
     heading.className="assistant-native-conversation-group is-"+group.kind;
     heading.setAttribute("aria-expanded",String(expanded));heading.disabled=!!search||disclosureLocked||(observed?!admitted:!localDisclosure);
     heading.firstElementChild!.textContent=group.label;heading.lastElementChild!.textContent=observed||localDisclosure?expanded?"⌄":"›":"";
-    place(heading,groupKey);
+    const optionsId=group.kind==="projects"?"group:projects-options":group.kind==="recent"?"group:recent-options":"";
+    options.dataset.optionsId=optionsId;options.hidden=!optionsId||group.optionsAvailable!==true;
+    options.disabled=!!search||!sidebarOptionsAvailable(optionsId);options.title=localizeUiText(group.kind==="projects"?"Project sidebar options":"Chat sidebar options");
+    options.setAttribute("aria-label",options.title);options.setAttribute("aria-expanded",String(assistantSidebarRowMenu?.id===optionsId));
+    place(head,groupKey);
     if(!search&&group.kind==="projects"&&group.id==="projects"&&projectCreate)workspaceEntry(projectCreate,groupKey+":new-project",true);
     if(!expanded)continue;
     if(!search&&snapshot?.sidebar&&available.length===0){
@@ -3547,6 +3629,12 @@ async function pollAssistantPresentation(){
       renderSidebarRowMenu(true);renderAssistantPresentation();return;
     }
     const restored=result.sidebarAction;
+    if(restored&&restored.route===result.snapshot.route&&["group:projects-options","group:recent-options"].includes(restored.id)){
+      const anchor=Array.from(document.querySelectorAll<HTMLElement>(".assistant-native-group-options")).find(node=>node.dataset.optionsId===restored.id)??$("assistant-native-sidebar");
+      assistantPresentationSnapshot=result;
+      assistantSidebarRowMenu={tabId:result.tabId,route:restored.route,id:restored.id,title:localizeUiText(restored.id==="group:projects-options"?"Project sidebar options":"Chat sidebar options"),anchor,busy:false,uncertain:true,notice:"Recover the sidebar options before continuing.",sectionOptions:true};
+      renderSidebarRowMenu(true);renderAssistantPresentation();return;
+    }
     if(restored&&restored.route===result.snapshot.route&&typeof restored.id==="string"&&/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(restored.id)){
       const old=assistantDisplaySnapshot?.tabId===result.tabId?assistantDisplaySnapshot.snapshot.conversations.find(row=>row.id===restored.id):undefined;
       const anchor=Array.from(document.querySelectorAll<HTMLElement>(".assistant-native-row-overflow")).find(node=>node.dataset.conversationId===restored.id)??$("assistant-native-sidebar");
