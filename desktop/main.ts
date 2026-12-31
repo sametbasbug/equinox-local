@@ -74,7 +74,7 @@ type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;ou
 type AssistantTranscriptSession=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"editing"|"uncertain"};
 type AssistantTranscriptTerminal={token:string;route:string;receipt:AssistantTranscriptReceipt};
 type AssistantTab={id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;saved?:SavedAssistantTab;
-  readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;sidebarProjectReview?:AssistantSidebarProjectReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>;transcriptActions?:ReturnType<typeof createAssistantTranscriptActions>;transcriptSession?:AssistantTranscriptSession;transcriptTerminal?:AssistantTranscriptTerminal};
+  readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;sidebarProjectReview?:AssistantSidebarProjectReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>;transcriptActions?:ReturnType<typeof createAssistantTranscriptActions>;transcriptSession?:AssistantTranscriptSession;transcriptTerminal?:AssistantTranscriptTerminal;transcriptCopyDigest?:string};
 let embeddedChat: AssistantView | null = null;
 const assistantTabs=new Map<string,AssistantTab>();
 let selectedAssistantTab:string|null=null;
@@ -822,8 +822,8 @@ function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:
       tab.title=title;tab.working=state.working;sendAssistantTabs();
     }
   }});
-  view.contents.on("did-start-navigation",details=>{if(details.isMainFrame){const tab=assistantTabs.get(id);tab?.attachmentSession?.documentChanged();if(tab){delete tab.transcriptTerminal;if(tab.transcriptSession)tab.transcriptSession.phase="uncertain";}}});
-  view.contents.on("render-process-gone",()=>{const tab=assistantTabs.get(id);tab?.attachmentSession?.documentChanged();if(tab){delete tab.transcriptTerminal;if(tab.transcriptSession)tab.transcriptSession.phase="uncertain";}});
+  view.contents.on("did-start-navigation",details=>{if(details.isMainFrame){const tab=assistantTabs.get(id);tab?.attachmentSession?.documentChanged();if(tab){delete tab.transcriptTerminal;delete tab.transcriptCopyDigest;if(tab.transcriptSession)tab.transcriptSession.phase="uncertain";}}});
+  view.contents.on("render-process-gone",()=>{const tab=assistantTabs.get(id);tab?.attachmentSession?.documentChanged();if(tab){delete tab.transcriptTerminal;delete tab.transcriptCopyDigest;if(tab.transcriptSession)tab.transcriptSession.phase="uncertain";}});
   assistantTabs.set(id,{id,view,title:title??(worker?"Worker":"New chat"),working:false,worker,loadState:"loading",nativeDraftPresent:false,actionUncertain:false,...(saved?{saved}:{})});
   sendAssistantTabs();
   persistAssistantTabs();
@@ -1371,6 +1371,9 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action",async(event,value:unknow
 // Fixed native transcript controls. Only the trusted local preload forwards
 // human clocked gestures, not provider page events or arbitrary selectors.
 // Keep ownership across popup/edit sessions and quarantine uncertain sends.
+const completeTranscriptCopy=(message:AssistantProviderSnapshot["messages"][number]|undefined):string|null=>
+  message&&!message.complex&&!message.projectionReason&&!message.providerControls&&typeof message.text==="string"&&message.text.trim()&&message.text.length<=12000&&!message.text.includes("\0")?message.text:null;
+const copyDigest=(text:string)=>createHash("sha256").update(text).digest("hex");
 ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:unknown):Promise<AssistantTranscriptReceipt>=>{
   const refuse=(reason:string):AssistantTranscriptReceipt=>({outcome:"refused",reason});
   const request=parseAssistantTranscriptRequest(value);
@@ -1402,7 +1405,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
     if(!active||request.route!==active.route||request.token!==active.token)return refuse("transcript-token-invalid");
     if(active.phase==="uncertain"&&request.operation!=="recover")return refuse("transcript-recovery-required");
     if(request.operation==="begin-edit"&&(active.phase!=="menu"||active.role!=="user")||request.operation==="open-more"&&(active.phase!=="menu"||active.role!=="assistant")||
-      (request.operation==="cancel-edit"||request.operation==="submit-edit")&&active.phase!=="editing"||request.operation==="close"&&active.phase==="editing")
+      (request.operation==="cancel-edit"||request.operation==="submit-edit")&&active.phase!=="editing"||request.operation==="close"&&active.phase==="editing"||request.operation==="copy"&&(active.phase!=="menu"||!tab.transcriptCopyDigest))
       return refuse("transcript-operation-unavailable");
     if(request.operation==="submit-edit"&&(tab.nativeDraftPresent||tab.working))return refuse("transcript-provider-busy");
   }
@@ -1433,6 +1436,11 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
       const result=await adapter.menu(target).catch(()=>refuse("transcript-menu-unavailable"));
       if(assistantTabs.get(id)!==tab)return refuse("transcript-selection-changed");
       if(result.outcome==="confirmed"&&result.menu){
+        const copy=completeTranscriptCopy(matches[0]);
+        const copyPresent=result.menu.items.some(item=>item.id==="copy"&&item.kind==="copy"&&!item.disabled);
+        delete tab.transcriptCopyDigest;
+        if(copy!==null&&copyPresent)tab.transcriptCopyDigest=copyDigest(copy);
+        else result.menu.items=result.menu.items.map(item=>item.kind==="copy"?{...item,disabled:true}:item);
         tab.transcriptSession={...target,token:result.menu.token,phase:"menu"};delete tab.transcriptTerminal;delete tab.readyEvidence;
       }
       if(!compatible())return result.outcome==="confirmed"?{outcome:"uncertain",reason:"transcript-selection-changed"}:refuse("transcript-selection-changed");
@@ -1441,6 +1449,29 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
     if(tab.transcriptSession!==active||!active)return refuse("transcript-token-invalid");
     const token=request.token;
     const operation=request.operation;
+    if(operation==="copy"){
+      const digest=tab.transcriptCopyDigest;
+      if(!digest||!compatible())return refuse("copy-text-unavailable");
+      await view.assistantProvider.snapshot({readinessOnly:true}).catch(()=>null);
+      const fresh=await view.assistantProvider.snapshot().catch(()=>null);
+      if(!fresh||fresh.status!=="ready"||fresh.route!==active.route||fresh.working||!compatible())return refuse("copy-message-unavailable");
+      const matches=fresh.messages.filter(message=>message.id===active.messageId&&message.role===active.role&&message.turnId===active.turnId);
+      const text=matches.length===1?completeTranscriptCopy(matches[0]):null;
+      if(text===null||copyDigest(text)!==digest)return refuse("copy-message-changed");
+      const admitted=await adapter.admitCopy(token,compatible).catch(():AssistantTranscriptReceipt=>({outcome:"uncertain",reason:"copy-admission-unverified"}));
+      if(assistantTabs.get(id)!==tab||tab.transcriptSession!==active)return {outcome:"uncertain",reason:"copy-owner-changed"};
+      if(admitted.outcome==="refused")return admitted;
+      // Retire copy admission before the only local clipboard write. If the
+      // read-only admission is uncertain, no clipboard write is attempted.
+      delete tab.transcriptCopyDigest;
+      if(admitted.outcome!=="confirmed"||!compatible()){active.phase="uncertain";return {outcome:"uncertain",reason:"copy-admission-unverified"};}
+      delete tab.transcriptSession;delete tab.readyEvidence;
+      let receipt:AssistantTranscriptReceipt;
+      try{clipboard.writeText(text);receipt={outcome:"confirmed",copied:true};}
+      catch{receipt={outcome:"uncertain",reason:"copy-delivery-unknown"};}
+      tab.transcriptTerminal={token,route:request.route,receipt};
+      return compatible()?receipt:{outcome:"uncertain",reason:"copy-selection-changed"};
+    }
     const result=await (operation==="begin-edit"?adapter.beginEdit(token):operation==="open-more"?adapter.openMore(token):
       operation==="submit-edit"?adapter.submitEdit(token,request.text,compatible):operation==="cancel-edit"?adapter.cancelEdit(token):
       operation==="recover"?adapter.recover(token,compatible):adapter.close(token)).catch(():AssistantTranscriptReceipt=>({outcome:"uncertain",reason:"transcript-action-unverified"}));
@@ -1452,11 +1483,11 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
     }
     if(result.outcome==="confirmed"){
       if(result.editor&&result.editor.token===token){active.phase="editing";return compatible()?result:{outcome:"uncertain",reason:"transcript-selection-changed"};}
-      if(result.menu&&result.menu.token===token){active.phase=operation==="open-more"||operation==="recover"&&result.menu.title==="Other actions"?"more":"menu";return compatible()?result:{outcome:"uncertain",reason:"transcript-selection-changed"};}
+      if(result.menu&&result.menu.token===token){if(!tab.transcriptCopyDigest)result.menu.items=result.menu.items.map(item=>item.kind==="copy"?{...item,disabled:true}:item);active.phase=operation==="open-more"||operation==="recover"&&result.menu.title==="Other actions"?"more":"menu";return compatible()?result:{outcome:"uncertain",reason:"transcript-selection-changed"};}
       if(result.editor||result.menu){active.phase="uncertain";return {outcome:"uncertain",reason:"transcript-receipt-owner-changed"};}
       // Confirmed dismissal or positively identified edit delivery; retain
       // only its minimal terminal receipt, never the original/new draft.
-      delete tab.transcriptSession;delete tab.providerDraftPresent;
+      delete tab.transcriptSession;delete tab.providerDraftPresent;delete tab.transcriptCopyDigest;
       tab.transcriptTerminal={token,route:request.route,receipt:{outcome:"confirmed",...(result.deliveredMessageId?{deliveredMessageId:result.deliveredMessageId}:{})}};
       await view.assistantProvider.snapshot({readinessOnly:true}).catch(()=>null);
       return compatible()?tab.transcriptTerminal.receipt:{outcome:"uncertain",reason:"transcript-selection-changed"};

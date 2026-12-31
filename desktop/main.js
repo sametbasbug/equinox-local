@@ -1012,12 +1012,14 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
         tab?.attachmentSession?.documentChanged();
         if (tab) {
             delete tab.transcriptTerminal;
+            delete tab.transcriptCopyDigest;
             if (tab.transcriptSession)
                 tab.transcriptSession.phase = "uncertain";
         }
     } });
     view.contents.on("render-process-gone", () => { const tab = assistantTabs.get(id); tab?.attachmentSession?.documentChanged(); if (tab) {
         delete tab.transcriptTerminal;
+        delete tab.transcriptCopyDigest;
         if (tab.transcriptSession)
             tab.transcriptSession.phase = "uncertain";
     } });
@@ -1737,6 +1739,8 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
 // Fixed native transcript controls. Only the trusted local preload forwards
 // human clocked gestures, not provider page events or arbitrary selectors.
 // Keep ownership across popup/edit sessions and quarantine uncertain sends.
+const completeTranscriptCopy = (message) => message && !message.complex && !message.projectionReason && !message.providerControls && typeof message.text === "string" && message.text.trim() && message.text.length <= 12000 && !message.text.includes("\0") ? message.text : null;
+const copyDigest = (text) => createHash("sha256").update(text).digest("hex");
 ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value) => {
     const refuse = (reason) => ({ outcome: "refused", reason });
     const request = parseAssistantTranscriptRequest(value);
@@ -1787,7 +1791,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
         if (active.phase === "uncertain" && request.operation !== "recover")
             return refuse("transcript-recovery-required");
         if (request.operation === "begin-edit" && (active.phase !== "menu" || active.role !== "user") || request.operation === "open-more" && (active.phase !== "menu" || active.role !== "assistant") ||
-            (request.operation === "cancel-edit" || request.operation === "submit-edit") && active.phase !== "editing" || request.operation === "close" && active.phase === "editing")
+            (request.operation === "cancel-edit" || request.operation === "submit-edit") && active.phase !== "editing" || request.operation === "close" && active.phase === "editing" || request.operation === "copy" && (active.phase !== "menu" || !tab.transcriptCopyDigest))
             return refuse("transcript-operation-unavailable");
         if (request.operation === "submit-edit" && (tab.nativeDraftPresent || tab.working))
             return refuse("transcript-provider-busy");
@@ -1830,6 +1834,13 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 if (assistantTabs.get(id) !== tab)
                     return refuse("transcript-selection-changed");
                 if (result.outcome === "confirmed" && result.menu) {
+                    const copy = completeTranscriptCopy(matches[0]);
+                    const copyPresent = result.menu.items.some(item => item.id === "copy" && item.kind === "copy" && !item.disabled);
+                    delete tab.transcriptCopyDigest;
+                    if (copy !== null && copyPresent)
+                        tab.transcriptCopyDigest = copyDigest(copy);
+                    else
+                        result.menu.items = result.menu.items.map(item => item.kind === "copy" ? { ...item, disabled: true } : item);
                     tab.transcriptSession = { ...target, token: result.menu.token, phase: "menu" };
                     delete tab.transcriptTerminal;
                     delete tab.readyEvidence;
@@ -1842,6 +1853,43 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 return refuse("transcript-token-invalid");
             const token = request.token;
             const operation = request.operation;
+            if (operation === "copy") {
+                const digest = tab.transcriptCopyDigest;
+                if (!digest || !compatible())
+                    return refuse("copy-text-unavailable");
+                await view.assistantProvider.snapshot({ readinessOnly: true }).catch(() => null);
+                const fresh = await view.assistantProvider.snapshot().catch(() => null);
+                if (!fresh || fresh.status !== "ready" || fresh.route !== active.route || fresh.working || !compatible())
+                    return refuse("copy-message-unavailable");
+                const matches = fresh.messages.filter(message => message.id === active.messageId && message.role === active.role && message.turnId === active.turnId);
+                const text = matches.length === 1 ? completeTranscriptCopy(matches[0]) : null;
+                if (text === null || copyDigest(text) !== digest)
+                    return refuse("copy-message-changed");
+                const admitted = await adapter.admitCopy(token, compatible).catch(() => ({ outcome: "uncertain", reason: "copy-admission-unverified" }));
+                if (assistantTabs.get(id) !== tab || tab.transcriptSession !== active)
+                    return { outcome: "uncertain", reason: "copy-owner-changed" };
+                if (admitted.outcome === "refused")
+                    return admitted;
+                // Retire copy admission before the only local clipboard write. If the
+                // read-only admission is uncertain, no clipboard write is attempted.
+                delete tab.transcriptCopyDigest;
+                if (admitted.outcome !== "confirmed" || !compatible()) {
+                    active.phase = "uncertain";
+                    return { outcome: "uncertain", reason: "copy-admission-unverified" };
+                }
+                delete tab.transcriptSession;
+                delete tab.readyEvidence;
+                let receipt;
+                try {
+                    clipboard.writeText(text);
+                    receipt = { outcome: "confirmed", copied: true };
+                }
+                catch {
+                    receipt = { outcome: "uncertain", reason: "copy-delivery-unknown" };
+                }
+                tab.transcriptTerminal = { token, route: request.route, receipt };
+                return compatible() ? receipt : { outcome: "uncertain", reason: "copy-selection-changed" };
+            }
             const result = await (operation === "begin-edit" ? adapter.beginEdit(token) : operation === "open-more" ? adapter.openMore(token) :
                 operation === "submit-edit" ? adapter.submitEdit(token, request.text, compatible) : operation === "cancel-edit" ? adapter.cancelEdit(token) :
                     operation === "recover" ? adapter.recover(token, compatible) : adapter.close(token)).catch(() => ({ outcome: "uncertain", reason: "transcript-action-unverified" }));
@@ -1858,6 +1906,8 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                     return compatible() ? result : { outcome: "uncertain", reason: "transcript-selection-changed" };
                 }
                 if (result.menu && result.menu.token === token) {
+                    if (!tab.transcriptCopyDigest)
+                        result.menu.items = result.menu.items.map(item => item.kind === "copy" ? { ...item, disabled: true } : item);
                     active.phase = operation === "open-more" || operation === "recover" && result.menu.title === "Other actions" ? "more" : "menu";
                     return compatible() ? result : { outcome: "uncertain", reason: "transcript-selection-changed" };
                 }
@@ -1869,6 +1919,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 // only its minimal terminal receipt, never the original/new draft.
                 delete tab.transcriptSession;
                 delete tab.providerDraftPresent;
+                delete tab.transcriptCopyDigest;
                 tab.transcriptTerminal = { token, route: request.route, receipt: { outcome: "confirmed", ...(result.deliveredMessageId ? { deliveredMessageId: result.deliveredMessageId } : {}) } };
                 await view.assistantProvider.snapshot({ readinessOnly: true }).catch(() => null);
                 return compatible() ? tab.transcriptTerminal.receipt : { outcome: "uncertain", reason: "transcript-selection-changed" };
