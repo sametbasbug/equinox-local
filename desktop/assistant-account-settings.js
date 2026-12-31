@@ -623,9 +623,57 @@ function pageSettings(input) {
                                         return "";
                                     return name;
                                 };
+                                const renderedParts = (root, row) => {
+                                    if (!row.contains(root) || !visible(root))
+                                        return null;
+                                    const bounds = root.getBoundingClientRect(), rowBounds = row.getBoundingClientRect(), parts = [];
+                                    const transparent = (value) => value === "transparent" || /rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(value) || /\/\s*0(?:\.0+)?%?\s*\)$/u.test(value);
+                                    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                                    let count = 0;
+                                    for (let text = walker.nextNode(); text && count < 80; text = walker.nextNode(), count++) {
+                                        const parent = text.parentElement, raw = text.nodeValue || "";
+                                        if (!parent || !normalize(raw) || !visible(parent) || parent.closest("script,style,template,textarea,[contenteditable]"))
+                                            continue;
+                                        let clear = true;
+                                        const style = getComputedStyle(parent);
+                                        if (parseFloat(style.fontSize) <= 0 || transparent(style.color) || transparent(style.webkitTextFillColor))
+                                            continue;
+                                        for (let el = parent; el; el = el.parentElement) {
+                                            const s = getComputedStyle(el);
+                                            if (s.display === "none" || s.visibility !== "visible" || Number(s.opacity) === 0 || s.contentVisibility === "hidden" || s.clipPath !== "none" || s.clip !== "auto") {
+                                                clear = false;
+                                                break;
+                                            }
+                                        }
+                                        if (!clear)
+                                            continue;
+                                        const range = document.createRange();
+                                        range.selectNodeContents(text);
+                                        const actual = Array.from(range.getClientRects()).some(rect => {
+                                            let left = Math.max(rect.left, bounds.left, rowBounds.left), right = Math.min(rect.right, bounds.right, rowBounds.right), top = Math.max(rect.top, bounds.top, rowBounds.top), bottom = Math.min(rect.bottom, bounds.bottom, rowBounds.bottom);
+                                            for (let el = parent; el; el = el.parentElement) {
+                                                const s = getComputedStyle(el), b = el.getBoundingClientRect();
+                                                if (/^(?:hidden|clip|scroll|auto)$/u.test(s.overflowX)) {
+                                                    left = Math.max(left, b.left);
+                                                    right = Math.min(right, b.right);
+                                                }
+                                                if (/^(?:hidden|clip|scroll|auto)$/u.test(s.overflowY)) {
+                                                    top = Math.max(top, b.top);
+                                                    bottom = Math.min(bottom, b.bottom);
+                                                }
+                                                if (right <= left || bottom <= top)
+                                                    return false;
+                                            }
+                                            return right > left && bottom > top;
+                                        });
+                                        if (actual)
+                                            parts.push(bounded(raw));
+                                    }
+                                    return count < 80 ? parts : null;
+                                };
                                 const exactName = (link, row) => {
                                     const direct = display(link), aria = link.getAttribute("aria-label"), linked = link.getAttribute("aria-labelledby"), title = link.getAttribute("title");
-                                    let accessible = "";
+                                    let accessible = "", linkedProof = false;
                                     if (aria !== null) {
                                         accessible = appName(aria);
                                         if (!accessible)
@@ -639,44 +687,29 @@ function pageSettings(input) {
                                         const target = matches.length === 1 ? matches[0] : null;
                                         if (!target || !row.contains(target) || !visible(target) || !outsideNav(target))
                                             return "";
-                                        const named = appName(display(target));
-                                        if (!named || accessible && accessible !== named)
+                                        const named = appName(display(target)), parts = renderedParts(target, row);
+                                        if (!named || !parts || parts.length !== 1 || parts[0] !== named || accessible && accessible !== named)
                                             return "";
                                         accessible = named;
+                                        linkedProof = true;
                                     }
-                                    // Treat only a single visible text leaf/direct name as
-                                    // link text. Never concatenate descriptions or status.
-                                    if (direct) {
-                                        const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT), parts = [];
-                                        let count = 0;
-                                        for (let text = walker.nextNode(); text && count < 80; text = walker.nextNode(), count++) {
-                                            const parent = text.parentElement;
-                                            if (!parent || !visible(parent) || !normalize(text.nodeValue || ""))
-                                                continue;
-                                            const range = document.createRange();
-                                            range.selectNodeContents(text);
-                                            if (Array.from(range.getClientRects()).some(rect => rect.width > 0 && rect.height > 0))
-                                                parts.push(bounded(text.nodeValue || ""));
-                                        }
-                                        if (count >= 80)
+                                    const parts = renderedParts(link, row);
+                                    if (!parts)
+                                        return "";
+                                    if (accessible) {
+                                        // Explicit names still need one positive exact visible
+                                        // text range in the link or its exact associated label.
+                                        if (parts.filter(part => part === accessible).length !== 1 && !(linkedProof && parts.length === 0))
                                             return "";
-                                        if (accessible) {
-                                            // When extra status/description content is present,
-                                            // the explicit accessible name must be one distinct
-                                            // independently visible text part. Never emit that
-                                            // adjacent status text or concatenate the row.
-                                            if (parts.filter(part => part === accessible).length !== 1)
-                                                return "";
-                                        }
-                                        else {
-                                            if (parts.length !== 1 || parts[0] !== direct)
-                                                return "";
-                                            accessible = appName(parts[0]);
-                                            if (!accessible)
-                                                return "";
-                                        }
                                     }
-                                    if (title !== null && (!accessible || appName(title) !== accessible))
+                                    else {
+                                        if (parts.length !== 1 || parts[0] !== direct)
+                                            return "";
+                                        accessible = appName(parts[0]);
+                                        if (!accessible)
+                                            return "";
+                                    }
+                                    if (title !== null && appName(title) !== accessible)
                                         return "";
                                     return accessible;
                                 };
