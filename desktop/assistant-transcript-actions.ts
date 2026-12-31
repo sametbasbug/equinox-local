@@ -160,8 +160,23 @@ function transcriptOperation(input:Input):Result {
   };
   const turn=physicalTurn();
   if(!turn)return refuse("transcript-physical-turn-unverified");
+  const providerUnitShown=(node:Element):boolean=>{
+    if(potentialVisible(node))return true;
+    if(!node.isConnected||node.closest('[hidden],[inert],[aria-hidden="true"],.sr-only')||getComputedStyle(node).display!=="contents"||getComputedStyle(node).visibility!=="visible")return false;
+    let budget=128;
+    const descendants=(candidate:Element,depth:number):boolean=>{
+      if(depth>4)return false;
+      for(const child of candidate.children){
+        if(--budget<0)return false;
+        if(potentialVisible(child))return true;
+        if(!child.closest('[hidden],[inert],[aria-hidden="true"],.sr-only')&&getComputedStyle(child).display==="contents"&&getComputedStyle(child).visibility==="visible"&&descendants(child,depth+1))return true;
+      }
+      return false;
+    };
+    return descendants(node,0);
+  };
   const exactUnit=(role:"user"|"assistant"):Element|null=>{
-    const markers=bounded(turn,'[data-chatgpt-search-unit-key][data-chatgpt-search-message-ids]',16)?.filter(n=>n.getAttribute("data-chatgpt-search-unit-key")?.endsWith(":"+role)&&n.closest('[data-turn-key]')?.getAttribute("data-turn-key")===turnKey);
+    const markers=bounded(turn,'[data-chatgpt-search-unit-key][data-chatgpt-search-message-ids]',16)?.filter(n=>providerUnitShown(n)&&n.getAttribute("data-chatgpt-search-unit-key")?.endsWith(":"+role)&&n.closest('[data-turn-key]')?.getAttribute("data-turn-key")===turnKey);
     if(!markers||markers.length!==1)return null;
     const unit=markers[0]!,wrapper=unit.closest('[data-transcript-key]');
     if(!wrapper||!turn.contains(wrapper)||!wrapper.getAttribute("data-transcript-key")||wrapper.closest('[data-turn-key]')?.getAttribute("data-turn-key")!==turnKey)return null;
@@ -173,15 +188,50 @@ function transcriptOperation(input:Input):Result {
   if(!idValid(userId)||accepted!==userId||userId!==turnKey)return refuse("prompt-accepted-id-mismatch");
   const userWrapper=userUnit.closest('[data-transcript-key]');
   const assistantWrapper=assistantUnit?.closest('[data-transcript-key]');
+  let assistantFailure="assistant-message-unverified";
   const assistantIdentifiers=():string[]|null=>{
-    if(!assistantUnit||!assistantWrapper||assistantWrapper===userWrapper||assistantUnit.hasAttribute("data-accepted-prompt-id"))return null;
-    const identifiers=assistantUnit.getAttribute("data-chatgpt-search-message-ids")?.split(/\s+/u)??[];
-    if(!identifiers.length||identifiers.length>2||identifiers.some(value=>!idValid(value)||value===userId)||new Set(identifiers).size!==identifiers.length)return null;
+    if(!assistantUnit){assistantFailure="assistant-search-unit-missing";return null;}
+    if(!assistantWrapper||assistantWrapper===userWrapper){assistantFailure="assistant-transcript-wrapper-conflict";return null;}
+    if(assistantUnit.hasAttribute("data-accepted-prompt-id")){assistantFailure="assistant-user-marker-conflict";return null;}
+    const raw=assistantUnit.getAttribute("data-chatgpt-search-message-ids")?.trim()??"";
+    const identifiers=raw?raw.split(/\s+/u):[];
+    if(!identifiers.length){assistantFailure="assistant-search-id-missing";return null;}
+    if(identifiers.length>8){assistantFailure="assistant-search-id-bounded";return null;}
+    if(identifiers.some(value=>!idValid(value))){assistantFailure="assistant-search-id-shape";return null;}
+    if(identifiers.includes(userId)){assistantFailure="assistant-search-id-user-conflict";return null;}
+    if(new Set(identifiers).size!==identifiers.length){assistantFailure="assistant-search-id-duplicate";return null;}
     return identifiers;
   };
+  const projectionIdOf=(value:string|null):string|null=>{const normalized=value?.trim()??"";return idValid(normalized)?normalized:null;};
+  let assistantProjectionSource:"raw-single"|"direct-message"|"direct-selection"|"turn-single"|"turn-multi"|"turn-multiple-owners"="turn-multi";
+  const assistantProjectionId=():string|null=>{
+    if(!assistantIdentifiers()||!assistantUnit||!assistantWrapper)return null;
+    // Mirror the provider snapshot's actual outer assistant-unit selection
+    // and identifier precedence, not an inferred constituent of a multi-ID
+    // string. The exact physical turn and fresh main snapshot already bind
+    // this candidate; another row, descendant alias or user unit never can.
+    const selector='[data-chatgpt-search-unit-key$=":assistant"],[data-content-search-unit-key$=":assistant"],[data-message-author-role="assistant"],section[data-turn="assistant"][data-testid],[data-conversation-role="assistant"][data-chatgpt-selection-message-id]';
+    const observed=bounded(turn,selector,128)?.filter(providerUnitShown);
+    if(!observed){assistantFailure="assistant-projection-bounded";return null;}
+    if(turn.matches(selector)&&providerUnitShown(turn))observed.unshift(turn);
+    const outer=observed.filter(n=>!observed.some(other=>other!==n&&other.contains(n)));
+    const owned=outer.filter(n=>n!==userUnit&&!n.contains(userUnit)&&n.contains(assistantUnit)&&n.closest('[data-turn-key]')?.getAttribute("data-turn-key")===turnKey&&
+      (assistantWrapper.contains(n)||n.contains(assistantWrapper))&&n.closest('[data-chatgpt-conversation-selection-target]')===transcript);
+    if(owned.length!==1||outer.some(n=>n!==owned[0]&&(!assistantWrapper.contains(n)||n.contains(userUnit)||n.closest('[data-turn-key]')?.getAttribute("data-turn-key")!==turnKey))){assistantFailure="assistant-projection-owner-unverified";return null;}
+    const unit=owned[0]!;
+    const raw=projectionIdOf(unit.getAttribute("data-chatgpt-search-message-ids")),directMessage=projectionIdOf(unit.getAttribute("data-message-id")),directSelection=projectionIdOf(unit.getAttribute("data-chatgpt-selection-message-id"));
+    assistantProjectionSource=outer.length>1?"turn-multiple-owners":raw?"raw-single":directMessage?"direct-message":directSelection?"direct-selection":assistantIdentifiers()?.length===1?"turn-single":"turn-multi";
+    const projected=outer.length>1?turnKey:raw??directMessage??directSelection??turnKey;
+    // A provider may expose a distinct, exact logical response ID (e.g.
+    // data-message-id) in addition to the two rendered chunk IDs. This is
+    // the same marker the snapshot uses and is not an arbitrary alias.
+    return projected!==userId||projected===turnKey?projected:null;
+  };
   const assistantMatches=()=>{
-    const identifiers=assistantIdentifiers();
-    return !!identifiers&&(identifiers.length===1?identifiers[0]===id:id===turnKey);
+    const projected=assistantProjectionId();
+    if(!projected)return false;
+    if(projected!==id){assistantFailure="assistant-projection-id-mismatch-"+assistantProjectionSource+(id===turnKey?"-snapshot-turn":"-snapshot-other");return false;}
+    return true;
   };
   if(input.operation==="verify-retry"){
     const prior=world.__equinoxTranscriptActionState,admission=prior?.retryConfirmation;
@@ -198,14 +248,15 @@ function transcriptOperation(input:Input):Result {
     if(!routeLive()||conversationRoot()!==transcript||physicalTurn()!==turn||exactUnit("user")!==userUnit||exactUnit("assistant")!==assistantUnit)return refuse("retry-proof-owner-changed");
     // A multi-ID assistant projection is publicly keyed by its exact
     // physical turn, so its public ID can stay unchanged across a retry.
-    return terminal("verify-retry",undefined,(identifiers.length===1?identifiers[0]:turnKey)+":assistant");
+    const projected=assistantProjectionId();
+    return projected?terminal("verify-retry",undefined,projected+":assistant"):waiting("retry-projection-id-unconfirmed");
   }
   let root:Element|null=null;
   if(input.target.role==="user"){
     if(userId!==id)return refuse("prompt-message-id-mismatch");
     root=userUnit;
   }else{
-    if(!assistantMatches())return refuse("assistant-message-unverified");
+    if(!assistantMatches())return refuse(assistantFailure);
     root=turn;
   }
   if(!root||!root.isConnected||root.closest('[hidden],[inert],[aria-hidden="true"]'))return refuse("transcript-target-unavailable");
