@@ -35,9 +35,15 @@ type Action = Omit<Extract<AssistantProviderAction, {kind:"send"}>, "token"> |
   Omit<Extract<AssistantProviderAction, {kind:"open"}>, "token">;
 type Observation = Omit<AssistantProviderSnapshot, "token"> & { identity: string | null; lastUser: string | null };
 type FeatureKind="model"|"effort"|"files"|"history";
-type FeatureTarget={status:"available"|"open"|"refused";identity?:string;x?:number;y?:number};
-type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;feature?:FeatureKind;expectedRoute?:string;readinessOnly?:boolean };
-type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; draft?:boolean;feature?:FeatureTarget;documentNonce?:string;navigationProof?:{route:string;document:string} };
+export type AssistantNativeMenuKind=FeatureKind|"account";
+export type AssistantNativeMenuItem={id:string;label:string;detail?:string;selected?:boolean;disabled?:boolean;kind?:"choice"|"submenu"|"dialog"};
+export type AssistantNativeMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;title:string;items:AssistantNativeMenuItem[]}};
+type NativeMenuProbe={status:"open"|"closed"|"refused"|"dispatched"|"waiting"|"reveal";fingerprint?:string;items?:AssistantNativeMenuItem[];current?:number;target?:number;toolSelected?:boolean;toolAbsent?:boolean;removal?:boolean;destinations?:Record<string,string>};
+type NativeMenuInput={kind:AssistantNativeMenuKind;session:string;document?:string;operation:"trigger"|"read"|"status"|"reveal"|"select"|"close"|"query"|"remove";expected?:string;id?:string;query?:string};
+type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number;destination?:string;removeMode?:string};
+type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
+type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput };
+type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe };
 
 const WORLD = 1003;
 const WAIT_MS = 2500;
@@ -110,9 +116,13 @@ function providerOperation(input:ProbeInput):ProbeResult {
   const voiceLabel=/^(?:Voice mode|Start voice mode|Start voice|Use voice mode|Sesli mod|Sesli modu başlat|Sesli sohbeti başlat)$/iu;
   const attachmentSelector='span[class*="group/composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="image-preview"],[data-testid*="attachment-chip"],[class*="resource-card"]';
   const activitySpacing='[data-spacing="activity"]';
-  const hardActivityIsland='[class~="group/activity-header"],[data-mcp-app-portal-target],.eq-run-host,[data-equinox-run-loading],[data-equinox-activity-ui],[data-equinox-native-run]';
+  const portalMarker='[data-mcp-app-portal-target]';
+  const strictActivityIsland='[class~="group/activity-header"],.eq-run-host,[data-equinox-run-loading],[data-equinox-activity-ui],[data-equinox-native-run]';
+  const hardActivityIsland=portalMarker+','+strictActivityIsland;
   const activityIsland=activitySpacing+','+hardActivityIsland;
-  const unsupportedTurn=activityIsland+',[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
+  const nonLayoutUnsupported=strictActivityIsland+',[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
+  const genericActivityLayout=activitySpacing+','+portalMarker;
+  const unsupportedTurn=genericActivityLayout+','+nonLayoutUnsupported;
 
   // Genuine controls are not hidden accessibility/clipboard helpers.
   // Narrow bounded CSS checks apply only to the small set of controls; the
@@ -211,6 +221,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const editors=boundedShown(document,'[contenteditable="true"],textarea',64);
     return !editors||editors.some(element=>element!==composer&&!composer.contains(element)&&!form.contains(element)&&semanticControlShown(element));
   };
+  const approvalLabel=/^(?:Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir)$/iu;
   const approvalReason=(turn:Element|null|undefined,eligible?:(node:Element)=>boolean):string|null=>{
     if(!turn)return null;
     const scoped=(selector:string):Element[]|null=>{
@@ -222,39 +233,71 @@ function providerOperation(input:ProbeInput):ProbeResult {
     };
     const buttons=scoped("button");
     if(!buttons)return "provider-control-bounded";
-    if(buttons.some(button=>semanticControlShown(button,true)&&/^(?:Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir)$/iu.test(label(button))))return "provider-approval-button";
+    if(buttons.some(button=>semanticControlShown(button,true)&&approvalLabel.test(label(button))))return "provider-approval-button";
     const candidates=scoped('iframe,input:not([type="hidden"]),select,textarea,[role="dialog"],[role="alertdialog"],[data-testid*="approval"]');
     if(!candidates)return "provider-control-bounded";
     const controls=candidates.filter(node=>!node.closest(".eq-run-host")&&semanticControlShown(node,node.matches('[data-testid*="approval"],[role="dialog"],[role="alertdialog"]')));
     if(controls.some(node=>node.tagName==="IFRAME"))return "provider-iframe";
     return controls.length?"provider-input-control":null;
   };
-  // A spacing exemption must not hide active controls outside physical
-  // turns. Known old messages and the independently guarded composer/sidebar
-  // are excluded. The same check protects the lightweight Return probe.
+  // Some documents mount the MCP portal target on a shared layout
+  // ancestor, not on the actual per-invocation resource. An outer spacing
+  // or portal marker is a layout boundary only when a positive, exact
+  // modern turn and its canonical (or already admitted) transcript own
+  // the projected node. A real portal INSIDE the turn remains an island.
+  const externalActivityLayout=(scope:ParentNode,route:string,node:Element,turn:Element,layout:Element)=>{
+    if(!layout.matches(genericActivityLayout)||layout.matches(nonLayoutUnsupported)||
+      layout===turn||turn.contains(layout)||!layout.contains(turn)||!turn.contains(node)||
+      node.closest('[data-turn-key]')?.getAttribute("data-turn-key")!==turn.getAttribute("data-turn-key")||
+      !(scope instanceof Element)||!scope.contains(turn))return false;
+    const canonical=/\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1];
+    const selected=scope.getAttribute("data-chatgpt-conversation-selection-target");
+    const bound=world.__equinoxAssistantAliasAdmission;
+    if(!canonical||!selected||selected!==canonical&&
+      !(selected.startsWith("local-chatgpt:")&&bound?.document===docNonce&&bound.route===route&&bound.alias===selected))return false;
+    if(node.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target")!==selected||
+      turn.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target")!==selected)return false;
+    return true;
+  };
+  // Exempting the containing layout must not hide an actual unowned
+  // invocation, popup, approval or input sharing that layout. Scan its
+  // complete bounded outer scope, not just the selected message.
   const outerLayoutApproval=(scope:ParentNode,form:Element,sidebar:Element):string|null=>{
+    const route=routeOf(location.href);
     const turns=boundedShown(scope,'[data-turn-key]',128);
-    if(!turns)return "provider-layout-bounded";
+    if(!turns||!route)return "provider-layout-bounded";
     const modern=turns.filter(node=>!turns.some(other=>other!==node&&other.contains(node)));
-    const layouts=new Set<Element>();
+    if(turns.some(node=>{
+      const owner=modern.find(turn=>turn.contains(node));
+      return !owner||!idOf(owner.getAttribute("data-turn-key"))||owner.getAttribute("data-turn-key")!==node.getAttribute("data-turn-key");
+    }))return "provider-layout-bounded";
+    const layouts=new Set<Element>(),structural=new Set<Element>();
     for(const turn of modern){
-      let outer=turn.parentElement?.closest(activitySpacing),depth=0;
-      if(!outer)continue;
-      for(let next=outer.parentElement?.closest(activitySpacing);next;next=outer.parentElement?.closest(activitySpacing)){
-        if(++depth>8)return "provider-layout-bounded";
-        outer=next;
+      let marker=turn.parentElement?.closest(activityIsland),outer:Element|undefined,depth=0;
+      while(marker){
+        if(++depth>16)return "provider-layout-bounded";
+        if(!externalActivityLayout(scope,route,turn,turn,marker))return "provider-unowned-activity";
+        structural.add(marker);outer=marker;
+        marker=marker.parentElement?.closest(activityIsland);
       }
-      layouts.add(outer);
-      if(layouts.size>16)return "provider-layout-bounded";
+      if(outer)layouts.add(outer);
+      if(layouts.size>16||structural.size>128)return "provider-layout-bounded";
     }
     const unowned=(node:Element)=>!form.contains(node)&&!sidebar.contains(node)&&!modern.some(turn=>turn.contains(node));
+    // A separately mounted unowned approval outside the containing portal
+    // is still a gate. Do not let the layout exemption hide it.
+    if(layouts.size){
+      const globalApproval=approvalReason(document.documentElement,unowned);
+      if(globalApproval)return globalApproval;
+    }else if(modern.length){
+      const buttons=document.querySelectorAll("button");
+      if(buttons.length>4096)return "provider-control-bounded";
+      if(Array.from(buttons).some(node=>unowned(node)&&semanticControlShown(node,true)&&approvalLabel.test(label(node))))return "provider-approval-button";
+    }
     for(const layout of layouts){
-      const approval=approvalReason(layout,unowned);
-      if(approval)return approval;
-      if(layout.matches(hardActivityIsland)&&unowned(layout)&&paintedIsland(layout))return "provider-unowned-activity";
       const islands=layout.querySelectorAll(hardActivityIsland);
       if(islands.length>128)return "provider-layout-bounded";
-      if(Array.from(islands).some(node=>unowned(node)&&paintedIsland(node)))return "provider-unowned-activity";
+      if(Array.from(islands).some(node=>!structural.has(node)&&unowned(node)&&paintedIsland(node)))return "provider-unowned-activity";
     }
     return null;
   };
@@ -576,7 +619,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string}};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
   if(world.__equinoxAssistantAliasAdmission&&!world.__equinoxAssistantAliasAdmission.route&&Date.now()>=world.__equinoxAssistantAliasAdmission.expiresAt)delete world.__equinoxAssistantAliasAdmission;
@@ -613,66 +656,305 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const returnReady=!dirty&&!popup&&!approval&&Boolean(owner.scope)&&visible(composer)&&Boolean(stops&&stops.length<=1);
     return{observation:{...base("provider",reason,route),working,title:(document.title||"ChatGPT").trim().slice(0,200),returnReady,...(eligibilityReason?{eligibilityReason}:{})},documentNonce:docNonce,navigationProof};
   };
-  if(input.readinessOnly)return readiness();
-  if(input.feature){
-    const featureResult=(feature:FeatureTarget):ProbeResult=>({observation:base("provider","provider-controls",originRoute),feature});
-    if(input.expectedRoute!==originRoute||!input.expiresAt||Date.now()>=input.expiresAt)return featureResult({status:"refused"});
-    const openPopup=shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"]');
-    const searchDialogs=openPopup.filter(popup=>popup.getAttribute("role")==="dialog"&&(
-      /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(label(popup))||
-      shown(popup,'input').some(node=>/^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(node.getAttribute("placeholder")||node.getAttribute("aria-label")||""))));
-    if(input.feature==="history"&&searchDialogs.length===1&&openPopup.length===1)return featureResult({status:"open"});
-    if(input.feature==="model"&&openPopup.length===1&&openPopup[0]!.querySelector('[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]'))return featureResult({status:"open"});
-    if(input.feature==="files"){
-      const menus=openPopup.filter(popup=>{
-        if(popup.getAttribute("role")!=="menu")return false;
-        if(popup.querySelector('[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]'))return true;
-        const items=shown(popup,'button,[role="menuitem"]');
-        return items.some(item=>/^(?:Add photos & files|Add photos and files|Fotoğraf ve dosya ekle)$/iu.test(label(item)))&&
-          items.some(item=>/^(?:Space files|Alan dosyaları)$/iu.test(label(item)));
-      });
-      if(menus.length===1&&openPopup.every(popup=>popup===menus[0]||popup.contains(menus[0]!)||menus[0]!.contains(popup)))
-        return featureResult({status:"open"});
+  if(input.nativeMenu){
+    const request=input.nativeMenu;
+    const result=(value:NativeMenuProbe):ProbeResult=>({observation:base("provider","native-menu",originRoute),nativeMenu:value,documentNonce:docNonce});
+    if(input.expectedRoute!==originRoute||!input.expiresAt||Date.now()>=input.expiresAt||
+      (request.document!==undefined?request.document!==docNonce:request.operation!=="status"))return result({status:"refused"});
+    const active=(node:Element)=>node.isConnected&&!node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]');
+    const menus=()=>shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"]').filter(active);
+    const signedIn=shown(document,'form[data-chatgpt-composer]:not([data-logged-out])');
+    const tidy=(value:string,limit=150)=>{const t=value.replace(/\s+/gu," ").trim();return t&&t.length<=limit&&!/[\u0000-\u001f\u007f@]/u.test(t)?t:"";};
+    const pickerSelector='[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]';
+    const current=world.__equinoxAssistantNativeMenu;
+    const toolModeName=(value:string)=>{
+      const norm=value.replace(/\s+/gu," ").trim().toLowerCase();
+      if(/^(?:web search|search the web|search|web'de ara|web’de ara|web araması)$/iu.test(norm))return "web-search";
+      if(/^(?:deep research|derin araştırma)$/iu.test(norm))return "deep-research";
+      if(/^(?:create image|create an image|görsel oluştur)$/iu.test(norm))return "image";
+      if(/^(?:study and learn|çalış ve öğren)$/iu.test(norm))return "study";
+      return "";
+    };
+    const modeEvidence=(mode:string):{selected:boolean;remove:HTMLElement|null}|null=>{
+      // A selected chip is distinct from a merely named tool option. Only
+      // an explicit accessible remove action or selected provider button
+      // within the exact signed-in composer is positive evidence.
+      const forms=shown(document,'form[data-chatgpt-composer]:not([data-logged-out])');
+      if(forms.length!==1||!mode)return null;
+      const controls=boundedShown(forms[0]!,'button,[role="button"],[role="switch"]',128);
+      if(!controls)return null;
+      const matches=controls.map(node=>{
+        const title=tidy(label(node),120);
+        const prefix=title.match(/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+(.+)$/iu);
+        const suffix=title.match(/^(.+?)(?:\s+kaldır|\s+devre dışı bırak)$/iu);
+        const remove=Boolean(prefix&&toolModeName(prefix[1]!)===mode||suffix&&toolModeName(suffix[1]!)===mode);
+        const selected=remove||toolModeName(title)===mode&&(node.getAttribute("aria-pressed")==="true"||node.getAttribute("aria-checked")==="true"||node.getAttribute("aria-selected")==="true");
+        return{node,remove,selected};
+      }).filter(item=>item.selected);
+      const removals=matches.filter(item=>item.remove);
+      if(removals.length>1)return null;
+      const item=removals[0];
+      const remove=item?.node instanceof HTMLElement&&item.node.getAttribute("aria-disabled")!=="true"&&
+        !(item.node instanceof HTMLButtonElement&&item.node.disabled)?item.node:null;
+      return{selected:matches.length>0,remove};
+    };
+    const modeInComposer=(mode:string)=>modeEvidence(mode)?.selected===true;
+    const same=Boolean(current&&current.route===originRoute&&current.session===request.session&&current.kind===request.kind);
+    const historyInput=(popup:Element):HTMLInputElement|null=>{
+      const inputs=shown(popup,'input[type="text"],input[type="search"],input:not([type])').filter(node=>
+        [node.getAttribute("placeholder"),node.getAttribute("aria-label")].some(value=>/^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)(?:…|\.\.\.)?$/iu.test(value?.trim()??"")));
+      return inputs.length===1&&inputs[0] instanceof HTMLInputElement?inputs[0]:null;
+    };
+    function popupFor(state:NativeMenuWorld):HTMLElement|null{
+      if(state.kind==="history"){
+        if(!state.anchor.isConnected)return null;
+        const matching=menus().filter(node=>node.matches('[role="dialog"]')&&historyInput(node));
+        if(matching.length!==1||menus().length!==1||!(matching[0] instanceof HTMLElement))return null;
+        const found=matching[0];
+        if(state.historyPopup&&state.historyPopup!==found)return null;
+        state.historyPopup=found;
+        return found;
+      }
+      if(!state.anchor.isConnected||state.anchor.getAttribute("aria-expanded")!=="true")return null;
+      const controls=state.anchor.getAttribute("aria-controls"),popup=controls?document.getElementById(controls):null;
+      if(!(popup instanceof HTMLElement)||!popup.matches('[role="menu"],[role="dialog"]')||!active(popup)||!visible(popup))return null;
+      const other=menus();
+      if(other.some(node=>node!==popup&&!popup.contains(node)))return null;
+      if(state.kind==="model"||state.kind==="effort"){
+        if(!popup.matches(pickerSelector)&&!popup.querySelector(pickerSelector+', [data-model-picker-view-toggle], [role="slider"][aria-valuenow], [role="menuitemradio"]'))return null;
+      }else if(state.kind==="files"){
+        if(!popup.querySelector('[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]')&&
+          !shown(popup,'button,[role="menuitem"]').some(node=>/^(?:Add photos & files|Add photos and files|Fotoğraf ve dosya ekle)$/iu.test(label(node))))return null;
+      }
+      return popup;
     }
-    const forms=all(document,'form[data-chatgpt-composer]:not([data-logged-out])');
-    const sidebar=document.querySelector("#app-shell-sidebar");
-    if(forms.length!==1||!sidebar)return featureResult({status:"refused"});
-    const form=forms[0]!;
-    const modelSelector='button[data-equinox-model-picker],button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]';
-    const profile=all(form,'button[data-equinox-model-picker]');
-    const model=profile.length===1?profile:all(form,modelSelector).filter(node=>!node.matches('[data-equinox-model-picker]'));
-    const effort=all(form,'button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"],button[data-equinox-effort-picker]');
-    // The actual provider Add files and more trigger has been observed in
-    // its accessible UI; its menu contains Add photos & files (a file
-    // chooser action), which must not be opened by this menu-only request.
-    const file=all(form,'button').filter(button=>button.getAttribute("type")!=="submit"&&(
-      button.matches('[data-testid="composer-plus-btn"],[data-testid="composer-plus-button"],[data-composer-navigation-target="add-attachments"]')||
-      /^(?:Add files and more|Dosya ve daha fazlasını ekle)$/iu.test(label(button))));
-    const search=all(sidebar,'button,[role="button"],a').filter(element=>element.matches('[data-initial-home-action="search"],[data-testid="search-chats-button"]')||
-      /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(label(element)));
-    const allCandidates=input.feature==="model"?model:input.feature==="effort"?effort:input.feature==="files"?file:search;
-    // Modal opening can mark its own trigger inert. The exact expanded
-    // trigger and its owned unique popup are positive read-only evidence.
-    const expanded=allCandidates.filter(candidate=>{
-      const id=candidate.getAttribute("aria-controls");const popup=id?document.getElementById(id):null;
-      return candidate.getAttribute("aria-expanded")==="true"&&Boolean(popup&&visible(popup)&&openPopup.length===1&&openPopup[0]===popup);
-    });
-    if(expanded.length===1)return featureResult({status:"open"});
-    const candidates=allCandidates.filter(visible);
-    if(candidates.length!==1)return featureResult({status:"refused"});
-    const candidate=candidates[0]!;
-    const control=candidate.getAttribute("aria-controls");
-    const owned=control?document.getElementById(control):null;
-    if(candidate.getAttribute("aria-expanded")==="true"&&owned&&visible(owned)&&owned.matches('[role="menu"],[role="dialog"]')&&openPopup.length===1&&openPopup[0]===owned)
-      return featureResult({status:"open"});
-    if(openPopup.length||candidate.getAttribute("aria-expanded")==="true"||
-      candidate.getAttribute("aria-disabled")==="true"||(candidate instanceof HTMLButtonElement&&candidate.disabled))return featureResult({status:"refused"});
-    const bounds=candidate.getBoundingClientRect();
-    const x=Math.round(bounds.left+bounds.width/2),y=Math.round(bounds.top+bounds.height/2);
-    const hit=document.elementFromPoint(x,y);
-    if(x<0||y<0||x>=innerWidth||y>=innerHeight||!hit||!candidate.contains(hit))return featureResult({status:"refused"});
-    return featureResult({status:"available",identity:JSON.stringify([docNonce,originRoute,input.feature,control||"",candidate.getAttribute("data-testid")||"",candidate.getAttribute("data-composer-navigation-target")||"",x,y]),x,y});
+    const key=(node:HTMLElement,value:string)=>{node.focus({preventScroll:true});node.dispatchEvent(new KeyboardEvent("keydown",{key:value,code:value,bubbles:true,cancelable:true}));};
+    if(request.operation==="trigger"){
+      if(same)return result({status:"waiting"});
+      if(current?.anchor.isConnected&&current.anchor.getAttribute("aria-expanded")==="true")return result({status:"refused"});
+      if(signedIn.length!==1||menus().length||modalReason())return result({status:"refused"});
+      const form=signedIn[0]!,editors=shown(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+      const sidebar=document.querySelector("#app-shell-sidebar");
+      if(editors.length!==1||outsideEditor(form,editors[0]!)||!sidebar||stopButtons(form)?.length!==0)return result({status:"refused"});
+      const owner=transcriptOwner(originRoute);
+      if(owner.scope){
+        if(currentPairApproval(owner.scope)||outerLayoutApproval(owner.scope,form,sidebar))return result({status:"refused"});
+      }else{
+        // An old unsupported transcript can still have an active genuine
+        // approval. Do not use failure to identify its owner as permission
+        // to manipulate model/tool controls.
+        const potential=boundedShown(document,'button,[data-testid*="approval"],iframe',4096);
+        if(!potential||potential.some(node=>node.tagName==="IFRAME"||node.matches('[data-testid*="approval"]')||
+          /^(?:Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir)$/iu.test(label(node))))return result({status:"refused"});
+      }
+      const candidates=request.kind==="model"||request.kind==="effort"?
+        shown(form,'button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]'):
+        request.kind==="files"?shown(form,'button').filter(node=>node.getAttribute("type")!=="submit"&&(
+          node.matches('[data-testid="composer-plus-btn"],[data-testid="composer-plus-button"],[data-composer-navigation-target="add-attachments"]')||
+          /^(?:Add files and more|Dosya ve daha fazlasını ekle)$/iu.test(label(node)))):request.kind==="account"?
+          shown(sidebar,'button[aria-label="Open profile menu" i],button[aria-label="Profil menüsünü aç" i]'):
+          shown(sidebar,'button,[role="button"],a').filter(node=>node.matches('[data-initial-home-action="search"],[data-testid="search-chats-button"]')||
+            /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(label(node)));
+      if(candidates.length!==1)return result({status:"refused"});
+      const anchor=candidates[0]!;
+      if(!(anchor instanceof HTMLElement)||anchor.getAttribute("aria-expanded")==="true"||anchor.getAttribute("aria-disabled")==="true"||
+        anchor instanceof HTMLButtonElement&&anchor.disabled||!controlShown(anchor)||
+        request.kind==="history"&&anchor instanceof HTMLAnchorElement&&Boolean(anchor.getAttribute("href"))&&anchor.getAttribute("href")!=="#"&&routeOf(anchor.href)!==originRoute)return result({status:"refused"});
+      // Preserve exact owner across the provider's Radix modal. The real
+      // trigger opens on pointerdown, also in a hidden unfocused tab.
+      const modes=["web-search","deep-research","image","study"];
+      const removals=request.kind==="files"?modes.flatMap(mode=>{const remove=modeEvidence(mode)?.remove;
+        return remove?[{mode,node:remove,label:tidy(label(remove),120)}]:[]}):[];
+      const state:NativeMenuWorld={route:originRoute,session:request.session,kind:request.kind,anchor,...(request.kind==="files"?{activeModes:modes.filter(modeInComposer),removals}:{})};
+      world.__equinoxAssistantNativeMenu=state;
+      if(request.kind==="history")anchor.click();
+      else anchor.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,buttons:1,bubbles:true,cancelable:true}));
+      return result({status:"dispatched"});
+    }
+    if(!same||!current)return result({status:"refused"});
+    const popup=popupFor(current);
+    if(request.operation==="remove"){
+      const intent=current.removeIntent;
+      if(popup||menus().length||current.anchor.getAttribute("aria-expanded")==="true"||modalReason()||!intent||request.id!==intent.id)return result({status:"refused"});
+      const admitted=current.removals?.find(row=>row.mode===intent.mode);
+      const observed=modeEvidence(intent.mode);
+      if(!admitted||!observed?.selected||observed.remove!==admitted.node||tidy(label(admitted.node),120)!==admitted.label)return result({status:"refused"});
+      delete current.removeIntent;current.removedMode=intent.mode;
+      admitted.node.click();
+      return result({status:"dispatched"});
+    }
+    if(!popup){
+      if(!menus().length&&current.anchor.isConnected&&current.anchor.getAttribute("aria-expanded")!=="true")
+        return result({status:"closed",...(current.toolIntent?{toolSelected:modeInComposer(current.toolIntent)}:{}),
+          ...(current.removedMode?{toolAbsent:modeEvidence(current.removedMode)?.selected===false}:{})});
+      return result({status:"waiting"});
+    }
+    if(request.operation==="status")return result({status:"open"});
+    const panelCandidates=all(popup,pickerSelector).filter(node=>active(node)&&visible(node));
+    const panel=panelCandidates.length===1?panelCandidates[0]!:popup;
+    const eligible=(node:Element)=>active(node)&&visible(node)&&popup.contains(node);
+    const rows:NativeMenuRow[]=[];
+    const isDisabled=(node:Element)=>node.getAttribute("aria-disabled")==="true"||node instanceof HTMLButtonElement&&node.disabled||node.hasAttribute("data-disabled");
+    const modelRows=all(panel,'[role="menuitemradio"]').filter(eligible);
+    const sliders=all(panel,'[role="slider"][aria-valuenow]').filter(eligible);
+    const toggleCandidates=all(panel,'[data-model-picker-view-toggle],[role="menuitem"][aria-expanded]').filter(eligible);
+    const catalogToggle=toggleCandidates.length===1&&toggleCandidates[0] instanceof HTMLElement?toggleCandidates[0]:null;
+    if(request.kind==="model"&&!modelRows.length){
+      if(!catalogToggle)return result({status:"waiting"});
+      const capture=JSON.stringify([docNonce,originRoute,request.session,"reveal",tidy(label(catalogToggle))]);
+      if(request.operation==="reveal"&&request.expected===capture&&current.last?.fingerprint===capture&&current.last.popup===popup&&current.last.rows[0]?.node===catalogToggle&&!isDisabled(catalogToggle)){
+        delete current.last;
+        catalogToggle.click();
+        return result({status:"dispatched"});
+      }
+      if(request.operation==="read"){
+        current.last={fingerprint:capture,popup,rows:[{item:{id:"catalog",label:"Models"},node:catalogToggle}]};
+        return result({status:"reveal",fingerprint:capture});
+      }
+      if(request.operation!=="close")return result({status:"refused"});
+    }
+    if(request.kind==="model"){
+      if(modelRows.length>48)return result({status:"refused"});
+      for(const node of modelRows){
+        if(!(node instanceof HTMLElement))continue;
+        // The provider renders descriptions beneath model names. Read the
+        // actual first visible text line, not hidden labels or model slugs.
+        const lines=textOf(node).split(/\n/u).map(x=>tidy(x)).filter(Boolean);
+        const name=lines[0]||tidy(label(node));
+        if(!name)continue;
+        const detail=tidy(lines.slice(1).join(" "),180);
+        const selected=node.getAttribute("aria-checked")==="true";
+        rows.push({node,item:{id:"choice:"+rows.length,label:name,...(detail?{detail}:{}),selected,disabled:isDisabled(node),kind:"choice"}});
+      }
+    }else if(request.kind==="effort"&&sliders.length===1){
+      const slider=sliders[0];
+      if(!(slider instanceof HTMLElement))return result({status:"refused"});
+      const min=Number(slider.getAttribute("aria-valuemin")),max=Number(slider.getAttribute("aria-valuemax")),value=Number(slider.getAttribute("aria-valuenow"));
+      if(!slider.hasAttribute("aria-valuemin")||!slider.hasAttribute("aria-valuemax")||!Number.isInteger(min)||!Number.isInteger(max)||!Number.isInteger(value)||min<0||max>12||max<min||value<min||value>max)return result({status:"refused"});
+      const valueText=tidy(slider.getAttribute("aria-valuetext")||"",80);
+      // Only use explicitly rendered, owned tick labels with exact values.
+      const ticks=new Map<number,string>();
+      const tickScope=slider.closest('[data-reasoning-slider]')??slider.parentElement;
+      if(tickScope)for(const node of all(tickScope,'[data-value],[data-reasoning-effort-value],[aria-valuenow]')){
+        if(node===slider||!eligible(node))continue;
+        const v=node.getAttribute("data-reasoning-effort-value")??node.getAttribute("data-value")??node.getAttribute("aria-valuenow");
+        const t=tidy(label(node),80),n=v===null?NaN:Number(v);
+        if(Number.isInteger(n)&&n>=min&&n<=max&&t&&!ticks.has(n))ticks.set(n,t);
+      }
+      for(let n=min;n<=max;n++)rows.push({node:slider,value:n,item:{id:"level:"+n,label:ticks.get(n)||(n===value&&valueText?valueText:`${n-min+1} / ${max-min+1}`),selected:n===value,disabled:isDisabled(slider),kind:"choice"}});
+    }else if(request.kind==="history"){
+      const input=historyInput(popup);
+      if(!input)return result({status:"waiting"});
+      if(request.operation==="query"){
+        const value=request.query,last=current.last;
+        if(typeof value!=="string"||value.length>160||/[\u0000-\u001f\u007f]/u.test(value)||!last||request.expected!==last.fingerprint||
+          last.popup!==popup)return result({status:"refused"});
+        if(input.value===value){
+          current.historyQuery=value;delete current.historyBefore;
+          return result({status:"dispatched"});
+        }
+        current.historyBefore=last.rows.map(row=>({node:row.node,destination:row.destination!}));
+        current.historyQuery=value;delete current.last;
+        const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
+        if(!setter)return result({status:"refused"});
+        input.focus({preventScroll:true});setter.call(input,value);
+        input.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText"}));
+        return result({status:"dispatched"});
+      }
+      if(request.operation==="read"||request.operation==="select"){
+        const links=boundedShown(popup,'a[href]',96);
+        if(!links||input.value!==(current.historyQuery??input.value))return result({status:"waiting"});
+        for(const node of links){
+          if(!(node instanceof HTMLAnchorElement)||!eligible(node)||node.hasAttribute("download")||
+            node.getAttribute("target")&&node.getAttribute("target")!=="_self")continue;
+          const destination=routeOf(node.href);
+          if(!destination||destination==="https://chatgpt.com/")continue;
+          const name=tidy(textOf(node).split(/\n/u)[0]||label(node),160);
+          if(!name)continue;
+          rows.push({node,destination,item:{id:"history:"+rows.length,label:name,selected:destination===originRoute,disabled:destination===originRoute,kind:"choice"}});
+        }
+        if(rows.length>48||new Set(rows.map(row=>row.destination)).size!==rows.length)return result({status:"waiting"});
+        if(popup.matches('[aria-busy="true"]')||shown(popup,'[aria-busy="true"]').length)return result({status:"waiting"});
+        const before=current.historyBefore;
+        if(before){
+          // Never publish stale result identity after a changed query. A
+          // new/missing row or explicit genuine empty state is needed.
+          const changed=rows.length!==before.length||rows.some((row,i)=>row.node!==before[i]?.node||row.destination!==before[i]?.destination);
+          const empty=!rows.length&&shown(popup,'p,div,[role="status"]').some(node=>
+            /^(?:No results|No results found|No conversations found|No chats found|Sonuç yok|Sonuç bulunamadı|Sohbet bulunamadı)$/iu.test(tidy(textOf(node),100)));
+          if(!changed&&!empty||!rows.length&&!empty)return result({status:"waiting"});
+          delete current.historyBefore;
+        }
+      }
+    }else if(request.kind==="files"||request.kind==="account"){
+      // Show only bounded, allowlisted labels. Provider-owned dialogs,
+      // authentication, subscription, approvals, external actions and
+      // account mutations are not dispatched through a detached view.
+      const whitelist=request.kind==="files"?/^(?:Add photos & files|Add photos and files|Space files|Web search|Search the web|Deep research|Create image|Create an image|Study and learn|Fotoğraf ve dosya ekle|Alan dosyaları|Web'de ara|Web’de ara|Web araması|Derin araştırma|Görsel oluştur|Çalış ve öğren)$/iu:/^(?:Settings|Personalization|Help|Ayarlar|Kişiselleştirme|Yardım)$/iu;
+      const candidates=all(popup,'[role="menuitem"],[role="menuitemradio"],button').filter(eligible);
+      if(candidates.length>96)return result({status:"refused"});
+      for(const node of candidates){
+        if(!(node instanceof HTMLElement)||candidates.some(other=>other!==node&&other.contains(node)))continue;
+        const name=tidy(label(node),100);
+        if(!name||!whitelist.test(name))continue;
+        const mode=request.kind==="files"?toolModeName(name):"";
+        const modeSelected=Boolean(mode&&(current.activeModes?.includes(mode)||node.getAttribute("aria-checked")==="true"||node.getAttribute("aria-pressed")==="true"||node.getAttribute("aria-selected")==="true"));
+        rows.push({node,item:{id:(mode?"mode:":"dialog:")+rows.length,label:name,disabled:!mode||isDisabled(node),kind:mode?"choice":"dialog",...(mode?{selected:modeSelected}:{})}});
+      }
+      if(request.kind==="files")for(const remove of current.removals??[]){
+        // The owned composer may be temporarily inert while its popup is
+        // open. The admitted exact removal button will be revalidated after
+        // closing the popup, not clicked through inert DOM.
+        if(remove.node.isConnected&&remove.label&&tidy(label(remove.node),120)===remove.label)
+          rows.push({node:remove.node,removeMode:remove.mode,item:{id:"remove-mode:"+remove.mode,label:remove.label,kind:"choice",disabled:false}});
+      }
+    }
+    const fingerprints=JSON.stringify([docNonce,originRoute,request.session,request.kind,rows.map(row=>[row.item.id,row.item.label,row.item.detail??"",row.item.disabled??false,row.item.selected??false,row.value??null,row.destination??null,row.removeMode??null])]);
+    if(request.operation==="close"){
+      // Close the exact owned popup; unrelated modals never receive Escape.
+      delete current.last;
+      const focus=document.activeElement;
+      key(focus instanceof HTMLElement&&popup.contains(focus)?focus:popup,"Escape");
+      return result({status:"dispatched"});
+    }
+    if(request.operation==="read"){
+      if((!rows.length&&request.kind!=="history")||rows.length>48||request.kind!=="history"&&new Set(rows.map(row=>row.item.label)).size!==rows.length)return result({status:"waiting"});
+      current.last={fingerprint:fingerprints,rows,popup};
+      return result({status:"open",fingerprint:fingerprints,items:rows.map(row=>row.item),...(request.kind==="history"?{destinations:Object.fromEntries(rows.map(row=>[row.item.id,row.destination!]))}:{}),...(request.kind==="effort"&&sliders.length===1?{current:Number(sliders[0]!.getAttribute("aria-valuenow"))}:{})});
+    }
+    if(request.operation!=="select"||request.expected!==fingerprints||current.last?.fingerprint!==fingerprints||current.last.popup!==popup||
+      rows.length!==current.last.rows.length||rows.some((row,i)=>row.node!==current.last!.rows[i]!.node))return result({status:"refused"});
+    const target=rows.filter(row=>row.item.id===request.id);
+    if(target.length!==1||target[0]!.item.disabled||target[0]!.item.kind!=="choice")return result({status:"refused"});
+    const row=target[0]!;
+    delete current.last;
+    if(row.item.selected)return result({status:"open",fingerprint:fingerprints,items:rows.map(x=>x.item),...(row.value!==undefined?{current:row.value,target:row.value}:{})});
+    if(row.value!==undefined){
+      const value=Number(row.node.getAttribute("aria-valuenow"));
+      if(!Number.isInteger(value)||value===row.value)return result({status:"refused"});
+      const arrow=value<row.value?"ArrowRight":"ArrowLeft";
+      key(row.node,arrow);
+      row.node.dispatchEvent(new KeyboardEvent("keyup",{key:arrow,code:arrow,bubbles:true}));
+      return result({status:"dispatched",current:value,target:row.value});
+    }
+    if(request.kind==="files"&&row.removeMode){
+      current.removeIntent={mode:row.removeMode,id:row.item.id};
+      const focus=document.activeElement;key(focus instanceof HTMLElement&&popup.contains(focus)?focus:popup,"Escape");
+      return result({status:"dispatched",removal:true});
+    }
+    if(request.kind==="history"){
+      if(!(row.node instanceof HTMLAnchorElement)||!row.destination||routeOf(row.node.href)!==row.destination||row.destination===originRoute)return result({status:"refused"});
+      row.node.click();
+    }else if(request.kind==="files"){
+      const mode=toolModeName(row.item.label);
+      if(!mode)return result({status:"refused"});
+      current.toolIntent=mode;
+      if(row.node instanceof HTMLButtonElement)row.node.click();
+      else key(row.node,"Enter");
+    }else key(row.node,"Enter");
+    return result({status:"dispatched"});
   }
+  if(input.readinessOnly)return readiness();
   function inspect():{observation:Observation;composer:HTMLElement|null;send:HTMLButtonElement|null;stop:HTMLButtonElement|null;links:Map<string,HTMLAnchorElement>;attachment:boolean;draft:boolean;activeInteractive:boolean;latestText:string|null} {
     // The provider can mutate between two inspect calls in one operation.
     // Cache only within this read, never across an actual send/stop click.
@@ -817,41 +1099,26 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(!owner||owner.getAttribute("data-turn-key")!==child.getAttribute("data-turn-key"))
         return fallback("turn-ambiguous","turn-nested-owner-conflict");
     }
-    // Native activity uses data-spacing=activity to group adjacent layout
-    // slots, not as a run identity. Only exempt this single generic marker
-    // strictly ABOVE an exact modern physical message wrapper. Actual run,
-    // portal, header, attachment and resource ancestry remains global.
-    const hardUnsupported=hardActivityIsland+',[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
-    const externalActivityLayout=(node:Element,turn:Element,spacing:Element)=>{
-      if(spacing===turn||turn.contains(spacing)||!spacing.contains(turn)||!turn.contains(node)||
-        node.closest('[data-turn-key]')?.getAttribute("data-turn-key")!==turn.getAttribute("data-turn-key")||
-        !(transcript instanceof Element)||!transcript.contains(turn))return false;
-      const canonical=/\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1];
-      const selected=transcript.getAttribute("data-chatgpt-conversation-selection-target");
-      const bound=world.__equinoxAssistantAliasAdmission;
-      if(!canonical||!selected||selected!==canonical&&
-        !(selected.startsWith("local-chatgpt:")&&bound?.document===docNonce&&bound.route===route&&bound.alias===selected))return false;
-      if(node.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target")!==selected||
-        turn.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target")!==selected)return false;
-      return true;
+    // Check every matching ancestor. A generic outer portal must not
+    // conceal a nested real invocation or another disallowed ancestor.
+    const nonLayoutAncestor=(node:Element,turn:Element,selector:string):Element|null=>{
+      let ancestor:Element|null=node.closest(selector),depth=0;
+      while(ancestor){
+        if(++depth>16||!externalActivityLayout(transcript,route,node,turn,ancestor))return ancestor;
+        ancestor=ancestor.parentElement?.closest(selector)??null;
+      }
+      return null;
     };
-    const unsupportedAncestor=(node:Element,turn:Element):Element|null=>{
-      const hard=node.closest(hardUnsupported);
-      if(hard)return hard;
-      const spacing=node.closest(activitySpacing);
-      return spacing&&!externalActivityLayout(node,turn,spacing)?spacing:null;
-    };
+    const unsupportedAncestor=(node:Element,turn:Element)=>nonLayoutAncestor(node,turn,unsupportedTurn);
     const activityAncestorReason=(node:Element,turn:Element):string|null=>{
-      const hard=node.closest(hardActivityIsland);
-      if(hard)return hard.matches('[data-mcp-app-portal-target]')?"turn-user-bubble-portal-ancestor":
-        hard.matches('.eq-run-host,[data-equinox-run-loading],[data-equinox-activity-ui],[data-equinox-native-run]')?"turn-user-bubble-run-ancestor":"turn-user-bubble-header-ancestor";
-      const spacing=node.closest(activitySpacing);
-      if(!spacing||externalActivityLayout(node,turn,spacing))return null;
-      return turn.contains(spacing)?"turn-user-bubble-spacing-inside":"turn-user-bubble-spacing-owner-unverified";
+      const ancestor=nonLayoutAncestor(node,turn,activityIsland);
+      if(!ancestor)return null;
+      if(ancestor.matches(strictActivityIsland))return ancestor.matches('[class~="group/activity-header"]')?"turn-user-bubble-header-ancestor":"turn-user-bubble-run-ancestor";
+      if(ancestor.matches(portalMarker))return "turn-user-bubble-portal-ancestor";
+      return turn.contains(ancestor)?"turn-user-bubble-spacing-inside":"turn-user-bubble-spacing-owner-unverified";
     };
     const latest=modern.at(-1);
-    const currentApproval=approvalReason(latest);
-    if(currentApproval)return fallback("active-interactive",currentApproval);
+    let observedApproval=approvalReason(latest);
     const units=(turn:Element,role:"user"|"assistant")=>{
       const selector=authorSelector(role);
       const observed=boundedShown(turn,selector,128);
@@ -1111,8 +1378,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
           return fallback("turn-unavailable","turn-split-assistant-missing");
         }
         if(index===modern.length-1&&splitAssistant){
-          const splitApproval=approvalReason(pending.wrapper);
-          if(splitApproval)return fallback("active-interactive",splitApproval);
+          observedApproval??=approvalReason(pending.wrapper);
         }
       }
     } else {
@@ -1137,7 +1403,6 @@ function providerOperation(input:ProbeInput):ProbeResult {
       }
     }
     const layoutApproval=outerLayoutApproval(transcript,form,sidebar);
-    if(layoutApproval)return fallback("active-interactive",layoutApproval);
     const home=route==="https://chatgpt.com/";
     if(bounded)return fallback("history-bounded","message-content-bounded");
     if(ambiguous)return fallback("history-unavailable",historyDetail);
@@ -1187,19 +1452,23 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const availableConversations=conversations;
     const identity=JSON.stringify([docNonce,route,lastTurn,lastUser,messages.at(-1)?.id??null,working]);
     const dirty=result.draft||result.attachment;
-    const unresolved=currentPairApproval(transcript);
+    const unresolved=observedApproval??currentPairApproval(transcript)??layoutApproval;
     // A known opaque interactive island may require the real pane while it
     // is generating. An ordinary rich parser/shape mismatch is a placeholder,
     // not evidence that human interaction or approval is required.
     const activeOpaque=working&&messages.slice(messages.findLastIndex(message=>message.role==="user"))
       .some(message=>message.complex&&["provider-island","interactive-content","interactive-code","interactive-table","user-provider-island","user-attachment-ancestor","user-resource-ancestor","user-activity-island","user-attachment-island","user-resource-island"].includes(message.projectionReason??""));
     const activeInteractive=Boolean(unresolved)||activeOpaque;
-    const eligibilityReason=dirty?(result.attachment?"provider-attachment":"provider-draft-text"):unresolved??(activeOpaque?"provider-opaque-working":null);
+    const eligibilityReason=unresolved??(dirty?(result.attachment?"provider-attachment":"provider-draft-text"):activeOpaque?"provider-opaque-working":null);
     result.activeInteractive=activeInteractive;
     const status=dirty||activeInteractive?"provider":"ready";
-    result.observation={status,route,identity,lastUser,title:(document.title||"ChatGPT").trim().slice(0,200),working,
+    // Preserve recognized content for passive review when an active
+    // control blocks action. An unresolved outer boundary must never
+    // establish a send/delivery identity from that observation.
+    if(layoutApproval)result.latestText=null;
+    result.observation={status,route,identity:layoutApproval?null:identity,lastUser:layoutApproval?null:lastUser,title:(document.title||"ChatGPT").trim().slice(0,200),working,
       canSend:status==="ready"&&!working&&Boolean(result.send||buttons.filter(button=>button.matches('[data-composer-body] button.bg-composer-primary')&&voiceLabel.test(label(button))).length===1),canStop:status==="ready"&&Boolean(result.stop)&&Boolean(lastUser),
-      messages,conversations:availableConversations,...(eligibilityReason?{eligibilityReason}:{}),...(modelLabel?{modelLabel}:{}),...(effortLabel?{effortLabel}:{}),...(userName?{userName}:{}),...(userAvatar!==undefined?{userAvatar}:{}),...(dirty?{reason:"provider-draft"}:activeInteractive?{reason:"active-interactive"}:complex?{reason:"rich-content"}:{})};
+      messages,conversations:availableConversations,...(eligibilityReason?{eligibilityReason}:{}),...(modelLabel?{modelLabel}:{}),...(effortLabel?{effortLabel}:{}),...(userName?{userName}:{}),...(userAvatar!==undefined?{userAvatar}:{}),...(activeInteractive?{reason:"active-interactive"}:dirty?{reason:"provider-draft"}:complex?{reason:"rich-content"}:{})};
     return result;
   }
   const project=(state:ReturnType<typeof inspect>):ProbeResult=>
@@ -1285,6 +1554,7 @@ function signInRoute(value:string):boolean{
 export function createAssistantProviderAdapter(contents:WebContents) {
   let disposed=false,busy=false,epoch=0,projectionRevision=0,hydratingSince=Date.now();
   let modelCache:{route:string;at:number;label:string|null}|null=null;
+  let nativeSession:{kind:AssistantNativeMenuKind;route:string;id:string;epoch:number;token:string|null;document?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];destinations?:Record<string,string>}|null=null;
   let admitted:{token:string;identity:string;route:string;documentNonce:string;lastUser:string|null;canSend:boolean;canStop:boolean;conversationIds:Set<string>}|null=null;
   let cached:{epoch:number;at:number;value:AssistantProviderSnapshot}|null=null;
   let capture:{epoch:number;revision:number;promise:Promise<AssistantProviderSnapshot>}|null=null;
@@ -1295,7 +1565,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   const installScript="(()=>{const key="+JSON.stringify(runnerKey)+",owner="+JSON.stringify(owner)+
     ";const old=globalThis[key];if(old?.owner===owner&&typeof old.run==='function')return owner;Object.defineProperty(globalThis,key,{configurable:true,value:Object.freeze({owner,run:("+providerOperation.toString()+")})});return owner})()";
   let installed=false,runnerGeneration=0,installing:{generation:number;promise:Promise<boolean>}|null=null;
-  const invalidate=()=>{epoch++;projectionRevision++;admitted=null;modelCache=null;cached=null;capture=null;hydratingSince=Date.now();};
+  const invalidate=()=>{epoch++;projectionRevision++;nativeSession=null;admitted=null;modelCache=null;cached=null;capture=null;hydratingSince=Date.now();};
   const resetRunner=()=>{runnerGeneration++;installed=false;installing=null;};
   const onNavigation=(details:{isMainFrame:boolean;isSameDocument?:boolean})=>{
     if(!details.isMainFrame)return;
@@ -1340,14 +1610,15 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const generation=runnerGeneration;
     // Never install a replacement world to perform an already admitted
     // mutation. A missing old document/runner is an uncertain/refused action.
-    if(input.action&&!installed)return null;
+    const nativeMutation=Boolean(input.nativeMenu&&["trigger","reveal","select","close","query","remove"].includes(input.nativeMenu.operation));
+    if((input.action||nativeMutation)&&!installed)return null;
     if(!await ensureRunner(deadline)||!stableDocument()||Date.now()>=deadline||generation!==runnerGeneration)return null;
     const invoke="(()=>{const runner=globalThis["+JSON.stringify(runnerKey)+"],owner="+JSON.stringify(owner)+
       ";if(runner?.owner!==owner||typeof runner.run!=='function')return {owner,missing:true};return {owner,result:runner.run("+JSON.stringify(input)+")}})()";
     let envelope=await executeFixed(invoke,deadline) as {owner?:string;missing?:boolean;result?:ProbeResult}|null;
     if(envelope?.owner===owner&&envelope.missing){
       installed=false;
-      if(input.action||!await ensureRunner(deadline)||!stableDocument()||generation!==runnerGeneration||Date.now()>=deadline)return null;
+      if(input.action||nativeMutation||!await ensureRunner(deadline)||!stableDocument()||generation!==runnerGeneration||Date.now()>=deadline)return null;
       // Installing after a positively missing runner is safe only for this
       // read-only snapshot/readiness/feature discovery, never for actions.
       envelope=await executeFixed(invoke,deadline) as typeof envelope;
@@ -1399,6 +1670,15 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     return value;
   }
   async function snapshot(options:{readinessOnly?:boolean}={}):Promise<AssistantProviderSnapshot>{
+    if(nativeSession&&!busy&&stableDocument()){
+      // Never silently dismiss a menu while polling. A positive closed
+      // observation only releases stale admission after user/provider close.
+      const session=nativeSession;
+      const state=await evaluate({nonce:randomUUID(),expectedRoute:session.route,expiresAt:Date.now()+800,
+        nativeMenu:{kind:session.kind,session:session.id,operation:"status",...(session.document?{document:session.document}:{})}});
+      if(nativeSession===session&&epoch===session.epoch&&!busy&&state?.nativeMenu?.status==="closed")nativeSession=null;
+    }
+    if(nativeSession)return {...unavailable("loading","native-menu-open"),route:nativeSession.route};
     if(options.readinessOnly){
       projectionRevision++;admitted=null;cached=null;capture=null;
       return captureSnapshot(true,projectionRevision);
@@ -1416,7 +1696,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   }
   async function act(action:AssistantProviderAction,stillSelected:()=>boolean=()=>true):Promise<AssistantProviderReceipt>{
     const compatible=()=>stableDocument()&&stillSelected();
-    if(!compatible()||busy||!action||typeof action!=="object"||!admitted||action.token!==admitted.token)
+    if(!compatible()||busy||nativeSession||!action||typeof action!=="object"||!admitted||action.token!==admitted.token)
       return{outcome:"refused",reason:"stale-or-busy"};
     const previous=admitted;
     let request:Action;
@@ -1484,43 +1764,196 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return{outcome:"uncertain",reason:request.kind==="send"?"send-unconfirmed":request.kind==="stop"?"stop-unconfirmed":"navigation-unconfirmed"};
     }finally{busy=false;admitted=null;cached=null;}
   }
-  async function openFeature(kind:FeatureKind,expectedRoute:string,stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
-    if(!["model","effort","files","history"].includes(kind)||!stableDocument()||busy||!stillSelected()||canonicalRoute(contents.getURL())!==expectedRoute)
-      return{outcome:"refused",reason:"provider-changed"};
+  async function nativeMenu(kind:AssistantNativeMenuKind,route:string,operation:"open"|"select"|"close"|"query",token:string|undefined,id:string|undefined,stillSelected:()=>boolean,query?:string):Promise<AssistantNativeMenuReceipt>{
+    const refused=(reason:string):AssistantNativeMenuReceipt=>({outcome:"refused",reason});
+    const uncertain=(reason:string):AssistantNativeMenuReceipt=>({outcome:"uncertain",reason});
+    if(!["model","effort","files","account","history"].includes(kind)||!["open","select","close","query"].includes(operation)||
+      operation==="query"&&(kind!=="history"||typeof query!=="string"||query.length>160||/[\u0000-\u001f\u007f]/u.test(query))||!stableDocument()||!stillSelected()||canonicalRoute(contents.getURL())!==route||busy)
+      return refused("native-menu-unavailable");
     const start=epoch;
+    const compatible=()=>stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===route;
+    if(nativeSession&&(nativeSession.route!==route||nativeSession.epoch!==start||operation!=="open"&&nativeSession.kind!==kind))return refused("native-menu-active");
+    if(operation!=="open"&&(!nativeSession||!token||nativeSession.token!==token))return refused("native-menu-stale");
+    if(operation==="select"&&(!id||!nativeSession?.items?.some(item=>item.id===id&&!item.disabled&&item.kind==="choice")))return refused("native-menu-choice");
+    const prior=nativeSession;
+    if(prior)prior.token=null; // One admitted operation, no duplicate dispatch.
     busy=true;projectionRevision++;admitted=null;cached=null;capture=null;modelCache=null;
-    const probe=()=>evaluate({nonce:randomUUID(),feature:kind,expectedRoute,expiresAt:Date.now()+WAIT_MS});
-    try{
-      const pre=await probe();
-      if(pre?.feature?.status==="open"&&stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
-      if(pre?.feature?.status!=="available"||!stillSelected()||!stableDocument()||start!==epoch)
-        return{outcome:"refused",reason:"feature-unavailable"};
-      // Input is delivered only to the selected, physically presented
-      // provider WebContents. No synthetic page click bypasses trusted-event
-      // handling; zoom ambiguity and hit-test changes are explicit refusal.
-      if(contents.getZoomFactor()!==1)return{outcome:"refused",reason:"feature-layout"};
-      contents.focus();
-      const located=await probe();
-      const target=located?.feature;
-      if(target?.status==="open"&&stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
-      if(target?.status!=="available"||!target.identity||target.identity!==pre.feature.identity||
-        typeof target.x!=="number"||typeof target.y!=="number"||!Number.isSafeInteger(target.x)||!Number.isSafeInteger(target.y)||
-        !stableDocument()||!stillSelected()||start!==epoch||canonicalRoute(contents.getURL())!==expectedRoute||contents.getZoomFactor()!==1||!contents.isFocused())
-        return{outcome:"refused",reason:"feature-layout"};
-      try{
-        contents.sendInputEvent({type:"mouseDown",button:"left",x:target.x,y:target.y,clickCount:1});
-        contents.sendInputEvent({type:"mouseUp",button:"left",x:target.x,y:target.y,clickCount:1});
-      }catch{return{outcome:"uncertain",reason:"feature-unconfirmed"};}
-      const deadline=Date.now()+3000;
-      while(stableDocument()&&stillSelected()&&epoch===start&&Date.now()<deadline){
-        const after=await probe();
-        if(after?.feature?.status==="open"&&stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
-        await delay(80);
+    const deadline=Date.now()+6500;
+    const probe=async(session:NonNullable<typeof nativeSession>,step:NativeMenuInput["operation"],expected?:string,choice?:string,search?:string):Promise<NativeMenuProbe|null>=>{
+      if(!compatible()||Date.now()>=deadline)return null;
+      const value=await evaluate({nonce:randomUUID(),expectedRoute:route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),nativeMenu:{
+        kind:session.kind,session:session.id,operation:step,...(session.document?{document:session.document}:{}),...(expected?{expected}:{}),...(choice?{id:choice}:{}),...(search!==undefined?{query:search}:{})}});
+      if(!compatible()||!value?.documentNonce)return null;
+      if(session.document!==undefined&&value.documentNonce!==session.document)return null;
+      if(!session.document&&step==="status")session.document=value.documentNonce;
+      return value.nativeMenu??null;
+    };
+    const readUntil=async(session:NonNullable<typeof nativeSession>,accept:(result:NativeMenuProbe)=>boolean,ms=1500):Promise<NativeMenuProbe|null>=>{
+      const until=Math.min(deadline,Date.now()+ms);
+      while(compatible()&&Date.now()<until){
+        const value=await probe(session,"read");if(!value)return null;
+        if(accept(value))return value;
+        await delay(70);
       }
-      return{outcome:"uncertain",reason:"feature-unconfirmed"};
+      return null;
+    };
+    const present=(session:NonNullable<typeof nativeSession>,value:NativeMenuProbe):AssistantNativeMenuReceipt=>{
+      if(value.status!=="open"||!value.fingerprint||!value.items||!value.items.length&&kind!=="history")return refused("native-menu-content");
+      session.token=randomUUID();session.fingerprint=value.fingerprint;session.items=value.items;
+      if(value.destinations)session.destinations=value.destinations;else delete session.destinations;
+      const title=kind==="model"?"Model":kind==="effort"?"Thinking":kind==="files"?"Files and tools":kind==="history"?"Search chats":"Account";
+      return{outcome:"confirmed",menu:{token:session.token,title,items:value.items}};
+    };
+    const close=async(session:NonNullable<typeof nativeSession>):Promise<boolean>=>{
+      const observed=await probe(session,"read");
+      if(observed?.status==="closed"){nativeSession=null;return true;}
+      if(!observed||observed.status==="refused"||!compatible())return false;
+      const dispatch=await probe(session,"close");
+      if(dispatch?.status!=="dispatched")return false;
+      const after=await readUntil(session,value=>value.status==="closed",1800);
+      if(after?.status!=="closed")return false;
+      nativeSession=null;return true;
+    };
+    try{
+      if(!await ensureRunner(Math.min(deadline,Date.now()+WAIT_MS))||!compatible())return refused("provider-changed");
+      if(operation==="open"){
+        let session=prior;
+        // Explicitly opening another app menu normally closes the old one.
+        // Close only the previously owned exact provider popup; if an
+        // unknown modal took over, refuse without touching it.
+        if(session&&session.kind!==kind){
+          if(!await close(session))return uncertain("native-menu-active");
+          session=null;
+        }
+        if(session){
+          // A previously unknown result is resolved only by fresh observation,
+          // never by retrying its click. Opening again is an explicit new intent.
+          const view=await probe(session,"read");
+          if(view?.status==="open")return present(session,view);
+          if(view?.status==="closed"){nativeSession=null;session=null;}
+          else if(view?.status!=="reveal")return uncertain("native-menu-unconfirmed");
+        }
+        if(!session){
+          session={kind,route,id:randomUUID(),epoch:start,token:null};
+          nativeSession=session;
+          // Observe the actual isolated document nonce before admitting the
+          // first menu mutation. Reload at the same route is still stale.
+          const observed=await probe(session,"status");
+          if(!observed||!session.document){nativeSession=null;return refused("native-menu-document");}
+          const opened=await probe(session,"trigger");
+          if(opened?.status==="refused"){nativeSession=null;return refused("native-menu-trigger");}
+          if(opened?.status!=="dispatched")return uncertain("native-menu-unconfirmed");
+        }
+        let view=await readUntil(session,value=>value.status==="open"||value.status==="reveal"||value.status==="refused");
+        if(view?.status==="reveal"&&kind==="model"){
+          const reveal=await probe(session,"reveal",view.fingerprint);
+          if(reveal?.status!=="dispatched")return uncertain("native-menu-catalog");
+          view=await readUntil(session,value=>value.status==="open"||value.status==="refused");
+        }
+        if(view?.status==="open")return present(session,view);
+        if(await close(session))return refused("native-menu-content");
+        return uncertain("native-menu-unconfirmed");
+      }
+      const session=prior!;
+      if(operation==="close")return await close(session)?{outcome:"confirmed"}:uncertain("native-menu-close");
+      if(operation==="query"){
+        const dispatched=await probe(session,"query",session.fingerprint,undefined,query);
+        if(dispatched?.status!=="dispatched")return dispatched?.status==="refused"?refused("native-history-query-stale"):uncertain("native-history-query-unconfirmed");
+        // Provider search renders results asynchronously. Require positive
+        // post-query result identity and never retry an uncertain input.
+        const fresh=await readUntil(session,value=>value.status==="open",2500);
+        if(fresh)return present(session,fresh);
+        await close(session); // Close only the exact owned search dialog.
+        return uncertain("native-history-query-unconfirmed");
+      }
+      const selected=session.items!.find(item=>item.id===id)!;
+      // Re-read is not used to expand admission: the exact original menu,
+      // label, selection state and node identity must match on dispatch.
+      const destination=kind==="history"&&id?session.destinations?.[id]:undefined;
+      if(kind==="history"&&(!destination||destination===route||canonicalRoute(destination)!==destination))return refused("native-history-stale");
+      let step=await probe(session,"select",session.fingerprint,id);
+      if(kind==="history"){
+        if(step?.status==="refused"){await close(session);return refused("native-history-stale");}
+        // SPA or document navigation can invalidate the dispatch reply.
+        // Exact route and fresh provider navigation proof confirm only the
+        // admitted destination, not another conversation. No second click.
+        const until=Math.min(deadline,Date.now()+3500);
+        while(stillSelected()&&alive()&&Date.now()<until){
+          const currentRoute=canonicalRoute(contents.getURL());
+          if(currentRoute!==route&&currentRoute!==destination)return uncertain("native-history-route-changed");
+          if(currentRoute===destination&&stableDocument()){
+            const proof=await evaluate({nonce:randomUUID(),readinessOnly:true,expiresAt:Math.min(until,Date.now()+WAIT_MS)});
+            if(stillSelected()&&canonicalRoute(contents.getURL())===destination&&proof?.navigationProof?.route===destination){
+              nativeSession=null;return{outcome:"confirmed"};
+            }
+          }
+          await delay(80);
+        }
+        if(compatible())await close(session);
+        return uncertain("native-history-navigation-unconfirmed");
+      }
+      if(!step)return uncertain("native-menu-selection");
+      if(step.status==="refused"){
+        const view=await probe(session,"read");
+        if(view?.status==="open"){const fresh=present(session,view);return fresh.menu?{...refused("native-menu-stale"),menu:fresh.menu}:refused("native-menu-stale");}
+        return refused("native-menu-stale");
+      }
+      if(step.status==="open"&&selected.selected)return await close(session)?{outcome:"confirmed"}:uncertain("native-menu-close");
+      if(step.status!=="dispatched")return uncertain("native-menu-selection");
+      if(step.removal){
+        const closed=await readUntil(session,value=>value.status==="closed",1500);
+        if(!closed)return uncertain("native-menu-close");
+        const removed=await probe(session,"remove",undefined,id);
+        if(removed?.status!=="dispatched"){nativeSession=null;return removed?.status==="refused"?refused("native-menu-remove-stale"):uncertain("native-menu-remove-unconfirmed");}
+        const proof=await readUntil(session,value=>value.status==="closed"&&value.toolAbsent===true,1500);
+        nativeSession=null;
+        return proof?{outcome:"confirmed"}:uncertain("native-menu-remove-unconfirmed");
+      }
+      if(step.current!==undefined&&step.target!==undefined){
+        // Each step is a distinct part of one explicit slider selection. Do
+        // not repeat a key if its exact +1/-1 change cannot be observed.
+        const target=step.target;
+        for(let i=0;i<12&&step.current!==undefined&&step.current!==target;i++){
+          const old:number=step.current,next:number=old+(target>old?1:-1);
+          const view=await readUntil(session,value=>value.status==="open"&&value.current!==old,650);
+          if(!view||view.current!==next||!view.fingerprint)return uncertain("native-menu-effort-unconfirmed");
+          if(next===target)return await close(session)?{outcome:"confirmed"}:uncertain("native-menu-close");
+          step=await probe(session,"select",view.fingerprint,id);
+          if(step?.status!=="dispatched"||step.current!==next||step.target!==target)return uncertain("native-menu-effort-unconfirmed");
+        }
+        return uncertain("native-menu-effort-unconfirmed");
+      }
+      const view=await readUntil(session,value=>value.status==="closed"||value.status==="reveal"||
+        value.status==="open"&&Boolean(value.items?.some(item=>item.id===id&&item.label===selected.label&&item.selected)),1400);
+      const observed=Boolean(view?.status==="open"&&view.items?.some(item=>item.label===selected.label&&item.selected));
+      if(kind==="files"){
+        if(view?.status==="closed"){
+          // Keep the exact session alive long enough for the composer chip
+          // to mount. Every probe is read-only and tied to the same route.
+          const verified=view.toolSelected?view:await readUntil(session,value=>value.status==="closed"&&value.toolSelected===true,900);
+          nativeSession=null;
+          return verified?.toolSelected?{outcome:"confirmed"}:uncertain("native-menu-tool-unconfirmed");
+        }
+        if(observed&&await close(session))return{outcome:"confirmed"};
+        // An unknown popup may be a genuine permission or configuration
+        // request: neither acknowledge nor dismiss it through this bridge.
+        return uncertain("native-menu-tool-unconfirmed");
+      }
+      // Provider model choice may return immediately to its effort panel.
+      // Close the exact popup then verify the committed visible model owner.
+      if(!await close(session))return uncertain("native-menu-close");
+      if(observed)return{outcome:"confirmed"};
+      if(kind==="model"&&compatible()){
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        try{
+          const label=await Promise.race([contents.mainFrame.executeJavaScript("("+readProviderModelLabel.toString()+")("+readNativeModelSelection.toString()+")"),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),1000);})]);
+          if(compatible()&&label===selected.label)return{outcome:"confirmed"};
+        }catch{/* Never replay uncertain model changes. */}finally{if(timer)clearTimeout(timer);}
+      }
+      return uncertain("native-menu-selection-unconfirmed");
     }finally{busy=false;admitted=null;cached=null;}
   }
   function dispose(){if(disposed)return;disposed=true;invalidate();resetRunner();
     contents.removeListener("did-start-navigation",onNavigation);contents.removeListener("render-process-gone",onGone);}
-  return{snapshot,act,openFeature,dispose};
+  return{snapshot,act,nativeMenu,dispose};
 }

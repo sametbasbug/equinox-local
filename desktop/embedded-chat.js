@@ -1479,8 +1479,8 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         contents: providerContents,
         returnToConversation: continuity.returnToConversation,
         currentTaskIdentity: continuity.currentTaskIdentity,
-        captureBrainReview: continuity.captureBrainReview,
-        appendBrainReview: continuity.appendBrainReview,
+        captureNativeDraftReview: continuity.captureNativeDraftReview,
+        verifyNativeDraftReview: continuity.verifyNativeDraftReview,
         historyDiagnostics() { return { ...historyDiagnostic }; },
         refreshHistory() { if (chatVisible && isChatGPTOrigin(providerContents.getURL()))
             void applyActivity(new URL(providerContents.getURL()).pathname, true);
@@ -1496,6 +1496,12 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
             refreshProjectedActivity(); },
         setAccent(value) { accent = value; if (chatVisible)
             void applyProviderPresentation(); },
+        requestAuthentication() {
+            if (disposed || options.worker || providerContents.isDestroyed() || !projectedPresentation || !win.isVisible() || win.isMinimized())
+                return false;
+            openAuthentication();
+            return true;
+        },
         async requestMicrophone() {
             const granted = await askMicrophonePermission();
             if (granted && !disposed && !providerContents.isDestroyed())

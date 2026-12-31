@@ -1390,14 +1390,13 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-context-panel .brain-review-record { background:var(--surface);border-radius:6px; }
 .assistant-context-panel .brain-review-record > input { width:16px;min-width:16px;height:16px;min-height:16px; }
 .assistant-context-panel > .panel-note:empty,.assistant-context-panel .brain-review-records:empty { display:none; }
-/* The sidebar owns the full workbench height. Tabs and provider access share
-   one header; the native provider is mounted only in its actual controls pane. */
+/* The app-owned sidebar and tabs remain present during required interaction. */
 .assistant-presentation {
   flex:1;display:grid;grid-template-columns:var(--workspace-sidebar-width) minmax(0,1fr);
   grid-template-rows:43px minmax(0,1fr);min-width:0;min-height:0;overflow:hidden;
   background:var(--bg);container-type:inline-size;
 }
-.assistant-presentation:has(.assistant-native-layout[hidden],.assistant-native-layout.is-sidebar-collapsed) { grid-template-columns:0 minmax(0,1fr); }
+.assistant-presentation:has(.assistant-native-layout.is-sidebar-collapsed) { grid-template-columns:0 minmax(0,1fr); }
 .assistant-native-layout.is-sidebar-collapsed .assistant-native-sidebar { display:none; }
 .assistant-native-layout { display:contents; }
 .assistant-provider-panel { grid-column:2;grid-row:2;min-width:0;min-height:0;display:flex;overflow:hidden;background:var(--bg); }
@@ -1433,7 +1432,7 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-header-actions { display:flex;align-items:center;gap:7px;flex:none;min-width:0;max-width:48%; }
 .assistant-header-actions p { font-size:11px;color:var(--muted);margin:0;max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .assistant-header-actions .native-turn-budget { padding:0 7px;white-space:nowrap;border-inline-start:1px solid var(--line-strong); }
-.assistant-presentation:has(.assistant-native-layout[hidden]) :is(.assistant-native-sidebar-toggle,#assistant-native-features,#assistant-native-status) { display:none; }
+
 
 .assistant-screen-reader-only { position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0; }
 .assistant-native-sidebar {
@@ -1663,3 +1662,74 @@ body:not(.chat-workspace-active) .service-list {
   .assistant-native-main.is-home { --assistant-content-width:720px; }
   .assistant-native-feed { padding-block-start:32px; }
 }
+
+/* The only general menu surface is app-owned and anchored to its own trigger. */
+.assistant-native-menu {
+  position:fixed;z-index:1200;display:flex;flex-direction:column;overflow:auto;
+  min-width:0;max-width:calc(100vw - 16px);padding:5px;background:var(--surface);
+  border:1px solid var(--line-strong);border-radius:11px;color:var(--text);
+  box-shadow:0 12px 34px rgba(0,0,0,.17),0 2px 7px rgba(0,0,0,.08);
+}
+.assistant-native-menu-header,.assistant-native-drafts-panel header {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 7px 5px;}
+.assistant-native-menu-header strong,.assistant-native-drafts-panel strong {font-size:12px;font-weight:650;overflow-wrap:anywhere;}
+.assistant-native-menu-header button,.assistant-native-drafts-panel header button {width:26px;height:26px;font-size:18px;color:var(--muted);}
+.assistant-native-menu-items {display:grid;gap:2px;}
+.assistant-native-menu-item {appearance:none;border:1px solid transparent;background:transparent;color:inherit;display:flex;gap:9px;align-items:center;justify-content:space-between;text-align:start;font:inherit;width:100%;min-height:36px;border-radius:7px;padding:6px 9px;cursor:pointer;}
+.assistant-native-menu-item:hover:not(:disabled),.assistant-native-menu-item:focus-visible {background:var(--workspace-hover);color:var(--text);}
+.assistant-native-menu-item:focus-visible {outline:2px solid var(--accent);outline-offset:-2px;}
+.assistant-native-menu-item:disabled {color:var(--muted);opacity:.68;cursor:default;}
+.assistant-native-menu-content {min-width:0;display:grid;gap:2px;}
+.assistant-native-menu-content strong {font-size:12px;font-weight:550;overflow-wrap:anywhere;}
+.assistant-native-menu-content small {font-size:11px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere;}
+.assistant-native-menu-mark {flex:none;color:var(--accent);font-size:15px;}
+.assistant-native-menu-status {font-size:12px;line-height:1.45;padding:8px;color:var(--muted);margin:0;overflow-wrap:anywhere;}
+.assistant-native-drafts-panel {display:grid;gap:5px;padding:5px;border:1px solid var(--line);border-radius:7px;background:var(--surface);}
+.assistant-native-drafts-panel select {min-width:0;width:100%;font-size:12px;}
+.assistant-native-drafts-panel > div {display:flex;flex-wrap:wrap;gap:5px;}
+.assistant-native-inline-note {font-size:11px;color:var(--muted);}
+
+/* Account options use the same workbench Settings design, with current
+   provider-verified categories and controls rather than a long popover. */
+.assistant-native-account-backdrop {position:fixed;inset:0;z-index:1199;background:var(--modal-backdrop);}
+.assistant-native-menu:not(.is-account-settings) .assistant-native-menu-layout,.assistant-native-menu:not(.is-account-settings) .assistant-native-menu-main {display:contents;}
+.assistant-native-menu-heading {min-width:0;}
+.assistant-native-menu-header button svg {width:18px;height:18px;}
+.assistant-native-menu.is-account-settings {
+  inset:50% auto auto 50%;transform:translate(-50%,-50%);
+  width:min(760px,calc(100vw - 28px));height:min(560px,calc(100dvh - 28px));
+  max-height:calc(100dvh - 28px);padding:0;overflow:hidden;
+  border-radius:12px;background:var(--bg);outline:none;
+}
+.assistant-native-menu.is-account-settings .assistant-native-menu-header {flex:none;min-height:65px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--sidebar);}
+.assistant-native-menu.is-account-settings .assistant-native-menu-header strong {font-size:17px;letter-spacing:-.02em;font-weight:650;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-header p {font-size:11px;line-height:1.4;color:var(--muted);margin:3px 0 0;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-header button {height:30px;width:30px;flex:none;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-layout {display:grid;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;flex:1;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-layout:has(.assistant-native-account-categories:not([hidden])) {grid-template-columns:205px minmax(0,1fr);}
+.assistant-native-account-categories {min-width:0;min-height:0;overflow:auto;padding:13px 9px;display:flex;flex-direction:column;gap:4px;background:var(--sidebar);border-inline-end:1px solid var(--line);}
+.assistant-native-menu.is-account-settings .assistant-native-account-category {min-height:37px;flex:none;text-align:start;padding:7px 9px;border-color:transparent;border-radius:6px;}
+.assistant-native-menu.is-account-settings .assistant-native-account-category.is-selected {background:var(--selection-surface);color:var(--text);font-weight:600;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-main {min-width:0;min-height:0;overflow:auto;padding:20px 25px 24px;}
+.assistant-native-menu.is-account-settings #assistant-native-account-category-title {font-size:19px;line-height:1.25;letter-spacing:-.02em;margin:0 0 13px;font-weight:650;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-items {display:flex;flex-direction:column;gap:0;border-block-start:1px solid var(--line);}
+.assistant-native-menu.is-account-settings .assistant-native-menu-main .assistant-native-menu-item {min-height:53px;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 7px;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-main .assistant-native-menu-item.is-selected {background:var(--selection-surface);}
+.assistant-native-menu.is-account-settings .assistant-native-menu-content strong {font-size:13px;font-weight:550;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-content small {font-size:12px;line-height:1.45;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-mark {min-width:16px;text-align:center;}
+.assistant-native-account-empty {font-size:13px;line-height:1.5;color:var(--muted);margin:12px 0;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-status {padding:8px 0;font-size:13px;}
+@media(max-width:540px){
+  .assistant-native-menu.is-account-settings {width:calc(100vw - 16px);height:min(550px,calc(100dvh - 16px));max-height:calc(100dvh - 16px);}
+  .assistant-native-menu.is-account-settings .assistant-native-menu-layout:has(.assistant-native-account-categories:not([hidden])) {grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);}
+  .assistant-native-account-categories {max-height:150px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-inline-end:0;border-bottom:1px solid var(--line);padding:7px;}
+  .assistant-native-menu.is-account-settings .assistant-native-menu-main {padding:15px;}
+  .assistant-native-menu.is-account-settings .assistant-native-menu-header {padding:10px 13px;}
+}
+
+.assistant-native-partial-note {font-size:12px;line-height:1.45;color:var(--muted);padding:9px 12px;margin:8px auto 13px;width:min(100%,var(--assistant-content-width,720px));border:1px solid var(--line);border-radius:8px;background:var(--surface);}
+
+.assistant-native-menu.is-history-search .assistant-native-menu-header {padding:6px 8px;}
+.assistant-native-history-form {display:flex;align-items:center;gap:6px;padding:5px 6px 7px;min-width:0;}
+.assistant-native-history-form input {flex:1;min-width:0;border-radius:7px;padding:8px 9px;font-size:12px;}
+.assistant-native-history-form .button {flex:none;min-height:34px;font-size:12px;}

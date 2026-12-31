@@ -1238,8 +1238,8 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     contents:providerContents,
     returnToConversation:continuity.returnToConversation,
     currentTaskIdentity:continuity.currentTaskIdentity,
-    captureBrainReview:continuity.captureBrainReview,
-    appendBrainReview:continuity.appendBrainReview,
+    captureNativeDraftReview:continuity.captureNativeDraftReview,
+    verifyNativeDraftReview:continuity.verifyNativeDraftReview,
     historyDiagnostics(): typeof historyDiagnostic { return {...historyDiagnostic}; },
     refreshHistory():void {if(chatVisible&&isChatGPTOrigin(providerContents.getURL()))void applyActivity(new URL(providerContents.getURL()).pathname,true);else refreshProjectedActivity(true);},
     async discardHistoryPending(clearRestored=false): Promise<void> {
@@ -1248,6 +1248,11 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     },
     setLanguage(value:"en"|"tr"):void {language=value;if(chatVisible)void applyProviderPresentation();else refreshProjectedActivity();},
     setAccent(value:string):void {accent=value;if(chatVisible)void applyProviderPresentation();},
+    requestAuthentication(): boolean {
+      if(disposed||options.worker||providerContents.isDestroyed()||!projectedPresentation||!win.isVisible()||win.isMinimized())return false;
+      openAuthentication();
+      return true;
+    },
     async requestMicrophone(): Promise<boolean> {
       const granted = await askMicrophonePermission();
       if (granted && !disposed && !providerContents.isDestroyed()) providerContents.reload();
