@@ -1999,13 +1999,28 @@ function providerOperation(input) {
             save.click();
             return result("dispatched", text);
         }
-        const overflow = action.owner.overflow;
-        if (!overflow || !overflow.isConnected || !action.owner.outer.isConnected || !action.owner.outer.contains(action.owner.row) || !action.owner.row.contains(overflow) ||
-            action.owner.outer.getAttribute("data-sidebar-project-container-id") !== action.id || action.owner.outer.getAttribute("data-sidebar-project-kind") !== "local" ||
-            action.owner.row.getAttribute("data-app-action-sidebar-project-id") !== action.owner.item.projectId || action.owner.row.getAttribute("data-app-action-sidebar-project-label") !== action.owner.item.title ||
-            document.querySelectorAll('[data-sidebar-project-container-id="' + CSS.escape(action.id) + '"]').length !== 1 ||
-            !(overflow.getAttribute("aria-label") ?? "").includes(action.owner.item.title))
-            return result("refused", undefined, "sidebar-project-menu-owner");
+        const overflow = action.owner.overflow, owner = action.owner.outer, row = action.owner.row;
+        // The actual provider renders a duplicate container-id marker on a
+        // nested decorative SPAN. It is not a project container: only the
+        // positively owned local DIV carries data-sidebar-project-kind and
+        // owns the exact row. Do not mistake the provider's marker for a
+        // second project, and do not accept another actual owner.
+        const markers = Array.from(document.querySelectorAll('[data-sidebar-project-container-id="' + CSS.escape(action.id) + '"]'));
+        const owners = markers.filter(n => n.getAttribute("data-sidebar-project-kind") === "local");
+        const decoration = markers.filter(n => n !== owner && n.tagName === "SPAN" && !n.hasAttribute("data-sidebar-project-kind") && owner.contains(n) && !n.contains(row) &&
+            !n.hasAttribute("data-app-action-sidebar-project-row") && !n.querySelector('[data-app-action-sidebar-project-row],[data-sidebar-project-kind]'));
+        const checks = [
+            Boolean(overflow && overflow.isConnected), owner.isConnected, owner.contains(row), Boolean(overflow && row.contains(overflow)),
+            owner.getAttribute("data-sidebar-project-container-id") === action.id, owner.getAttribute("data-sidebar-project-kind") === "local",
+            row.getAttribute("data-app-action-sidebar-project-id") === action.owner.item.projectId,
+            row.getAttribute("data-app-action-sidebar-project-label") === action.owner.item.title,
+            owners.length === 1 && owners[0] === owner, markers.length === 1 + decoration.length,
+            Boolean(overflow && (overflow.getAttribute("aria-label") ?? "").includes(action.owner.item.title))
+        ];
+        if (checks.some(bit => !bit) || !overflow) {
+            const diagnostic = "project-menu-owner markers=" + Math.min(99, markers.length) + "/" + Math.min(99, owners.length) + "/" + Math.min(99, decoration.length) + " bits=" + checks.map(bit => bit ? "1" : "0").join("");
+            return result("refused", undefined, "sidebar-project-menu-owner:" + checks.map(bit => bit ? "1" : "0").join(""), diagnostic);
+        }
         const menus = shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]');
         if (request.operation === "verify-close")
             return !menus.length && overflow.getAttribute("aria-expanded") === "false" && overflow.getAttribute("data-state") === "closed" ? result("confirmed") : result("waiting");
