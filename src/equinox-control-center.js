@@ -1006,7 +1006,7 @@ function sidebarSafeActionReason(value) {
         "sidebar-unavailable", "sidebar-selection-changed", "sidebar-row-unavailable", "sidebar-token-unavailable", "sidebar-action-unavailable", "composer_busy",
         "sidebar-action-changed", "sidebar-action-pending", "sidebar-action-unadmitted", "sidebar-menu-shape", "sidebar-popup-conflict", "sidebar-rename-changed", "sidebar-rename-input",
         "sidebar-route", "sidebar-row-changed", "sidebar-row-identity", "sidebar-session", "sidebar-trigger-state", "sidebar-busy", "sidebar-close-unadmitted", "sidebar-recovery-unadmitted",
-        "sidebar-menu-unavailable", "sidebar-action-refused"
+        "sidebar-menu-unavailable", "sidebar-action-refused", "sidebar-copy-failed", "sidebar-copy-not-performed"
     ]).has(value) ? value : "";
 }
 function sidebarSafeProjectionReason(value) {
@@ -1033,10 +1033,13 @@ function verifiedSidebarRowMenu(value) {
     const allowed = ["pin", "unpin", "rename", "archive", "share", "copy-link", "lock", "move-project", "delete"];
     return value && typeof value.token === "string" && value.token.length > 0 && value.token.length <= 256 && Array.isArray(value.items) && value.items.length <= 20 &&
         value.items.every(item => item && allowed.includes(item.id) && typeof item.label === "string" && item.label.length > 0 && item.label.length <= 100 && typeof item.disabled === "boolean") &&
-        new Set(value.items.map(item => item.id)).size === value.items.length ? value : null;
+        new Set(value.items.map(item => item.id)).size === value.items.length &&
+        (value.projectTargets === undefined || value.items.length === 0 && Array.isArray(value.projectTargets) && value.projectTargets.length <= 96 &&
+            value.projectTargets.every(target => target && typeof target.id === "string" && (/^project:g-p-[a-f0-9]{32}$/u.test(target.id) || target.disabled === true && /^unavailable:\d{1,2}$/u.test(target.id)) && typeof target.label === "string" && target.label.length > 0 && target.label.length <= 200 && typeof target.disabled === "boolean") &&
+            new Set(value.projectTargets.map(target => target.id)).size === value.projectTargets.length) ? value : null;
 }
 function sidebarRowActionEnabled(item) {
-    return !item.disabled && (item.id === "pin" || item.id === "unpin" || item.id === "rename") && !item.confirmation;
+    return !item.disabled && (item.id === "pin" || item.id === "unpin" || item.id === "rename" || item.id === "move-project" || item.id === "copy-link") && !item.confirmation;
 }
 function sidebarRenameInput() { return $("assistant-native-sidebar-rename-value"); }
 function placeSidebarRowMenu() {
@@ -1059,7 +1062,7 @@ function renderSidebarRowMenu(focus = false) {
         rename.hidden = true;
         return;
     }
-    $("assistant-native-sidebar-menu-title").textContent = menu.title;
+    $("assistant-native-sidebar-menu-title").textContent = menu.menu?.projectTargets !== undefined ? localizeUiText("Move to project") : menu.title;
     popup.setAttribute("aria-busy", String(menu.busy));
     const status = $("assistant-native-sidebar-menu-status");
     status.hidden = !menu.busy && !menu.notice;
@@ -1078,10 +1081,12 @@ function renderSidebarRowMenu(focus = false) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "assistant-native-menu-item";
-        button.disabled = operationLocked || menu.uncertain || !sidebarRowActionEnabled(item);
+        button.disabled = operationLocked || menu.uncertain || !sidebarRowActionEnabled(item) || item.id === "copy-link" && !!menu.copyAttempted;
         const label = document.createElement("span");
-        label.textContent = localizeUiText(item.label);
+        label.textContent = localizeUiText(item.id === "copy-link" ? "Copy conversation link" : item.label);
         button.append(label);
+        if (item.id === "copy-link")
+            button.title = localizeUiText("Copies the conversation link, not a public share link.");
         if (!sidebarRowActionEnabled(item)) {
             const unavailable = document.createElement("small");
             unavailable.textContent = localizeUiText("Unavailable");
@@ -1099,6 +1104,35 @@ function renderSidebarRowMenu(focus = false) {
                 void invokeSidebarRowMenu(menu, "act", item.id);
         });
         options.push(button);
+    }
+    if (menu.menu?.projectTargets !== undefined) {
+        const intro = document.createElement("p");
+        intro.className = "assistant-native-inline-note";
+        intro.textContent = localizeUiText("Choose the destination for this conversation.");
+        options.push(intro);
+        if (!menu.menu.projectTargets.length) {
+            const empty = document.createElement("p");
+            empty.className = "assistant-native-inline-note";
+            empty.textContent = localizeUiText("No verified project destinations are currently available.");
+            options.push(empty);
+        }
+        for (const target of menu.menu.projectTargets) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "assistant-native-menu-item";
+            button.disabled = operationLocked || menu.uncertain || target.disabled;
+            const label = document.createElement("span");
+            label.textContent = target.label;
+            button.append(assistantIcon("M3 6h7l2 2h9v12H3z"), label);
+            if (target.disabled) {
+                const unavailable = document.createElement("small");
+                unavailable.textContent = localizeUiText("Unavailable");
+                button.append(unavailable);
+            }
+            button.addEventListener("click", event => { if (event.isTrusted && !button.disabled && assistantSidebarRowMenu === menu)
+                void invokeSidebarRowMenu(menu, "move-project", undefined, undefined, target.id); });
+            options.push(button);
+        }
     }
     rows.replaceChildren(...options);
     placeSidebarRowMenu();
@@ -1121,7 +1155,7 @@ function forgetSidebarRowMenu(restoreFocus = true) {
         menu.anchor.focus();
     scheduleAssistantPresentation(0);
 }
-async function invokeSidebarRowMenu(menu, operation, action, text) {
+async function invokeSidebarRowMenu(menu, operation, action, text, projectId) {
     const bridge = window.equinoxShell;
     if (!bridge?.assistantSidebarAction || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab || !assistantPresentationEligible() ||
         assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) || assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) ||
@@ -1131,15 +1165,21 @@ async function invokeSidebarRowMenu(menu, operation, action, text) {
         return false;
     if (operation === "act") {
         const item = menu.menu?.items.find(row => row.id === action);
-        if (menu.uncertain || !item || !sidebarRowActionEnabled(item) || action === "rename" && (!menu.rename || typeof text !== "string" || !text.trim() || text.length > 200 || text === menu.title || /[\u0000-\u001f\u007f]/u.test(text)))
+        if (menu.uncertain || !item || !sidebarRowActionEnabled(item) || action === "copy-link" && menu.copyAttempted || action === "rename" && (!menu.rename || typeof text !== "string" || !text.trim() || text.length > 200 || text === menu.title || /[\u0000-\u001f\u007f]/u.test(text)))
             return false;
     }
-    if ((operation === "act" || operation === "close") && !menu.menu?.token)
+    if (operation === "move-project" && (menu.uncertain || typeof projectId !== "string" || !/^project:g-p-[a-f0-9]{32}$/u.test(projectId) || !menu.menu?.projectTargets?.some(target => target.id === projectId && !target.disabled)))
+        return false;
+    if (operation !== "move-project" && projectId !== undefined)
+        return false;
+    if ((operation === "act" || operation === "close" || operation === "move-project") && !menu.menu?.token)
         return false;
     if (operation === "close" && menu.uncertain)
         return false;
     menu.busy = true;
     menu.notice = "";
+    if (operation === "act" && action === "copy-link")
+        menu.copyAttempted = true;
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
     renderSidebarRowMenu();
@@ -1147,22 +1187,33 @@ async function invokeSidebarRowMenu(menu, operation, action, text) {
     let receipt = null;
     try {
         receipt = await bridge.assistantSidebarAction({ tabId: menu.tabId, route: menu.route, id: menu.id, operation,
-            ...(operation === "act" || operation === "close" ? { token: menu.menu.token } : {}), ...(action ? { action } : {}), ...(text !== undefined ? { text } : {}) });
+            ...(operation === "act" || operation === "close" || operation === "move-project" ? { token: menu.menu.token } : {}), ...(action ? { action } : {}), ...(text !== undefined ? { text } : {}), ...(projectId !== undefined ? { projectId } : {}) });
     }
     catch { /* No retry of an ambiguous provider action. */ }
     if (assistantSidebarRowMenu !== menu)
         return false;
     menu.busy = false;
     const fresh = verifiedSidebarRowMenu(receipt?.menu);
-    if (receipt?.outcome === "confirmed" && fresh && (operation === "open" || operation === "recover")) {
+    if (receipt?.outcome === "confirmed" && fresh && (operation === "open" && fresh.projectTargets === undefined || operation === "recover" || operation === "act" && action === "move-project" && fresh.projectTargets !== undefined)) {
         menu.menu = fresh;
+        menu.rename = false;
         menu.uncertain = false;
-        menu.notice = "";
+        menu.notice = menu.copyAttempted ? "Copy could not be verified. No action was repeated." : "";
         renderSidebarRowMenu(true);
         renderAssistantPresentation();
         return false;
     }
-    if (receipt?.outcome === "confirmed" && !receipt.menu && operation !== "open") {
+    if (receipt?.menuClosed === true && !receipt.menu && (receipt.outcome === "confirmed" && operation === "act" && action === "copy-link" ||
+        receipt.outcome === "refused" && (receipt.reason === "sidebar-copy-failed" || receipt.reason === "sidebar-copy-not-performed"))) {
+        assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: receipt.outcome === "confirmed" ? "Conversation link copied." : "The conversation link was not copied.", ...(receipt.outcome === "refused" ? { reason: receipt.reason } : {}) };
+        forgetSidebarRowMenu();
+        invalidateAssistantPresentation(true);
+        return true;
+    }
+    if (receipt?.outcome === "confirmed" && !receipt.menu && operation !== "open" && !(operation === "act" && (action === "copy-link" || action === "move-project"))) {
+        // A read-only recovery proves closure, not that a clipboard write occurred.
+        if (menu.copyAttempted)
+            assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "Copy could not be verified. No action was repeated." };
         forgetSidebarRowMenu();
         invalidateAssistantPresentation(true);
         return true;
@@ -1175,6 +1226,8 @@ async function invokeSidebarRowMenu(menu, operation, action, text) {
             invalidateAssistantPresentation(true);
             return true;
         }
+        if (operation === "act" && action === "copy-link")
+            menu.copyAttempted = false;
         menu.notice = "The conversation action was not accepted.";
         renderSidebarRowMenu(true);
         renderAssistantPresentation();
@@ -1380,7 +1433,7 @@ function renderAssistantSidebar(snapshot) {
     for (const [key, node] of old)
         if (!key || !wanted.has(key))
             node.remove();
-    const note = refusal ? "Conversation actions could not be opened. Try again after the sidebar refreshes." : projectOperationBlocked(assistantSelectedTab) ? "Sidebar navigation could not be verified. Close this tab and reopen it to continue." : !snapshot ? (current?.status === "provider" ? "The conversation list is currently unavailable in Assistant." : "Loading conversations…") : search && !shownRows ? "No matching displayed chats." : (snapshot.sidebar?.partial || diagnostic) ? "Only the sidebar content currently available from ChatGPT is displayed." : !position ? "No chats available in this view." : "";
+    const note = refusal ? refusal.notice ?? "Conversation actions could not be opened. Try again after the sidebar refreshes." : projectOperationBlocked(assistantSelectedTab) ? "Sidebar navigation could not be verified. Close this tab and reopen it to continue." : !snapshot ? (current?.status === "provider" ? "The conversation list is currently unavailable in Assistant." : "Loading conversations…") : search && !shownRows ? "No matching displayed chats." : (snapshot.sidebar?.partial || diagnostic) ? "Only the sidebar content currently available from ChatGPT is displayed." : !position ? "No chats available in this view." : "";
     $("assistant-native-history-note").hidden = !note;
     setText("assistant-native-history-note", note);
     const diagnosticParts = [diagnostic, refusal?.reason, !snapshot && current?.status === "provider" ? sidebarSafeProjectionReason(current.eligibilityReason) || sidebarSafeProjectionReason(current.reason) : ""].filter(Boolean);
@@ -1653,8 +1706,11 @@ function transcriptActionAvailable(item) {
         !assistantExternalDraftTabs.has(assistantSelectedTab ?? "") && !hasAssistantTabDraft(assistantSelectedTab ?? "");
 }
 function verifiedTranscriptMenu(menu) {
-    return menu && transcriptBoundId(menu.token) && typeof menu.title === "string" && menu.title.length <= 160 && Array.isArray(menu.items) && menu.items.length <= 30 &&
-        menu.items.every(row => row && transcriptBoundId(row.id) && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 160 && ["edit", "more", "unavailable", "information"].includes(row.kind) && typeof row.disabled === "boolean") && new Set(menu.items.map(row => row.id)).size === menu.items.length ? menu : null;
+    return menu && transcriptBoundId(menu.token) && (menu.kind === undefined || ["message", "response", "more", "feedback", "fork"].includes(menu.kind)) && typeof menu.title === "string" && menu.title.length <= 160 && Array.isArray(menu.items) && menu.items.length <= 30 &&
+        menu.items.every(row => row && transcriptBoundId(row.id) && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 160 && ["edit", "more", "feedback", "fork", "copy", "unavailable", "information"].includes(row.kind) && typeof row.disabled === "boolean") && new Set(menu.items.map(row => row.id)).size === menu.items.length ? menu : null;
+}
+function transcriptMenuMatchesRole(menu, role) {
+    return menu.kind === undefined || role === "user" && menu.kind === "message" || role === "assistant" && ["response", "more", "feedback", "fork"].includes(menu.kind);
 }
 function verifiedTranscriptEditor(editor) {
     return editor && transcriptBoundId(editor.token) && typeof editor.text === "string" && Number.isInteger(editor.maxLength) && editor.maxLength > 0 && editor.maxLength <= 12000 && editor.text.length <= editor.maxLength && typeof editor.canSubmit === "boolean" ? editor : null;
@@ -1667,7 +1723,7 @@ function forgetAssistantTranscriptAction() { if (assistantTranscriptAction) {
 function restoreAssistantTranscriptAction(result) {
     const observed = result.snapshot.transcriptAction;
     if (observed && observed.route === result.snapshot.route && transcriptRoute(observed.route) && transcriptBoundId(observed.messageId) && transcriptBoundId(observed.token) &&
-        (observed.role === "user" || observed.role === "assistant") && (observed.turnId === undefined || transcriptBoundId(observed.turnId)) && ["menu", "more", "editing", "uncertain"].includes(observed.phase)) {
+        (observed.role === "user" || observed.role === "assistant") && (observed.turnId === undefined || transcriptBoundId(observed.turnId)) && ["menu", "more", "feedback", "fork", "editing", "uncertain"].includes(observed.phase)) {
         const previous = assistantTranscriptAction;
         if (previous && previous.tabId === result.tabId && previous.route === observed.route && previous.messageId === observed.messageId && previous.role === observed.role && previous.turnId === observed.turnId) {
             previous.token = observed.token;
@@ -1693,9 +1749,16 @@ async function invokeAssistantTranscript(state, operation) {
         assistantNativeAction || assistantMenuState || assistantSidebarRowMenu || assistantProviderOpen || projectOperationBlocked(state.tabId) || attachmentBlocksTab(state.tabId) ||
         assistantUncertain.has(state.tabId) || assistantReconcileBusy || state.uncertain && operation !== "recover" || operation !== "menu" && !state.token)
         return;
-    if (operation === "begin-edit" && (state.submitted || state.role !== "user" || !state.menu?.items.some(row => row.kind === "edit" && !row.disabled)))
+    if (operation === "begin-edit" && (state.submitted || state.role !== "user" || (state.menu?.kind !== undefined && state.menu.kind !== "message") || !state.menu?.items.some(row => row.kind === "edit" && !row.disabled)))
         return;
-    if (operation === "open-more" && (state.role !== "assistant" || !state.menu?.items.some(row => row.kind === "more" && !row.disabled)))
+    const rootMenu = state.menu?.kind === undefined || state.menu.kind === "message" || state.menu.kind === "response";
+    if (operation === "open-more" && (state.role !== "assistant" || !rootMenu || !state.menu?.items.some(row => row.kind === "more" && !row.disabled)))
+        return;
+    if (operation === "open-feedback" && (state.role !== "assistant" || !rootMenu || !state.menu?.items.some(row => row.kind === "feedback" && !row.disabled)))
+        return;
+    if (operation === "open-fork" && (state.role !== "assistant" || state.menu?.kind !== "more" || !state.menu.items.some(row => row.kind === "fork" && !row.disabled)))
+        return;
+    if (operation === "copy" && (!rootMenu || state.copyAttempted || !state.menu?.items.some(row => row.kind === "copy" && !row.disabled)))
         return;
     if (operation === "submit-edit" && !assistantTranscriptCanSubmit(state))
         return;
@@ -1710,6 +1773,8 @@ async function invokeAssistantTranscript(state, operation) {
     state.notice = "";
     if (operation === "submit-edit")
         state.submitted = true;
+    if (operation === "copy")
+        state.copyAttempted = true;
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
     renderAssistantPresentation();
@@ -1722,7 +1787,7 @@ async function invokeAssistantTranscript(state, operation) {
         return;
     state.busy = false;
     const menu = verifiedTranscriptMenu(receipt?.menu), editor = verifiedTranscriptEditor(receipt?.editor);
-    if (receipt?.outcome === "confirmed" && menu && !editor && (operation === "menu" || operation === "open-more" || operation === "recover")) {
+    if (receipt?.outcome === "confirmed" && menu && !editor && transcriptMenuMatchesRole(menu, state.role) && (operation === "menu" && (menu.kind === undefined || menu.kind === "message" || menu.kind === "response") || operation === "open-more" && (menu.kind === undefined || menu.kind === "more") || operation === "open-feedback" && menu.kind === "feedback" || operation === "open-fork" && menu.kind === "fork" || operation === "close" && menu.kind === "more" || operation === "recover")) {
         state.menu = menu;
         state.token = menu.token;
         state.editor = undefined;
@@ -1733,6 +1798,8 @@ async function invokeAssistantTranscript(state, operation) {
         // Never repeat a previously submitted edit even if a menu was recovered.
         if (state.submitted)
             state.notice = "Previous edit could not be verified. No action was repeated.";
+        if (state.copyAttempted)
+            state.notice = "Copy could not be verified. No action was repeated.";
     }
     else if (receipt?.outcome === "confirmed" && editor && !menu && state.role === "user" && (operation === "begin-edit" || operation === "recover")) {
         state.menu = undefined;
@@ -1744,10 +1811,19 @@ async function invokeAssistantTranscript(state, operation) {
         if (state.submitted)
             state.notice = "Previous edit could not be verified. No action was repeated.";
     }
+    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && receipt.copied === true && (operation === "copy" || operation === "recover")) {
+        forgetAssistantTranscriptAction();
+        assistantNativeNotice = "Message copied.";
+        invalidateAssistantPresentation(true);
+        syncEmbeddedChatLayout();
+        return;
+    }
     else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor &&
         ((operation === "submit-edit" || operation === "recover" && state.submitted) && transcriptBoundId(receipt.deliveredMessageId) && receipt.deliveredMessageId !== state.messageId ||
             (operation === "close" || operation === "cancel-edit" || operation === "recover" && !state.submitted))) {
         forgetAssistantTranscriptAction();
+        if (state.copyAttempted)
+            assistantNativeNotice = "Copy could not be verified. No action was repeated.";
         invalidateAssistantPresentation(true);
         syncEmbeddedChatLayout();
         return;
@@ -1765,6 +1841,8 @@ async function invokeAssistantTranscript(state, operation) {
     else if (receipt?.outcome === "refused" && receipt.reason !== "transcript-selection-changed" && !receipt.menu && !receipt.editor && operation !== "recover") {
         if (operation === "submit-edit")
             state.submitted = false;
+        if (operation === "copy")
+            state.copyAttempted = false;
         state.notice = "The message action was not accepted.";
     }
     else {
@@ -1799,7 +1877,7 @@ function renderAssistantTranscriptPanel(host, state) {
         void invokeAssistantTranscript(state, state.editor ? "cancel-edit" : "close");
     });
     const title = document.createElement("h3");
-    title.textContent = state.editor ? localizeUiText("Edit message") : state.menu?.title ?? localizeUiText("Message actions");
+    title.textContent = localizeUiText(state.editor ? "Edit message" : state.menu?.title ?? "Message actions");
     panel.append(title);
     if (state.notice) {
         const note = document.createElement("p");
@@ -1855,9 +1933,12 @@ function renderAssistantTranscriptPanel(host, state) {
             panel.append(preserved);
         }
         for (const item of state.menu.items) {
-            const allowed = item.kind === "more" && state.role === "assistant" || item.kind === "edit" && state.role === "user" && !state.submitted;
-            if (allowed) {
-                panel.append(button(item.label, item.kind === "edit" ? "begin-edit" : "open-more", item.disabled || state.uncertain));
+            const root = state.menu.kind === undefined || state.menu.kind === "message" || state.menu.kind === "response";
+            const operation = root && item.kind === "edit" && state.role === "user" && !state.submitted ? "begin-edit" :
+                root && item.kind === "more" && state.role === "assistant" ? "open-more" : root && item.kind === "feedback" && state.role === "assistant" ? "open-feedback" :
+                    state.menu.kind === "more" && item.kind === "fork" && state.role === "assistant" ? "open-fork" : root && item.kind === "copy" && !state.copyAttempted ? "copy" : null;
+            if (operation) {
+                panel.append(button(item.label, operation, item.disabled || state.uncertain));
             }
             else {
                 const row = document.createElement("p");
@@ -1867,7 +1948,7 @@ function renderAssistantTranscriptPanel(host, state) {
                 panel.append(row);
             }
         }
-        panel.append(button("Close", "close", state.uncertain));
+        panel.append(button(state.menu.kind === "fork" ? "Back" : "Close", "close", state.uncertain));
     }
     if (state.uncertain) {
         if (state.token)

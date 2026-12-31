@@ -47,15 +47,16 @@ type AssistantProjectTab={id:"project-tab:chats"|"project-tab:sources";label:str
 type AssistantProjectPage={id:string;title:string;tabs?:AssistantProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}};
 type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;projectPage?:AssistantProjectPage};
 type AssistantSidebarRowAction="pin"|"unpin"|"rename"|"archive"|"share"|"copy-link"|"lock"|"move-project"|"delete";
-type AssistantSidebarRowMenu={token:string;items:Array<{id:AssistantSidebarRowAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean}>};
-type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebarRowMenu;pending?:boolean};
-type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover";id:string;token?:string;action?:AssistantSidebarRowAction;text?:string};
+type AssistantSidebarProjectTarget={id:string;label:string;disabled:boolean};
+type AssistantSidebarRowMenu={token:string;items:Array<{id:AssistantSidebarRowAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean}>;projectTargets?:AssistantSidebarProjectTarget[]};
+type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebarRowMenu;pending?:boolean;menuClosed?:boolean};
+type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover"|"move-project";id:string;token?:string;action?:AssistantSidebarRowAction;text?:string;projectId?:string};
 type AssistantTranscriptTarget={route:string;messageId:string;role:"user"|"assistant";turnId?:string|undefined};
-type AssistantTranscriptMeta=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"editing"|"uncertain"};
-type AssistantTranscriptMenu={token:string;title:string;items:Array<{id:string;label:string;kind:"edit"|"more"|"unavailable"|"information";disabled:boolean}>};
+type AssistantTranscriptMeta=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"editing"|"uncertain"};
+type AssistantTranscriptMenu={token:string;title:string;kind?:"message"|"response"|"more"|"feedback"|"fork";items:Array<{id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"unavailable"|"information";disabled:boolean}>};
 type AssistantTranscriptEditor={token:string;text:string;maxLength:number;canSubmit:boolean};
-type AssistantTranscriptRequest={tabId:string;route:string}&({operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}|{operation:"begin-edit"|"open-more"|"cancel-edit"|"close"|"recover";token:string}|{operation:"submit-edit";token:string;text:string});
-type AssistantTranscriptReceipt=AssistantProviderReceipt&{menu?:AssistantTranscriptMenu;editor?:AssistantTranscriptEditor;deliveredMessageId?:string};
+type AssistantTranscriptRequest={tabId:string;route:string}&({operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}|{operation:"begin-edit"|"open-more"|"open-feedback"|"open-fork"|"copy"|"cancel-edit"|"close"|"recover";token:string}|{operation:"submit-edit";token:string;text:string});
+type AssistantTranscriptReceipt=AssistantProviderReceipt&{menu?:AssistantTranscriptMenu;editor?:AssistantTranscriptEditor;deliveredMessageId?:string;copied?:boolean};
 type AssistantSidebarProjectRequest={tabId:string;route:string;token:string;id:string;operation:"expand"|"collapse"|"open"|"select"};
 type AssistantProviderSnapshot = {
   status:"ready"|"provider"|"loading";route:string|null;token:string|null;title:string;
@@ -1000,9 +1001,9 @@ async function invokeAssistantSidebarProject(id:string,operation:AssistantSideba
     invalidateAssistantPresentation(operation!=="open");syncEmbeddedChatLayout();
   }
 }
-type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;rename?:boolean};
+type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;rename?:boolean;copyAttempted?:boolean};
 let assistantSidebarRowMenu:AssistantSidebarRowState|null=null;
-let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string}|null=null;
+let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string;notice?:string}|null=null;
 // Debug output is strictly structural and bounded. Never include provider
 // labels, route identifiers, or arbitrary receipt error text.
 function sidebarSafeDiagnostic(value:unknown){
@@ -1013,7 +1014,7 @@ function sidebarSafeActionReason(value:unknown){
     "sidebar-unavailable","sidebar-selection-changed","sidebar-row-unavailable","sidebar-token-unavailable","sidebar-action-unavailable","composer_busy",
     "sidebar-action-changed","sidebar-action-pending","sidebar-action-unadmitted","sidebar-menu-shape","sidebar-popup-conflict","sidebar-rename-changed","sidebar-rename-input",
     "sidebar-route","sidebar-row-changed","sidebar-row-identity","sidebar-session","sidebar-trigger-state","sidebar-busy","sidebar-close-unadmitted","sidebar-recovery-unadmitted",
-    "sidebar-menu-unavailable","sidebar-action-refused"
+    "sidebar-menu-unavailable","sidebar-action-refused","sidebar-copy-failed","sidebar-copy-not-performed"
   ]).has(value)?value:"";
 }
 function sidebarSafeProjectionReason(value:unknown){
@@ -1039,10 +1040,13 @@ function verifiedSidebarRowMenu(value:AssistantSidebarRowMenu|undefined):Assista
   const allowed=["pin","unpin","rename","archive","share","copy-link","lock","move-project","delete"];
   return value&&typeof value.token==="string"&&value.token.length>0&&value.token.length<=256&&Array.isArray(value.items)&&value.items.length<=20&&
     value.items.every(item=>item&&allowed.includes(item.id)&&typeof item.label==="string"&&item.label.length>0&&item.label.length<=100&&typeof item.disabled==="boolean")&&
-    new Set(value.items.map(item=>item.id)).size===value.items.length?value:null;
+    new Set(value.items.map(item=>item.id)).size===value.items.length&&
+    (value.projectTargets===undefined||value.items.length===0&&Array.isArray(value.projectTargets)&&value.projectTargets.length<=96&&
+      value.projectTargets.every(target=>target&&typeof target.id==="string"&&(/^project:g-p-[a-f0-9]{32}$/u.test(target.id)||target.disabled===true&&/^unavailable:\d{1,2}$/u.test(target.id))&&typeof target.label==="string"&&target.label.length>0&&target.label.length<=200&&typeof target.disabled==="boolean")&&
+      new Set(value.projectTargets.map(target=>target.id)).size===value.projectTargets.length)?value:null;
 }
 function sidebarRowActionEnabled(item:AssistantSidebarRowMenu["items"][number]){
-  return !item.disabled&&(item.id==="pin"||item.id==="unpin"||item.id==="rename")&&!item.confirmation;
+  return !item.disabled&&(item.id==="pin"||item.id==="unpin"||item.id==="rename"||item.id==="move-project"||item.id==="copy-link")&&!item.confirmation;
 }
 function sidebarRenameInput(){return $("assistant-native-sidebar-rename-value") as unknown as HTMLInputElement;}
 function placeSidebarRowMenu(){
@@ -1055,7 +1059,7 @@ function placeSidebarRowMenu(){
 function renderSidebarRowMenu(focus=false){
   const menu=assistantSidebarRowMenu,popup=$("assistant-native-sidebar-menu"),rows=$("assistant-native-sidebar-menu-items"),rename=$("assistant-native-sidebar-rename");
   popup.hidden=!menu;if(!menu){rows.replaceChildren();sidebarRenameInput().value="";rename.hidden=true;return;}
-  $("assistant-native-sidebar-menu-title").textContent=menu.title;popup.setAttribute("aria-busy",String(menu.busy));
+  $("assistant-native-sidebar-menu-title").textContent=menu.menu?.projectTargets!==undefined?localizeUiText("Move to project"):menu.title;popup.setAttribute("aria-busy",String(menu.busy));
   const status=$("assistant-native-sidebar-menu-status");status.hidden=!menu.busy&&!menu.notice;setText("assistant-native-sidebar-menu-status",menu.busy?"Loading options…":menu.notice);
   const operationLocked=menu.busy||!!assistantNativeAction||!!assistantMenuState||assistantProviderOpen||projectOperationBlocked(menu.tabId)||transcriptBlocksTab(menu.tabId);
   $("assistant-native-sidebar-menu-close").disabled=operationLocked;
@@ -1068,13 +1072,25 @@ function renderSidebarRowMenu(focus=false){
   const options:HTMLElement[]=[];
   for(const item of menu.menu?.items??[]){
     const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";
-    button.disabled=operationLocked||menu.uncertain||!sidebarRowActionEnabled(item);
-    const label=document.createElement("span");label.textContent=localizeUiText(item.label);button.append(label);
+    button.disabled=operationLocked||menu.uncertain||!sidebarRowActionEnabled(item)||item.id==="copy-link"&&!!menu.copyAttempted;
+    const label=document.createElement("span");label.textContent=localizeUiText(item.id==="copy-link"?"Copy conversation link":item.label);button.append(label);
+    if(item.id==="copy-link")button.title=localizeUiText("Copies the conversation link, not a public share link.");
     if(!sidebarRowActionEnabled(item)){const unavailable=document.createElement("small");unavailable.textContent=localizeUiText("Unavailable");button.append(unavailable);}
     button.addEventListener("click",event=>{if(!event.isTrusted||button.disabled||assistantSidebarRowMenu!==menu)return;
       if(item.id==="rename"){menu.rename=true;sidebarRenameInput().value=menu.title;renderSidebarRowMenu(true);}
       else void invokeSidebarRowMenu(menu,"act",item.id);
     });options.push(button);
+  }
+  if(menu.menu?.projectTargets!==undefined){
+    const intro=document.createElement("p");intro.className="assistant-native-inline-note";intro.textContent=localizeUiText("Choose the destination for this conversation.");options.push(intro);
+    if(!menu.menu.projectTargets.length){const empty=document.createElement("p");empty.className="assistant-native-inline-note";empty.textContent=localizeUiText("No verified project destinations are currently available.");options.push(empty);}
+    for(const target of menu.menu.projectTargets){
+      const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";button.disabled=operationLocked||menu.uncertain||target.disabled;
+      const label=document.createElement("span");label.textContent=target.label;button.append(assistantIcon("M3 6h7l2 2h9v12H3z"),label);
+      if(target.disabled){const unavailable=document.createElement("small");unavailable.textContent=localizeUiText("Unavailable");button.append(unavailable);}
+      button.addEventListener("click",event=>{if(event.isTrusted&&!button.disabled&&assistantSidebarRowMenu===menu)void invokeSidebarRowMenu(menu,"move-project",undefined,undefined,target.id);});
+      options.push(button);
+    }
   }
   rows.replaceChildren(...options);placeSidebarRowMenu();
   if(focus)requestAnimationFrame(()=>{if(assistantSidebarRowMenu!==menu)return;
@@ -1086,7 +1102,7 @@ function forgetSidebarRowMenu(restoreFocus=true){
   const menu=assistantSidebarRowMenu;assistantSidebarRowMenu=null;renderSidebarRowMenu();renderAssistantPresentation();
   if(restoreFocus&&menu?.anchor.isConnected)menu.anchor.focus();scheduleAssistantPresentation(0);
 }
-async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:AssistantSidebarRowRequest["operation"],action?:AssistantSidebarRowAction,text?:string){
+async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:AssistantSidebarRowRequest["operation"],action?:AssistantSidebarRowAction,text?:string,projectId?:string){
   const bridge=window.equinoxShell;
   if(!bridge?.assistantSidebarAction||assistantSidebarRowMenu!==menu||menu.busy||menu.tabId!==assistantSelectedTab||!assistantPresentationEligible()||
     assistantNativeAction||assistantMenuState||assistantProviderOpen||assistantReconcileBusy||transcriptBlocksTab(menu.tabId)||assistantUncertain.has(menu.tabId)||attachmentBlocksTab(menu.tabId)||
@@ -1094,22 +1110,31 @@ async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:Assi
   if(operation==="open"&&(menu.uncertain||menu.menu))return false;
   if(operation==="act"){
     const item=menu.menu?.items.find(row=>row.id===action);
-    if(menu.uncertain||!item||!sidebarRowActionEnabled(item)||action==="rename"&&(!menu.rename||typeof text!=="string"||!text.trim()||text.length>200||text===menu.title||/[\u0000-\u001f\u007f]/u.test(text)))return false;
+    if(menu.uncertain||!item||!sidebarRowActionEnabled(item)||action==="copy-link"&&menu.copyAttempted||action==="rename"&&(!menu.rename||typeof text!=="string"||!text.trim()||text.length>200||text===menu.title||/[\u0000-\u001f\u007f]/u.test(text)))return false;
   }
-  if((operation==="act"||operation==="close")&&!menu.menu?.token)return false;
+  if(operation==="move-project"&&(menu.uncertain||typeof projectId!=="string"||!/^project:g-p-[a-f0-9]{32}$/u.test(projectId)||!menu.menu?.projectTargets?.some(target=>target.id===projectId&&!target.disabled)))return false;
+  if(operation!=="move-project"&&projectId!==undefined)return false;
+  if((operation==="act"||operation==="close"||operation==="move-project")&&!menu.menu?.token)return false;
   if(operation==="close"&&menu.uncertain)return false;
-  menu.busy=true;menu.notice="";++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderSidebarRowMenu();renderAssistantPresentation();
+  menu.busy=true;menu.notice="";if(operation==="act"&&action==="copy-link")menu.copyAttempted=true;++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderSidebarRowMenu();renderAssistantPresentation();
   let receipt:AssistantSidebarRowReceipt|null=null;
   try{receipt=await bridge.assistantSidebarAction({tabId:menu.tabId,route:menu.route,id:menu.id,operation,
-    ...(operation==="act"||operation==="close"?{token:menu.menu!.token}:{}),...(action?{action}:{}),...(text!==undefined?{text}:{})});}
+    ...(operation==="act"||operation==="close"||operation==="move-project"?{token:menu.menu!.token}:{}),...(action?{action}:{}),...(text!==undefined?{text}:{}),...(projectId!==undefined?{projectId}:{})});}
   catch{/* No retry of an ambiguous provider action. */}
   if(assistantSidebarRowMenu!==menu)return false;
   menu.busy=false;
   const fresh=verifiedSidebarRowMenu(receipt?.menu);
-  if(receipt?.outcome==="confirmed"&&fresh&&(operation==="open"||operation==="recover")){
-    menu.menu=fresh;menu.uncertain=false;menu.notice="";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
+  if(receipt?.outcome==="confirmed"&&fresh&&(operation==="open"&&fresh.projectTargets===undefined||operation==="recover"||operation==="act"&&action==="move-project"&&fresh.projectTargets!==undefined)){
+    menu.menu=fresh;menu.rename=false;menu.uncertain=false;menu.notice=menu.copyAttempted?"Copy could not be verified. No action was repeated.":"";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
   }
-  if(receipt?.outcome==="confirmed"&&!receipt.menu&&operation!=="open"){
+  if(receipt?.menuClosed===true&&!receipt.menu&&(receipt.outcome==="confirmed"&&operation==="act"&&action==="copy-link"||
+    receipt.outcome==="refused"&&(receipt.reason==="sidebar-copy-failed"||receipt.reason==="sidebar-copy-not-performed"))){
+    assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:receipt.outcome==="confirmed"?"Conversation link copied.":"The conversation link was not copied.",...(receipt.outcome==="refused"?{reason:receipt.reason!}:{})};
+    forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
+  }
+  if(receipt?.outcome==="confirmed"&&!receipt.menu&&operation!=="open"&&!(operation==="act"&&(action==="copy-link"||action==="move-project"))){
+    // A read-only recovery proves closure, not that a clipboard write occurred.
+    if(menu.copyAttempted)assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"Copy could not be verified. No action was repeated."};
     forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
   }
   if(receipt?.outcome==="refused"&&!receipt.pending){
@@ -1118,6 +1143,7 @@ async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:Assi
       assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,...(reason?{reason}:{})};
       forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
     }
+    if(operation==="act"&&action==="copy-link")menu.copyAttempted=false;
     menu.notice="The conversation action was not accepted.";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
   }
   menu.uncertain=true;menu.notice="The conversation action could not be verified. Recover the menu before continuing. No action will be repeated.";
@@ -1237,7 +1263,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
     }
   }
   for(const [key,node] of old)if(!key||!wanted.has(key))node.remove();
-  const note=refusal?"Conversation actions could not be opened. Try again after the sidebar refreshes.":projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?(current?.status==="provider"?"The conversation list is currently unavailable in Assistant.":"Loading conversations…"):search&&!shownRows?"No matching displayed chats.":(snapshot.sidebar?.partial||diagnostic)?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"";
+  const note=refusal?refusal.notice??"Conversation actions could not be opened. Try again after the sidebar refreshes.":projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?(current?.status==="provider"?"The conversation list is currently unavailable in Assistant.":"Loading conversations…"):search&&!shownRows?"No matching displayed chats.":(snapshot.sidebar?.partial||diagnostic)?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"";
   $("assistant-native-history-note").hidden=!note;setText("assistant-native-history-note",note);
   const diagnosticParts=[diagnostic,refusal?.reason,!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
   const details=$("assistant-native-sidebar-diagnostic");
@@ -1387,7 +1413,7 @@ function renderAssistantActivity(host:HTMLElement,items:AssistantProviderActivit
   }
   host.replaceChildren(...rows);return true;
 }
-type AssistantTranscriptState=AssistantTranscriptTarget&{tabId:string;token?:string;menu?:AssistantTranscriptMenu|undefined;editor?:AssistantTranscriptEditor|undefined;text?:string|undefined;busy:boolean;uncertain:boolean;notice:string;submitted?:boolean;needsMeta?:boolean};
+type AssistantTranscriptState=AssistantTranscriptTarget&{tabId:string;token?:string;menu?:AssistantTranscriptMenu|undefined;editor?:AssistantTranscriptEditor|undefined;text?:string|undefined;busy:boolean;uncertain:boolean;notice:string;submitted?:boolean;needsMeta?:boolean;copyAttempted?:boolean};
 let assistantTranscriptAction:AssistantTranscriptState|null=null;
 function transcriptBlocksTab(tabId:string|null){return !!tabId&&assistantTranscriptAction?.tabId===tabId;}
 function transcriptBoundId(value:unknown):value is string{return typeof value==="string"&&value.length>0&&value.length<=256&&!/[\u0000-\u001f\u007f]/u.test(value);}
@@ -1405,8 +1431,11 @@ function transcriptActionAvailable(item:AssistantProviderSnapshot["messages"][nu
     !assistantExternalDraftTabs.has(assistantSelectedTab??"")&&!hasAssistantTabDraft(assistantSelectedTab??"");
 }
 function verifiedTranscriptMenu(menu:AssistantTranscriptMenu|undefined){
-  return menu&&transcriptBoundId(menu.token)&&typeof menu.title==="string"&&menu.title.length<=160&&Array.isArray(menu.items)&&menu.items.length<=30&&
-    menu.items.every(row=>row&&transcriptBoundId(row.id)&&typeof row.label==="string"&&row.label.length>0&&row.label.length<=160&&["edit","more","unavailable","information"].includes(row.kind)&&typeof row.disabled==="boolean")&&new Set(menu.items.map(row=>row.id)).size===menu.items.length?menu:null;
+  return menu&&transcriptBoundId(menu.token)&&(menu.kind===undefined||["message","response","more","feedback","fork"].includes(menu.kind))&&typeof menu.title==="string"&&menu.title.length<=160&&Array.isArray(menu.items)&&menu.items.length<=30&&
+    menu.items.every(row=>row&&transcriptBoundId(row.id)&&typeof row.label==="string"&&row.label.length>0&&row.label.length<=160&&["edit","more","feedback","fork","copy","unavailable","information"].includes(row.kind)&&typeof row.disabled==="boolean")&&new Set(menu.items.map(row=>row.id)).size===menu.items.length?menu:null;
+}
+function transcriptMenuMatchesRole(menu:AssistantTranscriptMenu,role:"user"|"assistant"){
+  return menu.kind===undefined||role==="user"&&menu.kind==="message"||role==="assistant"&&["response","more","feedback","fork"].includes(menu.kind);
 }
 function verifiedTranscriptEditor(editor:AssistantTranscriptEditor|undefined){
   return editor&&transcriptBoundId(editor.token)&&typeof editor.text==="string"&&Number.isInteger(editor.maxLength)&&editor.maxLength>0&&editor.maxLength<=12000&&editor.text.length<=editor.maxLength&&typeof editor.canSubmit==="boolean"?editor:null;
@@ -1415,7 +1444,7 @@ function forgetAssistantTranscriptAction(){if(assistantTranscriptAction){assista
 function restoreAssistantTranscriptAction(result:{tabId:string;snapshot:AssistantProviderSnapshot}){
   const observed=result.snapshot.transcriptAction;
   if(observed&&observed.route===result.snapshot.route&&transcriptRoute(observed.route)&&transcriptBoundId(observed.messageId)&&transcriptBoundId(observed.token)&&
-    (observed.role==="user"||observed.role==="assistant")&&(observed.turnId===undefined||transcriptBoundId(observed.turnId))&&["menu","more","editing","uncertain"].includes(observed.phase)){
+    (observed.role==="user"||observed.role==="assistant")&&(observed.turnId===undefined||transcriptBoundId(observed.turnId))&&["menu","more","feedback","fork","editing","uncertain"].includes(observed.phase)){
     const previous=assistantTranscriptAction;
     if(previous&&previous.tabId===result.tabId&&previous.route===observed.route&&previous.messageId===observed.messageId&&previous.role===observed.role&&previous.turnId===observed.turnId){
       previous.token=observed.token;previous.needsMeta=false;previous.uncertain=true;previous.notice="Recover the message controls before continuing.";
@@ -1435,32 +1464,39 @@ async function invokeAssistantTranscript(state:AssistantTranscriptState,operatio
   if(!bridge?.assistantTranscriptActions||assistantTranscriptAction!==state||state.tabId!==assistantSelectedTab||!assistantPresentationEligible()||state.busy||
     assistantNativeAction||assistantMenuState||assistantSidebarRowMenu||assistantProviderOpen||projectOperationBlocked(state.tabId)||attachmentBlocksTab(state.tabId)||
     assistantUncertain.has(state.tabId)||assistantReconcileBusy||state.uncertain&&operation!=="recover"||operation!=="menu"&&!state.token)return;
-  if(operation==="begin-edit"&&(state.submitted||state.role!=="user"||!state.menu?.items.some(row=>row.kind==="edit"&&!row.disabled)))return;
-  if(operation==="open-more"&&(state.role!=="assistant"||!state.menu?.items.some(row=>row.kind==="more"&&!row.disabled)))return;
+  if(operation==="begin-edit"&&(state.submitted||state.role!=="user"||(state.menu?.kind!==undefined&&state.menu.kind!=="message")||!state.menu?.items.some(row=>row.kind==="edit"&&!row.disabled)))return;
+  const rootMenu=state.menu?.kind===undefined||state.menu.kind==="message"||state.menu.kind==="response";
+  if(operation==="open-more"&&(state.role!=="assistant"||!rootMenu||!state.menu?.items.some(row=>row.kind==="more"&&!row.disabled)))return;
+  if(operation==="open-feedback"&&(state.role!=="assistant"||!rootMenu||!state.menu?.items.some(row=>row.kind==="feedback"&&!row.disabled)))return;
+  if(operation==="open-fork"&&(state.role!=="assistant"||state.menu?.kind!=="more"||!state.menu.items.some(row=>row.kind==="fork"&&!row.disabled)))return;
+  if(operation==="copy"&&(!rootMenu||state.copyAttempted||!state.menu?.items.some(row=>row.kind==="copy"&&!row.disabled)))return;
   if(operation==="submit-edit"&&!assistantTranscriptCanSubmit(state))return;
   if(operation==="cancel-edit"&&!state.editor)return;
   if(operation==="close"&&!state.menu)return;
   const base={tabId:state.tabId,route:state.route};
   const request:AssistantTranscriptRequest=operation==="menu"?{...base,operation,messageId:state.messageId,role:state.role,...(state.turnId?{turnId:state.turnId}:{})}:
     operation==="submit-edit"?{...base,operation,token:state.token!,text:state.text!}:{...base,operation,token:state.token!};
-  state.busy=true;state.notice="";if(operation==="submit-edit")state.submitted=true;
+  state.busy=true;state.notice="";if(operation==="submit-edit")state.submitted=true;if(operation==="copy")state.copyAttempted=true;
   ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderAssistantPresentation();
   let receipt:AssistantTranscriptReceipt|null=null;
   try{receipt=await bridge.assistantTranscriptActions(request);}catch{/* Lost receipt cannot establish a provider action. */}
   if(assistantTranscriptAction!==state)return;
   state.busy=false;
   const menu=verifiedTranscriptMenu(receipt?.menu),editor=verifiedTranscriptEditor(receipt?.editor);
-  if(receipt?.outcome==="confirmed"&&menu&&!editor&&(operation==="menu"||operation==="open-more"||operation==="recover")){
+  if(receipt?.outcome==="confirmed"&&menu&&!editor&&transcriptMenuMatchesRole(menu,state.role)&&(operation==="menu"&&(menu.kind===undefined||menu.kind==="message"||menu.kind==="response")||operation==="open-more"&&(menu.kind===undefined||menu.kind==="more")||operation==="open-feedback"&&menu.kind==="feedback"||operation==="open-fork"&&menu.kind==="fork"||operation==="close"&&menu.kind==="more"||operation==="recover")){
     state.menu=menu;state.token=menu.token;state.editor=undefined;if(!state.submitted)state.text=undefined;state.uncertain=false;state.needsMeta=false;
     // Never repeat a previously submitted edit even if a menu was recovered.
     if(state.submitted)state.notice="Previous edit could not be verified. No action was repeated.";
+    if(state.copyAttempted)state.notice="Copy could not be verified. No action was repeated.";
   }else if(receipt?.outcome==="confirmed"&&editor&&!menu&&state.role==="user"&&(operation==="begin-edit"||operation==="recover")){
     state.menu=undefined;state.token=editor.token;state.editor=editor;state.text=state.text??editor.text;state.uncertain=false;state.needsMeta=false;
     if(state.submitted)state.notice="Previous edit could not be verified. No action was repeated.";
+  }else if(receipt?.outcome==="confirmed"&&!receipt.menu&&!receipt.editor&&receipt.copied===true&&(operation==="copy"||operation==="recover")){
+    forgetAssistantTranscriptAction();assistantNativeNotice="Message copied.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="confirmed"&&!receipt.menu&&!receipt.editor&&
     ((operation==="submit-edit"||operation==="recover"&&state.submitted)&&transcriptBoundId(receipt.deliveredMessageId)&&receipt.deliveredMessageId!==state.messageId||
     (operation==="close"||operation==="cancel-edit"||operation==="recover"&&!state.submitted))){
-    forgetAssistantTranscriptAction();invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
+    forgetAssistantTranscriptAction();if(state.copyAttempted)assistantNativeNotice="Copy could not be verified. No action was repeated.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="refused"&&receipt.reason!=="transcript-selection-changed"&&!receipt.menu&&!receipt.editor&&operation==="menu"){
     forgetAssistantTranscriptAction();
     // Only fixed bounded gate identifiers can reach the user-visible
@@ -1470,6 +1506,7 @@ async function invokeAssistantTranscript(state:AssistantTranscriptState,operatio
     invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="refused"&&receipt.reason!=="transcript-selection-changed"&&!receipt.menu&&!receipt.editor&&operation!=="recover"){
     if(operation==="submit-edit")state.submitted=false;
+    if(operation==="copy")state.copyAttempted=false;
     state.notice="The message action was not accepted.";
   }else{
     state.uncertain=true;state.needsMeta=true;state.notice="The message action could not be verified. Your edit is preserved and no action was repeated.";
@@ -1491,7 +1528,7 @@ function renderAssistantTranscriptPanel(host:HTMLElement,state:AssistantTranscri
     if(!event.isTrusted||event.isComposing||event.key!=="Escape"||state.busy||state.uncertain)return;
     event.preventDefault();event.stopPropagation();void invokeAssistantTranscript(state,state.editor?"cancel-edit":"close");
   });
-  const title=document.createElement("h3");title.textContent=state.editor?localizeUiText("Edit message"):state.menu?.title??localizeUiText("Message actions");panel.append(title);
+  const title=document.createElement("h3");title.textContent=localizeUiText(state.editor?"Edit message":state.menu?.title??"Message actions");panel.append(title);
   if(state.notice){const note=document.createElement("p");note.className="assistant-native-inline-note";note.setAttribute("role","status");note.textContent=localizeUiText(state.notice);panel.append(note);}
   if(state.busy){const note=document.createElement("p");note.textContent=localizeUiText("Checking message controls…");note.setAttribute("role","status");panel.append(note);}
   function button(label:string,operation:AssistantTranscriptRequest["operation"],disabled=false,primary=false){
@@ -1508,11 +1545,14 @@ function renderAssistantTranscriptPanel(host:HTMLElement,state:AssistantTranscri
   }else if(state.menu){
     if(state.submitted&&state.text!==undefined){const preserved=document.createElement("textarea");preserved.readOnly=true;preserved.value=state.text;preserved.setAttribute("aria-label",localizeUiText("Edited message"));panel.append(preserved);}
     for(const item of state.menu.items){
-      const allowed=item.kind==="more"&&state.role==="assistant"||item.kind==="edit"&&state.role==="user"&&!state.submitted;
-      if(allowed){panel.append(button(item.label,item.kind==="edit"?"begin-edit":"open-more",item.disabled||state.uncertain));}
+      const root=state.menu.kind===undefined||state.menu.kind==="message"||state.menu.kind==="response";
+      const operation=root&&item.kind==="edit"&&state.role==="user"&&!state.submitted?"begin-edit":
+        root&&item.kind==="more"&&state.role==="assistant"?"open-more":root&&item.kind==="feedback"&&state.role==="assistant"?"open-feedback":
+        state.menu.kind==="more"&&item.kind==="fork"&&state.role==="assistant"?"open-fork":root&&item.kind==="copy"&&!state.copyAttempted?"copy":null;
+      if(operation){panel.append(button(item.label,operation,item.disabled||state.uncertain));}
       else{const row=document.createElement("p");row.className="assistant-native-transcript-information";row.textContent=item.label;row.setAttribute("aria-disabled","true");panel.append(row);}
     }
-    panel.append(button("Close","close",state.uncertain));
+    panel.append(button(state.menu.kind==="fork"?"Back":"Close","close",state.uncertain));
   }
   if(state.uncertain){
     if(state.token)panel.append(button("Recover message controls","recover"));

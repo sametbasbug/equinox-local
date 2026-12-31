@@ -1475,6 +1475,8 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-row-overflow:hover:not(:disabled),.assistant-native-row-overflow:focus-visible { background:var(--workspace-hover);color:var(--text);opacity:1; }
 .assistant-native-sidebar-menu { position:fixed;z-index:110;overflow:auto; }
 .assistant-native-sidebar-menu .assistant-native-menu-header strong { min-width:0;text-align:start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.assistant-native-sidebar-menu .assistant-native-menu-item svg { flex:none;width:15px;height:15px;color:var(--muted); }
+.assistant-native-sidebar-menu .assistant-native-menu-item span { flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .assistant-native-sidebar-menu .assistant-native-menu-item small { color:var(--muted);font-size:10px; }
 .assistant-native-sidebar-rename { display:grid;gap:10px;padding:7px; }
 .assistant-native-sidebar-rename[hidden],.assistant-native-sidebar-menu[hidden] { display:none; }
