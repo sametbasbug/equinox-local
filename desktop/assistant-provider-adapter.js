@@ -2600,9 +2600,9 @@ function providerOperation(input) {
             const sidebar = sidebarContext(), fresh = sidebar ? sidebarProjection(sidebar).projectOwners.get(action.id) : null;
             return fresh && fresh.item.title === action.owner.item.title && fresh.group === action.owner.group ? result("confirmed", fresh.item.title) : result("waiting");
         }
-        if (request.operation === "read-settings" || request.operation === "settings-close") {
+        if (request.operation === "read-settings" || request.operation === "settings-show-instructions" || request.operation === "settings-close") {
             const state = action.settings, outer = action.owner.outer, row = action.owner.row;
-            if (!state || state.closed || !outer.isConnected || !outer.contains(row) || outer.getAttribute("data-sidebar-project-container-id") !== action.id ||
+            if (!state || state.closed || request.operation === "settings-show-instructions" && !state.dialog || !outer.isConnected || !outer.contains(row) || outer.getAttribute("data-sidebar-project-container-id") !== action.id ||
                 outer.getAttribute("data-sidebar-project-kind") !== "local" || row.getAttribute("data-app-action-sidebar-project-id") !== action.owner.item.projectId ||
                 row.getAttribute("data-app-action-sidebar-project-label") !== action.owner.item.title)
                 return result("refused", undefined, "project-settings-owner");
@@ -2637,9 +2637,21 @@ function providerOperation(input) {
                 [name, instructions, space, ...fileInputs].some(n => n.form !== form) || name.value !== action.owner.item.title || !name.id || document.querySelectorAll('#' + CSS.escape(name.id)).length !== 1 ||
                 !visible(name) || !["Project name", "Proje adı"].includes(name.getAttribute("aria-label") ?? "") || name.hasAttribute("aria-labelledby") ||
                 name.labels?.length !== 1 || name.labels[0].control !== name || !visible(name.labels[0]) || !["Name", "Ad"].includes(normalize(ownedCompactText(name.labels[0], 100) || name.labels[0].textContent || "")) ||
-                !instructions.id || document.querySelectorAll('#' + CSS.escape(instructions.id)).length !== 1 || !labelled(instructions, ["Instructions Edit", "Talimatlar Düzenle"], "SUMMARY") ||
+                !instructions.id || document.querySelectorAll('#' + CSS.escape(instructions.id)).length !== 1 ||
                 !labelled(space, ["Space access", "Space'e erişim"], "SPAN") || !["true", "false"].includes(space.getAttribute("aria-checked") ?? "") || !visible(space) || state.name && state.name !== name || state.instructions && state.instructions !== instructions || state.space && state.space !== space)
                 return result("refused", undefined, "project-settings-fields");
+            const instructionLabel = instructions.getAttribute("aria-labelledby") ?? "", summaries = instructionLabel && !/\s/u.test(instructionLabel) ? document.querySelectorAll('#' + CSS.escape(instructionLabel)) : [], summary = summaries[0];
+            const details = summary?.parentElement, body = details?.children[1];
+            const expectedSummary = details instanceof HTMLDetailsElement && details.open ? ["Instructions", "Talimatlar"] : ["Instructions Edit", "Talimatlar Düzenle"];
+            if (summaries.length !== 1 || !(summary instanceof HTMLElement) || summary.tagName !== "SUMMARY" || !(details instanceof HTMLDetailsElement) || details.firstElementChild !== summary || details.children.length !== 2 ||
+                !body || body.tagName !== "DIV" || !body.contains(instructions) || !form.contains(details) || !visible(summary) || !expectedSummary.includes(normalize(ownedCompactText(summary, 100))) ||
+                [summary, details].some(n => n.hasAttribute("role") || n.hasAttribute("tabindex") || n.hasAttribute("aria-haspopup") || Array.from(n.attributes).some(a => /^on/iu.test(a.name))) ||
+                [summary.getAttribute("aria-label"), summary.getAttribute("title")].some(v => v !== null && !expectedSummary.includes(normalize(v))) || summary.hasAttribute("aria-labelledby") ||
+                summary.querySelector('button,a[href],input,select,textarea,[role="button"],[contenteditable]') || details.querySelectorAll('button,input,select,textarea,[contenteditable]').length !== 1 ||
+                details.querySelector('textarea') !== instructions || state.disclosure && (state.disclosure.details !== details || state.disclosure.summary !== summary))
+                return result("refused", undefined, "project-settings-disclosure-owner");
+            // Only the user's separate native disclosure click authorizes reading
+            // this field. Opening the settings modal never reads its value.
             // No provider field write, including autosave or Space permission:
             // project settings has no explicit Submit/Save in the observed form.
             const buttons = shown(d, "button").filter(n => n instanceof HTMLButtonElement);
@@ -2678,7 +2690,8 @@ function providerOperation(input) {
             // Only an actually rendered, exact owned textarea may expose its
             // content to the local native read-only field. Never read a collapsed
             // provider field merely because it is present in the DOM.
-            const visibleInstructions = controlShown(instructions) && !instructions.closest("details:not([open])"), instructionValue = visibleInstructions ? instructions.value : undefined;
+            const disclosure = state.disclosure;
+            const visibleInstructions = Boolean(disclosure?.requested && details.open && controlShown(instructions)), instructionValue = visibleInstructions ? instructions.value : undefined;
             const projectedInstructions = instructionValue !== undefined && instructionValue.length <= 12000 && !/[\u0000\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructionValue) ? instructionValue : undefined;
             if (!state.dialog) {
                 state.dialog = d;
@@ -2689,10 +2702,32 @@ function providerOperation(input) {
                 state.memory = memory[0];
                 state.close = close[0];
                 state.files = fileInputs;
+                state.disclosure = { details, summary, initiallyOpen: details.open };
                 state.baseline = { name: name.value, ...(projectedInstructions !== undefined ? { instructions: projectedInstructions } : {}), space: selected, memory: memoryText };
             }
-            if (!state.baseline || state.baseline.name !== name.value || state.baseline.instructions !== projectedInstructions || state.baseline.space !== selected || state.baseline.memory !== memoryText)
+            const ownedDisclosure = state.disclosure;
+            if (!state.baseline || !ownedDisclosure || state.baseline.name !== name.value || state.baseline.space !== selected || state.baseline.memory !== memoryText ||
+                !ownedDisclosure.requested && details.open !== ownedDisclosure.initiallyOpen || ownedDisclosure.observed && (!details.open || !visibleInstructions || instructionValue !== ownedDisclosure.rawBaseline || state.baseline.instructions !== projectedInstructions))
                 return result("refused", undefined, "project-settings-changed");
+            if (request.operation === "settings-show-instructions") {
+                if (!state.dialog || ownedDisclosure.requested || ownedDisclosure.observed || !createIdleStill(action.settingsIdle, d, menuClosed ? oldMenu : undefined) ||
+                    navigationRouteOf(location.href) !== originRoute || world.__equinoxAssistantAdapterDocument !== docNonce || Date.now() >= input.expiresAt)
+                    return result("refused", undefined, "project-settings-disclosure-stale");
+                ownedDisclosure.requested = true;
+                if (!details.open)
+                    summary.click();
+                return result("dispatched", action.owner.item.title);
+            }
+            if (ownedDisclosure.requested && !ownedDisclosure.observed) {
+                if (!details.open || !visibleInstructions || instructionValue === undefined)
+                    return result("waiting", undefined, "project-settings-disclosure-unconfirmed");
+                if (instructionValue.length > 128000)
+                    return result("refused", undefined, "project-settings-disclosure-limit");
+                ownedDisclosure.observed = true;
+                ownedDisclosure.rawBaseline = instructionValue;
+                if (projectedInstructions !== undefined)
+                    state.baseline.instructions = projectedInstructions;
+            }
             if (request.operation === "settings-close") {
                 if (!enabled(close[0]) || !closeName(close[0]) || !createIdleStill(action.settingsIdle, d, menuClosed ? oldMenu : undefined) || fileInputs.some(f => !f.isConnected || f.files === null || f.files.length !== 0))
                     return result("refused", undefined, "project-settings-close");
@@ -2702,7 +2737,7 @@ function providerOperation(input) {
             }
             const settings = { title: "Project settings", fields: [
                     { id: "name", label: "Project name", value: name.value, readOnly: true },
-                    { id: "instructions", label: "Project instructions", readOnly: true, ...(projectedInstructions !== undefined ? { value: projectedInstructions } : { unavailableReason: visibleInstructions ? "Provider instructions exceed the native read-only limit." : "Provider instructions are collapsed." }) }
+                    { id: "instructions", label: "Project instructions", readOnly: true, ...(projectedInstructions !== undefined ? { value: projectedInstructions } : { unavailableReason: visibleInstructions ? "Provider instructions exceed the native read-only limit." : "Show project instructions to read them.", ...(!ownedDisclosure.requested ? { disclosureAvailable: true } : {}) }) }
                 ], preferences: [
                     { id: "memory", label: "Memory", detail: memoryValue, disabled: true },
                     { id: "space-access", label: "Space access", selected, disabled: true },
@@ -5302,7 +5337,7 @@ export function createAssistantProviderAdapter(contents) {
         // mutation. A missing old document/runner is an uncertain/refused action.
         const nativeMutation = Boolean(input.historyCatalogueOpen || input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation) ||
             input.nativeAttachment && ["remove", "insert", "click"].includes(input.nativeAttachment.operation) ||
-            input.projectCreate && ["open", "prepare-save", "submit", "cancel"].includes(input.projectCreate.operation) || input.sidebarProject && ["toggle", "select-tab", "open-menu", "choose-home", "choose-settings", "choose-rename", "choose-pin", "choose-unpin", "settings-close", "rename-save", "rename-cancel", "close-menu"].includes(input.sidebarProject.operation) || input.sidebarHistory && ["scroll", "notify"].includes(input.sidebarHistory.operation));
+            input.projectCreate && ["open", "prepare-save", "submit", "cancel"].includes(input.projectCreate.operation) || input.sidebarProject && ["toggle", "select-tab", "open-menu", "choose-home", "choose-settings", "choose-rename", "choose-pin", "choose-unpin", "settings-show-instructions", "settings-close", "rename-save", "rename-cancel", "close-menu"].includes(input.sidebarProject.operation) || input.sidebarHistory && ["scroll", "notify"].includes(input.sidebarHistory.operation));
         if ((input.action || nativeMutation) && !installed)
             return null;
         if (!await ensureRunner(deadline) || !stableDocument() || Date.now() >= deadline || generation !== runnerGeneration)
@@ -5854,9 +5889,9 @@ export function createAssistantProviderAdapter(contents) {
             session = { route, id, epoch: start, document: previous.documentNonce, phase: "opening" };
             projectMenuSession = session;
         }
-        else if (!session || session.route !== route || session.id !== id || session.epoch !== start || operation !== "recover" && (operation === "rename-save" || operation === "rename-cancel" ? session.editorToken !== token : operation === "settings-close" ? session.settingsToken !== token : session.token !== token) ||
+        else if (!session || session.route !== route || session.id !== id || session.epoch !== start || operation !== "recover" && (operation === "rename-save" || operation === "rename-cancel" ? session.editorToken !== token : (operation === "settings-close" || operation === "settings-show-instructions") ? session.settingsToken !== token : session.token !== token) ||
             operation === "recover" && token !== undefined && session.token !== token || operation === "act" && (!["home", "settings", "rename", "pin", "unpin"].includes(choice ?? "") || session.phase !== "open" || !session.items?.some(item => item.id === choice && !item.disabled)) || operation !== "act" && choice !== undefined ||
-            (operation === "rename-save" || operation === "rename-cancel") && session.phase !== "editing" || operation === "settings-close" && session.phase !== "settings" || operation === "rename-save" && (typeof text !== "string" || !text || text.length > 200 || text.trim() !== text || /[\u0000-\u001f\u007f]/u.test(text)) || operation !== "rename-save" && text !== undefined)
+            (operation === "rename-save" || operation === "rename-cancel") && session.phase !== "editing" || (operation === "settings-close" || operation === "settings-show-instructions") && session.phase !== "settings" || operation === "rename-save" && (typeof text !== "string" || !text || text.length > 200 || text.trim() !== text || /[\u0000-\u001f\u007f]/u.test(text)) || operation !== "rename-save" && text !== undefined)
             return refused("project-menu-stale");
         busy = true;
         projectionRevision++;
@@ -5989,6 +6024,26 @@ export function createAssistantProviderAdapter(contents) {
                 if (await observedClosed())
                     return finish();
                 return uncertain("project-menu-state-unconfirmed");
+            }
+            if (operation === "settings-show-instructions") {
+                session.phase = "settings-opening";
+                delete session.settingsToken;
+                const dispatch = await probe("settings-show-instructions");
+                if (dispatch?.status !== "dispatched")
+                    return uncertain(dispatch?.reason ?? "project-settings-disclosure-unconfirmed");
+                while (same() && Date.now() < deadline) {
+                    const read = await probe("read-settings");
+                    if (read?.status === "confirmed" && read.settings && read.title === session.title && !read.settings.fields.some(field => field.disclosureAvailable)) {
+                        session.phase = "settings";
+                        session.settingsToken = randomUUID();
+                        delete session.token;
+                        return { outcome: "confirmed", settings: { ...read.settings, token: session.settingsToken } };
+                    }
+                    if (read?.status === "refused")
+                        return uncertain(read.reason ?? "project-settings-disclosure-unconfirmed");
+                    await delay(100);
+                }
+                return uncertain("project-settings-disclosure-unconfirmed");
             }
             if (operation === "settings-close") {
                 session.phase = "acting";
