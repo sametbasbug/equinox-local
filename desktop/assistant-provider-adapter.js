@@ -776,6 +776,197 @@ function providerOperation(input) {
         const returnReady = !dirty && !popup && !approval && Boolean(owner.scope) && visible(composer) && Boolean(stops && stops.length <= 1);
         return { observation: { ...base("provider", reason, route), working, title: (document.title || "ChatGPT").trim().slice(0, 200), returnReady, ...(eligibilityReason ? { eligibilityReason } : {}) }, documentNonce: docNonce, navigationProof };
     };
+    if (input.nativeMenu) {
+        const request = input.nativeMenu;
+        const result = (value) => ({ observation: base("provider", "native-menu", originRoute), nativeMenu: value, documentNonce: docNonce });
+        if (input.expectedRoute !== originRoute || !input.expiresAt || Date.now() >= input.expiresAt)
+            return result({ status: "refused" });
+        const active = (node) => node.isConnected && !node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]');
+        const menus = () => shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"]').filter(active);
+        const signedIn = shown(document, 'form[data-chatgpt-composer]:not([data-logged-out])');
+        const tidy = (value, limit = 150) => { const t = value.replace(/\s+/gu, " ").trim(); return t && t.length <= limit && !/[\u0000-\u001f\u007f@]/u.test(t) ? t : ""; };
+        const pickerSelector = '[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]';
+        const current = world.__equinoxAssistantNativeMenu;
+        const same = Boolean(current && current.route === originRoute && current.session === request.session && current.kind === request.kind);
+        function popupFor(state) {
+            if (!state.anchor.isConnected || state.anchor.getAttribute("aria-expanded") !== "true")
+                return null;
+            const controls = state.anchor.getAttribute("aria-controls"), popup = controls ? document.getElementById(controls) : null;
+            if (!(popup instanceof HTMLElement) || !popup.matches('[role="menu"],[role="dialog"]') || !active(popup) || !visible(popup))
+                return null;
+            const other = menus();
+            if (other.some(node => node !== popup && !popup.contains(node)))
+                return null;
+            if (state.kind === "model" || state.kind === "effort") {
+                if (!popup.matches(pickerSelector) && !popup.querySelector(pickerSelector + ', [data-model-picker-view-toggle], [role="slider"][aria-valuenow], [role="menuitemradio"]'))
+                    return null;
+            }
+            else if (state.kind === "files") {
+                if (!popup.querySelector('[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]') &&
+                    !shown(popup, 'button,[role="menuitem"]').some(node => /^(?:Add photos & files|Add photos and files|Fotoğraf ve dosya ekle)$/iu.test(label(node))))
+                    return null;
+            }
+            return popup;
+        }
+        const key = (node, value) => { node.focus({ preventScroll: true }); node.dispatchEvent(new KeyboardEvent("keydown", { key: value, code: value, bubbles: true, cancelable: true })); };
+        if (request.operation === "trigger") {
+            if (same)
+                return result({ status: "waiting" });
+            if (current?.anchor.isConnected && current.anchor.getAttribute("aria-expanded") === "true")
+                return result({ status: "refused" });
+            if (signedIn.length !== 1 || menus().length || modalReason())
+                return result({ status: "refused" });
+            const form = signedIn[0], editors = shown(form, '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+            const sidebar = document.querySelector("#app-shell-sidebar");
+            if (editors.length !== 1 || outsideEditor(form, editors[0]) || !sidebar || stopButtons(form)?.length !== 0)
+                return result({ status: "refused" });
+            const owner = transcriptOwner(originRoute);
+            if (owner.scope && (currentPairApproval(owner.scope) || outerLayoutApproval(owner.scope, form, sidebar)))
+                return result({ status: "refused" });
+            const candidates = request.kind === "model" || request.kind === "effort" ?
+                shown(form, 'button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]') :
+                request.kind === "files" ? shown(form, 'button').filter(node => node.getAttribute("type") !== "submit" && (node.matches('[data-testid="composer-plus-btn"],[data-testid="composer-plus-button"],[data-composer-navigation-target="add-attachments"]') ||
+                    /^(?:Add files and more|Dosya ve daha fazlasını ekle)$/iu.test(label(node)))) : request.kind === "account" ?
+                    shown(sidebar, 'button[aria-label="Open profile menu" i],button[aria-label="Profil menüsünü aç" i]') : []; // History stays in the app-owned conversation list.
+            if (candidates.length !== 1)
+                return result({ status: "refused" });
+            const anchor = candidates[0];
+            if (!(anchor instanceof HTMLElement) || anchor.getAttribute("aria-expanded") === "true" || anchor.getAttribute("aria-disabled") === "true" ||
+                anchor instanceof HTMLButtonElement && anchor.disabled || !controlShown(anchor))
+                return result({ status: "refused" });
+            // Preserve exact owner across the provider's Radix modal. The real
+            // trigger opens on pointerdown, also in a hidden unfocused tab.
+            const state = { route: originRoute, session: request.session, kind: request.kind, anchor };
+            world.__equinoxAssistantNativeMenu = state;
+            anchor.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+            return result({ status: "dispatched" });
+        }
+        if (!same || !current)
+            return result({ status: "refused" });
+        const popup = popupFor(current);
+        if (!popup) {
+            if (!menus().length && current.anchor.isConnected && current.anchor.getAttribute("aria-expanded") !== "true")
+                return result({ status: "closed" });
+            return result({ status: "waiting" });
+        }
+        const panelCandidates = all(popup, pickerSelector).filter(node => active(node) && visible(node));
+        const panel = panelCandidates.length === 1 ? panelCandidates[0] : popup;
+        const eligible = (node) => active(node) && visible(node) && popup.contains(node);
+        const rows = [];
+        const isDisabled = (node) => node.getAttribute("aria-disabled") === "true" || node instanceof HTMLButtonElement && node.disabled || node.hasAttribute("data-disabled");
+        const modelRows = all(panel, '[role="menuitemradio"]').filter(eligible);
+        const sliders = all(panel, '[role="slider"][aria-valuenow]').filter(eligible);
+        const toggleCandidates = all(panel, '[data-model-picker-view-toggle],[role="menuitem"][aria-expanded]').filter(eligible);
+        const catalogToggle = toggleCandidates.length === 1 && toggleCandidates[0] instanceof HTMLElement ? toggleCandidates[0] : null;
+        if (request.kind === "model" && !modelRows.length) {
+            if (!catalogToggle)
+                return result({ status: "waiting" });
+            const capture = JSON.stringify([docNonce, originRoute, request.session, "reveal", tidy(label(catalogToggle))]);
+            if (request.operation === "reveal" && request.expected === capture && current.last?.fingerprint === capture && current.last.popup === popup && current.last.rows[0]?.node === catalogToggle && !isDisabled(catalogToggle)) {
+                delete current.last;
+                catalogToggle.click();
+                return result({ status: "dispatched" });
+            }
+            if (request.operation === "read") {
+                current.last = { fingerprint: capture, popup, rows: [{ item: { id: "catalog", label: "Models" }, node: catalogToggle }] };
+                return result({ status: "reveal", fingerprint: capture });
+            }
+            if (request.operation !== "close")
+                return result({ status: "refused" });
+        }
+        if (request.kind === "model") {
+            if (modelRows.length > 48)
+                return result({ status: "refused" });
+            for (const node of modelRows) {
+                if (!(node instanceof HTMLElement))
+                    continue;
+                // The provider renders descriptions beneath model names. Read the
+                // actual first visible text line, not hidden labels or model slugs.
+                const lines = textOf(node).split(/\n/u).map(x => tidy(x)).filter(Boolean);
+                const name = lines[0] || tidy(label(node));
+                if (!name)
+                    continue;
+                const detail = tidy(lines.slice(1).join(" "), 180);
+                const selected = node.getAttribute("aria-checked") === "true";
+                rows.push({ node, item: { id: "choice:" + rows.length, label: name, ...(detail ? { detail } : {}), selected, disabled: isDisabled(node), kind: "choice" } });
+            }
+        }
+        else if (request.kind === "effort" && sliders.length === 1) {
+            const slider = sliders[0];
+            if (!(slider instanceof HTMLElement))
+                return result({ status: "refused" });
+            const min = Number(slider.getAttribute("aria-valuemin")), max = Number(slider.getAttribute("aria-valuemax")), value = Number(slider.getAttribute("aria-valuenow"));
+            if (!slider.hasAttribute("aria-valuemin") || !slider.hasAttribute("aria-valuemax") || !Number.isInteger(min) || !Number.isInteger(max) || !Number.isInteger(value) || min < 0 || max > 12 || max < min || value < min || value > max)
+                return result({ status: "refused" });
+            const valueText = tidy(slider.getAttribute("aria-valuetext") || "", 80);
+            // Only use explicitly rendered, owned tick labels with exact values.
+            const ticks = new Map();
+            const tickScope = slider.closest('[data-reasoning-slider]') ?? slider.parentElement;
+            if (tickScope)
+                for (const node of all(tickScope, '[data-value],[data-reasoning-effort-value],[aria-valuenow]')) {
+                    if (node === slider || !eligible(node))
+                        continue;
+                    const v = node.getAttribute("data-reasoning-effort-value") ?? node.getAttribute("data-value") ?? node.getAttribute("aria-valuenow");
+                    const t = tidy(label(node), 80), n = v === null ? NaN : Number(v);
+                    if (Number.isInteger(n) && n >= min && n <= max && t && !ticks.has(n))
+                        ticks.set(n, t);
+                }
+            for (let n = min; n <= max; n++)
+                rows.push({ node: slider, value: n, item: { id: "level:" + n, label: ticks.get(n) || (n === value && valueText ? valueText : `${n - min + 1} / ${max - min + 1}`), selected: n === value, disabled: isDisabled(slider), kind: "choice" } });
+        }
+        else if (request.kind === "files" || request.kind === "account") {
+            // Show only bounded, allowlisted labels. Provider-owned dialogs,
+            // authentication, subscription, approvals, external actions and
+            // account mutations are not dispatched through a detached view.
+            const whitelist = request.kind === "files" ? /^(?:Add photos & files|Add photos and files|Space files|Web search|Deep research|Create image|Study and learn|Fotoğraf ve dosya ekle|Alan dosyaları|Web'de ara|Derin araştırma|Görsel oluştur)$/iu : /^(?:Settings|Personalization|Help|Ayarlar|Kişiselleştirme|Yardım)$/iu;
+            const candidates = all(popup, '[role="menuitem"],[role="menuitemradio"],button').filter(eligible);
+            if (candidates.length > 96)
+                return result({ status: "refused" });
+            for (const node of candidates) {
+                if (!(node instanceof HTMLElement) || candidates.some(other => other !== node && other.contains(node)))
+                    continue;
+                const name = tidy(label(node), 100);
+                if (!name || !whitelist.test(name))
+                    continue;
+                rows.push({ node, item: { id: "dialog:" + rows.length, label: name, disabled: true, kind: "dialog" } });
+            }
+        }
+        const fingerprints = JSON.stringify([docNonce, originRoute, request.session, request.kind, rows.map(row => [row.item.id, row.item.label, row.item.detail ?? "", row.item.disabled ?? false, row.item.selected ?? false, row.value ?? null])]);
+        if (request.operation === "close") {
+            // Close the exact owned popup; unrelated modals never receive Escape.
+            delete current.last;
+            const focus = document.activeElement;
+            key(focus instanceof HTMLElement && popup.contains(focus) ? focus : popup, "Escape");
+            return result({ status: "dispatched" });
+        }
+        if (request.operation === "read") {
+            if (!rows.length || rows.length > 48 || new Set(rows.map(row => row.item.label)).size !== rows.length)
+                return result({ status: "waiting" });
+            current.last = { fingerprint: fingerprints, rows, popup };
+            return result({ status: "open", fingerprint: fingerprints, items: rows.map(row => row.item), ...(request.kind === "effort" && sliders.length === 1 ? { current: Number(sliders[0].getAttribute("aria-valuenow")) } : {}) });
+        }
+        if (request.operation !== "select" || request.expected !== fingerprints || current.last?.fingerprint !== fingerprints || current.last.popup !== popup ||
+            rows.length !== current.last.rows.length || rows.some((row, i) => row.node !== current.last.rows[i].node))
+            return result({ status: "refused" });
+        const target = rows.filter(row => row.item.id === request.id);
+        if (target.length !== 1 || target[0].item.disabled || target[0].item.kind !== "choice")
+            return result({ status: "refused" });
+        const row = target[0];
+        delete current.last;
+        if (row.item.selected)
+            return result({ status: "open", fingerprint: fingerprints, items: rows.map(x => x.item), ...(row.value !== undefined ? { current: row.value, target: row.value } : {}) });
+        if (row.value !== undefined) {
+            const value = Number(row.node.getAttribute("aria-valuenow"));
+            if (!Number.isInteger(value) || value === row.value)
+                return result({ status: "refused" });
+            const arrow = value < row.value ? "ArrowRight" : "ArrowLeft";
+            key(row.node, arrow);
+            row.node.dispatchEvent(new KeyboardEvent("keyup", { key: arrow, code: arrow, bubbles: true }));
+            return result({ status: "dispatched", current: value, target: row.value });
+        }
+        key(row.node, "Enter");
+        return result({ status: "dispatched" });
+    }
     if (input.readinessOnly)
         return readiness();
     if (input.feature) {
@@ -1623,6 +1814,7 @@ function signInRoute(value) {
 export function createAssistantProviderAdapter(contents) {
     let disposed = false, busy = false, epoch = 0, projectionRevision = 0, hydratingSince = Date.now();
     let modelCache = null;
+    let nativeSession = null;
     let admitted = null;
     let cached = null;
     let capture = null;
@@ -1633,7 +1825,7 @@ export function createAssistantProviderAdapter(contents) {
     const installScript = "(()=>{const key=" + JSON.stringify(runnerKey) + ",owner=" + JSON.stringify(owner) +
         ";const old=globalThis[key];if(old?.owner===owner&&typeof old.run==='function')return owner;Object.defineProperty(globalThis,key,{configurable:true,value:Object.freeze({owner,run:(" + providerOperation.toString() + ")})});return owner})()";
     let installed = false, runnerGeneration = 0, installing = null;
-    const invalidate = () => { epoch++; projectionRevision++; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
+    const invalidate = () => { epoch++; projectionRevision++; nativeSession = null; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
     const resetRunner = () => { runnerGeneration++; installed = false; installing = null; };
     const onNavigation = (details) => {
         if (!details.isMainFrame)
@@ -1703,7 +1895,8 @@ export function createAssistantProviderAdapter(contents) {
         const generation = runnerGeneration;
         // Never install a replacement world to perform an already admitted
         // mutation. A missing old document/runner is an uncertain/refused action.
-        if (input.action && !installed)
+        const nativeMutation = Boolean(input.nativeMenu && input.nativeMenu.operation !== "read");
+        if ((input.action || nativeMutation) && !installed)
             return null;
         if (!await ensureRunner(deadline) || !stableDocument() || Date.now() >= deadline || generation !== runnerGeneration)
             return null;
@@ -1712,7 +1905,7 @@ export function createAssistantProviderAdapter(contents) {
         let envelope = await executeFixed(invoke, deadline);
         if (envelope?.owner === owner && envelope.missing) {
             installed = false;
-            if (input.action || !await ensureRunner(deadline) || !stableDocument() || generation !== runnerGeneration || Date.now() >= deadline)
+            if (input.action || nativeMutation || !await ensureRunner(deadline) || !stableDocument() || generation !== runnerGeneration || Date.now() >= deadline)
                 return null;
             // Installing after a positively missing runner is safe only for this
             // read-only snapshot/readiness/feature discovery, never for actions.
@@ -1794,6 +1987,8 @@ export function createAssistantProviderAdapter(contents) {
         return value;
     }
     async function snapshot(options = {}) {
+        if (nativeSession)
+            return { ...unavailable("loading", "native-menu-open"), route: nativeSession.route };
         if (options.readinessOnly) {
             projectionRevision++;
             admitted = null;
@@ -1828,7 +2023,7 @@ export function createAssistantProviderAdapter(contents) {
     }
     async function act(action, stillSelected = () => true) {
         const compatible = () => stableDocument() && stillSelected();
-        if (!compatible() || busy || !action || typeof action !== "object" || !admitted || action.token !== admitted.token)
+        if (!compatible() || busy || nativeSession || !action || typeof action !== "object" || !admitted || action.token !== admitted.token)
             return { outcome: "refused", reason: "stale-or-busy" };
         const previous = admitted;
         let request;
@@ -1930,7 +2125,7 @@ export function createAssistantProviderAdapter(contents) {
         }
     }
     async function openFeature(kind, expectedRoute, stillSelected) {
-        if (!["model", "effort", "files", "history"].includes(kind) || !stableDocument() || busy || !stillSelected() || canonicalRoute(contents.getURL()) !== expectedRoute)
+        if (nativeSession || !["model", "effort", "files", "history"].includes(kind) || !stableDocument() || busy || !stillSelected() || canonicalRoute(contents.getURL()) !== expectedRoute)
             return { outcome: "refused", reason: "provider-changed" };
         const start = epoch;
         busy = true;
@@ -1982,6 +2177,186 @@ export function createAssistantProviderAdapter(contents) {
             cached = null;
         }
     }
+    async function nativeMenu(kind, route, operation, token, id, stillSelected) {
+        const refused = (reason) => ({ outcome: "refused", reason });
+        const uncertain = (reason) => ({ outcome: "uncertain", reason });
+        if (!["model", "effort", "files", "account", "history"].includes(kind) || !["open", "select", "close"].includes(operation) ||
+            kind === "history" || !stableDocument() || !stillSelected() || canonicalRoute(contents.getURL()) !== route || busy)
+            return refused("native-menu-unavailable");
+        const start = epoch;
+        const compatible = () => stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === route;
+        if (nativeSession && (nativeSession.kind !== kind || nativeSession.route !== route || nativeSession.epoch !== start))
+            return refused("native-menu-active");
+        if (operation !== "open" && (!nativeSession || !token || nativeSession.token !== token))
+            return refused("native-menu-stale");
+        if (operation === "select" && (!id || !nativeSession?.items?.some(item => item.id === id && !item.disabled && item.kind === "choice")))
+            return refused("native-menu-choice");
+        const prior = nativeSession;
+        if (prior)
+            prior.token = null; // One admitted operation, no duplicate dispatch.
+        busy = true;
+        projectionRevision++;
+        admitted = null;
+        cached = null;
+        capture = null;
+        modelCache = null;
+        const deadline = Date.now() + 6500;
+        const probe = async (session, step, expected, choice) => {
+            if (!compatible() || Date.now() >= deadline)
+                return null;
+            const value = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), nativeMenu: {
+                    kind: session.kind, session: session.id, operation: step, ...(expected ? { expected } : {}), ...(choice ? { id: choice } : {})
+                } });
+            return compatible() ? value?.nativeMenu ?? null : null;
+        };
+        const readUntil = async (session, accept, ms = 1500) => {
+            const until = Math.min(deadline, Date.now() + ms);
+            while (compatible() && Date.now() < until) {
+                const value = await probe(session, "read");
+                if (!value)
+                    return null;
+                if (accept(value))
+                    return value;
+                await delay(70);
+            }
+            return null;
+        };
+        const present = (session, value) => {
+            if (value.status !== "open" || !value.fingerprint || !value.items?.length)
+                return refused("native-menu-content");
+            session.token = randomUUID();
+            session.fingerprint = value.fingerprint;
+            session.items = value.items;
+            const title = kind === "model" ? "Model" : kind === "effort" ? "Thinking" : kind === "files" ? "Files and tools" : "Account";
+            return { outcome: "confirmed", menu: { token: session.token, title, items: value.items } };
+        };
+        const close = async (session) => {
+            const observed = await probe(session, "read");
+            if (observed?.status === "closed") {
+                nativeSession = null;
+                return true;
+            }
+            if (!observed || observed.status === "refused" || !compatible())
+                return false;
+            const dispatch = await probe(session, "close");
+            if (dispatch?.status !== "dispatched")
+                return false;
+            const after = await readUntil(session, value => value.status === "closed", 1800);
+            if (after?.status !== "closed")
+                return false;
+            nativeSession = null;
+            return true;
+        };
+        try {
+            if (!await ensureRunner(Math.min(deadline, Date.now() + WAIT_MS)) || !compatible())
+                return refused("provider-changed");
+            if (operation === "open") {
+                let session = prior;
+                if (session) {
+                    // A previously unknown result is resolved only by fresh observation,
+                    // never by retrying its click. Opening again is an explicit new intent.
+                    const view = await probe(session, "read");
+                    if (view?.status === "open")
+                        return present(session, view);
+                    if (view?.status === "closed") {
+                        nativeSession = null;
+                        session = null;
+                    }
+                    else if (view?.status !== "reveal")
+                        return uncertain("native-menu-unconfirmed");
+                }
+                if (!session) {
+                    session = { kind, route, id: randomUUID(), epoch: start, token: null };
+                    nativeSession = session;
+                    const opened = await probe(session, "trigger");
+                    if (opened?.status === "refused") {
+                        nativeSession = null;
+                        return refused("native-menu-trigger");
+                    }
+                    if (opened?.status !== "dispatched")
+                        return uncertain("native-menu-unconfirmed");
+                }
+                let view = await readUntil(session, value => value.status === "open" || value.status === "reveal" || value.status === "refused");
+                if (view?.status === "reveal" && kind === "model") {
+                    const reveal = await probe(session, "reveal", view.fingerprint);
+                    if (reveal?.status !== "dispatched")
+                        return uncertain("native-menu-catalog");
+                    view = await readUntil(session, value => value.status === "open" || value.status === "refused");
+                }
+                if (view?.status === "open")
+                    return present(session, view);
+                if (await close(session))
+                    return refused("native-menu-content");
+                return uncertain("native-menu-unconfirmed");
+            }
+            const session = prior;
+            if (operation === "close")
+                return await close(session) ? { outcome: "confirmed" } : uncertain("native-menu-close");
+            const selected = session.items.find(item => item.id === id);
+            // Re-read is not used to expand admission: the exact original menu,
+            // label, selection state and node identity must match on dispatch.
+            let step = await probe(session, "select", session.fingerprint, id);
+            if (!step)
+                return uncertain("native-menu-selection");
+            if (step.status === "refused") {
+                const view = await probe(session, "read");
+                if (view?.status === "open") {
+                    const fresh = present(session, view);
+                    return fresh.menu ? { ...refused("native-menu-stale"), menu: fresh.menu } : refused("native-menu-stale");
+                }
+                return refused("native-menu-stale");
+            }
+            if (step.status === "open" && selected.selected)
+                return await close(session) ? { outcome: "confirmed" } : uncertain("native-menu-close");
+            if (step.status !== "dispatched")
+                return uncertain("native-menu-selection");
+            if (step.current !== undefined && step.target !== undefined) {
+                // Each step is a distinct part of one explicit slider selection. Do
+                // not repeat a key if its exact +1/-1 change cannot be observed.
+                const target = step.target;
+                for (let i = 0; i < 12 && step.current !== undefined && step.current !== target; i++) {
+                    const old = step.current, next = old + (target > old ? 1 : -1);
+                    const view = await readUntil(session, value => value.status === "open" && value.current !== old, 650);
+                    if (!view || view.current !== next || !view.fingerprint)
+                        return uncertain("native-menu-effort-unconfirmed");
+                    if (next === target)
+                        return await close(session) ? { outcome: "confirmed" } : uncertain("native-menu-close");
+                    step = await probe(session, "select", view.fingerprint, id);
+                    if (step?.status !== "dispatched" || step.current !== next || step.target !== target)
+                        return uncertain("native-menu-effort-unconfirmed");
+                }
+                return uncertain("native-menu-effort-unconfirmed");
+            }
+            const view = await readUntil(session, value => value.status === "closed" || value.status === "reveal" ||
+                value.status === "open" && Boolean(value.items?.some(item => item.id === id && item.label === selected.label && item.selected)), 1400);
+            const observed = Boolean(view?.status === "open" && view.items?.some(item => item.label === selected.label && item.selected));
+            // Provider model choice may return immediately to its effort panel.
+            // Close the exact popup then verify the committed visible model owner.
+            if (!await close(session))
+                return uncertain("native-menu-close");
+            if (observed)
+                return { outcome: "confirmed" };
+            if (kind === "model" && compatible()) {
+                let timer;
+                try {
+                    const label = await Promise.race([contents.mainFrame.executeJavaScript("(" + readProviderModelLabel.toString() + ")(" + readNativeModelSelection.toString() + ")"), new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000); })]);
+                    if (compatible() && label === selected.label)
+                        return { outcome: "confirmed" };
+                }
+                catch { /* Never replay uncertain model changes. */ }
+                finally {
+                    if (timer)
+                        clearTimeout(timer);
+                }
+            }
+            return uncertain("native-menu-selection-unconfirmed");
+        }
+        finally {
+            busy = false;
+            admitted = null;
+            cached = null;
+        }
+    }
     function dispose() {
         if (disposed)
             return;
@@ -1991,5 +2366,5 @@ export function createAssistantProviderAdapter(contents) {
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
-    return { snapshot, act, openFeature, dispose };
+    return { snapshot, act, openFeature, nativeMenu, dispose };
 }
