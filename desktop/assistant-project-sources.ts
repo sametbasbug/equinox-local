@@ -95,14 +95,65 @@ function sourceOperation(input:Input):Probe{
     return{sidebar,project,outer,main,heading:headings[0]!,sourceTab,chatTab,panel,trigger};
   };
   type Owner=NonNullable<ReturnType<typeof owner>>;
-  const composerClean=()=>{
-    const forms=shown(document,'form[data-chatgpt-composer]',8);
-    return Boolean(forms&&!forms.some(form=>Array.from(form.querySelectorAll('[contenteditable="true"],textarea,input[type="file"]')).some(node=>
-      node instanceof HTMLInputElement?Boolean(node.files?.length):node instanceof HTMLTextAreaElement?Boolean(node.value.trim()):Boolean(name(node))))&&
-      !forms.some(form=>form.querySelector('[class*="composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="attachment-chip"],[class*="resource-card"],[data-testid="stop-button"]')));
+  // The project source upload may start immediately on file selection;
+  // prove the complete marked composer is idle and empty, including hidden
+  // marked forms. Never infer emptiness from a bounded title/name parser.
+  const composerClean=(current:Owner)=>{
+    const forms=Array.from(document.querySelectorAll('form[data-chatgpt-composer]'));
+    const editors=Array.from(document.querySelectorAll('[contenteditable="true"],textarea'));
+    if(forms.length>1||editors.length>8||document.querySelector('form[data-logged-out]'))return false;
+    const potential=(node:Element)=>{
+      if(!node.isConnected||node.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))return false;
+      for(let part:Element|null=node,depth=0;part&&depth<24;part=part.parentElement,depth++){
+        const css=getComputedStyle(part);if(css.display==="none"||css.visibility!=="visible")return false;
+      }return true;
+    };
+    // An active approval/pending provider island is not a harmless menu.
+    // The exact owned source menu, if open, has no approval controls.
+    const approvals=Array.from(document.querySelectorAll('[data-testid*="approval"],iframe,[role="dialog"],[role="alertdialog"],[data-homepage-takeover]:not([data-homepage-takeover="false"]),[data-composer-expanded]:not([data-composer-expanded="false"])'));
+    const buttons=Array.from(document.querySelectorAll('button,[role="button"],[role="menuitem"]'));
+    const approval=/^(?:Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir)$/iu;
+    const labels=(node:Element)=>[node.getAttribute("aria-label")??"",node.getAttribute("title")??"",node instanceof HTMLElement?node.innerText:"",node.textContent??""].map(tidy).filter(Boolean);
+    if(approvals.length>128||approvals.some(potential)||buttons.length>4096||buttons.some(node=>potential(node)&&labels(node).some(text=>approval.test(text))))return false;
+    if(!forms.length)return !editors.length;
+    const form=forms[0]!,self=(target:string|null)=>!target||target.toLowerCase()==="_self";
+    if(!(form instanceof HTMLFormElement)||!form.isConnected||!current.main.contains(form)||form.hasAttribute("data-logged-out")||
+      form.getAttribute("data-composer-placement")!=="home"||form.getAttribute("data-thread-find-composer")!=="true"||
+      form.action.replace(/\/$/u,"")!==input.route||!self(form.getAttribute("target"))||!self(document.querySelector("base[target]")?.getAttribute("target")??null)||
+      !["","post"].includes((form.getAttribute("method")??"").toLowerCase()))return false;
+    const marked=Array.from(form.querySelectorAll('[data-composer-markdown][contenteditable="true"][role="textbox"]'));
+    if(marked.length!==1||editors.length!==1||editors[0]!==marked[0]||!(marked[0] instanceof HTMLElement))return false;
+    const editor=marked[0],editorLabels=[input.title+" içinde Yeni sohbet",input.title+" içinde yeni sohbet","New chat in "+input.title];
+    const editorWrapper=editor.closest('[data-composer-input][data-composer-input-variant="home"]');
+    if(!editorWrapper||!form.contains(editorWrapper)||editor.getAttribute("aria-multiline")!=="true"||!editorLabels.includes(editor.getAttribute("aria-label")??""))return false;
+    if((editor.textContent??"").replace(/[\s\u200b]/gu,"")||editor.innerText.replace(/[\s\u200b]/gu,"")||
+      editor.querySelector('a,area,img,picture,video,audio,source,track,canvas,svg,math,iframe,object,embed,portal,details,summary,button,input,textarea,select,option,label,form,fieldset,dialog,[href],[src],[srcset],[contenteditable],[tabindex],[draggable="true"],[popover],[role]:not([role="none"]):not([role="presentation"]),[data-inline-selection-pill],[app-mention-name]'))return false;
+    // Inspect ALL marked form controls, not just visible ones. Draft
+    // placeholders do not count as content, but selected modes, a pending
+    // attachment, real input values, or any ambiguous primary action do.
+    const pending='[aria-busy="true"],[class*="composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="attachment-chip"],[data-testid*="upload-progress"],[class*="resource-card"],[data-testid="stop-button"],[data-testid="stop-generating-button"],[data-system-hint-type],[data-prompt-link-href],[data-inline-selection-pill],[app-mention-name]';
+    if(form.matches(pending)||form.querySelector(pending))return false;
+    const fields=Array.from(form.querySelectorAll('input,textarea,select,[contenteditable="true"]'));
+    if(fields.length>64||fields.some(node=>{
+      if(node===editor)return false;
+      if(node instanceof HTMLInputElement&&node.type==="file")return !node.files||node.files.length!==0||node.form!==form;
+      // The exact observed composer has no additional text/select
+      // editors. A hidden implementation input of unknown meaning is
+      // not an admitted empty composer.
+      return true;
+    }))return false;
+    const controls=Array.from(form.querySelectorAll('button,[role="button"],[role="switch"],[role="checkbox"]'));
+    const stop=/^(?:Stop|Durdur|Stop generating|Stop streaming|Stop response|Yanıtı durdur|Oluşturmayı durdur)$/iu;
+    const removeMode=/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu;
+    const knownPrimary=/^(?:Send|Send prompt|Send message|Gönder|İlet|Mesajı gönder|Voice mode|Start voice mode|Start voice|Use voice mode|Sesli mod|Sesli modu başlat|Sesli sohbeti başlat)$/iu;
+    if(controls.length>128||controls.some(node=>{
+      if(["aria-pressed","aria-selected","aria-checked"].some(attr=>node.getAttribute(attr)==="true")||labels(node).some(text=>stop.test(text)||removeMode.test(text)||approval.test(text)))return true;
+      return node.matches('[data-composer-body] button.bg-composer-primary')&&!node.matches('button[data-testid="send-button"][type="submit"],button#composer-submit-button[type="submit"]:not([data-testid="stop-button"])')&&!labels(node).some(text=>knownPrimary.test(text));
+    }))return false;
+    return true;
   };
   const uploadInput=(current:Owner)=>{
-    if(!composerClean())return null;
+    if(!composerClean(current))return null;
     const all=Array.from(document.querySelectorAll('input[type="file"]'));
     if(all.length<2||all.length>16||all.some(node=>!(node instanceof HTMLInputElement)||!node.isConnected||!node.files||node.files.length!==0))return null;
     const inputs=all as HTMLInputElement[],inside=inputs.filter(node=>current.panel.contains(node));
@@ -144,7 +195,7 @@ function sourceOperation(input:Input):Probe{
     if(world.__equinoxAssistantProjectSourceMenu||world.__equinoxAssistantProjectSourceUpload||!fresh||!menus||menus.length||fresh.trigger.getAttribute("aria-expanded")!=="false")return refused("project-source-owner");
     // On open the main trusted snapshot has also verified the absence of
     // a dirty composer. Check again for any visible provider draft/editor.
-    if(!composerClean())return refused("project-source-draft");
+    if(!composerClean(fresh))return refused("project-source-draft");
     delete world.__equinoxAssistantProjectSourceTerminal;world.__equinoxAssistantProjectSourceMenu={key:input.key,route:input.route,id:input.id,owner:fresh};
     fresh.trigger.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,bubbles:true,cancelable:true}));
     return{status:"dispatched"};

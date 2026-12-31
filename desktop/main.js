@@ -1721,9 +1721,10 @@ ipcMain.handle("equinox-shell:assistant-project-sources", async (event, value) =
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const shape = operation === "recover" ? Object.keys(value).length === 4 && token === undefined :
         (operation === "open" || operation === "close" || operation === "choose-files" || operation === "upload-files" || operation === "cancel-files") && Object.keys(value).length === 5 && typeof token === "string" && token.length > 0 && token.length <= 256;
+    const requiresIdle = operation === "open" || operation === "choose-files" || operation === "upload-files";
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !view.assistantProvider.hasProjectMenu() && !tab.transcriptSession &&
+        !tab.worker && !tab.actionUncertain && (!requiresIdle || !tab.providerDraftPresent && !tab.working) && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !view.assistantProvider.hasProjectMenu() && !tab.transcriptSession &&
         !view.assistantProvider.hasNativeMenu() && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
     if (!shape || !compatible() || !id || !tab || !view || typeof route !== "string" || typeof projectId !== "string" || !/^project:g-p-[a-f0-9]{32}$/u.test(projectId) ||
         (/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(route)?.[1] !== projectId.slice(8)) || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
