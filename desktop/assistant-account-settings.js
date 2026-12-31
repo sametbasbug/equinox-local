@@ -339,6 +339,8 @@ function pageSettings(input) {
         if (shown(form, 'input,textarea,select,button,[contenteditable],[role="button"],[role="switch"],[role="checkbox"],[role="combobox"]').some(n => n !== field && n !== saves[0] && !(n instanceof HTMLButtonElement && n.form === form && label(n) === "Cancel" && n.type === "button")))
             return null;
         const save = saves[0];
+        if (form.getAttribute("aria-busy") === "true" || save.getAttribute("aria-busy") === "true" || field.getAttribute("aria-busy") === "true")
+            return null;
         // A native submit must never use a GET query or a different target.
         // JavaScript-controlled type=button needs no browser form navigation.
         if (save.type !== "button" && (save.type !== "submit" || form.method !== "post" || form.target && form.target !== "_self" || canonicalSettingsAction(form.action) !== route))
