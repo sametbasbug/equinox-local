@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, hash } from "node:crypto";
 import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 const DEFAULT_SETTLED_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_MAX_RECORDS = 256;
@@ -32,7 +32,7 @@ function deliveryHeaderEvidence(extra, providerId) {
     const header = extra?.requestInfo?.headers?.["x-request-id"];
     if (!providerId || typeof header !== "string" || header.length > 256 || !/^[\x21-\x7e]+$/u.test(header))
         return { kind: "missing", digest: null };
-    return { kind: header === providerId ? "prefix" : "suffix", digest: createHash("sha256").update(header).digest("hex") };
+    return { kind: header === providerId ? "prefix" : "suffix", digest: hash("sha256", header, "hex") };
 }
 export class McpInvocationKeyConflict extends Error {
     constructor(message = "This invocation_key already belongs to different arguments in the current tool/workflow. No action was taken. Use a new key only for an intentional new operation.") { super(message); }

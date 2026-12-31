@@ -1,4 +1,4 @@
-import {createHash} from "node:crypto";
+import {hash} from "node:crypto";
 import type {SteeringState} from "./task-steering.js";
 
 export type ScheduleRepeat="once"|"hours"|"daily"|"weekdays"|"weekly";
@@ -12,7 +12,7 @@ type ScheduleBinding={browserContext:string;browserInstanceId:string;tabId:numbe
 const VALID_DATE=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u;
 const isTime=(value:unknown):value is string=>typeof value==="string"&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 const scheduleError=(message:string)=>new Error(message);
-const digest=(value:string)=>createHash("sha256").update(value).digest("hex");
+const digest=(value:string)=>hash("sha256",value,"hex");
 const day=86400000;
 const hour=3600000;
 const lastWall=Date.UTC(2100,0,1);

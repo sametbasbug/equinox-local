@@ -1,5 +1,5 @@
 import { execFile as execFileCallback } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 
 import { EQUINOX_LOCAL_NODE_VERSION, NODE_DISTRIBUTIONS } from "../../src/equinox-local-runtime-versions.js";
 
+import { writeVerifiedArchive } from "../lib/package-io.mjs";
 import { withSourceRuntimeLock } from "./source-runtime-retention.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -77,22 +78,10 @@ export async function syncSourceNodeRuntime({ homeDir = os.homedir() }: { homeDi
           redirect: "error", signal: AbortSignal.timeout(120_000), headers: { accept: "application/gzip, application/octet-stream" },
         });
         if (!response.ok || !response.body) throw new Error("Pinned Source Node download failed.");
-        const handle = await fs.open(archive, "wx", 0o600);
-        const hash = createHash("sha256");
-        let size = 0;
-        try {
-          for await (const chunk of response.body) {
-            const bytes = Buffer.from(chunk);
-            size += bytes.length;
-            if (size > distribution.bytes) throw new Error("Pinned Source Node archive size exceeded its verified limit.");
-            hash.update(bytes);
-            await handle.writeFile(bytes);
-          }
-          await handle.sync();
-        } finally { await handle.close(); }
-        if (size !== distribution.bytes || hash.digest("hex") !== distribution.sha256) {
-          throw new Error("Pinned Source Node archive SHA-256 or size mismatch.");
-        }
+        await writeVerifiedArchive(response.body, archive, {
+          expectedSha256: distribution.sha256, maximumBytes: distribution.bytes,
+          expectedBytes: distribution.bytes, label: "Pinned Source Node archive",
+        });
         await execFile("/usr/bin/tar", ["-xzf", archive, "-C", stage], { timeout: 90_000, maxBuffer: 1024 * 1024 });
         const extracted = path.join(stage, distribution.filename.replace(/\.tar\.gz$/u, ""));
         await verifyNodeBinary(extracted);

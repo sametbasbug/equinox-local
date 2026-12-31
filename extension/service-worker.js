@@ -1328,6 +1328,23 @@ async function chatGptContinuationState(tabId) {
         ...state,
     };
 }
+// These are independent top-frame read-only observations. A bounded wave
+// avoids serial Chrome IPC latency without flooding the MV3 worker. Keep the
+// input order and inspect every result before electing a unique target.
+async function readConversationTabStates(tabs) {
+    const states = [];
+    const concurrency = 8;
+    for (let offset = 0; offset < tabs.length; offset += concurrency) {
+        const observations = await Promise.allSettled(tabs.slice(offset, offset + concurrency)
+            .map(tab => chatGptContinuationState(tab.tabId)));
+        for (const observation of observations) {
+            if (observation.status === "fulfilled")
+                states.push(observation.value);
+            // A disappearing/restricted tab or missing observer is not eligible.
+        }
+    }
+    return states;
+}
 async function resolveAutoContinueTarget() {
     await ensureAutoContinueTargetLoaded();
     const selectedTarget = autoContinueTarget;
@@ -1359,15 +1376,9 @@ async function resolveAutoContinueTarget() {
     }
     const tabs = await listChatGptConversationTabs();
     const generating = [];
-    for (const tab of tabs) {
-        try {
-            const state = await chatGptContinuationState(tab.tabId);
-            if (state.generationActive && state.assistantTurnKey)
-                generating.push(state);
-        }
-        catch {
-            // A disappearing or restricted tab is not an eligible task target.
-        }
+    for (const state of await readConversationTabStates(tabs)) {
+        if (state.generationActive && state.assistantTurnKey)
+            generating.push(state);
     }
     if (generating.length === 1) {
         return { autoContinueVersion: AUTO_CONTINUE_VERSION, mode: "task-tab", status: "ready", target: generating[0] };
@@ -1417,19 +1428,13 @@ async function resolveTurnBudgetTarget() {
     const tabs = await listChatGptConversationTabs();
     const generating = [];
     let composing = false;
-    for (const tab of tabs) {
-        try {
-            const state = await chatGptContinuationState(tab.tabId);
-            if (state.generationActive && (state.userEpoch || state.assistantTurnKey))
-                generating.push(state);
-            // A draft can temporarily change ChatGPT's stop/send-button markup.
-            // It is not evidence that an already observed assistant turn ended.
-            if (state.composerReady && !state.composerEmpty)
-                composing = true;
-        }
-        catch {
-            // A disappearing/restricted tab or missing observer is not an eligible active turn.
-        }
+    for (const state of await readConversationTabStates(tabs)) {
+        if (state.generationActive && (state.userEpoch || state.assistantTurnKey))
+            generating.push(state);
+        // A draft can temporarily change ChatGPT's stop/send-button markup.
+        // It is not evidence that an already observed assistant turn ended.
+        if (state.composerReady && !state.composerEmpty)
+            composing = true;
     }
     if (generating.length === 1) {
         return { status: "ready", target: generating[0] };
@@ -3493,7 +3498,7 @@ function checkedCdpCommandResult(method, value) {
         }
     }
     else if (method === "Page.getLayoutMetrics") {
-        for (const field of ["cssLayoutViewport", "layoutViewport", "cssContentSize", "contentSize"]) {
+        for (const field of ["cssLayoutViewport", "cssContentSize"]) {
             if (response[field] == null)
                 continue;
             const rect = cdpObject(response[field]);
@@ -4277,7 +4282,8 @@ function checkedCdpFunctionName(response) {
 }
 function checkedCdpViewportMetrics(response) {
     const payload = cdpObject(response);
-    const viewport = cdpObject(payload?.cssLayoutViewport) || cdpObject(payload?.layoutViewport);
+    // Device-pixel legacy metrics must not be interpreted as CSS coordinates.
+    const viewport = cdpObject(payload?.cssLayoutViewport);
     const x = Number(viewport?.pageX ?? 0);
     const y = Number(viewport?.pageY ?? 0);
     const width = Number(viewport?.clientWidth ?? viewport?.width ?? 0);
@@ -5452,6 +5458,11 @@ async function browserPdfData({ tabId } = {}) {
         for (const chunk of chunks) {
           bytes.set(chunk, writeOffset);
           writeOffset += chunk.byteLength;
+        }
+        // Chrome 140+ can encode bytes directly, avoiding a large intermediate
+        // binary string. Keep the existing path for Chrome 125–139.
+        if (typeof bytes.toBase64 === 'function') {
+          return { byteLength: bytes.byteLength, blockCount: requests, data: bytes.toBase64() };
         }
         let binary = '';
         const encodeChunkSize = 0x8000;
@@ -6784,8 +6795,8 @@ async function browserScreenshot({ tabId, fullPage = false, pixelDensity = "css-
         throw new Error(`Unsupported screenshot pixel density: ${String(pixelDensity)}`);
     }
     const captureScale = pixelDensity === "device" ? 1 : 1 / devicePixelRatio;
-    const viewport = metrics?.cssLayoutViewport || metrics?.layoutViewport;
-    const content = metrics?.cssContentSize || metrics?.contentSize;
+    const viewport = metrics?.cssLayoutViewport;
+    const content = metrics?.cssContentSize;
     const rootViewport = checkedCdpViewportMetrics(metrics);
     let sourceKind = fullPage ? "full_page" : "viewport";
     let sourceRef = null;
@@ -8558,7 +8569,7 @@ async function browserDrag({ tabId, sourceRef, targetRef, mode = "pointer", step
     const moved = await moveAgentCursorToRef(tab.id, sourceRefValue, { pulse: true, agentName });
     const targetPointInfo = await refPoint(tab.id, targetRefValue);
     const metrics = await send(tab.id, "Page.getLayoutMetrics");
-    const rawViewport = metrics?.cssLayoutViewport || metrics?.layoutViewport;
+    const rawViewport = metrics?.cssLayoutViewport;
     const viewport = rawViewport
         ? {
             x: 0,
@@ -8890,7 +8901,7 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
         await send(tab.id, "Page.bringToFront");
     }
     const amount = Math.max(1, Math.min(Math.abs(Number(pixels) || 600), 20_000));
-    let point = { x: 500, y: 400 };
+    let point;
     let sessionId = null;
     if (ref) {
         const moved = await moveAgentCursorToRef(tab.id, ref, { agentName, ...(beforeDispatch ? { beforeDispatch } : {}) });
@@ -8901,12 +8912,12 @@ async function browserScroll({ tabId, direction = "down", pixels = 600, ref, age
     }
     else {
         const metrics = await send(tab.id, "Page.getLayoutMetrics");
-        const viewport = metrics?.cssLayoutViewport || metrics?.layoutViewport;
+        const viewport = metrics?.cssLayoutViewport;
         if (viewport && typeof viewport.clientWidth === "number" && typeof viewport.clientHeight === "number" &&
             Number.isFinite(viewport.clientWidth) && Number.isFinite(viewport.clientHeight) && viewport.clientWidth > 0 && viewport.clientHeight > 0)
             point = { x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 };
-        else if (beforeDispatch)
-            throw new Error("Exact viewport geometry unavailable.");
+        else
+            throw new Error("Exact CSS viewport geometry unavailable.");
         await showAgentCursor(tab.id, point, null, { agentName, ...(beforeDispatch ? { beforeDispatch } : {}) });
         if (beforeDispatch)
             await beforeDispatch("mouse_move");
@@ -11599,6 +11610,26 @@ function scheduleReconnect() {
     workerAlarms().create(NATIVE_RECONNECT_ALARM, { when: Date.now() + Math.max(1_000, reconnectDelayMs) });
     reconnectDelayMs = Math.min(reconnectDelayMs * 2, 10_000);
 }
+// Chrome 140+ decodes into typed bytes natively. Keep atob for the existing
+// Chrome 125–139 compatibility floor; both paths retain exact byte counts.
+function copyNativeFragment(data, target, offset, expected) {
+    const bytesConstructor = Uint8Array;
+    if (typeof bytesConstructor.fromBase64 === "function") {
+        // Decode all input, not just enough to fill the destination: a truncated
+        // or malformed fragment must never be accepted as a valid transfer.
+        const part = bytesConstructor.fromBase64(data);
+        if (part.byteLength !== expected)
+            throw new Error("Native fragment size mismatch.");
+        target.set(part, offset);
+    }
+    else {
+        const binary = atob(data);
+        if (binary.length !== expected)
+            throw new Error("Native fragment size mismatch.");
+        for (let index = 0; index < binary.length; index++)
+            target[offset + index] = binary.charCodeAt(index);
+    }
+}
 function connectNativeHost() {
     if (nativePort)
         return;
@@ -11652,12 +11683,9 @@ function connectNativeHost() {
                 }
                 if (incoming.transfer !== transfer || incoming.total !== total || incoming.bytes !== bytes || incoming.next !== index)
                     throw new Error("Native fragment identity changed.");
-                const binary = atob(data);
-                if (binary.length !== Math.min(size, bytes - incoming.offset))
-                    throw new Error("Native fragment size mismatch.");
-                for (let i = 0; i < binary.length; i++)
-                    incoming.buffer[incoming.offset + i] = binary.charCodeAt(i);
-                incoming.offset += binary.length;
+                const expected = Math.min(size, bytes - incoming.offset);
+                copyNativeFragment(data, incoming.buffer, incoming.offset, expected);
+                incoming.offset += expected;
                 incoming.next++;
                 if (incoming.next < incoming.total)
                     return;

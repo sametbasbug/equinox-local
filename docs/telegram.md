@@ -39,6 +39,12 @@ These behaviors depend on a connected [Equinox Browser](browser.md) and the corr
 
 Successful sends verify the Telegram acknowledgement belongs to the paired private chat and include its message ID in the explicit `detail:"receipt"` view (the model-facing default). Machine CLI/internal calls retain their legacy text response by default. For lengthy messages, each acknowledged chunk is tracked separately. If delivery becomes uncertain, the receipt reports confirmed message IDs, the uncertain chunk number and the number of unattempted chunks; it does not retry the uncertain chunk or send the remaining chunks. A file with an unconfirmed acknowledgement is likewise marked uncertain. Verify before deciding whether another send is appropriate.
 
+## Inbound delivery
+
+The paired runtime uses one outbound Bot API long poll at a time (20-second server wait, bounded client timeout). Incoming updates are committed to the private queue before the next offset is sent. The waiting network request does not hold the task-state writer, so typing indicators, task-card synchronization and confirmed chat responses continue on their own cadence. Pairing, account changes and shutdown cancel and settle the owned poll before any other consumer or credential change proceeds. No webhook, public listener or additional Telegram account is needed.
+
+To change the bot token or Telegram user, disconnect the existing account first. Reconfiguring the same identity preserves its existing inbox and task state. Disabling remote control waits for the active command writer to settle and discards locally pending updates; returning from the toggle does not interrupt a command already executed.
+
 ## Privacy & troubleshooting
 
 - The Telegram bot token, pairing identity and inbound queue remain in **local private application state**. They are not repository configuration.

@@ -1168,13 +1168,14 @@ function createWindow() {
         void openExternal(url).catch(() => { });
         return { action: "deny" };
     });
-    contents.on("will-navigate", (event, url) => {
+    contents.on("will-navigate", (event) => {
+        const { url } = event;
         if (isControlDocument(url))
             return;
         event.preventDefault();
         void openExternal(url).catch(() => { });
     });
-    contents.on("will-redirect", (event, url) => { if (!isControlDocument(url))
+    contents.on("will-redirect", (event) => { if (!isControlDocument(event.url))
         event.preventDefault(); });
     contents.on("will-frame-navigate", (event) => {
         if (!event.isMainFrame || !isControlDocument(event.url))

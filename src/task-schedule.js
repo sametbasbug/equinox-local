@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 const VALID_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u;
 const isTime = (value) => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 const scheduleError = (message) => new Error(message);
-const digest = (value) => createHash("sha256").update(value).digest("hex");
+const digest = (value) => hash("sha256", value, "hex");
 const day = 86400000;
 const hour = 3600000;
 const lastWall = Date.UTC(2100, 0, 1);

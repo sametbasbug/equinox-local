@@ -481,6 +481,8 @@ async function callTelegramJson({
   method,
   body = {},
   fetchImpl = globalThis.fetch,
+  signal,
+  longPollSeconds = 0,
 }:TelegramRuntimeOptions={}) {
   const token = validateBotToken(botToken);
   if (typeof method !== "string" || !/^[A-Za-z][A-Za-z0-9]+$/u.test(method)) {
@@ -488,7 +490,7 @@ async function callTelegramJson({
   }
   if (typeof fetchImpl !== "function") throw new Error("Telegram HTTP client is unavailable.");
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS + longPollSeconds * 1000);
   timer.unref?.();
   try {
     let response;
@@ -498,7 +500,7 @@ async function callTelegramJson({
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
         redirect: "error",
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       });
     } catch {
       throw new Error("Telegram API connection failed.");
@@ -669,11 +671,13 @@ export async function getTelegramPairingStatus(options = {}) {
 export async function startTelegramPairing({
   botToken,
   pairingPath = defaultTelegramPairingPath(),
+  credentialPath = defaultTelegramCredentialPath(),
   fsImpl = fs,
   fetchImpl = globalThis.fetch,
   now = () => Date.now(),
 }:TelegramRuntimeOptions={}) {
   const token = validateBotToken(botToken);
+  if(await readTelegramCredentials({credentialPath,fsImpl})) throw new Error("Disconnect the existing Telegram account before pairing another account.");
   const bot = await callTelegramJson({ botToken: token, method: "getMe", fetchImpl });
   if (!bot || bot.is_bot !== true) throw new Error("Telegram token does not belong to a bot.");
   const backlog = await callTelegramJson({
@@ -742,6 +746,8 @@ export async function confirmTelegramPairing({
   pairingPath = defaultTelegramPairingPath(),
   credentialPath = defaultTelegramCredentialPath(),
   inboxPath = defaultTelegramInboxPath(),
+  taskStatePath = null,
+  prepareConnection = async()=>{},
   fsImpl = fs,
   fetchImpl = globalThis.fetch,
   now = () => Date.now(),
@@ -749,9 +755,12 @@ export async function confirmTelegramPairing({
   const state = await readTelegramPairingState({ pairingPath, fsImpl, now });
   if (!state?.candidate) throw new Error("No Telegram pairing candidate is waiting for confirmation.");
   const credential = { botToken: state.botToken, telegramUserId: state.candidate.telegramUserId };
+  if(await readTelegramCredentials({credentialPath,fsImpl})) throw new Error("Disconnect the existing Telegram account before confirming a new pairing.");
+  await clearUnboundTelegramState({credentialPath,inboxPath,taskStatePath,fsImpl});
+  await prepareConnection();
   await sendTelegramChunk({ ...credential, text: "Equinox Local is paired. ✅", fetchImpl });
-  await writePrivateJson(credentialPath, { version: 2, ...credential }, { fsImpl });
   await persistTelegramInboxState(inboxPath, defaultInboxState(state.nextUpdateId), { fsImpl });
+  await writePrivateJson(credentialPath, { version: 2, ...credential }, { fsImpl });
   await removePrivateStateFile(pairingPath, { fsImpl, label: "Telegram pairing state" });
   return telegramStatusFromCredential(credential);
 }
@@ -811,54 +820,75 @@ export async function pollTelegramInboundOnce({
   fsImpl = fs,
   fetchImpl = globalThis.fetch,
   now = () => Date.now(),
+  signal,
+  waitSeconds = 0,
+  commit = async (operation:()=>Promise<unknown>) => operation(),
 }:TelegramRuntimeOptions={}) {
+  if (!Number.isInteger(waitSeconds) || waitSeconds < 0 || waitSeconds > 25) throw new Error("Telegram poll wait is invalid.");
+  signal?.throwIfAborted();
   const credential = await readTelegramCredentials({ credentialPath, fsImpl });
   if (!credential) return Object.freeze({ configured: false, received: 0, pendingCount: 0 });
-  const inbox = await readTelegramInboxState({ inboxPath, fsImpl });
-  const available = MAX_INBOX_MESSAGES - inbox.pending.length;
+  const before = await readTelegramInboxState({ inboxPath, fsImpl });
+  const available = MAX_INBOX_MESSAGES - before.pending.length;
   // Do not acknowledge updates that cannot be durably queued.
-  if (available <= 0) return Object.freeze({ configured: true, received: 0, pendingCount: inbox.pending.length, nextUpdateId: inbox.nextUpdateId });
+  if (available <= 0) return Object.freeze({ configured: true, received: 0, pendingCount: before.pending.length, nextUpdateId: before.nextUpdateId });
   const updates = await callTelegramJson({
-    botToken: credential.botToken, method: "getUpdates", fetchImpl,
-    body: { offset: inbox.nextUpdateId, limit: Math.min(MAX_UPDATE_BATCH, available), timeout: 0, allowed_updates: ["message", "callback_query"] },
+    botToken: credential.botToken, method: "getUpdates", fetchImpl, signal, longPollSeconds: waitSeconds,
+    body: { offset: before.nextUpdateId, limit: Math.min(MAX_UPDATE_BATCH, available), timeout: waitSeconds, allowed_updates: ["message", "callback_query"] },
   });
-  inbox.nextUpdateId = maxNextUpdateId(updates, inbox.nextUpdateId);
-  let received = 0;
-  for (const update of Array.isArray(updates) ? updates : []) {
-    let item = null;
-    const message = update?.message;
-    if (message?.chat?.type === "private" && String(message.chat?.id ?? "") === credential.telegramUserId && String(message.from?.id ?? "") === credential.telegramUserId) {
-      const inboundAttachment = normalizeTelegramInboundAttachment(message);
-      const text = boundedInboundText(message.text) || boundedInboundText(message.caption) || inboundAttachment.notice;
-      if (text || inboundAttachment.attachment) item = {
-        updateId: update.update_id,
-        kind: "message",
-        messageId: message.message_id ?? null,
-        replyToMessageId: Number.isInteger(message.reply_to_message?.message_id) ? message.reply_to_message.message_id : null,
-        text: text || null,
-        attachment: inboundAttachment.attachment,
-        receivedAt: new Date(now()).toISOString(),
-      };
+  // The network wait must not own the inbox writer. Re-read committed
+  // state within the caller's serialization boundary: acknowledgements may
+  // have removed pending entries while the request was outstanding.
+  return commit(async () => {
+    signal?.throwIfAborted();
+    const currentCredential = await readTelegramCredentials({ credentialPath, fsImpl });
+    const inbox = await readTelegramInboxState({ inboxPath, fsImpl });
+    if (!currentCredential || currentCredential.botToken !== credential.botToken ||
+        currentCredential.telegramUserId !== credential.telegramUserId ||
+        inbox.nextUpdateId !== before.nextUpdateId) {
+      return Object.freeze({ configured: Boolean(currentCredential), received: 0, pendingCount: inbox.pending.length, superseded: true });
     }
-    const callback = update?.callback_query;
-    if (
-      !item &&
-      callback &&
-      String(callback.from?.id ?? "") === credential.telegramUserId &&
-      callback.message?.chat?.type === "private" &&
-      String(callback.message?.chat?.id ?? "") === credential.telegramUserId
-    ) {
-      const data = boundedInboundText(callback.data);
-      if (data) item = { updateId: update.update_id, kind: "callback", callbackQueryId: sanitizeTelegramLabel(callback.id, 160), messageId: callback.message?.message_id ?? null, data, receivedAt: new Date(now()).toISOString() };
+    signal?.throwIfAborted();
+    inbox.nextUpdateId = maxNextUpdateId(updates, inbox.nextUpdateId);
+    let received = 0;
+    for (const update of Array.isArray(updates) ? updates : []) {
+      let item = null;
+      const message = update?.message;
+      if (message?.chat?.type === "private" && String(message.chat?.id ?? "") === credential.telegramUserId && String(message.from?.id ?? "") === credential.telegramUserId) {
+        const inboundAttachment = normalizeTelegramInboundAttachment(message);
+        const text = boundedInboundText(message.text) || boundedInboundText(message.caption) || inboundAttachment.notice;
+        if (text || inboundAttachment.attachment) item = {
+          updateId: update.update_id,
+          kind: "message",
+          messageId: message.message_id ?? null,
+          replyToMessageId: Number.isInteger(message.reply_to_message?.message_id) ? message.reply_to_message.message_id : null,
+          text: text || null,
+          attachment: inboundAttachment.attachment,
+          receivedAt: new Date(now()).toISOString(),
+        };
+      }
+      const callback = update?.callback_query;
+      if (
+        !item &&
+        callback &&
+        String(callback.from?.id ?? "") === credential.telegramUserId &&
+        callback.message?.chat?.type === "private" &&
+        String(callback.message?.chat?.id ?? "") === credential.telegramUserId
+      ) {
+        const data = boundedInboundText(callback.data);
+        if (data) item = { updateId: update.update_id, kind: "callback", callbackQueryId: sanitizeTelegramLabel(callback.id, 160), messageId: callback.message?.message_id ?? null, data, receivedAt: new Date(now()).toISOString() };
+      }
+      if (item && !inbox.pending.some((existing) => existing?.updateId === item.updateId)) {
+        inbox.pending.push(item as TelegramInboxItem);
+        received += 1;
+      }
     }
-    if (item && !inbox.pending.some((existing) => existing?.updateId === item.updateId)) {
-      inbox.pending.push(item as TelegramInboxItem);
-      received += 1;
+    if (inbox.pending.length > MAX_INBOX_MESSAGES) throw new Error("Telegram returned more updates than requested.");
+    if (received || inbox.nextUpdateId !== before.nextUpdateId) {
+      await persistTelegramInboxState(inboxPath, inbox, { fsImpl });
     }
-  }
-  if (inbox.pending.length > MAX_INBOX_MESSAGES) throw new Error("Telegram returned more updates than requested.");
-  await persistTelegramInboxState(inboxPath, inbox, { fsImpl });
-  return Object.freeze({ configured: true, received, pendingCount: inbox.pending.length, nextUpdateId: inbox.nextUpdateId });
+    return Object.freeze({ configured: true, received, pendingCount: inbox.pending.length, nextUpdateId: inbox.nextUpdateId });
+  });
 }
 
 function normalizeTelegramDownloadPath(value:unknown):string {
@@ -1412,10 +1442,21 @@ export async function configureTelegramIntegration({
   botToken,
   telegramUserId,
   credentialPath = defaultTelegramCredentialPath(),
+  pairingPath = path.join(path.dirname(credentialPath),"telegram-pairing.json"),
+  inboxPath = path.join(path.dirname(credentialPath),"telegram-inbox.json"),
+  taskStatePath = null,
+  prepareConnection = async()=>{},
   fsImpl = fs,
   fetchImpl = globalThis.fetch,
 }:TelegramRuntimeOptions={}) {
   const credential = validateTelegramConnectionInput({ botToken, telegramUserId });
+  const existing=await readTelegramCredentials({credentialPath,fsImpl});
+  if(existing&&(existing.botToken!==credential.botToken||existing.telegramUserId!==credential.telegramUserId)) throw new Error("Disconnect the existing Telegram account before changing its bot token or user ID.");
+  if(!existing){
+    await clearUnboundTelegramState({credentialPath,inboxPath,taskStatePath,fsImpl});
+    await removePrivateStateFile(pairingPath,{fsImpl,label:"Telegram pairing state"});
+    await prepareConnection();
+  }
   await sendTelegramChunk({
     ...credential,
     text: "Equinox Local is connected. ✅",
@@ -1433,6 +1474,17 @@ export async function testTelegramIntegration(options = {}) {
   });
 }
 
+function resolveTelegramTaskStatePath(credentialPath:string,taskStatePath:string|null) {
+  return taskStatePath || (credentialPath === defaultTelegramCredentialPath() ? defaultTelegramTaskStatePath() : path.join(path.dirname(credentialPath),"telegram-task-state.json"));
+}
+
+async function clearUnboundTelegramState({credentialPath,inboxPath,taskStatePath=null,fsImpl=fs}:TelegramRuntimeOptions){
+  // No active credential exists. Remove stale identity-owned state before
+  // writing a new credential, including leftovers from interrupted disconnects.
+  await removePrivateStateFile(inboxPath,{fsImpl,label:"Telegram inbox state"});
+  await removePrivateStateFile(resolveTelegramTaskStatePath(credentialPath,taskStatePath),{fsImpl,label:"Telegram task state"});
+}
+
 export async function disconnectTelegramIntegration({
   credentialPath = defaultTelegramCredentialPath(),
   pairingPath = defaultTelegramPairingPath(),
@@ -1440,11 +1492,7 @@ export async function disconnectTelegramIntegration({
   taskStatePath = null,
   fsImpl = fs,
 }:TelegramRuntimeOptions={}) {
-  const resolvedTaskStatePath = taskStatePath || (
-    credentialPath === defaultTelegramCredentialPath()
-      ? defaultTelegramTaskStatePath()
-      : path.join(path.dirname(credentialPath), "telegram-task-state.json")
-  );
+  const resolvedTaskStatePath = resolveTelegramTaskStatePath(credentialPath,taskStatePath);
   const privateFiles = [
     [credentialPath, "Telegram credential file"],
     [pairingPath, "Telegram pairing state"],
@@ -1457,7 +1505,9 @@ export async function disconnectTelegramIntegration({
       await assertPrivateFileSecurity(filePath, { fsImpl, label, allowMissing: true });
     }
   }
-  await Promise.all(privateFiles.map(([filePath]) => fsImpl.rm(filePath, { force: true })));
+  // Revoke credentials first. A failure later cannot expose old pending
+  // updates to a new identity: first-time configure also clears leftovers.
+  for(const [filePath,label] of privateFiles) await removePrivateStateFile(filePath,{fsImpl,label});
   return Object.freeze({ disconnected: true });
 }
 

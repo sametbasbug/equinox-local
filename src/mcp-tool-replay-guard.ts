@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, hash } from "node:crypto";
 import { providerRequestIdFromExtra } from "./native-request-correlation.js";
 
 type ReplaySignal = Readonly<{aborted?:boolean}>;
@@ -76,7 +76,7 @@ function deliveryHeaderEvidence(extra:ReplayExtra|null|undefined,providerId:stri
   const header=extra?.requestInfo?.headers?.["x-request-id"];
   if(!providerId||typeof header!=="string"||header.length>256||!/^[\x21-\x7e]+$/u.test(header))
     return {kind:"missing",digest:null};
-  return {kind:header===providerId?"prefix":"suffix",digest:createHash("sha256").update(header).digest("hex")};
+  return {kind:header===providerId?"prefix":"suffix",digest:hash("sha256",header,"hex")};
 }
 
 export class McpInvocationKeyConflict extends Error {
