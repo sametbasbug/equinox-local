@@ -332,7 +332,7 @@ function pageSettings(input:PageInput):PageResult {
     const outer=controls.filter(node=>node.matches(controlSelector)?!semantic.some(other=>other!==node&&other.contains(node)):!semantic.some(other=>other.contains(node)||node.contains(other))&&!controls.some(other=>other!==node&&other.contains(node)));
     return{outer,raw:controls.length};
   };
-  if(!popup&&input.mode==="section"){
+  if(!popup&&input.mode==="section"&&category!=="Keyboard"){
     const candidateScopes:Array<{node:HTMLElement;depth:number;shared:boolean;known:number;labels:number;raw:number}>=[];
     for(let node=heading.parentElement,depth=1;node&&node!==document.body&&depth<=16;node=node.parentElement,depth++){
       if(!outsideNav(node))break;
@@ -363,6 +363,46 @@ function pageSettings(input:PageInput):PageResult {
     const best=shared&&shared.known>(bestIsolated?.known??0)?shared:bestIsolated??shared;
     if(best){region=best.node;scopeDepth=best.depth;scopeShared=best.shared;scopeLabels=best.labels;scopeRaw=best.raw;}
   }
+  // The actual Keyboard route contains dozens of exact shortcut rows.
+  // Read that bounded catalogue directly rather than repeatedly scanning
+  // every Edit/Create/Clear control as a generic settings candidate.
+  const keyboardCatalogue=()=>{
+    const stats={rows:0,owned:0,named:0,keys:0,unassigned:0,ambiguous:0};
+    const items:Array<{name:string;detail?:string}>=[];
+    const result=()=>({items,detail:`keyboard-catalog: rows=${stats.rows}; owned=${stats.owned}; named=${stats.named}; keys=${stats.keys}; unassigned=${stats.unassigned}; ambiguous=${stats.ambiguous}`});
+    if(category!=="Keyboard"||popup||route!=="https://chatgpt.com/settings/keyboard-shortcuts"||!navRoot||!visible(heading)||!["Keyboard","Klavye"].includes(display(heading)))return result();
+    const candidates=shown(document,'[id^="keyboard-shortcut-"]').filter((n):n is HTMLElement=>n instanceof HTMLElement&&outsideNav(n)&&/^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/u.test(n.id));
+    stats.rows=Math.min(candidates.length,99);
+    if(!candidates.length||candidates.length>75||new Set(candidates.map(n=>n.id)).size!==candidates.length||candidates.some(node=>candidates.some(other=>node!==other&&node.contains(other)))){stats.ambiguous=1;return result();}
+    let owner:HTMLElement|null=null;
+    for(let node=heading.parentElement,depth=0;node&&node!==document.body&&depth<16&&outsideNav(node);node=node.parentElement,depth++){
+      const heads=shown(node,'h1,[role="heading"][aria-level="1"]').filter(outsideNav);
+      if(heads.length!==1||heads[0]!==heading)break;
+      if(candidates.every(row=>node.contains(row))){owner=node;break;}
+      if(node.contains(navRoot))break;
+    }
+    if(!owner)return result();
+    stats.owned=candidates.length;
+    const proposed:Array<{name:string;detail?:string}>=[];
+    for(const row of candidates){
+      const heads=shown(row,'h3,[role="heading"][aria-level="3"]').filter(outsideNav);
+      if(heads.length!==1){stats.ambiguous++;continue;}
+      const name=display(heads[0]!);
+      if(!name||!safeOption(name))continue;
+      const keyNodes=shown(row,"kbd").filter(outsideNav);
+      if(keyNodes.length>12){stats.ambiguous++;continue;}
+      const keys=keyNodes.map(node=>bounded(display(node),32));
+      if(keys.some(key=>!key||!safeOption(key))){stats.ambiguous++;continue;}
+      if(keys.length){stats.keys++;proposed.push({name,detail:keys.join(" + ")});}
+      else{
+        const create=shown(row,'button,[role="button"]').filter(node=>["Create","Create shortcut","Oluştur","Kısayol oluştur"].includes(label(node)));
+        if(create.length===1){stats.unassigned++;proposed.push({name,detail:"Not assigned"});}
+        else proposed.push({name});
+      }
+    }
+    for(const item of proposed){if(proposed.filter(other=>equal(item.name,other.name)).length!==1){stats.ambiguous++;continue;}items.push(item);}
+    stats.named=items.length;return result();
+  };
   // Never read a value while discovering this editor. Only explicitly
   // associated visible fields in the exact Personalization section qualify.
   const canonicalSettingsAction=(value:string)=>{try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}};
@@ -1193,6 +1233,11 @@ function pageSettings(input:PageInput):PageResult {
       const editor=textEvidence();
       if(editor&&disabled(editor.save))rows.push({node:editor.field,action:"edit-text",item:{id:"custom-instructions",label:"Custom Instructions",kind:"dialog",control:"text"}});
       else {partial=true;const structure=textStructureDiagnostic();if(structure.evidence)rows.push({node:null,action:"unavailable",item:{id:"custom-instructions",label:"Custom Instructions",detail:`Explicit text field and Save ownership not verified (${textDiagnostic}${structure.detail})`,kind:"dialog",control:"text",disabled:true}});}
+    }
+    if(category==="Keyboard"){
+      partial=true;const keyboard=keyboardCatalogue();
+      for(const [index,item] of keyboard.items.entries())rows.push({node:null,action:"unavailable",item:{id:`keyboard-catalog:${index}`,label:item.name,...(item.detail?{detail:item.detail}:{}),disabled:true,kind:"dialog"}});
+      rows.push({node:null,action:"unavailable",item:{id:"keyboard-catalog-diagnostic",label:keyboard.items.length?"Keyboard shortcuts are read-only":"Keyboard shortcuts unavailable",detail:keyboard.detail,disabled:true,kind:"dialog"}});
     }
     if(category==="Plugins"){
       partial=true;const catalog=pluginCatalogEvidence();
