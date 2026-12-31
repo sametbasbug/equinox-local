@@ -22,7 +22,7 @@ type AssistantProviderSnapshot = {
   working:boolean;canSend:boolean;canStop:boolean;returnReady?:boolean;
   messages:Array<{id:string;role:"user"|"assistant";text:string;complex:boolean;blocks?:AssistantProviderBlock[];turnId?:string;projectionReason?:string;providerControls?:boolean}>;
   conversations:Array<{id:string;title:string;active:boolean;group?:string}>;
-  user?:{name:string;avatar:string|null};userName?:string;userAvatar?:string|null;modelLabel?:string;effortLabel?:string;activity?:AssistantProviderActivity[];reason?:string;
+  user?:{name:string;avatar:string|null};userName?:string;userAvatar?:string|null;modelLabel?:string;effortLabel?:string;activity?:AssistantProviderActivity[];reason?:string;eligibilityReason?:string;
 };
 type AssistantProviderAction = {kind:"send";token:string;text:string}|{kind:"stop";token:string}|{kind:"open";token:string;id:string};
 type AssistantProviderReceipt = {outcome:"confirmed"|"refused"|"uncertain";reason?:string};
@@ -620,6 +620,7 @@ let assistantProviderFeatureRequest:{tabId:string;route:string;kind:AssistantPro
 let assistantProviderFeatureSerial=0,assistantProviderFeatureInFlight=false;
 let assistantSelectedTab:string|null=null;
 let assistantProviderOpen=false,assistantProviderReason="";
+let assistantProviderDetail:{tabId:string;route:string;code:string}|null=null;
 let assistantInitialHydration:{tabId:string;until:number}|null=null;
 const assistantHydratedTabs=new Set<string>(),assistantHydrationDeadlines=new Map<string,number>();
 let assistantNativeAction:AssistantNativeAction|null=null;
@@ -887,7 +888,7 @@ function createAssistantMessageRow(role:"user"|"assistant"){
     if(!message||message.complex||!message.text)return;
     void window.equinoxShell?.copyText(message.text).then(ok=>{
       if(ok){copyAction.classList.add("is-copied");copyAction.title=localizeUiText("Copied");copyAction.setAttribute("aria-label",copyAction.title);
-        setTimeout(()=>{if(copyAction.isConnected){copyAction.classList.remove("is-copied");copyAction.title=localizeUiText("Copy message");copyAction.setAttribute("aria-label",copyAction.title);}},1400);}
+        setTimeout(()=>{if(copyAction.isConnected){copyAction.classList.remove("is-copied");copyAction.title=localizeUiText(assistantMessageEvidence.get(row)?.projectionReason?"Copy displayed text":"Copy message");copyAction.setAttribute("aria-label",copyAction.title);}},1400);}
     }).catch(()=>{});
   });
   const providerAction=document.createElement("button");providerAction.type="button";providerAction.className="assistant-native-message-action";providerAction.dataset.action="provider";
@@ -937,10 +938,10 @@ function renderAssistantMessages(snapshot:AssistantProviderSnapshot|undefined){
     if(name.textContent!==identity.name)name.textContent=identity.name;
     applyAssistantAvatar(avatar,identity,item.role==="user"?(user.known?"U":"person"):"E");
     copyAction.hidden=item.complex||!item.text;
-    if(!copyAction.classList.contains("is-copied")){copyAction.title=localizeUiText("Copy message");copyAction.setAttribute("aria-label",copyAction.title);}
+    if(!copyAction.classList.contains("is-copied")){copyAction.title=localizeUiText(item.projectionReason?"Copy displayed text":"Copy message");copyAction.setAttribute("aria-label",copyAction.title);}
     providerAction.title=localizeUiText("ChatGPT message actions");providerAction.setAttribute("aria-label",providerAction.title);
     providerAction.disabled=!!assistantNativeAction;
-    genuine.textContent=localizeUiText("Open ChatGPT controls");genuine.hidden=item.complex||!item.providerControls;genuine.disabled=!!assistantNativeAction;
+    genuine.textContent=localizeUiText(item.projectionReason?"View remaining content in ChatGPT":"Open ChatGPT controls");genuine.hidden=item.complex||!item.providerControls;genuine.disabled=!!assistantNativeAction;
     if(renderAssistantMessageBlocks(copy,item))changed=true;
     const matching=item.role==="assistant"&&item.turnId&&assistantTurnCount.get(item.turnId)===1&&firstUserTurnCount.get(item.turnId)===1?activity.filter(entry=>entry.turnId===item.turnId):[];
     if(renderAssistantActivity(row.querySelector<HTMLElement>('[data-placement="before"]')!,matching.filter(entry=>entry.placement==="before")))changed=true;
@@ -1057,6 +1058,8 @@ function renderAssistantPresentation(){
   let providerNote=localizeUiText(reason);
   if(draft)providerNote+=" "+localizeUiText("Your Assistant draft is saved separately; copy it into ChatGPT if needed.");
   $("assistant-provider-note").textContent=providerNote;
+  const detail=assistantProviderDetail;
+  $("assistant-provider-note").title=detail&&detail.tabId===assistantSelectedTab&&detail.route===snapshot?.route?detail.code:"";
   $("assistant-provider-copy-draft").hidden=!draft;
   $("assistant-provider-discard-draft").hidden=!draft||!!uncertain;
   $("assistant-provider-return").disabled=!assistantCanReturn(snapshot)||!!assistantNativeAction||!!uncertain||assistantReturnBusy||assistantReconcileBusy||assistantProviderFeatureInFlight||!!assistantProviderFeatureRequest;
@@ -1108,7 +1111,7 @@ function openAssistantProvider(reason="The genuine ChatGPT controls for this con
   saveAssistantDraft();
   const value=assistantPresentationSnapshot,serial=++assistantProviderFeatureSerial;
   assistantProviderFeatureRequest=kind&&value?.snapshot.route&&value.tabId===assistantSelectedTab?{tabId:value.tabId,route:value.snapshot.route,kind,expiresAt:Date.now()+12000,serial}:null;
-  assistantProviderOpen=true;assistantProviderReason=reason;
+  assistantProviderOpen=true;assistantProviderReason=reason;assistantProviderDetail=null;
   invalidateAssistantPresentation(true);
   syncEmbeddedChatLayout();
 }
@@ -1128,8 +1131,12 @@ function invalidateAssistantPresentation(keepDisplay=false){
   renderAssistantPresentation();
   scheduleAssistantPresentation(0);
 }
-function acceptAssistantPresentation(result:{tabId:string;snapshot:AssistantProviderSnapshot}){
+function acceptAssistantPresentation(result:{tabId:string;snapshot:AssistantProviderSnapshot},readinessOnly=false){
   assistantPresentationSnapshot=result;
+  const snap=result.snapshot,code=snap.eligibilityReason;
+  if(!readinessOnly){
+    assistantProviderDetail=snap.status==="provider"&&snap.route&&code&&/^[a-z0-9_-]{1,80}$/u.test(code)?{tabId:result.tabId,route:snap.route,code}:null;
+  }else if(assistantProviderDetail&&(assistantProviderDetail.tabId!==result.tabId||assistantProviderDetail.route!==snap.route))assistantProviderDetail=null;
   if(result.snapshot.route!==null&&result.tabId===assistantSelectedTab)setAssistantDraftKey(assistantDraftKey(result.tabId,result.snapshot.route));
   if(assistantReadySnapshot(result.snapshot)){
     assistantDisplaySnapshot=result;
@@ -1168,7 +1175,7 @@ function observeAssistantTabSelection(value:AssistantTabSnapshot){
   assistantProviderFeatureRequest=null;++assistantProviderFeatureSerial;assistantAwaitingRefresh="";
   if(assistantSelectedTab)assistantDraftPresence.delete(assistantSelectedTab);
   assistantProviderOpen=!!value.activeId&&assistantUncertain.has(value.activeId);
-  assistantProviderReason="";assistantNativeNotice="";assistantProviderDraftKey=null;
+  assistantProviderReason="";assistantProviderDetail=null;assistantNativeNotice="";assistantProviderDraftKey=null;
   $("assistant-native-search").value="";
   $("assistant-native-layout").classList.remove("is-sidebar-open");
   updateAssistantSidebarToggle();
@@ -1211,7 +1218,7 @@ async function pollAssistantPresentation(){
       assistantInitialHydration={tabId:result.tabId,until:Date.now()+1000};
     }
     assistantSelectedTab=result.tabId;
-    acceptAssistantPresentation(result);
+    acceptAssistantPresentation(result,assistantProviderOpen);
     const snap=result.snapshot;
     if(snap.reason==="action_uncertain"&&!assistantUncertain.has(result.tabId)){
       assistantUncertain.set(result.tabId,{tabId:result.tabId,key:null,kind:"unknown"});
@@ -1349,7 +1356,7 @@ async function returnAssistantProvider(){
     if(!value||value.tabId!==tabId||assistantSelectedTab!==tabId||epoch!==assistantPresentationEpoch||!assistantPresentationEligible())return;
     acceptAssistantPresentation(value);
     if(!assistantReadySnapshot(value.snapshot)){
-      assistantProviderReason="Finish or close the ChatGPT controls before returning.";
+      assistantProviderReason=value.snapshot.eligibilityReason&&value.snapshot.eligibilityReason.startsWith("provider-")?"Finish or close the ChatGPT controls before returning.":"Some conversation content is not available in the local view yet.";
       return;
     }
     assistantProviderOpen=false;assistantProviderReason="";assistantProviderFeatureRequest=null;
