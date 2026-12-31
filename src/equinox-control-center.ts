@@ -4941,8 +4941,8 @@ function closeTerminalDock(){
   $("terminal-dock-toggle").setAttribute("aria-expanded","false");syncEmbeddedChatLayout();
 }
 function toggleTerminalDock(){
-  if(window.matchMedia("(max-width:680px)").matches&&(!$("assistant-task-panel").hidden||!$("workspace-review-panel").hidden)){
-    closeAssistantTaskPanel();closeWorkspaceReview();
+  if(window.matchMedia("(max-width:680px)").matches&&(!$("assistant-task-panel").hidden||!$("workspace-review-panel").hidden||!$("assistant-draft-panel").hidden||!$("brain-review-panel").hidden)){
+    closeAssistantTaskPanel();closeWorkspaceReview();closeAssistantDraftPanel();closeBrainReview();
     if(!$("terminal-dock").hidden)return;
   }
   if(!$("terminal-dock").hidden){closeTerminalDock();return;}
@@ -5023,7 +5023,7 @@ function populateWorkspaceReviewProjects(){
 function toggleWorkspaceReview(){
   if(!$("workspace-review-panel").hidden){closeWorkspaceReview();return;}
   if($("workspace-review-toggle").hidden)return;
-  closeAssistantTaskPanel();closeBrainReview();
+  closeAssistantTaskPanel();closeBrainReview();closeAssistantDraftPanel();
   populateWorkspaceReviewProjects();resetWorkspaceReview();
   $("workspace-review-panel").hidden=false;$("workspace-review-toggle").setAttribute("aria-expanded","true");
   setText("workspace-review-status","Choose a project and refresh to inspect its changes.");
@@ -5120,7 +5120,7 @@ function closeAssistantTaskPanel(){
 function toggleAssistantTaskPanel(){
   if(!$("assistant-task-panel").hidden){closeAssistantTaskPanel();return;}
   if($("assistant-task-toggle").hidden)return;
-  closeWorkspaceReview();
+  closeWorkspaceReview();closeAssistantDraftPanel();closeBrainReview();
   $("assistant-task-panel").hidden=false;$("assistant-task-toggle").setAttribute("aria-expanded","true");
   syncEmbeddedChatLayout();void refreshAssistantTaskPanel();
 }
@@ -5249,14 +5249,14 @@ async function toggleAssistantDraftPanel(){
   if(!$("assistant-draft-panel").hidden){closeAssistantDraftPanel();return;}
   const bridge=window.equinoxShell;
   if($("assistant-draft-toggle").hidden||!bridge?.prepareAssistantDraft)return;
-  closeBrainReview();
+  closeBrainReview();closeWorkspaceReview();closeAssistantTaskPanel();
   $("assistant-draft-panel").hidden=false;
   $("assistant-draft-toggle").setAttribute("aria-expanded","true");
   const select=$("assistant-draft-project-select");
   select.replaceChildren(new Option(localizeUiText("No project"),""));
   for(const [id,project] of Object.entries((state.config?.projects??{}) as Record<string,UiRemoteData>))
     select.append(new Option(project.name+" ("+id+")",id));
-  $("assistant-draft-close").focus();
+  $("assistant-draft-close").focus();syncEmbeddedChatLayout();
   await loadAssistantDraftContext();
 }
 async function loadAssistantDraftContext(){
@@ -5360,10 +5360,9 @@ function invalidateBrainReview(){
   void window.equinoxShell?.cancelBrainReview().catch(()=>{});syncEmbeddedChatLayout();
 }
 function toggleBrainReview(){
-  closeWorkspaceReview();
   if(!$("brain-review-panel").hidden){closeBrainReview();return;}
   if($("brain-review-toggle").hidden)return;
-  closeAssistantDraftPanel();
+  closeAssistantDraftPanel();closeWorkspaceReview();closeAssistantTaskPanel();
   $("brain-review-panel").hidden=false;$("brain-review-toggle").setAttribute("aria-expanded","true");
   $("brain-review-query").focus();syncEmbeddedChatLayout();
 }
@@ -6931,6 +6930,24 @@ function bindEvents() {
     if(event.key!=="Escape"||!document.body.classList.contains("secondary-sidebar-open")||document.querySelector("dialog[open]"))return;
     event.preventDefault();closeCompactWorkspaceNavigation();$("local-sidebar-toggle").focus();
   };
+  const closeAssistantAccessoryOnEscape=(event:KeyboardEvent)=>{
+    if(event.key!=="Escape"||state.activeSection!=="chat"||document.querySelector("dialog[open]"))return;
+    const target=event.target;
+    if(!(target instanceof Element))return;
+    const accessories=[
+      ["assistant-draft-panel","assistant-draft-toggle",closeAssistantDraftPanel],
+      ["brain-review-panel","brain-review-toggle",closeBrainReview],
+      ["assistant-task-panel","assistant-task-toggle",closeAssistantTaskPanel],
+      ["workspace-review-panel","workspace-review-toggle",closeWorkspaceReview],
+      ["terminal-dock","terminal-dock-toggle",closeTerminalDock],
+    ] as const;
+    for(const [pane,toggle,close] of accessories){
+      if($(pane).hidden||!($(pane).contains(target)||$(toggle).contains(target)))continue;
+      event.preventDefault();close();$(toggle).focus();break;
+    }
+  };
+  document.addEventListener("keydown",closeAssistantAccessoryOnEscape);
+  window.addEventListener("pagehide",()=>document.removeEventListener("keydown",closeAssistantAccessoryOnEscape),{once:true});
   document.addEventListener("keydown",closeWorkspaceNavigationOnEscape);
   window.addEventListener("pagehide",()=>document.removeEventListener("keydown",closeWorkspaceNavigationOnEscape),{once:true});
   $("local-sidebar-toggle").addEventListener("click",()=>{

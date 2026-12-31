@@ -804,39 +804,6 @@
       </section>
 
       <section id="section-chat" class="page-section" aria-labelledby="section-title" hidden>
-        <section id="assistant-draft-panel" class="brain-review-panel assistant-draft-panel" aria-labelledby="assistant-draft-heading" hidden>
-          <header class="brain-review-heading">
-            <h3 id="assistant-draft-heading">Skills and project context</h3>
-            <button id="assistant-draft-close" class="button secondary compact" type="button">Close</button>
-          </header>
-          <label class="field"><span>Local project (optional)</span><select id="assistant-draft-project-select"></select></label>
-          <div id="assistant-draft-fields" class="assistant-draft-fields" hidden>
-            <div>
-              <label class="field"><span>Skill</span><select id="assistant-draft-skill" aria-describedby="assistant-draft-skill-detail"></select></label>
-              <p id="assistant-draft-skill-detail" class="panel-note assistant-draft-detail"></p>
-            </div>
-            <div>
-              <label class="assistant-draft-project-choice"><input id="assistant-draft-project" type="checkbox" aria-describedby="assistant-draft-project-detail"><span>Include related folders</span></label>
-              <p id="assistant-draft-project-detail" class="panel-note assistant-draft-detail"></p>
-              <ul id="assistant-draft-folders" class="assistant-draft-folders"></ul>
-            </div>
-          </div>
-          <div class="brain-review-actions">
-            <button id="assistant-draft-add" class="button primary compact" type="button" disabled>Add to draft</button>
-            <p id="assistant-draft-status" class="panel-note" role="status"></p>
-          </div>
-        </section>
-        <div id="brain-review-panel" class="brain-review-panel" hidden>
-          <div class="brain-review-heading"><div><h3>Review memory context</h3><p>Search a topic locally. Choose the sources you want to include. Nothing is sent automatically.</p></div><button id="brain-review-close" class="button secondary compact" type="button">Close</button></div>
-          <form id="brain-review-form" class="brain-review-form" novalidate>
-            <label class="field"><span>Memory topic</span><input id="brain-review-query" maxlength="2000" autocomplete="off" required placeholder="Search your shared memory"></label>
-            <label class="field"><span>Project (optional)</span><input id="brain-review-project" maxlength="160" autocomplete="off"></label>
-            <button id="brain-review-search" class="button primary" type="submit">Find context</button>
-          </form>
-          <p id="brain-review-status" class="panel-note" role="status"></p>
-          <div id="brain-review-records" class="brain-review-records"></div>
-          <div class="brain-review-actions"><button id="brain-review-append" class="button primary" type="button" disabled>Insert selected into draft</button><span class="panel-note">Review the resulting draft before sending.</span></div>
-        </div>
         <div class="assistant-workspace">
           <div class="assistant-chat-column">
           <section class="assistant-presentation" id="assistant-presentation" aria-label="Assistant conversation">
@@ -942,6 +909,39 @@
             </div>
             <footer class="terminal-dock-footer"><span>Read-only text · Best-effort redaction · No shell input</span><span id="terminal-dock-cursor"></span></footer>
           </section>
+          </div>
+          <section id="assistant-draft-panel" class="brain-review-panel assistant-draft-panel assistant-context-panel" aria-labelledby="assistant-draft-heading" hidden>
+            <header class="brain-review-heading">
+              <h3 id="assistant-draft-heading">Skills and project context</h3>
+              <button id="assistant-draft-close" class="rail-button" type="button" aria-label="Close" title="Close"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+            </header>
+            <label class="field"><span>Local project (optional)</span><select id="assistant-draft-project-select"></select></label>
+            <div id="assistant-draft-fields" class="assistant-draft-fields" hidden>
+              <div>
+                <label class="field"><span>Skill</span><select id="assistant-draft-skill" aria-describedby="assistant-draft-skill-detail"></select></label>
+                <p id="assistant-draft-skill-detail" class="panel-note assistant-draft-detail"></p>
+              </div>
+              <div>
+                <label class="assistant-draft-project-choice"><input id="assistant-draft-project" type="checkbox" aria-describedby="assistant-draft-project-detail"><span>Include related folders</span></label>
+                <p id="assistant-draft-project-detail" class="panel-note assistant-draft-detail"></p>
+                <ul id="assistant-draft-folders" class="assistant-draft-folders"></ul>
+              </div>
+            </div>
+            <div class="brain-review-actions">
+              <button id="assistant-draft-add" class="button primary compact" type="button" disabled>Add to draft</button>
+              <p id="assistant-draft-status" class="panel-note" role="status"></p>
+            </div>
+          </section>
+          <div id="brain-review-panel" class="brain-review-panel assistant-context-panel" role="region" aria-labelledby="brain-review-heading" hidden>
+            <div class="brain-review-heading"><div><h3 id="brain-review-heading">Review memory context</h3><p>Search a topic locally. Choose the sources you want to include. Nothing is sent automatically.</p></div><button id="brain-review-close" class="rail-button" type="button" aria-label="Close" title="Close"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+            <form id="brain-review-form" class="brain-review-form" novalidate>
+              <label class="field"><span>Memory topic</span><input id="brain-review-query" maxlength="2000" autocomplete="off" required placeholder="Search your shared memory"></label>
+              <label class="field"><span>Project (optional)</span><input id="brain-review-project" maxlength="160" autocomplete="off"></label>
+              <button id="brain-review-search" class="button primary" type="submit">Find context</button>
+            </form>
+            <p id="brain-review-status" class="panel-note" role="status"></p>
+            <div id="brain-review-records" class="brain-review-records"></div>
+            <div class="brain-review-actions"><button id="brain-review-append" class="button primary" type="button" disabled>Insert selected into draft</button><span class="panel-note">Review the resulting draft before sending.</span></div>
           </div>
           <aside id="workspace-review-panel" class="assistant-task-panel workspace-review-panel" aria-labelledby="workspace-review-heading" hidden>
             <header class="assistant-task-header">

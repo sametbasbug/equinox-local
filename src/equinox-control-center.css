@@ -1370,6 +1370,26 @@ body:not(.chat-workspace-active) .service-list {
   #section-projects .project-row { grid-template-columns:minmax(0,1fr); }
   #section-projects .project-actions { justify-content:start; }
 }
+/* Context review and skill selection are first-class accessory panes.
+   Keep the conversation navigation in place, and reserve actual provider bounds. */
+.assistant-workspace > .assistant-context-panel {
+  flex:0 0 clamp(320px,33vw,420px);min-width:0;min-height:0;max-height:none;
+  overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;display:flex;flex-direction:column;
+  gap:12px;padding:16px;border:0;border-inline-start:1px solid var(--line);background:var(--bg);
+}
+.assistant-context-panel .brain-review-heading { align-items:flex-start; }
+.assistant-context-panel .brain-review-heading > div { min-width:0;flex:1; }
+.assistant-context-panel .brain-review-heading h3 { font-size:15px;font-weight:650;line-height:1.35; }
+.assistant-context-panel .brain-review-heading p { margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.45; }
+.assistant-context-panel .brain-review-heading .rail-button { width:28px;height:28px;min-width:28px;min-height:28px;flex:none; }
+.assistant-context-panel .brain-review-heading .nav-icon { width:16px;height:16px; }
+.assistant-context-panel .brain-review-form,.assistant-context-panel .assistant-draft-fields,.assistant-context-panel .brain-review-records { display:grid;grid-template-columns:minmax(0,1fr);gap:10px; }
+.assistant-context-panel .brain-review-form > button { grid-column:auto;justify-self:start; }
+.assistant-context-panel .brain-review-actions { gap:8px; }
+.assistant-context-panel .brain-review-actions > .panel-note { flex-basis:100%; }
+.assistant-context-panel .brain-review-record { background:var(--surface);border-radius:6px; }
+.assistant-context-panel .brain-review-record > input { width:16px;min-width:16px;height:16px;min-height:16px; }
+.assistant-context-panel > .panel-note:empty,.assistant-context-panel .brain-review-records:empty { display:none; }
 /* The sidebar owns the full workbench height. Tabs and provider access share
    one header; the native provider is mounted only in its actual controls pane. */
 .assistant-presentation {
@@ -1603,8 +1623,8 @@ body:not(.chat-workspace-active) .service-list {
   .assistant-provider-actions { flex:1 1 100%;justify-content:start; }
 }
 @media(max-width:680px) {
-  body.chat-workspace-active .assistant-workspace:has(> .assistant-task-panel:not([hidden])) .assistant-chat-column { display:none; }
-  body.chat-workspace-active .assistant-workspace > .assistant-task-panel:not([hidden]) { flex:1 1 100%;border-inline-start:0; }
+  body.chat-workspace-active .assistant-workspace:has(> :is(.assistant-task-panel,.assistant-context-panel):not([hidden])) .assistant-chat-column { display:none; }
+  body.chat-workspace-active .assistant-workspace > :is(.assistant-task-panel,.assistant-context-panel):not([hidden]) { flex:1 1 100%;border-inline-start:0; }
 }
 @media(max-height:620px) {
   .assistant-native-main.is-home .assistant-native-content { padding-block-end:3vh; }
