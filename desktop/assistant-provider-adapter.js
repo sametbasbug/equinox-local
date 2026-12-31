@@ -438,11 +438,12 @@ function providerOperation(input) {
         const modelSelector = 'button[data-equinox-model-picker],button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]';
         const profile = all(form, 'button[data-equinox-model-picker]');
         const model = profile.length === 1 ? profile : all(form, modelSelector).filter(node => !node.matches('[data-equinox-model-picker]'));
+        const effort = all(form, 'button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"],button[data-equinox-effort-picker]');
         const file = all(form, 'button[aria-haspopup="menu"]').filter(button => button.matches('[data-testid="composer-plus-btn"],[data-testid="composer-plus-button"],[data-composer-navigation-target="add-attachments"]') ||
             /^(?:Add photos and files|Add photos & files|Add files and more|Add files|Add attachments|Fotoğraf ve dosya ekle|Dosya ve daha fazlasını ekle|Dosya ekle)$/iu.test(label(button)));
         const search = all(sidebar, 'button,[role="button"],a').filter(element => element.matches('[data-initial-home-action="search"],[data-testid="search-chats-button"]') ||
             /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(label(element)));
-        const allCandidates = input.feature === "model" ? model : input.feature === "files" ? file : search;
+        const allCandidates = input.feature === "model" ? model : input.feature === "effort" ? effort : input.feature === "files" ? file : search;
         // Modal opening can mark its own trigger inert. The exact expanded
         // trigger and its owned unique popup are positive read-only evidence.
         const expanded = allCandidates.filter(candidate => {
@@ -1036,7 +1037,7 @@ export function createAssistantProviderAdapter(contents) {
         }
     }
     async function openFeature(kind, expectedRoute, stillSelected) {
-        if (!["model", "files", "history"].includes(kind) || !alive() || busy || !stillSelected() || canonicalRoute(contents.getURL()) !== expectedRoute)
+        if (!["model", "effort", "files", "history"].includes(kind) || !alive() || busy || !stillSelected() || canonicalRoute(contents.getURL()) !== expectedRoute)
             return { outcome: "refused", reason: "provider-changed" };
         const start = epoch;
         busy = true;
