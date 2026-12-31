@@ -87,7 +87,8 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
       if(operation!=="acknowledge"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"attachment-user-gesture"});
       return ipcRenderer.invoke("equinox-shell:assistant-attachment",value);
     },
-    assistantAccountText:(value:AccountTextRequest)=>ipcRenderer.invoke("equinox-shell:assistant-account-text",value),
+    assistantAccountText:(value:AccountTextRequest)=>navigator.userActivation?.isActive?
+      ipcRenderer.invoke("equinox-shell:assistant-account-text",value):Promise.resolve({outcome:"refused",reason:"account-text-user-activation-required"}),
     assistantAccountPrivacy:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-account-privacy",value),
     assistantSignIn:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-sign-in",value),
     assistantDraftPresence:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-draft-presence",value),

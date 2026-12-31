@@ -94,7 +94,8 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
                 return Promise.resolve({ outcome: "refused", reason: "attachment-user-gesture" });
             return ipcRenderer.invoke("equinox-shell:assistant-attachment", value);
         },
-        assistantAccountText: (value) => ipcRenderer.invoke("equinox-shell:assistant-account-text", value),
+        assistantAccountText: (value) => navigator.userActivation?.isActive ?
+            ipcRenderer.invoke("equinox-shell:assistant-account-text", value) : Promise.resolve({ outcome: "refused", reason: "account-text-user-activation-required" }),
         assistantAccountPrivacy: (value) => ipcRenderer.invoke("equinox-shell:assistant-account-privacy", value),
         assistantSignIn: (value) => ipcRenderer.invoke("equinox-shell:assistant-sign-in", value),
         assistantDraftPresence: (value) => ipcRenderer.invoke("equinox-shell:assistant-draft-presence", value),

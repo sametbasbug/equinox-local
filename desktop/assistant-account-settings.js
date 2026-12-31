@@ -298,6 +298,9 @@ function pageSettings(input) {
             setter.call(field, expected[spec.id]);
             working[spec.id] = expected[spec.id];
             field.dispatchEvent(new Event("input", { bubbles: true }));
+            const afterInput = instructionView();
+            if (!afterInput || afterInput.main !== proof.main || afterInput.save !== proof.save || afterInput.cancel !== proof.cancel || !afterInput.fields.every((n, i) => n === proof.fields[i]) || afterInput.fields[index] !== field || !sameInstructionValues(instructionValues(afterInput.fields), working))
+                return refuse("instruction-save-unconfirmed");
             field.dispatchEvent(new Event("change", { bubbles: true }));
         }
         const fresh = instructionView();
@@ -2195,6 +2198,9 @@ function pageSettings(input) {
         const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(field, input.text);
         field.dispatchEvent(new Event("input", { bubbles: true }));
+        const afterInput = textEvidence();
+        if (!afterInput || afterInput.field !== field || afterInput.form !== form || afterInput.save !== save || field.value !== input.text || livePopups().length)
+            return refuse("text-save-unconfirmed");
         field.dispatchEvent(new Event("change", { bubbles: true }));
         const fresh = textEvidence();
         if (!fresh || fresh.field !== field || fresh.form !== form || fresh.save !== save || field.value !== input.text || disabled(save) || livePopups().length)
