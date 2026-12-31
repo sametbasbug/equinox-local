@@ -877,13 +877,17 @@ function pageSettings(input) {
         // channel must agree. Never interpret activation text as a value.
         const names = {
             "voice-language": ["Language", "Spoken language", "Dil", "Konuşma dili"],
+            "voice-account-voice": ["Voice", "ChatGPT voice", "ChatGPT Voice Mode", "ChatGPT Sesli İletişim"],
+            "voice-dot-voice": ["Dot voice", "Dot sesi"],
             "voice-live-transcription": ["Always show live transcription", "Canlı transkripsiyonu her zaman göster"],
             "voice-read-aloud-model": ["Read aloud model", "Sesli okuma modeli"],
         };
         const fields = names[id];
         if (!fields)
             return null;
-        const isField = (text) => fields.some(name => equal(text, name));
+        const dotLabel = (text) => id === "voice-dot-voice" && Boolean(bounded(text)) &&
+            /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70})$/iu.test(text) && !/(?:start|preview|play|microphone|başlat|önizle|oynat|mikrofon)/iu.test(text);
+        const isField = (text) => fields.some(name => equal(text, name)) || dotLabel(text);
         const raw = node.innerText || "", rendered = normalize(raw), lines = raw.split(/\n/u).map(normalize).filter(Boolean);
         const acceptable = (text) => Boolean(bounded(text) && safeOption(text) && safeVoiceOption(text));
         const isSwitch = id === "voice-live-transcription";
@@ -968,7 +972,7 @@ function pageSettings(input) {
         // structurally adjacent row branch, never any descendant whose text
         // happens to match. Switches need direct or explicitly associated
         // evidence; an unrelated row description cannot authorize a switch.
-        if (!positive && id === "voice-language") {
+        if (!positive && ["voice-language", "voice-account-voice", "voice-dot-voice"].includes(id)) {
             const controls = shown(entry, 'button,[role="button"],[role="switch"],input,select,[role="combobox"]').filter(n => n !== node && !node.contains(n) && !n.contains(node));
             if (controls.length)
                 return null;
@@ -1018,6 +1022,13 @@ function pageSettings(input) {
                 break;
             }
         }
+        if (positive && (id === "voice-account-voice" || id === "voice-dot-voice")) {
+            const captions = id === "voice-account-voice" ? ["Sesli sohbet ve sesli okuma için kullanılacak sesi seç", "Choose the voice used for voice chats and read aloud"] :
+                ["dot'un için bir ses seç", "Choose a voice for your dot"];
+            const leaves = shown(entry, 'p,span,div').filter(n => !node.contains(n) && !n.contains(node) && !Array.from(n.children).some(visible));
+            if (leaves.filter(n => captions.some(text => equal(display(n), text))).length !== 1)
+                return null;
+        }
         return positive ? { current } : null;
     };
     const voiceOwner = (node, scope = region) => {
@@ -1034,7 +1045,7 @@ function pageSettings(input) {
         if (candidates.length !== 1 || candidates[0] !== node ||
             !localAction(node) || node.closest('[data-settings-search-entry]') !== entry)
             return null;
-        return { id, spec, entry, meaning: spec.mutable ? voiceMeaning(node, entry, id) : null };
+        return { id, spec, entry, meaning: spec.mutable || id === "voice-account-voice" || id === "voice-dot-voice" ? voiceMeaning(node, entry, id) : null };
     };
     const fieldLabel = (node, scope = region) => {
         const owned = voiceOwner(node, scope);
@@ -1075,7 +1086,7 @@ function pageSettings(input) {
             const state = node.getAttribute("aria-checked");
             return state === "true" || state === "false" ? state : "";
         }
-        if (voice?.spec.kind === "menu" && voice.meaning?.current)
+        if ((voice?.spec.kind === "menu" || voice?.spec.kind === "dialog") && voice.meaning?.current)
             return voice.meaning.current;
         if (voice?.id === "voice-read-aloud-model") {
             const lines = (node.innerText || "").split(/\n/u).map(x => bounded(x)).filter(Boolean);
@@ -1108,6 +1119,103 @@ function pageSettings(input) {
             return true;
         const owner = voiceOwner(node);
         return Boolean(owner && owner.spec.mutable && owner.meaning && owner.spec.kind === "menu" && owner.spec.name === name && owner.meaning.current);
+    };
+    const voiceSelectorTrigger = (node, scope = region) => {
+        const owner = voiceOwner(node, scope);
+        if (!owner || !["voice-account-voice", "voice-dot-voice"].includes(owner.id) || !owner.meaning?.current ||
+            !(node instanceof HTMLButtonElement) || node.type !== "button" || node.getAttribute("aria-haspopup") !== "dialog" ||
+            node.getAttribute("data-state") !== "closed" || node.getAttribute("aria-expanded") !== "false" || node.hasAttribute("aria-controls") ||
+            node.hasAttribute("aria-owns") || node.id || disabled(node))
+            return null;
+        return owner;
+    };
+    // A voice dialog is a draft, not a generic popup. Only exact provider
+    // radio options may be selected by the human, and the separate Done or
+    // Cancel button is the sole commit/cancel action. Selection may play
+    // provider preview audio; never initiate playback or choose automatically.
+    let voiceDialogDiagnostic = "voice-dialog-unverified";
+    const voiceDialog = () => {
+        const session = drop?.voice;
+        if (category !== "Voice" || route !== "https://chatgpt.com/settings/voice" || !popup || !drop || !session ||
+            !["voice-account-voice", "voice-dot-voice"].includes(session.id) || !session.entry.isConnected || !session.entry.contains(drop.node) ||
+            document.querySelectorAll('[data-settings-search-entry="' + CSS.escape(session.id) + '"]').length !== 1 ||
+            !(drop.node instanceof HTMLButtonElement) || drop.node.type !== "button" || drop.node.closest('[data-settings-search-entry]') !== session.entry ||
+            display(drop.node) !== session.baseline || drop.node.getAttribute("aria-haspopup") !== "dialog" ||
+            drop.node.getAttribute("data-state") !== "open" || drop.node.getAttribute("aria-expanded") !== "true" ||
+            drop.node.getAttribute("aria-controls") !== popup.id || popupFor(drop.node) !== popup || session.dialog && session.dialog !== popup)
+            return null;
+        const headerId = popup.getAttribute("aria-labelledby") || "", headings = headerId && !/\s/u.test(headerId) ? document.querySelectorAll('#' + CSS.escape(headerId)) : [];
+        const headingNode = headings[0];
+        if (headings.length !== 1 || !headingNode || !popup.contains(headingNode) || !headingNode.matches('h2,[role="heading"][aria-level="2"]') ||
+            !visible(headingNode) || !["Voice", "Ses"].includes(display(headingNode)))
+            return null;
+        voiceDialogDiagnostic = "voice-dialog-header-proven";
+        const inputs = Array.from(popup.querySelectorAll('input[type="radio"]'));
+        const groups = Array.from(popup.querySelectorAll('fieldset,[role="radiogroup"]')).filter(g => visible(g) && inputs.every(n => g.contains(n)));
+        const group = groups.length === 1 ? groups[0] : null;
+        const sameName = inputs[0]?.name;
+        if (inputs.length !== 42 || popup.querySelectorAll('input').length !== 42 || !group || !sameName ||
+            inputs.filter(n => n.checked).length !== 1 || inputs.some(n => n.name !== sameName) || Array.from(document.querySelectorAll('input[type="radio"]')).filter(n => n.name === sameName).length !== 42)
+            return null;
+        voiceDialogDiagnostic = "voice-dialog-group-proven";
+        const actionFence = 'button,a,area,[href],[target],form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="switch"],[role="combobox"],[contenteditable]';
+        const options = [];
+        for (const radio of inputs) {
+            const parent = radio.parentElement, labels = Array.from(radio.labels ?? []), associated = labels[0];
+            if (!radio.id || document.querySelectorAll('#' + CSS.escape(radio.id)).length !== 1 || radio.form || radio.closest('form,[inert]') ||
+                !parent || parent.tagName !== "DIV" || parent.children.length !== 4 ||
+                Array.from(parent.children).map(n => n.tagName.toLowerCase()).join(",") !== "label,input,svg,span" ||
+                labels.length !== 1 || !associated || associated !== parent.children[0] || associated.control !== radio || associated.htmlFor !== radio.id ||
+                associated.hasAttribute("role") || associated.hasAttribute("tabindex") || associated.hasAttribute("aria-label") || associated.hasAttribute("aria-labelledby") ||
+                normalize(associated.innerText || "") || associated.querySelector(actionFence + ",input,select,textarea") || parent.closest(actionFence) || parent.querySelector(actionFence) || Array.from(parent.querySelectorAll("[tabindex]")).some(n => n !== radio))
+                return null;
+            const span = parent.children[3], raw = radio.getAttribute("aria-label") || "", name = bounded(raw);
+            if (!(span instanceof HTMLElement) || !visible(span) || !safeChoice(name) || name !== normalize(raw) || display(span) !== name ||
+                radio.hasAttribute("aria-labelledby") || radio.hasAttribute("title") || span.querySelector(actionFence + ",input,select,textarea"))
+                return null;
+            options.push({ radio, label: associated, span, name, selected: radio.checked, disabled: disabled(radio) || radio.matches(":disabled") || disabled(associated) });
+        }
+        if (new Set(options.map(n => n.name.toLowerCase())).size !== options.length)
+            return null;
+        const selected = options.find(n => n.selected);
+        voiceDialogDiagnostic = "voice-dialog-options-proven";
+        const buttons = shown(popup, 'button').filter(n => n instanceof HTMLButtonElement);
+        const exactButton = (names, icon = false) => buttons.filter(b => {
+            if (b.type !== "button" || b.form || !localAction(b) || !names.includes(label(b)) || b.hasAttribute("aria-haspopup") ||
+                display(b) && !names.includes(display(b)) && !(icon && ["×", "✕"].includes(display(b))))
+                return false;
+            for (const attr of ["title", "aria-label"]) {
+                const value = b.getAttribute(attr);
+                if (value !== null && !names.includes(value))
+                    return false;
+            }
+            const linked = b.getAttribute("aria-labelledby");
+            if (linked !== null) {
+                if (!linked || /\s/u.test(linked))
+                    return false;
+                const matches = popup.querySelectorAll('#' + CSS.escape(linked));
+                if (matches.length !== 1 || !visible(matches[0]) || !names.includes(display(matches[0])))
+                    return false;
+            }
+            return true;
+        });
+        const done = exactButton(["Done", "Bitti"]), cancel = exactButton(["Cancel", "İptal"]), close = exactButton(["Close", "Kapat"], true);
+        const audio = popup.querySelectorAll("audio");
+        if (buttons.length !== 3 || done.length !== 1 || cancel.length !== 1 || close.length !== 1 || audio.length !== 1 || audio[0].autoplay)
+            return null;
+        if (!session.opened) {
+            if (!audio[0].paused || selected.name !== session.baseline)
+                return null;
+            session.opened = true;
+            session.dialog = popup;
+        }
+        // A selected value changed by unrelated provider state cannot become
+        // an implicitly authorized Done action. Only our explicit option click
+        // changes pending; positive current state must match it.
+        if (selected.name !== session.pending)
+            return null;
+        voiceDialogDiagnostic = "voice-dialog-confirmed";
+        return { session, group, options, selected, done: done[0], cancel: cancel[0] };
     };
     const rawControlSelector = controlSelector + ',button,[role="button"],a[href][aria-haspopup]';
     const controlsIn = (scope) => {
@@ -2499,7 +2607,24 @@ function pageSettings(input) {
             rows.push({ node, action: "navigate", value: categories[idx][0], ...(destination ? { destination } : {}), item: { id: `category:${idx}`, label: name, selected: idx === sectionIndex, disabled: disabled(node) || !safeNavigation, kind: "submenu" } });
         }
     };
-    if (popup && drop) {
+    if (popup && drop && drop.voice) {
+        title = drop.label;
+        const proof = voiceDialog();
+        popupDiagnostic = voiceDialogDiagnostic;
+        if (!proof) {
+            partial = true;
+            rows.push({ node: null, action: "unavailable", item: { id: "voice-dialog-unavailable", label: "Voice choices unavailable", detail: popupDiagnostic, disabled: true, kind: "dialog" } });
+        }
+        else {
+            rows.push({ node: proof.cancel, action: "voice-cancel", value: proof.session.baseline, item: { id: "voice-cancel", label: "Cancel", kind: "choice", disabled: disabled(proof.cancel) } });
+            rows.push({ node: proof.done, action: "voice-done", value: proof.selected.name, item: { id: "voice-done", label: "Done", detail: proof.selected.name, kind: "choice", disabled: disabled(proof.done) } });
+            rows.push({ node: null, action: "unavailable", item: { id: "voice-draft-notice", label: "Choosing a voice may play its preview. Done saves the preference.", disabled: true, kind: "dialog" } });
+            for (const [i, option] of proof.options.entries())
+                rows.push({ node: option.span, action: "voice-select", value: option.name, voiceRadio: option.radio, voiceLabel: option.label, voiceSpan: option.span, voiceGroup: proof.group,
+                    item: { id: "voice-option:" + i, label: option.name, selected: option.selected, disabled: option.disabled, kind: "choice" } });
+        }
+    }
+    else if (popup && drop) {
         title = drop.label;
         rows.push({ item: { id: "back", label: "Back to settings", kind: "submenu" }, node: drop.node, action: "back" });
         // For these explicitly admitted benign fields, a genuine owned menuitem is
@@ -2671,6 +2796,11 @@ function pageSettings(input) {
                     }
                     const value = controlValue(node, name);
                     const voice = voiceOwner(node, region);
+                    const voiceSelector = category === "Voice" ? voiceSelectorTrigger(node, region) : null;
+                    if (voiceSelector) {
+                        rows.push({ node, action: "voice-open", value: voiceSelector.meaning.current, item: { id: "voice:" + voiceSelector.id, label: name, detail: voiceSelector.meaning.current, kind: "submenu" } });
+                        continue;
+                    }
                     if (category === "Voice" && voice && (!voice.spec.mutable || !voice.meaning)) {
                         partial = true;
                         if (voice.spec.kind === "switch") {
@@ -2840,6 +2970,14 @@ function pageSettings(input) {
     if (input.operation === "dismiss") {
         if (!popup || !drop)
             return refuse("popup-unverified");
+        if (drop.voice) {
+            const proof = voiceDialog();
+            if (!proof || disabled(proof.cancel))
+                return refuse("voice-cancel-unverified");
+            proof.cancel.click();
+            delete state.last;
+            return { status: "dispatched", action: "voice-cancel", label: drop.label, expected: proof.session.baseline };
+        }
         const focus = document.activeElement;
         const target = focus instanceof HTMLElement && popup.contains(focus) ? focus : popup;
         target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
@@ -3021,7 +3159,7 @@ function pageSettings(input) {
     const readOnlyCategory = !popup && row.action === "navigate" && previous?.action === "navigate" &&
         previous.item.label === row.item.label && previous.value === row.value && previous.destination === row.destination && !previous.item.disabled;
     const localBack = input.mode === "section" && !popup && row.action === "back" && row.item.id === "back" && previous?.action === "back" && previous.item.id === "back" && previous.node === null && row.node === null;
-    if (!readOnlyCategory && !localBack && (input.fingerprint !== fingerprint || rows.length !== prior.rows.length || rows.some((r, i) => r.action !== "navigate" && (r.node !== prior.rows[i].node || r.petRadio !== prior.rows[i].petRadio || r.petGroup !== prior.rows[i].petGroup))))
+    if (!readOnlyCategory && !localBack && (input.fingerprint !== fingerprint || rows.length !== prior.rows.length || rows.some((r, i) => r.action !== "navigate" && (r.node !== prior.rows[i].node || r.petRadio !== prior.rows[i].petRadio || r.petGroup !== prior.rows[i].petGroup || r.voiceRadio !== prior.rows[i].voiceRadio || r.voiceLabel !== prior.rows[i].voiceLabel || r.voiceSpan !== prior.rows[i].voiceSpan || r.voiceGroup !== prior.rows[i].voiceGroup))))
         return refuse("menu-node-changed");
     const node = row.node;
     delete state.last;
@@ -3029,6 +3167,35 @@ function pageSettings(input) {
         state.petUpload = { lease: input.nonce, trigger: node, route, document: state.document, phase: "opening" };
         node.click();
         return { status: "dispatched", action: "pet-upload-open", label: "Upload a pet" };
+    }
+    if (row.action === "voice-open" && !popup && node) {
+        const proof = voiceSelectorTrigger(node, region);
+        if (!proof || proof.spec.name !== row.item.label || proof.meaning?.current !== row.value || livePopups().length)
+            return refuse("voice-trigger-unverified");
+        state.drop = { node, heading, label: row.item.label, route, category, page: 0, opened: false, dispatch: "click", voice: { entry: proof.entry, id: proof.id, baseline: row.value, pending: row.value, opened: false } };
+        node.click();
+        return { status: "dispatched", action: "voice-open", label: row.item.label };
+    }
+    if (drop?.voice && popup && ["voice-select", "voice-done", "voice-cancel"].includes(row.action)) {
+        const proof = voiceDialog();
+        if (!proof)
+            return refuse("voice-dialog-unverified");
+        if (row.action === "voice-select") {
+            const option = proof.options.find(o => o.radio === row.voiceRadio && o.label === row.voiceLabel && o.span === row.voiceSpan && o.span === node && o.name === row.value && o.selected === row.item.selected && !o.disabled);
+            if (!option || proof.group !== row.voiceGroup)
+                return refuse("voice-choice-unverified");
+            const before = proof.selected.name;
+            if (!option.selected) {
+                proof.session.pending = option.name;
+                option.radio.click();
+            }
+            return { status: "dispatched", action: "voice-select", label: drop.label, before, expected: option.name };
+        }
+        const save = row.action === "voice-done", button = save ? proof.done : proof.cancel, expected = save ? proof.selected.name : proof.session.baseline;
+        if (button !== node || row.value !== expected || disabled(button))
+            return refuse("voice-action-unverified");
+        button.click();
+        return { status: "dispatched", action: save ? "voice-done" : "voice-cancel", label: drop.label, expected };
     }
     if (row.action === "scroll-page" && popup && drop && node && row.value !== undefined) {
         const viewport = languageViewport(popup, drop.label), target = Number(row.value);
@@ -3311,7 +3478,7 @@ export function createAssistantAccountSettings(contents, petContext) {
                         positive = 1;
                     }
                     latest = view;
-                    const selectable = view.items.some(item => item.id.startsWith("option:") && !item.disabled);
+                    const selectable = view.items.some(item => (item.id.startsWith("option:") || item.id.startsWith("voice-option:")) && !item.disabled);
                     if (positive >= 3 && now - stableAt >= 280 && now - seenAt >= (selectable ? 650 : 2200))
                         return view;
                 }
@@ -3351,7 +3518,7 @@ export function createAssistantAccountSettings(contents, petContext) {
                 const dismissed = await call({ operation: "dismiss", mode, route: view.route, document: view.document });
                 if (dismissed?.status !== "dispatched")
                     return uncertain("settings-popup-close-unconfirmed");
-                const closed = await readUntil(mode, v => !v.popup && v.route === view.route, 1300);
+                const closed = await readUntil(mode, v => !v.popup && v.route === view.route && (dismissed.action !== "voice-cancel" || v.items.filter(item => item.id.startsWith("voice:") && item.label === dismissed.label && item.detail === dismissed.expected).length === 1), 1300);
                 if (closed && dismissed.action === "pet-upload-cancel") {
                     petTransport?.cancelConfirmed();
                     petFile = null;
@@ -3488,9 +3655,17 @@ export function createAssistantAccountSettings(contents, petContext) {
                 const observed = finished ?? await readUntil("section", v => v.route === view.route && v.popupDiagnostic === "pet-upload-submitted-unverified", 500);
                 return observed ? present(observed, "section", "uncertain", "pet-upload-submitted-unverified") : uncertain("pet-upload-submitted-unverified");
             }
-            if (result.action === "dropdown") {
+            if (result.action === "dropdown" || result.action === "voice-open") {
                 const next = await readSettledPopup(v => v.popup && v.title === result.label && v.route === view.route, 3300);
                 return next ? present(next, "section") : uncertain(`settings-options-unconfirmed:${machineReason}`);
+            }
+            if (result.action === "voice-select") {
+                const next = await readUntil("section", v => v.popup && v.title === result.label && v.route === view.route && v.items.filter(item => item.id.startsWith("voice-option:") && item.label === result.expected && item.selected).length === 1, 1900);
+                return next ? present(next, "section") : uncertain("voice-selection-unconfirmed");
+            }
+            if (result.action === "voice-done" || result.action === "voice-cancel") {
+                const next = await readSettledSection(v => !v.popup && v.route === view.route && v.items.filter(item => item.id.startsWith("voice:") && item.label === result.label && item.detail === result.expected).length === 1, 3000);
+                return next ? present(next, "section") : uncertain("voice-preference-unconfirmed");
             }
             if (result.action === "scroll-page") {
                 const next = await readSettledPopup(v => v.popup && v.title === view.title && v.route === view.route && typeof v.popupScroll === "number" && Math.abs(v.popupScroll - Number(result.expected)) <= 2, 3100);
