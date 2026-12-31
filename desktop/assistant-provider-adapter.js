@@ -1115,6 +1115,18 @@ function providerOperation(input) {
         return "history-wake events=" + clamped(action.events) + "/" + clamped(action.trusted) + " notify=" + bit(action.notified) +
             " frame=" + bit(action.frame) + " observer=" + clamped(action.observer) + "/" + bit(action.hit) + " visibility=" + (["visible", "hidden"].includes(state) ? state : "other");
     };
+    const projectCreateOwner = (sidebar) => {
+        const navs = shown(sidebar, 'nav[aria-label]').filter(n => /^(?:Chat history|Conversation history|Sohbet geçmişi)$/iu.test(n.getAttribute("aria-label") ?? ""));
+        if (navs.length !== 1)
+            return null;
+        const nav = navs[0], buttons = document.querySelectorAll('[data-app-action-sidebar-project-create]'), button = buttons[0];
+        if (buttons.length !== 1 || !(button instanceof HTMLButtonElement) || !nav.contains(button) || !safeSidebarButton(button, true) || button.type !== "button" || button.form ||
+            !["Yeni proje ekle", "Add new project", "New project"].includes(button.getAttribute("aria-label") ?? "") || button.getAttribute("aria-haspopup") !== "dialog" ||
+            button.id || button.hasAttribute("aria-controls") || button.hasAttribute("aria-owns") || button.hasAttribute("aria-expanded") || button.hasAttribute("data-state") ||
+            ownedCompactText(button) || button.parentElement?.tagName !== "DIV")
+            return null;
+        return { button, sidebar, nav };
+    };
     const sidebarProjection = (sidebar) => {
         const links = new Map(), conversations = [];
         const projectOwners = new Map(), ambiguousProjects = new Set(), groups = [];
@@ -1142,7 +1154,7 @@ function providerOperation(input) {
         };
         const historyNavs = shown(sidebar, 'nav[aria-label]').filter(node => /^(?:Chat history|Conversation history|Sohbet geçmişi)$/iu.test(node.getAttribute("aria-label") ?? ""));
         if (historyNavs.length > 1)
-            return { links, conversations, projectOwners, groupOwners, history: undefined, sidebar: { groups, partial: true } };
+            return { links, conversations, projectOwners, groupOwners, history: undefined, create: undefined, sidebar: { groups, partial: true } };
         const nav = historyNavs[0] ?? sidebar;
         const sections = [];
         if (historyNavs.length === 1) {
@@ -1445,7 +1457,8 @@ function providerOperation(input) {
                 " markers=" + boundedCount(nav, '[data-app-action-sidebar-project-row]') + "/" + boundedCount(nav, '[data-app-action-sidebar-project-id]') + "/" + boundedCount(nav, '[data-sidebar-project-container-id]') +
                 " reject=" + [projectGate.section, projectGate.row, projectGate.identity, projectGate.button, projectGate.title, projectGate.textMissing, projectGate.textConflict, projectGate.ariaMissing, projectGate.ariaConflict, projectGate.extraConflict, projectGate.expanded].join("/") +
                 " ok=" + projectGate.admitted : undefined;
-        return { links, conversations, projectOwners, groupOwners, history, sidebar: { groups, partial, ...(history ? { pagination: { state: history.state } } : {}), ...(historyDiagnostic ? { historyDiagnostic } : {}), ...(world.__equinoxAssistantSidebarHistoryAction?.route === originRoute && world.__equinoxAssistantSidebarHistoryAction.document === docNonce ? { historyWakeDiagnostic: historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction) } : {}), ...(diagnostic ? { diagnostic } : {}), ...(project ? { projectPage: { id: project.item.id, title: project.item.title } } : {}) } };
+        const create = projectCreateOwner(sidebar) ?? undefined;
+        return { links, conversations, projectOwners, groupOwners, history, create, sidebar: { groups, partial, ...(create ? { projectCreateAvailable: true } : {}), ...(history ? { pagination: { state: history.state } } : {}), ...(historyDiagnostic ? { historyDiagnostic } : {}), ...(world.__equinoxAssistantSidebarHistoryAction?.route === originRoute && world.__equinoxAssistantSidebarHistoryAction.document === docNonce ? { historyWakeDiagnostic: historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction) } : {}), ...(diagnostic ? { diagnostic } : {}), ...(project ? { projectPage: { id: project.item.id, title: project.item.title } } : {}) } };
     };
     const safeSidebarButton = (node, hoverAction = false) => node.isConnected && (controlShown(node) || hoverAction && semanticControlShown(node, true) && node.getBoundingClientRect().width >= 2 && node.getBoundingClientRect().height >= 2) && enabled(node) && !node.form &&
         !["submit", "reset"].includes((node.getAttribute("type") ?? "").toLowerCase()) && !node.closest('a,area,[href],[role="link"]') &&
@@ -1713,7 +1726,7 @@ function providerOperation(input) {
         const observation = { ...base(verified ? "ready" : "provider", projectPageGate, originRoute), title: project?.title ?? "Project", canSend: Boolean(composerOwner && !insertion),
             conversations: navigation.conversations, sidebar: navigation.sidebar, identity: verified ? JSON.stringify([docNonce, originRoute, "project-catalog", project.id]) : null };
         if (!input.action && !input.readinessOnly) {
-            world.__equinoxAssistantSidebarProjection = { route: originRoute, document: docNonce, owners: navigation.projectOwners, groups: navigation.groupOwners, ...(navigation.history ? { history: navigation.history } : {}), ...(context?.tabs ? { tabs: context.tabs.owners } : {}) };
+            world.__equinoxAssistantSidebarProjection = { route: originRoute, document: docNonce, owners: navigation.projectOwners, groups: navigation.groupOwners, ...(navigation.history ? { history: navigation.history } : {}), ...(navigation.create ? { create: navigation.create } : {}), ...(context?.tabs ? { tabs: context.tabs.owners } : {}) };
             if (composerOwner && !insertion)
                 world.__equinoxAssistantProjectComposer = composerOwner;
             else
@@ -1854,6 +1867,124 @@ function providerOperation(input) {
         delete prior.history; // Consume this exact scroll admission before dispatch.
         fresh.scroller.scrollTop = fresh.max;
         return result("dispatched", action);
+    }
+    if (input.projectCreate) {
+        const request = input.projectCreate, result = (status, reason, baselineIds) => ({ observation: base("provider", "project-create", originRoute), projectCreate: { status, ...(reason ? { reason } : {}), ...(baselineIds ? { baselineIds } : {}) }, documentNonce: docNonce });
+        if (input.expectedRoute !== originRoute || request.document !== docNonce || !input.expiresAt || Date.now() >= input.expiresAt)
+            return result("refused", "project-create-document");
+        const prior = world.__equinoxAssistantSidebarProjection, stored = world.__equinoxAssistantProjectCreate;
+        if (request.operation === "open") {
+            const sidebar = sidebarContext(), original = prior?.create, fresh = sidebar ? projectCreateOwner(sidebar) : null;
+            if (!sidebar || !prior || prior.route !== originRoute || prior.document !== docNonce || !original || !fresh || original.button !== fresh.button || original.sidebar !== fresh.sidebar || original.nav !== fresh.nav ||
+                stored && !stored.cancelled && !stored.submitted || shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').length)
+                return result("refused", "project-create-owner");
+            const baseline = Array.from(sidebar.querySelectorAll('[data-sidebar-project-container-id][data-sidebar-project-kind="local"]'));
+            if (baseline.length > 96)
+                return result("refused", "project-create-catalogue");
+            const ids = baseline.map(n => n.getAttribute("data-sidebar-project-container-id") ?? "");
+            if (ids.some(id => !/^project:g-p-[a-f0-9]{32}$/u.test(id)) || new Set(ids).size !== ids.length)
+                return result("refused", "project-create-catalogue");
+            world.__equinoxAssistantProjectCreate = { route: originRoute, document: docNonce, owner: fresh, baselineIds: ids };
+            fresh.button.click();
+            return result("dispatched", undefined, ids);
+        }
+        if (!stored || stored.route !== originRoute || stored.document !== docNonce || !stored.owner.button.isConnected || !stored.owner.sidebar.contains(stored.owner.button) ||
+            document.querySelectorAll('[data-app-action-sidebar-project-create]').length !== 1 || document.querySelector('[data-app-action-sidebar-project-create]') !== stored.owner.button)
+            return result("refused", "project-create-owner");
+        const popups = shown(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]');
+        if (request.operation === "verify-close") {
+            if (stored.submitted)
+                return result("refused", "project-create-submitted");
+            const fresh = projectCreateOwner(stored.owner.sidebar);
+            return !popups.length && fresh?.button === stored.owner.button ? result("confirmed") : result("waiting", "project-create-close");
+        }
+        if (stored.submitted || stored.cancelled)
+            return result("refused", "project-create-already-dispatched");
+        const d = popups[0];
+        if (!popups.length)
+            return result("waiting", "project-create-dialog");
+        if (popups.length !== 1 || !(d instanceof HTMLElement) || d.getAttribute("role") !== "dialog" || d.getAttribute("aria-modal") !== "true" || d.getAttribute("data-state") !== "open" ||
+            !d.id || document.querySelectorAll('#' + CSS.escape(d.id)).length !== 1 || stored.dialog && stored.dialog !== d)
+            return result("refused", "project-create-dialog");
+        const ref = d.getAttribute("aria-labelledby") ?? "", headings = ref && !/\s/u.test(ref) ? document.querySelectorAll('#' + CSS.escape(ref)) : [];
+        const h = headings[0];
+        if (headings.length !== 1 || !h || !d.contains(h) || h.tagName !== "H2" || !visible(h) || !["Proje oluştur", "Create project"].includes(ownedCompactText(h, 100)))
+            return result("refused", "project-create-heading");
+        const forms = d.querySelectorAll("form"), form = forms[0], fields = d.querySelectorAll("input,textarea,select,[contenteditable=true]"), field = fields[0];
+        const safeForm = () => form instanceof HTMLFormElement && !["action", "method", "target", "enctype", "name", "novalidate"].some(attr => form.hasAttribute(attr)) && !form.noValidate && form.method === "get" && !form.target &&
+            form.enctype === "application/x-www-form-urlencoded" && navigationRouteOf(form.action) === originRoute && !document.querySelector('base[target]:not([target="_self"])') &&
+            !form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]');
+        if (forms.length !== 1 || !(form instanceof HTMLFormElement) || !safeForm() || fields.length !== 1 || !(field instanceof HTMLInputElement) || field.form !== form ||
+            field.getAttribute("type") !== "text" || field.getAttribute("name") !== "project-name" || !field.id || document.querySelectorAll('#' + CSS.escape(field.id)).length !== 1 || field.maxLength !== -1 ||
+            field.disabled || field.readOnly || !controlShown(field) || field.parentElement?.tagName !== "DIV" || field.hasAttribute("aria-label") || field.hasAttribute("aria-labelledby") ||
+            stored.form && stored.form !== form || stored.field && stored.field !== field)
+            return result("refused", "project-create-form");
+        const labels = Array.from(field.labels ?? []), associated = labels[0];
+        if (labels.length !== 1 || !associated || associated.control !== field || associated.htmlFor !== field.id || !form.contains(associated) || !visible(associated) || !["Project name", "Proje adı"].includes(ownedCompactText(associated, 100) || (!associated.children.length && associated.childNodes.length === 1 && associated.firstChild?.nodeType === Node.TEXT_NODE ? (associated.firstChild.nodeValue ?? "").trim() : "")))
+            return result("refused", "project-create-name");
+        const buttons = shown(d, "button").filter(n => n instanceof HTMLButtonElement);
+        const actionSafe = (b) => !b.matches('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]') && !b.closest('a,area,[href],[role=link]') && !b.querySelector('button,a[href],input,select,textarea,[role=button]');
+        const icon = buttons.filter(b => b.form === form && b.type === "button" && b.getAttribute("aria-haspopup") === "dialog" && ["Yeni proje için simgeyi ve rengi değiştir", "Change icon and color for new project", "Change icon and color for the new project"].includes(b.getAttribute("aria-label") ?? "") && actionSafe(b));
+        const memory = buttons.filter(b => b.form === form && b.type === "button" && b.getAttribute("aria-haspopup") === "menu" && b.getAttribute("aria-expanded") === "false" && b.getAttribute("data-state") === "closed" && ["Default memory", "Varsayılan bellek"].includes(ownedCompactText(b, 100)) && actionSafe(b));
+        const submit = buttons.filter(b => b.form === form && b.type === "submit" && ["Create project", "Proje oluştur"].includes(ownedCompactText(b, 100)) && !b.hasAttribute("aria-haspopup") && actionSafe(b));
+        const close = buttons.filter(b => !b.form && b.type === "button" && !form.contains(b) && ["Close dialog", "İletişim kutusunu kapat"].includes(label(b)) && !b.hasAttribute("aria-haspopup") && actionSafe(b));
+        if (buttons.length !== 4 || icon.length !== 1 || memory.length !== 1 || submit.length !== 1 || close.length !== 1 || stored.icon && stored.icon !== icon[0] || stored.memory && stored.memory !== memory[0] ||
+            stored.submit && stored.submit !== submit[0] || stored.close && stored.close !== close[0])
+            return result("refused", "project-create-controls");
+        const create = submit[0], dismiss = close[0];
+        if (!stored.dialog) {
+            if (field.value !== "" || !create.disabled)
+                return result("refused", "project-create-draft");
+            stored.dialog = d;
+            stored.form = form;
+            stored.field = field;
+            stored.icon = icon[0];
+            stored.memory = memory[0];
+            stored.submit = create;
+            stored.close = dismiss;
+        }
+        if (request.operation === "read")
+            return field.value === "" && create.disabled ? result("confirmed", undefined, stored.baselineIds) : result("refused", "project-create-draft");
+        if (request.operation === "cancel") {
+            if (field.value !== "" || !enabled(dismiss))
+                return result("refused", "project-create-draft");
+            stored.cancelled = true;
+            dismiss.click();
+            return result("dispatched");
+        }
+        const text = request.text;
+        if (typeof text !== "string" || !text || text.length > 200 || text.trim() !== text || /[\u0000-\u001f\u007f]/u.test(text))
+            return result("refused", "project-create-text");
+        if (request.operation === "prepare-save") {
+            if (stored.typed !== undefined || field.value !== "" || !create.disabled)
+                return result("refused", "project-create-draft");
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+            if (!setter)
+                return result("refused", "project-create-input");
+            stored.typed = text;
+            setter.call(field, text);
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+            // This receipt only acknowledges insertion; it cannot authorize
+            // another insertion or claim the provider has enabled Create.
+            return result("inserted");
+        }
+        const freshPopups = shown(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]');
+        if (stored.typed !== text || navigationRouteOf(location.href) !== originRoute || world.__equinoxAssistantAdapterDocument !== docNonce || Date.now() >= input.expiresAt ||
+            freshPopups.length !== 1 || freshPopups[0] !== d || d.querySelectorAll("form").length !== 1 || d.querySelector("form") !== form || !safeForm() ||
+            form.querySelectorAll("input,textarea,select,[contenteditable=true]").length !== 1 || form.querySelector("input") !== field || field.form !== form || field.value !== text ||
+            field.getAttribute("name") !== "project-name" || field.type !== "text" || field.disabled || field.readOnly || !controlShown(field) || field.labels?.length !== 1 || field.labels[0] !== associated || associated.control !== field ||
+            create.form !== form || create.type !== "submit" || form.querySelectorAll('button[type="submit"]').length !== 1 || form.querySelector('button[type="submit"]') !== create ||
+            !["Create project", "Proje oluştur"].includes(ownedCompactText(create, 100)) || !actionSafe(create) ||
+            memory[0].form !== form || memory[0].getAttribute("aria-expanded") !== "false" || memory[0].getAttribute("data-state") !== "closed" || !["Default memory", "Varsayılan bellek"].includes(ownedCompactText(memory[0], 100)) ||
+            icon[0].form !== form || !icon[0].isConnected || !dismiss.isConnected)
+            return result("refused", "project-create-draft-changed");
+        if (request.operation === "verify-save")
+            return enabled(create) ? result("confirmed") : result("waiting", "project-create-submit-disabled");
+        if (request.operation !== "submit" || !enabled(create))
+            return result("refused", "project-create-submit-disabled");
+        stored.submitted = true;
+        create.click();
+        return result("dispatched", undefined, stored.baselineIds);
     }
     if (input.sidebarProject) {
         const request = input.sidebarProject, result = (status, title, reason, detail) => ({ observation: base("provider", "sidebar-project", originRoute), sidebarProject: { status, ...(title ? { title } : {}), ...(reason ? { reason } : {}), ...(typeof detail === "string" ? { diagnostic: detail } : detail ? { items: detail } : {}) }, documentNonce: docNonce });
@@ -4190,7 +4321,7 @@ function providerOperation(input) {
             return fallback("response-unavailable");
         const navigation = sidebarProjection(sidebar);
         if (!input.action && !input.readinessOnly)
-            world.__equinoxAssistantSidebarProjection = { route, document: docNonce, owners: navigation.projectOwners, groups: navigation.groupOwners, ...(navigation.history ? { history: navigation.history } : {}) };
+            world.__equinoxAssistantSidebarProjection = { route, document: docNonce, owners: navigation.projectOwners, groups: navigation.groupOwners, ...(navigation.history ? { history: navigation.history } : {}), ...(navigation.create ? { create: navigation.create } : {}) };
         result.links = navigation.links;
         const availableConversations = navigation.conversations;
         const identity = JSON.stringify([docNonce, route, lastTurn, lastUser, messages.at(-1)?.id ?? null, working, result.ownedHint?.session ?? null, observedHint?.nonce ?? null]);
@@ -4398,6 +4529,8 @@ export function createAssistantProviderAdapter(contents) {
     let modelCache = null;
     let attachmentAdmission = null;
     let ownedAttachment = null;
+    let projectCreateSession = null;
+    let projectCreateTerminal = null;
     let projectMenuTerminal = null;
     let projectMenuSession = null;
     let nativeSession = null;
@@ -4411,7 +4544,7 @@ export function createAssistantProviderAdapter(contents) {
     const installScript = "(()=>{const key=" + JSON.stringify(runnerKey) + ",owner=" + JSON.stringify(owner) +
         ";const old=globalThis[key];if(old?.owner===owner&&typeof old.run==='function')return owner;Object.defineProperty(globalThis,key,{configurable:true,value:Object.freeze({owner,run:(" + providerOperation.toString() + ")})});return owner})()";
     let installed = false, runnerGeneration = 0, installing = null;
-    const invalidate = () => { epoch++; projectionRevision++; nativeSession = null; projectMenuSession = null; projectMenuTerminal = null; attachmentAdmission = null; ownedAttachment = null; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
+    const invalidate = () => { epoch++; projectionRevision++; nativeSession = null; projectMenuSession = null; projectMenuTerminal = null; projectCreateSession = null; projectCreateTerminal = null; attachmentAdmission = null; ownedAttachment = null; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
     const resetRunner = () => { runnerGeneration++; installed = false; installing = null; };
     const onNavigation = (details) => {
         if (!details.isMainFrame)
@@ -4483,7 +4616,7 @@ export function createAssistantProviderAdapter(contents) {
         // mutation. A missing old document/runner is an uncertain/refused action.
         const nativeMutation = Boolean(input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation) ||
             input.nativeAttachment && ["remove", "insert", "click"].includes(input.nativeAttachment.operation) ||
-            input.sidebarProject && ["toggle", "select-tab", "open-menu", "choose-home", "choose-rename", "choose-pin", "choose-unpin", "rename-save", "rename-cancel", "close-menu"].includes(input.sidebarProject.operation) || input.sidebarHistory && ["scroll", "notify"].includes(input.sidebarHistory.operation));
+            input.projectCreate && ["open", "prepare-save", "submit", "cancel"].includes(input.projectCreate.operation) || input.sidebarProject && ["toggle", "select-tab", "open-menu", "choose-home", "choose-rename", "choose-pin", "choose-unpin", "rename-save", "rename-cancel", "close-menu"].includes(input.sidebarProject.operation) || input.sidebarHistory && ["scroll", "notify"].includes(input.sidebarHistory.operation));
         if ((input.action || nativeMutation) && !installed)
             return null;
         if (!await ensureRunner(deadline) || !stableDocument() || Date.now() >= deadline || generation !== runnerGeneration)
@@ -4569,12 +4702,14 @@ export function createAssistantProviderAdapter(contents) {
         const ready = projection.status === "ready" && identity && projection.route && typeof raw.documentNonce === "string";
         const token = ready ? (admitted?.identity === identity ? admitted.token : randomUUID()) : null;
         const value = { ...projection, token };
-        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, ...(value.toolRemovable && value.toolMode ? { toolMode: value.toolMode, toolRemovable: true } : {}), conversationIds: new Set(value.conversations.map(c => c.id)), historyAvailable: value.sidebar?.pagination?.state === "available", projectIds: new Set([...(value.sidebar?.groups.flatMap(group => [...group.items.filter(item => item.kind === "project" && item.actionable !== false).map(item => item.id), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? ["group:" + group.id] : [])]) ?? []), ...(value.sidebar?.projectPage?.tabs?.map(tab => tab.id) ?? [])]) } : null;
+        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, ...(value.toolRemovable && value.toolMode ? { toolMode: value.toolMode, toolRemovable: true } : {}), conversationIds: new Set(value.conversations.map(c => c.id)), historyAvailable: value.sidebar?.pagination?.state === "available", ...(value.sidebar?.projectCreateAvailable ? { projectCreateAvailable: true } : {}), projectIds: new Set([...(value.sidebar?.groups.flatMap(group => [...group.items.filter(item => item.kind === "project" && item.actionable !== false).map(item => item.id), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? ["group:" + group.id] : [])]) ?? []), ...(value.sidebar?.projectPage?.tabs?.map(tab => tab.id) ?? [])]) } : null;
         if (value.status === "ready")
             cached = { epoch, at: Date.now(), value };
         return value;
     }
     async function snapshot(options = {}) {
+        if (projectCreateSession)
+            return { ...unavailable("loading", "project-create-active"), route: projectCreateSession.route, projectCreate: { route: projectCreateSession.route, pending: projectCreateSession.phase !== "editing" } };
         if (projectMenuSession)
             return { ...unavailable("loading", "project-menu-active"), route: projectMenuSession.route, projectMenu: { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open" && projectMenuSession.phase !== "editing" } };
         if (attachmentAdmission)
@@ -4626,7 +4761,7 @@ export function createAssistantProviderAdapter(contents) {
     }
     async function act(action, stillSelected = () => true) {
         const compatible = () => stableDocument() && stillSelected();
-        if (!compatible() || busy || nativeSession || projectMenuSession || attachmentAdmission || ownedAttachment || !action || typeof action !== "object" || !admitted || action.token !== admitted.token)
+        if (!compatible() || busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !action || typeof action !== "object" || !admitted || action.token !== admitted.token)
             return { outcome: "refused", reason: "stale-or-busy" };
         const previous = admitted;
         let request;
@@ -4766,7 +4901,7 @@ export function createAssistantProviderAdapter(contents) {
     async function sidebarLoadMore(route, token, stillSelected) {
         const previous = admitted, start = epoch, selected = () => alive() && stillSelected();
         const sameDocument = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
-        if (!previous || previous.token !== token || previous.route !== route || !previous.historyAvailable || busy || nativeSession || projectMenuSession || attachmentAdmission || ownedAttachment || !sameDocument())
+        if (!previous || previous.token !== token || previous.route !== route || !previous.historyAvailable || busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !sameDocument())
             return { outcome: "refused", reason: "sidebar-history-stale" };
         projectMenuTerminal = null;
         busy = true;
@@ -4821,7 +4956,7 @@ export function createAssistantProviderAdapter(contents) {
         const selected = () => alive() && stillSelected();
         const sameDocument = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
         if (!previous || previous.token !== token || previous.route !== route || !previous.projectIds.has(id) || !/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent)|project-tab:(?:chats|sources))$/u.test(id) || id.startsWith("group:") && operation === "open" ||
-            id.startsWith("project-tab:") !== (operation === "select") || !["expand", "collapse", "open", "select"].includes(operation) || busy || nativeSession || projectMenuSession || attachmentAdmission || ownedAttachment || !sameDocument())
+            id.startsWith("project-tab:") !== (operation === "select") || !["expand", "collapse", "open", "select"].includes(operation) || busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !sameDocument())
             return refused("sidebar-project-stale");
         projectMenuTerminal = null;
         busy = true;
@@ -4937,7 +5072,7 @@ export function createAssistantProviderAdapter(contents) {
                 return { outcome: "confirmed", pending: false, menuClosed: true };
             return refused("project-menu-terminal-stale");
         }
-        if (!/^project:g-p-[a-f0-9]{32}$/u.test(id) || busy || nativeSession || attachmentAdmission || ownedAttachment || !same())
+        if (!/^project:g-p-[a-f0-9]{32}$/u.test(id) || busy || nativeSession || projectCreateSession || attachmentAdmission || ownedAttachment || !same())
             return refused("project-menu-unavailable");
         const previous = admitted;
         let session = projectMenuSession;
@@ -5222,11 +5357,156 @@ export function createAssistantProviderAdapter(contents) {
             projectionRevision++;
         }
     }
+    async function projectCreate(route, operation, token, text, stillSelected) {
+        const refuse = (reason) => ({ outcome: "refused", reason, pending: Boolean(projectCreateSession) });
+        const uncertain = (reason) => ({ outcome: "uncertain", reason, pending: Boolean(projectCreateSession) });
+        const start = epoch, selected = () => alive() && stillSelected(), same = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
+        if (operation === "recover" && !projectCreateSession && projectCreateTerminal) {
+            const terminal = projectCreateTerminal;
+            if (!busy && selected() && stableDocument() && terminal.epoch === epoch && (route === terminal.originRoute || route === terminal.route) && canonicalRoute(contents.getURL()) === terminal.route && token === undefined && text === undefined)
+                return { outcome: "confirmed", pending: false, menuClosed: true, ...(terminal.project ? { project: terminal.project } : {}) };
+            return refuse("project-create-terminal-stale");
+        }
+        if (!same() || busy || nativeSession || projectMenuSession || attachmentAdmission || ownedAttachment)
+            return refuse("project-create-unavailable");
+        const previous = admitted;
+        let session = projectCreateSession;
+        if (operation === "open") {
+            if (session || !previous || previous.route !== route || previous.token !== token || previous.projectCreateAvailable !== true || text !== undefined)
+                return refuse("project-create-stale");
+            projectCreateTerminal = null;
+            projectMenuTerminal = null;
+            session = { route, document: previous.documentNonce, epoch: start, phase: "opening", baselineIds: [] };
+            projectCreateSession = session;
+        }
+        else if (!session || session.route !== route || session.epoch !== start || operation !== "recover" && (session.phase !== "editing" || session.token !== token) || operation === "recover" && token !== undefined ||
+            operation === "save" && (typeof text !== "string" || !text || text.length > 200 || text.trim() !== text || /[\u0000-\u001f\u007f]/u.test(text)) || operation !== "save" && text !== undefined)
+            return refuse("project-create-stale");
+        busy = true;
+        projectionRevision++;
+        admitted = null;
+        cached = null;
+        capture = null;
+        const deadline = Date.now() + 8000;
+        const probe = async (step, name) => {
+            if (!same() || Date.now() >= deadline || projectCreateSession !== session)
+                return null;
+            const receipt = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), projectCreate: { document: session.document, operation: step, ...(name !== undefined ? { text: name } : {}) } });
+            return receipt?.documentNonce === session.document ? receipt.projectCreate ?? null : null;
+        };
+        const editor = () => { session.phase = "editing"; session.token = randomUUID(); return { outcome: "confirmed", editor: { token: session.token, label: "Project name", value: "", maxLength: 200, memory: "Default memory" } }; };
+        const finish = (observedRoute = route, project) => {
+            if (!selected() || !stableDocument() || canonicalRoute(contents.getURL()) !== observedRoute)
+                return uncertain("project-create-terminal-unconfirmed");
+            projectCreateTerminal = { originRoute: route, route: observedRoute, epoch, ...(project ? { project } : {}) };
+            if (projectCreateSession === session)
+                projectCreateSession = null;
+            return { outcome: "confirmed", pending: false, menuClosed: true, ...(project ? { project } : {}) };
+        };
+        try {
+            if (operation === "recover") {
+                // Strictly observational: no click, Cancel, text or submit replay.
+                if (session.phase === "submitting" || session.expected !== undefined)
+                    return uncertain("project-create-result-unconfirmed");
+                if ((await probe("verify-close"))?.status === "confirmed")
+                    return finish();
+                const read = await probe("read");
+                if (read?.status === "confirmed" && read.baselineIds) {
+                    session.baselineIds = read.baselineIds;
+                    return editor();
+                }
+                return uncertain("project-create-draft-unconfirmed");
+            }
+            if (operation === "open") {
+                const first = await probe("open");
+                if (first?.status === "refused") {
+                    projectCreateSession = null;
+                    return refuse(first.reason ?? "project-create-owner");
+                }
+                if (first?.status !== "dispatched") {
+                    session.phase = "uncertain";
+                    return uncertain("project-create-open-unconfirmed");
+                }
+                session.baselineIds = first.baselineIds ?? [];
+                const until = Math.min(deadline, Date.now() + 3000);
+                while (same() && Date.now() < until) {
+                    const read = await probe("read");
+                    if (read?.status === "confirmed" && read.baselineIds) {
+                        session.baselineIds = read.baselineIds;
+                        return editor();
+                    }
+                    if (read?.status === "refused")
+                        return uncertain(read.reason ?? "project-create-dialog");
+                    await delay(90);
+                }
+                return uncertain("project-create-dialog-unconfirmed");
+            }
+            if (operation === "cancel") {
+                session.phase = "cancelling";
+                delete session.token;
+                const dispatch = await probe("cancel");
+                if (dispatch?.status !== "dispatched")
+                    return uncertain(dispatch?.reason ?? "project-create-cancel-unconfirmed");
+                while (same() && Date.now() < deadline) {
+                    if ((await probe("verify-close"))?.status === "confirmed")
+                        return finish();
+                    await delay(100);
+                }
+                return uncertain("project-create-cancel-unconfirmed");
+            }
+            session.phase = "submitting";
+            session.expected = text;
+            delete session.token;
+            const inserted = await probe("prepare-save", text);
+            if (inserted?.status !== "inserted")
+                return uncertain(inserted?.reason ?? "project-create-input-unconfirmed");
+            let ready = false;
+            const settle = Math.min(deadline, Date.now() + 2000);
+            while (same() && Date.now() < settle) {
+                const verified = await probe("verify-save", text);
+                if (verified?.status === "confirmed") {
+                    ready = true;
+                    break;
+                }
+                if (verified?.status === "refused")
+                    return uncertain(verified.reason ?? "project-create-draft-changed");
+                await delay(80);
+            }
+            if (!ready)
+                return uncertain("project-create-submit-disabled");
+            const dispatch = await probe("submit", text);
+            if (dispatch?.status === "refused")
+                return uncertain(dispatch.reason ?? "project-create-save-unconfirmed");
+            if (dispatch?.baselineIds)
+                session.baselineIds = dispatch.baselineIds;
+            // Only the genuine provider navigation can supply the new identity.
+            // A new observed project route and exact title plus absent old ID
+            // prove creation. A lost receipt is never retried.
+            while (selected() && Date.now() < deadline) {
+                const current = canonicalRoute(contents.getURL());
+                const match = current && /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(current);
+                if (match && current !== route && !session.baselineIds.includes("project:" + match[1]) && stableDocument()) {
+                    const check = await evaluate({ nonce: randomUUID(), readinessOnly: true, expiresAt: Math.min(deadline, Date.now() + WAIT_MS) });
+                    if (selected() && canonicalRoute(contents.getURL()) === current && check?.navigationProof?.route === current && check.observation.sidebar?.projectPage?.id === "project:" + match[1] && check.observation.sidebar.projectPage.title === text)
+                        return finish(current, { id: "project:" + match[1], route: current });
+                }
+                await delay(120);
+            }
+            return uncertain("project-create-result-unconfirmed");
+        }
+        finally {
+            busy = false;
+            admitted = null;
+            cached = null;
+            capture = null;
+            projectionRevision++;
+        }
+    }
     async function nativeMenu(kind, route, operation, token, id, stillSelected, query, attachmentTabId, allowAttachment = false) {
         const refused = (reason) => ({ outcome: "refused", reason });
         const uncertain = (reason) => ({ outcome: "uncertain", reason });
         if (!["model", "effort", "files", "account", "history"].includes(kind) || !["open", "select", "close", "query", "recover"].includes(operation) ||
-            operation === "query" && (kind !== "history" || typeof query !== "string" || query.length > 160 || /[\u0000-\u001f\u007f]/u.test(query)) || !stableDocument() || !stillSelected() || canonicalRoute(contents.getURL()) !== route || busy || projectMenuSession || attachmentAdmission || ownedAttachment || attachmentTabId && (kind !== "files" || operation !== "select" || !id?.startsWith("attach:")))
+            operation === "query" && (kind !== "history" || typeof query !== "string" || query.length > 160 || /[\u0000-\u001f\u007f]/u.test(query)) || !stableDocument() || !stillSelected() || canonicalRoute(contents.getURL()) !== route || busy || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || attachmentTabId && (kind !== "files" || operation !== "select" || !id?.startsWith("attach:")))
             return refused("native-menu-unavailable");
         const start = epoch;
         const compatible = () => stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === route;
@@ -5739,5 +6019,5 @@ export function createAssistantProviderAdapter(contents) {
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
-    return { snapshot, act, nativeMenu, sidebarProject, sidebarProjectMenu, sidebarLoadMore, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, observeProjectMenuTerminal: () => projectMenuTerminal ? { id: projectMenuTerminal.id, originRoute: projectMenuTerminal.originRoute, route: projectMenuTerminal.route } : null, retireProjectMenuTerminal: () => { projectMenuTerminal = null; }, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
+    return { snapshot, act, nativeMenu, sidebarProject, sidebarProjectMenu, projectCreate, sidebarLoadMore, hasProjectCreate: () => Boolean(projectCreateSession), observeProjectCreate: () => projectCreateSession ? { route: projectCreateSession.route, pending: projectCreateSession.phase !== "editing" } : null, observeProjectCreateTerminal: () => projectCreateTerminal ? { route: projectCreateTerminal.route, originRoute: projectCreateTerminal.originRoute } : null, retireProjectCreateTerminal: () => { projectCreateTerminal = null; }, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, observeProjectMenuTerminal: () => projectMenuTerminal ? { id: projectMenuTerminal.id, originRoute: projectMenuTerminal.originRoute, route: projectMenuTerminal.route } : null, retireProjectMenuTerminal: () => { projectMenuTerminal = null; }, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
 }

@@ -949,7 +949,7 @@ function selectAssistantTab(id) {
     const tab = assistantTabs.get(id);
     if (!tab || !window || window.isDestroyed())
         return false;
-    if (selectedAssistantTab !== id && (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null || Boolean(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.transcriptSession || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu()))))
+    if (selectedAssistantTab !== id && (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null || Boolean(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.transcriptSession || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || (assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectCreate())))))
         return false;
     if (selectedAssistantTab !== id) {
         closeAccountSettingsView("tab-switch");
@@ -970,7 +970,7 @@ function selectAssistantTab(id) {
             contents.send("equinox-shell:native-turn-budget", null);
         }
     }
-    if (tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.view.assistantProvider.hasProjectMenu() || tab.projectSources?.isOpen() || tab.transcriptSession)
+    if (tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || (tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) || tab.projectSources?.isOpen() || tab.transcriptSession)
         assistantBounds = null;
     const state = tab.view.setBounds(assistantBounds);
     if (assistantBounds)
@@ -1009,7 +1009,7 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
             if (!host.isDestroyed() && isControlDocument(host.getURL()))
                 host.send("equinox-shell:assistant-conversation-changed", { tabId: id, route: typeof nextUrl === "string" ? restorableAssistantUrl(nextUrl) : null });
         }
-    }, { worker, reviewer, hasNativeDraft: () => { const current = assistantTabs.get(id); return Boolean(current && (current.nativeDraftPresent || current.actionUncertain || current.transcriptSession || current.attachmentSession?.hasState() || current.sidebarActions?.isOpen() || current.view.assistantProvider.hasProjectMenu() || current.projectSources?.isOpen())); }, ...(saved ? { initialUrl: saved.url, savedIdentity: { instanceId: saved.instanceId, tabId: saved.tabId } } :
+    }, { worker, reviewer, hasNativeDraft: () => { const current = assistantTabs.get(id); return Boolean(current && (current.nativeDraftPresent || current.actionUncertain || current.transcriptSession || current.attachmentSession?.hasState() || current.sidebarActions?.isOpen() || (current.view.assistantProvider.hasProjectMenu() || current.view.assistantProvider.hasProjectCreate()) || current.projectSources?.isOpen())); }, ...(saved ? { initialUrl: saved.url, savedIdentity: { instanceId: saved.instanceId, tabId: saved.tabId } } :
             binding ? { initialUrl: binding.canonicalUrl, ...(binding.browserInstanceId && binding.tabId ? { savedIdentity: { instanceId: binding.browserInstanceId, tabId: binding.tabId } } : {}) } : {}),
         onTabLocation: url => {
             const tab = assistantTabs.get(id);
@@ -1421,7 +1421,7 @@ ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value, expectedTabI
         embeddedChat?.setBounds(null);
         return;
     }
-    if (selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || assistantTabs.get(selectedAssistantTab)?.transcriptSession) || assistantProjectionActive && (expectedTabId !== selectedAssistantTab || assistantHumanActionId !== null))
+    if (selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen() || (assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectCreate()) || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || assistantTabs.get(selectedAssistantTab)?.transcriptSession) || assistantProjectionActive && (expectedTabId !== selectedAssistantTab || assistantHumanActionId !== null))
         return;
     if (typeof value !== "object" || Array.isArray(value))
         throw new Error("Invalid embedded chat bounds.");
@@ -1522,7 +1522,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
     }
     if (!readinessOnly && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && snapshot.status === "ready" && snapshot.token && snapshot.route) {
         tab.readyEvidence = { token: snapshot.token, route: snapshot.route, lastUserId: snapshot.messages.findLast(message => message.role === "user")?.id ?? null, working: snapshot.working,
-            conversationIds: snapshot.conversations.map(row => row.id), historyAvailable: snapshot.sidebar?.pagination?.state === "available", ...(snapshot.sidebar?.projectPage?.sourceCatalogue?.menuAvailable ? { projectSource: { id: snapshot.sidebar.projectPage.id, title: snapshot.sidebar.projectPage.title } } : {}), ...(snapshot.sidebar ? { projects: [...snapshot.sidebar.groups.flatMap(group => [...group.items.flatMap(item => item.kind === "project" && item.actionable !== false ? [{ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}), ...(item.projectMenuOwner ? { projectMenuOwner: true } : {}) }] : []), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? [{ id: "group:" + group.id, title: group.label, expanded: group.expanded }] : [])]), ...(snapshot.sidebar.projectPage?.tabs?.map(tab => ({ id: tab.id, title: tab.label, expanded: tab.selected })) ?? [])] } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
+            conversationIds: snapshot.conversations.map(row => row.id), historyAvailable: snapshot.sidebar?.pagination?.state === "available", ...(snapshot.sidebar?.projectCreateAvailable ? { projectCreateAvailable: true } : {}), ...(snapshot.sidebar?.projectPage?.sourceCatalogue?.menuAvailable ? { projectSource: { id: snapshot.sidebar.projectPage.id, title: snapshot.sidebar.projectPage.title } } : {}), ...(snapshot.sidebar ? { projects: [...snapshot.sidebar.groups.flatMap(group => [...group.items.flatMap(item => item.kind === "project" && item.actionable !== false ? [{ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}), ...(item.projectMenuOwner ? { projectMenuOwner: true } : {}) }] : []), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? [{ id: "group:" + group.id, title: group.label, expanded: group.expanded }] : [])]), ...(snapshot.sidebar.projectPage?.tabs?.map(tab => ({ id: tab.id, title: tab.label, expanded: tab.selected })) ?? [])] } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
     }
     else if (!readinessOnly)
         delete tab.readyEvidence;
@@ -1557,7 +1557,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
         assistantBounds === null && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab && !view?.isProviderPresented());
     if (Object.keys(input).length !== 2 || typeof input.tabId !== "string" || input.tabId !== id || !view || !tab || tab.worker || !action || !compatible())
         return refuse("selection_changed");
-    if (tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.view.assistantProvider.hasProjectMenu() || tab.projectSources?.isOpen() || tab.transcriptSession)
+    if (tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || (tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) || tab.projectSources?.isOpen() || tab.transcriptSession)
         return refuse("action_uncertain");
     if (accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("account-setting-confirmation-active");
@@ -1567,6 +1567,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
         return refuse("composer_busy");
     // Shared with continuation/Brain insertions but independent of all other tabs.
     view.assistantProvider.retireProjectMenuTerminal();
+    view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1616,7 +1617,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project", async (event, value) =
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.view.assistantProvider.hasProjectMenu() && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
+        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !(tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
     if (!compatible() || !id || !tab || !view || typeof route !== "string" || restorableAssistantUrl(route) !== route ||
         restorableAssistantUrl(view.contents.getURL()) !== route || typeof token !== "string" || !token || token.length > 256 ||
         typeof projectId !== "string" || !/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent)|project-tab:(?:chats|sources))$/u.test(projectId) || projectId.startsWith("group:") && operation === "open" ||
@@ -1628,6 +1629,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project", async (event, value) =
     if (prior?.token !== token || prior.route !== route || prior.working || !project || typeof project.expanded !== "boolean")
         return refuse("sidebar-project-stale");
     view.assistantProvider.retireProjectMenuTerminal();
+    view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1664,7 +1666,7 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
                 operation === "recover" ? Object.keys(input).length === 4 && token === undefined && action === undefined && text === undefined : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
+        !tab.worker && !view.assistantProvider.hasProjectCreate() && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
     const terminal = view?.assistantProvider.observeProjectMenuTerminal();
     const terminalRecovery = () => Boolean(operation === "recover" && terminal && terminal.id === projectId && (route === terminal.originRoute || route === terminal.route) && view && restorableAssistantUrl(view.contents.getURL()) === terminal.route);
     const routeMatches = () => Boolean(view && (restorableAssistantUrl(view.contents.getURL()) === route || terminalRecovery()));
@@ -1678,6 +1680,8 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
         operation !== "open" && !terminalRecovery() && (!before || before.id !== projectId || before.route !== route) ||
         (operation === "act" || operation === "rename-save") && (tab.actionUncertain || tab.providerDraftPresent || tab.nativeDraftPresent))
         return refuse("project-menu-stale");
+    if (operation !== "recover")
+        view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1771,6 +1775,58 @@ ipcMain.handle("equinox-shell:assistant-project-sources", async (event, value) =
             assistantHumanActionId = null;
     }
 });
+// New Project is a separate exact native draft, never a generic provider
+// action or guessed destination. Only a real local Create gesture submits.
+ipcMain.handle("equinox-shell:assistant-project-create", async (event, value) => {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value))
+        return refuse("project-create-unavailable");
+    const input = value, { tabId, route, operation, token, text } = input;
+    const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
+    const bounded = (v) => typeof v === "string" && v.length > 0 && v.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(v);
+    const shape = operation === "open" || operation === "cancel" ? Object.keys(input).length === 4 && bounded(token) && text === undefined :
+        operation === "save" ? Object.keys(input).length === 5 && bounded(token) && typeof text === "string" && text.length > 0 && text.length <= 200 && text.trim() === text && !/[\u0000-\u001f\u007f]/u.test(text) :
+            operation === "recover" ? Object.keys(input).length === 3 && token === undefined && text === undefined : false;
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
+        id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
+        !tab.worker && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && !view.assistantProvider.hasProjectMenu() && assistantBounds === null && !view.isProviderPresented());
+    const terminal = view?.assistantProvider.observeProjectCreateTerminal();
+    const terminalRecovery = () => Boolean(operation === "recover" && terminal && (route === terminal.originRoute || route === terminal.route) && view && restorableAssistantUrl(view.contents.getURL()) === terminal.route);
+    const routeMatches = () => Boolean(view && (restorableAssistantUrl(view.contents.getURL()) === route || terminalRecovery()));
+    if (!shape || !compatible() || !id || !tab || !view || typeof route !== "string" || restorableAssistantUrl(route) !== route || !routeMatches() || assistantHumanActionId !== null ||
+        accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
+        return refuse("project-create-stale");
+    const before = view.assistantProvider.observeProjectCreate();
+    if (operation === "open" && (tab.actionUncertain || tab.providerDraftPresent || tab.nativeDraftPresent || tab.working || tab.readyEvidence?.route !== route ||
+        tab.readyEvidence.token !== token || tab.readyEvidence.working || tab.readyEvidence.projectCreateAvailable !== true || view.assistantProvider.hasNativeMenu()) ||
+        operation !== "open" && !terminalRecovery() && (!before || before.route !== route) ||
+        operation === "save" && (tab.actionUncertain || tab.providerDraftPresent || tab.nativeDraftPresent))
+        return refuse("project-create-stale");
+    if (operation !== "recover")
+        view.assistantProvider.retireProjectMenuTerminal();
+    assistantHumanActionId = id;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!compatible() || !routeMatches())
+                return refuse("project-create-stale");
+            delete tab.readyEvidence;
+            delete tab.actionReview;
+            delete tab.terminalReview;
+            const result = await view.assistantProvider.projectCreate(route, operation, typeof token === "string" ? token : undefined, typeof text === "string" ? text : undefined, compatible)
+                .catch(() => ({ outcome: "uncertain", reason: "project-create-unconfirmed", pending: view.assistantProvider.hasProjectCreate() }));
+            // Do not allow a second create after an uncertain navigation.
+            if (assistantTabs.get(id) === tab && operation === "save" && result.outcome === "uncertain" && !view.assistantProvider.hasProjectCreate())
+                tab.actionUncertain = true;
+            if (operation === "recover" && terminalRecovery() && result.outcome === "confirmed")
+                tab.actionUncertain = false;
+            return result;
+        }, refuse("composer_busy"));
+    }
+    finally {
+        if (assistantHumanActionId === id)
+            assistantHumanActionId = null;
+    }
+});
 // Explicit local recent-history pagination. This is a bounded read-only
 // provider scroll; no query, destination or callback comes from the renderer.
 ipcMain.handle("equinox-shell:assistant-sidebar-load-more", async (event, value) => {
@@ -1781,7 +1837,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more", async (event, value)
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.view.assistantProvider.hasProjectMenu() && !tab.projectSources?.isOpen() && !tab.transcriptSession &&
+        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !(tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) && !tab.projectSources?.isOpen() && !tab.transcriptSession &&
         !accountSettingsView?.textEditor && !accountSettingsView?.privacyConfirmation && !accountSettingsView?.shortcutEditor && !accountSettingsView?.pluginToolConfirmation &&
         !view.assistantProvider.hasNativeMenu() && assistantBounds === null && !view.isProviderPresented() &&
         typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
@@ -1792,6 +1848,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more", async (event, value)
     if (prior?.token !== token || prior.route !== route || prior.working || !prior.historyAvailable)
         return refuse("sidebar-history-stale");
     view.assistantProvider.retireProjectMenuTerminal();
+    view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1833,13 +1890,14 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
     const sameOwner = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         assistantBounds === null && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab && !view?.isProviderPresented());
     const compatible = () => sameOwner() && typeof route === "string" && restorableAssistantUrl(view.contents.getURL()) === route;
-    if (!shape || input.tabId !== id || !tab || tab.worker || !view || tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.view.assistantProvider.hasProjectMenu() || tab.projectSources?.isOpen() || tab.transcriptSession ||
+    if (!shape || input.tabId !== id || !tab || tab.worker || !view || tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || (tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) || tab.projectSources?.isOpen() || tab.transcriptSession ||
         typeof route !== "string" || restorableAssistantUrl(route) !== route ||
         (kind !== "model" && kind !== "effort" && kind !== "files" && kind !== "history" && kind !== "account") ||
         (operation !== "open" && operation !== "select" && operation !== "close" && operation !== "query" && operation !== "recover") || kind === "history" && operation === "select" && tab.nativeDraftPresent ||
         tab.providerDraftPresent && kind !== "account" && operation !== "close" && operation !== "recover" || !compatible() || assistantHumanActionId !== null)
         return refuse("selection_changed");
     view.assistantProvider.retireProjectMenuTerminal();
+    view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1913,6 +1971,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
     if (!sidebar)
         return refuse("sidebar-unavailable");
     view.assistantProvider.retireProjectMenuTerminal();
+    view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1961,12 +2020,12 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && request.tabId === id && selectedAssistantTab === id && assistantSelectionEpoch === epoch && view && embeddedChat === view && tab && assistantTabs.get(id) === tab &&
-        assistantBounds === null && !view.isProviderPresented() && !tab.sidebarActions?.isOpen() && !tab.view.assistantProvider.hasProjectMenu() && !tab.projectSources?.isOpen() && !tab.sidebarProjectReview && restorableAssistantUrl(view.contents.getURL()) === request.route);
+        assistantBounds === null && !view.isProviderPresented() && !tab.sidebarActions?.isOpen() && !(tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) && !tab.projectSources?.isOpen() && !tab.sidebarProjectReview && restorableAssistantUrl(view.contents.getURL()) === request.route);
     if (!id || !tab || !view)
         return refuse("transcript-tab-missing");
     if (tab.worker)
         return refuse("transcript-worker");
-    if (tab.sidebarActions?.isOpen() || tab.view.assistantProvider.hasProjectMenu() || tab.projectSources?.isOpen() || tab.sidebarProjectReview)
+    if (tab.sidebarActions?.isOpen() || (tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) || tab.projectSources?.isOpen() || tab.sidebarProjectReview)
         return refuse("transcript-sidebar-active");
     if (!compatible())
         return refuse("transcript-selection-changed");
@@ -2010,6 +2069,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
     }
     let closeUnchangedWorkspace = false;
     view.assistantProvider.retireProjectMenuTerminal();
+    view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2207,7 +2267,7 @@ ipcMain.handle("equinox-shell:assistant-attachment", async (event, value) => {
                 operation === "acknowledge" ? Object.keys(input).length === 4 : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && parent === window && parent?.isVisible() && !parent.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.actionUncertain && !tab.sidebarActions?.isOpen() && !tab.view.assistantProvider.hasProjectMenu() && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
+        !tab.worker && !tab.actionUncertain && !tab.sidebarActions?.isOpen() && !(tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
     if (!shape || !bounded(token, 256) || typeof route !== "string" || restorableAssistantUrl(route) !== route || !id || !tab || !view || !parent ||
         !compatible() || restorableAssistantUrl(view.contents.getURL()) !== route || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("attachment-selection-changed");
@@ -2221,6 +2281,7 @@ ipcMain.handle("equinox-shell:assistant-attachment", async (event, value) => {
     if (!attachment)
         return refuse("attachment-unavailable");
     view.assistantProvider.retireProjectMenuTerminal();
+    view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2286,7 +2347,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
             return "action-review";
         if (tab.attachmentSession?.hasState())
             return "attachment";
-        if (tab.sidebarActions?.isOpen() || tab.view.assistantProvider.hasProjectMenu() || tab.projectSources?.isOpen())
+        if (tab.sidebarActions?.isOpen() || (tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) || tab.projectSources?.isOpen())
             return "sidebar";
         if (tab.transcriptSession)
             return "transcript";
@@ -2395,7 +2456,7 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut", async (event, value) 
         operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined && chord === undefined :
             operation === "apply" ? Object.keys(input).length === 5 && fieldId === undefined && validChord(chord) : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
-        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.view.assistantProvider.hasProjectMenu() && !tab.projectSources?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
+        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !(tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) && !tab.projectSources?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
         restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings && settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
     if (!shape || !bounded(token, 256) || !settings || settings.textEditor || settings.privacyConfirmation || settings.pluginToolConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
         return refuse("account-shortcut-selection-changed");
@@ -2451,7 +2512,7 @@ ipcMain.handle("equinox-shell:assistant-account-plugin-tool", async (event, valu
         operation === "confirm" || operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
-        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.view.assistantProvider.hasProjectMenu() && !tab.projectSources?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
+        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !(tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) && !tab.projectSources?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
         restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings &&
         settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && settings.adapter.allowsPluginRoute(settings.view.webContents.getURL()));
     if (!shape || !bounded(token, 256) || !settings || settings.textEditor || settings.privacyConfirmation || settings.shortcutEditor || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
@@ -2524,7 +2585,7 @@ ipcMain.handle("equinox-shell:assistant-account-privacy", async (event, value) =
         operation === "confirm" || operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
-        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.view.assistantProvider.hasProjectMenu() && !tab.projectSources?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
+        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !(tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) && !tab.projectSources?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
         restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings &&
         settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
     if (!shape || !bounded(token) || !settings?.adapter.actPrivacy || settings.textEditor || settings.shortcutEditor || settings.pluginToolConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
@@ -2585,9 +2646,10 @@ ipcMain.handle("equinox-shell:assistant-sign-in", async (event, value) => {
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         tabId === id && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab && assistantBounds === null);
-    if (!tab || tab.worker || !view || tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.view.assistantProvider.hasProjectMenu() || tab.projectSources?.isOpen() || tab.transcriptSession || assistantHumanActionId !== null || !compatible())
+    if (!tab || tab.worker || !view || tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || (tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) || tab.projectSources?.isOpen() || tab.transcriptSession || assistantHumanActionId !== null || !compatible())
         return false;
     view.assistantProvider.retireProjectMenuTerminal();
+    view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2661,7 +2723,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-reconcile", async (event, v
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && assistantBounds === null &&
         id === input.tabId && selectedAssistantTab === id && embeddedChat === view && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab &&
         tab?.actionReview === review && !view?.isProviderPresented() && view && restorableAssistantUrl(view.contents.getURL()) === input.route);
-    if (!id || !tab || tab.worker || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.view.assistantProvider.hasProjectMenu() || tab.projectSources?.isOpen() || tab.transcriptSession || !view || !compatible())
+    if (!id || !tab || tab.worker || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || (tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) || tab.projectSources?.isOpen() || tab.transcriptSession || !view || !compatible())
         return unresolved;
     // A positive proof remains available even if IPC delivery or selection
     // changed after recording it. Keep one bounded terminal result per tab,
@@ -2674,6 +2736,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-reconcile", async (event, v
         (input.actionToken !== undefined ? input.actionToken !== review.token : !tab.actionUncertain))
         return unresolved;
     view.assistantProvider.retireProjectMenuTerminal();
+    view.assistantProvider.retireProjectCreateTerminal();
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2720,7 +2783,7 @@ ipcMain.handle("equinox-shell:assistant-tabs", (event, value) => {
     if (input.action === "list")
         return assistantTabSnapshot();
     if (input.action === "new") {
-        if (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null || Boolean(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.transcriptSession || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu())))
+        if (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null || Boolean(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.transcriptSession || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || (assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectCreate()))))
             return assistantTabSnapshot();
         const id = randomUUID();
         if (createAssistantTab(id))
@@ -2742,11 +2805,11 @@ ipcMain.handle("equinox-shell:assistant-tabs", (event, value) => {
     return assistantTabSnapshot();
 });
 ipcMain.handle("equinox-shell:embedded-chat-retry", (event) => {
-    if (trustedSender(event) && !quitting && !(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || assistantTabs.get(selectedAssistantTab)?.transcriptSession)))
+    if (trustedSender(event) && !quitting && !(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen() || (assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectCreate()) || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || assistantTabs.get(selectedAssistantTab)?.transcriptSession)))
         embeddedChat?.retry();
 });
 ipcMain.handle("equinox-shell:embedded-chat-microphone", async (event) => {
-    if (!trustedSender(event) || quitting || !embeddedChat || selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || assistantTabs.get(selectedAssistantTab)?.transcriptSession))
+    if (!trustedSender(event) || quitting || !embeddedChat || selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen() || (assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectCreate()) || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || assistantTabs.get(selectedAssistantTab)?.transcriptSession))
         return false;
     return await embeddedChat.requestMicrophone();
 });
@@ -2759,7 +2822,7 @@ async function localDraftReceipt(event, view, target, text) {
     const route = target.canonicalUrl ?? (target.home === "root" ? "https://chatgpt.com/" : null);
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         tabId && tabId === selectedAssistantTab && epoch === assistantSelectionEpoch && tab && assistantTabs.get(tabId) === tab && tab.view === view && view === embeddedChat &&
-        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.view.assistantProvider.hasProjectMenu() && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented() && route && restorableAssistantUrl(view.contents.getURL()) === route && Date.now() < target.expiresAt);
+        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !(tab.view.assistantProvider.hasProjectMenu() || tab.view.assistantProvider.hasProjectCreate()) && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented() && route && restorableAssistantUrl(view.contents.getURL()) === route && Date.now() < target.expiresAt);
     if (!text.trim() || text.length > 12000 || !compatible() || assistantHumanActionId !== null)
         return false;
     assistantHumanActionId = tabId;
@@ -2795,7 +2858,7 @@ async function getBrainReview(input) {
     return { records, contextMode: context.contextMode === "off" ? "off" : context.contextMode === "session" ? "session" : "turn" };
 }
 ipcMain.handle("equinox-shell:brain-review-prepare", async (event, value) => {
-    if (!trustedSender(event) || quitting || !embeddedChat || brainReviewBusy || assistantDraftBusy || assistantDraftContext || Boolean(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.transcriptSession || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu())))
+    if (!trustedSender(event) || quitting || !embeddedChat || brainReviewBusy || assistantDraftBusy || assistantDraftContext || Boolean(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.transcriptSession || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || (assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectCreate()))))
         throw new Error("Assistant memory review is unavailable.");
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !["query", "project"].includes(k)))
         throw new Error("Invalid memory topic.");
@@ -2913,7 +2976,7 @@ async function getAssistantDraftSkills(projectId) {
 ipcMain.handle("equinox-shell:assistant-draft-prepare", async (event, projectId = null) => {
     if (projectId !== null && (typeof projectId !== "string" || !draftProjectId.test(projectId)))
         throw new Error("Invalid project selection.");
-    if (!trustedSender(event) || quitting || !embeddedChat || brainReviewBusy || brainReview || assistantDraftBusy || Boolean(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.transcriptSession || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu())))
+    if (!trustedSender(event) || quitting || !embeddedChat || brainReviewBusy || brainReview || assistantDraftBusy || Boolean(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.transcriptSession || assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen() || (assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu() || assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectCreate()))))
         throw new Error("Assistant draft context is unavailable.");
     cancelAssistantDraftContext();
     const view = embeddedChat, identity = view.currentTaskIdentity(), id = randomUUID(), epoch = assistantDraftEpoch;
