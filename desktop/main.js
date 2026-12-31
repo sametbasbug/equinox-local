@@ -89,7 +89,7 @@ function closeAccountSettingsView() {
     if (!current.view.webContents.isDestroyed())
         current.view.webContents.close();
 }
-async function openAccountSettingsView(tabId, source) {
+async function openAccountSettingsView(tabId, source, route) {
     // A new explicit open always observes a fresh settings document. It must
     // not inherit a popup or an uncertain previous selection.
     closeAccountSettingsView();
@@ -102,7 +102,7 @@ async function openAccountSettingsView(tabId, source) {
         event.preventDefault(); });
     contents.on("will-redirect", event => { if (!accountSettingsRoute(event.url))
         event.preventDefault(); });
-    const entry = { tabId, view: settings, adapter: createAssistantAccountSettings(contents) };
+    const entry = { tabId, route, view: settings, adapter: createAssistantAccountSettings(contents) };
     accountSettingsView = entry;
     const invalidRoute = (_event, url) => { if (accountSettingsView === entry && !accountSettingsRoute(url))
         closeAccountSettingsView(); };
@@ -946,7 +946,8 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
             host.send("equinox-shell:native-turn-budget", remaining);
     }, runtimeRole === "source", activityHistory, (nextUrl) => {
         if (selectedAssistantTab === id) {
-            closeAccountSettingsView();
+            if (accountSettingsView?.tabId === id && accountSettingsView.route !== restorableAssistantUrl(nextUrl))
+                closeAccountSettingsView();
             cancelAssistantDraftContext();
             brainReview = null;
             ++brainReviewEpoch;
@@ -1472,14 +1473,15 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
     const shape = operation === "open" ? Object.keys(input).length === 4 && token === undefined && optionId === undefined && query === undefined :
         operation === "close" ? Object.keys(input).length === 5 && bounded(token, 256) && optionId === undefined && query === undefined :
             operation === "select" ? Object.keys(input).length === 6 && bounded(token, 256) && bounded(optionId, 256) && query === undefined :
-                operation === "query" ? kind === "history" && Object.keys(input).length === 6 && bounded(token, 256) && optionId === undefined && typeof query === "string" && query.length <= 160 && !/[\u0000-\u001f\u007f]/u.test(query) : false;
+                operation === "query" ? kind === "history" && Object.keys(input).length === 6 && bounded(token, 256) && optionId === undefined && typeof query === "string" && query.length <= 160 && !/[\u0000-\u001f\u007f]/u.test(query) :
+                    operation === "recover" ? (token === undefined ? Object.keys(input).length === 4 : Object.keys(input).length === 5 && bounded(token, 256)) && optionId === undefined && query === undefined : false;
     const sameOwner = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         assistantBounds === null && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab && !view?.isProviderPresented());
     const compatible = () => sameOwner() && typeof route === "string" && restorableAssistantUrl(view.contents.getURL()) === route;
     if (!shape || input.tabId !== id || !tab || tab.worker || !view || tab.actionUncertain ||
         typeof route !== "string" || restorableAssistantUrl(route) !== route ||
         (kind !== "model" && kind !== "effort" && kind !== "files" && kind !== "history" && kind !== "account") ||
-        (operation !== "open" && operation !== "select" && operation !== "close" && operation !== "query") || kind === "history" && operation === "select" && tab.nativeDraftPresent || !compatible() || assistantHumanActionId !== null)
+        (operation !== "open" && operation !== "select" && operation !== "close" && operation !== "query" && operation !== "recover") || kind === "history" && operation === "select" && tab.nativeDraftPresent || !compatible() || assistantHumanActionId !== null)
         return refuse("selection_changed");
     assistantHumanActionId = id;
     try {
@@ -1489,13 +1491,18 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
             if (kind === "account") {
                 if (operation === "query")
                     return refuse("account-settings-unavailable");
-                const settings = operation === "open" ? await openAccountSettingsView(id, view) : accountSettingsView;
-                if (!settings || settings.tabId !== id || !compatible() || accountSettingsView !== settings)
+                if (operation === "recover") {
+                    if (accountSettingsView?.tabId === id && accountSettingsView.route === route)
+                        closeAccountSettingsView();
+                    return { outcome: "confirmed" };
+                }
+                const settings = operation === "open" ? await openAccountSettingsView(id, view, route) : accountSettingsView;
+                if (!settings || settings.tabId !== id || settings.route !== route || !compatible() || accountSettingsView !== settings)
                     return refuse("account-settings-unavailable");
                 const current = () => compatible() && accountSettingsView === settings && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL());
                 const receipt = await settings.adapter.act(operation, typeof token === "string" ? token : undefined, typeof optionId === "string" ? optionId : undefined, current)
                     .catch(() => ({ outcome: "uncertain", reason: "account-settings-unavailable" }));
-                if ((operation === "close" || receipt.outcome !== "confirmed") && accountSettingsView === settings)
+                if ((operation === "close" || receipt.outcome !== "confirmed" && !receipt.menu) && accountSettingsView === settings)
                     closeAccountSettingsView();
                 return receipt;
             }

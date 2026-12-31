@@ -430,9 +430,9 @@ function providerOperation(input) {
             return approvalReason(previous);
         return null;
     };
-    const projectBlocks = (root) => {
+    const projectBlocks = (root, allowOpaqueCode = false) => {
         let visited = 0, reason, total = 0, providerControls = false;
-        const blocks = [], evidence = [];
+        const blocks = [], evidence = [], omissions = [];
         const fail = (code) => { reason ??= code; };
         const norm = (value) => value.replace(/\s+/gu, "");
         const inlineTags = new Set(["SPAN", "STRONG", "B", "EM", "I", "CODE", "KBD", "DEL", "S", "SUB", "SUP", "MARK", "BR", "A"]);
@@ -441,8 +441,16 @@ function providerOperation(input) {
         const copyButton = (element) => element.tagName === "BUTTON" &&
             /^(?:Copy code|Kodu kopyala|Copy table|Tabloyu kopyala|Copy|Kopyala)$/iu.test(label(element)) &&
             Boolean(element.closest('pre,[data-code-block="true"],[data-d-table-viewport],[data-d-component="table"],table,[role="table"]'));
+        // Expand is a presentation-only control on the actual code component.
+        // Exact native button labels and ownership are mandatory; an identically
+        // named button in ordinary prose, a literal, or an arbitrary widget is not
+        // silently exempted from interactive-content checks.
+        const expandCodeButton = (element) => element.tagName === "BUTTON" &&
+            /^(?:Expand|Expand code|Expand code block|Genişlet|Kodu genişlet|Kod bloğunu genişlet)$/iu.test(label(element)) &&
+            Boolean(element.closest('[data-code-block="true"]')) && !element.closest("pre,code") &&
+            element.getAttribute("type") !== "submit" && !element.closest("form") && !element.querySelector('a[href],input,iframe,[role="button"]');
         const interactive = (element) => element.matches('img,video,audio,iframe,canvas,math,details,input,select,textarea,[role="img"],[contenteditable="true"],[role="dialog"],[role="alertdialog"]') ||
-            (element.matches('button,[role="button"],[role="menuitem"]') && !copyButton(element));
+            (element.matches('button,[role="button"],[role="menuitem"]') && !copyButton(element) && !expandCodeButton(element));
         const interactiveNodes = boundedShown(root, 'img,video,audio,iframe,canvas,math,details,input,select,textarea,[role="img"],[contenteditable="true"],button,[role="button"],[role="dialog"],[role="alertdialog"],[role="menuitem"]', 128);
         const nonInteractive = Boolean(interactiveNodes && !interactiveNodes.some(node => interactive(node) && paintedIsland(node)));
         const within = (depth) => { if (++visited > 3000 || depth > 32) {
@@ -631,15 +639,19 @@ function providerOperation(input) {
             }
             add({ kind: "table", rows: matrix }, actual);
         };
-        const codeBlock = (node, depth) => {
+        const parseCodeBlock = (node, depth) => {
             const pres = node.matches("pre") ? [node] : shown(node, "pre");
-            if (pres.length !== 1) {
+            if (pres.length > 1) {
                 fail("code-shape");
                 return;
             }
-            const pre = pres[0], codes = shown(pre, "code");
-            const selected = codes.length === 1 ? codes[0] : codes.length === 0 ? pre : null;
-            if (!selected) {
+            const pre = pres[0];
+            // During hydration an exact provider code component may paint its
+            // one semantic <code> before the wrapping <pre> mounts. Never treat
+            // an arbitrary div/text area as a literal or reconstruct its text.
+            const codes = shown(pre ?? node, "code");
+            const selected = codes.length === 1 ? codes[0] : codes.length === 0 && pre ? pre : null;
+            if (!selected || (!pre && !node.matches('[data-code-block="true"]'))) {
                 fail("code-shape");
                 return;
             }
@@ -650,26 +662,34 @@ function providerOperation(input) {
                 fail("code-content");
                 return;
             }
-            // Never normalize code whitespace. Without exact literal and visible
-            // agreement, retain provider-only controls rather than a misleading copy.
-            const text = exact;
-            const buttons = shown(node, "button");
-            if (buttons.some(button => !copyButton(button))) {
+            // Never normalize code whitespace. Only verified presentation actions
+            // on the enclosing component may be excluded from the literal.
+            const copyCode = (element) => copyButton(element) && /^(?:Copy code|Kodu kopyala|Copy|Kopyala)$/iu.test(label(element)) && !selected.contains(element) &&
+                element.getAttribute("type") !== "submit" && !element.closest("form");
+            const owner = selected.closest('[data-code-block="true"]');
+            const expandCode = (element) => expandCodeButton(element) && element.closest('[data-code-block="true"]') === owner;
+            const codeControl = (element) => (copyCode(element) || expandCode(element)) && !selected.contains(element) &&
+                element.closest('[data-code-block="true"]') === owner;
+            const controls = boundedShown(node, 'button,[role="button"],[role="menuitem"],a[href],input,iframe,select,textarea,[role="dialog"],[role="alertdialog"]', 64);
+            if (!controls || controls.some(control => !codeControl(control)) || controls.filter(copyCode).length > 1 || controls.filter(expandCode).length > 1) {
                 fail("interactive-code");
                 return;
             }
-            if (buttons.length)
+            if (controls.length)
                 providerControls = true;
-            const knownLang = (selected.getAttribute("data-language") || pre.getAttribute("data-language") ||
+            const knownLang = (selected.getAttribute("data-language") || pre?.getAttribute("data-language") ||
                 Array.from(selected.classList).find(name => /^language-[a-z0-9+#._-]{1,40}$/iu.test(name))?.slice(9) || "").trim();
-            // Inspect only the actual visible toolbar surrounding one verified code
-            // block. A single short language caption plus the identified Copy code
-            // action is UI metadata, not another prose section.
-            const outsideText = (element) => {
-                if (element === selected || copyButton(element))
-                    return "";
+            // Inspect only the actual visible toolbar around the one literal.
+            // Exact code and toolbar nodes retain their real ordering in the
+            // complete rendered-text proof; presentation labels are never code.
+            const outsideText = (element, includeControls = false) => {
+                if (element === selected)
+                    return includeControls ? exact : "";
+                if (codeControl(element))
+                    return includeControls ? textOf(element) : "";
                 if (element !== node && (!["DIV", "SPAN", "PRE", "HEADER", "LABEL"].includes(element.tagName) ||
-                    !benignRoles.has(element.getAttribute("role") || "") || element.hasAttribute("aria-haspopup")))
+                    (!benignRoles.has(element.getAttribute("role") || "") && element.getAttribute("role") !== "toolbar") ||
+                    element.hasAttribute("aria-haspopup")))
                     return null;
                 let value = "";
                 for (const child of element.childNodes) {
@@ -678,7 +698,7 @@ function providerOperation(input) {
                     else if (child instanceof Element && domShown(child)) {
                         if (child.tagName.toLowerCase() === "svg")
                             continue;
-                        const part = outsideText(child);
+                        const part = outsideText(child, includeControls);
                         if (part === null)
                             return null;
                         value += part;
@@ -692,20 +712,43 @@ function providerOperation(input) {
                 return;
             }
             const knownCaption = knownLang && norm(toolbar).toLowerCase() === norm(knownLang).toLowerCase();
-            const realCaption = node.matches('[data-code-block="true"]') && buttons.length === 1 && /^[\p{L}\p{N}+#._ -]{1,40}$/u.test(toolbar);
+            const realCaption = node.matches('[data-code-block="true"]') && controls.some(copyCode) &&
+                controls.filter(copyCode).length === 1 && controls.filter(expandCode).length <= 1 && /^[\p{L}\p{N}+#._ -]{1,40}$/u.test(toolbar);
             if (toolbar && !knownCaption && !realCaption) {
                 fail("code-toolbar");
                 return;
             }
             const language = toolbar || knownLang;
-            const visibleCopy = buttons.map(button => textOf(button)).join("");
-            const actual = textOf(node);
-            const options = [norm(toolbar + visibleCopy + text), norm(toolbar + text + visibleCopy), norm(visibleCopy + toolbar + text), norm(text)];
-            if (!options.includes(norm(actual))) {
+            const actual = textOf(node), observed = outsideText(node, true);
+            if (observed === null || norm(observed) !== norm(actual)) {
                 fail("code-evidence");
                 return;
             }
-            add({ kind: "code", text, ...(language && language.length <= 40 ? { language } : {}) }, actual);
+            add({ kind: "code", text: exact, ...(language && language.length <= 40 ? { language } : {}) }, actual);
+        };
+        const codeBlock = (node, depth) => {
+            const count = blocks.length, evidenceCount = evidence.length, beforeTotal = total;
+            parseCodeBlock(node, depth);
+            if (!reason || reason === "projection-bounded" || !allowOpaqueCode)
+                return;
+            // A failed, positively located code component cannot make earlier
+            // or later verified prose disappear. Roll back that component only,
+            // retain a local omission marker and count its rendered text solely
+            // in the isolated whole-root evidence comparison. Its content is
+            // never copied or returned to the local renderer.
+            if (count >= 160) {
+                fail("projection-bounded");
+                return;
+            }
+            const failure = reason;
+            reason = undefined;
+            blocks.length = count;
+            evidence.length = evidenceCount;
+            total = beforeTotal;
+            omissions.push(failure);
+            providerControls = true;
+            blocks.push({ kind: "opaque", omissionReason: failure });
+            evidence.push(textOf(node));
         };
         const walk = (container, depth) => {
             if (!within(depth))
@@ -772,7 +815,12 @@ function providerOperation(input) {
             walk(root, 0);
         if (!reason && norm(evidence.join("\n")) !== norm(textOf(root)))
             fail("visible-text-proof");
-        return { blocks: reason ? [] : blocks, providerControls, plainSafe: nonInteractive && (!reason || provePlain()), ...(reason ? { reason } : {}) };
+        // Whole-root evidence still covers omitted regions without disclosing
+        // their text. Any unrelated parser failure discards the partial attempt.
+        const omission = omissions.find(code => code === "interactive-code" || code === "interactive-content") ?? omissions[0];
+        const partial = !reason && Boolean(omission);
+        return { blocks: reason ? [] : blocks, providerControls, plainSafe: !partial && nonInteractive && (!reason || provePlain()),
+            ...(partial ? { partial: true } : {}), ...(reason || omission ? { reason: reason ?? omission } : {}) };
     };
     const originRoute = routeOf(location.href);
     if (location.origin !== "https://chatgpt.com" || !originRoute)
@@ -1442,12 +1490,14 @@ function providerOperation(input) {
                 return;
             }
             const providerOnly = extraProviderIsland || painted.length > 0 || shown(unit, 'a[href],img,video,audio,iframe,canvas,math,[role="img"]').some(node => paintedIsland(node) && !bodies.some(body => body.contains(node) || node === body));
-            const projections = bodies.map(body => ({ body, projection: projectBlocks(body) }));
+            const projections = bodies.map(body => ({ body, projection: projectBlocks(body, role === "assistant") }));
             let projectionReason = projections.find(item => item.projection.reason)?.projection.reason;
-            const safe = projections.filter(item => item.projection.plainSafe);
-            const omitted = safe.length !== projections.length;
+            const safe = projections.filter(item => item.projection.plainSafe ||
+                role === "assistant" && item.projection.partial && item.projection.blocks.some(block => block.kind !== "opaque"));
+            const omitted = safe.length !== projections.length || safe.some(item => item.projection.partial);
             const providerControls = providerOnly || omitted || projections.some(item => item.projection.providerControls || Boolean(item.projection.reason));
-            const raw = safe.map(item => exactText(item.body)).join("\n\n");
+            const displayBlockText = (block) => block.kind === "opaque" ? "" : block.text ?? block.items?.join("\n") ?? block.rows?.map(row => row.join("\t")).join("\n") ?? "";
+            const raw = safe.map(item => item.projection.partial ? item.projection.blocks.map(displayBlockText).filter(Boolean).join("\n\n") : exactText(item.body)).join("\n\n");
             const truncated = raw.length > 12000 || raw.length > remaining || projectionReason === "projection-bounded";
             const text = raw.slice(0, Math.min(12000, Math.max(0, remaining)));
             remaining -= text.length;
@@ -1466,7 +1516,7 @@ function providerOperation(input) {
                 projectionReason = "provider-island";
             complex ||= opaque || truncated || providerControls;
             bounded ||= truncated;
-            const typed = role === "assistant" && !truncated && safe.length > 0 && safe.every(item => !item.projection.reason);
+            const typed = role === "assistant" && !truncated && safe.length > 0 && safe.every(item => !item.projection.reason || item.projection.partial);
             messages.push({ id: messageId, role, text, complex: opaque || truncated,
                 ...(typed ? { blocks: safe.flatMap(item => item.projection.blocks) } : {}),
                 ...(projectionReason ? { projectionReason } : {}),
@@ -1937,7 +1987,8 @@ function providerOperation(input) {
         // is generating. An ordinary rich parser/shape mismatch is a placeholder,
         // not evidence that human interaction or approval is required.
         const activeOpaque = working && messages.slice(messages.findLastIndex(message => message.role === "user"))
-            .some(message => message.complex && ["provider-island", "interactive-content", "interactive-code", "interactive-table", "user-provider-island", "user-attachment-ancestor", "user-resource-ancestor", "user-activity-island", "user-attachment-island", "user-resource-island"].includes(message.projectionReason ?? ""));
+            .some(message => (message.complex && ["provider-island", "interactive-content", "interactive-code", "interactive-table", "user-provider-island", "user-attachment-ancestor", "user-resource-ancestor", "user-activity-island", "user-attachment-island", "user-resource-island"].includes(message.projectionReason ?? "")) ||
+            message.blocks?.some(block => block.kind === "opaque" && (block.omissionReason === "interactive-code" || block.omissionReason === "interactive-content")));
         const activeInteractive = Boolean(unresolved) || activeOpaque;
         const eligibilityReason = unresolved ?? (dirty ? (result.attachment ? "provider-attachment" : "provider-draft-text") : activeOpaque ? "provider-opaque-working" : null);
         result.activeInteractive = activeInteractive;
