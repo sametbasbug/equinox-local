@@ -890,7 +890,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(!state.anchor.isConnected||state.anchor.getAttribute("aria-expanded")!=="true")return null;
       const popup=linkedRoot(state);
       if(!popup||!popup.matches('[role="menu"],[role="dialog"]'))return null;
-      if(visibleMenus.some(node=>node!==popup&&!popup.contains(node)))return null;
+      if(visibleMenus.some(node=>node!==popup&&(!popup.contains(node)||node.matches('[role="alertdialog"],[role="dialog"]'))))return null;
       if(state.kind==="model"||state.kind==="effort"){
         if(!popup.matches(pickerSelector)&&!popup.querySelector(pickerSelector+', [data-model-picker-view-toggle], [role="slider"][aria-valuenow], [role="menuitemradio"], [data-reasoning-slider]'))return null;
       }

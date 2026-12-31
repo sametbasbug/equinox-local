@@ -50,7 +50,7 @@ function pageSettings(input) {
         // expanded attribute. It is admitted only after our explicit trigger
         // and only while that exact controlled dialog is visible.
         const validRole = popup instanceof HTMLElement && (popup.matches('[role="listbox"],[role="menu"]') || kind === "dialog" && popup.matches('[role="dialog"]'));
-        return (expanded === "true" || expanded === null && kind === "dialog") && validRole && visible(popup) && activePopups.every(x => x === popup || popup.contains(x)) ? popup : null;
+        return (expanded === "true" || expanded === null && kind === "dialog") && validRole && visible(popup) && activePopups.every(x => x === popup || popup.contains(x) && !x.matches('[role="alertdialog"],[role="dialog"]')) ? popup : null;
     };
     const drop = state.drop && state.drop.route === route && state.drop.heading.isConnected && state.drop.node.isConnected ? state.drop : null;
     const popup = drop ? popupFor(drop.node) : null;
