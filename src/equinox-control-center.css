@@ -1815,3 +1815,16 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-review-card {display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:10px 12px;border:1px solid var(--line);border-inline-start:3px solid var(--warning);border-radius:8px;background:var(--surface);font-size:12px;}
 .assistant-native-review-card strong {font-size:13px;font-weight:600;}
 .assistant-native-review-card p {margin:0;line-height:1.5;color:var(--muted);}
+
+/* Native message controls are anchored to the verified message, not a
+   substitute provider page. The original message stays visible. */
+.assistant-native-transcript-host { width:min(100%,580px);min-width:0;align-self:stretch; }
+.assistant-native-transcript-panel { display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px;background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;box-shadow:0 3px 12px color-mix(in srgb,var(--text) 5%,transparent); }
+.assistant-native-transcript-panel h3 { font-size:13px;font-weight:650;margin:0; }
+.assistant-native-transcript-panel p { margin:0;font-size:12px;line-height:1.45;overflow-wrap:anywhere; }
+.assistant-native-transcript-panel textarea { display:block;width:100%;min-height:96px;max-height:52vh;resize:vertical;box-sizing:border-box;padding:9px;border:1px solid var(--line);border-radius:7px;background:var(--surface-2);color:var(--text);font:inherit;font-size:14px;line-height:1.55; }
+.assistant-native-transcript-panel .assistant-native-outline { justify-content:start;min-height:30px;white-space:normal; }
+.assistant-native-transcript-panel .assistant-native-send { width:auto;height:auto;min-height:30px;padding:6px 10px;white-space:normal; }
+.assistant-native-transcript-information { color:var(--muted);padding:6px 9px; }
+.assistant-native-transcript-footer { display:flex;justify-content:flex-end;align-items:center;gap:7px;flex-wrap:wrap; }
+.assistant-native-message[data-role="user"] .assistant-native-transcript-host { min-width:min(350px,100%); }
