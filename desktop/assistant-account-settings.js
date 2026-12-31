@@ -731,8 +731,10 @@ function pageSettings(input) {
         // Exact replacement editor owns four editable fields, two actions
         // and at most one exact Back control (never dispatched here). A
         // different physical structure is not a safe Save.
-        if (back.length > 1 || back.some(n => !instructionButton(n)) || buttons.some(n => n !== save[0] && n !== cancel[0] && !back.includes(n)) || shown(main, 'a[href],[role="button"],[role="switch"],[role="checkbox"]').some(n => n !== save[0] && n !== cancel[0] && !back.includes(n)))
-            return instructionFail("extra-action");
+        const extraButtons = buttons.filter(n => n !== save[0] && n !== cancel[0] && !back.includes(n));
+        const extraControls = shown(main, 'a[href],[role="button"],[role="switch"],[role="checkbox"]').filter(n => n !== save[0] && n !== cancel[0] && !back.includes(n));
+        if (back.length > 1 || back.some(n => !instructionButton(n)) || extraButtons.length || extraControls.length)
+            return instructionFail(`extra-action-${Math.min(back.length, 99)}-${Math.min(extraButtons.length, 99)}-${Math.min(extraControls.filter(n => n.matches('a[href]')).length, 99)}-${Math.min(extraControls.filter(n => !n.matches('a[href]')).length, 99)}`);
         const maxima = fields.map(field => field.maxLength > 0 ? Math.min(field.maxLength, 8192) : 8192);
         instructionGate = "editor-verified";
         return { main, fields, save: save[0], cancel: cancel[0], maxima };
@@ -1861,6 +1863,14 @@ function pageSettings(input) {
         return box.width > 0 && box.height > 0 && style.visibility === "visible" && style.display !== "none" && Number(style.opacity) > 0;
     };
     const shortcutButtons = (row) => Array.from(row.querySelectorAll("button")).filter(n => shortcutVisible(row, n));
+    const shortcutDisabled = (node) => {
+        if (node.disabled || node.matches(":disabled") || node.getAttribute("aria-disabled") === "true" || getComputedStyle(node).pointerEvents === "none" || node.parentElement?.closest('[aria-disabled="true"],[disabled]'))
+            return true;
+        // Provider controls can carry an explicit false marker. Treat it as
+        // enabled only when the native button and ARIA independently agree.
+        const marker = node.getAttribute("data-disabled");
+        return marker !== null && !(marker === "false" && node.getAttribute("aria-disabled") === "false");
+    };
     const shortcutButton = (row, name, kind) => {
         const names = {
             edit: ["Edit", "Edit shortcut", "Düzenle", "Kısayolu düzenle", `Edit shortcut for ${name}`, `Change shortcut for ${name}`, `Change keyboard shortcut for ${name}`, `Edit keyboard shortcut for ${name}`, `Change ${name} shortcut`, `Edit ${name} shortcut`, `${name} için kısayolu düzenle`, `${name} için kısayolu değiştir`],
@@ -1868,7 +1878,7 @@ function pageSettings(input) {
             cancel: ["Cancel", "Cancel shortcut", "İptal", "Kısayolu iptal et", `Cancel shortcut for ${name}`, `${name} için kısayolu iptal et`],
         };
         const candidates = shortcutButtons(row).filter((node) => {
-            if (!(node instanceof HTMLButtonElement) || node.type !== "button" || node.form || disabled(node) || !localAction(node) || node.getAttribute("aria-busy") === "true")
+            if (!(node instanceof HTMLButtonElement) || node.type !== "button" || node.form || shortcutDisabled(node) || !localAction(node) || node.getAttribute("aria-busy") === "true")
                 return false;
             const visibleName = display(node), aria = node.getAttribute("aria-label"), title = node.getAttribute("title"), linked = node.getAttribute("aria-labelledby");
             let positive = Boolean(visibleName && names[kind].includes(visibleName));
@@ -1894,9 +1904,9 @@ function pageSettings(input) {
         return candidates.length === 1 ? candidates[0] : null;
     };
     const keyboardCatalogue = () => {
-        const stats = { rows: 0, owned: 0, named: 0, keys: 0, unassigned: 0, ambiguous: 0, buttons: 0, buttonType: 0, local: 0, explicit: 0, editable: 0, sampleButtons: 0, sampleType: 0, sampleLocal: 0, sampleAria: 0, sampleTitle: 0, sampleKnown: 0 };
+        const stats = { rows: 0, owned: 0, named: 0, keys: 0, unassigned: 0, ambiguous: 0, buttons: 0, buttonType: 0, local: 0, explicit: 0, editable: 0, sampleButtons: 0, sampleType: 0, sampleLocal: 0, sampleAria: 0, sampleTitle: 0, sampleKnown: 0, sampleLocalOnly: 0, sampleEnabled: 0, sampleLink: 0, sampleAncestor: 0, sampleChild: 0, sampleSvg: 0, sampleFalse: 0 };
         const items = [];
-        const result = () => ({ items, detail: `keyboard-catalog: rows=${stats.rows}; owned=${stats.owned}; named=${stats.named}; keys=${stats.keys}; unassigned=${stats.unassigned}; ambiguous=${stats.ambiguous}; editGates=${stats.buttons}/${stats.buttonType}/${stats.local}/${stats.explicit}/${stats.editable}; firstRow=${stats.sampleButtons}/${stats.sampleType}/${stats.sampleLocal}/${stats.sampleAria}/${stats.sampleTitle}/${stats.sampleKnown}` });
+        const result = () => ({ items, detail: `keyboard-catalog: rows=${stats.rows}; owned=${stats.owned}; named=${stats.named}; keys=${stats.keys}; unassigned=${stats.unassigned}; ambiguous=${stats.ambiguous}; editGates=${stats.buttons}/${stats.buttonType}/${stats.local}/${stats.explicit}/${stats.editable}; firstRow=${stats.sampleButtons}/${stats.sampleType}/${stats.sampleLocal}/${stats.sampleAria}/${stats.sampleTitle}/${stats.sampleKnown}; firstFence=${stats.sampleLocalOnly}/${stats.sampleEnabled}/${stats.sampleLink}/${stats.sampleAncestor}/${stats.sampleChild}/${stats.sampleSvg}/${stats.sampleFalse}` });
         if (category !== "Keyboard" || popup || route !== "https://chatgpt.com/settings/keyboard-shortcuts" || !navRoot || !visible(heading) || !["Keyboard", "Klavye"].includes(display(heading)))
             return result();
         const candidates = shown(document, '[id^="keyboard-shortcut-"]').filter((n) => n instanceof HTMLElement && outsideNav(n) && /^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/u.test(n.id));
@@ -1943,7 +1953,7 @@ function pageSettings(input) {
             const buttons = shortcutButtons(row);
             stats.buttons += buttons.length;
             stats.buttonType += buttons.filter(n => n instanceof HTMLButtonElement && n.type === "button" && !n.form).length;
-            stats.local += buttons.filter(n => n instanceof HTMLElement && localAction(n) && !disabled(n)).length;
+            stats.local += buttons.filter(n => n instanceof HTMLButtonElement && localAction(n) && !shortcutDisabled(n)).length;
             stats.explicit += buttons.filter(n => n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby") || n.hasAttribute("title")).length;
             const edit = shortcutButton(row, name, keys.length ? "edit" : "create");
             if (edit)
@@ -1951,10 +1961,18 @@ function pageSettings(input) {
             if (row.id === "keyboard-shortcut-newTask") {
                 stats.sampleButtons = buttons.length;
                 stats.sampleType = buttons.filter(n => n instanceof HTMLButtonElement && n.type === "button" && !n.form).length;
-                stats.sampleLocal = buttons.filter(n => n instanceof HTMLElement && localAction(n) && !disabled(n)).length;
+                stats.sampleLocal = buttons.filter(n => n instanceof HTMLButtonElement && localAction(n) && !shortcutDisabled(n)).length;
                 stats.sampleAria = buttons.filter(n => n.hasAttribute("aria-label")).length;
                 stats.sampleTitle = buttons.filter(n => n.hasAttribute("title")).length;
                 stats.sampleKnown = Number(Boolean(edit));
+                const action = 'button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
+                stats.sampleLocalOnly = buttons.filter(n => localAction(n)).length;
+                stats.sampleEnabled = buttons.filter(n => !shortcutDisabled(n)).length;
+                stats.sampleLink = buttons.filter(n => Boolean(n.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))).length;
+                stats.sampleAncestor = buttons.filter(n => Boolean(n.parentElement?.closest(action))).length;
+                stats.sampleChild = buttons.filter(n => actionDescendant(n, action + ',[tabindex]:not([tabindex="-1"])')).length;
+                stats.sampleSvg = buttons.filter(n => Array.from(n.querySelectorAll("use[href]")).some(decorativeSvgUse)).length;
+                stats.sampleFalse = buttons.filter(n => n.getAttribute("data-disabled") === "false").length;
             }
             if (keys.length) {
                 stats.keys++;
