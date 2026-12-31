@@ -65,7 +65,7 @@ let backgroundLaunch = process.argv.includes("--startup");
 let revealOnFirstLoad = !backgroundLaunch;
 let window: BrowserWindow | null = null;
 type AssistantView=ReturnType<typeof createEmbeddedChat>;
-type AssistantReadyEvidence={token:string;route:string;lastUserId:string|null;working:boolean;conversationIds:string[];projects?:Array<{id:string;title:string;expanded?:boolean}>;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean};
+type AssistantReadyEvidence={token:string;route:string;lastUserId:string|null;working:boolean;conversationIds:string[];historyAvailable?:boolean;projects?:Array<{id:string;title:string;expanded?:boolean}>;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean};
 type AssistantActionReview={token:string;kind:AssistantProviderAction["kind"];route:string;prior:AssistantReadyEvidence|null;
   outcome:AssistantProviderReceipt["outcome"];textHash?:string;targetRoute?:string};
 type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"tool-removed"|"refused"|"unresolved"};
@@ -1191,7 +1191,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
   }
   if(!readinessOnly&&!tab.actionUncertain&&!tab.transcriptSession&&!tab.attachmentSession?.hasState()&&snapshot.status==="ready"&&snapshot.token&&snapshot.route){
     tab.readyEvidence={token:snapshot.token,route:snapshot.route,lastUserId:snapshot.messages.findLast(message=>message.role==="user")?.id??null,working:snapshot.working,
-      conversationIds:snapshot.conversations.map(row=>row.id),...(snapshot.sidebar?{projects:[...snapshot.sidebar.groups.flatMap(group=>[...group.items.flatMap(item=>item.kind==="project"&&item.actionable!==false?[{id:item.id,title:item.title,...(item.expanded!==undefined?{expanded:item.expanded}:{})}]:[]),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?[{id:"group:"+group.id,title:group.label,expanded:group.expanded}]:[])]),...(snapshot.sidebar.projectPage?.tabs?.map(tab=>({id:tab.id,title:tab.label,expanded:tab.selected}))??[])]}:{}),...(snapshot.toolRemovable===true&&snapshot.toolMode?{toolMode:snapshot.toolMode,toolRemovable:true}:{})};
+      conversationIds:snapshot.conversations.map(row=>row.id),historyAvailable:snapshot.sidebar?.pagination?.state==="available",...(snapshot.sidebar?{projects:[...snapshot.sidebar.groups.flatMap(group=>[...group.items.flatMap(item=>item.kind==="project"&&item.actionable!==false?[{id:item.id,title:item.title,...(item.expanded!==undefined?{expanded:item.expanded}:{})}]:[]),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?[{id:"group:"+group.id,title:group.label,expanded:group.expanded}]:[])]),...(snapshot.sidebar.projectPage?.tabs?.map(tab=>({id:tab.id,title:tab.label,expanded:tab.selected}))??[])]}:{}),...(snapshot.toolRemovable===true&&snapshot.toolMode?{toolMode:snapshot.toolMode,toolRemovable:true}:{})};
   }else if(!readinessOnly)delete tab.readyEvidence;
   return {tabId:id,snapshot:tab.actionUncertain?{...presentation,status:"provider",reason:"action_uncertain",canSend:false,canStop:false,token:null}:tab.transcriptSession?{...presentation,transcriptAction:{...tab.transcriptSession},canSend:false,canStop:false,token:null}:presentation};
 });
@@ -1275,6 +1275,32 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project",async(event,value:unkno
     return result;
   },refuse("composer_busy"));}
   finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
+});
+// Explicit local recent-history pagination. This is a bounded read-only
+// provider scroll; no query, destination or callback comes from the renderer.
+ipcMain.handle("equinox-shell:assistant-sidebar-load-more",async(event,value:unknown):Promise<AssistantProviderReceipt>=>{
+  const refuse=(reason:string):AssistantProviderReceipt=>({outcome:"refused",reason});
+  if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==3)return refuse("sidebar-history-unavailable");
+  const {tabId,route,token}=value as Record<string,unknown>;
+  const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
+  const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
+    id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
+    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&
+    !view.assistantProvider.hasNativeMenu()&&assistantBounds===null&&!view.isProviderPresented()&&
+    typeof route==="string"&&restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route);
+  if(!compatible()||!id||!tab||!view||typeof route!=="string"||typeof token!=="string"||!token||token.length>256||
+    tab.providerDraftPresent||tab.working||assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor)return refuse("sidebar-history-stale");
+  const prior=tab.readyEvidence;
+  if(prior?.token!==token||prior.route!==route||prior.working||!prior.historyAvailable)return refuse("sidebar-history-stale");
+  assistantHumanActionId=id;
+  try{return await view.workerContinuity.withProviderMutation(async()=>{
+    if(!compatible()||tab.readyEvidence!==prior||tab.readyEvidence.token!==token)return refuse("sidebar-history-stale");
+    delete tab.readyEvidence;
+    // A scroll is read-only history discovery. An uncertain receipt does
+    // not quarantine the conversation itself: the next fresh snapshot
+    // can truthfully project newly loaded rows, but no scroll is replayed.
+    return view.assistantProvider.sidebarLoadMore(route,token,compatible).catch(():AssistantProviderReceipt=>({outcome:"uncertain",reason:"sidebar-history-unconfirmed"}));
+  },refuse("composer_busy"));}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });
 // Only the trusted local Assistant can open or act on an app-owned menu.
 // The adapter projects bounded, visible provider options and admits exact

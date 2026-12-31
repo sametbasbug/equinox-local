@@ -93,6 +93,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
                 return Promise.resolve({ outcome: "refused", reason: "sidebar-user-gesture" });
             return ipcRenderer.invoke("equinox-shell:assistant-sidebar-action", value);
         },
+        assistantSidebarLoadMore: (value) => navigator.userActivation?.isActive ? ipcRenderer.invoke("equinox-shell:assistant-sidebar-load-more", value) : Promise.resolve({ outcome: "refused", reason: "sidebar-history-user-gesture" }),
         assistantSidebarProject: (value) => navigator.userActivation?.isActive ? ipcRenderer.invoke("equinox-shell:assistant-sidebar-project", value) : Promise.resolve({ outcome: "refused", reason: "sidebar-project-user-gesture" }),
         assistantTranscriptActions: (value) => {
             if (!navigator.userActivation?.isActive)
