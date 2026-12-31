@@ -104,18 +104,47 @@ function sidebarOptionsOperation(input:Input):Probe{
     return {nav,section,header,content,heading,anchor};
   };
   const sameOwner=(a:Owner,b:Owner|null)=>Boolean(b&&a.nav===b.nav&&a.section===b.section&&a.header===b.header&&a.content===b.content&&a.heading===b.heading&&a.anchor===b.anchor);
-  const noDraft=()=>{
-    if(document.querySelector('form[data-logged-out]'))return false;
-    const forms=bounded(document,'form[data-chatgpt-composer]',8)?.filter(n=>n.isConnected&&!n.closest('[hidden],[inert],[aria-hidden="true"]'));
-    if(!forms||forms.length!==1)return false;
-    const form=forms[0]!,editors=bounded(form,'[contenteditable="true"][data-composer-markdown],#prompt-textarea[contenteditable="true"]',8)?.filter(n=>n.isConnected&&!n.closest('[hidden],[inert],[aria-hidden="true"]'));
-    if(editors?.length!==1||((editors[0] as HTMLElement).innerText||editors[0]!.textContent||"").replace(/[\s\u200b]/gu,"")||
-      editors[0]!.querySelector('img,a[href],button,[role="button"],input,iframe,[contenteditable="false"]')||form.querySelector('[data-testid*="attachment"],[class*="resource-card"],[data-system-hint-type],[data-prompt-link-href],[data-testid="stop-button"],[aria-busy="true"]'))return false;
-    const pending=bounded(form,'button,[role="button"],[role="switch"]',128);
-    if(!pending||pending.some(node=>["aria-pressed","aria-checked","aria-selected"].some(attr=>node.getAttribute(attr)==="true")&&
-      /^(?:Web search|Search the web|Deep research|Create image|Study and learn|Web.de ara|Web araması|Derin araştırma|Görsel oluştur|Çalış ve öğren)$/iu.test(tidy(node.getAttribute("aria-label")??node.textContent??""))))return false;
-    const files=bounded(document,'input[type="file"]',32);
-    return Boolean(files&&files.every(file=>!(file instanceof HTMLInputElement)||!file.files?.length));
+  const noDraft=(allowedPopups:Element[]=[]):boolean=>{
+    if(!routeLive()||document.querySelector('form[data-logged-out]')||new Set(allowedPopups).size!==allowedPopups.length||
+      allowedPopups.some(node=>!node.isConnected||!node.matches('[role="menu"][data-radix-menu-content][data-state="open"]')))return false;
+    // Hidden/inert editors can retain drafts even when a menu obscures
+    // the background. Positively prove every existing composer/editor.
+    const forms=bounded(document,'form[data-chatgpt-composer]',8);
+    if(forms?.length!==1||!(forms[0] instanceof HTMLFormElement))return false;
+    const form=forms[0]!,known=bounded(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]',8);
+    if(known?.length!==1||!(known[0] instanceof HTMLElement))return false;
+    const editor=known[0]!;
+    const empty=(text:string|null|undefined)=>!((text??"").replace(/[\s\u200b]/gu,""));
+    if(!form.isConnected||!editor.isConnected||!form.contains(editor)||!empty(editor.innerText)||!empty(editor.textContent)||
+      form.action!==input.route||form.target&&form.target!=="_self"||document.querySelector('base[target]:not([target="_self"])')||
+      editor.querySelector('img,a[href],button,[role="button"],input,textarea,select,iframe,canvas,object,embed,audio,video,[contenteditable="false"],[data-testid*="attachment"],[class*="resource-card"]')||
+      form.querySelector('[data-testid*="attachment"],[class*="resource-card"],[data-system-hint-type],[data-prompt-link-href],[data-testid="stop-button"],[data-testid="stop-generating-button"],[aria-busy="true"]'))return false;
+    const editors=bounded(document,'[contenteditable="true"],[contenteditable="plaintext-only"],textarea,[role="textbox"]',64);
+    if(editors?.length!==1||editors[0]!==editor)return false;
+    const markers=bounded(document,'[data-composer-markdown],[data-composer-draft],[data-provider-draft],[data-chatgpt-draft],[data-draft-text],[data-inline-selection-pill],[app-mention-name],[data-system-hint-type],[data-prompt-link-href]',128);
+    if(!markers||markers.some(node=>node!==editor||node.matches('[data-composer-draft],[data-provider-draft],[data-chatgpt-draft],[data-draft-text],[data-inline-selection-pill],[app-mention-name],[data-system-hint-type],[data-prompt-link-href]')))return false;
+    const formInputs=bounded(form,'input,textarea,select,[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"]',64);
+    if(!formInputs||formInputs.some(node=>node!==editor&&(!(node instanceof HTMLInputElement)||node.type!=="file"||node.files===null||node.files.length!==0)))return false;
+    const inputs=bounded(document,'input:not([type="hidden"]),textarea,select,iframe,[data-testid*="approval"]',4096);
+    if(!inputs||inputs.some(node=>!(node instanceof HTMLInputElement)||node.type!=="file"||node.files===null||node.files.length!==0))return false;
+    // Only the exact reciprocal menu(s) admitted by this session can
+    // be open. Closed, fully unpainted Radix menus may animate out.
+    const foreign=bounded(document,'[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-homepage-takeover]:not([data-homepage-takeover="false"]),[data-composer-expanded]:not([data-composer-expanded="false"])',128);
+    if(!foreign||foreign.some(node=>!allowedPopups.includes(node)&&!(node.matches('[role="menu"][data-radix-menu-content][data-state="closed"]')&&!geometry(node))))return false;
+    const controls=bounded(form,'button,[role="button"],[role="switch"],[role="checkbox"]',128);
+    if(!controls||controls.some(node=>{
+      const names=[node.getAttribute("aria-label"),node.getAttribute("title"),label(node)].filter((value):value is string=>value!==null).map(tidy);
+      if(["aria-pressed","aria-checked","aria-selected"].some(attr=>node.getAttribute(attr)==="true")||
+        names.some(name=>/^(?:Stop|Durdur|Stop generating|Stop streaming|Stop response|Yanıtı durdur|Oluşturmayı durdur)$/iu.test(name)||
+          /^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu.test(name)))return true;
+      if(node.matches('[data-composer-body] button.bg-composer-primary')&&!node.matches('[data-testid="send-button"][type="submit"]')&&
+        !names.some(name=>/^(?:Send|Send prompt|Send message|Gönder|İlet|Mesajı gönder|Voice mode|Start voice mode|Start voice|Use voice mode|Sesli mod|Sesli modu başlat|Sesli sohbeti başlat|Sesli iletişimi başlat)$/iu.test(name))&&!node.hasAttribute("aria-haspopup"))return true;
+      return false;
+    }))return false;
+    const approvals=bounded(document,'button,[role="button"],[role="menuitem"]',4096);
+    if(!approvals||approvals.some(node=>!allowedPopups.some(popup=>popup.contains(node))&&
+      [node.getAttribute("aria-label"),node.getAttribute("title"),label(node)].filter((value):value is string=>value!==null).map(tidy).some(name=>/^(?:Approve|Approve once|Allow|Always allow|Confirm action|Onayla|Bir kez onayla|İzin ver|Her zaman izin ver|İşlemi onayla)$/iu.test(name))))return false;
+    return true;
   };
   type Row={item:SidebarOptionItem;node:HTMLElement};
   type State={owner:string;token:string;id:SidebarOptionId;route:string;document:Document;anchorOwner:Owner;root?:HTMLElement;sub?:HTMLElement;trigger?:HTMLElement;level:SidebarOptionLevel;rows:Row[];phase:"opening"|"root"|"sub-opening"|"sub"|"selecting"|"back"|"closing";pending?:{choice:string;expected:boolean;before:Record<string,boolean>;reopenRoot:boolean;reopenSub:boolean};blockedChoice?:string};
@@ -203,38 +232,38 @@ function sidebarOptionsOperation(input:Input):Probe{
   const exactClosed=closed(anchor)&&p.length===0&&(!state.root||!state.root.isConnected||state.root.getAttribute("data-state")==="closed");
   const recover=input.operation==="recover";
   if(input.operation==="read-root"||recover&&state.phase==="opening"){
-    if(!rootOnly||!root)return recover&&exactClosed?finish(state,"unverified-closed"):wait();const rows=rootRows(root);if(!rows)return refuse("sidebar-options-root-shape");
+    if(!rootOnly||!root||!noDraft([root]))return recover&&exactClosed?finish(state,"unverified-closed"):wait();const rows=rootRows(root);if(!rows)return refuse("sidebar-options-root-shape");
     state.root=root;state.phase="root";return menu(state,rows,"root");
   }
   if(input.operation==="submenu"){
-    if(state.phase!=="root"||!rootOnly||root!==state.root||!root||!noDraft())return refuse("sidebar-options-root-changed");
+    if(state.phase!=="root"||!rootOnly||root!==state.root||!root||!noDraft([root]))return refuse("sidebar-options-root-changed");
     const rows=rootRows(root),fresh=rows?.find(row=>row.item.id===input.choice&&row.item.kind==="submenu"),prior=state.rows.find(row=>row.item.id===input.choice);
     if(!fresh||!prior||fresh.node!==prior.node||!closed(fresh.node)||!routeLive())return refuse("sidebar-options-choice-changed");
-    fresh.node.focus();if(document.activeElement!==fresh.node||linked(anchor)!==root||!sameOwner(state.anchorOwner,owner())||fresh.node.closest('[role="menu"]')!==root||!local(fresh.node)||!exactNamed(fresh.node,[fresh.item.label])||!closed(fresh.node)||!noDraft()||!routeLive())return refuse("sidebar-options-choice-changed");
+    fresh.node.focus();if(document.activeElement!==fresh.node||linked(anchor)!==root||!sameOwner(state.anchorOwner,owner())||fresh.node.closest('[role="menu"]')!==root||!local(fresh.node)||!exactNamed(fresh.node,[fresh.item.label])||!closed(fresh.node)||!noDraft([root])||!routeLive())return refuse("sidebar-options-choice-changed");
     state.trigger=fresh.node;state.level=fresh.item.id as SidebarOptionLevel;state.phase="sub-opening";
     keyboard(fresh.node,"ArrowRight");return {status:"dispatched"};
   }
   if(input.operation==="read-sub"||recover&&state.phase==="sub-opening"){
-    if(!both||root!==state.root||!sub){
-      if(recover&&rootOnly&&root===state.root&&root&&state.trigger&&closed(state.trigger)){const rows=rootRows(root);if(rows){state.phase="root";delete state.trigger;return menu(state,rows,"root",true);}}
+    if(!both||!root||root!==state.root||!sub||!noDraft([root,sub])){
+      if(recover&&rootOnly&&root===state.root&&root&&state.trigger&&closed(state.trigger)&&noDraft([root])){const rows=rootRows(root);if(rows){state.phase="root";delete state.trigger;return menu(state,rows,"root",true);}}
       return recover&&exactClosed?finish(state,"unverified-closed"):wait();
     }
     const rows=leafRows(sub,state.level);if(!rows)return refuse("sidebar-options-submenu-shape");
     state.sub=sub;state.phase="sub";return menu(state,rows,state.level);
   }
   if(input.operation==="select"){
-    if(state.phase!=="sub"||!both||root!==state.root||sub!==state.sub||!sub||!noDraft())return refuse("sidebar-options-submenu-changed");
+    if(state.phase!=="sub"||!both||root!==state.root||sub!==state.sub||!root||!sub||!noDraft([root,sub]))return refuse("sidebar-options-submenu-changed");
     const rows=leafRows(sub,state.level),fresh=rows?.find(row=>row.item.id===input.choice&&!row.item.disabled),prior=state.rows.find(row=>row.item.id===input.choice&&!row.item.disabled);
     if(!rows||!fresh||!prior||fresh.node!==prior.node||fresh.item.selected!==prior.item.selected||fresh.item.kind!==prior.item.kind||
       state.rows.some(row=>!rows.some(other=>other.item.id===row.item.id&&other.node===row.node&&other.item.selected===row.item.selected))||
-      !routeLive()||!sameOwner(state.anchorOwner,owner())||linked(anchor)!==root||linked(state.trigger!)!==sub)return refuse("sidebar-options-choice-changed");
+      !routeLive()||!sameOwner(state.anchorOwner,owner())||linked(anchor)!==root||linked(state.trigger!)!==sub||!noDraft([root,sub]))return refuse("sidebar-options-choice-changed");
     const expected=fresh.item.kind==="choice"?true:!fresh.item.selected;
     state.pending={choice:fresh.item.id,expected,before:Object.fromEntries(rows.map(row=>[row.item.id,row.item.selected===true])),reopenRoot:false,reopenSub:false};
     state.phase="selecting";fresh.node.click();return {status:"dispatched"};
   }
   if(input.operation==="verify"||recover&&state.phase==="selecting"){
     const pending=state.pending;if(state.phase!=="selecting"||!pending)return refuse("sidebar-options-verification-owner");
-    if(both&&root===state.root&&sub&&(!state.sub||state.sub===sub)){
+    if(both&&root&&root===state.root&&sub&&(!state.sub||state.sub===sub)&&noDraft([root,sub])){
       const rows=leafRows(sub,state.level);if(!rows)return wait();
       const target=rows.find(row=>row.item.id===pending.choice);
       const radio=state.level==="sort"||state.level==="arrangement";
@@ -247,26 +276,24 @@ function sidebarOptionsOperation(input:Input):Probe{
     // The real provider may close the menus upon selection. Reopen only
     // the same exact closed trigger and exact submenu, once each, solely
     // to read checked state. Never re-click the preference leaf.
-    if(exactClosed&&!pending.reopenRoot&&!pending.reopenSub&&noDraft()){
+    if(!recover&&exactClosed&&!pending.reopenRoot&&!pending.reopenSub&&noDraft()){
       anchor.focus();
       if(document.activeElement!==anchor||!sameOwner(state.anchorOwner,owner())||!closed(anchor)||popupNodes()?.length!==0||!noDraft()||!routeLive())return wait();
       pending.reopenRoot=true;delete state.root;delete state.sub;delete state.trigger;
       keyboard(anchor,"Enter");return {status:"dispatched"};
     }
-    if(rootOnly&&root&&!pending.reopenSub&&noDraft()){
+    if(rootOnly&&root&&!pending.reopenSub&&noDraft([root])){
       const rows=rootRows(root),choice=rows?.find(row=>row.item.id===state.level&&row.item.kind==="submenu");
-      if(!choice||!closed(choice.node)||state.root&&state.root!==root){
-        if(recover&&rows){state.root=root;state.phase="root";state.blockedChoice=pending.choice;delete state.pending;delete state.sub;delete state.trigger;return menu(state,rows,"root",true);}
-        return wait();
-      }
+      if(recover&&rows){state.root=root;state.phase="root";state.blockedChoice=pending.choice;delete state.pending;delete state.sub;delete state.trigger;return menu(state,rows,"root",true);}
+      if(recover||!choice||!closed(choice.node)||state.root&&state.root!==root)return wait();
       choice.node.focus();
-      if(document.activeElement!==choice.node||!sameOwner(state.anchorOwner,owner())||linked(anchor)!==root||choice.node.closest('[role="menu"]')!==root||!local(choice.node)||!exactNamed(choice.node,[choice.item.label])||!closed(choice.node)||!noDraft()||!routeLive())return wait();
+      if(document.activeElement!==choice.node||!sameOwner(state.anchorOwner,owner())||linked(anchor)!==root||choice.node.closest('[role="menu"]')!==root||!local(choice.node)||!exactNamed(choice.node,[choice.item.label])||!closed(choice.node)||!noDraft([root])||!routeLive())return wait();
       pending.reopenSub=true;state.root=root;state.trigger=choice.node;delete state.sub;
       keyboard(choice.node,"ArrowRight");return {status:"dispatched"};
     }
     // Recovery remains observational. If both old/new menu attempts
     // are positively closed, retire with no assertion about the setting.
-    if(recover&&exactClosed&&pending.reopenRoot)return finish(state,"unverified-closed");
+    if(recover&&exactClosed)return finish(state,"unverified-closed");
     return wait();
   }
   if(input.operation==="back"){
@@ -284,13 +311,13 @@ function sidebarOptionsOperation(input:Input):Probe{
   }
   if(input.operation==="read-close"||recover&&state.phase==="closing")return exactClosed?finish(state,"closed"):wait();
   if(recover&&exactClosed&&(state.phase==="root"||state.phase==="sub"))return finish(state,"closed");
-  if(recover&&state.phase==="root"&&rootOnly&&root===state.root&&root){const rows=rootRows(root);return rows?menu(state,rows,"root"):wait();}
-  if(recover&&state.phase==="sub"&&both&&root===state.root&&sub===state.sub&&sub){const rows=leafRows(sub,state.level);return rows?menu(state,rows,state.level):wait();}
+  if(recover&&state.phase==="root"&&rootOnly&&root===state.root&&root&&noDraft([root])){const rows=rootRows(root);return rows?menu(state,rows,"root"):wait();}
+  if(recover&&state.phase==="sub"&&both&&root&&root===state.root&&sub===state.sub&&sub&&noDraft([root,sub])){const rows=leafRows(sub,state.level);return rows?menu(state,rows,state.level):wait();}
   return refuse("sidebar-options-operation");
 }
 
 export function createSidebarOptions(contents:WebContents){
-  type Session={route:string;id:SidebarOptionId;token:string;phase:"opening"|"root"|"sub-opening"|"sub"|"selecting"|"back"|"closing";menu?:SidebarOptionMenu;pending:boolean};
+  type Session={route:string;id:SidebarOptionId;key:string;token:string;phase:"opening"|"root"|"sub-opening"|"sub"|"selecting"|"back"|"closing";menu?:SidebarOptionMenu;pending:boolean};
   const owner=randomUUID();let current:Session|null=null,terminal:{route:string;id:SidebarOptionId;unverified:boolean}|null=null,busy=false,disposed=false,epoch=0;
   const invalidate=(event?:{isMainFrame:boolean})=>{if(event&&!event.isMainFrame)return;epoch++;current=null;terminal=null;};
   const gone=()=>invalidate();contents.on("did-start-navigation",invalidate);contents.on("render-process-gone",gone);
@@ -298,7 +325,7 @@ export function createSidebarOptions(contents:WebContents){
   const uncertain=(reason:string):SidebarOptionReceipt=>({outcome:"uncertain",reason,pending:true});
   const evaluate=async(session:Session,operation:Operation,selected:()=>boolean,expires:number,choice?:string):Promise<Probe|null>=>{
     if(disposed||contents.isDestroyed()||contents.isLoadingMainFrame()||!selected()||Date.now()>=expires||contents.getURL()!==session.route)return null;
-    const generation=epoch,input:Input={operation,route:session.route,id:session.id,owner,token:session.token,expires,...(choice?{choice}:{})};let timer:ReturnType<typeof setTimeout>|undefined;
+    const generation=epoch,input:Input={operation,route:session.route,id:session.id,owner,token:session.key,expires,...(choice?{choice}:{})};let timer:ReturnType<typeof setTimeout>|undefined;
     try{const out=await Promise.race([contents.executeJavaScriptInIsolatedWorld(WORLD,[{code:"("+sidebarOptionsOperation.toString()+")("+JSON.stringify(input)+")"}]) as Promise<Probe>,new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expires-Date.now()));})]);
       return epoch===generation&&current===session&&selected()&&!disposed?out:null;
     }catch{return null;}finally{if(timer)clearTimeout(timer);}
@@ -309,7 +336,7 @@ export function createSidebarOptions(contents:WebContents){
   const receipt=(session:Session,out:Probe|null):SidebarOptionReceipt=>{
     if(!out||current!==session)return uncertain("sidebar-options-unconfirmed");
     if((out.status==="ready"||out.status==="unverified-ready")&&out.level&&out.items){
-      session.phase=out.level==="root"?"root":"sub";session.pending=false;session.menu={token:session.token,level:out.level,items:out.items};
+      session.phase=out.level==="root"?"root":"sub";session.pending=false;session.token=randomUUID();session.menu={token:session.token,level:out.level,items:out.items};
       return out.status==="unverified-ready"?{outcome:"uncertain",reason:"sidebar-options-result-unverified",pending:false,options:session.menu}:{outcome:"confirmed",options:session.menu};
     }
     if(out.status==="closed"||out.status==="unverified-closed"){
@@ -320,7 +347,7 @@ export function createSidebarOptions(contents:WebContents){
   };
   async function open(route:string,id:SidebarOptionId,selected:()=>boolean):Promise<SidebarOptionReceipt>{
     if(busy||current||!selected()||!validSidebarOptionId(id))return refused("sidebar-options-busy");busy=true;
-    try{const session:Session={route,id,token:randomUUID(),phase:"opening",pending:true};current=session;terminal=null;const expires=Date.now()+3000;
+    try{const session:Session={route,id,key:randomUUID(),token:randomUUID(),phase:"opening",pending:true};current=session;terminal=null;const expires=Date.now()+3000;
       const first=await evaluate(session,"open",selected,expires);
       if(first?.status==="refused"){if(current===session)current=null;return refused(first.reason??"sidebar-options-unavailable");}
       if(first?.status!=="dispatched")return uncertain("sidebar-options-open-unconfirmed");
@@ -332,9 +359,9 @@ export function createSidebarOptions(contents:WebContents){
     const expected=op==="submenu"||op==="close"?"root":"sub";
     if(session.phase!==expected||op==="submenu"&&!session.menu?.items.some(row=>row.id===choice&&!row.disabled&&row.kind==="submenu")||
       op==="select"&&!session.menu?.items.some(row=>row.id===choice&&!row.disabled&&(row.kind==="choice"||row.kind==="toggle")))return refused("sidebar-options-unadmitted");
-    busy=true;const original=session.phase;session.pending=true;session.phase=op==="submenu"?"sub-opening":op==="select"?"selecting":op==="back"?"back":"closing";
+    busy=true;const original=session.phase;session.pending=true;session.token=randomUUID();session.phase=op==="submenu"?"sub-opening":op==="select"?"selecting":op==="back"?"back":"closing";
     try{const expires=Date.now()+(op==="select"?6500:3000),first=await evaluate(session,op,selected,expires,choice);
-      if(first?.status==="refused"){session.phase=original;session.pending=false;return refused(first.reason??"sidebar-options-refused");}
+      if(first?.status==="refused"){session.phase=original;return uncertain(first.reason??"sidebar-options-refused");}
       if(first?.status!=="dispatched")return uncertain("sidebar-options-unconfirmed");
       return receipt(session,await poll(session,op==="submenu"?"read-sub":op==="select"?"verify":op==="back"?"read-back":"read-close",selected,expires));
     }finally{busy=false;}

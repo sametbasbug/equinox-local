@@ -1611,9 +1611,14 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action",async(event,value:unknow
     operation==="move-project"?Object.keys(input).length===6&&bounded(token,256)&&typeof projectId==="string"&&/^project:g-p-[a-f0-9]{32}$/u.test(projectId)&&action===undefined&&text===undefined:
     operation==="act"&&bounded(token,256)?(action==="pin"||action==="unpin"||action==="move-project"||action==="copy-link")&&Object.keys(input).length===6&&text===undefined||action==="rename"&&Object.keys(input).length===7&&bounded(text,200)&&text.trim()===text||
       action==="archive"&&Object.keys(input).length===7&&confirmed===true&&text===undefined&&projectId===undefined:false;
+  // Only active preference dispatch/reopen lanes require idle throughout
+  // awaits. Explicit back/close and observational recovery may retire
+  // their exact menu without mutating a newly arrived draft.
+  const optionsActive=options&&(operation==="options-open"||operation==="options-submenu"||operation==="options-select");
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
-    !tab.worker&&!tab.actionUncertain&&!tab.transcriptSession&&!tab.attachmentSession?.hasState()&&!tab.projectSources?.isOpen()&&!view.assistantProvider.hasProjectMenu()&&!view.assistantProvider.hasProjectCreate()&&assistantBounds===null&&!view.isProviderPresented()&&
+    !tab.worker&&!tab.actionUncertain&&(!optionsActive||!tab.providerDraftPresent&&!tab.nativeDraftPresent&&!tab.working)&&!tab.transcriptSession&&!tab.attachmentSession?.hasState()&&!tab.projectSources?.isOpen()&&!view.assistantProvider.hasProjectMenu()&&!view.assistantProvider.hasProjectCreate()&&assistantBounds===null&&!view.isProviderPresented()&&
+    (!options||!accountSettingsView?.textEditor&&!accountSettingsView?.privacyConfirmation&&!accountSettingsView?.shortcutEditor&&!accountSettingsView?.pluginToolConfirmation)&&
     typeof route==="string"&&restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route);
   if(!shape||!id||!tab||!view||typeof route!=="string"||typeof rowId!=="string"||!options&&!/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId)||!compatible()||assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("sidebar-selection-changed");
   if(operation==="options-open"&&options){
