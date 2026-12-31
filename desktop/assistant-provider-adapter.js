@@ -1040,6 +1040,21 @@ function providerOperation(input) {
         a.every((file, i) => file.name === b[i].name && file.size === b[i].size);
     const validAttachmentText = (text) => typeof text === "string" && Boolean(text.trim()) && text.length <= 12000 &&
         !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(text);
+    const attachmentFormSafe = (form) => {
+        const method = form.getAttribute("method");
+        const baseTarget = document.querySelector('base[target]')?.getAttribute("target");
+        const selfTarget = (target) => !target || target.toLowerCase() === "_self";
+        return form.isConnected && routeOf(form.action) === originRoute && selfTarget(form.getAttribute("target")) &&
+            selfTarget(baseTarget ?? null) && (method === null || method.toLowerCase() === "post") && !form.closest('a,area,[href],[role="link"]');
+    };
+    const attachmentButtonSafe = (node, form, type) => node instanceof HTMLButtonElement && node.type === type && node.form === form && form.contains(node) && node.isConnected &&
+        !node.closest('a,area,[href],[role="link"]') && !node.hasAttribute("target") &&
+        !["form", "formaction", "formtarget", "formmethod", "formenctype", "formnovalidate"].some(attribute => node.hasAttribute(attribute)) &&
+        !node.querySelector('a,area,[href],[role="link"],button,input,select,textarea,form,[contenteditable="true"],[role="button"]');
+    const attachmentRemoveLabel = (node, name) => {
+        const value = node.getAttribute("aria-label") ?? "";
+        return value.startsWith(name + " ") && /^(?:Remove|Remove file|Remove attachment|Kaldır|Dosyayı kaldır|Eki kaldır)$/iu.test(value.slice(name.length + 1));
+    };
     const attachmentContext = (requireEmpty) => {
         if (document.readyState === "loading" || modalReason() || shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-state="open"][data-side],[data-state="open"][data-align],[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]').length)
             return null;
@@ -1052,7 +1067,7 @@ function providerOperation(input) {
         if (editors.length !== 1 || !(editors[0] instanceof HTMLElement) || inputs.length !== 1 || !(inputs[0] instanceof HTMLInputElement))
             return null;
         const composer = editors[0], fileInput = inputs[0];
-        if (!form.contains(composer) || outsideEditor(form, composer) || (requireEmpty ? !emptyEditor(composer) : editorHasObjects(composer)) ||
+        if (!attachmentFormSafe(form) || !form.contains(composer) || outsideEditor(form, composer) || (requireEmpty ? !emptyEditor(composer) : editorHasObjects(composer)) ||
             stopButtons(form)?.length !== 0 || !fileInput.isConnected || fileInput.form !== form || !fileInput.multiple || fileInput.hasAttribute("accept") ||
             fileInput.matches(":disabled") || fileInput.files === null)
             return null;
@@ -1077,10 +1092,7 @@ function providerOperation(input) {
         const matched = [];
         for (const { name } of files) {
             const named = [...buttons.filter(node => node.getAttribute("aria-label") === name), ...cards.filter(node => node instanceof HTMLImageElement && node.alt === name)];
-            const removes = buttons.filter(node => {
-                const value = node.getAttribute("aria-label") ?? "";
-                return value.startsWith(name + " ") && /(?:remove|kaldır)/iu.test(value.slice(name.length + 1));
-            });
+            const removes = buttons.filter(node => attachmentRemoveLabel(node, name));
             if (named.length !== 1 || removes.length !== 1)
                 return { status: "waiting" };
             const card = cards.filter(node => node === named[0] || node.contains(named[0]));
@@ -1095,8 +1107,7 @@ function providerOperation(input) {
                     break;
                 }
             }
-            if (!ownedRemove || !(removes[0] instanceof HTMLButtonElement) || removes[0].type === "submit" || !controlShown(removes[0]) || !enabled(removes[0]) ||
-                removes[0].querySelector('a[href]'))
+            if (!ownedRemove || !attachmentButtonSafe(removes[0], form, "button") || !controlShown(removes[0]) || !enabled(removes[0]))
                 return { status: "refused" };
             matched.push(card[0], named[0], removes[0]);
         }
@@ -1116,7 +1127,7 @@ function providerOperation(input) {
         const prior = world.__equinoxAssistantNativeAttachment;
         if (request.operation === "admit") {
             const menu = world.__equinoxAssistantNativeMenu;
-            if (!empty || !menu || menu.kind !== "files" || menu.route !== originRoute || menu.triggerForm !== form || menu.triggerComposer !== composer || menu.attachmentInput !== fileInput)
+            if (!empty || !menu || menu.kind !== "files" || menu.route !== originRoute || menu.activeModes?.length !== 0 || menu.triggerForm !== form || menu.triggerComposer !== composer || menu.attachmentInput !== fileInput)
                 return result({ status: "refused" });
             world.__equinoxAssistantNativeAttachment = { document: docNonce, route: originRoute, identity: request.composerIdentity, form, composer, input: fileInput };
             return result({ status: "admitted", identity: request.composerIdentity });
@@ -1180,8 +1191,11 @@ function providerOperation(input) {
             if (index < 0)
                 return result({ status: "refused" });
             const remove = nodes[index * 3 + 2];
-            if (!(remove instanceof HTMLButtonElement) || !remove.isConnected || !enabled(remove) || !controlShown(remove) || remove.type === "submit" ||
-                Date.now() >= input.expiresAt || routeOf(location.href) !== originRoute)
+            // Revalidate the exact per-card label, physical button and local
+            // action at dispatch. Reset, form overrides and link wrappers never
+            // acquire click rights even inside an otherwise verified card.
+            if (!attachmentButtonSafe(remove, form, "button") || !attachmentRemoveLabel(remove, owned.files[index].name) || !enabled(remove) || !controlShown(remove) ||
+                !attachmentFormSafe(form) || Date.now() >= input.expiresAt || routeOf(location.href) !== originRoute)
                 return result({ status: "refused" });
             prior.removing = { name: owned.files[index].name, remaining: owned.files.filter((_, i) => i !== index),
                 remainingNodes: owned.nodes.filter((_, i) => Math.floor(i / 3) !== index), removed: owned.nodes[index * 3], nonce: input.nonce };
@@ -1196,13 +1210,14 @@ function providerOperation(input) {
         if (!observation.identity || observation.route !== originRoute || check.activeInteractive || observation.working || check.composer !== composer || !check.attachment)
             return result({ status: "refused" });
         if (request.operation === "insert") {
-            if (prior.insertion || !emptyEditor(composer))
+            if (prior.insertion || !emptyEditor(composer) || !attachmentFormSafe(form) || check.send && !attachmentButtonSafe(check.send, form, "submit"))
                 return result({ status: "refused" });
             composer.focus();
             const fresh = attachmentContext(true), next = fresh ? attachmentEvidence(fresh, files) : null;
             const focused = inspect();
             if (document.activeElement !== composer || !exactOwner(fresh) || next?.status !== "confirmed" || !next.nodes || !sameAttachmentNodes(next.nodes, owned.nodes) ||
-                focused.observation.identity !== observation.identity || focused.activeInteractive || focused.observation.working || Date.now() >= input.expiresAt)
+                focused.observation.identity !== observation.identity || focused.activeInteractive || focused.observation.working ||
+                !attachmentFormSafe(form) || focused.send && !attachmentButtonSafe(focused.send, form, "submit") || Date.now() >= input.expiresAt)
                 return result({ status: "refused" });
             prior.insertion = { text, userIdentity: observation.lastUser, observationIdentity: observation.identity };
             try {
@@ -1222,7 +1237,13 @@ function providerOperation(input) {
             insertion.userIdentity !== observation.lastUser || exactText(composer) !== text || document.activeElement !== composer)
             return result({ status: "refused" });
         const send = check.send;
-        if (!send || send.form !== form || send.type !== "submit" || !enabled(send) || !controlShown(send))
+        if (!send)
+            return result({ status: "waiting" });
+        // The provider's actual submit may appear only after text insertion.
+        // A present but unsafe submit is a refusal, not a retryable wait.
+        if (!attachmentFormSafe(form) || !attachmentButtonSafe(send, form, "submit"))
+            return result({ status: "refused" });
+        if (!enabled(send) || !controlShown(send))
             return result({ status: "waiting" });
         if (Date.now() >= input.expiresAt || routeOf(location.href) !== originRoute)
             return result({ status: "refused" });
@@ -1611,11 +1632,15 @@ function providerOperation(input) {
             // pointer event, or retry it after an uncertain click. Older genuine
             // Radix trigger variants retain the positively unchanged fallback.
             const clickTrigger = request.kind === "history" || request.kind === "files" && anchor.matches('button[data-composer-navigation-target="add-context"]');
-            const attachContext = request.kind === "files" && request.allowAttachment ? attachmentContext(true) : null;
+            const activeModes = request.kind === "files" ? modes.filter(modeInComposer) : [];
+            // Attachment drafts do not project or own a previously selected tool
+            // chip. Require the user to remove any genuinely observed active mode
+            // first rather than silently combining it with the new upload.
+            const attachContext = request.kind === "files" && request.allowAttachment && activeModes.length === 0 ? attachmentContext(true) : null;
             const attachmentInput = attachContext && attachContext.form === form && attachContext.composer === editors[0] && !attachContext.uploadBusy &&
                 !form.querySelector(attachmentSelector + ',img[alt]') && attachContext.fileInput.files?.length === 0 ? attachContext.fileInput : null;
             const state = { route: originRoute, session: request.session, kind: request.kind, anchor, triggerIdentity: triggerIdentity(anchor),
-                triggerEvent: clickTrigger ? "click" : "pointerdown", ...(request.kind === "files" ? { triggerForm: form, triggerComposer: editors[0], ...(attachmentInput ? { attachmentInput } : {}), activeModes: modes.filter(modeInComposer), removals } : {}) };
+                triggerEvent: clickTrigger ? "click" : "pointerdown", ...(request.kind === "files" ? { triggerForm: form, triggerComposer: editors[0], ...(attachmentInput ? { attachmentInput } : {}), activeModes, removals } : {}) };
             world.__equinoxAssistantNativeMenu = state;
             if (clickTrigger)
                 anchor.click();
