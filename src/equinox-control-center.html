@@ -826,6 +826,7 @@
                 <label class="assistant-native-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.5 15.5 4 4"/></svg><input id="assistant-native-search" type="search" placeholder="Filter recent chats" aria-label="Filter recent chats" autocomplete="off"></label>
                 <nav id="assistant-native-conversations" class="assistant-native-conversations" aria-label="Recent chats"></nav>
                 <p id="assistant-native-history-note" class="assistant-native-sidebar-note">Only chats available in this view.</p>
+                <button id="assistant-native-saved-drafts" class="assistant-native-subtle" type="button" hidden>Saved drafts</button>
                 <button type="button" id="assistant-native-history" class="assistant-native-subtle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 9m0-5v5h5m3-1v4l3 2"/></svg><span>All history and search</span><span class="assistant-native-chevron" aria-hidden="true">›</span></button>
               </aside>
               <div class="assistant-native-main">
@@ -864,6 +865,7 @@
               <header class="assistant-provider-panel-head">
                 <div><p class="eyebrow">ChatGPT features</p><p id="assistant-provider-note" role="status">The genuine ChatGPT controls for this conversation.</p></div>
                 <div class="assistant-provider-actions">
+                  <select id="assistant-provider-draft-select" aria-label="Choose saved draft" hidden></select>
                   <button id="assistant-provider-copy-draft" class="button secondary compact" type="button" hidden>Copy saved draft</button>
                   <button id="assistant-provider-discard-draft" class="button secondary compact" type="button" hidden>Discard saved draft</button>
                   <button id="assistant-provider-return" class="button secondary compact" type="button" disabled>Return to conversation</button>

@@ -580,6 +580,7 @@ let assistantNativeAction = null;
 let assistantReconcileBusy = false, assistantReturnBusy = false;
 let assistantNativeNotice = "";
 let assistantVisibleDraftKey = null;
+let assistantProviderDraftKey = null;
 let assistantAgentIdentity = { name: "Equinox", avatar: null };
 const assistantDrafts = new Map();
 const assistantUncertain = new Map();
@@ -869,6 +870,34 @@ function renderAssistantMessages(snapshot) {
     if (changed && nearBottom && !assistantProviderOpen)
         feed.scrollTop = feed.scrollHeight;
 }
+function renderAssistantSavedDrafts() {
+    const entries = [...assistantDrafts.entries()].filter(([key]) => JSON.parse(key)[0] === assistantSelectedTab);
+    const key = currentAssistantDraftKey(), select = $("assistant-provider-draft-select");
+    if (!entries.some(([draftKey]) => draftKey === assistantProviderDraftKey)) {
+        assistantProviderDraftKey = entries.find(([draftKey]) => draftKey === key)?.[0] ?? entries[0]?.[0] ?? null;
+    }
+    const old = new Map([...select.options].map(option => [option.value, option]));
+    const keys = new Set(entries.map(([draftKey]) => draftKey));
+    let position = 0;
+    for (const [draftKey, text] of entries) {
+        const option = old.get(draftKey) ?? new Option("", draftKey);
+        const caption = localizeUiText(draftKey === key ? "This conversation" : "Another conversation") + " · " + text.replace(/\s+/gu, " ").trim().slice(0, 48);
+        if (option.textContent !== caption)
+            option.textContent = caption;
+        if (select.options[position] !== option)
+            select.add(option, position);
+        ++position;
+    }
+    for (const [draftKey, option] of old)
+        if (!keys.has(draftKey))
+            option.remove();
+    select.hidden = !entries.length || entries.length === 1 && entries[0]?.[0] === key;
+    select.disabled = !!assistantNativeAction || assistantReconcileBusy;
+    select.value = assistantProviderDraftKey ?? "";
+    $("assistant-native-saved-drafts").hidden = !entries.some(([draftKey]) => draftKey !== key);
+    $("assistant-native-saved-drafts").disabled = !!assistantNativeAction;
+    return assistantProviderDraftKey ? assistantDrafts.get(assistantProviderDraftKey) ?? "" : "";
+}
 function renderAssistantPresentation() {
     if (!$("assistant-presentation"))
         return;
@@ -900,7 +929,7 @@ function renderAssistantPresentation() {
     const notice = assistantNativeNotice;
     $("assistant-native-notice").hidden = !notice;
     setText("assistant-native-notice", notice);
-    const draft = currentAssistantDraft();
+    const draft = renderAssistantSavedDrafts();
     const reason = assistantProviderReason || (ready ? "The genuine ChatGPT controls for this conversation." : "This conversation contains features that need ChatGPT’s interactive view.");
     let providerNote = localizeUiText(reason);
     if (draft)
@@ -974,6 +1003,7 @@ function observeAssistantTabSelection(value) {
     assistantProviderOpen = !!value.activeId && assistantUncertain.has(value.activeId);
     assistantProviderReason = "";
     assistantNativeNotice = "";
+    assistantProviderDraftKey = null;
     $("assistant-native-search").value = "";
     $("assistant-native-layout").classList.remove("is-sidebar-open");
     $("assistant-native-sidebar-toggle").setAttribute("aria-expanded", "false");
@@ -1201,8 +1231,8 @@ async function returnAssistantProvider() {
     }
 }
 function discardAssistantDraftInProvider() {
-    const tabId = assistantSelectedTab, key = currentAssistantDraftKey();
-    if (!tabId || !key || !assistantProviderOpen || assistantUncertain.has(tabId) || !currentAssistantDraft())
+    const tabId = assistantSelectedTab, key = assistantProviderDraftKey;
+    if (!tabId || !key || !assistantProviderOpen || assistantUncertain.has(tabId) || !assistantDrafts.has(key) || JSON.parse(key)[0] !== tabId)
         return;
     if (!window.confirm(localizeUiText("Discard this saved Assistant draft?")))
         return;
@@ -1248,8 +1278,15 @@ function bindAssistantPresentation() {
     $("assistant-native-features").addEventListener("click", () => openAssistantProvider());
     $("assistant-native-attachments").addEventListener("click", () => openAssistantProvider("Use ChatGPT’s attachments, apps, and tools here."));
     $("assistant-native-model").addEventListener("click", () => openAssistantProvider("Choose the available model and thinking options in ChatGPT."));
+    $("assistant-native-saved-drafts").addEventListener("click", () => openAssistantProvider("Manage saved Assistant drafts here."));
+    $("assistant-provider-draft-select").addEventListener("change", () => {
+        const key = $("assistant-provider-draft-select").value;
+        if (assistantDrafts.has(key) && JSON.parse(key)[0] === assistantSelectedTab)
+            assistantProviderDraftKey = key;
+        renderAssistantPresentation();
+    });
     $("assistant-provider-copy-draft").addEventListener("click", () => {
-        const draft = currentAssistantDraft();
+        const key = assistantProviderDraftKey, draft = key && JSON.parse(key)[0] === assistantSelectedTab ? assistantDrafts.get(key) : null;
         if (draft)
             void window.equinoxShell?.copyText(draft).then(ok => { if (ok)
                 showToast("Saved draft copied."); }).catch(() => { });

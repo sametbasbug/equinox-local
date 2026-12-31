@@ -7,6 +7,11 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "Saved drafts": "Kayıtlı taslaklar",
+    "Choose saved draft": "Kayıtlı taslağı seç",
+    "This conversation": "Bu sohbet",
+    "Another conversation": "Başka sohbet",
+    "Manage saved Assistant drafts here.": "Kayıtlı Asistan taslaklarını burada yönet.",
     "This message contains interactive ChatGPT content.": "Bu mesaj etkileşimli ChatGPT içeriği barındırıyor.",
     "View interactive content in ChatGPT": "Etkileşimli içeriği ChatGPT’de görüntüle",
     "Inspect the interactive message in the genuine ChatGPT conversation.": "Etkileşimli mesajı gerçek ChatGPT sohbetinde incele.",
