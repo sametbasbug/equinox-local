@@ -891,11 +891,24 @@ function renderAssistantMessageBlocks(host, item) {
         if (block.kind === "opaque") {
             const placeholder = document.createElement("div");
             placeholder.className = "assistant-native-interactive assistant-native-opaque-block";
-            if (block.omissionReason && /^[a-z0-9_-]{1,80}$/u.test(block.omissionReason))
-                placeholder.title = block.omissionReason;
+            // The adapter emits fixed omission categories, never provider content.
+            // A visible title alone is not necessarily exposed by accessibility.
+            const reason = typeof block.omissionReason === "string" && block.omissionReason.length <= 80 &&
+                /^(?:code-[a-z0-9-]+|interactive-code|interactive-content|inline-role|inline-shape|provider-island)$/u.test(block.omissionReason) ? block.omissionReason : null;
+            const isCode = reason?.startsWith("code-") || reason === "interactive-code";
             const note = document.createElement("p");
-            note.textContent = localizeUiText("This part of the message is not available in Assistant yet.");
+            note.textContent = localizeUiText(isCode ? "Code block could not be verified." : "This part of the message is not available in Assistant yet.");
             placeholder.append(note);
+            if (reason) {
+                const diagnostic = localizeUiText("Block diagnostic") + ": " + reason;
+                placeholder.title = reason;
+                placeholder.setAttribute("role", "group");
+                placeholder.setAttribute("aria-label", diagnostic);
+                const text = document.createElement("span");
+                text.className = "assistant-screen-reader-only";
+                text.textContent = diagnostic;
+                placeholder.append(text);
+            }
             nodes.push(placeholder);
         }
         else if (block.kind === "paragraph" || block.kind === "heading" || block.kind === "quote") {
@@ -1480,6 +1493,10 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     categories.hidden = !navigation.length;
     items.replaceChildren(...rows);
     $("assistant-native-account-empty").hidden = !account || menu.busy || !!menu.notice || !navigation.length || !!rows.length;
+    // Do not infer missing settings merely from a compact category. Report
+    // only a positive adapter omission or a declared unsupported row.
+    const incomplete = account && !!menu.menu && (menu.menu.partial === true || menu.menu.items.some(option => option.kind === "dialog"));
+    $("assistant-native-account-partial").hidden = !incomplete;
     if (account)
         scrollHost.scrollTop = previousScroll;
     positionAssistantMenu();
