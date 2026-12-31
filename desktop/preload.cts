@@ -76,7 +76,14 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
     assistantTabs:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-tabs",value),
     assistantPresentation:(active=true,readinessOnly=false)=>ipcRenderer.invoke("equinox-shell:assistant-presentation",active,readinessOnly),
     assistantPresentationAct:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-presentation-act",value),
-    assistantNativeMenu:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-native-menu",value),
+    assistantNativeMenu:(value:unknown)=>{
+      const request=value&&typeof value==="object"?value as {kind?:unknown;operation?:unknown}:null;
+      // Native account choices include file pickers, preference writes and
+      // separate explicit commits. Never let a synthetic shell event admit them.
+      if(request?.kind==="account"&&request.operation==="select"&&!navigator.userActivation?.isActive)
+        return Promise.resolve({outcome:"refused",reason:"account-menu-user-activation-required"});
+      return ipcRenderer.invoke("equinox-shell:assistant-native-menu",value);
+    },
     assistantSidebarAction:(value:unknown)=>{
       const operation=value&&typeof value==="object"?(value as {operation?:unknown}).operation:undefined;
       if(operation!=="recover"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"sidebar-user-gesture"});

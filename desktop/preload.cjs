@@ -79,7 +79,14 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
         assistantTabs: (value) => ipcRenderer.invoke("equinox-shell:assistant-tabs", value),
         assistantPresentation: (active = true, readinessOnly = false) => ipcRenderer.invoke("equinox-shell:assistant-presentation", active, readinessOnly),
         assistantPresentationAct: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-act", value),
-        assistantNativeMenu: (value) => ipcRenderer.invoke("equinox-shell:assistant-native-menu", value),
+        assistantNativeMenu: (value) => {
+            const request = value && typeof value === "object" ? value : null;
+            // Native account choices include file pickers, preference writes and
+            // separate explicit commits. Never let a synthetic shell event admit them.
+            if (request?.kind === "account" && request.operation === "select" && !navigator.userActivation?.isActive)
+                return Promise.resolve({ outcome: "refused", reason: "account-menu-user-activation-required" });
+            return ipcRenderer.invoke("equinox-shell:assistant-native-menu", value);
+        },
         assistantSidebarAction: (value) => {
             const operation = value && typeof value === "object" ? value.operation : undefined;
             if (operation !== "recover" && !navigator.userActivation?.isActive)

@@ -2317,7 +2317,7 @@ function renderAssistantMenu(focus=false,focusHistorySearch=false){
       if(privacySwitch){if(event.isTrusted)void invokeAssistantAccountPrivacy(menu!,"prepare");return;}
       if(accountText){if(event.isTrusted)void invokeAssistantAccountText(menu!,"open");return;}
       if(accountShortcut){if(event.isTrusted)void invokeAssistantShortcut(menu!,"open",option);return;}
-      void invokeAssistantMenu(menu!,"select",option.id);
+      if(!account||event.isTrusted)void invokeAssistantMenu(menu!,"select",option.id);
     });
     return button;
   }
@@ -2360,7 +2360,7 @@ function forgetAssistantMenu(restoreFocus=false,verifiedClosed=false){
 }
 async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:AssistantNativeMenuRequest["operation"],id?:string,restoreFocus=true,query?:string){
   const bridge=window.equinoxShell;
-  if(!bridge?.assistantNativeMenu||!sameAssistantMenu(menu)||menu.busy||menu.editor||menu.privacy)return false;
+  if(!bridge?.assistantNativeMenu||!sameAssistantMenu(menu)||menu.busy||menu.editor||menu.privacy||menu.shortcut)return false;
   const token=menu.menu?.token;
   if(operation!=="open"&&operation!=="recover"&&!token)return false;
   if(operation==="recover"&&menu.kind==="account")return false;
@@ -2372,12 +2372,14 @@ async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:Assis
   if(menu.kind==="account"&&operation==="select"&&menu.menu?.title===assistantSendKeyField&&typeof id==="string"&&/^option:\d+$/u.test(id))assistantSendKeyPreference=null;
   menu.busy=true;menu.notice="";
   delete menu.reasonCode;
-  renderAssistantMenu();renderAssistantPresentation();
-  // Pause transcript polling while the exact hidden provider menu is owned.
+  // Initiate the request while the real human gesture still owns it, before
+  // local rerender/focus can invalidate transient activation or owner state.
   ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
   let result:AssistantNativeMenuReceipt={outcome:"uncertain"};
-  try{result=await bridge.assistantNativeMenu({tabId:menu.tabId,route:menu.route,kind:menu.kind,operation,...(token&&operation!=="open"?{token}:{}),...(id?{id}:{}),...(operation==="query"&&query!==undefined?{query}:{})});}
-  catch{/* A lost response is not permission to repeat the action. */}
+  try{
+    const pending=bridge.assistantNativeMenu({tabId:menu.tabId,route:menu.route,kind:menu.kind,operation,...(token&&operation!=="open"?{token}:{}),...(id?{id}:{}),...(operation==="query"&&query!==undefined?{query}:{})});
+    renderAssistantMenu();renderAssistantPresentation();result=await pending;
+  }catch{/* A lost response is not permission to repeat the action. */}
   if(!sameAssistantMenu(menu))return false;
   menu.busy=false;
   if(result.outcome==="confirmed"&&!result.menu){
