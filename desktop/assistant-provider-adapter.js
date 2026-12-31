@@ -911,6 +911,11 @@ function providerOperation(input) {
         delete world.__equinoxAssistantOwnedHint;
         delete world.__equinoxAssistantHintInsertion;
     }
+    // The only out-of-text object admitted by this path is the exact known
+    // pill. Ordinary ProseMirror paragraphs/spans/formatting remain valid.
+    const editorObjectSelector = 'a,area,img,picture,video,audio,source,track,canvas,svg,math,iframe,object,embed,portal,details,summary,button,input,textarea,select,option,label,form,fieldset,dialog,[href],[src],[srcset],[contenteditable],[tabindex],[draggable="true"],[popover],[role]:not([role="none"]):not([role="presentation"]),[data-inline-selection-pill],[app-mention-name]';
+    const editorHasObjects = (composer, except) => all(composer, editorObjectSelector).some(element => element !== except && !except?.contains(element));
+    const emptyEditor = (composer) => !(composer.textContent ?? "").replace(/[\s\u200b]/gu, "") && !exactText(composer).replace(/[\s\u200b]/gu, "") && !editorHasObjects(composer);
     const knownHint = (composer) => {
         const marks = all(composer, '[data-inline-selection-pill],[app-mention-name]');
         if (marks.length !== 1 || !(marks[0] instanceof HTMLElement))
@@ -923,12 +928,12 @@ function providerOperation(input) {
             kind === "picture_v2" && /^(?:Create image|Görsel oluştur)$/iu.test(name) ? "image" : null;
         if (!mode)
             return null;
-        if (all(composer, 'img,[contenteditable="false"],[contenteditable="true"],button,input,textarea,select,iframe,[role="button"],[role="switch"]').some(element => element !== node && !node.contains(element)))
+        if (editorHasObjects(composer, node))
             return null;
         return { kind: kind === "search" ? "search" : "picture_v2", label: name, mode, node, composer };
     };
     const hintPlain = (hint) => {
-        if (!hint.node.isConnected || !hint.composer.contains(hint.node))
+        if (!hint.node.isConnected || !hint.composer.contains(hint.node) || editorHasObjects(hint.composer, hint.node))
             return null;
         const clone = hint.composer.cloneNode(true);
         const marks = all(clone, '[data-inline-selection-pill],[app-mention-name]');
@@ -937,7 +942,7 @@ function providerOperation(input) {
             marks[0].getAttribute("data-prompt-link-href") !== "chatgpt-system-hint://" + hint.kind)
             return null;
         marks[0].remove();
-        if (clone.querySelector('img,[contenteditable="false"],[data-inline-selection-pill],[app-mention-name]'))
+        if (editorHasObjects(clone))
             return null;
         return clone.textContent ?? "";
     };
@@ -995,7 +1000,7 @@ function providerOperation(input) {
         const composer = editorNodes[0];
         const stops = stopButtons(form);
         const working = stops?.length === 1;
-        const dirtyText = Boolean((composer.textContent || "").trim() || exactText(composer).trim() || composer.querySelector('img,[contenteditable="false"]'));
+        const dirtyText = !emptyEditor(composer);
         const attachment = Boolean(form.querySelector(attachmentSelector) || all(form, 'input[type="file"]').some(node => Boolean(node.files?.length)));
         const dirty = dirtyText || attachment;
         const popup = modalReason() ?? (outsideEditor(form, composer) ? "provider-outside-editor" : null);
@@ -1384,9 +1389,26 @@ function providerOperation(input) {
                 const fresh = hintFromForm(form);
                 if (!fresh || fresh.node !== original.node || fresh.composer !== original.composer || fresh.kind !== original.kind || fresh.label !== original.label || !hintOnly(fresh))
                     return result({ status: "refused" });
+                const removalContext = () => {
+                    if (!form || !form.isConnected || routeOf(location.href) !== originRoute || Date.now() >= input.expiresAt ||
+                        menus().length || modalReason() || current.anchor.getAttribute("aria-expanded") === "true" || outsideEditor(form, fresh.composer))
+                        return false;
+                    const forms = shown(document, 'form[data-chatgpt-composer]');
+                    if (forms.length !== 1 || forms[0] !== form || form.hasAttribute("data-logged-out") || stopButtons(form)?.length !== 0)
+                        return false;
+                    const sidebar = document.querySelector("#app-shell-sidebar"), owner = transcriptOwner(originRoute);
+                    if (!sidebar)
+                        return false;
+                    if (owner.scope)
+                        return !currentPairApproval(owner.scope) && !outerLayoutApproval(owner.scope, form, sidebar);
+                    const potential = boundedShown(document, 'button,[role="button"],[role="menuitem"],[data-testid*="approval"],iframe', 4096);
+                    return Boolean(potential && !potential.some(node => node.tagName === "IFRAME" || node.matches('[data-testid*="approval"]') || approvalLabel.test(label(node))));
+                };
+                if (!removalContext())
+                    return result({ status: "refused" });
                 fresh.composer.focus();
                 const focused = hintFromForm(form), selection = document.getSelection();
-                if (document.activeElement !== fresh.composer || !focused || focused.node !== fresh.node || focused.composer !== fresh.composer || !hintOnly(focused) || !selection)
+                if (!removalContext() || document.activeElement !== fresh.composer || !focused || focused.node !== fresh.node || focused.composer !== fresh.composer || !hintOnly(focused) || !selection)
                     return result({ status: "refused" });
                 // Select ONLY the admitted physical pill, not arbitrary draft text.
                 // Standard browser editing produces the provider editor transaction.
@@ -1397,6 +1419,9 @@ function providerOperation(input) {
                 if (selection.rangeCount !== 1 || selection.getRangeAt(0).startContainer !== exact.startContainer ||
                     selection.getRangeAt(0).endContainer !== exact.endContainer || selection.getRangeAt(0).startOffset !== exact.startOffset ||
                     selection.getRangeAt(0).endOffset !== exact.endOffset)
+                    return result({ status: "refused" });
+                const dispatchHint = hintFromForm(form);
+                if (!removalContext() || document.activeElement !== fresh.composer || !dispatchHint || dispatchHint.node !== fresh.node || dispatchHint.composer !== fresh.composer || !hintOnly(dispatchHint))
                     return result({ status: "refused" });
                 delete current.removeIntent;
                 current.removedMode = intent.mode;
@@ -1424,7 +1449,7 @@ function providerOperation(input) {
                     const hint = hintFromForm(current.anchor.closest('form[data-chatgpt-composer]'));
                     if (hint?.mode === current.toolIntent && hintOnly(hint))
                         selected = admitHint(hint, current.session);
-                    else if (hint)
+                    else
                         selected = false;
                 }
                 let absent = current.removedMode ? modeEvidence(current.removedMode)?.selected === false : false;
@@ -1434,8 +1459,7 @@ function providerOperation(input) {
                     // successful removal. Require the same editor now genuinely empty.
                     const { composer } = removed, form = current.anchor.closest('form[data-chatgpt-composer]:not([data-logged-out])');
                     absent = Boolean(form && form.contains(composer) && visible(composer) && !removed.node.isConnected &&
-                        !(composer.textContent ?? "").replace(/[\s\u200b]/gu, "") &&
-                        !composer.querySelector('img,[contenteditable="false"],[data-inline-selection-pill],[app-mention-name],button,input,textarea,select,iframe') &&
+                        emptyEditor(composer) &&
                         !form.querySelector(attachmentSelector) && !all(form, 'input[type="file"]').some(node => Boolean(node.files?.length)));
                 }
                 return result({ status: "closed", ...(canRetryTrigger(current) ? { reason: "native-menu-trigger-click-required" } : {}), ...(current.toolIntent ? { toolSelected: selected } : {}),
@@ -1833,7 +1857,7 @@ function providerOperation(input) {
                 const form = current.anchor.closest('form[data-chatgpt-composer]:not([data-logged-out])');
                 const editors = form ? all(form, '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]') : [];
                 const editor = editors.length === 1 && editors[0] instanceof HTMLElement ? editors[0] : null;
-                if (!form || !editor || Boolean((editor.textContent ?? "").trim() || editor.querySelector('img,[contenteditable="false"],[data-inline-selection-pill],[app-mention-name]')) ||
+                if (!form || !editor || !emptyEditor(editor) ||
                     form.querySelector(attachmentSelector) || all(form, 'input[type="file"]').some(node => Boolean(node.files?.length)))
                     return result({ status: "refused", reason: "native-menu-existing-provider-draft" });
             }
@@ -1885,7 +1909,7 @@ function providerOperation(input) {
         const hint = result.attachment ? null : knownHint(composer);
         result.knownHint = hint;
         result.ownedHint = owningHint(hint);
-        result.draft = hint ? !hintOnly(hint) : Boolean((composer.textContent || "").trim() || exactText(composer).trim() || composer.querySelector('img,[contenteditable="false"]'));
+        result.draft = hint ? !hintOnly(hint) : !emptyEditor(composer);
         const popup = modalReason() ?? (outsideEditor(form, composer) ? "provider-outside-editor" : null);
         if (popup)
             return fallback("provider-controls", popup);
