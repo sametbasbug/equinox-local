@@ -918,11 +918,14 @@ const assistantProjectDiagnostics = new Map();
 const assistantProjectReasonCodes = new Set([
     "sidebar-project-stale", "sidebar-project-unavailable", "sidebar-project-trigger-unconfirmed",
     "sidebar-project-menu-owner", "sidebar-project-menu-not-open", "sidebar-project-menu-conflict", "sidebar-project-menu-link", "sidebar-project-menu-items", "sidebar-project-menu-unconfirmed",
-    "sidebar-project-home-label", "sidebar-project-settings-label", "sidebar-project-home-control", "sidebar-project-home-route-unconfirmed", "sidebar-project-home-route-mismatch", "sidebar-project-home-page-unconfirmed",
+    "sidebar-project-home-label", "sidebar-project-settings-label", "sidebar-project-home-control", "sidebar-project-home-control-paint", "sidebar-project-home-route-unconfirmed", "sidebar-project-home-route-mismatch", "sidebar-project-home-page-unconfirmed",
     "sidebar-project-page-context", "sidebar-project-page-owner", "sidebar-project-page-main", "sidebar-project-page-heading", "sidebar-project-page-title",
     "sidebar-project-disclosure-unconfirmed", "sidebar-project-tab-unconfirmed", "sidebar-project-unconfirmed"
 ]);
 function verifiedProjectReason(value) { return typeof value === "string" && assistantProjectReasonCodes.has(value) ? value : ""; }
+function verifiedProjectDiagnostic(value) {
+    return typeof value === "string" && value.length <= 160 && /^project-home-gate items=\d{1,2} home=\d{1,2} settings=\d{1,2} tag=(?:a|button|div|other|none) hrefs=\d{1,2}\/\d{1,2} bits=[01](?:\/[01]){11}$/u.test(value) ? value : "";
+}
 function currentSidebarProject(id, snapshot = assistantPresentationSnapshot?.snapshot) {
     if (!snapshot?.sidebar || typeof id !== "string" || !/^project:g-p-[a-f0-9]{32}$/u.test(id))
         return null;
@@ -991,9 +994,9 @@ async function invokeAssistantSidebarProject(id, operation) {
     }
     catch { /* A lost provider navigation receipt is never replayed. */ }
     finally {
-        const code = verifiedProjectReason(receipt?.reason);
-        if (code && receipt?.outcome !== "confirmed")
-            assistantProjectDiagnostics.set(pending.tabId, { route: pending.route, code });
+        const code = verifiedProjectReason(receipt?.reason), detail = verifiedProjectDiagnostic(receipt?.diagnostic);
+        if ((code || detail) && receipt?.outcome !== "confirmed")
+            assistantProjectDiagnostics.set(pending.tabId, { route: pending.route, code, ...(detail ? { detail } : {}) });
         if (receipt?.outcome !== "confirmed" && receipt?.outcome !== "refused") {
             assistantProjectPending.set(pending.tabId, pending);
             if (assistantSelectedTab === pending.tabId)
@@ -1014,6 +1017,12 @@ let assistantSidebarRowRefusal = null;
 // labels, route identifiers, or arbitrary receipt error text.
 function sidebarSafeDiagnostic(value) {
     return typeof value === "string" && value.length <= 180 && /^project-gate nav=\d{1,3} out=\d{1,3}\/\d{1,3}\/\d{1,3} markers=\d{1,3}\/\d{1,3}\/\d{1,3} reject=\d{1,3}(?:\/\d{1,3}){10} ok=\d{1,3}$/u.test(value) ? value : "";
+}
+function sidebarSafeHistoryDiagnostic(value) {
+    return typeof value === "string" && value.length <= 220 && /^history-gate group=[01]\/[01]\/[01] scroll=\d{1,3}\/\d{1,3}\/[01] section=\d{1,3}(?:\/[01]){4} metrics=\d{1,6}(?:\/\d{1,6}){5}\/[01] rows=\d{1,3}\/\d{1,3}\/\d{1,3}\/[01]\/[01] overflow=(?:auto|scroll|other) state=(?:available|at-end|limit|unavailable)$/u.test(value) ? value : "";
+}
+function sidebarPinDetail(value) {
+    return typeof value === "string" && new Set(["sidebar-pin-menu-control", "sidebar-pin-row-owner", "sidebar-pin-source-section", "sidebar-pin-destination-section", "sidebar-pin-destination-collapsed"]).has(value) ? value : "";
 }
 function sidebarSafeActionReason(value) {
     return typeof value === "string" && new Set([
@@ -1109,6 +1118,11 @@ function renderSidebarRowMenu(focus = false) {
             const unavailable = document.createElement("small");
             unavailable.textContent = localizeUiText("Unavailable");
             button.append(unavailable);
+            const detail = sidebarPinDetail(item.detail);
+            if (detail) {
+                button.title = detail;
+                button.setAttribute("aria-label", label.textContent + " " + unavailable.textContent + "; " + detail);
+            }
         }
         button.addEventListener("click", event => {
             if (!event.isTrusted || button.disabled || assistantSidebarRowMenu !== menu)
@@ -1354,7 +1368,7 @@ function renderAssistantSidebar(snapshot) {
     if (pendingHistory)
         snapshot = pendingHistory.previous;
     const ready = assistantReadySnapshot(current), groups = assistantSidebarGroups(snapshot);
-    const diagnostic = sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic);
+    const diagnostic = sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic), historyDiagnostic = sidebarSafeHistoryDiagnostic(snapshot?.sidebar?.historyDiagnostic);
     const refusal = assistantSidebarRowRefusal?.tabId === assistantSelectedTab && assistantSidebarRowRefusal.route === (current?.route ?? snapshot?.route) ? assistantSidebarRowRefusal : null;
     const old = new Map([...host.children].map(node => [node.dataset.listKey, node]));
     const wanted = new Set();
@@ -1569,7 +1583,7 @@ function renderAssistantSidebar(snapshot) {
     $("assistant-native-history-note").hidden = !note;
     setText("assistant-native-history-note", note);
     const projectDiagnostic = assistantSelectedTab ? assistantProjectDiagnostics.get(assistantSelectedTab) : undefined;
-    const diagnosticParts = [diagnostic, refusal?.reason, projectDiagnostic?.code, verifiedProjectReason(current?.eligibilityReason) || verifiedProjectReason(current?.reason), !snapshot && current?.status === "provider" ? sidebarSafeProjectionReason(current.eligibilityReason) || sidebarSafeProjectionReason(current.reason) : ""].filter(Boolean);
+    const diagnosticParts = [diagnostic, historyDiagnostic, refusal?.reason, projectDiagnostic?.code, projectDiagnostic?.detail, verifiedProjectReason(current?.eligibilityReason) || verifiedProjectReason(current?.reason), !snapshot && current?.status === "provider" ? sidebarSafeProjectionReason(current.eligibilityReason) || sidebarSafeProjectionReason(current.reason) : ""].filter(Boolean);
     const details = $("assistant-native-sidebar-diagnostic");
     details.hidden = diagnosticParts.length === 0;
     details.textContent = diagnosticParts.length ? localizeUiText("Sidebar diagnostic") + ": " + diagnosticParts.join("; ") : "";

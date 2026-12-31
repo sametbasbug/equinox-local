@@ -48,10 +48,10 @@ type AssistantSidebarItem={id:string;title:string;kind:"chat"|"project";active:b
 type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:AssistantSidebarItem[];expanded?:boolean;actionable?:boolean};
 type AssistantProjectTab={id:"project-tab:chats"|"project-tab:sources";label:string;selected:boolean};
 type AssistantProjectPage={id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:AssistantProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}};
-type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
+type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
 type AssistantSidebarRowAction="pin"|"unpin"|"rename"|"archive"|"share"|"copy-link"|"lock"|"move-project"|"delete";
 type AssistantSidebarProjectTarget={id:string;label:string;disabled:boolean};
-type AssistantSidebarRowMenu={token:string;items:Array<{id:AssistantSidebarRowAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean}>;projectTargets?:AssistantSidebarProjectTarget[]};
+type AssistantSidebarRowMenu={token:string;items:Array<{id:AssistantSidebarRowAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean;detail?:string}>;projectTargets?:AssistantSidebarProjectTarget[]};
 type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebarRowMenu;pending?:boolean;menuClosed?:boolean};
 type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover"|"move-project";id:string;token?:string;action?:AssistantSidebarRowAction;text?:string;projectId?:string};
 type AssistantTranscriptTarget={route:string;messageId:string;role:"user"|"assistant";turnId?:string|undefined};
@@ -70,7 +70,7 @@ type AssistantProviderSnapshot = {
   user?:{name:string;avatar:string|null};userName?:string;userAvatar?:string|null;modelLabel?:string;effortLabel?:string;toolLabel?:string;toolOwned?:boolean;toolMode?:"web-search"|"image";toolRemovable?:boolean;activity?:AssistantProviderActivity[];reason?:string;eligibilityReason?:string;
 };
 type AssistantProviderAction = {kind:"send";token:string;text:string;projectId?:string}|{kind:"stop";token:string}|{kind:"remove-tool";token:string;mode:"web-search"|"image"}|{kind:"open";token:string;id:string};
-type AssistantProviderReceipt = {outcome:"confirmed"|"refused"|"uncertain";reason?:string};
+type AssistantProviderReceipt = {outcome:"confirmed"|"refused"|"uncertain";reason?:string;diagnostic?:string};
 type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"tool-removed"|"refused"|"unresolved"};
 type AssistantTabSnapshot={activeId:string|null;tabs:Array<{id:string;title:string;working:boolean;worker:boolean}>};
 type AssistantDraftSelection = {
@@ -945,15 +945,18 @@ function assistantSidebarGroups(snapshot:AssistantProviderSnapshot|undefined):As
 }
 type AssistantProjectPending={tabId:string;route:string;id:string;title:string;operation:AssistantSidebarProjectRequest["operation"];projectId?:string};
 const assistantProjectPending=new Map<string,AssistantProjectPending>();
-const assistantProjectDiagnostics=new Map<string,{route:string;code:string}>();
+const assistantProjectDiagnostics=new Map<string,{route:string;code:string;detail?:string}>();
 const assistantProjectReasonCodes=new Set([
   "sidebar-project-stale","sidebar-project-unavailable","sidebar-project-trigger-unconfirmed",
   "sidebar-project-menu-owner","sidebar-project-menu-not-open","sidebar-project-menu-conflict","sidebar-project-menu-link","sidebar-project-menu-items","sidebar-project-menu-unconfirmed",
-  "sidebar-project-home-label","sidebar-project-settings-label","sidebar-project-home-control","sidebar-project-home-route-unconfirmed","sidebar-project-home-route-mismatch","sidebar-project-home-page-unconfirmed",
+  "sidebar-project-home-label","sidebar-project-settings-label","sidebar-project-home-control","sidebar-project-home-control-paint","sidebar-project-home-route-unconfirmed","sidebar-project-home-route-mismatch","sidebar-project-home-page-unconfirmed",
   "sidebar-project-page-context","sidebar-project-page-owner","sidebar-project-page-main","sidebar-project-page-heading","sidebar-project-page-title",
   "sidebar-project-disclosure-unconfirmed","sidebar-project-tab-unconfirmed","sidebar-project-unconfirmed"
 ]);
 function verifiedProjectReason(value:unknown){return typeof value==="string"&&assistantProjectReasonCodes.has(value)?value:"";}
+function verifiedProjectDiagnostic(value:unknown){
+  return typeof value==="string"&&value.length<=160&&/^project-home-gate items=\d{1,2} home=\d{1,2} settings=\d{1,2} tag=(?:a|button|div|other|none) hrefs=\d{1,2}\/\d{1,2} bits=[01](?:\/[01]){11}$/u.test(value)?value:"";
+}
 function currentSidebarProject(id:string,snapshot=assistantPresentationSnapshot?.snapshot){
   if(!snapshot?.sidebar||typeof id!=="string"||!/^project:g-p-[a-f0-9]{32}$/u.test(id))return null;
   const rows=snapshot.sidebar.groups.flatMap(group=>group.items).filter(item=>item.kind==="project"&&item.id===id&&item.projectId===id.slice("project:".length));
@@ -1005,8 +1008,8 @@ async function invokeAssistantSidebarProject(id:string,operation:AssistantSideba
   try{receipt=await bridge.assistantSidebarProject({tabId:pending.tabId,route:pending.route,token:snapshot.token,id,operation});}
   catch{/* A lost provider navigation receipt is never replayed. */}
   finally{
-    const code=verifiedProjectReason(receipt?.reason);
-    if(code&&receipt?.outcome!=="confirmed")assistantProjectDiagnostics.set(pending.tabId,{route:pending.route,code});
+    const code=verifiedProjectReason(receipt?.reason),detail=verifiedProjectDiagnostic(receipt?.diagnostic);
+    if((code||detail)&&receipt?.outcome!=="confirmed")assistantProjectDiagnostics.set(pending.tabId,{route:pending.route,code,...(detail?{detail}:{})});
     if(receipt?.outcome!=="confirmed"&&receipt?.outcome!=="refused"){
       assistantProjectPending.set(pending.tabId,pending);
       if(assistantSelectedTab===pending.tabId)assistantNativeNotice="Sidebar navigation could not be verified. Close this tab and reopen it to continue.";
@@ -1023,6 +1026,12 @@ let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string;notice?
 // labels, route identifiers, or arbitrary receipt error text.
 function sidebarSafeDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=180&&/^project-gate nav=\d{1,3} out=\d{1,3}\/\d{1,3}\/\d{1,3} markers=\d{1,3}\/\d{1,3}\/\d{1,3} reject=\d{1,3}(?:\/\d{1,3}){10} ok=\d{1,3}$/u.test(value)?value:"";
+}
+function sidebarSafeHistoryDiagnostic(value:unknown){
+  return typeof value==="string"&&value.length<=220&&/^history-gate group=[01]\/[01]\/[01] scroll=\d{1,3}\/\d{1,3}\/[01] section=\d{1,3}(?:\/[01]){4} metrics=\d{1,6}(?:\/\d{1,6}){5}\/[01] rows=\d{1,3}\/\d{1,3}\/\d{1,3}\/[01]\/[01] overflow=(?:auto|scroll|other) state=(?:available|at-end|limit|unavailable)$/u.test(value)?value:"";
+}
+function sidebarPinDetail(value:unknown){
+  return typeof value==="string"&&new Set(["sidebar-pin-menu-control","sidebar-pin-row-owner","sidebar-pin-source-section","sidebar-pin-destination-section","sidebar-pin-destination-collapsed"]).has(value)?value:"";
 }
 function sidebarSafeActionReason(value:unknown){
   return typeof value==="string"&&new Set([
@@ -1091,7 +1100,11 @@ function renderSidebarRowMenu(focus=false){
     button.disabled=operationLocked||menu.uncertain||!sidebarRowActionEnabled(item)||item.id==="copy-link"&&!!menu.copyAttempted;
     const label=document.createElement("span");label.textContent=localizeUiText(item.id==="copy-link"?"Copy conversation link":item.label);button.append(label);
     if(item.id==="copy-link")button.title=localizeUiText("Copies the conversation link, not a public share link.");
-    if(!sidebarRowActionEnabled(item)){const unavailable=document.createElement("small");unavailable.textContent=localizeUiText("Unavailable");button.append(unavailable);}
+    if(!sidebarRowActionEnabled(item)){
+      const unavailable=document.createElement("small");unavailable.textContent=localizeUiText("Unavailable");button.append(unavailable);
+      const detail=sidebarPinDetail(item.detail);
+      if(detail){button.title=detail;button.setAttribute("aria-label",label.textContent+" "+unavailable.textContent+"; "+detail);}
+    }
     button.addEventListener("click",event=>{if(!event.isTrusted||button.disabled||assistantSidebarRowMenu!==menu)return;
       if(item.id==="rename"){menu.rename=true;sidebarRenameInput().value=menu.title;renderSidebarRowMenu(true);}
       else void invokeSidebarRowMenu(menu,"act",item.id);
@@ -1237,7 +1250,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const pendingHistory=assistantHistoryLoad?.tabId===assistantSelectedTab&&(!current?.route||current.route===assistantHistoryLoad.route)&&current?.reason!=="sign-in"?assistantHistoryLoad:null;
   if(pendingHistory)snapshot=pendingHistory.previous;
   const ready=assistantReadySnapshot(current),groups=assistantSidebarGroups(snapshot);
-  const diagnostic=sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic);
+  const diagnostic=sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic),historyDiagnostic=sidebarSafeHistoryDiagnostic(snapshot?.sidebar?.historyDiagnostic);
   const refusal=assistantSidebarRowRefusal?.tabId===assistantSelectedTab&&assistantSidebarRowRefusal.route===(current?.route??snapshot?.route)?assistantSidebarRowRefusal:null;
   const old=new Map([...host.children].map(node=>[(node as HTMLElement).dataset.listKey,node as HTMLElement]));
   const wanted=new Set<string>();let position=0,shownRows=0;
@@ -1361,7 +1374,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const note=refusal?refusal.notice??"Conversation actions could not be opened. Try again after the sidebar refreshes.":historyNotice||(!pendingHistory?.outcome&&pendingHistory?"Loading more conversations…":"")||(projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?(current?.status==="provider"?"The conversation list is currently unavailable in Assistant.":"Loading conversations…"):search&&!shownRows?"No matching displayed chats.":(snapshot.sidebar?.partial||diagnostic)?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"");
   $("assistant-native-history-note").hidden=!note;setText("assistant-native-history-note",note);
   const projectDiagnostic=assistantSelectedTab?assistantProjectDiagnostics.get(assistantSelectedTab):undefined;
-  const diagnosticParts=[diagnostic,refusal?.reason,projectDiagnostic?.code,verifiedProjectReason(current?.eligibilityReason)||verifiedProjectReason(current?.reason),!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
+  const diagnosticParts=[diagnostic,historyDiagnostic,refusal?.reason,projectDiagnostic?.code,projectDiagnostic?.detail,verifiedProjectReason(current?.eligibilityReason)||verifiedProjectReason(current?.reason),!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
   const details=$("assistant-native-sidebar-diagnostic");
   details.hidden=diagnosticParts.length===0;
   details.textContent=diagnosticParts.length?localizeUiText("Sidebar diagnostic")+": "+diagnosticParts.join("; "):"";
