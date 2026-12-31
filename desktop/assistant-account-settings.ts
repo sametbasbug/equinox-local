@@ -3,18 +3,24 @@ import type { WebContents } from "electron";
 
 export type AssistantAccountSettingsItem = {
   id:string; label:string; detail?:string; selected?:boolean; disabled?:boolean;
-  kind?:"choice"|"submenu"|"dialog"; control?:"switch";
+  kind?:"choice"|"submenu"|"dialog"; control?:"switch"|"text";
 };
 export type AssistantAccountSettingsReceipt = {
   outcome:"confirmed"|"refused"|"uncertain"; reason?:string;
   menu?:{token:string;title:string;items:AssistantAccountSettingsItem[];partial?:boolean};
 };
 
+export type AssistantAccountTextReceipt = {
+  outcome:"confirmed"|"refused"|"uncertain";reason?:string;
+  editor?:{token:string;label:"Custom Instructions";value:string;maxLength:number};
+  menu?:AssistantAccountSettingsReceipt["menu"];
+};
+type TextOperation="open"|"save"|"cancel";
 type Operation = "open"|"select"|"close";
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page";value?:string};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"edit-text";value?:string};
 type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupDiagnostic:string;navigation:Array<{id:string;label:string;category:string}>};
-type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string}|{status:"refused"|"waiting";reason:string};
-type PageInput = {owner:string;nonce:string;operation:"read"|"choose"|"dismiss";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number};
+type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"refused"|"waiting";reason:string};
+type PageInput = {owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;editor?:string};
 
 // The renderer can choose only an opaque item from a previously observed
 // settings menu. There is no CSS/URL/text input or generalized DOM action IPC.
@@ -59,11 +65,11 @@ function pageSettings(input:PageInput):PageResult {
     return !node.querySelector(actionable+',[tabindex]:not([tabindex="-1"])')&&!node.parentElement?.closest(actionable);
   };
   const shown=(root:ParentNode,selector:string)=>Array.from(root.querySelectorAll(selector)).filter(visible);
-  const display=(n:Element)=>bounded((n as HTMLElement).innerText||"");
+  const display=(n:Element)=>n.matches("textarea,[contenteditable]")||n.querySelector("textarea,[contenteditable]")?"":bounded((n as HTMLElement).innerText||"");
   const label=(n:Element)=>bounded(n.getAttribute("aria-label")||((n.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean).map(id=>{const label=document.getElementById(id);return label&&visible(label)?display(label):"";}).join(" "))||n.getAttribute("title")||display(n));
   const equal=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
   const categoryIndex=(value:string)=>categories.findIndex(labels=>labels.some(x=>equal(x,value)));
-  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key"}}};
+  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key"};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string}}};
   if(!world.__equinoxNativeAccountSettings||world.__equinoxNativeAccountSettings.owner!==input.owner)world.__equinoxNativeAccountSettings={owner:input.owner,document:input.nonce};
   const state=world.__equinoxNativeAccountSettings;
   if(input.document&&state.document!==input.document)return refuse("document-changed");
@@ -237,6 +243,43 @@ function pageSettings(input:PageInput):PageResult {
     const best=shared&&shared.known>(bestIsolated?.known??0)?shared:bestIsolated??shared;
     if(best){region=best.node;scopeDepth=best.depth;scopeShared=best.shared;scopeLabels=best.labels;scopeRaw=best.raw;}
   }
+  // Never read a value while discovering this editor. Only explicitly
+  // associated visible fields in the exact Personalization section qualify.
+  const canonicalSettingsAction=(value:string)=>{try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}};
+  let textDiagnostic="field=0; associated=0; form=0; save=0";
+  const textEvidence=()=>{
+    if(category!=="Personalization"||popup||route!=="https://chatgpt.com/settings/personalization"||!region)return null;
+    const fieldNodes=shown(region,'textarea,input[type="text"],input:not([type])').filter((n):n is HTMLInputElement|HTMLTextAreaElement=>(n instanceof HTMLInputElement||n instanceof HTMLTextAreaElement)&&outsideNav(n));
+    textDiagnostic=`field=${Math.min(fieldNodes.length,99)}; associated=0; form=0; save=0`;
+    if(fieldNodes.length>30)return null;
+    const exact=(n:Element)=>display(n)==="Custom Instructions";
+    const associated=(n:HTMLInputElement|HTMLTextAreaElement)=>{
+      const by=Array.from(n.labels??[]).filter(visible),ids=(n.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean);
+      const linked=ids.length===1&&document.querySelectorAll('#'+CSS.escape(ids[0]!)).length===1?document.getElementById(ids[0]!):null;
+      return n.getAttribute("aria-label")==="Custom Instructions"||by.length===1&&exact(by[0]!)||Boolean(linked&&visible(linked)&&region!.contains(linked)&&exact(linked));
+    };
+    const candidates=fieldNodes.filter(associated);
+    textDiagnostic=`field=${fieldNodes.length}; associated=${candidates.length}; form=0; save=0`;
+    if(candidates.length!==1)return null;
+    const field=candidates[0]!,form=field.form;
+    if(field.disabled||field.readOnly||field.maxLength<1||field.maxLength>8192||!form||!region.contains(form)||!form.contains(field)||!visible(form)||!outsideNav(form))return null;
+    textDiagnostic=`field=${fieldNodes.length}; associated=1; form=1; save=0`;
+    const elements=Array.from(form.elements);
+    if(elements.length>10||elements.some(n=>n!==field&&!(n instanceof HTMLButtonElement)))return null;
+    const saves=shown(form,"button").filter((n):n is HTMLButtonElement=>n instanceof HTMLButtonElement&&n.form===form&&label(n)==="Save");
+    textDiagnostic=`field=${fieldNodes.length}; associated=1; form=1; save=${saves.length}`;
+    if(saves.length!==1||saves[0]!.closest('a,area,[href],[target],[role="link"]')||saves[0]!.hasAttribute("formaction")||saves[0]!.hasAttribute("formtarget")||saves[0]!.hasAttribute("formmethod")||saves[0]!.hasAttribute("formenctype")||saves[0]!.hasAttribute("formnovalidate")||saves[0]!.querySelector('button,input,select,textarea,a,[href],[role="button"]'))return null;
+    // Unknown additional controls, including semantic ARIA controls, can
+    // make a Save commit unrelated account changes. Refuse such forms.
+    if(shown(form,'input,textarea,select,button,[contenteditable],[role="button"],[role="switch"],[role="checkbox"],[role="combobox"]').some(n=>n!==field&&n!==saves[0]&&!(n instanceof HTMLButtonElement&&n.form===form&&label(n)==="Cancel"&&n.type==="button")))return null;
+    const save=saves[0]!;
+    // A native submit must never use a GET query or a different target.
+    // JavaScript-controlled type=button needs no browser form navigation.
+    if(save.type!=="button"&&(save.type!=="submit"||form.method!=="post"||form.target&&form.target!=="_self"||canonicalSettingsAction(form.action)!==route))return null;
+    textDiagnostic+=`; clean=${disabled(save)?1:0}`;
+    return{field,form,save};
+
+  };
   const popupOptionState=(node:HTMLElement,popup:HTMLElement,name:string,currentValue:string)=>{
     const role=node.getAttribute("role");
     const check=role==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&role==="option";
@@ -350,6 +393,11 @@ function pageSettings(input:PageInput):PageResult {
         }
       }else partial=true;
     }
+    if(category==="Personalization"){
+      const editor=textEvidence();
+      if(editor&&disabled(editor.save))rows.push({node:editor.field,action:"edit-text",item:{id:"custom-instructions",label:"Custom Instructions",kind:"dialog",control:"text"}});
+      else {partial=true;rows.push({node:null,action:"unavailable",item:{id:"custom-instructions",label:"Custom Instructions",detail:`Explicit text field and Save ownership not verified (${textDiagnostic})`,kind:"dialog",control:"text",disabled:true}});}
+    }
     if(rows.length===contentStart){partial=true;rows.push({node:null,action:"unavailable",item:{id:"unavailable",label:"No supported controls in this section",detail:`settings-controls: region=${region?1:0}; scopes=${scopeCount}; depth=${scopeDepth}; shared=${scopeShared?1:0}; raw=${scopeRaw}; labels=${scopeLabels}; controls=${total}; popup=${popups}; closed=${closedTriggers}; generic=${generic}; switch=${switches}; select=${selects}; known=${known}`,kind:"dialog",disabled:true}});}
 
   }
@@ -365,6 +413,46 @@ function pageSettings(input:PageInput):PageResult {
     const target=focus instanceof HTMLElement&&popup.contains(focus)?focus:popup;
     target.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true,cancelable:true}));delete state.last;
     return{status:"dispatched",action:"back"};
+  }
+  if(input.operation==="text-open"||input.operation==="text-save"||input.operation==="text-cancel"||input.operation==="text-verify"){
+    if(category!=="Personalization"||popup||!input.editor)return refuse("text-editor-unverified");
+    if(input.operation==="text-cancel"){
+      if(state.editor?.token!==input.editor)return refuse("text-editor-stale");
+      delete state.editor;return{status:"text-confirmed"};
+    }
+    const evidence=textEvidence();
+    if(!evidence)return refuse("text-editor-unverified");
+    const {field,form,save}=evidence;
+    if(input.operation==="text-open"){
+      const prior=state.last;
+      if(!disabled(save)||input.id!=="custom-instructions"||!prior||prior.fingerprint!==input.fingerprint||fingerprint!==input.fingerprint||prior.rows.find(r=>r.item.id===input.id)?.node!==field)return refuse("text-editor-stale");
+      delete state.last;
+      const value=field.value;
+      if(value.length>field.maxLength)return refuse("text-editor-unverified");
+      state.editor={token:input.editor,field,form,save,baseline:value,maxLength:field.maxLength,route,heading,document:state.document};
+      return{status:"text-open",value,maxLength:field.maxLength};
+    }
+    const editor=state.editor;
+    if(!editor||editor.token!==input.editor||editor.route!==route||editor.document!==state.document||editor.heading!==heading||editor.field!==field||editor.form!==form||editor.save!==save||editor.maxLength!==field.maxLength)return refuse("text-editor-stale");
+    if(input.operation==="text-verify"){
+      if(editor.expected===undefined)return refuse("text-save-unverified");
+      // Readback alone can merely reflect the unsaved form's local state.
+      // Require its exact Save to become unavailable after the one dispatch.
+      if(field.value!==editor.expected||!disabled(save)||form.getAttribute("aria-busy")==="true"||save.getAttribute("aria-busy")==="true")return waiting("text-save-unconfirmed");
+      return{status:"text-confirmed"};
+    }
+    if(editor.expected!==undefined||typeof input.text!=="string"||!input.text.length||input.text.length>editor.maxLength||input.text===editor.baseline||field.value!==editor.baseline||!disabled(save))return refuse("text-save-unverified");
+    // The initial Save must be disabled (clean state) to prove that this
+    // explicit edit is the sole dirty change and post-Save disabled means
+    // the provider accepted that exact change. No generic form injection.
+    editor.expected=input.text;
+    const proto=field instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto,"value")?.set?.call(field,input.text);
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+    field.dispatchEvent(new Event("change",{bubbles:true}));
+    const fresh=textEvidence();
+    if(!fresh||fresh.field!==field||fresh.form!==form||fresh.save!==save||field.value!==input.text||disabled(save)||livePopups().length)return refuse("text-save-unconfirmed");
+    save.click();return{status:"text-dispatched"};
   }
   const prior=state.last;
   if(!prior||prior.fingerprint!==input.fingerprint||prior.mode!==input.mode||prior.route!==route||prior.category!==category)return refuse("menu-evidence-changed");
@@ -447,14 +535,14 @@ function canonicalSettingsRoute(value:string):string|null {try{const u=new URL(v
 const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
 export function createAssistantAccountSettings(contents:WebContents) {
-  const owner=randomUUID();let disposed=false,busy=false;let current:{token:string;view:PageRead;mode:PageInput["mode"]}|null=null;
+  const owner=randomUUID();let disposed=false,busy=false;let textEditor:{token:string;route:string;document:string;maxLength:number}|null=null;let current:{token:string;view:PageRead;mode:PageInput["mode"]}|null=null;
   const refuse=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"refused",reason});
   const uncertain=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"uncertain",reason});
   const alive=()=>!disposed&&!contents.isDestroyed();
   async function act(operation:Operation,token:string|undefined,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountSettingsReceipt>{
-    if(!alive()||!stillSelected()||busy)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||textEditor)return refuse("settings-unavailable");
     if(operation!=="open"&&(!current||current.token!==token))return refuse("settings-stale");
-    if(operation==="select"&&(!id||!current?.view.items.some(item=>item.id===id&&!item.disabled)))return refuse("settings-choice");
+    if(operation==="select"&&(!id||!current?.view.items.some(item=>item.id===id&&!item.disabled&&item.control!=="text")))return refuse("settings-choice");
     if(operation==="open"&&(token!==undefined||id!==undefined)||operation==="close"&&id!==undefined)return refuse("settings-request");
     const prior=current;current=null;busy=true;const deadline=Date.now()+8500;
     let machineReason="not-observed";
@@ -587,5 +675,55 @@ export function createAssistantAccountSettings(contents:WebContents) {
       return fresh?present(fresh,"section","uncertain","settings-value-unconfirmed"):uncertain("settings-value-unconfirmed");
     }finally{busy=false;}
   }
-  return{act,dispose(){disposed=true;current=null;}};
+  async function actText(operation:TextOperation,token:string,id:string|undefined,value:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountTextReceipt>{
+    if(!alive()||!stillSelected()||busy)return refuse("settings-unavailable");
+    if(operation==="open"){
+      if(textEditor||!current||current.token!==token||id!=="custom-instructions"||value!==undefined||!current.view.items.some(item=>item.id===id&&!item.disabled&&item.control==="text"))return refuse("text-editor-stale");
+    }else if(!textEditor||textEditor.token!==token||id!==undefined||operation==="cancel"&&value!==undefined||operation==="save"&&(typeof value!=="string"||value.length<1||value.length>textEditor.maxLength))return refuse("text-editor-stale");
+    const prior=current,editor=textEditor;current=null;textEditor=null;busy=true;
+    const deadline=Date.now()+5000;
+    const route=prior?.view.route??editor?.route,document=prior?.view.document??editor?.document;
+    const compatible=()=>Boolean(route&&document&&alive()&&stillSelected()&&Date.now()<deadline&&canonicalSettingsRoute(contents.getURL())===route&&!contents.isLoadingMainFrame());
+    async function call(request:Omit<PageInput,"owner"|"nonce"|"expiresAt"|"route"|"document"|"mode">):Promise<PageResult|null>{
+      if(!compatible())return null;
+      const expiresAt=Math.min(deadline,Date.now()+1000);let timer:ReturnType<typeof setTimeout>|undefined;
+      try{
+        const script=`(${pageSettings.toString()})(${JSON.stringify({...request,owner,nonce:randomUUID(),route,document,mode:"section",expiresAt})})`;
+        const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004,[{code:script}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expiresAt-Date.now()));})]);
+        return compatible()&&result&&typeof result.status==="string"?result as PageResult:null;
+      }catch{return null;}finally{if(timer)clearTimeout(timer);}
+    }
+    async function menu(outcome:"confirmed"|"uncertain"|"refused",reason?:string):Promise<AssistantAccountTextReceipt>{
+      const r=await call({operation:"read"});
+      if(r?.status!=="ready"||r.view.category!=="Personalization"||r.view.popup)return{outcome,...(reason?{reason}:{})};
+      const next=randomUUID();current={token:next,view:r.view,mode:"section"};
+      return{outcome,...(reason?{reason}:{}),menu:{token:next,title:r.view.title,items:r.view.items,...(r.view.partial?{partial:true}:{})}};
+    }
+    try{
+      if(operation==="open"&&prior){
+        const next=randomUUID(),r=await call({operation:"text-open",editor:next,id:id!,fingerprint:prior.view.fingerprint});
+        if(r?.status!=="text-open"||typeof r.value!=="string"||r.value.length>8192||!Number.isInteger(r.maxLength)||r.maxLength<1||r.maxLength>8192||r.value.length>r.maxLength)return menu("refused","text-editor-unverified");
+        textEditor={token:next,route:prior.view.route,document:prior.view.document,maxLength:r.maxLength};
+        return{outcome:"confirmed",editor:{token:next,label:"Custom Instructions",value:r.value,maxLength:r.maxLength}};
+      }
+      if(!editor)return refuse("text-editor-stale");
+      if(operation==="cancel"){
+        const r=await call({operation:"text-cancel",editor:editor.token});
+        return menu(r?.status==="text-confirmed"?"confirmed":"uncertain",r?.status==="text-confirmed"?undefined:"text-editor-close-unconfirmed");
+      }
+      const r=await call({operation:"text-save",editor:editor.token,text:value!});
+      if(r?.status!=="text-dispatched")return menu("uncertain","text-save-unconfirmed");
+      let stable=0,observations=0;
+      while(compatible()){
+        const checked=await call({operation:"text-verify",editor:editor.token});
+        if(checked?.status==="text-confirmed"){
+          if(!stable)stable=Date.now();observations++;
+          if(observations>=3&&Date.now()-stable>=700){await call({operation:"text-cancel",editor:editor.token});return menu("confirmed");}
+        }else{stable=0;observations=0;}
+        await sleep(120);
+      }
+      return uncertain("text-save-unconfirmed");
+    }finally{busy=false;}
+  }
+  return{act,actText,dispose(){disposed=true;current=null;textEditor=null;}};
 }
