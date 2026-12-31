@@ -14,21 +14,87 @@ function sidebarOperation(input:Input):Probe{
   const routeOf=(value:string)=>{try{const url=new URL(value);return url.origin==="https://chatgpt.com"&&!url.username&&!url.password&&!url.search&&!url.hash&&(/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(url.pathname)||url.pathname==="/")?url.origin+url.pathname.replace(/\/$/u,"").concat(url.pathname==="/"?"/":""):null;}catch{return null;}};
   if(Date.now()>=input.expires||routeOf(location.href)!==input.route||!/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(input.id))return no("sidebar-route");
   const tidy=(v:string)=>v.normalize("NFC").replace(/\s+/gu," ").trim();
-  const visible=(el:Element)=>{if(!el.isConnected||el.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))return false;const r=el.getBoundingClientRect();if(r.width<2||r.height<2)return false;for(let n:Element|null=el;n;n=n.parentElement){const s=getComputedStyle(n);if(s.display==="none"||s.visibility!=="visible"||Number(s.opacity)===0||s.clip!=="auto"||/^(?:inset\(50%|circle\(0)/u.test(s.clipPath))return false;}return true;};
+  const rendered=(el:Element,allowOwnOpacity=false)=>{
+    if(!el.isConnected||el.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))return false;
+    for(let n:Element|null=el,depth=0;n&&depth<24;n=n.parentElement,depth++){
+      const style=getComputedStyle(n);
+      if(style.display==="none"||style.visibility!=="visible"||Number(style.opacity)===0&&!(allowOwnOpacity&&n===el)||
+        style.clip!=="auto"||/^(?:inset\(50%|circle\(0)/u.test(style.clipPath))return false;
+    }
+    return true;
+  };
+  const visible=(el:Element)=>{
+    if(!rendered(el))return false;
+    const r=el.getBoundingClientRect();
+    if(r.width>=2&&r.height>=2)return true;
+    // Actual shell can use display:contents wrappers for the history nav.
+    if(getComputedStyle(el).display!=="contents")return false;
+    const children=Array.from(el.querySelectorAll('a[href],button,h2,h3'));
+    return children.length<=256&&children.some(child=>{const box=child.getBoundingClientRect();return rendered(child)&&box.width>=2&&box.height>=2;});
+  };
   const shown=(root:ParentNode,sel:string)=>Array.from(root.querySelectorAll(sel)).filter(visible);
-  const label=(el:Element)=>tidy(el instanceof HTMLElement?el.innerText:"");
+  const label=(el:Element)=>{
+    const inner=el instanceof HTMLElement?el.innerText:"";
+    if(inner.trim())return tidy(inner);
+    // Same detached-renderer fallback as the native sidebar projection:
+    // only visible direct text nodes in this exact local semantic owner.
+    let visited=0,invalid=false;const fragments:string[]=[];
+    const walk=(node:Node,depth:number)=>{
+      if(invalid||++visited>96||depth>10){invalid=true;return;}
+      if(node.nodeType===Node.TEXT_NODE){
+        const raw=node.nodeValue??"";
+        if(!raw.trim()){if(fragments.length)fragments.push(raw);return;}
+        const parent=node.parentElement;if(!parent||!rendered(parent))return;
+        const css=getComputedStyle(parent);
+        if(Number.parseFloat(css.fontSize)<=0||css.color==="transparent"||/^rgba\([^)]*,\s*0(?:\.0+)?\)$/u.test(css.color)||Math.abs(Number.parseFloat(css.textIndent)||0)>=1000)return;
+        if(!/^(?:A|BUTTON|DIV|SPAN|P|H2|H3|STRONG|B|EM|I|SMALL)$/u.test(parent.tagName)){invalid=true;return;}
+        const range=document.createRange();range.selectNodeContents(node);
+        const painted=Array.from(range.getClientRects()).some(rect=>rect.width>0&&rect.height>0);
+        const leaf=parent.children.length===0&&visible(parent)&&Array.from(parent.childNodes).filter(child=>child.nodeType===Node.TEXT_NODE&&Boolean(child.nodeValue?.trim())).length===1;
+        if(!painted&&!leaf){invalid=true;return;}
+        fragments.push(raw);return;
+      }
+      if(!(node instanceof Element)||node!==el&&!rendered(node))return;
+      if(node!==el&&node.matches('a[href],button,input,select,textarea,[contenteditable="true"],iframe,[role="button"],[role="link"]')){invalid=true;return;}
+      if(node.tagName.toLowerCase()==="svg"){if(node.querySelector("text"))invalid=true;return;}
+      for(const child of node.childNodes)walk(child,depth+1);
+    };
+    walk(el,0);return invalid?"":tidy(fragments.join(""));
+  };
   const popupSelector='[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-state="open"][data-side][data-align]';
   const popups=()=>shown(document,popupSelector).filter(node=>!node.closest('[data-state="closed"]'));
   const safeAction=(el:Element)=>el instanceof HTMLElement&&!el.closest('a[href],form,[aria-disabled="true"],[disabled]')&&!el.querySelector('a[href],form,input,textarea,select,button,[contenteditable="true"]')&&!(el instanceof HTMLButtonElement&&el.type!=="button")&&!el.hasAttribute("href")&&!el.hasAttribute("formaction")&&!el.hasAttribute("formtarget");
+  let rowFailure="sidebar-row-identity";
+  const exactHoverTrigger=(node:Element,row:Element,title:string)=>{
+    if(!(node instanceof HTMLButtonElement)||!safeAction(node)||!node.id||document.querySelectorAll('#'+CSS.escape(node.id)).length!==1||
+      node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]')!==row||
+      !node.matches('button[aria-haspopup="menu"][aria-expanded][data-state][aria-label]'))return false;
+    const expanded=node.getAttribute("aria-expanded"),state=node.getAttribute("data-state");
+    if(!(expanded==="false"&&state==="closed"||expanded==="true"&&state==="open"))return false;
+    const spoken=tidy(node.getAttribute("aria-label")??"");
+    if(!spoken||!title||!spoken.includes(title)||spoken===title)return false;
+    const box=node.getBoundingClientRect();
+    return box.width>=2&&box.height>=2&&rendered(node,true)&&visible(row);
+  };
   const rows=()=>{
+    rowFailure="sidebar-row-nav";
     const sidebar=document.querySelectorAll('#app-shell-sidebar');if(sidebar.length!==1)return [];
     const nav=shown(sidebar[0]!, 'nav,[role="navigation"]').filter(n=>/^(?:Chat history|Sohbet geçmişi)$/iu.test(n.getAttribute("aria-label")??""));if(nav.length!==1)return [];
+    rowFailure="sidebar-row-link";
     return shown(nav[0]!, 'a[data-interactive-row-link][href]').flatMap(node=>{
       if(!(node instanceof HTMLAnchorElement)||routeOf(node.href)!=="https://chatgpt.com"+input.id||node.hasAttribute("download")||node.target&&node.target!=="_self")return [];
+      rowFailure="sidebar-row-owner";
       const title=node.closest('[data-thread-title-trigger]'),row=node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
       if(!title||!row||!row.contains(title)||!nav[0]!.contains(row)||row.getAttribute("data-sidebar-archive-chatgpt-id")!==input.id.split("/").at(-1))return [];
-      const buttons=shown(row,'button[aria-haspopup="menu"]').filter(b=>b.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]')===row&&safeAction(b));
-      return buttons.length===1?[{row,title,anchor:node,button:buttons[0] as HTMLButtonElement}]:[];
+      rowFailure="sidebar-row-title";
+      const rowTitle=label(node);
+      const titles=[node.getAttribute("aria-label"),node.getAttribute("data-sidebar-row-label"),row.getAttribute("aria-label")].filter(value=>Boolean(value?.trim())).map(value=>tidy(value!));
+      if(!rowTitle||rowTitle.length>200||/[\u0000-\u001f\u007f]/u.test(rowTitle)||!titles.every(value=>value===rowTitle))return [];
+      rowFailure="sidebar-row-trigger";
+      const buttons=Array.from(row.querySelectorAll('button[aria-haspopup="menu"]')).filter(b=>exactHoverTrigger(b,row,rowTitle));
+      if(buttons.length!==1)return [];
+      rowFailure="sidebar-row-identity";
+      return [{row,title,anchor:node,button:buttons[0] as HTMLButtonElement}];
     });
   };
   type Row=ReturnType<typeof rows>[number];
@@ -62,8 +128,8 @@ function sidebarOperation(input:Input):Probe{
   const groupOf=(row:Row)=>{const container=row.row.closest('[data-sidebar-nav-list]')??row.row.parentElement;if(!container)return "";const heading=shown(container,'[role="heading"],h2,h3').filter(n=>!n.closest('[data-sidebar-archive-chatgpt-id]'));const previous=container.previousElementSibling;const labels=heading.map(label);if(previous&&visible(previous)&&previous.matches('[role="heading"],h2,h3'))labels.push(label(previous));const found=labels.filter(v=>/^(?:Pinned|Pinned chats|Sabitlenenler|Sabitlenmiş sohbetler|Recent|Recent chats|Son sohbetler|Sohbetler)$/iu.test(v));return found.length===1?found[0]!:"";};
   if(input.op==="open"){
     if(world.__equinoxNativeSidebarAction||popups().length)return no("sidebar-popup-conflict");
-    const candidates=rows();if(candidates.length!==1)return no("sidebar-row-identity");const row=candidates[0]!;
-    if(![null,"false"].includes(row.button.getAttribute("aria-expanded")))return no("sidebar-trigger-state");
+    const candidates=rows();if(candidates.length!==1)return no(candidates.length>1?"sidebar-row-identity":rowFailure);const row=candidates[0]!;
+    if(row.button.getAttribute("aria-expanded")!=="false"||row.button.getAttribute("data-state")!=="closed")return no("sidebar-trigger-state");
     const state:State={key:input.key,document:input.key,route:input.route,id:input.id,row,baseline:label(row.anchor),group:groupOf(row)};
     world.__equinoxNativeSidebarAction=state;
     // A single exact pointerdown mirrors the provider's Radix menu trigger.
