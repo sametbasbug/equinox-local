@@ -1679,13 +1679,13 @@ export function createTelegramTaskInboxController({
     await inboundFlight;
   };
 
-  const withConnectionChange=async<T>(operation:()=>Promise<T>,resetOptions?:{persistState?:boolean;before?:boolean;when?:()=>boolean})=>{
+  const withConnectionChange=async<T>(operation:(prepareConnection:()=>Promise<unknown>)=>Promise<T>,resetOptions?:{persistState?:boolean;before?:boolean;when?:()=>boolean})=>{
     inboundPaused=true;
     try{
       await stopInbound();
       return await serialize(async()=>{
         if(resetOptions?.before)await reset({persistState:resetOptions.persistState??false});
-        const result=await operation();
+        const result=await operation(()=>reset({persistState:false}));
         if(resetOptions&&!resetOptions.before&&(!resetOptions.when||resetOptions.when()))await reset({persistState:resetOptions.persistState??false});
         return result;
       });

@@ -1789,7 +1789,7 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
             return await serialize(async () => {
                 if (resetOptions?.before)
                     await reset({ persistState: resetOptions.persistState ?? false });
-                const result = await operation();
+                const result = await operation(() => reset({ persistState: false }));
                 if (resetOptions && !resetOptions.before && (!resetOptions.when || resetOptions.when()))
                     await reset({ persistState: resetOptions.persistState ?? false });
                 return result;

@@ -3165,11 +3165,11 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         updateTelegramDownloads: async ({ path: downloadPath }) => withMutationLocks(["telegram"], async () => (setTelegramDownloadLocation({ downloadPath }))),
         configureTelegram: async (body) => withMutationLocks(["telegram"], () => {
             let newConnection = false;
-            return telegramTaskInboxController.withConnectionChange(async () => {
-                newConnection = !(await getTelegramIntegrationStatus()).configured;
+            return telegramTaskInboxController.withConnectionChange(async (prepareConnection) => {
                 const telegram = await configureTelegramIntegration({
                     botToken: body?.botToken,
                     telegramUserId: body?.telegramUserId,
+                    prepareConnection: async () => { newConnection = true; await prepareConnection(); },
                 });
                 await syncTelegramCommandMenuSafely("configure");
                 return telegram;
@@ -3177,8 +3177,8 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         }),
         startTelegramPairing: async (body) => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(() => (startTelegramPairing({ botToken: body?.botToken })))),
         pollTelegramPairing: async () => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(() => pollTelegramPairing())),
-        confirmTelegramPairing: async () => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(async () => {
-            const telegram = await confirmTelegramPairing();
+        confirmTelegramPairing: async () => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(async (prepareConnection) => {
+            const telegram = await confirmTelegramPairing({ prepareConnection });
             await syncTelegramCommandMenuSafely("pairing_confirm");
             return telegram;
         }, { persistState: true })),

@@ -739,7 +739,7 @@ async function readTelegramInboxState({ inboxPath = defaultTelegramInboxPath(), 
         return defaultInboxState();
     return normalizeTelegramInboxState(parsed);
 }
-export async function confirmTelegramPairing({ pairingPath = defaultTelegramPairingPath(), credentialPath = defaultTelegramCredentialPath(), inboxPath = defaultTelegramInboxPath(), taskStatePath = null, fsImpl = fs, fetchImpl = globalThis.fetch, now = () => Date.now(), } = {}) {
+export async function confirmTelegramPairing({ pairingPath = defaultTelegramPairingPath(), credentialPath = defaultTelegramCredentialPath(), inboxPath = defaultTelegramInboxPath(), taskStatePath = null, prepareConnection = async () => { }, fsImpl = fs, fetchImpl = globalThis.fetch, now = () => Date.now(), } = {}) {
     const state = await readTelegramPairingState({ pairingPath, fsImpl, now });
     if (!state?.candidate)
         throw new Error("No Telegram pairing candidate is waiting for confirmation.");
@@ -747,6 +747,7 @@ export async function confirmTelegramPairing({ pairingPath = defaultTelegramPair
     if (await readTelegramCredentials({ credentialPath, fsImpl }))
         throw new Error("Disconnect the existing Telegram account before confirming a new pairing.");
     await clearUnboundTelegramState({ credentialPath, inboxPath, taskStatePath, fsImpl });
+    await prepareConnection();
     await sendTelegramChunk({ ...credential, text: "Equinox Local is paired. ✅", fetchImpl });
     await persistTelegramInboxState(inboxPath, defaultInboxState(state.nextUpdateId), { fsImpl });
     await writePrivateJson(credentialPath, { version: 2, ...credential }, { fsImpl });
@@ -1431,7 +1432,7 @@ export async function syncTelegramBotCommands({ credentialPath = defaultTelegram
     });
     return Object.freeze({ configured: true, synced: true, commandCount: TELEGRAM_REMOTE_COMMANDS.length });
 }
-export async function configureTelegramIntegration({ botToken, telegramUserId, credentialPath = defaultTelegramCredentialPath(), pairingPath = path.join(path.dirname(credentialPath), "telegram-pairing.json"), inboxPath = path.join(path.dirname(credentialPath), "telegram-inbox.json"), taskStatePath = null, fsImpl = fs, fetchImpl = globalThis.fetch, } = {}) {
+export async function configureTelegramIntegration({ botToken, telegramUserId, credentialPath = defaultTelegramCredentialPath(), pairingPath = path.join(path.dirname(credentialPath), "telegram-pairing.json"), inboxPath = path.join(path.dirname(credentialPath), "telegram-inbox.json"), taskStatePath = null, prepareConnection = async () => { }, fsImpl = fs, fetchImpl = globalThis.fetch, } = {}) {
     const credential = validateTelegramConnectionInput({ botToken, telegramUserId });
     const existing = await readTelegramCredentials({ credentialPath, fsImpl });
     if (existing && (existing.botToken !== credential.botToken || existing.telegramUserId !== credential.telegramUserId))
@@ -1439,6 +1440,7 @@ export async function configureTelegramIntegration({ botToken, telegramUserId, c
     if (!existing) {
         await clearUnboundTelegramState({ credentialPath, inboxPath, taskStatePath, fsImpl });
         await removePrivateStateFile(pairingPath, { fsImpl, label: "Telegram pairing state" });
+        await prepareConnection();
     }
     await sendTelegramChunk({
         ...credential,
