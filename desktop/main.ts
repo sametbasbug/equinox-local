@@ -60,10 +60,10 @@ let backgroundLaunch = process.argv.includes("--startup");
 let revealOnFirstLoad = !backgroundLaunch;
 let window: BrowserWindow | null = null;
 type AssistantView=ReturnType<typeof createEmbeddedChat>;
-type AssistantReadyEvidence={token:string;route:string;lastUserId:string|null;working:boolean;conversationIds:string[]};
+type AssistantReadyEvidence={token:string;route:string;lastUserId:string|null;working:boolean;conversationIds:string[];toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean};
 type AssistantActionReview={token:string;kind:AssistantProviderAction["kind"];route:string;prior:AssistantReadyEvidence|null;
   outcome:AssistantProviderReceipt["outcome"];textHash?:string;targetRoute?:string};
-type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"refused"|"unresolved"};
+type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"tool-removed"|"refused"|"unresolved"};
 type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
 type AssistantTab={id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;saved?:SavedAssistantTab;
   readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;providerDraftPresent?:boolean};
@@ -1151,7 +1151,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
   else if(snapshot.status==="ready")delete tab.providerDraftPresent;
   if(!readinessOnly&&!tab.actionUncertain&&snapshot.status==="ready"&&snapshot.token&&snapshot.route){
     tab.readyEvidence={token:snapshot.token,route:snapshot.route,lastUserId:snapshot.messages.findLast(message=>message.role==="user")?.id??null,working:snapshot.working,
-      conversationIds:snapshot.conversations.map(row=>row.id)};
+      conversationIds:snapshot.conversations.map(row=>row.id),...(snapshot.toolRemovable===true&&snapshot.toolMode?{toolMode:snapshot.toolMode,toolRemovable:true}:{})};
   }else if(!readinessOnly)delete tab.readyEvidence;
   return {tabId:id,snapshot:tab.actionUncertain?{...presentation,status:"provider",reason:"action_uncertain",canSend:false,canStop:false,token:null}:presentation};
 });
@@ -1162,6 +1162,7 @@ function parseAssistantProviderAction(value:unknown):AssistantProviderAction|nul
   if(input.kind==="send"&&Object.keys(input).length===3&&typeof input.text==="string"&&input.text.trim()&&input.text.length<=12_000&&!input.text.includes("\0"))
     return {kind:"send",token:input.token,text:input.text};
   if(input.kind==="stop"&&Object.keys(input).length===2)return {kind:"stop",token:input.token};
+  if(input.kind==="remove-tool"&&Object.keys(input).length===3&&(input.mode==="web-search"||input.mode==="image"))return {kind:"remove-tool",token:input.token,mode:input.mode};
   if(input.kind==="open"&&Object.keys(input).length===3&&typeof input.id==="string"&&input.id.length>0&&input.id.length<=512&&!input.id.includes("\0"))
     return {kind:"open",token:input.token,id:input.id};
   return null;
@@ -1174,7 +1175,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async(event,value:unk
   const tab=id?assistantTabs.get(id):null;
   const action=parseAssistantProviderAction(input.action);
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
-    assistantBounds===null&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch);
+    assistantBounds===null&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&!view?.isProviderPresented());
   if(Object.keys(input).length!==2||typeof input.tabId!=="string"||input.tabId!==id||!view||!tab||tab.worker||!action||!compatible())return refuse("selection_changed");
   if(tab.actionUncertain)return refuse("action_uncertain");
   if(accountSettingsView?.textEditor)return refuse("account-text-editor-active");
@@ -1187,6 +1188,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async(event,value:unk
       if(!compatible())return refuse("selection_changed");
       const route=restorableAssistantUrl(view.contents.getURL()),prior=tab.readyEvidence?.token===action.token&&tab.readyEvidence.route===route?tab.readyEvidence:null;
       if(tab.terminalReview&&!prior)return refuse("selection_changed");
+      if(action.kind==="remove-tool"&&(!prior?.toolRemovable||prior.toolMode!==action.mode||tab.providerDraftPresent||prior.working))return refuse("tool-remove-unavailable");
       if(prior)delete tab.terminalReview;
       delete tab.readyEvidence;
       const result=await view.assistantProvider.act(action,compatible).catch(():AssistantProviderReceipt=>({outcome:"uncertain",reason:"provider_unavailable"}));
@@ -1322,8 +1324,11 @@ function assistantReviewOutcome(review:AssistantActionReview,snapshot:AssistantP
   const intended=review.kind==="open"?route===review.targetRoute:
     sameRoute||review.kind==="send"&&review.route==="https://chatgpt.com/"&&/^https:\/\/chatgpt\.com\/c\/[A-Za-z0-9_-]{8,160}$/u.test(route);
   if(!intended)return "unresolved";
-  if(review.outcome==="confirmed")return review.kind==="send"?"sent":review.kind==="stop"?"stopped":"opened";
+  if(review.outcome==="confirmed")return review.kind==="send"?"sent":review.kind==="stop"?"stopped":review.kind==="remove-tool"?"tool-removed":"opened";
   if(!review.prior||review.prior.route!==review.route)return "unresolved";
+  // Missing tool metadata alone never proves absence. An unknown dispatch
+  // remains blocked unless the adapter can independently attest removal.
+  if(review.kind==="remove-tool")return "unresolved";
   const ready=snapshot.status==="ready";
   const approval=snapshot.status==="provider"&&snapshot.reason==="active-interactive"&&snapshot.eligibilityReason==="provider-approval-button";
   if(review.kind==="open")return (ready||snapshot.messages.length>0||snapshot.conversations.some(row=>row.active&&"https://chatgpt.com"+row.id===route))?"opened":"unresolved";

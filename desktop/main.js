@@ -1421,7 +1421,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         delete tab.providerDraftPresent;
     if (!readinessOnly && !tab.actionUncertain && snapshot.status === "ready" && snapshot.token && snapshot.route) {
         tab.readyEvidence = { token: snapshot.token, route: snapshot.route, lastUserId: snapshot.messages.findLast(message => message.role === "user")?.id ?? null, working: snapshot.working,
-            conversationIds: snapshot.conversations.map(row => row.id) };
+            conversationIds: snapshot.conversations.map(row => row.id), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
     }
     else if (!readinessOnly)
         delete tab.readyEvidence;
@@ -1437,6 +1437,8 @@ function parseAssistantProviderAction(value) {
         return { kind: "send", token: input.token, text: input.text };
     if (input.kind === "stop" && Object.keys(input).length === 2)
         return { kind: "stop", token: input.token };
+    if (input.kind === "remove-tool" && Object.keys(input).length === 3 && (input.mode === "web-search" || input.mode === "image"))
+        return { kind: "remove-tool", token: input.token, mode: input.mode };
     if (input.kind === "open" && Object.keys(input).length === 3 && typeof input.id === "string" && input.id.length > 0 && input.id.length <= 512 && !input.id.includes("\0"))
         return { kind: "open", token: input.token, id: input.id };
     return null;
@@ -1450,7 +1452,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
     const tab = id ? assistantTabs.get(id) : null;
     const action = parseAssistantProviderAction(input.action);
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
-        assistantBounds === null && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch);
+        assistantBounds === null && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab && !view?.isProviderPresented());
     if (Object.keys(input).length !== 2 || typeof input.tabId !== "string" || input.tabId !== id || !view || !tab || tab.worker || !action || !compatible())
         return refuse("selection_changed");
     if (tab.actionUncertain)
@@ -1470,6 +1472,8 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
             const route = restorableAssistantUrl(view.contents.getURL()), prior = tab.readyEvidence?.token === action.token && tab.readyEvidence.route === route ? tab.readyEvidence : null;
             if (tab.terminalReview && !prior)
                 return refuse("selection_changed");
+            if (action.kind === "remove-tool" && (!prior?.toolRemovable || prior.toolMode !== action.mode || tab.providerDraftPresent || prior.working))
+                return refuse("tool-remove-unavailable");
             if (prior)
                 delete tab.terminalReview;
             delete tab.readyEvidence;
@@ -1659,8 +1663,12 @@ function assistantReviewOutcome(review, snapshot) {
     if (!intended)
         return "unresolved";
     if (review.outcome === "confirmed")
-        return review.kind === "send" ? "sent" : review.kind === "stop" ? "stopped" : "opened";
+        return review.kind === "send" ? "sent" : review.kind === "stop" ? "stopped" : review.kind === "remove-tool" ? "tool-removed" : "opened";
     if (!review.prior || review.prior.route !== review.route)
+        return "unresolved";
+    // Missing tool metadata alone never proves absence. An unknown dispatch
+    // remains blocked unless the adapter can independently attest removal.
+    if (review.kind === "remove-tool")
         return "unresolved";
     const ready = snapshot.status === "ready";
     const approval = snapshot.status === "provider" && snapshot.reason === "active-interactive" && snapshot.eligibilityReason === "provider-approval-button";

@@ -30,11 +30,11 @@ type AssistantProviderSnapshot = {
   working:boolean;canSend:boolean;canStop:boolean;returnReady?:boolean;
   messages:Array<{id:string;role:"user"|"assistant";text:string;complex:boolean;blocks?:AssistantProviderBlock[];turnId?:string;projectionReason?:string;providerControls?:boolean}>;
   conversations:Array<{id:string;title:string;active:boolean;group?:string}>;
-  user?:{name:string;avatar:string|null};userName?:string;userAvatar?:string|null;modelLabel?:string;effortLabel?:string;toolLabel?:string;toolOwned?:boolean;activity?:AssistantProviderActivity[];reason?:string;eligibilityReason?:string;
+  user?:{name:string;avatar:string|null};userName?:string;userAvatar?:string|null;modelLabel?:string;effortLabel?:string;toolLabel?:string;toolOwned?:boolean;toolMode?:"web-search"|"image";toolRemovable?:boolean;activity?:AssistantProviderActivity[];reason?:string;eligibilityReason?:string;
 };
-type AssistantProviderAction = {kind:"send";token:string;text:string}|{kind:"stop";token:string}|{kind:"open";token:string;id:string};
+type AssistantProviderAction = {kind:"send";token:string;text:string}|{kind:"stop";token:string}|{kind:"remove-tool";token:string;mode:"web-search"|"image"}|{kind:"open";token:string;id:string};
 type AssistantProviderReceipt = {outcome:"confirmed"|"refused"|"uncertain";reason?:string};
-type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"refused"|"unresolved"};
+type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"tool-removed"|"refused"|"unresolved"};
 type AssistantTabSnapshot={activeId:string|null;tabs:Array<{id:string;title:string;working:boolean;worker:boolean}>};
 type AssistantDraftSelection = {
   id:string;
@@ -1143,7 +1143,7 @@ function renderAssistantPresentation(){
   nativeMain.hidden=assistantProviderOpen;
   $("assistant-provider-panel").hidden=!assistantProviderOpen;
   $("assistant-native-title").textContent=display?.title||snapshot?.title||localizeUiText("New chat");
-  const progress=assistantNativeAction?(assistantNativeAction.kind==="send"?"Sending message…":assistantNativeAction.kind==="stop"?"Stopping response…":"Opening conversation…"):
+  const progress=assistantNativeAction?(assistantNativeAction.kind==="send"?"Sending message…":assistantNativeAction.kind==="stop"?"Stopping response…":assistantNativeAction.kind==="remove-tool"?"Removing selected tool…":"Opening conversation…"):
     snapshot?.working?"Agent is responding…":assistantAwaitingRefresh;
   const unsupported=snapshot?.status==="provider"&&!assistantProviderOpen;
   const signedOut=snapshot?.reason==="sign-in";
@@ -1173,6 +1173,13 @@ function renderAssistantPresentation(){
   toolButton.classList.toggle("has-tool",Boolean(tool));
   toolButton.title=localizeUiText("Files and tools")+(tool?": "+tool:"");
   toolButton.setAttribute("aria-label",toolButton.title);
+  const removeTool=$("assistant-native-remove-tool"),toolGroup=$("assistant-native-tool-group");
+  const removable=!!tool&&snapshot?.toolRemovable===true&&(snapshot.toolMode==="web-search"||snapshot.toolMode==="image");
+  removeTool.hidden=!removable;
+  removeTool.disabled=!removable||!assistantPresentationActive||!!assistantNativeAction||!!assistantMenuState||!!uncertain||assistantProviderOpen||snapshot?.working===true;
+  removeTool.title=localizeUiText("Remove selected tool")+(tool?": "+tool:"");
+  removeTool.setAttribute("aria-label",removeTool.title);
+  toolGroup.classList.toggle("has-removal",removable);
   const key=currentAssistantDraftKey();
   if(key)setAssistantDraftKey(key);
   const input=$("assistant-native-input") as unknown as HTMLTextAreaElement;
@@ -1227,7 +1234,7 @@ function renderAssistantPresentation(){
     ?"Delivery could not be confirmed. Your local draft stays saved until a verified outcome is available."
     :uncertain?.kind==="open"
       ?"Conversation navigation could not be confirmed. It will not be repeated."
-      :"The last action could not be confirmed. It will not be repeated.";
+      :uncertain?.kind==="remove-tool"?"Tool removal could not be confirmed. Your local draft is safe. Removal will not be repeated.":"The last action could not be confirmed. It will not be repeated.";
   setText("assistant-native-reconcile-note",localizeUiText(reconcileNote)+(uncertain&&snapshot?.eligibilityReason==="provider-approval-button"?" "+localizeUiText("An approval is pending, but cannot be opened until the action outcome is verified."):""));
   setText("assistant-native-verify-outcome",assistantReconcileBusy?"Checking action outcome…":"Verify action outcome");
   positionAssistantMenu();
@@ -1780,6 +1787,10 @@ async function actAssistantPresentation(kind:AssistantProviderAction["kind"],id?
   }else if(kind==="stop"){
     if(!snapshot!.canStop)return;
     action={kind,token};
+  }else if(kind==="remove-tool"){
+    const mode=snapshot!.toolMode;
+    if(snapshot!.toolRemovable!==true||snapshot!.working||!(mode==="web-search"||mode==="image"))return;
+    action={kind,token,mode};
   }else{
     if(currentAssistantDraft().trim()||!id||!snapshot!.conversations.some(item=>item.id===id&&!item.active))return;
     action={kind,token,id};
@@ -1800,6 +1811,7 @@ async function actAssistantPresentation(kind:AssistantProviderAction["kind"],id?
       if(assistantVisibleDraftKey===key){($("assistant-native-input") as unknown as HTMLTextAreaElement).value="";resizeAssistantInput();}
     }
     if(outcome==="uncertain")assistantUncertain.set(value.tabId,pending);
+    if(outcome==="confirmed"&&kind==="remove-tool"&&assistantSelectedTab===value.tabId)assistantNativeNotice="Selected tool removed.";
     if(outcome==="refused"&&assistantSelectedTab===value.tabId)assistantNativeNotice="The action was not submitted. Review your conversation and try again.";
     if(kind==="open"&&assistantSelectedTab===value.tabId&&outcome!=="uncertain")closeCompactAssistantSidebar();
     assistantNativeAction=null;
@@ -1821,7 +1833,7 @@ async function reconcileAssistantAction(){
   try{
     const result=await bridge.assistantPresentationReconcile({tabId,route,decision:"verify",...(pending.actionToken?{actionToken:pending.actionToken}:{})});
     if(assistantSelectedTab!==tabId||assistantUncertain.get(tabId)!==pending)return;
-    if(!result||!["sent","not-sent","stopped","opened","refused"].includes(result.outcome)){
+    if(!result||!["sent","not-sent","stopped","opened","tool-removed","refused"].includes(result.outcome)){
       assistantNativeNotice="The outcome is still unverified. Your draft remains saved and no action was repeated.";
       return;
     }
@@ -1833,7 +1845,7 @@ async function reconcileAssistantAction(){
     // Only a positive local shell receipt releases quarantine. No old
     // request is replayed and a retained draft is never submitted here.
     assistantNativeNotice=result.outcome==="sent"?"Message delivery verified.":result.outcome==="not-sent"?"The message was not submitted. Your local draft remains saved.":
-      result.outcome==="stopped"?"The response is no longer running.":result.outcome==="opened"?"Conversation navigation verified.":"The action was not submitted.";
+      result.outcome==="stopped"?"The response is no longer running.":result.outcome==="opened"?"Conversation navigation verified.":result.outcome==="tool-removed"?"Selected tool removed.":"The action was not submitted.";
   }catch{
     if(assistantSelectedTab===tabId)assistantNativeNotice="The outcome is still unverified. Your draft remains saved and no action was repeated.";
   }finally{
@@ -1895,6 +1907,7 @@ function bindAssistantPresentation(){
   });
   $("assistant-native-form").addEventListener("submit",event=>{event.preventDefault();void actAssistantPresentation("send");});
   $("assistant-native-stop").addEventListener("click",()=>void actAssistantPresentation("stop"));
+  $("assistant-native-remove-tool").addEventListener("click",()=>void actAssistantPresentation("remove-tool"));
   $("assistant-native-search").addEventListener("input",()=>renderAssistantSidebar(assistantDisplaySnapshot?.snapshot??assistantPresentationSnapshot?.snapshot));
   $("assistant-native-new").addEventListener("click",()=>$("assistant-tab-new").click());
   $("assistant-native-sign-in").addEventListener("click",async()=>{

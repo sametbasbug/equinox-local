@@ -7,6 +7,10 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "Remove selected tool": "Seçili aracı kaldır",
+    "Removing selected tool…": "Seçili araç kaldırılıyor…",
+    "Selected tool removed.": "Seçili araç kaldırıldı.",
+    "Tool removal could not be confirmed. Your local draft is safe. Removal will not be repeated.": "Aracın kaldırıldığı doğrulanamadı. Yerel taslağın korundu. Kaldırma işlemi tekrarlanmayacak.",
     "Custom Instructions": "Özel talimatlar",
     "Tell ChatGPT what it should keep in mind when responding. Changes apply to your connected account.": "ChatGPT’nin yanıt verirken neleri dikkate alması gerektiğini yaz. Değişiklikler bağlı hesabına uygulanır.",
     "Clearing this setting is not available in Assistant yet.": "Bu ayarı tamamen temizleme işlemi henüz Asistan’da kullanılamıyor.",
