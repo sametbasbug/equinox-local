@@ -109,7 +109,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
   const sendLabel=/^(?:Send|Send prompt|Send message|Gönder|İlet|Mesajı gönder)$/iu;
   const voiceLabel=/^(?:Voice mode|Start voice mode|Start voice|Use voice mode|Sesli mod|Sesli modu başlat|Sesli sohbeti başlat)$/iu;
   const attachmentSelector='span[class*="group/composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="image-preview"],[data-testid*="attachment-chip"],[class*="resource-card"]';
-  const unsupportedTurn='[data-spacing="activity"],[class~="group/activity-header"],[data-mcp-app-portal-target],.eq-run-host,[data-equinox-run-loading],[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
+  const activityIsland='[data-spacing="activity"],[class~="group/activity-header"],[data-mcp-app-portal-target],.eq-run-host,[data-equinox-run-loading]';
+  const unsupportedTurn=activityIsland+',[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
 
   // Genuine controls are not hidden accessibility/clipboard helpers.
   // Narrow bounded CSS checks apply only to the small set of controls; the
@@ -134,6 +135,49 @@ function providerOperation(input:ProbeInput):ProbeResult {
     // Semantic modal/approval detection must not require its own physical
     // hit-test rectangle; display:contents/animated wrappers can be active.
     return true;
+  };
+  // Ownership and rendered widget content are separate. Hidden CSS
+  // helpers must not make an otherwise exact semantic bubble opaque, while
+  // a display:contents/zero-box widget with a rendered child is not hidden.
+  // ARIA alone is not proof of visual concealment. Bound both walks; an
+  // unbounded or uncertain widget is conservatively treated as rendered.
+  let paintedIslandMemo=new WeakMap<Element,boolean>(),paintedUnsupportedMemo=new WeakMap<Element,boolean>();
+  const paintedIsland=(element:Element):boolean=>{
+    const cached=paintedIslandMemo.get(element);
+    if(cached!==undefined)return cached;
+    const remember=(result:boolean)=>{paintedIslandMemo.set(element,result);return result;};
+    const concealed=(candidate:Element):boolean=>{
+      if(!candidate.isConnected)return true;
+      let node:Element|null=candidate,depth=0;
+      while(node&&depth++<24){
+        const style=getComputedStyle(node);
+        if(style.display==="none"||style.opacity==="0"||
+          ((style.position==="absolute"||style.position==="fixed")&&/^rect\(0(?:px)?,\s*0(?:px)?,\s*0(?:px)?,\s*0(?:px)?\)$/u.test(style.clip))||
+          /^(?:inset\(50%|circle\(0(?:px|%|\s|\)))/u.test(style.clipPath))return true;
+        node=node.parentElement;
+      }
+      return false;
+    };
+    // A zero-box or display:contents node can paint direct text with no
+    // Element child (including overflow). Geometry alone does not prove
+    // its concealed state. Treat bounded nonempty direct text as painted.
+    const painted=(candidate:Element):boolean=>{
+      if(concealed(candidate))return false;
+      const style=getComputedStyle(candidate),rect=candidate.getBoundingClientRect();
+      if(style.visibility!=="visible")return false;
+      return rect.width>0&&rect.height>0||candidate.childNodes.length>128||
+        Array.from(candidate.childNodes).some(node=>node.nodeType===Node.TEXT_NODE&&Boolean(node.nodeValue?.trim()));
+    };
+    if(concealed(element))return remember(false);
+    if(painted(element))return remember(true);
+    const descendants=element.querySelectorAll("*");
+    return remember(descendants.length>64||Array.from(descendants).some(painted));
+  };
+  const paintedUnsupported=(root:Element):boolean=>{
+    const cached=paintedUnsupportedMemo.get(root);
+    if(cached!==undefined)return cached;
+    const descendants=root.querySelectorAll(unsupportedTurn),result=descendants.length>128||Array.from(descendants).some(paintedIsland);
+    paintedUnsupportedMemo.set(root,result);return result;
   };
   const boundedShown=(root:ParentNode,selector:string,limit:number):Element[]|null=>{
     const nodes=root.querySelectorAll(selector);
@@ -292,7 +336,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
       Boolean(element.closest('pre,[data-code-block="true"],[data-d-table-viewport],[data-d-component="table"],table,[role="table"]'));
     const interactive=(element:Element)=>element.matches('img,video,audio,iframe,canvas,math,details,input,select,textarea,[role="img"],[contenteditable="true"],[role="dialog"],[role="alertdialog"]')||
       (element.matches('button,[role="button"],[role="menuitem"]')&&!copyButton(element));
-    const nonInteractive=!shown(root,'img,video,audio,iframe,canvas,math,details,input,select,textarea,[role="img"],[contenteditable="true"],button,[role="button"],[role="dialog"],[role="alertdialog"],[role="menuitem"]').some(interactive);
+    const interactiveNodes=boundedShown(root,'img,video,audio,iframe,canvas,math,details,input,select,textarea,[role="img"],[contenteditable="true"],button,[role="button"],[role="dialog"],[role="alertdialog"],[role="menuitem"]',128);
+    const nonInteractive=Boolean(interactiveNodes&&!interactiveNodes.some(node=>interactive(node)&&paintedIsland(node)));
     const within=(depth:number)=>{if(++visited>3000||depth>32){fail("projection-bounded");return false;}return true;};
     const visibleMemo=new WeakMap<Element,boolean>(),literalMemo=new WeakMap<Element,boolean>();
     const domShown=(element:Element,literal=false)=>{
@@ -591,6 +636,9 @@ function providerOperation(input:ProbeInput):ProbeResult {
     return featureResult({status:"available",identity:JSON.stringify([docNonce,originRoute,input.feature,control||"",candidate.getAttribute("data-testid")||"",candidate.getAttribute("data-composer-navigation-target")||"",x,y]),x,y});
   }
   function inspect():{observation:Observation;composer:HTMLElement|null;send:HTMLButtonElement|null;stop:HTMLButtonElement|null;links:Map<string,HTMLAnchorElement>;attachment:boolean;draft:boolean;activeInteractive:boolean;latestText:string|null} {
+    // The provider can mutate between two inspect calls in one operation.
+    // Cache only within this read, never across an actual send/stop click.
+    paintedIslandMemo=new WeakMap();paintedUnsupportedMemo=new WeakMap();
     const route=routeOf(location.href);
     const result={observation:base("loading","provider-loading",route),composer:null as HTMLElement|null,send:null as HTMLButtonElement|null,
       stop:null as HTMLButtonElement|null,links:new Map<string,HTMLAnchorElement>(),attachment:false,draft:false,activeInteractive:false,latestText:null as string|null};
@@ -678,10 +726,22 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const messages:Observation["messages"]=[];
     const seen=new Set<string>();
     let remaining=96000,complex=false,ambiguous=false,bounded=false,lastUser:string|null=null,lastTurn:string|null=null,historyDetail="history-unavailable";
-    const push=(role:"user"|"assistant",id:string|null,unit:Element,bodies:Element[],turnId?:string,extraProviderIsland=false)=>{
+    const push=(role:"user"|"assistant",id:string|null,unit:Element,bodies:Element[],turnId?:string,extraProviderIsland=false,opaqueUserIsland?:string)=>{
       if(!id||!bodies.length||seen.has(id+":"+role)){ambiguous=true;historyDetail=!id?"message-id-unavailable":!bodies.length?role==="user"?"user-body-unavailable":"assistant-body-unavailable":"message-id-duplicate";return;}
       const messageId=id+":"+role;seen.add(messageId);
-      const providerOnly=extraProviderIsland||Boolean(unit.querySelector(unsupportedTurn)||shown(unit,'a[href],img,video,audio,iframe,canvas,math,[role="img"]').some(node=>!bodies.some(body=>body.contains(node)||node===body)));
+      const unsupported=unit.querySelectorAll(unsupportedTurn);
+      if(unsupported.length>128){bounded=true;return;}
+      const painted=Array.from(unsupported).filter(paintedIsland);
+      const opaqueUser=role==="user"&&(opaqueUserIsland||painted.length>0);
+      if(opaqueUser){
+        // A confirmed user-owned widget is not user prose. Keep its exact
+        // message/physical identity but no widget text (including filenames)
+        // may become publication or delivery proof.
+        complex=true;messages.push({id:messageId,role,text:"",complex:true,providerControls:true,
+          projectionReason:opaqueUserIsland??"user-provider-island",...(turnId?{turnId}:{})});
+        lastUser=turnId?"turn:"+turnId:"message:"+id;result.latestText=null;return;
+      }
+      const providerOnly=extraProviderIsland||painted.length>0||shown(unit,'a[href],img,video,audio,iframe,canvas,math,[role="img"]').some(node=>paintedIsland(node)&&!bodies.some(body=>body.contains(node)||node===body));
       const projections=bodies.map(body=>({body,projection:projectBlocks(body)}));
       let projectionReason=projections.find(item=>item.projection.reason)?.projection.reason;
       const safe=projections.filter(item=>item.projection.plainSafe);
@@ -740,7 +800,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const identities=new Set([bubbleOwner,messageId(unit),...markers.map(messageId),selected&&unit.contains(selected)?messageId(selected):null].filter((value):value is string=>Boolean(value)));
       return{id:identities.values().next().value??key,conflict:identities.size>1};
     };
-    const exactBubbleOwner=(turn:Element,bubble:Element,key:string):{id?:string;reason?:string}=>{
+    const exactBubbleOwner=(turn:Element,bubble:Element,key:string):{id?:string;reason?:string;opaque?:string}=>{
       const canonical=/\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1];
       // This fallback is narrower than transcriptOwner: it requires a
       // rendered exact selection root, not an unmarked scroller. A local
@@ -761,7 +821,16 @@ function providerOperation(input:ProbeInput):ProbeResult {
         return{reason:"turn-user-bubble-turn-scope-conflict"};
       if(!turn.contains(bubble)||bubble.closest('[data-turn-key]')?.getAttribute("data-turn-key")!==key)
         return{reason:"turn-user-bubble-physical-owner-conflict"};
-      if(bubble.closest(unsupportedTurn)||bubble.querySelector(unsupportedTurn))return{reason:"turn-user-bubble-unsupported"};
+      if(bubble.closest(activityIsland))return{reason:"turn-user-bubble-activity-ancestor"};
+      const ancestor=bubble.closest(unsupportedTurn);
+      const descendants=bubble.querySelectorAll(unsupportedTurn);
+      if(descendants.length>128)return{reason:"turn-user-bubble-island-bounded"};
+      const painted=Array.from(descendants).filter(paintedIsland);
+      const opaque=ancestor?.matches('[data-testid*="attachment"]')?"user-attachment-ancestor":
+        ancestor?.matches('[class*="resource-card"]')?"user-resource-ancestor":
+        ancestor?"user-provider-island":painted.some(node=>node.matches(activityIsland))?"user-activity-island":
+        painted.some(node=>node.matches('[data-testid*="attachment"]'))?"user-attachment-island":
+        painted.some(node=>node.matches('[class*="resource-card"]'))?"user-resource-island":painted.length?"user-provider-island":undefined;
       if(!semanticControlShown(bubble)||bubble.querySelector(authorSelector("assistant")+', [data-markdown-text-style="assistant-message"]'))
         return{reason:"turn-user-bubble-role-conflict"};
       const identities=new Set<string>();
@@ -823,7 +892,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       // Existing native continuity uses the exact physical turn key as the
       // user epoch and verifies the text inside its semantic bubble. The
       // same key is a stable identity fallback, not an invented message ID.
-      return{id:identities.values().next().value??key};
+      return{id:identities.values().next().value??key,...(opaque?{opaque}:{})};
     };
     const userBodyOf=(unit:Element,key:string)=>{
       const selector='.bg-user-message.text-user-message,[data-user-message-bubble]';
@@ -856,7 +925,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const turnKey=turn.getAttribute("data-turn-key");
       const afterUser=(body:Element)=>!userUnit.contains(body)&&!body.contains(userUnit)&&Boolean(userUnit.compareDocumentPosition(body)&Node.DOCUMENT_POSITION_FOLLOWING)&&
         body.closest('[data-turn-key]')?.getAttribute("data-turn-key")===turnKey;
-      const attributable=(body:Element)=>afterUser(body)&&!body.closest(unsupportedTurn)&&!body.querySelector(unsupportedTurn)&&
+      const attributable=(body:Element)=>afterUser(body)&&!body.closest(unsupportedTurn)&&!paintedUnsupported(body)&&
         !body.closest(authorSelector("user"));
       const attributed=observed.filter(body=>{
         if(!attributable(body))return false;
@@ -864,13 +933,13 @@ function providerOperation(input:ProbeInput):ProbeResult {
         // A generic sibling requires another positively attributed public
         // assistant marker inside the exact same provider response slot.
         const slot=body.closest('[data-response-body]');
-        return Boolean(slot&&afterUser(slot)&&!slot.closest(unsupportedTurn)&&!slot.querySelector(unsupportedTurn)&&
+        return Boolean(slot&&afterUser(slot)&&!slot.closest(unsupportedTurn)&&!paintedUnsupported(slot)&&
           observed.some(other=>other!==body&&slot.contains(other)&&attributable(other)&&
             other.matches('[data-markdown-text-style="assistant-message"]')));
       });
       const candidates=Array.from(new Set(attributed.map(body=>{
         const slot=body.closest('[data-response-body]');
-        if(!slot||!turn.contains(slot)||!afterUser(slot)||!visible(slot)||slot.closest(unsupportedTurn)||slot.querySelector(unsupportedTurn)||
+        if(!slot||!turn.contains(slot)||!afterUser(slot)||!visible(slot)||slot.closest(unsupportedTurn)||paintedUnsupported(slot)||
           slot.querySelector(authorSelector("user")))return body;
         const controls=boundedShown(slot,'button,[role="button"],iframe,input,textarea,select,[role="dialog"],[role="alertdialog"]',128);
         if(!controls||controls.some(control=>semanticControlShown(control)&&!attributed.some(part=>part.contains(control))&&
@@ -894,7 +963,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         const turnKey=idOf(turn.getAttribute("data-turn-key"));
         if(!turnKey)return fallback("turn-ambiguous","turn-id-missing");
         let user=units(turn,"user");const assistant=units(turn,"assistant");
-        let bubbleOwner:string|undefined;
+        let bubbleOwner:string|undefined,bubbleOpaque:string|undefined;
         if(!user||!assistant)return fallback("history-bounded","turn-unit-count-bounded");
         // A positive, uniquely owned user bubble is also a user unit when
         // the provider omits its role wrapper. Its exact physical boundary
@@ -906,9 +975,11 @@ function providerOperation(input:ProbeInput):ProbeResult {
           const outer=painted.filter(node=>!painted.some(other=>other!==node&&other.contains(node)));
           if(outer.length){
             if(outer.length!==1)return fallback("turn-unavailable","turn-user-bubble-multiple");
+            const deepest=painted.filter(node=>!painted.some(other=>other!==node&&node.contains(other)));
+            if(deepest.length!==1)return fallback("turn-unavailable","turn-user-bubble-nested-multiple");
             const bubble=outer[0]!,proof=exactBubbleOwner(turn,bubble,turnKey);
             if(!proof.id)return fallback("turn-unavailable",proof.reason??"turn-user-bubble-owner-unverified");
-            bubbleOwner=proof.id;
+            bubbleOwner=proof.id;bubbleOpaque=proof.opaque;
             user=[bubble];
           }
         }
@@ -931,10 +1002,10 @@ function providerOperation(input:ProbeInput):ProbeResult {
         turns.add(turnKey);lastTurn=turnKey;
         if(user.length){
           if(splitState.pending)return fallback("turn-unavailable","turn-split-user-order");
-          const userUnit=user[0]!,userBody=userBodyOf(userUnit,turnKey);
+          const userUnit=user[0]!,userBody=bubbleOwner?userUnit:userBodyOf(userUnit,turnKey);
           const userIdentity=userMessageIdentity(userUnit,userBody,turnKey,bubbleOwner);
           if(userIdentity.conflict)return fallback("turn-ambiguous","turn-user-identity-conflict");
-          push("user",userIdentity.id,userUnit,userBody?[userBody]:[],turnKey);
+          push("user",userIdentity.id,userUnit,userBody?[userBody]:[],turnKey,false,bubbleOpaque);
           splitState.pending={unit:userUnit,wrapper:turn,key:turnKey};
         }
         if(!splitState.pending)return fallback("turn-unavailable",assistant.length?"turn-split-assistant-order":"turn-user-unit-zero");
@@ -948,7 +1019,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         if(!bodies)return fallback("history-bounded","turn-prose-count-bounded");
         const islands=turn.querySelectorAll(unsupportedTurn);
         if(islands.length>128)return fallback("history-bounded","turn-island-count-bounded");
-        const hasIsland=Array.from(islands).some(node=>!userUnit.contains(node))||shown(turn,'img,video,audio,iframe,canvas').some(node=>!userUnit.contains(node));
+        const hasIsland=Array.from(islands).some(node=>!userUnit.contains(node)&&!node.contains(userUnit)&&paintedIsland(node))||shown(turn,'img,video,audio,iframe,canvas').some(node=>!userUnit.contains(node)&&paintedIsland(node));
         if(splitAssistant&&!assistant.length&&!bodies.length)
           return fallback("turn-unavailable","turn-split-assistant-unverified");
         // A separate assistant wrapper must have an actual assistant marker
@@ -988,7 +1059,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         const role=unit.getAttribute("data-message-author-role")==="user"?"user":"assistant";
         const id=idOf(unit.getAttribute("data-message-id"));
         const bodies=shown(unit,role==="user"?'.bg-user-message.text-user-message,[data-user-message-bubble],.whitespace-pre-wrap':'[data-markdown-text-style="assistant-message"],.markdown,[data-response-body] [class*="MarkdownRoot"]');
-        const semantic=role==="assistant"?bodies.filter(body=>!body.closest(unsupportedTurn)&&!body.querySelector(unsupportedTurn)&&!body.closest('[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"]')):bodies;
+        const semantic=role==="assistant"?bodies.filter(body=>!body.closest(unsupportedTurn)&&!paintedUnsupported(body)&&!body.closest('[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"]')):bodies;
         const outer=semantic.filter(body=>!semantic.some(other=>other!==body&&other.contains(body)));
         push(role,id,unit,role==="assistant"?outer:outer.length===1?outer:[]);
         if(role==="user")lastTurn=id;
@@ -1048,7 +1119,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     // is generating. An ordinary rich parser/shape mismatch is a placeholder,
     // not evidence that human interaction or approval is required.
     const activeOpaque=working&&messages.slice(messages.findLastIndex(message=>message.role==="user"))
-      .some(message=>message.complex&&["provider-island","interactive-content","interactive-code","interactive-table"].includes(message.projectionReason??""));
+      .some(message=>message.complex&&["provider-island","interactive-content","interactive-code","interactive-table","user-provider-island","user-attachment-ancestor","user-resource-ancestor","user-activity-island","user-attachment-island","user-resource-island"].includes(message.projectionReason??""));
     const activeInteractive=Boolean(unresolved)||activeOpaque;
     const eligibilityReason=dirty?(result.attachment?"provider-attachment":"provider-draft-text"):unresolved??(activeOpaque?"provider-opaque-working":null);
     result.activeInteractive=activeInteractive;
