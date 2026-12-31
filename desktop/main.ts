@@ -1488,7 +1488,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
       // Confirmed dismissal or positively identified edit delivery; retain
       // only its minimal terminal receipt, never the original/new draft.
       delete tab.transcriptSession;delete tab.providerDraftPresent;delete tab.transcriptCopyDigest;
-      tab.transcriptTerminal={token,route:request.route,receipt:{outcome:"confirmed",...(result.deliveredMessageId?{deliveredMessageId:result.deliveredMessageId}:{})}};
+      tab.transcriptTerminal={token,route:request.route,receipt:{outcome:"confirmed",...(result.copied===false?{copied:false}:{}),...(result.deliveredMessageId?{deliveredMessageId:result.deliveredMessageId}:{})}};
       await view.assistantProvider.snapshot({readinessOnly:true}).catch(()=>null);
       return compatible()?tab.transcriptTerminal.receipt:{outcome:"uncertain",reason:"transcript-selection-changed"};
     }

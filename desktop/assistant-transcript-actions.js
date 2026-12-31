@@ -726,8 +726,9 @@ function transcriptOperation(input) {
 export function createAssistantTranscriptActions(contents) {
     const owner = randomUUID();
     let current = null;
+    let copyTerminal = null;
     let disposed = false, busy = false, epoch = 0;
-    const invalidate = () => { epoch++; current = null; };
+    const invalidate = () => { epoch++; current = null; copyTerminal = null; };
     const navigation = (details) => { if (details.isMainFrame)
         invalidate(); };
     contents.on("did-start-navigation", navigation);
@@ -784,6 +785,7 @@ export function createAssistantTranscriptActions(contents) {
         if (result.status !== "ready" || !result.items)
             return refuse(result.reason ?? "transcript-menu-unavailable");
         current = session;
+        copyTerminal = null;
         return { outcome: "confirmed", menu: { token, title: target.role === "user" ? "Message actions" : "Response actions", kind: target.role === "user" ? "message" : "response", items: result.items } };
     });
     const titleFor = (phase) => phase === "more" ? "Other actions" : phase === "feedback" ? "Feedback" : "Fork conversation";
@@ -876,19 +878,34 @@ export function createAssistantTranscriptActions(contents) {
         if (!session || session.token !== token || session.phase !== "menu" || session.closing || !stillSelected())
             return refuse("copy-token-invalid");
         session.closing = "close";
+        session.copyPending = true;
         const result = await evaluate({ owner, token, target: session.target, operation: "copy", expires: Date.now() + 2000 });
         if (result?.status === "refused" && epoch === generation && current === session) {
             delete session.closing;
+            delete session.copyPending;
             return refuse(result.reason ?? "copy-refused");
         }
         if (result?.status !== "ready" || epoch !== generation || current !== session)
             return uncertain("copy-admission-unverified");
+        // The isolated admission is terminal, but the caller may lose its
+        // selected native tab before it can perform the clipboard write. Keep
+        // only exact token and target so recovery can attest closure READ ONLY.
+        // This record is not clipboard-delivery evidence.
+        copyTerminal = { token, target: session.target };
         current = null;
         return stillSelected() ? { outcome: "confirmed" } : uncertain("copy-selection-changed");
     });
     const recover = async (token, stillSelected = () => true) => run(async () => {
         const session = current, generation = epoch;
-        if (!session || token !== session.token || !stillSelected())
+        if (!session) {
+            const terminal = copyTerminal;
+            if (!terminal || terminal.token !== token || !stillSelected())
+                return uncertain("transcript-recovery-owner-lost");
+            const proof = await evaluate({ owner, token, target: terminal.target, operation: "read-close", expires: Date.now() + 2000 });
+            return generation === epoch && copyTerminal === terminal && !current && stillSelected() && proof?.status === "ready" && !proof.items && !proof.deliveredMessageId ?
+                { outcome: "confirmed", copied: false } : uncertain("copy-closure-unverified");
+        }
+        if (token !== session.token || !stillSelected())
             return uncertain("transcript-recovery-owner-lost");
         const operation = session.closing === "cancel" ? "read-cancel" : session.closing === "close" ? "read-close" : session.phase === "edit-submitted" ? "verify-edit" : session.phase === "editing" ? "read-edit" : session.phase === "more" ? "read-more" : session.phase === "feedback" ? "read-feedback" : session.phase === "fork" ? "read-fork" : "read";
         const proof = await poll(session, operation, generation, undefined, stillSelected);
@@ -902,9 +919,14 @@ export function createAssistantTranscriptActions(contents) {
             }
             if (session.phase === "edit-submitted" && !proof.deliveredMessageId)
                 return uncertain("transcript-recovery-unverified");
+            if (session.copyPending) {
+                if (proof.items || proof.deliveredMessageId)
+                    return uncertain("copy-closure-unverified");
+                copyTerminal = { token, target: session.target };
+            }
             if (current === session)
                 current = null;
-            return { outcome: "confirmed", ...(proof.deliveredMessageId ? { deliveredMessageId: proof.deliveredMessageId } : {}) };
+            return { outcome: "confirmed", ...(session.copyPending ? { copied: false } : {}), ...(proof.deliveredMessageId ? { deliveredMessageId: proof.deliveredMessageId } : {}) };
         }
         if (session.phase === "editing" && typeof proof.text === "string")
             return { outcome: "confirmed", editor: { token, text: proof.text, maxLength: MAX_DRAFT, canSubmit: proof.canSubmit === true } };

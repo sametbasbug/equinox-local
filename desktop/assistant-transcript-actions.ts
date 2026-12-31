@@ -521,9 +521,10 @@ function transcriptOperation(input:Input):Result {
 
 export function createAssistantTranscriptActions(contents:WebContents){
   const owner=randomUUID();
-  let current:{token:string;target:AssistantTranscriptTarget;phase:"menu"|"more"|"feedback"|"fork"|"editing"|"edit-submitted";closing?:"cancel"|"close"}|null=null;
+  let current:{token:string;target:AssistantTranscriptTarget;phase:"menu"|"more"|"feedback"|"fork"|"editing"|"edit-submitted";closing?:"cancel"|"close";copyPending?:boolean}|null=null;
+  let copyTerminal:{token:string;target:AssistantTranscriptTarget}|null=null;
   let disposed=false,busy=false,epoch=0;
-  const invalidate=()=>{epoch++;current=null;};
+  const invalidate=()=>{epoch++;current=null;copyTerminal=null;};
   const navigation=(details:{isMainFrame:boolean})=>{if(details.isMainFrame)invalidate();};
   contents.on("did-start-navigation",navigation);contents.on("render-process-gone",invalidate);
   const valid=(target:AssistantTranscriptTarget)=>!disposed&&!contents.isDestroyed()&&!contents.isLoadingMainFrame()&&exactRoute(target.route)===target.route&&exactRoute(contents.getURL())===target.route&&typeof target.messageId==="string"&&target.messageId.length<=211&&["user","assistant"].includes(target.role);
@@ -555,7 +556,7 @@ export function createAssistantTranscriptActions(contents:WebContents){
     const result=await evaluate({owner,token,target:session.target,operation:"read",expires:Date.now()+2000});
     if(epoch!==generation||!result)return refuse("transcript-menu-unavailable");
     if(result.status!=="ready"||!result.items)return refuse(result.reason??"transcript-menu-unavailable");
-    current=session;
+    current=session;copyTerminal=null;
     return {outcome:"confirmed",menu:{token,title:target.role==="user"?"Message actions":"Response actions",kind:target.role==="user"?"message":"response",items:result.items}} as AssistantTranscriptReceipt;
   });
   const titleFor=(phase:"more"|"feedback"|"fork")=>phase==="more"?"Other actions":phase==="feedback"?"Feedback":"Fork conversation";
@@ -610,24 +611,39 @@ export function createAssistantTranscriptActions(contents:WebContents){
   const admitCopy=async(token:string,stillSelected=()=>true):Promise<AssistantTranscriptReceipt>=>run(async()=>{
     const session=current,generation=epoch;
     if(!session||session.token!==token||session.phase!=="menu"||session.closing||!stillSelected())return refuse("copy-token-invalid");
-    session.closing="close";
+    session.closing="close";session.copyPending=true;
     const result=await evaluate({owner,token,target:session.target,operation:"copy",expires:Date.now()+2000});
-    if(result?.status==="refused"&&epoch===generation&&current===session){delete session.closing;return refuse(result.reason??"copy-refused");}
+    if(result?.status==="refused"&&epoch===generation&&current===session){delete session.closing;delete session.copyPending;return refuse(result.reason??"copy-refused");}
     if(result?.status!=="ready"||epoch!==generation||current!==session)return uncertain("copy-admission-unverified");
-    current=null;
+    // The isolated admission is terminal, but the caller may lose its
+    // selected native tab before it can perform the clipboard write. Keep
+    // only exact token and target so recovery can attest closure READ ONLY.
+    // This record is not clipboard-delivery evidence.
+    copyTerminal={token,target:session.target};current=null;
     return stillSelected()?{outcome:"confirmed"}:uncertain("copy-selection-changed");
   });
   const recover=async(token:string,stillSelected=()=>true):Promise<AssistantTranscriptReceipt>=>run(async()=>{
     const session=current,generation=epoch;
-    if(!session||token!==session.token||!stillSelected())return uncertain("transcript-recovery-owner-lost");
+    if(!session){
+      const terminal=copyTerminal;
+      if(!terminal||terminal.token!==token||!stillSelected())return uncertain("transcript-recovery-owner-lost");
+      const proof=await evaluate({owner,token,target:terminal.target,operation:"read-close",expires:Date.now()+2000});
+      return generation===epoch&&copyTerminal===terminal&&!current&&stillSelected()&&proof?.status==="ready"&&!proof.items&&!proof.deliveredMessageId?
+        {outcome:"confirmed",copied:false}:uncertain("copy-closure-unverified");
+    }
+    if(token!==session.token||!stillSelected())return uncertain("transcript-recovery-owner-lost");
     const operation=session.closing==="cancel"?"read-cancel":session.closing==="close"?"read-close":session.phase==="edit-submitted"?"verify-edit":session.phase==="editing"?"read-edit":session.phase==="more"?"read-more":session.phase==="feedback"?"read-feedback":session.phase==="fork"?"read-fork":"read";
     const proof=await poll(session,operation,generation,undefined,stillSelected);
     if(proof?.status!=="ready")return uncertain(proof?.reason??"transcript-recovery-unverified");
     if(session.closing||session.phase==="edit-submitted"){
       if(session.closing==="close"&&proof.menuKind==="more"&&proof.items){session.phase="more";delete session.closing;return {outcome:"confirmed",menu:{token,title:"Other actions",kind:"more",items:proof.items}};}
       if(session.phase==="edit-submitted"&&!proof.deliveredMessageId)return uncertain("transcript-recovery-unverified");
+      if(session.copyPending){
+        if(proof.items||proof.deliveredMessageId)return uncertain("copy-closure-unverified");
+        copyTerminal={token,target:session.target};
+      }
       if(current===session)current=null;
-      return {outcome:"confirmed",...(proof.deliveredMessageId?{deliveredMessageId:proof.deliveredMessageId}:{})};
+      return {outcome:"confirmed",...(session.copyPending?{copied:false}:{}),...(proof.deliveredMessageId?{deliveredMessageId:proof.deliveredMessageId}:{})};
     }
     if(session.phase==="editing"&&typeof proof.text==="string")return {outcome:"confirmed",editor:{token,text:proof.text,maxLength:MAX_DRAFT,canSubmit:proof.canSubmit===true}};
     if(session.phase==="menu"&&proof.items)return {outcome:"confirmed",menu:{token,title:session.target.role==="user"?"Message actions":"Response actions",kind:session.target.role==="user"?"message":"response",items:proof.items}};
