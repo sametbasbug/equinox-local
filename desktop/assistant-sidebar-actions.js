@@ -375,6 +375,44 @@ function sidebarOperation(input) {
         const row = current(state), source = action === "pin" ? "recent" : "pinned", destination = action === "pin" ? "pinned" : "recent";
         return Boolean(row && state.group === source && groupOf(row) === source && historySections().some(section => section.kind === destination && section.expanded));
     };
+    const parentMenu = (state, found) => {
+        const parsed = parse(found);
+        if (!parsed)
+            return null;
+        for (const item of parsed.items)
+            if ((item.id === "pin" || item.id === "unpin") && !pinEligible(state, item.id)) {
+                item.disabled = true;
+                parsed.choices.delete(item.id);
+            }
+        return parsed;
+    };
+    const restoreParent = (state) => {
+        const original = state.popup;
+        if (!original || !current(state))
+            return null;
+        if (!state.restoredParent) {
+            const trigger = state.submenuTrigger, child = state.submenu;
+            if (!state.closingSubmenu || !trigger || !child || !trigger.isConnected || !original.contains(trigger) ||
+                trigger.closest('[role="menu"]') !== original || trigger.getAttribute("aria-expanded") !== "false" || trigger.getAttribute("data-state") !== "closed" ||
+                !trigger.hasAttribute("data-radix-collection-item") || !safeAction(trigger) || !exactNamed(trigger, /^(?:Move to project|Projeye taşı)$/iu) ||
+                visible(child) || popup(state, true) !== original)
+                return null;
+            delete state.submenuTrigger;
+            delete state.submenu;
+            delete state.projectChoices;
+            delete state.closingSubmenu;
+            state.restoredParent = true;
+        }
+        // Repeatable read-only proof: the original reciprocal parent is still
+        // the only open menu; never send a second Escape automatically.
+        if (popup(state) !== original)
+            return null;
+        const parsed = parentMenu(state, original);
+        if (!parsed)
+            return null;
+        state.choices = parsed.choices;
+        return { status: "open", items: parsed.items, document: state.document, restoredParent: true };
+    };
     if (input.op === "open") {
         // A different actual route invalidates old isolated ownership. A
         // native host navigation also invalidates its generation and token.
@@ -480,7 +518,7 @@ function sidebarOperation(input) {
         if (popups().length === 0 && current(state) && current(state).button.getAttribute("aria-expanded") !== "true") {
             return finish(state, "closed");
         }
-        return { status: "waiting" };
+        return restoreParent(state) ?? { status: "waiting" };
     }
     const found = popup(state, Boolean(state.submenuTrigger));
     if (!found) {
@@ -498,6 +536,8 @@ function sidebarOperation(input) {
         const sub = state.submenuTrigger ? submenu(state, found) : null;
         if (state.submenuTrigger && !sub)
             return no("sidebar-submenu-changed");
+        delete state.restoredParent;
+        state.closingSubmenu = Boolean(sub);
         (sub ?? found).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
         return { status: "dispatched" };
     }
@@ -523,14 +563,9 @@ function sidebarOperation(input) {
     }
     if (state.submenuTrigger)
         return no("sidebar-submenu-active");
-    const parsed = parse(found);
+    const parsed = parentMenu(state, found);
     if (!parsed)
         return no("sidebar-menu-shape");
-    for (const item of parsed.items)
-        if ((item.id === "pin" || item.id === "unpin") && !pinEligible(state, item.id)) {
-            item.disabled = true;
-            parsed.choices.delete(item.id);
-        }
     if (input.op === "read") {
         state.choices = parsed.choices;
         return { status: "open", items: parsed.items, document: state.document };
@@ -542,6 +577,8 @@ function sidebarOperation(input) {
         return no("sidebar-action-changed");
     if (Date.now() >= input.expires || routeOf(location.href) !== input.route || popup(state) !== found)
         return no("sidebar-action-changed");
+    delete state.restoredParent;
+    delete state.closingSubmenu;
     if (action === "copy-link") {
         if (!exactNamed(node, /^(?:Copy link|Bağlantıyı kopyala)$/iu))
             return no("sidebar-copy-link-changed");
@@ -715,6 +752,17 @@ export function createAssistantSidebarActions(contents, copyCanonicalLink) {
             busy = false;
         }
     }
+    const restoredMenu = (a, probe) => {
+        if (probe.status !== "open" || probe.restoredParent !== true || !probe.items || session !== a || a.phase !== "close" || !a.projectTargets)
+            return null;
+        a.pending = false;
+        delete a.phase;
+        delete a.projectTargets;
+        a.items = probe.items;
+        a.token = randomUUID();
+        a.expires = Date.now() + 60000;
+        return { outcome: "confirmed", menu: { token: a.token, items: a.items } };
+    };
     async function close(route, token, id, stillSelected) {
         const a = session;
         if (busy || !a || a.pending || a.route !== route || a.token !== token || a.id !== id || !stillSelected())
@@ -723,15 +771,17 @@ export function createAssistantSidebarActions(contents, copyCanonicalLink) {
         a.pending = true;
         a.phase = "close";
         try {
-            const expires = Date.now() + 2500;
-            const input = { op: "close", key: a.key, route, id, document: a.document, expires };
+            const expires = Date.now() + 2500, input = { op: "close", key: a.key, route, id, document: a.document, expires };
             const out = await execute(input, stillSelected);
-            const verified = out?.status === "closed" ? out : out?.status === "dispatched" ? await poll({ ...input, op: "close-proof" }, stillSelected, p => p.status === "closed" || p.status === "refused") : null;
+            const verified = out?.status === "closed" ? out : out?.status === "dispatched" ? await poll({ ...input, op: "close-proof" }, stillSelected, p => p.status === "closed" || p.status === "refused" || p.status === "open" && p.restoredParent === true) : null;
             if (verified?.status === "closed" && session === a) {
                 terminal = { route, id };
                 session = null;
                 return { outcome: "confirmed" };
             }
+            const restored = verified ? restoredMenu(a, verified) : null;
+            if (restored)
+                return restored;
             return uncertain("sidebar-close-unconfirmed");
         }
         finally {
@@ -768,6 +818,9 @@ export function createAssistantSidebarActions(contents, copyCanonicalLink) {
                 a.token = randomUUID();
                 return { outcome: "confirmed", menu: { token: a.token, items: [], projectTargets: a.projectTargets } };
             }
+            const restored = probe ? restoredMenu(a, probe) : null;
+            if (restored)
+                return restored;
             if (probe?.status === "closed" || probe?.status === "confirmed") {
                 const copyFailed = a.phase === "copy-close";
                 terminal = { route, id, ...(copyFailed ? { copyFailed: true } : {}) };
