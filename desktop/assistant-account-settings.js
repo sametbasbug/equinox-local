@@ -482,7 +482,7 @@ function pageSettings(input) {
         typeof value.name === "string" && value.name === value.name.trim() && value.name.length > 0 && value.name.length <= 80 && !/[\u0000-\u001f\u007f]/u.test(value.name) &&
         typeof value.description === "string" && value.description.length <= 500 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value.description));
     const petDisabled = (n) => n.matches(":disabled") || n.hasAttribute("disabled") || n.getAttribute("aria-disabled") === "true" || n.hasAttribute("data-disabled");
-    const petFileMatches = (file, sprite) => Boolean(sprite && file.files?.length === 1 && file.files[0].name === sprite.name && file.files[0].size === sprite.size && file.files[0].type === sprite.mime);
+    const petFileMatches = (file, sprite, stagedFile) => Boolean(sprite && file.files?.length === 1 && (!stagedFile || file.files[0] === stagedFile) && file.files[0].name === sprite.name && file.files[0].size === sprite.size && file.files[0].type === sprite.mime);
     let petDialogDiagnostic = "not-observed";
     const petDialogFail = (gate) => { petDialogDiagnostic = gate; return null; };
     const petUploadDialog = () => {
@@ -583,30 +583,32 @@ function pageSettings(input) {
             if (!proof)
                 return livePopups().length ? refuse(`pet-upload-dialog-unverified-${petDialogDiagnostic}`) : waiting(`pet-upload-dialog-waiting-${petDialogDiagnostic}`);
             const { file, name, description, cancel, submit } = proof;
+            const blankDraft = name.value === "" && description.value === "";
             if (input.operation === "pet-file-check") {
-                if (input.petLease === lease.lease && lease.phase === "picking" && file.files.length === 0 && input.petPicker === false) {
+                if (input.petLease === lease.lease && lease.phase === "picking" && blankDraft && file.files.length === 0 && input.petPicker === false) {
                     lease.phase = "editing";
                     return { status: "pet-file-verified" };
                 }
-                return input.petLease === lease.lease && lease.phase === "picking" && file.files.length === 0 ? { status: "pet-file-admitted", lease: lease.lease } : refuse("pet-file-owner");
+                return input.petLease === lease.lease && lease.phase === "picking" && blankDraft && file.files.length === 0 ? { status: "pet-file-admitted", lease: lease.lease } : refuse("pet-file-owner");
             }
             if (input.operation === "pet-file-confirm") {
                 const sprite = input.petFile;
-                if (input.petLease !== lease.lease || lease.phase !== "picking" || !sprite || !petFileMatches(file, sprite))
+                if (input.petLease !== lease.lease || lease.phase !== "picking" || !blankDraft || !sprite || !petFileMatches(file, sprite))
                     return refuse("pet-file-unconfirmed");
                 lease.sprite = sprite;
+                lease.stagedFile = file.files[0];
                 lease.phase = "staged";
                 return { status: "pet-file-verified" };
             }
             if (lease.phase === "cancelled")
                 return waiting("pet-upload-closing");
-            const staged = lease.phase === "staged" && petFileMatches(file, lease.sprite), empty = lease.phase === "editing" && file.files.length === 0;
+            const staged = lease.phase === "staged" && Boolean(lease.stagedFile) && petFileMatches(file, lease.sprite, lease.stagedFile), empty = lease.phase === "editing" && blankDraft && file.files.length === 0;
             if (!empty && !staged)
                 return waiting("pet-file-unconfirmed");
             const rows = [
-                { node: cancel, action: "pet-upload-cancel", item: { id: "pet-upload-cancel", label: "Cancel", kind: "choice", disabled: petDisabled(cancel) } },
+                { node: cancel, action: "pet-upload-cancel", item: { id: "pet-upload-cancel", label: "Cancel", kind: "choice", disabled: !blankDraft || petDisabled(cancel) } },
                 { node: file, action: "pet-file-pick", item: { id: "pet-file-pick", label: "Choose sprite sheet for ChatGPT", detail: staged ? "File selected" : "PNG or WebP, up to 20 MiB", kind: "choice", disabled: !empty || !input.petPicker } },
-                { node: submit, action: "pet-upload-submit", item: { id: "pet-upload-submit", label: "Upload", kind: "choice", disabled: !staged || name.value !== "" || description.value !== "" || petDisabled(submit) } },
+                { node: submit, action: "pet-upload-submit", item: { id: "pet-upload-submit", label: "Upload", kind: "choice", disabled: !staged || !blankDraft } },
             ];
             const fingerprint = JSON.stringify([state.document, route, lease.lease, lease.phase, rows.map(r => [r.item, r.action])]);
             const view = { route, document: state.document, category: "Pets", title: "Upload a pet", fingerprint, items: rows.map(r => r.item), popup: true, partial: false, popupPage: null, popupDiagnostic: "pet-upload-dialog-proven", navigation: [] };
@@ -615,7 +617,7 @@ function pageSettings(input) {
                 return { status: "ready", view };
             }
             if (input.operation === "dismiss") {
-                if (petDisabled(cancel))
+                if (!blankDraft || petDisabled(cancel))
                     return refuse("pet-cancel-unverified");
                 lease.phase = "cancelled";
                 delete state.last;
@@ -637,7 +639,7 @@ function pageSettings(input) {
                 cancel.click();
                 return { status: "dispatched", action: "pet-upload-cancel" };
             }
-            if (row.action === "pet-upload-submit" && staged && name.value === "" && description.value === "" && petDraftValid(input.petDraft) && input.petFile && petFileMatches(file, input.petFile) && input.petFile.name === lease.sprite?.name && input.petFile.size === lease.sprite?.size && input.petFile.mime === lease.sprite?.mime) {
+            if (row.action === "pet-upload-submit" && staged && name.value === "" && description.value === "" && petDraftValid(input.petDraft) && input.petFile && lease.stagedFile && petFileMatches(file, input.petFile, lease.stagedFile) && input.petFile.name === lease.sprite?.name && input.petFile.size === lease.sprite?.size && input.petFile.mime === lease.sprite?.mime) {
                 // Text stays in the native UI until this explicit upload action.
                 // Only the exact two owned fields receive user-entered text, and
                 // no provider file or form action is replayed after uncertainty.
@@ -649,7 +651,7 @@ function pageSettings(input) {
                         return null;
                     const fresh = petUploadDialog();
                     return fresh && fresh.dialog === proof.dialog && fresh.form === proof.form && fresh.file === file && fresh.name === name && fresh.description === description && fresh.cancel === cancel && fresh.submit === submit &&
-                        petFileMatches(file, sprite) && name.value === expectedName && description.value === expectedDescription ? fresh : null;
+                        Boolean(lease.stagedFile) && petFileMatches(file, sprite, lease.stagedFile) && name.value === expectedName && description.value === expectedDescription ? fresh : null;
                 };
                 if (!nameSetter || !descSetter || !verify("", ""))
                     return refuse("pet-upload-draft-unverified");

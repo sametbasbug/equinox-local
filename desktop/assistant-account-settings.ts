@@ -148,7 +148,7 @@ function pageSettings(input:PageInput):PageResult {
   const label=(n:Element)=>bounded(n.getAttribute("aria-label")||((n.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean).map(id=>{const label=document.getElementById(id);return label&&visible(label)?display(label):"";}).join(" "))||n.getAttribute("title")||display(n));
   const equal=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
   const categoryIndex=(value:string)=>categories.findIndex(labels=>labels.some(x=>equal(x,value)));
-  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};petUpload?:{lease:string;trigger:HTMLButtonElement;route:string;document:string;phase:"opening"|"editing"|"picking"|"staged"|"cancelled"|"submitted";dialog?:HTMLElement;form?:HTMLFormElement;file?:HTMLInputElement;name?:HTMLInputElement;description?:HTMLTextAreaElement;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;sprite?:PetSpriteFile};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key";voice?:{entry:HTMLElement;id:string;baseline:string;pending:string;opened:boolean;dialog?:HTMLElement;form?:HTMLFormElement;cancel?:HTMLButtonElement}};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};dictionary?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saved"|"closed";trigger:HTMLButtonElement;dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;submit?:HTMLButtonElement;close?:HTMLButtonElement;list?:HTMLElement;before?:number;expected?:string};instructions?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saving"|"verifying"|"cancelled";baseline?:InstructionValues;expected?:InstructionValues;main?:HTMLElement;fields?:HTMLTextAreaElement[];save?:HTMLButtonElement;cancel?:HTMLButtonElement};shortcut?:{token:string;route:string;document:string;expires:number;rowId:string;label:string;oldKeys:string[];phase:"opening"|"editing"|"applied"|"cancelled";row?:HTMLElement;trigger?:HTMLButtonElement;recordDispatched?:boolean;input?:HTMLInputElement;cancel?:HTMLButtonElement;expected?:KeyboardChord};pluginTool?:{token:string;route:string;document:string;heading:Element;app:string;tool:string;row:HTMLElement;node:HTMLButtonElement;from:boolean;to:boolean;expires:number;dispatched:boolean};pluginPermission?:{token:string;route:string;document:string;heading:Element;app:string;group:HTMLFieldSetElement;node:HTMLInputElement;fromNode:HTMLInputElement;from:PermissionLevel;to:PermissionLevel;expires:number;dispatched:boolean};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
+  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};petUpload?:{lease:string;trigger:HTMLButtonElement;route:string;document:string;phase:"opening"|"editing"|"picking"|"staged"|"cancelled"|"submitted";dialog?:HTMLElement;form?:HTMLFormElement;file?:HTMLInputElement;name?:HTMLInputElement;description?:HTMLTextAreaElement;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;sprite?:PetSpriteFile;stagedFile?:File};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key";voice?:{entry:HTMLElement;id:string;baseline:string;pending:string;opened:boolean;dialog?:HTMLElement;form?:HTMLFormElement;cancel?:HTMLButtonElement}};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};dictionary?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saved"|"closed";trigger:HTMLButtonElement;dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;submit?:HTMLButtonElement;close?:HTMLButtonElement;list?:HTMLElement;before?:number;expected?:string};instructions?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saving"|"verifying"|"cancelled";baseline?:InstructionValues;expected?:InstructionValues;main?:HTMLElement;fields?:HTMLTextAreaElement[];save?:HTMLButtonElement;cancel?:HTMLButtonElement};shortcut?:{token:string;route:string;document:string;expires:number;rowId:string;label:string;oldKeys:string[];phase:"opening"|"editing"|"applied"|"cancelled";row?:HTMLElement;trigger?:HTMLButtonElement;recordDispatched?:boolean;input?:HTMLInputElement;cancel?:HTMLButtonElement;expected?:KeyboardChord};pluginTool?:{token:string;route:string;document:string;heading:Element;app:string;tool:string;row:HTMLElement;node:HTMLButtonElement;from:boolean;to:boolean;expires:number;dispatched:boolean};pluginPermission?:{token:string;route:string;document:string;heading:Element;app:string;group:HTMLFieldSetElement;node:HTMLInputElement;fromNode:HTMLInputElement;from:PermissionLevel;to:PermissionLevel;expires:number;dispatched:boolean};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
   if(!world.__equinoxNativeAccountSettings||world.__equinoxNativeAccountSettings.owner!==input.owner)world.__equinoxNativeAccountSettings={owner:input.owner,document:input.nonce};
   const state=world.__equinoxNativeAccountSettings;
   if(input.document&&state.document!==input.document)return refuse("document-changed");
@@ -401,7 +401,7 @@ function pageSettings(input:PageInput):PageResult {
     typeof (value as PetUploadDraft).name==="string"&&(value as PetUploadDraft).name===(value as PetUploadDraft).name.trim()&&(value as PetUploadDraft).name.length>0&&(value as PetUploadDraft).name.length<=80&&!/[\u0000-\u001f\u007f]/u.test((value as PetUploadDraft).name)&&
     typeof (value as PetUploadDraft).description==="string"&&(value as PetUploadDraft).description.length<=500&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test((value as PetUploadDraft).description));
   const petDisabled=(n:Element)=>n.matches(":disabled")||n.hasAttribute("disabled")||n.getAttribute("aria-disabled")==="true"||n.hasAttribute("data-disabled");
-  const petFileMatches=(file:HTMLInputElement,sprite:PetSpriteFile|undefined)=>Boolean(sprite&&file.files?.length===1&&file.files[0]!.name===sprite.name&&file.files[0]!.size===sprite.size&&file.files[0]!.type===sprite.mime);
+  const petFileMatches=(file:HTMLInputElement,sprite:PetSpriteFile|undefined,stagedFile?:File)=>Boolean(sprite&&file.files?.length===1&&(!stagedFile||file.files[0]===stagedFile)&&file.files[0]!.name===sprite.name&&file.files[0]!.size===sprite.size&&file.files[0]!.type===sprite.mime);
   let petDialogDiagnostic="not-observed";
   const petDialogFail=(gate:string)=>{petDialogDiagnostic=gate;return null;};
   const petUploadDialog=()=>{
@@ -476,28 +476,29 @@ function pageSettings(input:PageInput):PageResult {
       const proof=petUploadDialog();
       if(!proof)return livePopups().length?refuse(`pet-upload-dialog-unverified-${petDialogDiagnostic}`):waiting(`pet-upload-dialog-waiting-${petDialogDiagnostic}`);
       const {file,name,description,cancel,submit}=proof;
+      const blankDraft=name.value===""&&description.value==="";
       if(input.operation==="pet-file-check"){
-        if(input.petLease===lease.lease&&lease.phase==="picking"&&file.files!.length===0&&input.petPicker===false){lease.phase="editing";return{status:"pet-file-verified"};}
-        return input.petLease===lease.lease&&lease.phase==="picking"&&file.files!.length===0?{status:"pet-file-admitted",lease:lease.lease}:refuse("pet-file-owner");
+        if(input.petLease===lease.lease&&lease.phase==="picking"&&blankDraft&&file.files!.length===0&&input.petPicker===false){lease.phase="editing";return{status:"pet-file-verified"};}
+        return input.petLease===lease.lease&&lease.phase==="picking"&&blankDraft&&file.files!.length===0?{status:"pet-file-admitted",lease:lease.lease}:refuse("pet-file-owner");
       }
       if(input.operation==="pet-file-confirm"){
         const sprite=input.petFile;
-        if(input.petLease!==lease.lease||lease.phase!=="picking"||!sprite||!petFileMatches(file,sprite))return refuse("pet-file-unconfirmed");
-        lease.sprite=sprite;lease.phase="staged";return{status:"pet-file-verified"};
+        if(input.petLease!==lease.lease||lease.phase!=="picking"||!blankDraft||!sprite||!petFileMatches(file,sprite))return refuse("pet-file-unconfirmed");
+        lease.sprite=sprite;lease.stagedFile=file.files![0]!;lease.phase="staged";return{status:"pet-file-verified"};
       }
       if(lease.phase==="cancelled")return waiting("pet-upload-closing");
-      const staged=lease.phase==="staged"&&petFileMatches(file,lease.sprite),empty=lease.phase==="editing"&&file.files!.length===0;
+      const staged=lease.phase==="staged"&&Boolean(lease.stagedFile)&&petFileMatches(file,lease.sprite,lease.stagedFile),empty=lease.phase==="editing"&&blankDraft&&file.files!.length===0;
       if(!empty&&!staged)return waiting("pet-file-unconfirmed");
       const rows:PageRow[]=[
-        {node:cancel,action:"pet-upload-cancel",item:{id:"pet-upload-cancel",label:"Cancel",kind:"choice",disabled:petDisabled(cancel)}},
+        {node:cancel,action:"pet-upload-cancel",item:{id:"pet-upload-cancel",label:"Cancel",kind:"choice",disabled:!blankDraft||petDisabled(cancel)}},
         {node:file,action:"pet-file-pick",item:{id:"pet-file-pick",label:"Choose sprite sheet for ChatGPT",detail:staged?"File selected":"PNG or WebP, up to 20 MiB",kind:"choice",disabled:!empty||!input.petPicker}},
-        {node:submit,action:"pet-upload-submit",item:{id:"pet-upload-submit",label:"Upload",kind:"choice",disabled:!staged||name.value!==""||description.value!==""||petDisabled(submit)}},
+        {node:submit,action:"pet-upload-submit",item:{id:"pet-upload-submit",label:"Upload",kind:"choice",disabled:!staged||!blankDraft}},
       ];
       const fingerprint=JSON.stringify([state.document,route,lease.lease,lease.phase,rows.map(r=>[r.item,r.action])]);
       const view:PageRead={route,document:state.document,category:"Pets",title:"Upload a pet",fingerprint,items:rows.map(r=>r.item),popup:true,partial:false,popupPage:null,popupDiagnostic:"pet-upload-dialog-proven",navigation:[]};
       if(input.operation==="read"){state.last={fingerprint,rows,mode:input.mode,route,category:"Pets"};return{status:"ready",view};}
       if(input.operation==="dismiss"){
-        if(petDisabled(cancel))return refuse("pet-cancel-unverified");
+        if(!blankDraft||petDisabled(cancel))return refuse("pet-cancel-unverified");
         lease.phase="cancelled";delete state.last;cancel.click();return{status:"dispatched",action:"pet-upload-cancel"};
       }
       if(input.operation!=="choose")return refuse("pet-upload-action-unavailable");
@@ -506,7 +507,7 @@ function pageSettings(input:PageInput):PageResult {
       delete state.last;
       if(row.action==="pet-file-pick"&&empty){lease.phase="picking";return{status:"pet-file-admitted",lease:lease.lease};}
       if(row.action==="pet-upload-cancel"){lease.phase="cancelled";cancel.click();return{status:"dispatched",action:"pet-upload-cancel"};}
-      if(row.action==="pet-upload-submit"&&staged&&name.value===""&&description.value===""&&petDraftValid(input.petDraft)&&input.petFile&&petFileMatches(file,input.petFile)&&input.petFile.name===lease.sprite?.name&&input.petFile.size===lease.sprite?.size&&input.petFile.mime===lease.sprite?.mime){
+      if(row.action==="pet-upload-submit"&&staged&&name.value===""&&description.value===""&&petDraftValid(input.petDraft)&&input.petFile&&lease.stagedFile&&petFileMatches(file,input.petFile,lease.stagedFile)&&input.petFile.name===lease.sprite?.name&&input.petFile.size===lease.sprite?.size&&input.petFile.mime===lease.sprite?.mime){
         // Text stays in the native UI until this explicit upload action.
         // Only the exact two owned fields receive user-entered text, and
         // no provider file or form action is replayed after uncertainty.
@@ -517,7 +518,7 @@ function pageSettings(input:PageInput):PageResult {
           if(Date.now()>=input.expiresAt||location.href!==petRoute||lease.phase!=="staged")return null;
           const fresh=petUploadDialog();
           return fresh&&fresh.dialog===proof.dialog&&fresh.form===proof.form&&fresh.file===file&&fresh.name===name&&fresh.description===description&&fresh.cancel===cancel&&fresh.submit===submit&&
-            petFileMatches(file,sprite)&&name.value===expectedName&&description.value===expectedDescription?fresh:null;
+            Boolean(lease.stagedFile)&&petFileMatches(file,sprite,lease.stagedFile)&&name.value===expectedName&&description.value===expectedDescription?fresh:null;
         };
         if(!nameSetter||!descSetter||!verify("",""))return refuse("pet-upload-draft-unverified");
         nameSetter.call(name,draft.name);name.dispatchEvent(new Event("input",{bubbles:true}));
