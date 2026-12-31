@@ -570,11 +570,32 @@ function providerOperation(input) {
                 catch { /* no profile image projection */ }
                 world.__equinoxAssistantAvatar = { image, source, data: userAvatar };
             }
-            const profileName = shown(sidebar, '[data-testid="profile-name"],[data-testid="account-display-name"]');
-            if (profileName.length === 1) {
-                const verified = boundedLabel(textOf(profileName[0]));
-                if (verified)
-                    userName = verified;
+        }
+        const profileName = shown(sidebar, '[data-testid="profile-name"],[data-testid="account-display-name"]');
+        if (profileName.length === 1) {
+            const verified = boundedLabel(textOf(profileName[0]));
+            if (verified)
+                userName = verified;
+        }
+        if (!userName) {
+            // The genuine flat sidebar profile action can be an absolute overlay
+            // over its adjacent visible name/plan row (including initial-only
+            // avatars). Read only this exact owned row, not arbitrary account text.
+            const profileControls = shown(sidebar, 'button[aria-label="Open profile menu" i],button[aria-label="Profil menüsünü aç" i]');
+            const control = profileControls.length === 1 ? profileControls[0] : null;
+            const sibling = control?.nextElementSibling;
+            const scope = sibling && visible(sibling) && sibling.matches('div.pointer-events-none') && !sibling.querySelector('a,button,input,textarea') ? sibling : control;
+            if (scope) {
+                const plan = /^(?:Free|Plus|Pro|Team|Business|Enterprise|Edu|Go|Ücretsiz)$/iu;
+                const generic = /^(?:Open profile menu|Profil menüsünü aç|Profile|Account|User|Avatar|Profil|Hesap)$/iu;
+                const names = shown(scope, 'span,div,p').filter(element => !shown(element, 'span,div,p').length)
+                    .map(element => boundedLabel(textOf(element))).filter(text => /^[\p{L}\p{M}][\p{L}\p{M} .’'-]{1,79}$/u.test(text) && !plan.test(text) && !generic.test(text) && !/^\p{Lu}{1,3}$/u.test(text));
+                const unique = Array.from(new Set(names));
+                // A distinct actual plan label or unique semantic name leaf is
+                // required; never strip a guessed plan suffix from a joined string.
+                if (unique.length === 1 && (!/(?: Free| Plus| Pro| Team| Business| Enterprise| Edu| Go| Ücretsiz)$/iu.test(unique[0]) ||
+                    shown(scope, 'span,div,p').some(element => plan.test(boundedLabel(textOf(element))))))
+                    userName = unique[0];
             }
         }
         const models = shown(form, 'button[data-equinox-model-picker]');
@@ -760,8 +781,20 @@ function providerOperation(input) {
             if (!title)
                 continue;
             const groupRoot = link.closest('[data-sidebar-nav-list],[role="group"]');
-            const heading = groupRoot ? shown(groupRoot, '[role="heading"],h2,h3').filter(element => !element.closest('[data-thread-title-trigger],[data-sidebar-archive-chatgpt-id]')) : [];
-            const group = heading.length === 1 ? textOf(heading[0]).trim().slice(0, 80) : "";
+            const headingSelector = '[role="heading"],h2,h3';
+            let heading = groupRoot ? shown(groupRoot, headingSelector).filter(element => !element.closest('[data-thread-title-trigger],[data-sidebar-archive-chatgpt-id]')) : [];
+            if (!heading.length && groupRoot) {
+                const previous = groupRoot.previousElementSibling;
+                if (previous && visible(previous) && !previous.closest('[data-thread-title-trigger],[data-sidebar-archive-chatgpt-id]')) {
+                    if (previous.matches(headingSelector))
+                        heading = [previous];
+                    else if (!previous.querySelector('a[href]'))
+                        heading = shown(previous, headingSelector);
+                }
+                if (!heading.length && groupRoot.parentElement && groupRoot.parentElement.querySelectorAll(':scope > [data-sidebar-nav-list],:scope > [role="group"]').length === 1)
+                    heading = shown(groupRoot.parentElement, ':scope > [role="heading"],:scope > h2,:scope > h3');
+            }
+            const group = heading.length === 1 ? boundedLabel(textOf(heading[0])) : "";
             const previous = result.links.get(id);
             if (previous) {
                 // Every candidate resolves to the same admitted URL. Prefer the
