@@ -242,27 +242,39 @@ function pageSettings(input:PageInput):PageResult {
   if(popup&&drop){
     title=drop.label;
     rows.push({item:{id:"back",label:"Back to settings",kind:"submenu"},node:drop.node,action:"back"});
-    // For these two benign provider fields, a genuine owned menuitem is
+    // For these explicitly admitted benign fields, a genuine owned menuitem is
     // itself a selectable semantic row. Its label comes from the actual
     // rendered menu, never a guessed list. Unknown commands, links, nested
     // controls and submenu entries are not interpreted as setting choices.
-    const leafField=/^(?:App language|Language|Display language|Uygulama dili|Dil|Görüntüleme dili|Send message)$/iu.test(drop.label);
+    const leafField=(category==="General"&&/^(?:App language|Language|Display language|Uygulama dili|Dil|Görüntüleme dili|Send message)$/iu.test(drop.label))||
+      (category==="Personalization"&&/^(?:Base style and tone|Style and tone|Warm|Enthusiastic|Headers & Lists|Emoji|Temel stil ve ton|Stil ve ton|Samimi|Coşkulu|Başlıklar ve listeler)$/iu.test(drop.label));
     const standardSelector='[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="radio"]';
     const genericSelector='[role="menuitem"],button[aria-selected],button[aria-checked],[role="button"][aria-selected],[role="button"][aria-checked]';
     const candidates=shown(popup,standardSelector+','+genericSelector).filter(n=>n instanceof HTMLElement) as HTMLElement[];
     const leaf=(node:HTMLElement)=>!node.closest('a[href]')&&(!node.getAttribute("aria-haspopup")||node.getAttribute("aria-haspopup")==="false")&&
       !node.hasAttribute("aria-expanded")&&!node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"]');
     const admitted:Array<{node:HTMLElement;name:string;generic:boolean;check:boolean;selected:boolean;disabled:boolean}>=[];
-    let generic=0,standard=0,skipped=0;
+    let generic=0,standard=0,skipped=0,nested=0,actionRejected=0,leafRejected=0,labelRejected=0,stateRejected=0,optionRole=0,radioRole=0,checkRole=0,unsafeLink=0,unsafeForm=0,unsafeChild=0,unsafeAncestor=0;
     const currentValue=controlValue(drop.node,drop.label);
     if(candidates.length<=350)for(const node of candidates){
-      if(candidates.some(other=>other!==node&&other.contains(node)))continue;
+      if(candidates.some(other=>other!==node&&other.contains(node))){nested++;skipped++;continue;}
       const extra=!node.matches(standardSelector);if(extra)generic++;else standard++;
-      if(!localAction(node)||extra&&(!leafField||!leaf(node))){skipped++;continue;}
-      const name=label(node);if(!safeOption(name)){skipped++;continue;}
-      const role=node.getAttribute("role"),check=role==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&role==="option";
+      if(!localAction(node)){
+        actionRejected++;skipped++;
+        if(node.closest('a,area,[href],[target],[role="link"]'))unsafeLink++;
+        if(node.closest('form,[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')||(node instanceof HTMLButtonElement||node instanceof HTMLInputElement||node instanceof HTMLSelectElement)&&node.form)unsafeForm++;
+        const actionable='button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
+        if(node.querySelector(actionable+',[tabindex]:not([tabindex="-1"])'))unsafeChild++;
+        if(node.parentElement?.closest(actionable))unsafeAncestor++;
+        continue;
+      }
+      if(extra&&(!leafField||!leaf(node))){leafRejected++;skipped++;continue;}
+      const name=label(node);if(!safeOption(name)){labelRejected++;skipped++;continue;}
+      const role=node.getAttribute("role");
+      if(role==="option")optionRole++;else if(role==="radio"||role==="menuitemradio")radioRole++;else if(role==="menuitemcheckbox")checkRole++;
+      const check=role==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&role==="option";
       const status=role==="option"?node.getAttribute("aria-selected"):node.getAttribute("aria-checked")??node.getAttribute("aria-selected");
-      if((check||role==="radio")&&status!=="true"&&status!=="false"){skipped++;continue;}
+      if((check||role==="radio")&&status!=="true"&&status!=="false"){stateRejected++;skipped++;continue;}
       const selected=status==="true"||status===null&&Boolean(currentValue)&&equal(name,currentValue);
       admitted.push({node,name,generic:extra,check,selected,disabled:disabled(node)});
     }
@@ -271,7 +283,7 @@ function pageSettings(input:PageInput):PageResult {
     drop.page=Math.min(drop.page,maxPage);popupPage=drop.page;
     const start=drop.page*pageSize,end=Math.min(start+pageSize,available.length);
     const enabled=available.filter(x=>!x.disabled&&admitted.filter(y=>equal(x.name,y.name)).length===1).length;
-    popupDiagnostic=`popup-options: raw=${Math.min(candidates.length,999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};page=${drop.page+1}/${maxPage+1}`;
+    popupDiagnostic=`popup-options: raw=${Math.min(candidates.length,999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page+1}/${maxPage+1}`;
     partial=skipped>0||candidates.length>350||admitted.length>limit||enabled===0;
     if(drop.page>0)rows.push({node:drop.node,action:"page",value:String(drop.page-1),item:{id:"page:previous",label:"Previous options",kind:"submenu"}});
     for(let i=start;i<end;i++){
