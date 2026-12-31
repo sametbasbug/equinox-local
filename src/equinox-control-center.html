@@ -872,7 +872,10 @@
                   <div class="assistant-native-composer">
                     <textarea id="assistant-native-input" rows="1" maxlength="12000" aria-label="Message" placeholder="Message your agent…" disabled></textarea>
                     <div class="assistant-native-toolbar">
+                      <div id="assistant-native-tool-group" class="assistant-native-tool-group">
                       <button type="button" class="assistant-native-icon" id="assistant-native-attachments" title="Files and tools" aria-label="Files and tools"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span id="assistant-native-tool-label" hidden></span></button>
+                      <button type="button" class="assistant-native-icon" id="assistant-native-remove-tool" title="Remove selected tool" aria-label="Remove selected tool" hidden disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg></button>
+                      </div>
                       <div class="assistant-native-model-group">
                         <button type="button" class="assistant-native-model-control" id="assistant-native-model" title="Choose model"><span id="assistant-native-model-label">Model</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg></button>
                         <span class="assistant-native-model-divider" aria-hidden="true"></span>
@@ -1596,6 +1599,18 @@
         <p id="assistant-native-history-empty" class="assistant-native-menu-status" role="status" hidden>No matching chats.</p>
         <p id="assistant-native-account-empty" class="assistant-native-account-empty" hidden>Choose a category to view its settings.</p>
         <p id="assistant-native-account-partial" class="assistant-native-account-empty" role="status" hidden>Some settings in this section are not available in Assistant yet.</p>
+        <section id="assistant-native-account-text-editor" class="assistant-native-account-text-editor" aria-labelledby="assistant-native-account-category-title" hidden>
+          <p>Tell ChatGPT what it should keep in mind when responding. Changes apply to your connected account.</p>
+          <label class="field" for="assistant-native-account-text-value"><span>Custom Instructions</span>
+            <textarea id="assistant-native-account-text-value" rows="8" spellcheck="true" autocomplete="off"></textarea>
+          </label>
+          <p id="assistant-native-account-text-clear-note" role="status" hidden>Clearing this setting is not available in Assistant yet.</p>
+          <div class="assistant-native-account-text-actions">
+            <span id="assistant-native-account-text-count" class="assistant-native-account-text-count" aria-live="polite"></span>
+            <button id="assistant-native-account-text-cancel" class="button secondary" type="button">Cancel</button>
+            <button id="assistant-native-account-text-save" class="button primary" type="button">Save</button>
+          </div>
+        </section>
         <div id="assistant-native-menu-items" class="assistant-native-menu-items" role="menu" aria-labelledby="assistant-native-menu-title"></div>
       </div>
     </div>

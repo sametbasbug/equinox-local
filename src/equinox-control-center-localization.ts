@@ -10,6 +10,20 @@ export function localeForLanguage(language:unknown):"tr-TR"|"en-US" {
 }
 
 const TR_UI = Object.freeze({
+  "Remove selected tool": "Seçili aracı kaldır",
+  "Removing selected tool…": "Seçili araç kaldırılıyor…",
+  "Selected tool removed.": "Seçili araç kaldırıldı.",
+  "Tool removal could not be confirmed. Your local draft is safe. Removal will not be repeated.": "Aracın kaldırıldığı doğrulanamadı. Yerel taslağın korundu. Kaldırma işlemi tekrarlanmayacak.",
+  "Custom Instructions": "Özel talimatlar",
+  "Tell ChatGPT what it should keep in mind when responding. Changes apply to your connected account.": "ChatGPT’nin yanıt verirken neleri dikkate alması gerektiğini yaz. Değişiklikler bağlı hesabına uygulanır.",
+  "Clearing this setting is not available in Assistant yet.": "Bu ayarı tamamen temizleme işlemi henüz Asistan’da kullanılamıyor.",
+  "Custom instructions saved.": "Özel talimatlar kaydedildi.",
+  "The settings editor could not be released. Retry recovery before continuing. No save will be repeated.": "Ayar düzenleyicisi kapatılamadı. Devam etmeden önce kurtarmayı yeniden dene. Kaydetme işlemi tekrarlanmayacak.",
+  "Retry recovery": "Kurtarmayı yeniden dene",
+  "Custom instructions could not be opened.": "Özel talimatlar açılamadı.",
+  "The save could not be verified. No save was repeated. Copy your text if needed, then close and reopen settings to check the current value.": "Kaydetme işlemi doğrulanamadı. Yeniden kaydetme yapılmadı. Gerekirse metnini kopyala, ardından geçerli değeri kontrol etmek için ayarları kapatıp yeniden aç.",
+  "The editor could not be closed normally. Close and reopen settings.": "Düzenleyici normal şekilde kapatılamadı. Ayarları kapatıp yeniden aç.",
+
   "Prepared draft": "Hazırlanan taslak",
   "Provider draft preserved": "Sağlayıcı taslağı korundu",
   "The provider draft is preserved.": "Sağlayıcı taslağı korundu.",
