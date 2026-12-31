@@ -82,7 +82,7 @@ export function createPetUploadHandoff(contents:WebContents,context:PetUploadCon
       contents.debugger.attach("1.3");attached=true;const before=await backend();contents.debugger.detach();attached=false;
       if(before===null||!await verify())return{outcome:"refused",reason:"pet-picker-owner"};
       const tr=context.language==="tr";
-      const picked=await dialog.showOpenDialog(parent,{title:tr?"Maskot sprite sheet seç":"Choose a pet sprite sheet",buttonLabel:tr?"Seç":"Choose",properties:["openFile","noResolveAliases","dontAddToRecent"],filters:[{name:"PNG / WebP",extensions:["png","webp"]}]});
+      const picked=await dialog.showOpenDialog(parent,{title:tr?"ChatGPT için maskot sprite sheet seç":"Choose a pet sprite sheet for ChatGPT",buttonLabel:tr?"ChatGPT için seç":"Choose for ChatGPT",properties:["openFile","noResolveAliases","dontAddToRecent"],filters:[{name:"PNG / WebP",extensions:["png","webp"]}]});
       if(picked.canceled||picked.filePaths.length!==1)return{outcome:"cancelled"};
       const source=picked.filePaths[0]!,name=basename(source);
       if(!isAbsolute(source)||!safeName(name)||!await verify())return{outcome:"refused",reason:"pet-picker-stale"};

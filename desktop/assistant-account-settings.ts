@@ -135,7 +135,7 @@ function pageSettings(input:PageInput):PageResult {
               const style=getComputedStyle(ancestor);if(Number(style.opacity)===0||style.clipPath!=="none"||style.clip!=="auto"||style.contentVisibility==="hidden"){opaque=false;break;}
             }
             if(!opaque)continue;
-            const range=document.createRange();range.selectNodeContents(text);if(Array.from(range.getClientRects()).some(rect=>rect.width>0&&rect.height>0))parts.push(bounded(raw));
+            if(!parent.closest("script,style,template,textarea,[contenteditable]")&&parseFloat(getComputedStyle(parent).fontSize)>0)parts.push(bounded(raw));
           }
           if(scanned>=20||parts.length!==1||parts[0]!==name){counts.ambiguous++;continue;}
           const switches=shown(control,'button[role="switch"]');
@@ -251,7 +251,7 @@ function pageSettings(input:PageInput):PageResult {
       if(!empty&&!staged)return waiting("pet-file-unconfirmed");
       const rows:PageRow[]=[
         {node:cancel,action:"pet-upload-cancel",item:{id:"pet-upload-cancel",label:"Cancel",kind:"choice",disabled:petDisabled(cancel)}},
-        {node:file,action:"pet-file-pick",item:{id:"pet-file-pick",label:"Choose sprite sheet",detail:staged?"File selected":"PNG or WebP, up to 20 MiB",kind:"choice",disabled:!empty||!input.petPicker}},
+        {node:file,action:"pet-file-pick",item:{id:"pet-file-pick",label:"Choose sprite sheet for ChatGPT",detail:staged?"File selected":"PNG or WebP, up to 20 MiB",kind:"choice",disabled:!empty||!input.petPicker}},
         {node:submit,action:"pet-upload-submit",item:{id:"pet-upload-submit",label:"Upload",kind:"choice",disabled:!staged||petDisabled(submit)}},
       ];
       const fingerprint=JSON.stringify([state.document,route,lease.lease,lease.phase,rows.map(r=>[r.item,r.action])]);
