@@ -745,8 +745,9 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   contents.on("did-start-navigation",onNavigation);
   contents.on("render-process-gone",onGone);
   const alive=()=>!disposed&&!contents.isDestroyed();
+  const stableDocument=()=>alive()&&!contents.isLoadingMainFrame();
   async function executeFixed(code:string,deadline:number):Promise<unknown>{
-    if(!alive()||Date.now()>=deadline)return null;
+    if(!stableDocument()||Date.now()>=deadline)return null;
     let timeout:ReturnType<typeof setTimeout>|undefined;
     try{
       const remaining=deadline-Date.now();
@@ -757,7 +758,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   }
   async function ensureRunner(deadline:number):Promise<boolean>{
     if(installed)return true;
-    if(!alive()||Date.now()>=deadline)return false;
+    if(!stableDocument()||Date.now()>=deadline)return false;
     const generation=runnerGeneration;
     if(installing?.generation===generation){
       let timer:ReturnType<typeof setTimeout>|undefined;
@@ -766,7 +767,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     }
     const promise=(async()=>{
       const result=await executeFixed(installScript,deadline);
-      if(!alive()||runnerGeneration!==generation||result!==owner)return false;
+      if(!stableDocument()||runnerGeneration!==generation||result!==owner)return false;
       installed=true;return true;
     })();
     installing={generation,promise};
@@ -774,19 +775,19 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     finally{if(installing?.promise===promise)installing=null;}
   }
   async function evaluate(input:ProbeInput):Promise<ProbeResult|null>{
-    if(!alive()||!canonicalRoute(contents.getURL()))return null;
+    if(!stableDocument()||!canonicalRoute(contents.getURL()))return null;
     const deadline=Math.min(Date.now()+WAIT_MS,input.expiresAt??Infinity);
     const generation=runnerGeneration;
     // Never install a replacement world to perform an already admitted
     // mutation. A missing old document/runner is an uncertain/refused action.
     if(input.action&&!installed)return null;
-    if(!await ensureRunner(deadline)||Date.now()>=deadline||generation!==runnerGeneration)return null;
+    if(!await ensureRunner(deadline)||!stableDocument()||Date.now()>=deadline||generation!==runnerGeneration)return null;
     const invoke="(()=>{const runner=globalThis["+JSON.stringify(runnerKey)+"],owner="+JSON.stringify(owner)+
       ";if(runner?.owner!==owner||typeof runner.run!=='function')return {owner,missing:true};return {owner,result:runner.run("+JSON.stringify(input)+")}})()";
     let envelope=await executeFixed(invoke,deadline) as {owner?:string;missing?:boolean;result?:ProbeResult}|null;
     if(envelope?.owner===owner&&envelope.missing){
       installed=false;
-      if(input.action||!await ensureRunner(deadline)||generation!==runnerGeneration||Date.now()>=deadline)return null;
+      if(input.action||!await ensureRunner(deadline)||!stableDocument()||generation!==runnerGeneration||Date.now()>=deadline)return null;
       // Installing after a positively missing runner is safe only for this
       // read-only snapshot/readiness/feature discovery, never for actions.
       envelope=await executeFixed(invoke,deadline) as typeof envelope;
@@ -804,9 +805,10 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       if((!url||url==="about:blank")&&Date.now()-hydratingSince<10000)return unavailable("loading","provider-hydrating");
       return unavailable("provider","provider-route");
     }
+    if(!stableDocument()){admitted=null;cached=null;return unavailable("loading","provider-hydrating");}
     const observedEpoch=epoch;
     const raw=await evaluate({nonce:randomUUID(),...(readinessOnly?{readinessOnly:true}:{})});
-    if(!alive()||observedEpoch!==epoch||revision!==projectionRevision||busy)return unavailable("loading","provider-changed");
+    if(!stableDocument()||observedEpoch!==epoch||revision!==projectionRevision||busy)return unavailable("loading","provider-changed");
     if(!raw){admitted=null;return unavailable("loading","provider-unavailable");}
     const {identity,lastUser,...projection}=raw.observation;
     if(projection.route!==canonicalRoute(contents.getURL())){admitted=null;return unavailable("loading","provider-changed");}
@@ -821,14 +823,14 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         const route=projection.route;let timer:ReturnType<typeof setTimeout>|undefined;
         try{
           const label=await Promise.race([contents.mainFrame.executeJavaScript("("+readProviderModelLabel.toString()+")("+readNativeModelSelection.toString()+")"),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),1200);})]);
-          if(!alive()||observedEpoch!==epoch||revision!==projectionRevision||busy)return unavailable("loading","provider-changed");
+          if(!stableDocument()||observedEpoch!==epoch||revision!==projectionRevision||busy)return unavailable("loading","provider-changed");
           modelCache={route,at:Date.now(),label:typeof label==="string"&&label.length<=80&&!/[\u0000-\u001f\u007f@]/u.test(label)?label:null};
         }catch{modelCache={route,at:Date.now(),label:null};}
         finally{if(timer)clearTimeout(timer);}
       }
       if(modelCache?.label)projection.modelLabel=modelCache.label;
     }else if(projection.status!=="ready")modelCache=null;
-    if(!alive()||observedEpoch!==epoch||revision!==projectionRevision||busy||projection.route!==canonicalRoute(contents.getURL()))return unavailable("loading","provider-changed");
+    if(!stableDocument()||observedEpoch!==epoch||revision!==projectionRevision||busy||projection.route!==canonicalRoute(contents.getURL()))return unavailable("loading","provider-changed");
     const ready=projection.status==="ready"&&identity&&projection.route&&typeof raw.documentNonce==="string";
     const token=ready?(admitted?.identity===identity?admitted.token:randomUUID()):null;
     const value:AssistantProviderSnapshot={...projection,token};
@@ -843,6 +845,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     }
     if(!alive())return unavailable("loading","provider-unavailable");
     if(busy)return unavailable("loading","operation-in-progress");
+    if(!stableDocument()){admitted=null;cached=null;return unavailable("loading","provider-hydrating");}
     if(cached?.epoch===epoch&&Date.now()-cached.at<(cached.value.working?400:1200)&&
       cached.value.route===canonicalRoute(contents.getURL()))return cached.value;
     if(capture?.epoch===epoch&&capture.revision===projectionRevision)return capture.promise;
@@ -852,7 +855,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     finally{if(capture?.promise===promise)capture=null;}
   }
   async function act(action:AssistantProviderAction,stillSelected:()=>boolean=()=>true):Promise<AssistantProviderReceipt>{
-    const compatible=()=>alive()&&stillSelected();
+    const compatible=()=>stableDocument()&&stillSelected();
     if(!compatible()||busy||!action||typeof action!=="object"||!admitted||action.token!==admitted.token)
       return{outcome:"refused",reason:"stale-or-busy"};
     const previous=admitted;
@@ -921,15 +924,15 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     }finally{busy=false;admitted=null;cached=null;}
   }
   async function openFeature(kind:FeatureKind,expectedRoute:string,stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
-    if(!["model","effort","files","history"].includes(kind)||!alive()||busy||!stillSelected()||canonicalRoute(contents.getURL())!==expectedRoute)
+    if(!["model","effort","files","history"].includes(kind)||!stableDocument()||busy||!stillSelected()||canonicalRoute(contents.getURL())!==expectedRoute)
       return{outcome:"refused",reason:"provider-changed"};
     const start=epoch;
     busy=true;projectionRevision++;admitted=null;cached=null;capture=null;modelCache=null;
     const probe=()=>evaluate({nonce:randomUUID(),feature:kind,expectedRoute,expiresAt:Date.now()+WAIT_MS});
     try{
       const pre=await probe();
-      if(pre?.feature?.status==="open"&&alive()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
-      if(pre?.feature?.status!=="available"||!stillSelected()||!alive()||start!==epoch)
+      if(pre?.feature?.status==="open"&&stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
+      if(pre?.feature?.status!=="available"||!stillSelected()||!stableDocument()||start!==epoch)
         return{outcome:"refused",reason:"feature-unavailable"};
       // Input is delivered only to the selected, physically presented
       // provider WebContents. No synthetic page click bypasses trusted-event
@@ -938,19 +941,19 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       contents.focus();
       const located=await probe();
       const target=located?.feature;
-      if(target?.status==="open"&&alive()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
+      if(target?.status==="open"&&stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
       if(target?.status!=="available"||!target.identity||target.identity!==pre.feature.identity||
         typeof target.x!=="number"||typeof target.y!=="number"||!Number.isSafeInteger(target.x)||!Number.isSafeInteger(target.y)||
-        !alive()||!stillSelected()||start!==epoch||canonicalRoute(contents.getURL())!==expectedRoute||contents.getZoomFactor()!==1||!contents.isFocused())
+        !stableDocument()||!stillSelected()||start!==epoch||canonicalRoute(contents.getURL())!==expectedRoute||contents.getZoomFactor()!==1||!contents.isFocused())
         return{outcome:"refused",reason:"feature-layout"};
       try{
         contents.sendInputEvent({type:"mouseDown",button:"left",x:target.x,y:target.y,clickCount:1});
         contents.sendInputEvent({type:"mouseUp",button:"left",x:target.x,y:target.y,clickCount:1});
       }catch{return{outcome:"uncertain",reason:"feature-unconfirmed"};}
       const deadline=Date.now()+3000;
-      while(alive()&&stillSelected()&&epoch===start&&Date.now()<deadline){
+      while(stableDocument()&&stillSelected()&&epoch===start&&Date.now()<deadline){
         const after=await probe();
-        if(after?.feature?.status==="open"&&alive()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
+        if(after?.feature?.status==="open"&&stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
         await delay(80);
       }
       return{outcome:"uncertain",reason:"feature-unconfirmed"};

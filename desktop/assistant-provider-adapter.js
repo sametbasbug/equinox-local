@@ -956,8 +956,9 @@ export function createAssistantProviderAdapter(contents) {
     contents.on("did-start-navigation", onNavigation);
     contents.on("render-process-gone", onGone);
     const alive = () => !disposed && !contents.isDestroyed();
+    const stableDocument = () => alive() && !contents.isLoadingMainFrame();
     async function executeFixed(code, deadline) {
-        if (!alive() || Date.now() >= deadline)
+        if (!stableDocument() || Date.now() >= deadline)
             return null;
         let timeout;
         try {
@@ -976,7 +977,7 @@ export function createAssistantProviderAdapter(contents) {
     async function ensureRunner(deadline) {
         if (installed)
             return true;
-        if (!alive() || Date.now() >= deadline)
+        if (!stableDocument() || Date.now() >= deadline)
             return false;
         const generation = runnerGeneration;
         if (installing?.generation === generation) {
@@ -991,7 +992,7 @@ export function createAssistantProviderAdapter(contents) {
         }
         const promise = (async () => {
             const result = await executeFixed(installScript, deadline);
-            if (!alive() || runnerGeneration !== generation || result !== owner)
+            if (!stableDocument() || runnerGeneration !== generation || result !== owner)
                 return false;
             installed = true;
             return true;
@@ -1006,7 +1007,7 @@ export function createAssistantProviderAdapter(contents) {
         }
     }
     async function evaluate(input) {
-        if (!alive() || !canonicalRoute(contents.getURL()))
+        if (!stableDocument() || !canonicalRoute(contents.getURL()))
             return null;
         const deadline = Math.min(Date.now() + WAIT_MS, input.expiresAt ?? Infinity);
         const generation = runnerGeneration;
@@ -1014,14 +1015,14 @@ export function createAssistantProviderAdapter(contents) {
         // mutation. A missing old document/runner is an uncertain/refused action.
         if (input.action && !installed)
             return null;
-        if (!await ensureRunner(deadline) || Date.now() >= deadline || generation !== runnerGeneration)
+        if (!await ensureRunner(deadline) || !stableDocument() || Date.now() >= deadline || generation !== runnerGeneration)
             return null;
         const invoke = "(()=>{const runner=globalThis[" + JSON.stringify(runnerKey) + "],owner=" + JSON.stringify(owner) +
             ";if(runner?.owner!==owner||typeof runner.run!=='function')return {owner,missing:true};return {owner,result:runner.run(" + JSON.stringify(input) + ")}})()";
         let envelope = await executeFixed(invoke, deadline);
         if (envelope?.owner === owner && envelope.missing) {
             installed = false;
-            if (input.action || !await ensureRunner(deadline) || generation !== runnerGeneration || Date.now() >= deadline)
+            if (input.action || !await ensureRunner(deadline) || !stableDocument() || generation !== runnerGeneration || Date.now() >= deadline)
                 return null;
             // Installing after a positively missing runner is safe only for this
             // read-only snapshot/readiness/feature discovery, never for actions.
@@ -1044,9 +1045,14 @@ export function createAssistantProviderAdapter(contents) {
                 return unavailable("loading", "provider-hydrating");
             return unavailable("provider", "provider-route");
         }
+        if (!stableDocument()) {
+            admitted = null;
+            cached = null;
+            return unavailable("loading", "provider-hydrating");
+        }
         const observedEpoch = epoch;
         const raw = await evaluate({ nonce: randomUUID(), ...(readinessOnly ? { readinessOnly: true } : {}) });
-        if (!alive() || observedEpoch !== epoch || revision !== projectionRevision || busy)
+        if (!stableDocument() || observedEpoch !== epoch || revision !== projectionRevision || busy)
             return unavailable("loading", "provider-changed");
         if (!raw) {
             admitted = null;
@@ -1070,7 +1076,7 @@ export function createAssistantProviderAdapter(contents) {
                 let timer;
                 try {
                     const label = await Promise.race([contents.mainFrame.executeJavaScript("(" + readProviderModelLabel.toString() + ")(" + readNativeModelSelection.toString() + ")"), new Promise(resolve => { timer = setTimeout(() => resolve(null), 1200); })]);
-                    if (!alive() || observedEpoch !== epoch || revision !== projectionRevision || busy)
+                    if (!stableDocument() || observedEpoch !== epoch || revision !== projectionRevision || busy)
                         return unavailable("loading", "provider-changed");
                     modelCache = { route, at: Date.now(), label: typeof label === "string" && label.length <= 80 && !/[\u0000-\u001f\u007f@]/u.test(label) ? label : null };
                 }
@@ -1087,7 +1093,7 @@ export function createAssistantProviderAdapter(contents) {
         }
         else if (projection.status !== "ready")
             modelCache = null;
-        if (!alive() || observedEpoch !== epoch || revision !== projectionRevision || busy || projection.route !== canonicalRoute(contents.getURL()))
+        if (!stableDocument() || observedEpoch !== epoch || revision !== projectionRevision || busy || projection.route !== canonicalRoute(contents.getURL()))
             return unavailable("loading", "provider-changed");
         const ready = projection.status === "ready" && identity && projection.route && typeof raw.documentNonce === "string";
         const token = ready ? (admitted?.identity === identity ? admitted.token : randomUUID()) : null;
@@ -1109,6 +1115,11 @@ export function createAssistantProviderAdapter(contents) {
             return unavailable("loading", "provider-unavailable");
         if (busy)
             return unavailable("loading", "operation-in-progress");
+        if (!stableDocument()) {
+            admitted = null;
+            cached = null;
+            return unavailable("loading", "provider-hydrating");
+        }
         if (cached?.epoch === epoch && Date.now() - cached.at < (cached.value.working ? 400 : 1200) &&
             cached.value.route === canonicalRoute(contents.getURL()))
             return cached.value;
@@ -1126,7 +1137,7 @@ export function createAssistantProviderAdapter(contents) {
         }
     }
     async function act(action, stillSelected = () => true) {
-        const compatible = () => alive() && stillSelected();
+        const compatible = () => stableDocument() && stillSelected();
         if (!compatible() || busy || !action || typeof action !== "object" || !admitted || action.token !== admitted.token)
             return { outcome: "refused", reason: "stale-or-busy" };
         const previous = admitted;
@@ -1228,7 +1239,7 @@ export function createAssistantProviderAdapter(contents) {
         }
     }
     async function openFeature(kind, expectedRoute, stillSelected) {
-        if (!["model", "effort", "files", "history"].includes(kind) || !alive() || busy || !stillSelected() || canonicalRoute(contents.getURL()) !== expectedRoute)
+        if (!["model", "effort", "files", "history"].includes(kind) || !stableDocument() || busy || !stillSelected() || canonicalRoute(contents.getURL()) !== expectedRoute)
             return { outcome: "refused", reason: "provider-changed" };
         const start = epoch;
         busy = true;
@@ -1240,9 +1251,9 @@ export function createAssistantProviderAdapter(contents) {
         const probe = () => evaluate({ nonce: randomUUID(), feature: kind, expectedRoute, expiresAt: Date.now() + WAIT_MS });
         try {
             const pre = await probe();
-            if (pre?.feature?.status === "open" && alive() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === expectedRoute)
+            if (pre?.feature?.status === "open" && stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === expectedRoute)
                 return { outcome: "confirmed" };
-            if (pre?.feature?.status !== "available" || !stillSelected() || !alive() || start !== epoch)
+            if (pre?.feature?.status !== "available" || !stillSelected() || !stableDocument() || start !== epoch)
                 return { outcome: "refused", reason: "feature-unavailable" };
             // Input is delivered only to the selected, physically presented
             // provider WebContents. No synthetic page click bypasses trusted-event
@@ -1252,11 +1263,11 @@ export function createAssistantProviderAdapter(contents) {
             contents.focus();
             const located = await probe();
             const target = located?.feature;
-            if (target?.status === "open" && alive() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === expectedRoute)
+            if (target?.status === "open" && stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === expectedRoute)
                 return { outcome: "confirmed" };
             if (target?.status !== "available" || !target.identity || target.identity !== pre.feature.identity ||
                 typeof target.x !== "number" || typeof target.y !== "number" || !Number.isSafeInteger(target.x) || !Number.isSafeInteger(target.y) ||
-                !alive() || !stillSelected() || start !== epoch || canonicalRoute(contents.getURL()) !== expectedRoute || contents.getZoomFactor() !== 1 || !contents.isFocused())
+                !stableDocument() || !stillSelected() || start !== epoch || canonicalRoute(contents.getURL()) !== expectedRoute || contents.getZoomFactor() !== 1 || !contents.isFocused())
                 return { outcome: "refused", reason: "feature-layout" };
             try {
                 contents.sendInputEvent({ type: "mouseDown", button: "left", x: target.x, y: target.y, clickCount: 1 });
@@ -1266,9 +1277,9 @@ export function createAssistantProviderAdapter(contents) {
                 return { outcome: "uncertain", reason: "feature-unconfirmed" };
             }
             const deadline = Date.now() + 3000;
-            while (alive() && stillSelected() && epoch === start && Date.now() < deadline) {
+            while (stableDocument() && stillSelected() && epoch === start && Date.now() < deadline) {
                 const after = await probe();
-                if (after?.feature?.status === "open" && alive() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === expectedRoute)
+                if (after?.feature?.status === "open" && stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === expectedRoute)
                     return { outcome: "confirmed" };
                 await delay(80);
             }
