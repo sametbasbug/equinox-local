@@ -1882,6 +1882,8 @@ async function invokeAssistantTranscript(state, operation) {
         return;
     if (operation === "cancel-edit" && !state.editor)
         return;
+    if (operation === "abandon-edit" && (!state.editor || state.submitted || (state.text ?? state.editor.text) !== state.editor.text))
+        return;
     if (operation === "close" && !state.menu)
         return;
     const base = { tabId: state.tabId, route: state.route };
@@ -1938,7 +1940,7 @@ async function invokeAssistantTranscript(state, operation) {
     }
     else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor &&
         ((operation === "submit-edit" || operation === "recover" && state.submitted) && transcriptBoundId(receipt.deliveredMessageId) && receipt.deliveredMessageId !== state.messageId ||
-            (operation === "close" || operation === "cancel-edit" || operation === "recover" && !state.submitted))) {
+            (operation === "close" || operation === "cancel-edit" || operation === "abandon-edit" || operation === "recover" && !state.submitted))) {
         forgetAssistantTranscriptAction();
         if (state.copyAttempted)
             assistantNativeNotice = "Copy could not be verified. No action was repeated.";
@@ -1961,7 +1963,8 @@ async function invokeAssistantTranscript(state, operation) {
             state.submitted = false;
         if (operation === "copy")
             state.copyAttempted = false;
-        state.notice = "The message action was not accepted.";
+        const code = receipt.reason && /^(?:transcript|prompt|assistant|message|provider|copy|edit|more|fork|feedback|retry)-[a-z0-9-]{1,100}$/u.test(receipt.reason) ? receipt.reason : null;
+        state.notice = code ? localizeUiText("The message action was not accepted.") + " (" + code + ")" : "The message action was not accepted.";
     }
     else {
         state.uncertain = true;
@@ -2031,6 +2034,9 @@ function renderAssistantTranscriptPanel(host, state) {
         input.addEventListener("input", event => { if (event.isTrusted && !input.readOnly && assistantTranscriptAction === state) {
             state.text = input.value;
             send.disabled = !assistantTranscriptCanSubmit(state);
+            const abandon = panel.querySelector('[data-transcript-operation="abandon-edit"]');
+            if (abandon)
+                abandon.disabled = state.text !== state.editor?.text;
         } });
         panel.append(input);
         const explanation = document.createElement("p");
@@ -2040,6 +2046,8 @@ function renderAssistantTranscriptPanel(host, state) {
         const footer = document.createElement("div");
         footer.className = "assistant-native-transcript-footer";
         footer.append(button("Cancel", "cancel-edit", state.uncertain), send);
+        if (!state.uncertain && !state.submitted && (state.text ?? state.editor.text) === state.editor.text)
+            footer.append(button("Close tab without sending", "abandon-edit"));
         panel.append(footer);
     }
     else if (state.menu) {
@@ -4492,7 +4500,35 @@ function bindAssistantTabs() {
         if (pending || assistantNativeAction || assistantReconcileBusy || assistantMenuState?.busy || assistantSidebarRowMenu?.busy || assistantTranscriptAction?.busy)
             return;
         if (assistantTranscriptAction) {
-            if (action !== "close" || id !== assistantTranscriptAction.tabId || !assistantTranscriptAction.uncertain || !window.confirm(localizeUiText("Close this tab with an unverified message action?")))
+            const session = assistantTranscriptAction;
+            if (action !== "close" || id !== session.tabId)
+                return;
+            if (!session.uncertain) {
+                // Offer an explicit escape only for an untouched native edit. Main
+                // independently proves the exact provider editor still unchanged.
+                if (!session.editor || session.submitted || session.busy || !session.token || (session.text ?? session.editor.text) !== session.editor.text || !bridge?.assistantTranscriptActions ||
+                    !window.confirm(localizeUiText("Close this tab without sending the unchanged edit?")))
+                    return;
+                pending = true;
+                try {
+                    const receipt = await bridge.assistantTranscriptActions({ tabId: session.tabId, route: session.route, operation: "abandon-edit", token: session.token });
+                    if (receipt.outcome === "confirmed") {
+                        forgetAssistantTranscriptAction();
+                        render(await bridge.assistantTabs({ action: "list" }));
+                    }
+                    else if (assistantTranscriptAction === session) {
+                        const code = receipt.reason && /^edit-[a-z0-9-]{1,100}$/u.test(receipt.reason) ? receipt.reason : null;
+                        session.notice = code ? localizeUiText("The message action was not accepted.") + " (" + code + ")" : "The message action was not accepted.";
+                        renderAssistantPresentation();
+                    }
+                }
+                catch { /* No provider action is dispatched by this close preflight. */ }
+                finally {
+                    pending = false;
+                }
+                return;
+            }
+            if (!window.confirm(localizeUiText("Close this tab with an unverified message action?")))
                 return;
         }
         if (assistantSidebarRowMenu) {

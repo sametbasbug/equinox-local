@@ -1442,10 +1442,11 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
     if(!active||request.route!==active.route||request.token!==active.token)return refuse("transcript-token-invalid");
     if(active.phase==="uncertain"&&request.operation!=="recover")return refuse("transcript-recovery-required");
     if(request.operation==="begin-edit"&&(active.phase!=="menu"||active.role!=="user")||(request.operation==="open-more"||request.operation==="open-feedback")&&(active.phase!=="menu"||active.role!=="assistant")||request.operation==="open-fork"&&(active.phase!=="more"||active.role!=="assistant")||
-      (request.operation==="cancel-edit"||request.operation==="submit-edit")&&active.phase!=="editing"||request.operation==="close"&&active.phase==="editing"||request.operation==="copy"&&(active.phase!=="menu"||!tab.transcriptCopyDigest))
+      (request.operation==="cancel-edit"||request.operation==="submit-edit"||request.operation==="abandon-edit")&&active.phase!=="editing"||request.operation==="close"&&active.phase==="editing"||request.operation==="copy"&&(active.phase!=="menu"||!tab.transcriptCopyDigest))
       return refuse("transcript-operation-unavailable");
-    if(request.operation==="submit-edit"&&(tab.nativeDraftPresent||tab.working))return refuse("transcript-provider-busy");
+    if((request.operation==="submit-edit"||request.operation==="abandon-edit")&&(tab.nativeDraftPresent||tab.working))return refuse("transcript-provider-busy");
   }
+  let closeUnchangedWorkspace=false;
   assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return refuse("transcript-selection-changed");
@@ -1486,6 +1487,14 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
     if(tab.transcriptSession!==active||!active)return refuse("transcript-token-invalid");
     const token=request.token;
     const operation=request.operation;
+    if(operation==="abandon-edit"){
+      const proof=await adapter.checkAbandonEdit(token,compatible).catch(()=>refuse("edit-abandon-unverified"));
+      if(proof.outcome!=="confirmed"||!compatible()||tab.transcriptSession!==active)return refuse(proof.reason??"edit-abandon-unverified");
+      // The user explicitly chose to discard this unchanged native edit
+      // workspace. Destroy only this app-owned view after leaving the shared
+      // mutation lane. No provider-side Cancel, Send, delete or navigation.
+      closeUnchangedWorkspace=true;return {outcome:"confirmed"} as AssistantTranscriptReceipt;
+    }
     if(operation==="copy"){
       const digest=tab.transcriptCopyDigest;
       if(!digest||!compatible())return refuse("copy-text-unavailable");
@@ -1531,7 +1540,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
     }
     return result;
   },refuse("composer_busy"));}
-  finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
+  finally{if(assistantHumanActionId===id)assistantHumanActionId=null;if(closeUnchangedWorkspace){if(assistantTabs.get(id)!==tab||tab.transcriptSession!==active||!compatible())return refuse("edit-abandon-selection-changed");removeAssistantTab(id);if(assistantTabs.has(id))return refuse("edit-abandon-close-unverified");}}
 });
 // Explicit local attachment actions only. No renderer path, provider
 // document identity, file bytes or arbitrary debugger operation is accepted.

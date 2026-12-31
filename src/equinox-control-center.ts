@@ -58,7 +58,7 @@ type AssistantTranscriptTarget={route:string;messageId:string;role:"user"|"assis
 type AssistantTranscriptMeta=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"editing"|"uncertain"};
 type AssistantTranscriptMenu={token:string;title:string;kind?:"message"|"response"|"more"|"feedback"|"fork";items:Array<{id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"unavailable"|"information";disabled:boolean}>};
 type AssistantTranscriptEditor={token:string;text:string;maxLength:number;canSubmit:boolean};
-type AssistantTranscriptRequest={tabId:string;route:string}&({operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}|{operation:"begin-edit"|"open-more"|"open-feedback"|"open-fork"|"copy"|"cancel-edit"|"close"|"recover";token:string}|{operation:"submit-edit";token:string;text:string});
+type AssistantTranscriptRequest={tabId:string;route:string}&({operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}|{operation:"begin-edit"|"open-more"|"open-feedback"|"open-fork"|"copy"|"cancel-edit"|"abandon-edit"|"close"|"recover";token:string}|{operation:"submit-edit";token:string;text:string});
 type AssistantTranscriptReceipt=AssistantProviderReceipt&{menu?:AssistantTranscriptMenu;editor?:AssistantTranscriptEditor;deliveredMessageId?:string;copied?:boolean};
 type AssistantSidebarProjectRequest={tabId:string;route:string;token:string;id:string;operation:"expand"|"collapse"|"open"|"select"};
 type AssistantProviderSnapshot = {
@@ -1555,6 +1555,7 @@ async function invokeAssistantTranscript(state:AssistantTranscriptState,operatio
   if(operation==="copy"&&(!rootMenu||state.copyAttempted||!state.menu?.items.some(row=>row.kind==="copy"&&!row.disabled)))return;
   if(operation==="submit-edit"&&!assistantTranscriptCanSubmit(state))return;
   if(operation==="cancel-edit"&&!state.editor)return;
+  if(operation==="abandon-edit"&&(!state.editor||state.submitted||(state.text??state.editor.text)!==state.editor.text))return;
   if(operation==="close"&&!state.menu)return;
   const base={tabId:state.tabId,route:state.route};
   const request:AssistantTranscriptRequest=operation==="menu"?{...base,operation,messageId:state.messageId,role:state.role,...(state.turnId?{turnId:state.turnId}:{})}:
@@ -1578,7 +1579,7 @@ async function invokeAssistantTranscript(state:AssistantTranscriptState,operatio
     forgetAssistantTranscriptAction();assistantNativeNotice="Message copied.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="confirmed"&&!receipt.menu&&!receipt.editor&&
     ((operation==="submit-edit"||operation==="recover"&&state.submitted)&&transcriptBoundId(receipt.deliveredMessageId)&&receipt.deliveredMessageId!==state.messageId||
-    (operation==="close"||operation==="cancel-edit"||operation==="recover"&&!state.submitted))){
+    (operation==="close"||operation==="cancel-edit"||operation==="abandon-edit"||operation==="recover"&&!state.submitted))){
     forgetAssistantTranscriptAction();if(state.copyAttempted)assistantNativeNotice="Copy could not be verified. No action was repeated.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="refused"&&receipt.reason!=="transcript-selection-changed"&&!receipt.menu&&!receipt.editor&&operation==="menu"){
     forgetAssistantTranscriptAction();
@@ -1590,7 +1591,8 @@ async function invokeAssistantTranscript(state:AssistantTranscriptState,operatio
   }else if(receipt?.outcome==="refused"&&receipt.reason!=="transcript-selection-changed"&&!receipt.menu&&!receipt.editor&&operation!=="recover"){
     if(operation==="submit-edit")state.submitted=false;
     if(operation==="copy")state.copyAttempted=false;
-    state.notice="The message action was not accepted.";
+    const code=receipt.reason&&/^(?:transcript|prompt|assistant|message|provider|copy|edit|more|fork|feedback|retry)-[a-z0-9-]{1,100}$/u.test(receipt.reason)?receipt.reason:null;
+    state.notice=code?localizeUiText("The message action was not accepted.")+" ("+code+")":"The message action was not accepted.";
   }else{
     state.uncertain=true;state.needsMeta=true;state.notice="The message action could not be verified. Your edit is preserved and no action was repeated.";
   }
@@ -1621,10 +1623,12 @@ function renderAssistantTranscriptPanel(host:HTMLElement,state:AssistantTranscri
   if(state.editor){
     const input=document.createElement("textarea");input.value=state.text??state.editor.text;input.maxLength=state.editor.maxLength;input.setAttribute("aria-label",localizeUiText("Edited message"));input.readOnly=state.busy||state.uncertain||!!state.submitted;
     const send=button("Send edited message","submit-edit",!assistantTranscriptCanSubmit(state),true);
-    input.addEventListener("input",event=>{if(event.isTrusted&&!input.readOnly&&assistantTranscriptAction===state){state.text=input.value;send.disabled=!assistantTranscriptCanSubmit(state);}});
+    input.addEventListener("input",event=>{if(event.isTrusted&&!input.readOnly&&assistantTranscriptAction===state){state.text=input.value;send.disabled=!assistantTranscriptCanSubmit(state);const abandon=panel.querySelector<HTMLButtonElement>('[data-transcript-operation="abandon-edit"]');if(abandon)abandon.disabled=state.text!==state.editor?.text;}});
     panel.append(input);
     const explanation=document.createElement("p");explanation.className="assistant-native-inline-note";explanation.textContent=localizeUiText("Sending an edited message may change the conversation from this point.");panel.append(explanation);
-    const footer=document.createElement("div");footer.className="assistant-native-transcript-footer";footer.append(button("Cancel","cancel-edit",state.uncertain),send);panel.append(footer);
+    const footer=document.createElement("div");footer.className="assistant-native-transcript-footer";footer.append(button("Cancel","cancel-edit",state.uncertain),send);
+    if(!state.uncertain&&!state.submitted&&(state.text??state.editor.text)===state.editor.text)footer.append(button("Close tab without sending","abandon-edit"));
+    panel.append(footer);
   }else if(state.menu){
     if(state.submitted&&state.text!==undefined){const preserved=document.createElement("textarea");preserved.readOnly=true;preserved.value=state.text;preserved.setAttribute("aria-label",localizeUiText("Edited message"));panel.append(preserved);}
     for(const item of state.menu.items){
@@ -3210,7 +3214,27 @@ function bindAssistantTabs(){
   async function action(action:"new"|"select"|"close",id?:string){
     if(pending||assistantNativeAction||assistantReconcileBusy||assistantMenuState?.busy||assistantSidebarRowMenu?.busy||assistantTranscriptAction?.busy)return;
     if(assistantTranscriptAction){
-      if(action!=="close"||id!==assistantTranscriptAction.tabId||!assistantTranscriptAction.uncertain||!window.confirm(localizeUiText("Close this tab with an unverified message action?")))return;
+      const session=assistantTranscriptAction;
+      if(action!=="close"||id!==session.tabId)return;
+      if(!session.uncertain){
+        // Offer an explicit escape only for an untouched native edit. Main
+        // independently proves the exact provider editor still unchanged.
+        if(!session.editor||session.submitted||session.busy||!session.token||(session.text??session.editor.text)!==session.editor.text||!bridge?.assistantTranscriptActions||
+          !window.confirm(localizeUiText("Close this tab without sending the unchanged edit?")))return;
+        pending=true;
+        try{
+          const receipt=await bridge.assistantTranscriptActions({tabId:session.tabId,route:session.route,operation:"abandon-edit",token:session.token});
+          if(receipt.outcome==="confirmed"){forgetAssistantTranscriptAction();render(await bridge.assistantTabs({action:"list"}));}
+          else if(assistantTranscriptAction===session){
+            const code=receipt.reason&&/^edit-[a-z0-9-]{1,100}$/u.test(receipt.reason)?receipt.reason:null;
+            session.notice=code?localizeUiText("The message action was not accepted.")+" ("+code+")":"The message action was not accepted.";
+            renderAssistantPresentation();
+          }
+        }catch{/* No provider action is dispatched by this close preflight. */}
+        finally{pending=false;}
+        return;
+      }
+      if(!window.confirm(localizeUiText("Close this tab with an unverified message action?")))return;
     }
     if(assistantSidebarRowMenu){
       if(action==="close"&&id===assistantSidebarRowMenu.tabId&&assistantSidebarRowMenu.uncertain){if(!window.confirm(localizeUiText("Close this tab with an unverified conversation action?")))return;forgetSidebarRowMenu(false);}
