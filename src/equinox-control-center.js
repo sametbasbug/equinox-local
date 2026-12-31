@@ -2156,6 +2156,95 @@ function reconcileAssistantHistory(result) {
         assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: "Additional conversations could not be verified. No request was repeated." };
     }
 }
+let assistantWorkspaceDialog = null;
+function verifiedWorkspaceCatalogue(value, kind) {
+    const text = (v, max) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/u.test(v);
+    return value && value.kind === kind && text(value.title, 100) && typeof value.partial === "boolean" && Array.isArray(value.items) && value.items.length <= 100 && value.items.every(item => item && text(item.title, 200) && (item.detail === undefined || text(item.detail, 500)) && (item.status === undefined || text(item.status, 100))) ? value : null;
+}
+function canReadAssistantWorkspace(kind) {
+    const current = assistantPresentationSnapshot, snapshot = current?.snapshot;
+    return !!window.equinoxShell?.assistantWorkspace && !!current && current.tabId === assistantSelectedTab && assistantReadySnapshot(snapshot) && !!snapshot?.route && !!snapshot.token &&
+        !snapshot.working && verifiedAssistantWorkspace(snapshot.sidebar?.workspace).some(item => item.id === kind) && assistantPresentationEligible() &&
+        !assistantNativeAction && !assistantMenuState && !assistantProviderOpen && !assistantReconcileBusy && !assistantUncertain.has(current.tabId) && !assistantExternalDraftTabs.has(current.tabId) &&
+        !attachmentBlocksTab(current.tabId) && !projectOperationBlocked(current.tabId) && !assistantAuxiliaryBlocksTab(current.tabId);
+}
+async function openAssistantWorkspace(kind, anchor) {
+    if (!canReadAssistantWorkspace(kind) || assistantWorkspaceDialog)
+        return;
+    const current = assistantPresentationSnapshot, snapshot = current.snapshot, bridge = window.equinoxShell;
+    const dialog = document.createElement("dialog");
+    dialog.className = "assistant-workspace-catalogue";
+    dialog.setAttribute("aria-labelledby", "assistant-workspace-catalogue-title");
+    const header = document.createElement("header"), title = document.createElement("h2"), close = document.createElement("button");
+    title.id = "assistant-workspace-catalogue-title";
+    title.textContent = localizeUiText(kind === "scheduled" ? "Scheduled" : "Plugins");
+    close.type = "button";
+    close.className = "assistant-native-icon";
+    close.textContent = "×";
+    close.setAttribute("aria-label", localizeUiText("Close"));
+    header.append(title, close);
+    const note = document.createElement("p");
+    note.className = "assistant-workspace-catalogue-note";
+    note.setAttribute("role", "status");
+    note.textContent = localizeUiText("Reading provider catalogue…");
+    const body = document.createElement("div");
+    body.className = "assistant-workspace-catalogue-list";
+    dialog.append(header, note, body);
+    document.body.append(dialog);
+    close.addEventListener("click", event => { if (event.isTrusted)
+        dialog.close(); });
+    dialog.addEventListener("close", () => { if (assistantWorkspaceDialog?.dialog === dialog)
+        assistantWorkspaceDialog = null; dialog.replaceChildren(); dialog.remove(); if (anchor.isConnected)
+        anchor.focus(); });
+    try {
+        dialog.showModal();
+        assistantWorkspaceDialog = { dialog, tabId: current.tabId, route: snapshot.route };
+    }
+    catch {
+        dialog.remove();
+        return;
+    }
+    let receipt = null;
+    try {
+        receipt = await bridge.assistantWorkspace({ tabId: current.tabId, route: snapshot.route, token: snapshot.token, kind });
+    }
+    catch { }
+    if (!dialog.open || !dialog.isConnected)
+        return;
+    const latest = assistantPresentationSnapshot;
+    if (latest?.tabId !== current.tabId || latest.snapshot.route !== snapshot.route) {
+        dialog.close();
+        return;
+    }
+    const catalogue = receipt?.outcome === "confirmed" ? verifiedWorkspaceCatalogue(receipt.catalogue, kind) : null;
+    if (!catalogue) {
+        note.textContent = localizeUiText("The provider catalogue could not be verified. No changes were made.");
+        return;
+    }
+    title.textContent = catalogue.title;
+    note.textContent = localizeUiText(catalogue.partial ? "Only verified visible entries are shown. Changes are unavailable in Assistant." : "Read-only provider catalogue. Changes are unavailable in Assistant.");
+    if (!catalogue.items.length) {
+        const empty = document.createElement("p");
+        empty.textContent = localizeUiText(catalogue.partial ? "No entries could be verified." : "No entries in the observed catalogue.");
+        body.append(empty);
+    }
+    for (const item of catalogue.items) {
+        const row = document.createElement("article"), label = document.createElement("strong");
+        label.textContent = item.title;
+        row.append(label);
+        if (item.detail) {
+            const detail = document.createElement("span");
+            detail.textContent = item.detail;
+            row.append(detail);
+        }
+        if (item.status) {
+            const status = document.createElement("small");
+            status.textContent = item.status;
+            row.append(status);
+        }
+        body.append(row);
+    }
+}
 const assistantWorkspaceKinds = {
     scheduled: "navigation", space: "navigation", plugins: "navigation", images: "navigation", more: "menu", temporary: "toggle",
     "new-project": "create", "new-space": "menu", "mode-chat": "mode", "mode-work": "mode"
@@ -2223,23 +2312,30 @@ function renderAssistantSidebar(snapshot) {
             row.className = "assistant-native-workspace-entry";
             const label = document.createElement("span"), status = document.createElement("small");
             row.append(assistantIcon(assistantWorkspaceIcons[item.id]), label, status);
-            row.addEventListener("click", event => { if (event.isTrusted && row.dataset.workspaceId === "new-project" && !row.disabled)
-                void openAssistantProjectCreate(row); });
+            row.addEventListener("click", event => { if (!event.isTrusted || row.disabled)
+                return; if (row.dataset.workspaceId === "new-project")
+                void openAssistantProjectCreate(row);
+            else if (row.dataset.workspaceId === "scheduled")
+                void openAssistantWorkspace("scheduled", row); });
         }
         row.classList.toggle("is-project-create", inProject);
         row.dataset.workspaceId = item.id;
         row.querySelector("span").textContent = localizeUiText(item.label);
-        const supported = item.id === "new-project" && snapshot?.sidebar?.projectCreateAvailable === true && !!window.equinoxShell?.assistantProjectCreate;
+        const scheduled = item.id === "scheduled" && !!window.equinoxShell?.assistantWorkspace;
+        const supported = scheduled || item.id === "new-project" && snapshot?.sidebar?.projectCreateAvailable === true && !!window.equinoxShell?.assistantProjectCreate;
         const status = row.querySelector("small");
         status.hidden = supported;
         status.textContent = localizeUiText("Unavailable");
-        const createReady = supported && canOpenAssistantProjectCreate();
+        const createReady = scheduled ? canReadAssistantWorkspace("scheduled") : supported && canOpenAssistantProjectCreate();
         row.title = localizeUiText(item.label) + (supported ? (createReady ? "" : " · " + localizeUiText(hasAssistantTabDraft(assistantSelectedTab ?? "") ? "Finish your draft before creating a project." : "Finish the active Assistant interaction first.")) : " · " + localizeUiText("Unavailable in Assistant"));
         row.setAttribute("aria-label", row.title);
         row.disabled = !createReady;
         if (supported) {
             row.setAttribute("aria-haspopup", "dialog");
-            row.setAttribute("aria-expanded", String(assistantSidebarRowMenu?.projectCreate === true));
+            if (scheduled)
+                row.removeAttribute("aria-expanded");
+            else
+                row.setAttribute("aria-expanded", String(assistantSidebarRowMenu?.projectCreate === true));
         }
         else {
             row.removeAttribute("aria-haspopup");
@@ -3705,6 +3801,8 @@ function renderAssistantPresentation() {
     if (!$("assistant-presentation"))
         return;
     const value = assistantPresentationSnapshot, snapshot = value?.snapshot;
+    if (assistantWorkspaceDialog && (assistantWorkspaceDialog.tabId !== assistantSelectedTab || snapshot?.reason === "sign-in" || snapshot?.route && snapshot.route !== assistantWorkspaceDialog.route))
+        assistantWorkspaceDialog.dialog.close();
     const display = assistantDisplaySnapshot?.tabId === assistantSelectedTab ? assistantDisplaySnapshot.snapshot : assistantDisplayableSnapshot(snapshot) ? snapshot : undefined;
     const uncertain = assistantSelectedTab ? assistantUncertain.get(assistantSelectedTab) : undefined;
     const ready = assistantReadySnapshot(snapshot), attachmentLocked = attachmentBlocksTab(assistantSelectedTab);
@@ -5955,6 +6053,7 @@ function switchSection(section, { remember = false } = {}) {
     }
     state.activeSection = section;
     if (section !== "chat") {
+        assistantWorkspaceDialog?.dialog.close();
         closeBrainReview();
         closeAssistantDraftPanel();
         closeAssistantTaskPanel();
