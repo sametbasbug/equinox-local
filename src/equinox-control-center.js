@@ -623,6 +623,54 @@ function renderAssistantMenuDiagnostic(id, code) {
     status.textContent = code ? localizeUiText("Menu diagnostic") + ": " + code : "";
 }
 let assistantMenuState = null;
+let assistantSendKeyPreference = null;
+const assistantSendKeyField = "Send message";
+function assistantSendKeyMode(value) {
+    if (value === "Enter")
+        return "enter";
+    if (value === "⌘ + Enter for multiline prompts" || value === "Ctrl + Enter for multiline prompts")
+        return "multiline";
+    if (value === "⌘ + Enter always" || value === "Ctrl + Enter always")
+        return "modified";
+    return null;
+}
+function observedAssistantSendKey(menu) {
+    if (menu.title !== "General" && menu.title !== "Genel" && menu.title !== assistantSendKeyField)
+        return null;
+    if (menu.title === assistantSendKeyField) {
+        const rows = menu.items.filter(row => /^option:\d+$/u.test(row.id) && row.selected === true && row.kind === "choice");
+        return { mode: rows.length === 1 ? assistantSendKeyMode(rows[0].label) : null };
+    }
+    const rows = menu.items.filter(row => /^control:\d+$/u.test(row.id) && row.label === assistantSendKeyField && row.kind === "submenu");
+    return { mode: rows.length === 1 ? assistantSendKeyMode(rows[0].detail) : null };
+}
+function currentAssistantSendKeyMode() {
+    const preference = assistantSendKeyPreference, current = assistantPresentationSnapshot ?? assistantDisplaySnapshot;
+    if (!preference || !current || current.snapshot.reason === "sign-in")
+        return "modified";
+    // A display name is not an account identifier. Only the original
+    // provider tab may reuse this session-only preference.
+    return preference.tabId === current.tabId ? preference.mode : "modified";
+}
+function assistantMacShortcut() { return /Mac/i.test(navigator.platform); }
+function assistantKeySends(event, mode, text, mac) {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229 || event.altKey)
+        return false;
+    const modified = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    const plain = !event.metaKey && !event.ctrlKey;
+    if (mode === "enter")
+        return plain;
+    if (mode === "multiline")
+        return modified || plain && !/[\r\n]/u.test(text);
+    return modified;
+}
+function renderAssistantSendShortcut(input) {
+    const shortcut = document.querySelector(".assistant-native-shortcut");
+    const mode = currentAssistantSendKeyMode();
+    const modifier = assistantMacShortcut() ? "⌘ + Enter to send" : "Ctrl + Enter to send";
+    shortcut.textContent = localizeUiText(mode === "enter" || mode === "multiline" && !/[\r\n]/u.test(input.value) ? "Enter to send" : modifier);
+    shortcut.hidden = !input.value.trim();
+}
 let assistantAccountInertOwned = false;
 let assistantDraftPanelOpen = false;
 let assistantRequiredReview = null;
@@ -1333,7 +1381,7 @@ function renderAssistantPresentation() {
         button.setAttribute("aria-controls", kind === "account" ? "assistant-native-menu" : "assistant-native-menu-items");
         button.setAttribute("aria-expanded", String(assistantMenuState?.kind === kind));
     }
-    document.querySelector(".assistant-native-shortcut").hidden = !input.value.trim();
+    renderAssistantSendShortcut(input);
     const placeholder = localizeUiText("Message {name}…").replace("{name}", assistantAgentIdentity.name);
     input.placeholder = placeholder;
     if (assistantSelectedTab && assistantPresentationActive)
@@ -1566,6 +1614,8 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, que
             return false;
         menu.query = query;
     }
+    if (menu.kind === "account" && operation === "select" && menu.menu?.title === assistantSendKeyField && typeof id === "string" && /^option:\d+$/u.test(id))
+        assistantSendKeyPreference = null;
     menu.busy = true;
     menu.notice = "";
     delete menu.reasonCode;
@@ -1594,6 +1644,12 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, que
         result.menu.items.every(item => typeof item.id === "string" && typeof item.label === "string") ? result.menu : null;
     const confirmed = result.outcome === "confirmed" && !!fresh;
     if (confirmed) {
+        if (menu.kind === "account") {
+            const observed = observedAssistantSendKey(fresh);
+            if (observed) {
+                assistantSendKeyPreference = observed.mode ? { mode: observed.mode, tabId: menu.tabId } : null;
+            }
+        }
         menu.menu = fresh;
         delete menu.failed;
         delete menu.reasonCode;
@@ -1717,6 +1773,7 @@ function invalidateAssistantPresentation(keepDisplay = false) {
     scheduleAssistantPresentation(0);
 }
 function acceptAssistantPresentation(result, readinessOnly = false) {
+    const before = assistantPresentationSnapshot ?? assistantDisplaySnapshot;
     assistantPresentationSnapshot = result;
     const snap = result.snapshot, code = snap.eligibilityReason;
     if (snap.reason === "provider-draft" || code === "provider-draft-text" || code === "provider-attachment")
@@ -1732,7 +1789,12 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
         setAssistantDraftKey(assistantDraftKey(result.tabId, result.snapshot.route));
     if (snap.reason === "sign-in") {
         assistantDisplaySnapshot = null;
+        assistantSendKeyPreference = null;
     }
+    const providerIdentity = snap.userName ?? snap.user?.name ?? null;
+    const previousIdentity = before?.tabId === result.tabId ? (before.snapshot.userName ?? before.snapshot.user?.name ?? null) : null;
+    if (previousIdentity && providerIdentity && previousIdentity !== providerIdentity)
+        assistantSendKeyPreference = null;
     const recovery = assistantMenuRecoveryTargets.get(result.tabId);
     if (recovery && ((snap.route !== null && snap.route !== recovery.route) || assistantReadySnapshot(snap))) {
         assistantMenuRecoveryTargets.delete(result.tabId);
@@ -1764,6 +1826,8 @@ function observeAssistantTabSelection(value) {
         $("assistant-native-input").value = "";
     }
     const wanted = new Set(value.tabs.map(tab => tab.id));
+    if (assistantSendKeyPreference && !wanted.has(assistantSendKeyPreference.tabId))
+        assistantSendKeyPreference = null;
     for (const key of assistantDrafts.keys()) {
         const [tabId] = JSON.parse(key);
         if (!wanted.has(tabId))
@@ -1947,6 +2011,7 @@ function disposeAssistantPresentation() {
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
     void window.equinoxShell?.assistantPresentation?.(false).catch(() => { });
+    assistantSendKeyPreference = null;
     assistantDrafts.clear();
     assistantUncertain.clear();
     assistantExternalDraftTabs.clear();
@@ -2121,13 +2186,13 @@ function bindAssistantPresentation() {
         $("assistant-native-notice").hidden = !unownedTool;
         if (unownedTool)
             setText("assistant-native-notice", "Confirm the selected tool in Files and tools before sending.");
-        document.querySelector(".assistant-native-shortcut").hidden = !input.value.trim();
+        renderAssistantSendShortcut(input);
         renderAssistantSidebar(assistantDisplaySnapshot?.snapshot ?? snap);
     });
     input.addEventListener("keydown", event => {
-        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        if (assistantKeySends(event, currentAssistantSendKeyMode(), input.value, assistantMacShortcut())) {
             event.preventDefault();
-            if (!$("assistant-native-send").disabled && !$("assistant-native-send").hidden)
+            if (!event.repeat && !$("assistant-native-send").disabled && !$("assistant-native-send").hidden)
                 void actAssistantPresentation("send");
         }
     });
@@ -2139,6 +2204,7 @@ function bindAssistantPresentation() {
         const value = assistantPresentationSnapshot, bridge = window.equinoxShell;
         if (assistantSignInBusy || !bridge?.assistantSignIn || value?.snapshot.reason !== "sign-in" || value.tabId !== assistantSelectedTab)
             return;
+        assistantSendKeyPreference = null;
         assistantSignInBusy = true;
         renderAssistantPresentation();
         try {
