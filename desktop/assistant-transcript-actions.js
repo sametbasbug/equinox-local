@@ -290,7 +290,7 @@ function transcriptOperation(input) {
                     id = "read-aloud";
                 else if (equal(node, ["Paylaş", "Share"]))
                     id = "share";
-                else if (equal(node, ["Diğer işlemler", "Other actions", "More actions"]) && node.getAttribute("aria-haspopup") === "menu" && node.getAttribute("aria-expanded") === "false" && moreAnchor(node)) {
+                else if (equal(node, ["Diğer işlemler", "Other actions", "More actions"]) && node.getAttribute("aria-haspopup") === "menu" && node.getAttribute("aria-expanded") === "false" && node.getAttribute("data-state") === "closed" && !node.hasAttribute("aria-controls") && moreAnchor(node)) {
                     id = "more";
                     kind = "more";
                 }
@@ -336,7 +336,7 @@ function transcriptOperation(input) {
             return refuse("message-control-changed");
         const button = old[0].button;
         if (kind === "more") {
-            if (!moreAnchor(button))
+            if (!moreAnchor(button) || button.getAttribute("data-state") !== "closed" || button.getAttribute("aria-expanded") !== "false" || button.hasAttribute("aria-controls"))
                 return refuse("more-trigger-unverified");
             state.more = button;
             state.moreId = button.id;
@@ -356,8 +356,12 @@ function transcriptOperation(input) {
         if (!routeLive())
             return refuse("transcript-route-changed");
         state.phase = kind === "edit" ? "editing" : "more";
-        // Edit opens its own local draft; More opens a menu.
-        button.click();
+        // Verified Radix triggers open on pointerdown, not click. Dispatch once
+        // on the admitted physical control only; no fallback/retry event.
+        if (kind === "more")
+            button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 1, pointerType: "mouse", isPrimary: true }));
+        else
+            button.click();
         return { status: "dispatched" };
     };
     if (input.operation === "edit" || input.operation === "more")
@@ -443,10 +447,10 @@ function transcriptOperation(input) {
     }
     const ownedMore = () => {
         const trigger = state.more;
-        if (!trigger || !moreAnchor(trigger) || state.moreId !== trigger.id || state.moreLabel !== label(trigger) || trigger.getAttribute("aria-expanded") !== "true" || trigger.getAttribute("data-state") !== null && trigger.getAttribute("data-state") !== "open")
+        if (!trigger || !moreAnchor(trigger) || state.moreId !== trigger.id || state.moreLabel !== label(trigger) || trigger.getAttribute("aria-expanded") !== "true" || trigger.getAttribute("data-state") !== "open")
             return null;
         const p = popups(), linked = trigger.getAttribute("aria-controls"), popup = uniqueId(linked);
-        if (!p || p.length !== 1 || !popup || p[0] !== popup || popup.getAttribute("role") !== "menu" || popup.getAttribute("aria-labelledby") !== trigger.id || state.popup && state.popup !== popup || state.popupId && state.popupId !== linked)
+        if (!p || p.length !== 1 || !popup || p[0] !== popup || !popup.matches('[role="menu"][data-radix-menu-content][data-state="open"]') || popup.getAttribute("aria-labelledby") !== trigger.id || state.popup && state.popup !== popup || state.popupId && state.popupId !== linked)
             return null;
         return popup;
     };
@@ -476,15 +480,16 @@ function transcriptOperation(input) {
             return terminal("read-close");
         if (state.phase !== "more" || !state.more || !state.popup || ownedMore() !== state.popup || !routeLive())
             return refuse("more-close-unverified");
-        // Only the exact menu anchor is allowed to dismiss this owned popup.
+        // Dismiss the exact linked Radix popup by its ordinary Escape event.
+        // Never click the trigger again, send a global Escape or replay.
         state.phase = "closing";
-        state.more.click();
+        state.popup.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
         return { status: "dispatched" };
     }
     if (input.operation === "read-close") {
         if (state.phase !== "closing")
             return refuse("more-close-not-owned");
-        if (!state.more || !moreAnchor(state.more) || state.more.id !== state.moreId || label(state.more) !== state.moreLabel || state.more.getAttribute("aria-expanded") !== "false" || state.popup && visible(state.popup) || popups()?.length !== 0)
+        if (!state.more || !moreAnchor(state.more) || state.more.id !== state.moreId || label(state.more) !== state.moreLabel || state.more.getAttribute("aria-expanded") !== "false" || state.more.getAttribute("data-state") !== "closed" || state.more.hasAttribute("aria-controls") || state.popup && visible(state.popup) || popups()?.length !== 0)
             return waiting("more-still-open");
         return terminal("read-close");
     }

@@ -232,7 +232,7 @@ function transcriptOperation(input:Input):Result {
         else if(equal(node,["Geri bildirim","Feedback"])&&node.getAttribute("aria-haspopup")==="menu")id="feedback";
         else if(equal(node,["Sesli oku","Read aloud"]))id="read-aloud";
         else if(equal(node,["Paylaş","Share"]))id="share";
-        else if(equal(node,["Diğer işlemler","Other actions","More actions"])&&node.getAttribute("aria-haspopup")==="menu"&&node.getAttribute("aria-expanded")==="false"&&moreAnchor(node)){id="more";kind="more";}
+        else if(equal(node,["Diğer işlemler","Other actions","More actions"])&&node.getAttribute("aria-haspopup")==="menu"&&node.getAttribute("aria-expanded")==="false"&&node.getAttribute("data-state")==="closed"&&!node.hasAttribute("aria-controls")&&moreAnchor(node)){id="more";kind="more";}
       }
       if(id)rows.push({item:{id,label:label(node),kind,disabled:kind==="unavailable"},button:node});
     }
@@ -261,7 +261,7 @@ function transcriptOperation(input:Input):Result {
     const old=state.rows.filter(r=>r.item.kind===kind),fresh=controls()?.filter(r=>r.item.kind===kind);
     if(old.length!==1||fresh?.length!==1||old[0]!.button!==fresh[0]!.button||old[0]!.item.label!==fresh[0]!.item.label)return refuse("message-control-changed");
     const button=old[0]!.button;
-    if(kind==="more"){if(!moreAnchor(button))return refuse("more-trigger-unverified");state.more=button;state.moreId=button.id;state.moreLabel=label(button);}
+    if(kind==="more"){if(!moreAnchor(button)||button.getAttribute("data-state")!=="closed"||button.getAttribute("aria-expanded")!=="false"||button.hasAttribute("aria-controls"))return refuse("more-trigger-unverified");state.more=button;state.moreId=button.id;state.moreLabel=label(button);}
     else {
       if(!noPending())return refuse("edit-provider-busy");
       const pairs=promptUnits(),position=pairs?.findIndex(pair=>pair.node===root)??-1;
@@ -270,8 +270,10 @@ function transcriptOperation(input:Input):Result {
     }
     if(!routeLive())return refuse("transcript-route-changed");
     state.phase=kind==="edit"?"editing":"more";
-    // Edit opens its own local draft; More opens a menu.
-    button.click();
+    // Verified Radix triggers open on pointerdown, not click. Dispatch once
+    // on the admitted physical control only; no fallback/retry event.
+    if(kind==="more")button.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,button:0,pointerId:1,pointerType:"mouse",isPrimary:true}));
+    else button.click();
     return {status:"dispatched"};
   };
   if(input.operation==="edit"||input.operation==="more")return dispatch(input.operation);
@@ -325,9 +327,9 @@ function transcriptOperation(input:Input):Result {
   }
   const ownedMore=():Element|null=>{
     const trigger=state.more;
-    if(!trigger||!moreAnchor(trigger)||state.moreId!==trigger.id||state.moreLabel!==label(trigger)||trigger.getAttribute("aria-expanded")!=="true"||trigger.getAttribute("data-state")!==null&&trigger.getAttribute("data-state")!=="open")return null;
+    if(!trigger||!moreAnchor(trigger)||state.moreId!==trigger.id||state.moreLabel!==label(trigger)||trigger.getAttribute("aria-expanded")!=="true"||trigger.getAttribute("data-state")!=="open")return null;
     const p=popups(),linked=trigger.getAttribute("aria-controls"),popup=uniqueId(linked);
-    if(!p||p.length!==1||!popup||p[0]!==popup||popup.getAttribute("role")!=="menu"||popup.getAttribute("aria-labelledby")!==trigger.id||state.popup&&state.popup!==popup||state.popupId&&state.popupId!==linked)return null;
+    if(!p||p.length!==1||!popup||p[0]!==popup||!popup.matches('[role="menu"][data-radix-menu-content][data-state="open"]')||popup.getAttribute("aria-labelledby")!==trigger.id||state.popup&&state.popup!==popup||state.popupId&&state.popupId!==linked)return null;
     return popup;
   };
   if(input.operation==="read-more"){
@@ -347,13 +349,14 @@ function transcriptOperation(input:Input):Result {
   if(input.operation==="close"){
     if(state.phase==="menu")return terminal("read-close");
     if(state.phase!=="more"||!state.more||!state.popup||ownedMore()!==state.popup||!routeLive())return refuse("more-close-unverified");
-    // Only the exact menu anchor is allowed to dismiss this owned popup.
-    state.phase="closing";state.more.click();
+    // Dismiss the exact linked Radix popup by its ordinary Escape event.
+    // Never click the trigger again, send a global Escape or replay.
+    state.phase="closing";state.popup.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true,cancelable:true}));
     return {status:"dispatched"};
   }
   if(input.operation==="read-close"){
     if(state.phase!=="closing")return refuse("more-close-not-owned");
-    if(!state.more||!moreAnchor(state.more)||state.more.id!==state.moreId||label(state.more)!==state.moreLabel||state.more.getAttribute("aria-expanded")!=="false"||state.popup&&visible(state.popup)||popups()?.length!==0)return waiting("more-still-open");
+    if(!state.more||!moreAnchor(state.more)||state.more.id!==state.moreId||label(state.more)!==state.moreLabel||state.more.getAttribute("aria-expanded")!=="false"||state.more.getAttribute("data-state")!=="closed"||state.more.hasAttribute("aria-controls")||state.popup&&visible(state.popup)||popups()?.length!==0)return waiting("more-still-open");
     return terminal("read-close");
   }
   return refuse("transcript-operation-unsupported");
