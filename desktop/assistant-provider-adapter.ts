@@ -887,8 +887,19 @@ function providerOperation(input:ProbeInput):ProbeResult {
           sections.some(section=>section.group.kind===kind)){partial=true;continue;}
         const group:AssistantSidebarGroup={id:kind,kind,label:name,items:[],expanded:button.getAttribute("aria-expanded")==="true"};
         groups.push(group);sections.push({content,heading,group});
+        const exactLabelledBy=(node:Element)=>{
+          if(!node.hasAttribute("aria-labelledby"))return true;
+          const ids=(node.getAttribute("aria-labelledby")??"").trim().split(/\s+/u).filter(Boolean);
+          if(!ids.length||new Set(ids).size!==ids.length)return false;
+          const labels=ids.map(id=>{
+            const nodes=document.querySelectorAll('#'+CSS.escape(id));
+            return nodes.length===1&&visible(nodes[0]!)?clean(textOf(nodes[0]!),100):"";
+          });
+          return labels.every(Boolean)&&labels.join(" ")===name;
+        };
         if(headings.filter(candidate=>category(clean(textOf(candidate),100))===kind).length===1&&clean(textOf(button),100)===name&&
-          [button.getAttribute("aria-label"),button.getAttribute("title")].filter(value=>Boolean(value?.trim())).every(value=>clean(value!,100)===name))
+          [button.getAttribute("aria-label"),button.getAttribute("title")].filter(value=>Boolean(value?.trim())).every(value=>clean(value!,100)===name)&&
+          exactLabelledBy(button)&&exactLabelledBy(heading)&&exactLabelledBy(content))
           groupOwners.set("group:"+kind,{heading,content,button,item:group});
         else group.actionable=false;
       }
@@ -966,6 +977,17 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return first.compareDocumentPosition(second)&Node.DOCUMENT_POSITION_FOLLOWING?-1:first===second?0:1;
     });
     const project=[...projectOwners.values()].find(owner=>owner.item.active);
+    // The project catalogue currently needs one visible admitted sidebar
+    // owner to prove its page identity. Closing that owner's section on the
+    // project home would strand the native panel; do not offer/dispatch
+    // that one collapse until page identity has an independent proof.
+    if(project&&projectRouteOf(originRoute)){
+      const ownerSection=sectionFor(project.outer);
+      if(ownerSection?.group.expanded===true){
+        ownerSection.group.actionable=false;
+        groupOwners.delete("group:"+ownerSection.group.id);
+      }
+    }
     return{links,conversations,projectOwners,groupOwners,sidebar:{groups,partial,...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
   };
   const safeSidebarButton=(node:HTMLButtonElement,hoverAction=false)=>node.isConnected&&(controlShown(node)||hoverAction&&semanticControlShown(node,true)&&node.getBoundingClientRect().width>=2&&node.getBoundingClientRect().height>=2)&&enabled(node)&&!node.form&&
