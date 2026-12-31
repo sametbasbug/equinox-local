@@ -449,9 +449,9 @@ function pageSettings(input:PageInput):PageResult {
   // cluster. No link, internal app ID, permission value or other row text
   // enters the receipt. There is intentionally no navigation or mutation.
   function pluginCatalogEvidence(){
-    const counts={region:0,lists:0,labelled:0,rows:0,linked:0,permissionLabels:0,ambiguous:0,globalLinks:0,regionLinks:0,outerLinks:0,sectionOwned:0,rowCluster:0,clusterRows:0,duplicateLinks:0,named:0,unnamed:0};
+    const counts={region:0,lists:0,labelled:0,rows:0,linked:0,permissionLabels:0,ambiguous:0,globalLinks:0,regionLinks:0,outerLinks:0,sectionOwned:0,rowCluster:0,clusterRows:0,duplicateLinks:0,named:0,unnamed:0,headingRows:0,markedRows:0,uniqueTextRows:0,linkTextRows:0,linkAriaRows:0,linkLinkedRows:0,siblingNamed:0,ambiguousTitles:0};
     let names:string[]=[];
-    const diagnostic=()=>({names,detail:`plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}`});
+    const diagnostic=()=>({names,detail:`plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}`});
     if(category!=="Plugins"||popup||!visible(heading)||!navRoot)return diagnostic();
     // First prove actual visible exact source-known settings links outside
     // navigation, independently of the ranked content region. Names are
@@ -496,8 +496,8 @@ function pageSettings(input:PageInput):PageResult {
                 const appName=(value:string)=>{
                   const name=bounded(value);
                   if(!name||!/\p{L}/u.test(name)||/(?:plugin_asdk_app_|[a-f0-9]{24,}|(?:https?:\/\/|@))/iu.test(name)||
-                    /^(?:Settings|Manage|Configure|Details|Open|Connect|Disconnect|Enable|Disable|Permission|Permissions|Ayarlar|Yönet|Ayrıntılar|Bağla|Bağlantıyı kes)$/iu.test(name)||
-                    /\b(?:always allow|ask each time|never allow|permission|permissions|disconnect|grant access|revoke access|open settings|manage app)\b/iu.test(name))return "";
+                    /^(?:Settings|Manage|Configure|Details|Open|Connect|Disconnect|Enable|Disable|Permission|Permissions|Connected|Installed|Enabled|Disabled|Active|Inactive|Allow|Deny|Always|Never|Automatic|Ask|Ayarlar|Yönet|Ayrıntılar|Bağla|Bağlantıyı kes|Bağlı|Yüklü|Etkin|Devre dışı)$/iu.test(name)||
+                    /\b(?:always allow|always ask|ask each time|ask every time|never allow|permission|permissions|disconnect|grant access|revoke access|open settings|manage app)\b/iu.test(name))return "";
                   return name;
                 };
                 const renderedParts=(root:Element,row:Element)=>{
@@ -555,7 +555,50 @@ function pageSettings(input:PageInput):PageResult {
                   if(title!==null&&appName(title)!==accessible)return "";
                   return accessible;
                 };
-                const proposed=rowChildren.map(row=>exactName(globalCandidates.find(link=>row.contains(link))!,row));
+                const titleAction=(value:string)=>/^(?:Settings|App settings|Plugin settings|Open settings|Manage|Manage app|Configure|Details|Ayarlar|Uygulama ayarları|Eklenti ayarları|Yönet|Ayrıntılar)$/iu.test(bounded(value));
+                const siblingName=(link:HTMLAnchorElement,row:Element)=>{
+                  const headingNodes=shown(row,'h2,h3,h4,h5,h6,[role="heading"][aria-level]').filter(n=>outsideNav(n)&&!link.contains(n)&&!n.contains(link));
+                  const markedNodes=shown(row,'[data-app-name],[data-plugin-name],[data-app-title],[data-plugin-title],[data-testid="app-name"],[data-testid="plugin-name"],[data-testid="app-title"],[data-testid="plugin-title"],[data-slot="card-title"]').filter(n=>outsideNav(n)&&!link.contains(n)&&!n.contains(link));
+                  const validTitle=(node:Element)=>{
+                    if(node.closest('a,button,input,select,textarea,[role="button"],[role="link"],[contenteditable]')||node.querySelector('a,button,input,select,textarea,[role="button"],[role="link"],[contenteditable]'))return "";
+                    const name=appName(display(node)),parts=renderedParts(node,row);
+                    return name&&parts?.length===1&&parts[0]===name?name:"";
+                  };
+                  const headings=headingNodes.map(node=>({node,name:validTitle(node)})).filter(x=>x.name);
+                  const marked=markedNodes.map(node=>({node,name:validTitle(node)})).filter(x=>x.name);
+                  if(headings.length)counts.headingRows++;if(marked.length)counts.markedRows++;
+                  const rowParts=renderedParts(row,row);if(rowParts&&rowParts.filter(part=>appName(part)).length===1)counts.uniqueTextRows++;
+                  const linkParts=renderedParts(link,row);if(linkParts?.some(part=>Boolean(part)))counts.linkTextRows++;
+                  if(link.hasAttribute("aria-label"))counts.linkAriaRows++;
+                  if(link.hasAttribute("aria-labelledby"))counts.linkLinkedRows++;
+                  const candidates=[...new Map([...headings,...marked].map(x=>[x.node,x])).values()];
+                  if(candidates.length!==1){if(candidates.length>1)counts.ambiguousTitles++;return "";}
+                  const name=candidates[0]!.name;
+                  // A separate exact title is not enough if the link itself
+                  // explicitly identifies another app. A known generic
+                  // Settings action label is not an app identity.
+                  for(const attr of ["aria-label","title"]){
+                    const value=link.getAttribute(attr);if(value!==null&&bounded(value)!==name&&!titleAction(value))return "";
+                  }
+                  const linked=link.getAttribute("aria-labelledby");
+                  if(linked!==null){
+                    const ids=linked.split(/\s+/u).filter(Boolean);if(ids.length!==1)return "";
+                    const matches=document.querySelectorAll('#'+CSS.escape(ids[0]!));
+                    const target=matches.length===1?matches[0]:null;
+                    if(!target||!row.contains(target)||!visible(target)||!outsideNav(target))return "";
+                    const text=display(target),parts=renderedParts(target,row);
+                    if(!parts||parts.length!==1||parts[0]!==text||text!==name&&!titleAction(text))return "";
+                  }
+                  if(!linkParts||linkParts.some(part=>part&&/\p{L}/u.test(part)&&part!==name&&!titleAction(part)))return "";
+                  return name;
+                };
+                const proposed=rowChildren.map(row=>{
+                  const link=globalCandidates.find(link=>row.contains(link))!;
+                  const sibling=siblingName(link,row),direct=exactName(link,row);
+                  if(direct)return sibling&&sibling!==direct?"":direct;
+                  if(sibling)counts.siblingNamed++;
+                  return sibling;
+                });
                 names=proposed.filter(name=>Boolean(name)&&proposed.filter(other=>equal(other,name)).length===1);
                 counts.named=names.length;counts.unnamed=proposed.length-names.length;
               }
