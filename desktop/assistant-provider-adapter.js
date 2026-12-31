@@ -57,7 +57,9 @@ function providerOperation(input) {
     const textOf = (node) => (node.innerText || "").replace(/\r\n?/gu, "\n");
     const exactText = (node) => textOf(node);
     const stopLabel = /^(?:Stop|Durdur|Stop generating|Stop streaming|Yanıtı durdur|Oluşturmayı durdur)$/iu;
-    const sendSelector = '[data-composer-body] button.bg-composer-primary[type="submit"],button[data-testid="send-button"][type="submit"],button#composer-submit-button[type="submit"]:not([data-testid="stop-button"])';
+    const sendSelector = 'button[data-testid="send-button"][type="submit"],button#composer-submit-button[type="submit"]:not([data-testid="stop-button"])';
+    const sendLabel = /^(?:Send|Send prompt|Send message|Gönder|İlet|Mesajı gönder)$/iu;
+    const voiceLabel = /^(?:Voice mode|Start voice mode|Start voice|Use voice mode|Sesli mod|Sesli modu başlat|Sesli sohbeti başlat)$/iu;
     const attachmentSelector = 'span[class*="group/composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="image-preview"],[data-testid*="attachment-chip"],[class*="resource-card"]';
     const unsupportedContent = 'a[href],img,video,audio,iframe,canvas,math,details,input,[role="img"],[contenteditable="true"]';
     const unsupportedTurn = '[data-spacing="activity"],[class~="group/activity-header"],[data-mcp-app-portal-target],.eq-run-host,[data-equinox-run-loading],[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
@@ -292,7 +294,7 @@ function providerOperation(input) {
             all(form, 'input[type="file"]').some(n => Boolean(n.files?.length));
         result.draft = Boolean((composer.textContent || "").trim() || exactText(composer).trim() || composer.querySelector('img,[contenteditable="false"]'));
         const blockers = shown(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[data-homepage-takeover],[data-composer-expanded]');
-        if (blockers.length)
+        if (blockers.length || shown(document, '[contenteditable="true"],textarea').some(element => element !== composer && !composer.contains(element) && !form.contains(element)))
             return fallback("provider-controls");
         const sidebar = document.querySelector('#app-shell-sidebar');
         if (!sidebar || !sidebar.querySelector('[data-sidebar-navigation-root],.sidebar-navigation'))
@@ -317,7 +319,7 @@ function providerOperation(input) {
             return fallback("generation-ambiguous");
         const working = stops.length === 1;
         result.stop = working && enabled(stops[0]) ? stops[0] : null;
-        const sends = buttons.filter(b => b.matches(sendSelector) && !stops.includes(b));
+        const sends = buttons.filter(b => !stops.includes(b) && (b.matches(sendSelector) || (b.matches('[data-composer-body] button.bg-composer-primary[type="submit"]') && sendLabel.test(label(b)))));
         if (sends.length === 1)
             result.send = sends[0];
         if (sends.length > 1)
@@ -332,7 +334,7 @@ function providerOperation(input) {
             }
             const messageId = id + ":" + role;
             seen.add(messageId);
-            const hasProviderOnly = Boolean(unit.querySelector(unsupportedTurn));
+            const hasProviderOnly = Boolean(unit.querySelector(unsupportedTurn) || shown(unit, 'a[href],img,video,audio,iframe,canvas,math,[role="img"]').some(node => !content.contains(node) && node !== content));
             const blocks = hasProviderOnly ? null : projectBlocks(content);
             const isComplex = blocks === null;
             // Do not extract public activity tool/analysis wrappers or HTML;
@@ -473,7 +475,7 @@ function providerOperation(input) {
         const activeInteractive = activeComplex || unresolved;
         const status = dirty || activeInteractive ? "provider" : "ready";
         result.observation = { status, route, identity, lastUser, title: (document.title || "ChatGPT").trim().slice(0, 200), working,
-            canSend: status === "ready" && !working && Boolean(result.send || shown(form, '[data-composer-body] button.bg-composer-primary').length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
+            canSend: status === "ready" && !working && Boolean(result.send || buttons.filter(button => button.matches('[data-composer-body] button.bg-composer-primary') && voiceLabel.test(label(button))).length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
             messages, conversations: availableConversations, ...(dirty ? { reason: "provider-draft" } : activeInteractive ? { reason: "active-interactive" } : complex ? { reason: "rich-content" } : {}) };
         return result;
     }
@@ -563,9 +565,12 @@ export function createAssistantProviderAdapter(contents) {
         // or timed-out *mutation* is ambiguous and is never automatically replayed.
         let timeout;
         try {
+            const remaining = input.expiresAt === undefined ? WAIT_MS : Math.min(WAIT_MS, input.expiresAt - Date.now());
+            if (remaining <= 0)
+                return null;
+            const deadline = new Promise(resolve => { timeout = setTimeout(() => resolve(null), remaining); });
             const result = await Promise.race([
-                contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: "(" + providerOperation.toString() + ")(" + JSON.stringify(input) + ")" }]),
-                new Promise(resolve => { timeout = setTimeout(() => resolve(null), WAIT_MS); })
+                contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: "(" + providerOperation.toString() + ")(" + JSON.stringify(input) + ")" }]), deadline
             ]);
             return result && result.observation && typeof result.observation.status === "string" ? result : null;
         }
