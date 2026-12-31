@@ -142,7 +142,16 @@ function sidebarOperation(input:Input):Probe{
   };
   type ProjectChoice={node:HTMLElement;owner:ProjectOwner};
   type State={key:string;document:string;id:string;route:string;row:Row;popup?:HTMLElement;choices?:Map<AssistantSidebarAction,HTMLElement>;dispatched?:AssistantSidebarAction;text?:string;baseline?:string;group?:string;renameSaved?:boolean;submenuTrigger?:HTMLElement;submenu?:HTMLElement;projectChoices?:Map<string,ProjectChoice>;moveTarget?:{id:string;title:string;chat:string}};
-  const world=globalThis as typeof globalThis&{__equinoxNativeSidebarAction?:State};
+  type Terminal={key:string;document:string;id:string;route:string;operation:"verify"|"close-proof";status:"confirmed"|"closed"};
+  const world=globalThis as typeof globalThis&{__equinoxNativeSidebarAction?:State;__equinoxNativeSidebarTerminal?:Terminal};
+  const finish=(state:State,status:Terminal["status"]):Probe=>{
+    // Record only opaque ownership + terminal category before returning.
+    // Lost IPC replies can re-read this exact proof; no action repeats and
+    // no rename draft, title, clipboard text or provider data survives.
+    world.__equinoxNativeSidebarTerminal={key:state.key,document:state.document,id:state.id,route:state.route,operation:status==="confirmed"?"verify":"close-proof",status};
+    delete world.__equinoxNativeSidebarAction;
+    return {status};
+  };
   const same=(row:Row,state:State)=>row.row===state.row.row&&row.anchor===state.row.anchor&&row.button===state.row.button&&row.title===state.row.title;
   const current=(state:State)=>{const candidates=rows();return candidates.length===1&&same(candidates[0]!,state)?candidates[0]:null;};
   const exactLink=(trigger:HTMLElement)=>{
@@ -209,9 +218,10 @@ function sidebarOperation(input:Input):Probe{
       const match=names.filter(([,pattern])=>pattern.test(raw));if(match.length!==1)continue;
       const id=match[0]![0];if(choices.has(id))return null;
       const aria=tidy(item.getAttribute("aria-label")??"");if(aria&&!match[0]![1].test(aria))return null;
-      const move=id==="move-project"&&safeAction(item)&&item.getAttribute("aria-haspopup")==="menu"&&item.getAttribute("aria-expanded")==="false"&&item.getAttribute("data-state")==="closed"&&Boolean(item.id)&&exactNamed(item,/^(?:Move to project|Projeye taşı)$/iu);
-      const copy=id==="copy-link"&&safeAction(item)&&!item.hasAttribute("aria-haspopup")&&exactNamed(item,/^(?:Copy link|Bağlantıyı kopyala)$/iu);
-      const allow=move||copy||["pin","unpin","rename"].includes(id)&&safeAction(item)&&!item.hasAttribute("aria-haspopup");
+      const collection=item.hasAttribute("data-radix-collection-item");
+      const move=collection&&id==="move-project"&&safeAction(item)&&item.getAttribute("aria-haspopup")==="menu"&&item.getAttribute("aria-expanded")==="false"&&item.getAttribute("data-state")==="closed"&&Boolean(item.id)&&exactNamed(item,/^(?:Move to project|Projeye taşı)$/iu);
+      const copy=collection&&id==="copy-link"&&safeAction(item)&&!item.hasAttribute("aria-haspopup")&&exactNamed(item,/^(?:Copy link|Bağlantıyı kopyala)$/iu);
+      const allow=move||copy||collection&&["pin","unpin","rename"].includes(id)&&safeAction(item)&&!item.hasAttribute("aria-haspopup")&&exactNamed(item,match[0]![1]);
       if(allow)choices.set(id,item);
       items.push({id,label:copy?"Copy conversation link":raw,disabled:!allow,...(id==="archive"?{confirmation:true}:{}),...(id==="rename"?{text:true}:{})});
     }
@@ -263,17 +273,26 @@ function sidebarOperation(input:Input):Probe{
     return Boolean(row&&state.group===source&&groupOf(row)===source&&historySections().some(section=>section.kind===destination&&section.expanded));
   };
   if(input.op==="open"){
+    // A different actual route invalidates old isolated ownership. A
+    // native host navigation also invalidates its generation and token.
+    if(world.__equinoxNativeSidebarAction?.route!==input.route)delete world.__equinoxNativeSidebarAction;
+    if(world.__equinoxNativeSidebarTerminal?.route!==input.route)delete world.__equinoxNativeSidebarTerminal;
     if(world.__equinoxNativeSidebarAction||popups().length)return no("sidebar-popup-conflict");
     const candidates=rows();if(candidates.length!==1)return no(candidates.length>1?"sidebar-row-identity":rowFailure);const row=candidates[0]!;
     if(row.button.getAttribute("aria-expanded")!=="false"||row.button.getAttribute("data-state")!=="closed")return no("sidebar-trigger-state");
     const state:State={key:input.key,document:input.key,route:input.route,id:input.id,row,baseline:label(row.anchor),group:groupOf(row)};
-    world.__equinoxNativeSidebarAction=state;
+    delete world.__equinoxNativeSidebarTerminal;world.__equinoxNativeSidebarAction=state;
     // A single exact pointerdown mirrors the provider's Radix menu trigger.
     // No second attempt or arbitrary click when the UI does not open.
     row.button.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,button:0,pointerId:1,pointerType:"mouse",isPrimary:true}));
     return {status:"dispatched",document:state.document};
   }
   const state=world.__equinoxNativeSidebarAction;
+  if(!state){
+    const terminal=world.__equinoxNativeSidebarTerminal;
+    if(terminal&&terminal.key===input.key&&terminal.document===input.document&&terminal.id===input.id&&terminal.route===input.route&&
+      (terminal.operation==="verify"&&(input.op==="verify"||input.op==="verify-read")||terminal.operation==="close-proof"&&input.op==="close-proof"))return{status:terminal.status};
+  }
   if(!state||state.key!==input.key||state.document!==input.document||state.route!==input.route||state.id!==input.id)return no("sidebar-session");
   if(input.op==="verify"||input.op==="verify-read"){
     if(!state.dispatched)return no("sidebar-action-unadmitted");
@@ -292,11 +311,11 @@ function sidebarOperation(input:Input):Probe{
       const matching=allChat.filter(node=>node instanceof HTMLAnchorElement&&owners[0]!.outer.contains(node)&&node.closest('[data-sidebar-project-container-id]')===owners[0]!.outer&&
         routeOf(node.href)===node.origin+node.pathname&&new RegExp("^/g/"+targetId+"(?:-[a-z0-9][a-z0-9-]{0,126})?/c/"+target.chat+"$","u").test(node.pathname)&&
         label(node)===state.baseline&&!node.hasAttribute("download")&&(!node.target||node.target==="_self"));
-      if(allChat.length===1&&matching.length===1){delete world.__equinoxNativeSidebarAction;return {status:"confirmed"};}
+      if(allChat.length===1&&matching.length===1){return finish(state,"confirmed");}
       return {status:"waiting"};
     }
     if(state.dispatched==="rename"){
-      if(state.renameSaved&&candidates.length===1&&label(candidates[0]!.anchor)===state.text&&popups().length===0){delete world.__equinoxNativeSidebarAction;return {status:"confirmed"};}
+      if(state.renameSaved&&candidates.length===1&&label(candidates[0]!.anchor)===state.text&&popups().length===0){return finish(state,"confirmed");}
       if(state.renameSaved||input.op==="verify-read")return {status:"waiting"};
       // The genuine provider inline rename replaces the row anchor with one
       // focused input. Rebind only to the original physical row, not another
@@ -315,13 +334,13 @@ function sidebarOperation(input:Input):Probe{
     }
     if((state.dispatched==="pin"||state.dispatched==="unpin")&&candidates.length===1&&popups().length===0){
       const group=groupOf(candidates[0]!),source=state.dispatched==="pin"?"recent":"pinned",destination=state.dispatched==="pin"?"pinned":"recent";
-      if(state.group===source&&group===destination&&label(candidates[0]!.anchor)===state.baseline){delete world.__equinoxNativeSidebarAction;return {status:"confirmed"};}
+      if(state.group===source&&group===destination&&label(candidates[0]!.anchor)===state.baseline){return finish(state,"confirmed");}
     }
     return {status:"waiting"};
   }
   if(state.dispatched)return no("sidebar-action-pending");
-  if(input.op==="close-proof"){if(popups().length===0&&current(state)&&current(state)!.button.getAttribute("aria-expanded")!=="true"){delete world.__equinoxNativeSidebarAction;return {status:"closed"};}return {status:"waiting"};}
-  const found=popup(state,Boolean(state.submenuTrigger));if(!found){if(input.op==="close"&&popups().length===0&&current(state)&&current(state)!.button.getAttribute("aria-expanded")!=="true"){delete world.__equinoxNativeSidebarAction;return {status:"closed"};}return {status:"waiting"};}
+  if(input.op==="close-proof"){if(popups().length===0&&current(state)&&current(state)!.button.getAttribute("aria-expanded")!=="true"){return finish(state,"closed");}return {status:"waiting"};}
+  const found=popup(state,Boolean(state.submenuTrigger));if(!found){if(input.op==="close"&&popups().length===0&&current(state)&&current(state)!.button.getAttribute("aria-expanded")!=="true"){return finish(state,"closed");}return {status:"waiting"};}
   state.popup=found;
   if(input.op==="close"){
     // Only dismiss the exact admitted menu, never global Escape.
