@@ -123,6 +123,42 @@ function pageSettings(input) {
             return null;
         }
     };
+    // Category navigation is already owned by the uniquely verified settings
+    // cluster. Unlike a preference mutation, its control may have an
+    // interactive wrapper or a SPA-only anchor. Keep the established single
+    // semantic click unless a canonical direct destination is proven. Fence
+    // external/download links and form submission at observation and dispatch.
+    const safeCategoryClick = (node) => {
+        if (!node.matches('button,[role="button"],a[href]'))
+            return false;
+        if (node.closest('[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]') ||
+            node.querySelector('[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))
+            return false;
+        if (node instanceof HTMLButtonElement && node.form && node.type !== "button" || node.closest("form") && !(node instanceof HTMLButtonElement && node.type === "button"))
+            return false;
+        const anchors = new Set(Array.from(node.querySelectorAll('a[href]')));
+        const ancestor = node.closest('a[href]');
+        if (ancestor instanceof HTMLAnchorElement)
+            anchors.add(ancestor);
+        if (node instanceof HTMLAnchorElement)
+            anchors.add(node);
+        if (anchors.size > 8)
+            return false;
+        for (const anchor of anchors) {
+            if (!anchor.hasAttribute("href") || anchor.hasAttribute("download") || anchor.target && anchor.target !== "_self")
+                return false;
+            try {
+                const u = new URL(anchor.href);
+                if (u.origin !== "https://chatgpt.com" || u.username || u.password ||
+                    !/^\/settings(?:\/[a-z0-9-]+)?\/?$/u.test(u.pathname))
+                    return false;
+            }
+            catch {
+                return false;
+            }
+        }
+        return true;
+    };
     const headings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => categoryIndex(display(n)) >= 0);
     if (!popup && headings.length === 0) {
         // Some routes do not expose a recognized section H1. Do not read their
@@ -149,7 +185,7 @@ function pageSettings(input) {
         if (!currentCategory)
             return waiting("section-heading-unverified");
         const fallbackRows = cluster.unique.map(node => {
-            const name = label(node), idx = categoryIndex(name), destination = categoryDestination(node), safe = node instanceof HTMLAnchorElement ? Boolean(destination) : localAction(node);
+            const name = label(node), idx = categoryIndex(name), destination = categoryDestination(node), safe = safeCategoryClick(node);
             return { node, action: "navigate", value: categories[idx][0], ...(destination ? { destination } : {}), item: { id: `category:${idx}`, label: name, selected: idx === currentIndex,
                     disabled: node.hasAttribute("disabled") || node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled") || !safe, kind: "submenu" } };
         });
@@ -177,14 +213,14 @@ function pageSettings(input) {
             return refuse("category-target-unavailable");
         if (row.value === currentCategory)
             return { status: "dispatched", action: "navigate", category: currentCategory, ...(row.destination ? { destination: row.destination } : {}) };
-        if (node instanceof HTMLAnchorElement) {
-            if (!row.destination || categoryDestination(node) !== row.destination)
+        if (!safeCategoryClick(node))
+            return refuse("category-target-unavailable");
+        if (row.destination) {
+            if (categoryDestination(node) !== row.destination)
                 return refuse("category-destination-changed");
             location.assign(row.destination);
             return { status: "dispatched", action: "navigate", category: row.value, destination: row.destination };
         }
-        if (!localAction(node))
-            return refuse("category-target-unavailable");
         node.click();
         return { status: "dispatched", action: "navigate", category: row.value };
     }
@@ -983,7 +1019,7 @@ function pageSettings(input) {
             if (idx < 0)
                 continue;
             const anchor = node instanceof HTMLAnchorElement, destination = anchor ? categoryDestination(node) : null;
-            const safeNavigation = anchor ? Boolean(destination) : localAction(node);
+            const safeNavigation = safeCategoryClick(node);
             rows.push({ node, action: "navigate", value: categories[idx][0], ...(destination ? { destination } : {}), item: { id: `category:${idx}`, label: name, selected: idx === sectionIndex, disabled: disabled(node) || !safeNavigation, kind: "submenu" } });
         }
     };
@@ -1493,14 +1529,14 @@ function pageSettings(input) {
     if (row.action === "navigate") {
         if (row.value === category)
             return { status: "dispatched", action: "navigate", category, ...(row.destination ? { destination: row.destination } : {}) };
-        if (node instanceof HTMLAnchorElement) {
-            if (!row.destination || categoryDestination(node) !== row.destination)
+        if (!safeCategoryClick(node))
+            return refuse("category-target-unavailable");
+        if (row.destination) {
+            if (categoryDestination(node) !== row.destination)
                 return refuse("category-destination-changed");
             location.assign(row.destination);
             return { status: "dispatched", action: "navigate", category: row.value, destination: row.destination };
         }
-        if (!localAction(node))
-            return refuse("category-target-unavailable");
         node.click();
         return { status: "dispatched", action: "navigate", category: row.value };
     }
