@@ -1786,7 +1786,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                     delete tab.readyEvidence;
                 }
                 if (!compatible())
-                    return refuse("transcript-selection-changed");
+                    return result.outcome === "confirmed" ? { outcome: "uncertain", reason: "transcript-selection-changed" } : refuse("transcript-selection-changed");
                 return result;
             }
             if (tab.transcriptSession !== active || !active)
@@ -1806,11 +1806,11 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
             if (result.outcome === "confirmed") {
                 if (result.editor && result.editor.token === token) {
                     active.phase = "editing";
-                    return compatible() ? result : refuse("transcript-selection-changed");
+                    return compatible() ? result : { outcome: "uncertain", reason: "transcript-selection-changed" };
                 }
                 if (result.menu && result.menu.token === token) {
                     active.phase = operation === "open-more" || operation === "recover" && result.menu.title === "Other actions" ? "more" : "menu";
-                    return compatible() ? result : refuse("transcript-selection-changed");
+                    return compatible() ? result : { outcome: "uncertain", reason: "transcript-selection-changed" };
                 }
                 if (result.editor || result.menu) {
                     active.phase = "uncertain";
@@ -1822,7 +1822,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 delete tab.providerDraftPresent;
                 tab.transcriptTerminal = { token, route: request.route, receipt: { outcome: "confirmed", ...(result.deliveredMessageId ? { deliveredMessageId: result.deliveredMessageId } : {}) } };
                 await view.assistantProvider.snapshot({ readinessOnly: true }).catch(() => null);
-                return compatible() ? tab.transcriptTerminal.receipt : refuse("transcript-selection-changed");
+                return compatible() ? tab.transcriptTerminal.receipt : { outcome: "uncertain", reason: "transcript-selection-changed" };
             }
             return result;
         }, refuse("composer_busy"));
