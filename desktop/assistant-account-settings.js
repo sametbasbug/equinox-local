@@ -936,20 +936,110 @@ function pageSettings(input) {
             return null;
         }
     };
+    const archiveSemanticRowSelector = 'tr,[role="row"],li,[role="listitem"],[data-sidebar-archive-chatgpt-id]';
+    const archiveSemanticRow = (node) => node.matches(archiveSemanticRowSelector);
+    const archiveActionFacts = (scope, limit) => {
+        const raw = scope.querySelectorAll('button,[role="button"]');
+        if (raw.length > limit)
+            return null;
+        const actions = Array.from(raw).filter((node) => node instanceof HTMLElement && visible(node) && outsideNav(node));
+        const restore = actions.filter(node => archiveRestoreLabel.test(label(node))), remove = actions.filter(node => archiveDeleteLabel.test(label(node)));
+        const semanticRows = scope.querySelectorAll(archiveSemanticRowSelector);
+        if (semanticRows.length > 1200)
+            return null;
+        return { actions, restore, remove, semanticRows: Array.from(semanticRows).filter(node => visible(node) && outsideNav(node)).length };
+    };
+    const archiveEmptyLabel = /^(?:No archived chats(?: yet)?|You have no archived chats|Arşivlenmiş sohbet yok|Arşivlenmiş sohbetiniz yok)$/iu;
+    const archiveCloudLabel = /^(?:Couldn't load cloud chats|Could not load cloud chats|Bulut sohbetleri yüklenemedi)$/iu;
+    const archiveStatusNodes = (scope, limit) => {
+        const raw = scope.querySelectorAll('p,span,div,[role="status"],[role="alert"]');
+        if (raw.length > limit)
+            return null;
+        // Match fixed known status text only; do not disclose any other content
+        // when diagnosing the document or a candidate section.
+        return Array.from(raw).filter(node => visible(node) && outsideNav(node) && (archiveEmptyLabel.test(display(node)) || archiveCloudLabel.test(display(node))))
+            .filter(node => !Array.from(node.children).some(child => visible(child) && (archiveEmptyLabel.test(display(child)) || archiveCloudLabel.test(display(child)))));
+    };
     const archiveEvidence = () => {
-        if (category !== "Archived chats" || popup || route !== archiveRoute || canonicalSettingsAction(location.href) !== route || !region || !region.isConnected ||
-            !heading.isConnected || !region.contains(heading) || !visible(heading) || livePopups().length || Date.now() >= input.expiresAt)
+        if (category !== "Archived chats" || popup || route !== archiveRoute || canonicalSettingsAction(location.href) !== route ||
+            !heading.isConnected || !visible(heading) || livePopups().length || Date.now() >= input.expiresAt)
             return null;
         const currentHeadings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(node => categoryIndex(display(node)) >= 0);
-        if (currentHeadings.length !== 1 || currentHeadings[0] !== heading)
+        if (currentHeadings.length !== 1 || currentHeadings[0] !== heading || !navRoot)
             return null;
-        const allButtons = region.querySelectorAll('button,[role="button"]');
-        if (allButtons.length > 400)
+        const documentFacts = archiveActionFacts(document, 1200), documentStatus = archiveStatusNodes(document, 4000);
+        const original = region && region.isConnected && region.contains(heading) ? region : null;
+        const originalFacts = original ? archiveActionFacts(original, 400) : null;
+        let archiveRegion = original ?? heading.parentElement, expanded = !original, scopeMatches = 0;
+        const docActions = documentFacts ? [...documentFacts.restore, ...documentFacts.remove] : [];
+        const statuses = documentStatus ?? [];
+        // Generic settings scope ranking uses known preference labels, which
+        // archived rows do not have. Re-derive a read-only content boundary:
+        // all exact visible archive pairs/statuses outside nav must fit the
+        // smallest same-heading ancestor, with each pair in one distinct
+        // semantic row or exact conversation-link row. Never broaden to body,
+        // another settings section, or arbitrary conversation/sidebar content.
+        const needsExpansion = Boolean(documentFacts && documentStatus &&
+            (!originalFacts || docActions.some(node => !original?.contains(node)) || statuses.some(node => !original?.contains(node))));
+        const pairedIn = (scope) => {
+            if (!documentFacts || documentFacts.restore.length !== documentFacts.remove.length || documentFacts.restore.length > 50)
+                return false;
+            const seen = [], seenDeletes = [];
+            for (const button of documentFacts.restore) {
+                let paired = false;
+                for (let candidate = button.parentElement, depth = 0; candidate && candidate !== scope && depth < 8; candidate = candidate.parentElement, depth++) {
+                    if (!visible(candidate) || !outsideNav(candidate) || candidate.contains(heading) || candidate.contains(navRoot))
+                        break;
+                    const restores = documentFacts.restore.filter(node => candidate.contains(node)), deletes = documentFacts.remove.filter(node => candidate.contains(node));
+                    if (restores.length > 1 || deletes.length > 1)
+                        break;
+                    if (restores.length !== 1 || restores[0] !== button || deletes.length !== 1)
+                        continue;
+                    const links = shown(candidate, 'a[href]').filter(node => node instanceof HTMLAnchorElement && Boolean(archiveDestination(node)));
+                    if (!archiveSemanticRow(candidate) && links.length !== 1)
+                        continue;
+                    if (seen.some(node => node.contains(candidate) || candidate.contains(node)) || seenDeletes.includes(deletes[0]))
+                        return false;
+                    seen.push(candidate);
+                    seenDeletes.push(deletes[0]);
+                    paired = true;
+                    break;
+                }
+                if (!paired)
+                    return false;
+            }
+            return seen.length === documentFacts.restore.length && seenDeletes.length === documentFacts.remove.length;
+        };
+        if (needsExpansion && (docActions.length > 0 || statuses.length > 0)) {
+            const candidates = [];
+            for (let node = heading.parentElement, depth = 0; node && node !== document.body && depth < 16; node = node.parentElement, depth++) {
+                if (!outsideNav(node))
+                    break;
+                const shared = node.contains(navRoot);
+                const heads = shown(node, 'h1,[role="heading"][aria-level="1"]').filter(outsideNav);
+                if (heads.length === 1 && heads[0] === heading && docActions.every(item => node.contains(item)) && statuses.every(item => node.contains(item)) &&
+                    (docActions.length === 0 || pairedIn(node)) && archiveActionFacts(node, 400) && archiveStatusNodes(node, 2400))
+                    candidates.push(node);
+                if (shared)
+                    break;
+            }
+            scopeMatches = candidates.length;
+            // Ancestors of one exact heading form a single chain. Select the
+            // smallest satisfying boundary; any new scope is display-only.
+            if (candidates.length) {
+                archiveRegion = candidates[0];
+                expanded = archiveRegion !== original;
+            }
+        }
+        if (!archiveRegion || !archiveRegion.isConnected || !archiveRegion.contains(heading))
             return null;
-        const actions = Array.from(allButtons).filter(node => node instanceof HTMLButtonElement && visible(node) && outsideNav(node));
-        const restoreButtons = actions.filter(node => archiveRestoreLabel.test(label(node))), deleteButtons = actions.filter(node => archiveDeleteLabel.test(label(node)));
-        const semanticRow = (node) => node.matches('tr,[role="row"],li,[role="listitem"],[data-sidebar-archive-chatgpt-id]');
-        const safeArchiveButton = (node) => visible(node) && !disabled(node) && !node.matches(":disabled") && localAction(node) &&
+        const scopeFacts = archiveActionFacts(archiveRegion, 400), scopeStatus = archiveStatusNodes(archiveRegion, 2400);
+        const count = (value) => value === undefined ? 999 : Math.min(value, 99);
+        const diagnosticFacts = `-dr${count(documentFacts?.restore.length)}-dd${count(documentFacts?.remove.length)}-dn${count(documentFacts?.restore.filter(n => n instanceof HTMLButtonElement).length)}-db${count(documentFacts?.remove.filter(n => n instanceof HTMLButtonElement).length)}-ds${count(documentFacts?.semanticRows)}-sr${count(scopeFacts?.restore.length)}-sd${count(scopeFacts?.remove.length)}-sn${count(scopeFacts?.restore.filter(n => n instanceof HTMLButtonElement).length)}-sb${count(scopeFacts?.remove.filter(n => n instanceof HTMLButtonElement).length)}-ss${count(scopeFacts?.semanticRows)}-dt${count(documentStatus?.length)}-st${count(scopeStatus?.length)}-x${expanded ? 1 : 0}-p${count(scopeMatches)}`;
+        if (!scopeFacts || !scopeStatus)
+            return { rows: [], empty: false, cloudWarning: false, settled: false, partial: true, region: archiveRegion, diagnostic: "archive-scope-bounded" + diagnosticFacts };
+        const { actions, restore: restoreButtons, remove: deleteButtons } = scopeFacts;
+        const safeArchiveButton = (node) => node instanceof HTMLButtonElement && visible(node) && !disabled(node) && !node.matches(":disabled") && localAction(node) &&
             !node.form && !["submit", "reset"].includes((node.getAttribute("type") ?? "").toLowerCase()) && !node.hasAttribute("aria-haspopup") && !node.hasAttribute("aria-expanded") && node.getAttribute("aria-busy") !== "true";
         const readTitle = (row) => {
             const links = shown(row, 'a[href]').filter((node) => node instanceof HTMLAnchorElement && !node.hasAttribute("download") &&
@@ -966,15 +1056,27 @@ function pageSettings(input) {
                     return null;
                 return { title, link, destination, hrefIdentity: link.href };
             }
-            // Explicit title/row-header markup can be displayed read-only. It
-            // cannot authorize restoring a chat without its exact conversation link.
             const titles = shown(row, '[data-conversation-title],[data-thread-title-trigger],[role="rowheader"],th[scope="row"]')
                 .filter(node => !archiveRestoreLabel.test(display(node)) && !archiveDeleteLabel.test(display(node)) && Boolean(display(node)));
             const unique = titles.filter(node => !titles.some(other => other !== node && node.contains(other)));
-            return unique.length === 1 ? { title: display(unique[0]) } : null;
+            if (unique.length === 1)
+                return { title: display(unique[0]) };
+            if (unique.length || !archiveSemanticRow(row))
+                return null;
+            // A semantic row may present a plain non-action title cell rather
+            // than a link. Require one unique visible text leaf outside both
+            // controls; any date/secondary text ambiguity remains unavailable.
+            const raw = row.querySelectorAll('p,span,div,td,[role="cell"]');
+            if (raw.length > 64)
+                return null;
+            const textLeaves = Array.from(raw).filter(node => visible(node) && !actions.some(action => action.contains(node) || node.contains(action)) &&
+                !node.closest('a,button,[role="button"],[role="link"]') && Boolean(display(node)) && !archiveRestoreLabel.test(display(node)) && !archiveDeleteLabel.test(display(node)) &&
+                !/^(?:No project|Proje yok)$/iu.test(display(node)) && !archiveEmptyLabel.test(display(node)) && !archiveCloudLabel.test(display(node)) && !/^\d[\d .:/-]*$/u.test(display(node)));
+            const leaves = textLeaves.filter(node => !textLeaves.some(other => node !== other && node.contains(other)));
+            return leaves.length === 1 ? { title: display(leaves[0]) } : null;
         };
         const groupOf = (row) => {
-            for (let parent = row.parentElement, depth = 0; parent && parent !== region && depth < 8; parent = parent.parentElement, depth++) {
+            for (let parent = row.parentElement, depth = 0; parent && parent !== archiveRegion && depth < 8; parent = parent.parentElement, depth++) {
                 const headings = shown(parent, 'h2,h3,[role="heading"]').filter(node => node !== heading && !row.contains(node));
                 if (headings.length === 1) {
                     const name = display(headings[0]);
@@ -992,7 +1094,7 @@ function pageSettings(input) {
         let unsupported = 0;
         for (const button of restoreButtons.slice(0, 50)) {
             let row = null, deleteButton, titleProof = null;
-            for (let candidate = button.parentElement, depth = 0; candidate && candidate !== region && depth < 8; candidate = candidate.parentElement, depth++) {
+            for (let candidate = button.parentElement, depth = 0; candidate && candidate !== archiveRegion && depth < 8; candidate = candidate.parentElement, depth++) {
                 if (!visible(candidate) || !outsideNav(candidate) || candidate.contains(heading) || candidate.contains(navRoot))
                     break;
                 const restores = restoreButtons.filter(node => candidate.contains(node)), deletes = deleteButtons.filter(node => candidate.contains(node));
@@ -1003,9 +1105,7 @@ function pageSettings(input) {
                 const proof = readTitle(candidate);
                 if (!proof)
                     continue;
-                // A genuine semantic row or an exact pair plus unique conversation
-                // link is positive row ownership. No arbitrary surrounding panel.
-                if (!semanticRow(candidate) && !proof.link)
+                if (!archiveSemanticRow(candidate) && !proof.link)
                     continue;
                 row = candidate;
                 deleteButton = deletes[0];
@@ -1016,11 +1116,8 @@ function pageSettings(input) {
                 unsupported++;
                 continue;
             }
-            const group = groupOf(row);
-            const rowActions = actions.filter(node => row.contains(node));
-            const mutable = Boolean(titleProof.link && titleProof.destination && semanticRow(row) && rowActions.length === 2 && safeArchiveButton(button) &&
-                // The permanent Delete button positively identifies the row pair but
-                // receives no dispatch path.
+            const group = groupOf(row), rowActions = actions.filter(node => row.contains(node));
+            const mutable = Boolean(!expanded && titleProof.link && titleProof.destination && archiveSemanticRow(row) && rowActions.length === 2 && safeArchiveButton(button) &&
                 rowActions.includes(deleteButton) && !row.querySelector('input,textarea,select,form,[contenteditable="true"],[aria-busy="true"]'));
             result.push({ node: row, button, deleteButton, ...titleProof, ...(group ? { group } : {}), mutable });
         }
@@ -1029,17 +1126,13 @@ function pageSettings(input) {
                 other.title === row.title && other.group === row.group)))
                 row.mutable = false;
         }
-        const textCandidates = region.querySelectorAll('p,span,[role="status"],[role="alert"]');
-        if (textCandidates.length > 2400)
-            return null;
-        const visibleTexts = Array.from(textCandidates).filter(node => visible(node) && outsideNav(node)).map(display);
-        const empty = visibleTexts.some(text => /^(?:No archived chats|You have no archived chats|Arşivlenmiş sohbet yok|Arşivlenmiş sohbetiniz yok)$/iu.test(text));
-        const cloudWarning = visibleTexts.some(text => /^(?:Couldn't load cloud chats|Could not load cloud chats|Bulut sohbetleri yüklenemedi)$/iu.test(text));
-        const virtual = Array.from(region.querySelectorAll('[aria-rowcount],[data-virtualized],[data-virtualized-list],[data-testid*="virtualized"]')).some(node => node.hasAttribute("aria-rowcount") ? (!/^\d+$/u.test(node.getAttribute("aria-rowcount") ?? "") || Number(node.getAttribute("aria-rowcount")) > result.length) : true);
-        const busy = region.matches('[aria-busy="true"]') || Boolean(region.querySelector('[aria-busy="true"],[role="progressbar"],[data-testid*="loading"]'));
-        const settled = !busy && !virtual && restoreButtons.length === result.length && deleteButtons.length === result.length && unsupported === 0 && restoreButtons.length <= 50;
-        return { rows: result, empty, cloudWarning, settled, partial: !settled || cloudWarning, region,
-            diagnostic: `archive-rows:r${Math.min(restoreButtons.length, 99)}-d${Math.min(deleteButtons.length, 99)}-a${result.length}-u${Math.min(unsupported, 99)}-b${busy ? 1 : 0}-v${virtual ? 1 : 0}-c${cloudWarning ? 1 : 0}` };
+        const empty = scopeStatus.some(node => archiveEmptyLabel.test(display(node))), cloudWarning = scopeStatus.some(node => archiveCloudLabel.test(display(node)));
+        const virtual = Array.from(archiveRegion.querySelectorAll('[aria-rowcount],[data-virtualized],[data-virtualized-list],[data-testid*="virtualized"]')).some(node => node.hasAttribute("aria-rowcount") ? (!/^\d+$/u.test(node.getAttribute("aria-rowcount") ?? "") || Number(node.getAttribute("aria-rowcount")) > result.length) : true);
+        const busy = archiveRegion.matches('[aria-busy="true"]') || Boolean(archiveRegion.querySelector('[aria-busy="true"],[role="progressbar"],[data-testid*="loading"]'));
+        const settled = Boolean(!expanded && documentFacts && documentStatus && docActions.every(node => archiveRegion.contains(node)) && statuses.every(node => archiveRegion.contains(node)) &&
+            !busy && !virtual && restoreButtons.length === result.length && deleteButtons.length === result.length && unsupported === 0 && restoreButtons.length <= 50);
+        return { rows: result, empty, cloudWarning, settled, partial: !settled || cloudWarning, region: archiveRegion,
+            diagnostic: `archive-rows:r${count(restoreButtons.length)}-d${count(deleteButtons.length)}-a${result.length}-u${count(unsupported)}-b${busy ? 1 : 0}-v${virtual ? 1 : 0}-c${cloudWarning ? 1 : 0}` + diagnosticFacts };
     };
     const sameArchiveRow = (a, b) => a.node === b.node && a.button === b.button && a.deleteButton === b.deleteButton &&
         a.link === b.link && a.destination === b.destination && a.hrefIdentity === b.hrefIdentity && a.title === b.title && a.group === b.group;
