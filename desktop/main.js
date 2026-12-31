@@ -1453,9 +1453,10 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
     const projectReview = tab.sidebarProjectReview;
     if (projectReview && !readinessOnly && snapshot.status === "ready" && snapshot.route && snapshot.sidebar) {
         const project = snapshot.sidebar.groups.flatMap(group => group.items).find(item => item.kind === "project" && item.id === projectReview.id);
+        const group = snapshot.sidebar.groups.find(row => "group:" + row.id === projectReview.id);
         const proved = projectReview.operation === "open" ? snapshot.sidebar.projectPage?.id === projectReview.id &&
             snapshot.sidebar.projectPage.title === projectReview.title && /^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(snapshot.route) :
-            snapshot.route === projectReview.route && project?.kind === "project" && project.title === projectReview.title && project.expanded === (projectReview.operation === "expand");
+            snapshot.route === projectReview.route && (group ? group.actionable !== false && group.label === projectReview.title && group.expanded === (projectReview.operation === "expand") : project?.kind === "project" && project.actionable !== false && project.title === projectReview.title && project.expanded === (projectReview.operation === "expand"));
         if (proved) {
             delete tab.sidebarProjectReview;
             tab.actionUncertain = false;
@@ -1463,7 +1464,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
     }
     if (!readinessOnly && !tab.actionUncertain && !tab.attachmentSession?.hasState() && snapshot.status === "ready" && snapshot.token && snapshot.route) {
         tab.readyEvidence = { token: snapshot.token, route: snapshot.route, lastUserId: snapshot.messages.findLast(message => message.role === "user")?.id ?? null, working: snapshot.working,
-            conversationIds: snapshot.conversations.map(row => row.id), ...(snapshot.sidebar ? { projects: snapshot.sidebar.groups.flatMap(group => group.items).filter(item => item.kind === "project").map(item => ({ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}) })) } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
+            conversationIds: snapshot.conversations.map(row => row.id), ...(snapshot.sidebar ? { projects: snapshot.sidebar.groups.flatMap(group => [...group.items.flatMap(item => item.kind === "project" && item.actionable !== false ? [{ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}) }] : []), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? [{ id: "group:" + group.id, title: group.label, expanded: group.expanded }] : [])]) } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
     }
     else if (!readinessOnly)
         delete tab.readyEvidence;
@@ -1553,7 +1554,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project", async (event, value) =
         !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && assistantBounds === null && !view.isProviderPresented());
     if (!compatible() || !id || !tab || !view || typeof route !== "string" || restorableAssistantUrl(route) !== route ||
         restorableAssistantUrl(view.contents.getURL()) !== route || typeof token !== "string" || !token || token.length > 256 ||
-        typeof projectId !== "string" || !/^project:g-p-[a-f0-9]{32}$/u.test(projectId) ||
+        typeof projectId !== "string" || !/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent))$/u.test(projectId) || projectId.startsWith("group:") && operation === "open" ||
         (operation !== "expand" && operation !== "collapse" && operation !== "open") || tab.providerDraftPresent || operation === "open" && tab.nativeDraftPresent ||
         assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation)
         return refuse("sidebar-project-stale");

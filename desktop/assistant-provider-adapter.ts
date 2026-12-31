@@ -6,7 +6,7 @@ import {readNativeModelSelection} from "./native-worker-model.js";
 export type AssistantProviderBlock={kind:"paragraph"|"heading"|"code"|"quote"|"list"|"table"|"opaque";omissionReason?:string;text?:string;level?:number;ordered?:boolean;items?:string[];rows?:string[][];language?:string;runs?:Array<{text:string;format:"plain"|"strong"|"emphasis"|"code"|"link"}>};
 export type AssistantSidebarChat={id:string;title:string;kind:"chat";active:boolean;projectId?:string};
 export type AssistantSidebarProject={id:string;title:string;kind:"project";active:boolean;projectId:string;children?:AssistantSidebarChat[];expanded?:boolean;actionable?:boolean};
-export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean};
+export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean;actionable?:boolean};
 export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;projectPage?:{id:string;title:string}};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
@@ -67,6 +67,7 @@ type NativeAttachmentWorld={document:string;route:string;identity:string;form:HT
   removing?:{name:string;remaining:AssistantAttachmentFile[];remainingNodes:Element[];removed:Element;nonce:string};
   insertion?:{text:string;userIdentity:string|null;observationIdentity:string};clicked?:boolean};
 type NativeAttachmentProbe={status:"admitted"|"confirmed"|"waiting"|"refused"|"dispatched"|"inserted";identity?:string;userIdentity?:string|null};
+type NativeSidebarGroupOwner={heading:Element;content:Element;button:HTMLButtonElement;item:AssistantSidebarGroup};
 type NativeSidebarProjectOwner={outer:Element;row:Element;button:HTMLButtonElement;overflow:HTMLButtonElement|null;item:AssistantSidebarProject};
 type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"open-menu"|"choose-home"|"close-menu"|"verify-close";expanded?:boolean};
 type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string};
@@ -759,7 +760,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string}};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
   if(world.__equinoxAssistantAliasAdmission&&!world.__equinoxAssistantAliasAdmission.route&&Date.now()>=world.__equinoxAssistantAliasAdmission.expiresAt)delete world.__equinoxAssistantAliasAdmission;
@@ -843,6 +844,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   const sidebarProjection=(sidebar:Element)=>{
     const links=new Map<string,HTMLAnchorElement>(),conversations:Observation["conversations"]=[];
     const projectOwners=new Map<string,NativeSidebarProjectOwner>(),ambiguousProjects=new Set<string>(),groups:AssistantSidebarGroup[]=[];
+    const groupOwners=new Map<string,NativeSidebarGroupOwner>();
     const physicalProjects:NativeSidebarProjectOwner[]=[],order=new Map<AssistantSidebarChat|AssistantSidebarProject,Element>();
     let partial=false;
     const clean=(value:string,limit=200)=>{const text=value.replace(/\s+/gu," ").trim();return text&&text.length<=limit&&!/[\u0000-\u001f\u007f]/u.test(text)?text:"";};
@@ -858,7 +860,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return clean(textOf(link))||clean(link.getAttribute("aria-label")??"");
     };
     const historyNavs=shown(sidebar,'nav[aria-label]').filter(node=>/^(?:Chat history|Conversation history|Sohbet geçmişi)$/iu.test(node.getAttribute("aria-label")??""));
-    if(historyNavs.length>1)return{links,conversations,projectOwners,sidebar:{groups,partial:true} as AssistantSidebar};
+    if(historyNavs.length>1)return{links,conversations,projectOwners,groupOwners,sidebar:{groups,partial:true} as AssistantSidebar};
     const nav=historyNavs[0]??sidebar;
     type Section={content:Element;heading:Element;group:AssistantSidebarGroup};
     const sections:Section[]=[];
@@ -885,6 +887,10 @@ function providerOperation(input:ProbeInput):ProbeResult {
           sections.some(section=>section.group.kind===kind)){partial=true;continue;}
         const group:AssistantSidebarGroup={id:kind,kind,label:name,items:[],expanded:button.getAttribute("aria-expanded")==="true"};
         groups.push(group);sections.push({content,heading,group});
+        if(headings.filter(candidate=>category(clean(textOf(candidate),100))===kind).length===1&&clean(textOf(button),100)===name&&
+          [button.getAttribute("aria-label"),button.getAttribute("title")].filter(value=>Boolean(value?.trim())).every(value=>clean(value!,100)===name))
+          groupOwners.set("group:"+kind,{heading,content,button,item:group});
+        else group.actionable=false;
       }
     }else partial=true;
     const sectionFor=(node:Element)=>sections.filter(section=>section.content.contains(node)).length===1?sections.find(section=>section.content.contains(node)):undefined;
@@ -960,7 +966,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return first.compareDocumentPosition(second)&Node.DOCUMENT_POSITION_FOLLOWING?-1:first===second?0:1;
     });
     const project=[...projectOwners.values()].find(owner=>owner.item.active);
-    return{links,conversations,projectOwners,sidebar:{groups,partial,...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
+    return{links,conversations,projectOwners,groupOwners,sidebar:{groups,partial,...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
   };
   const safeSidebarButton=(node:HTMLButtonElement,hoverAction=false)=>node.isConnected&&(controlShown(node)||hoverAction&&semanticControlShown(node,true)&&node.getBoundingClientRect().width>=2&&node.getBoundingClientRect().height>=2)&&enabled(node)&&!node.form&&
     !["submit","reset"].includes((node.getAttribute("type")??"").toLowerCase())&&!node.closest('a,area,[href],[role="link"]')&&
@@ -1015,7 +1021,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     }
     const observation:Observation={...base(verified?"ready":"provider","project-catalog",originRoute),title:project?.title??"Project",
       conversations:navigation.conversations,sidebar:navigation.sidebar,identity:verified?JSON.stringify([docNonce,originRoute,"project-catalog",project!.id]):null};
-    if(!input.action&&!input.readinessOnly)world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:navigation.projectOwners};
+    if(!input.action&&!input.readinessOnly)world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners};
     if(input.readinessOnly)return{observation,documentNonce:docNonce,...(verified?{navigationProof:{route:originRoute,document:docNonce}}:{})};
     if(input.action){
       const action=input.action;
@@ -1033,6 +1039,23 @@ function providerOperation(input:ProbeInput):ProbeResult {
       ({observation:base("provider","sidebar-project",originRoute),sidebarProject:{status,...(title?{title}:{})},documentNonce:docNonce});
     if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt)return result("refused");
     const prior=world.__equinoxAssistantSidebarProjection,action=world.__equinoxAssistantSidebarAction;
+    if(/^group:(?:pinned|projects|recent)$/u.test(request.id)){
+      const sidebar=sidebarContext();
+      if(!sidebar||typeof request.expanded!=="boolean")return result("refused");
+      const fresh=sidebarProjection(sidebar).groupOwners.get(request.id);
+      if(request.operation==="verify-toggle"){
+        const groupAction=world.__equinoxAssistantSidebarGroupAction;
+        if(!groupAction||groupAction.id!==request.id||groupAction.route!==originRoute||groupAction.document!==docNonce||groupAction.expanded!==request.expanded)return result("refused");
+        return fresh&&fresh.item.label===groupAction.title&&fresh.item.expanded===groupAction.expanded?result("confirmed",fresh.item.label):result("waiting");
+      }
+      const original=prior?.groups.get(request.id);
+      if(request.operation!=="toggle"||!prior||prior.route!==originRoute||prior.document!==docNonce||!original||!fresh||
+        original.heading!==fresh.heading||original.content!==fresh.content||original.button!==fresh.button||
+        original.item.label!==fresh.item.label||original.item.expanded!==fresh.item.expanded||!safeSidebarButton(fresh.button))return result("refused");
+      if(fresh.item.expanded===request.expanded)return result("confirmed",fresh.item.label);
+      world.__equinoxAssistantSidebarGroupAction={id:request.id,route:originRoute,document:docNonce,title:fresh.item.label,expanded:request.expanded};
+      fresh.button.click();return result("dispatched",fresh.item.label);
+    }
     if(request.operation==="toggle"||request.operation==="open-menu"){
       const sidebar=sidebarContext();
       if(!sidebar||!prior||prior.route!==originRoute||prior.document!==docNonce)return result("refused");
@@ -1082,8 +1105,9 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const labelledBy=node.getAttribute("aria-labelledby");
       const references=labelledBy?.trim().split(/\s+/u).filter(Boolean)??[];
       if(explicit&&explicit!==text)return false;
+      const title=node.getAttribute("title")?.replace(/\s+/gu," ").trim();if(title&&title!==text)return false;
       if(references.length){
-        const values=references.map(id=>{const found=document.querySelectorAll('#'+CSS.escape(id));return found.length===1?textOf(found[0]!).replace(/\s+/gu," ").trim():"";});
+        const values=references.map(id=>{const found=document.querySelectorAll('#'+CSS.escape(id));return found.length===1&&visible(found[0]!)?textOf(found[0]!).replace(/\s+/gu," ").trim():"";});
         if(values.some(value=>!value)||values.join(" ")!==text)return false;
       }
       return true;
@@ -2630,7 +2654,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     if(!home&&!working&&messages.at(-1)?.role!=="assistant")return fallback("response-unavailable");
 
     const navigation=sidebarProjection(sidebar);
-    if(!input.action&&!input.readinessOnly)world.__equinoxAssistantSidebarProjection={route,document:docNonce,owners:navigation.projectOwners};
+    if(!input.action&&!input.readinessOnly)world.__equinoxAssistantSidebarProjection={route,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners};
     result.links=navigation.links;
     const availableConversations=navigation.conversations;
     const identity=JSON.stringify([docNonce,route,lastTurn,lastUser,messages.at(-1)?.id??null,working,result.ownedHint?.session??null,observedHint?.nonce??null]);
@@ -2908,7 +2932,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const ready=projection.status==="ready"&&identity&&projection.route&&typeof raw.documentNonce==="string";
     const token=ready?(admitted?.identity===identity?admitted.token:randomUUID()):null;
     const value:AssistantProviderSnapshot={...projection,token};
-    admitted=ready&&token?{token,identity,route:projection.route!,documentNonce:raw.documentNonce!,lastUser,canSend:value.canSend,canStop:value.canStop,...(value.toolRemovable&&value.toolMode?{toolMode:value.toolMode,toolRemovable:true}:{}),conversationIds:new Set(value.conversations.map(c=>c.id)),projectIds:new Set(value.sidebar?.groups.flatMap(group=>group.items.filter(item=>item.kind==="project").map(item=>item.id))??[])}:null;
+    admitted=ready&&token?{token,identity,route:projection.route!,documentNonce:raw.documentNonce!,lastUser,canSend:value.canSend,canStop:value.canStop,...(value.toolRemovable&&value.toolMode?{toolMode:value.toolMode,toolRemovable:true}:{}),conversationIds:new Set(value.conversations.map(c=>c.id)),projectIds:new Set(value.sidebar?.groups.flatMap(group=>[...group.items.filter(item=>item.kind==="project"&&item.actionable!==false).map(item=>item.id),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?["group:"+group.id]:[])])??[])}:null;
     if(value.status==="ready")cached={epoch,at:Date.now(),value};
     return value;
   }
@@ -3030,7 +3054,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const previous=admitted,start=epoch;
     const selected=()=>alive()&&stillSelected();
     const sameDocument=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
-    if(!previous||previous.token!==token||previous.route!==route||!previous.projectIds.has(id)||!/^project:g-p-[a-f0-9]{32}$/u.test(id)||
+    if(!previous||previous.token!==token||previous.route!==route||!previous.projectIds.has(id)||!/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent))$/u.test(id)||id.startsWith("group:")&&operation==="open"||
       !["expand","collapse","open"].includes(operation)||busy||nativeSession||attachmentAdmission||ownedAttachment||!sameDocument())return refused("sidebar-project-stale");
     busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
     const deadline=Date.now()+6500,expanded=operation==="expand";
