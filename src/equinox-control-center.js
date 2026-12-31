@@ -1244,7 +1244,7 @@ async function invokeAssistantProjectSources(menu, operation) {
     const bridge = window.equinoxShell, current = assistantPresentationSnapshot;
     if (!bridge?.assistantProjectSources || menu.projectSources !== true || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab ||
         !assistantPresentationEligible() || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) ||
-        assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) || projectOperationBlocked(menu.tabId) || current?.snapshot.route !== menu.route)
+        assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) || projectOperationBlocked(menu.tabId) || current?.tabId !== menu.tabId || current.snapshot.route !== menu.route)
         return false;
     if (operation === "open" && (menu.uncertain || menu.sourceMenu || menu.sourceUpload || !currentProjectSourceOwner(menu.id) || current?.snapshot.token !== menu.projectSnapshotToken))
         return false;
@@ -1289,7 +1289,8 @@ async function invokeAssistantProjectSources(menu, operation) {
     if (upload && !receipt?.menu && (operation === "choose-files" || operation === "recover" || operation === "upload-files" || operation === "cancel-files")) {
         // A stage is admitted only by a verified native chooser receipt or
         // an exact read-only recovery. The provider is never sent a local path.
-        const same = !priorUpload || sameProjectSourceFiles(priorUpload, upload);
+        const same = !priorUpload || priorUpload.token === upload.token && (sameProjectSourceFiles(priorUpload, upload) ||
+            priorUpload.state === "choosing" && priorUpload.files.length === 0 && upload.state === "staged");
         if (same && (receipt?.outcome === "confirmed" && upload.state === "staged" && (operation === "recover" || operation === "choose-files" && receipt.menuClosed === true) ||
             receipt?.outcome === "refused" && upload.state === "staged" && !!priorUpload && (operation === "upload-files" || operation === "cancel-files"))) {
             menu.sourceUpload = upload;
