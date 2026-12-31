@@ -54,13 +54,21 @@ function pageSettings(input) {
     // HTML anchor. Admit only a childless use in an explicitly aria-hidden
     // SVG with a same-origin HTTPS .svg fragment; every real link, role,
     // focusable or scripted element remains fenced.
-    const decorativeSvgUse = (node) => {
+    const decorativeSvgUse = (node, shortcutOwner) => {
         if (node.namespaceURI !== "http://www.w3.org/2000/svg" || node.localName !== "use" || node.childNodes.length ||
             ["target", "role", "tabindex", "focusable", "aria-label", "aria-labelledby", "xlink:href"].some(attr => node.hasAttribute(attr)) ||
             Array.from(node.attributes).some(attr => attr.name.toLowerCase().startsWith("on")))
             return false;
         const svg = node.ownerSVGElement;
-        if (!svg || svg.namespaceURI !== "http://www.w3.org/2000/svg" || svg.localName !== "svg" || svg.getAttribute("aria-hidden") !== "true" ||
+        // Actual keyboard Edit/Clear glyphs explicitly use aria-hidden=false,
+        // but the exact button owns an independent accessible action name.
+        // Scope this exception to that genuine shortcut row and lone USE;
+        // ordinary controls still require aria-hidden=true.
+        const shortcutGlyph = Boolean(shortcutOwner && shortcutOwner.type === "button" && shortcutOwner.hasAttribute("aria-label") && svg && shortcutOwner.contains(svg) && svg.getAttribute("aria-hidden") === "false" &&
+            svg.children.length === 1 && svg.children[0] === node && svg.childNodes.length === 1 &&
+            shortcutOwner.closest('[data-settings-search-entry][id^="keyboard-shortcut-"]') &&
+            /^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/u.test(shortcutOwner.closest('[data-settings-search-entry][id^="keyboard-shortcut-"]').id));
+        if (!svg || svg.namespaceURI !== "http://www.w3.org/2000/svg" || svg.localName !== "svg" || svg.getAttribute("aria-hidden") !== "true" && !shortcutGlyph ||
             ["role", "tabindex", "focusable", "aria-label", "aria-labelledby", "target"].some(attr => svg.hasAttribute(attr)) ||
             Array.from(svg.attributes).some(attr => attr.name.toLowerCase().startsWith("on")))
             return false;
@@ -82,11 +90,11 @@ function pageSettings(input) {
             return false;
         }
     };
-    const actionDescendant = (root, selector) => Array.from(root.querySelectorAll(selector)).some(node => !decorativeSvgUse(node));
+    const actionDescendant = (root, selector, shortcutOwner) => Array.from(root.querySelectorAll(selector)).some(node => !decorativeSvgUse(node, shortcutOwner));
     // A projected local preference cannot double as a navigation or form
     // action. Recheck this at dispatch, including after focus handlers run.
     // Decorative spans/icons are fine, nested actionable descendants are not.
-    const localAction = (node) => {
+    const localAction = (node, allowShortcutGlyph = false) => {
         if (node.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))
             return false;
         if ((node instanceof HTMLButtonElement || node instanceof HTMLInputElement || node instanceof HTMLSelectElement) && node.form)
@@ -96,7 +104,7 @@ function pageSettings(input) {
         if (node instanceof HTMLInputElement && !node.matches('input[type="radio"],input[type="checkbox"]'))
             return false;
         const actionable = 'button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
-        return !actionDescendant(node, actionable + ',[tabindex]:not([tabindex="-1"])') && !node.parentElement?.closest(actionable);
+        return !actionDescendant(node, actionable + ',[tabindex]:not([tabindex="-1"])', allowShortcutGlyph && node instanceof HTMLButtonElement ? node : undefined) && !node.parentElement?.closest(actionable);
     };
     // The provider's settings layout has one explicit app MAIN focus
     // surface with tabindex=-1. It is a route-owned passive focus target,
@@ -447,7 +455,7 @@ function pageSettings(input) {
             visible: Number(Boolean(node && visible(node))), action: Number(Boolean(button && localAction(button))), text: Number(Boolean(node && petUploadNames.includes(display(node)))), label: Number(Boolean(node && label(node) === display(node))),
             controls: Number(Boolean(node?.hasAttribute("aria-controls") || node?.hasAttribute("aria-owns"))), disabled: Number(Boolean(button?.disabled)),
             link: Number(Boolean(node?.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))),
-            child: Number(Boolean(node && actionDescendant(node, triggerActions))), childSvgUse: node ? Array.from(node.querySelectorAll("use[href]")).filter(decorativeSvgUse).length : 0, childTab: Number(Boolean(node?.querySelector('[tabindex]:not([tabindex="-1"])'))),
+            child: Number(Boolean(node && actionDescendant(node, triggerActions))), childSvgUse: node ? Array.from(node.querySelectorAll("use[href]")).filter(node => decorativeSvgUse(node)).length : 0, childTab: Number(Boolean(node?.querySelector('[tabindex]:not([tabindex="-1"])'))),
             ancestor: Number(Boolean(node?.parentElement?.closest(triggerActions))), ancestorMain: Number(Boolean(node && passiveSettingsMain(node.closest('main[data-app-shell-main-surface]'), node))) };
         petTriggerDiagnostic = "pet-upload:" + Object.entries(flags).map(([key, value]) => key + "=" + value).join(";");
         return nodes.length === 1 && button && flags.type && !flags.form && flags.visible && flags.action && flags.text && flags.label && !flags.controls && !flags.disabled ? button : null;
@@ -1878,7 +1886,7 @@ function pageSettings(input) {
             cancel: ["Cancel", "Cancel shortcut", "İptal", "Kısayolu iptal et", `Cancel shortcut for ${name}`, `${name} için kısayolu iptal et`],
         };
         const candidates = shortcutButtons(row).filter((node) => {
-            if (!(node instanceof HTMLButtonElement) || node.type !== "button" || node.form || shortcutDisabled(node) || !localAction(node) || node.getAttribute("aria-busy") === "true")
+            if (!(node instanceof HTMLButtonElement) || node.type !== "button" || node.form || shortcutDisabled(node) || !localAction(node, true) || node.getAttribute("aria-busy") === "true")
                 return false;
             const visibleName = display(node), aria = node.getAttribute("aria-label"), title = node.getAttribute("title"), linked = node.getAttribute("aria-labelledby");
             let positive = Boolean(visibleName && names[kind].includes(visibleName));
@@ -1953,7 +1961,7 @@ function pageSettings(input) {
             const buttons = shortcutButtons(row);
             stats.buttons += buttons.length;
             stats.buttonType += buttons.filter(n => n instanceof HTMLButtonElement && n.type === "button" && !n.form).length;
-            stats.local += buttons.filter(n => n instanceof HTMLButtonElement && localAction(n) && !shortcutDisabled(n)).length;
+            stats.local += buttons.filter(n => n instanceof HTMLButtonElement && localAction(n, true) && !shortcutDisabled(n)).length;
             stats.explicit += buttons.filter(n => n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby") || n.hasAttribute("title")).length;
             const edit = shortcutButton(row, name, keys.length ? "edit" : "create");
             if (edit)
@@ -1961,17 +1969,17 @@ function pageSettings(input) {
             if (row.id === "keyboard-shortcut-newTask") {
                 stats.sampleButtons = buttons.length;
                 stats.sampleType = buttons.filter(n => n instanceof HTMLButtonElement && n.type === "button" && !n.form).length;
-                stats.sampleLocal = buttons.filter(n => n instanceof HTMLButtonElement && localAction(n) && !shortcutDisabled(n)).length;
+                stats.sampleLocal = buttons.filter(n => n instanceof HTMLButtonElement && localAction(n, true) && !shortcutDisabled(n)).length;
                 stats.sampleAria = buttons.filter(n => n.hasAttribute("aria-label")).length;
                 stats.sampleTitle = buttons.filter(n => n.hasAttribute("title")).length;
                 stats.sampleKnown = Number(Boolean(edit));
                 const action = 'button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
-                stats.sampleLocalOnly = buttons.filter(n => localAction(n)).length;
+                stats.sampleLocalOnly = buttons.filter(n => localAction(n, true)).length;
                 stats.sampleEnabled = buttons.filter(n => !shortcutDisabled(n)).length;
                 stats.sampleLink = buttons.filter(n => Boolean(n.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))).length;
                 stats.sampleAncestor = buttons.filter(n => Boolean(n.parentElement?.closest(action))).length;
-                stats.sampleChild = buttons.filter(n => actionDescendant(n, action + ',[tabindex]:not([tabindex="-1"])')).length;
-                stats.sampleSvg = buttons.filter(n => Array.from(n.querySelectorAll("use[href]")).some(decorativeSvgUse)).length;
+                stats.sampleChild = buttons.filter(n => actionDescendant(n, action + ',[tabindex]:not([tabindex="-1"])', n)).length;
+                stats.sampleSvg = buttons.filter(n => Array.from(n.querySelectorAll("use[href]")).some(node => decorativeSvgUse(node, n))).length;
                 stats.sampleFalse = buttons.filter(n => n.getAttribute("data-disabled") === "false").length;
             }
             if (keys.length) {
