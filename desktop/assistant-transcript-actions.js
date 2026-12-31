@@ -22,7 +22,7 @@ export function parseAssistantTranscriptRequest(value) {
         return null;
     if (v.operation === "submit-edit" && Object.keys(v).length === 5 && validText(v.text))
         return { tabId: v.tabId, route: v.route, operation: v.operation, token: v.token, text: v.text };
-    if (Object.keys(v).length === 4 && (v.operation === "begin-edit" || v.operation === "open-more" || v.operation === "cancel-edit" || v.operation === "close" || v.operation === "recover"))
+    if (Object.keys(v).length === 4 && (v.operation === "begin-edit" || v.operation === "open-more" || v.operation === "cancel-edit" || v.operation === "close" || v.operation === "recover" || v.operation === "copy"))
         return { tabId: v.tabId, route: v.route, operation: v.operation, token: v.token };
     return null;
 }
@@ -362,14 +362,18 @@ function transcriptOperation(input) {
                     id = "edit";
                     kind = "edit";
                 }
-                else if (equal(node, ["Kopyala", "Copy"]))
+                else if (equal(node, ["Kopyala", "Copy"]) && localButton(node)) {
                     id = "copy";
+                    kind = "copy";
+                }
                 else if (equal(node, ["Paylaş", "Share"]))
                     id = "share";
             }
             else {
-                if (equal(node, ["Kopyala", "Copy"]))
+                if (equal(node, ["Kopyala", "Copy"]) && localButton(node)) {
                     id = "copy";
+                    kind = "copy";
+                }
                 else if (equal(node, ["Geri bildirim", "Feedback"]) && node.getAttribute("aria-haspopup") === "menu")
                     id = "feedback";
                 else if (equal(node, ["Sesli oku", "Read aloud"]))
@@ -456,6 +460,16 @@ function transcriptOperation(input) {
             button.click();
         return { status: "dispatched" };
     };
+    if (input.operation === "copy") {
+        if (state.phase !== "menu" || !ownerLive() || popups()?.length !== 0)
+            return refuse("copy-owner-unavailable");
+        const old = state.rows.filter(row => row.item.kind === "copy"), fresh = controls()?.filter(row => row.item.kind === "copy");
+        if (old.length !== 1 || fresh?.length !== 1 || old[0].button !== fresh[0].button || old[0].item.label !== fresh[0].item.label || !localButton(old[0].button) || !routeLive())
+            return refuse("copy-control-changed");
+        // Only admit the exact local clipboard copy in main; do not click the
+        // provider's arbitrary copy handler or obtain Clipboard read permission.
+        return terminal("read-close");
+    }
     if (input.operation === "edit" || input.operation === "more")
         return dispatch(input.operation);
     if (input.operation === "read-edit") {
@@ -729,6 +743,21 @@ export function createAssistantTranscriptActions(contents) {
             current = null;
         return { outcome: "confirmed" };
     });
+    const admitCopy = async (token, stillSelected = () => true) => run(async () => {
+        const session = current, generation = epoch;
+        if (!session || session.token !== token || session.phase !== "menu" || session.closing || !stillSelected())
+            return refuse("copy-token-invalid");
+        session.closing = "close";
+        const result = await evaluate({ owner, token, target: session.target, operation: "copy", expires: Date.now() + 2000 });
+        if (result?.status === "refused" && epoch === generation && current === session) {
+            delete session.closing;
+            return refuse(result.reason ?? "copy-refused");
+        }
+        if (result?.status !== "ready" || epoch !== generation || current !== session)
+            return uncertain("copy-admission-unverified");
+        current = null;
+        return stillSelected() ? { outcome: "confirmed" } : uncertain("copy-selection-changed");
+    });
     const recover = async (token, stillSelected = () => true) => run(async () => {
         const session = current, generation = epoch;
         if (!session || token !== session.token || !stillSelected())
@@ -750,5 +779,5 @@ export function createAssistantTranscriptActions(contents) {
             return { outcome: "confirmed", menu: { token, title: session.phase === "more" ? "Other actions" : session.target.role === "user" ? "Message actions" : "Response actions", items: proof.items } };
         return uncertain("transcript-recovery-unverified");
     });
-    return { menu, openMore: (token) => open(token, "more"), beginEdit: (token) => open(token, "editing"), cancelEdit: (token) => finish(token, true), submitEdit, recover, close: (token) => finish(token, false), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", navigation); contents.removeListener("render-process-gone", invalidate); } };
+    return { menu, openMore: (token) => open(token, "more"), beginEdit: (token) => open(token, "editing"), cancelEdit: (token) => finish(token, true), submitEdit, admitCopy, recover, close: (token) => finish(token, false), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", navigation); contents.removeListener("render-process-gone", invalidate); } };
 }
