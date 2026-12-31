@@ -40,8 +40,8 @@ export type AssistantNativeMenuItem={id:string;label:string;detail?:string;selec
 export type AssistantNativeMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;title:string;items:AssistantNativeMenuItem[]}};
 type NativeMenuProbe={status:"open"|"closed"|"refused"|"dispatched"|"waiting"|"reveal";reason?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];current?:number;target?:number;toolSelected?:boolean;toolAbsent?:boolean;removal?:boolean;destinations?:Record<string,string>};
 type NativeMenuInput={kind:AssistantNativeMenuKind;session:string;document?:string;operation:"trigger"|"retry-trigger"|"read"|"status"|"recover-status"|"reveal"|"select"|"close"|"query"|"remove";expected?:string;id?:string;query?:string};
-type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number;destination?:string;newTabTarget?:boolean;removeMode?:string};
-type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
+type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number;destination?:string;hrefIdentity?:string;newTabTarget?:boolean;removeMode?:string};
+type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string;hrefIdentity?:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput };
 type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe };
 
@@ -823,6 +823,18 @@ function providerOperation(input:ProbeInput):ProbeResult {
         .map(leaf=>tidy(textOf(leaf),120)).filter(value=>pattern.test(value))));
       return exact.length===1?exact[0]!:"";
     };
+    const historyDestination=(node:HTMLAnchorElement):string|null=>{
+      // The actual provider search result can decorate its same-origin
+      // conversation href with search state. The local app opens the
+      // canonical observed conversation path only. Never forward search
+      // terms, fragments, arbitrary path, credentials or external origins.
+      try{
+        const url=new URL(node.href);
+        if(url.origin!=="https://chatgpt.com"||url.username||url.password)return null;
+        const target=routeOf(url.origin+url.pathname);
+        return target&&target!=="https://chatgpt.com/"?target:null;
+      }catch{return null;}
+    };
     const historyTitle=(node:HTMLAnchorElement)=>{
       const explicit=boundedShown(node,'[data-conversation-title],[data-testid="conversation-title"],[role="heading"],h1,h2,h3,h4',16);
       if(explicit?.length===1){const title=tidy(textOf(explicit[0]!),160);if(title)return title;}
@@ -842,7 +854,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const recognized=inputs.filter(node=>[node.getAttribute("placeholder"),node.getAttribute("aria-label")].some(value=>searchName(value??"")));
       const generic=inputs.filter(node=>node.getAttribute("role")==="searchbox"||node.matches('input[type="search"]')||
         [node.getAttribute("placeholder"),node.getAttribute("aria-label")].some(value=>genericSearch(value??"")));
-      const hasConversation=shown(popup,'a[href]').some(node=>node instanceof HTMLAnchorElement&&Boolean(routeOf(node.href)&&routeOf(node.href)!=="https://chatgpt.com/"));
+      const hasConversation=shown(popup,'a[href]').some(node=>node instanceof HTMLAnchorElement&&Boolean(historyDestination(node)));
       const queried=expectedQuery!==undefined?generic.filter(node=>node instanceof HTMLInputElement&&node.value===expectedQuery):[];
       const wanted=recognized.length?recognized:historyNamed(popup)?inputs:linked||hasConversation?generic:queried;
       return wanted.length===1&&wanted[0] instanceof HTMLInputElement?wanted[0]:null;
@@ -941,7 +953,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         if(state.ownedPopup&&state.ownedPopup!==found){
           const independentlyNamed=historyNamed(found)||shown(found,'input').some(input=>
             [input.getAttribute("placeholder"),input.getAttribute("aria-label")].some(value=>searchName(value??"")));
-          const actualResult=shown(found,'a[href]').some(node=>node instanceof HTMLAnchorElement&&Boolean(routeOf(node.href)&&routeOf(node.href)!=="https://chatgpt.com/"));
+          const actualResult=shown(found,'a[href]').some(node=>node instanceof HTMLAnchorElement&&Boolean(historyDestination(node)));
           const exactLinked=Boolean(linked&&(linked===found||linked.contains(found)||found.contains(linked)));
           // The same search text alone could describe an unrelated
           // search modal. Remount requires independent history identity.
@@ -1229,7 +1241,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
           current.historyQuery=value;delete current.historyBefore;
           return result({status:"dispatched"});
         }
-        current.historyBefore=last.rows.map(row=>({node:row.node,destination:row.destination!}));
+        current.historyBefore=last.rows.map(row=>({node:row.node,destination:row.destination!,...(row.hrefIdentity?{hrefIdentity:row.hrefIdentity}:{})}));
         current.historyQuery=value;delete current.last;
         const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
         if(!setter)return result({status:"refused"});
@@ -1240,15 +1252,19 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if((request.operation==="read"||request.operation==="select")&&input){
         const links=boundedShown(popup,'a[href]',96);
         if(!links||input.value!==(current.historyQuery??input.value))return result({status:"waiting",reason:"native-menu-history-input-state"});
+        const seenDestinations=new Set<string>();
         for(const node of links){
           if(!(node instanceof HTMLAnchorElement)||!eligible(node)||node.hasAttribute("download"))continue;
           const target=node.getAttribute("target")?.toLowerCase()??"";
           if(target&&target!=="_self"&&target!=="_blank")continue;
-          const destination=routeOf(node.href);
-          if(!destination||destination==="https://chatgpt.com/")continue;
+          const destination=historyDestination(node);
+          if(!destination||seenDestinations.has(destination))continue;
           const name=historyTitle(node);
           if(!name)continue;
-          rows.push({node,destination,newTabTarget:target==="_blank",item:{id:"history:"+rows.length,label:name,selected:destination===originRoute,disabled:destination===originRoute,kind:"choice"}});
+          // Raw href identity remains exclusively in this isolated world;
+          // neither the opaque projected token nor menu data carries it.
+          seenDestinations.add(destination);
+          rows.push({node,destination,hrefIdentity:node.href,newTabTarget:target==="_blank",item:{id:"history:"+rows.length,label:name,selected:destination===originRoute,disabled:destination===originRoute,kind:"choice"}});
         }
         if(rows.length>48||new Set(rows.map(row=>row.destination)).size!==rows.length)return result({status:"waiting"});
         if(popup.matches('[aria-busy="true"]')||shown(popup,'[aria-busy="true"]').length)return result({status:"waiting"});
@@ -1256,7 +1272,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         if(before){
           // Never publish stale result identity after a changed query. A
           // new/missing row or explicit genuine empty state is needed.
-          const changed=rows.length!==before.length||rows.some((row,i)=>row.node!==before[i]?.node||row.destination!==before[i]?.destination);
+          const changed=rows.length!==before.length||rows.some((row,i)=>row.node!==before[i]?.node||row.destination!==before[i]?.destination||row.hrefIdentity!==before[i]?.hrefIdentity);
           const empty=!rows.length&&shown(popup,'p,div,[role="status"]').some(node=>
             /^(?:No results|No results found|No conversations found|No chats found|Sonuç yok|Sonuç bulunamadı|Sohbet bulunamadı)$/iu.test(tidy(textOf(node),100)));
           if(!changed&&!empty||!rows.length&&!empty){
@@ -1313,7 +1329,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return result({status:"open",fingerprint:fingerprints,items:rows.map(row=>row.item),...(request.kind==="history"?{destinations:Object.fromEntries(rows.map(row=>[row.item.id,row.destination!]))}:{}),...(request.kind==="effort"&&sliders.length===1?{current:sliderPosition(sliders[0]!)?.value??-1}:{})});
     }
     if(request.operation!=="select"||request.expected!==fingerprints||current.last?.fingerprint!==fingerprints||current.last.popup!==popup||
-      rows.length!==current.last.rows.length||rows.some((row,i)=>row.node!==current.last!.rows[i]!.node))return result({status:"refused"});
+      rows.length!==current.last.rows.length||rows.some((row,i)=>row.node!==current.last!.rows[i]!.node||row.hrefIdentity!==current.last!.rows[i]!.hrefIdentity))return result({status:"refused"});
     const target=rows.filter(row=>row.item.id===request.id);
     if(target.length!==1||target[0]!.item.disabled||target[0]!.item.kind!=="choice")return result({status:"refused"});
     const row=target[0]!;
@@ -1342,12 +1358,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return result({status:"dispatched",removal:true});
     }
     if(request.kind==="history"){
-      if(!(row.node instanceof HTMLAnchorElement)||!row.destination||routeOf(row.node.href)!==row.destination||row.destination===originRoute||row.node.hasAttribute("download"))return result({status:"refused"});
+      if(!(row.node instanceof HTMLAnchorElement)||!row.destination||!row.hrefIdentity||row.node.href!==row.hrefIdentity||historyDestination(row.node)!==row.destination||row.destination===originRoute||row.node.hasAttribute("download"))return result({status:"refused"});
       const target=row.node.getAttribute("target")?.toLowerCase()??"";
       if(row.newTabTarget?target!=="_blank":target&&target!=="_self")return result({status:"refused"});
       // The local app owns the selected tab. Use only the explicitly
       // admitted, exact same-origin conversation href, not a guessed path.
-      if(row.newTabTarget)location.assign(row.destination);else row.node.click();
+      if(row.newTabTarget||routeOf(row.node.href)!==row.destination)location.assign(row.destination);else row.node.click();
     }else if(request.kind==="files"){
       const mode=toolModeName(row.item.label);
       if(!mode||!safeToolAction(row.node)||isDisabled(row.node))return result({status:"refused"});
