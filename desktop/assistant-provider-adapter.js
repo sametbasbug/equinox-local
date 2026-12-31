@@ -81,46 +81,46 @@ function providerOperation(input) {
             fail("projection-bounded");
             return false;
         } return true; };
+        const visibleMemo = new WeakMap(), literalMemo = new WeakMap();
         const domShown = (element, literal = false) => {
-            if (!element.isConnected || element.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))
+            const memo = literal ? literalMemo : visibleMemo;
+            const cached = memo.get(element);
+            if (cached !== undefined)
+                return cached;
+            if (!element.isConnected || element.closest('[hidden],[inert],[aria-hidden="true"],.sr-only')) {
+                memo.set(element, false);
                 return false;
+            }
             const style = getComputedStyle(element);
-            if (style.display === "none" || style.visibility !== "visible" || style.opacity === "0" || style.clip !== "auto" || style.clipPath !== "none")
+            if (style.display === "none" || style.visibility !== "visible" || style.opacity === "0" || style.clip !== "auto" || style.clipPath !== "none") {
+                memo.set(element, false);
                 return false;
-            return literal || element.tagName === "BR" || visible(element) || style.display === "contents";
+            }
+            const result = literal || element.tagName === "BR" || visible(element) || style.display === "contents";
+            memo.set(element, result);
+            return result;
         };
         // For a textual fallback, independently prove that the full rendered
         // text came from nodes with real visible text ranges, not CSS-opaque,
         // clipped, offscreen accessibility-only or concealed provider content.
         const provePlain = () => {
-            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-            let node, count = 0, proof = "";
-            while ((node = walker.nextNode())) {
-                if (++count > 3000)
-                    return false;
-                const text = node.nodeValue || "";
+            const nodes = Array.from(root.querySelectorAll("*"));
+            if (nodes.length > 2000)
+                return false;
+            let concealed = false;
+            for (const node of nodes) {
+                const text = node.textContent || "";
                 if (!text.trim())
                     continue;
-                let concealed = false;
-                for (let element = node.parentElement; element; element = element.parentElement) {
-                    if (!domShown(element, true)) {
-                        concealed = true;
-                        break;
-                    }
-                    if (element === root)
-                        break;
+                if (!domShown(node) || node.matches('[aria-hidden="true"],[inert],[hidden],.sr-only')) {
+                    concealed = true;
+                    break;
                 }
-                if (concealed)
-                    continue;
-                const range = document.createRange();
-                range.selectNodeContents(node);
-                if (!Array.from(range.getClientRects()).some(rect => rect.width > 0 && rect.height > 0))
-                    continue;
-                proof += text;
-                if (proof.length > 16000)
-                    return false;
             }
-            return norm(proof) === norm(textOf(root));
+            // No per-text Range/selection/layout probes. A known visible prose
+            // root must have no nonempty concealed descendants, and literal DOM
+            // text must agree with the complete visible-text stream.
+            return !concealed && norm(root.textContent || "") === norm(textOf(root));
         };
         const inline = (node, depth, mode = "plain", literal = false) => {
             if (!within(depth))
@@ -419,6 +419,38 @@ function providerOperation(input) {
         world.__equinoxAssistantHydration = { route: originRoute, since: Date.now(), lastWorking: 0 };
     const hydration = world.__equinoxAssistantHydration;
     const transientReasons = new Set(["composer-unavailable", "workspace-unavailable", "generation-ambiguous", "send-ambiguous", "turn-ambiguous", "turn-unavailable", "history-unavailable", "response-unavailable"]);
+    const readiness = () => {
+        const route = routeOf(location.href);
+        if (!route || route !== originRoute)
+            return { observation: base("loading", "provider-changed") };
+        const formNodes = all(document, 'form[data-chatgpt-composer]');
+        if (formNodes.some(form => form.hasAttribute("data-logged-out") && visible(form)))
+            return { observation: base("provider", "sign-in", route) };
+        const signedIn = formNodes.filter(form => !form.hasAttribute("data-logged-out"));
+        const sidebar = document.querySelector('#app-shell-sidebar');
+        if (document.readyState === "loading" || signedIn.length !== 1 || !sidebar ||
+            !sidebar.querySelector('[data-sidebar-navigation-root],.sidebar-navigation'))
+            return { observation: base("loading", "provider-hydrating", route) };
+        const form = signedIn[0];
+        const editorSelector = '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]';
+        const editorNodes = all(form, editorSelector);
+        if (editorNodes.length !== 1)
+            return { observation: base("loading", "provider-hydrating", route) };
+        const navigationProof = { route, document: docNonce };
+        const composer = editorNodes[0];
+        const working = shown(form, 'button[data-testid="stop-button"],button[data-testid="stop-generating-button"]').length > 0;
+        const dirty = Boolean((composer.textContent || "").trim() || form.querySelector(attachmentSelector) ||
+            all(form, 'input[type="file"]').some(node => Boolean(node.files?.length)));
+        const blockers = shown(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[data-homepage-takeover],[data-composer-expanded]');
+        const current = shown(document, '[data-turn-key],[data-message-author-role="assistant"]').at(-1);
+        const approval = Boolean(current && (shown(current, 'iframe,[data-testid*="approval"],input:not([type="hidden"]),select,textarea').some(node => !node.closest(".eq-run-host")) ||
+            shown(current, 'button').some(button => /^(?:Approve|Allow|Deny|Reject|Confirm|Authorize|Onayla|İzin ver|Reddet|Yetkilendir)$/iu.test(label(button)))));
+        const reason = dirty ? "provider-draft" : blockers.length ? "provider-controls" : approval ? "active-interactive" : "provider-pane-ready";
+        const returnReady = !dirty && !blockers.length && !approval && visible(composer);
+        return { observation: { ...base("provider", reason, route), working, title: (document.title || "ChatGPT").trim().slice(0, 200), returnReady }, documentNonce: docNonce, navigationProof };
+    };
+    if (input.readinessOnly)
+        return readiness();
     if (input.feature) {
         const featureResult = (feature) => ({ observation: base("provider", "provider-controls", originRoute), feature });
         if (input.expectedRoute !== originRoute || !input.expiresAt || Date.now() >= input.expiresAt)
@@ -770,7 +802,7 @@ function providerOperation(input) {
             messages, conversations: availableConversations, ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(dirty ? { reason: "provider-draft" } : activeInteractive ? { reason: "active-interactive" } : complex ? { reason: "rich-content" } : {}) };
         return result;
     }
-    const project = (state) => ({ observation: state.observation, latestText: state.latestText, draft: state.draft || state.attachment });
+    const project = (state) => ({ observation: state.observation, latestText: state.latestText, draft: state.draft || state.attachment, documentNonce: docNonce });
     const receipt = (outcome, reason) => ({ ...project(inspect()), receipt: { outcome, ...(reason ? { reason } : {}) } });
     const stage = (value) => ({ ...project(inspect()), stage: value });
     const initial = inspect(), before = initial.observation, action = input.action;
@@ -806,8 +838,12 @@ function providerOperation(input) {
             return receipt("confirmed");
         if (Date.now() >= input.expiresAt || routeOf(location.href) !== before.route)
             return receipt("refused", "operation-expired");
-        link.click();
-        return stage("clicked");
+        // Revalidate the actual observed href and current turn in this same
+        // isolated transaction, then navigate the genuine provider document.
+        // A detached SPA React click is not necessary for ordinary chat paths.
+        const destination = routeOf(link.href);
+        location.assign(destination);
+        return { observation: before, stage: "clicked", documentNonce: docNonce };
     }
     if (action.kind === "stop") {
         if (!before.canStop || !initial.stop || !before.lastUser || !enabled(initial.stop))
@@ -851,32 +887,50 @@ function readProviderModelLabel(readSelection) {
     const label = readSelection(triggers[0])?.label;
     return typeof label === "string" && label.length > 0 && label.length <= 80 && !/[\u0000-\u001f\u007f@]/u.test(label) ? label : null;
 }
+function signInRoute(value) {
+    try {
+        const url = new URL(value);
+        return url.origin === "https://auth.openai.com" ||
+            url.origin === "https://chatgpt.com" && /^\/(?:auth|login)(?:\/|$)/u.test(url.pathname);
+    }
+    catch {
+        return false;
+    }
+}
 export function createAssistantProviderAdapter(contents) {
-    let disposed = false, busy = false, epoch = 0;
+    let disposed = false, busy = false, epoch = 0, projectionRevision = 0, hydratingSince = Date.now();
     let modelCache = null;
     let admitted = null;
-    const invalidate = () => { epoch++; admitted = null; modelCache = null; };
-    const onNavigation = (details) => { if (details.isMainFrame)
-        invalidate(); };
-    const onGone = () => invalidate();
+    let cached = null;
+    let capture = null;
+    const owner = randomUUID(), runnerKey = "__equinoxAssistantAdapterRunnerV3";
+    // Install one fixed function in the private isolated world per document.
+    // Subsequent operations serialize only bounded input data, not the full
+    // parser function source. No provider main-world callable is introduced.
+    const installScript = "(()=>{const key=" + JSON.stringify(runnerKey) + ",owner=" + JSON.stringify(owner) +
+        ";const old=globalThis[key];if(old?.owner===owner&&typeof old.run==='function')return owner;Object.defineProperty(globalThis,key,{configurable:true,value:Object.freeze({owner,run:(" + providerOperation.toString() + ")})});return owner})()";
+    let installed = false, runnerGeneration = 0, installing = null;
+    const invalidate = () => { epoch++; projectionRevision++; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
+    const resetRunner = () => { runnerGeneration++; installed = false; installing = null; };
+    const onNavigation = (details) => {
+        if (!details.isMainFrame)
+            return;
+        invalidate();
+        if (!details.isSameDocument)
+            resetRunner();
+    };
+    const onGone = () => { invalidate(); resetRunner(); };
     contents.on("did-start-navigation", onNavigation);
     contents.on("render-process-gone", onGone);
     const alive = () => !disposed && !contents.isDestroyed();
-    async function evaluate(input) {
-        if (!alive() || !canonicalRoute(contents.getURL()))
+    async function executeFixed(code, deadline) {
+        if (!alive() || Date.now() >= deadline)
             return null;
-        // Hard bound the main promise, not the renderer transaction. A rejected
-        // or timed-out *mutation* is ambiguous and is never automatically replayed.
         let timeout;
         try {
-            const remaining = input.expiresAt === undefined ? WAIT_MS : Math.min(WAIT_MS, input.expiresAt - Date.now());
-            if (remaining <= 0)
-                return null;
-            const deadline = new Promise(resolve => { timeout = setTimeout(() => resolve(null), remaining); });
-            const result = await Promise.race([
-                contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: "(" + providerOperation.toString() + ")(" + JSON.stringify(input) + ")" }]), deadline
-            ]);
-            return result && result.observation && typeof result.observation.status === "string" ? result : null;
+            const remaining = deadline - Date.now();
+            const limit = new Promise(resolve => { timeout = setTimeout(() => resolve(null), Math.max(1, remaining)); });
+            return await Promise.race([contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]), limit]);
         }
         catch {
             return null;
@@ -886,18 +940,80 @@ export function createAssistantProviderAdapter(contents) {
                 clearTimeout(timeout);
         }
     }
-    async function snapshot() {
+    async function ensureRunner(deadline) {
+        if (installed)
+            return true;
+        if (!alive() || Date.now() >= deadline)
+            return false;
+        const generation = runnerGeneration;
+        if (installing?.generation === generation) {
+            let timer;
+            try {
+                return await Promise.race([installing.promise, new Promise(resolve => { timer = setTimeout(() => resolve(false), Math.max(1, deadline - Date.now())); })]);
+            }
+            finally {
+                if (timer)
+                    clearTimeout(timer);
+            }
+        }
+        const promise = (async () => {
+            const result = await executeFixed(installScript, deadline);
+            if (!alive() || runnerGeneration !== generation || result !== owner)
+                return false;
+            installed = true;
+            return true;
+        })();
+        installing = { generation, promise };
+        try {
+            return await promise;
+        }
+        finally {
+            if (installing?.promise === promise)
+                installing = null;
+        }
+    }
+    async function evaluate(input) {
+        if (!alive() || !canonicalRoute(contents.getURL()))
+            return null;
+        const deadline = Math.min(Date.now() + WAIT_MS, input.expiresAt ?? Infinity);
+        const generation = runnerGeneration;
+        // Never install a replacement world to perform an already admitted
+        // mutation. A missing old document/runner is an uncertain/refused action.
+        if (input.action && !installed)
+            return null;
+        if (!await ensureRunner(deadline) || Date.now() >= deadline || generation !== runnerGeneration)
+            return null;
+        const invoke = "(()=>{const runner=globalThis[" + JSON.stringify(runnerKey) + "],owner=" + JSON.stringify(owner) +
+            ";if(runner?.owner!==owner||typeof runner.run!=='function')return {owner,missing:true};return {owner,result:runner.run(" + JSON.stringify(input) + ")}})()";
+        let envelope = await executeFixed(invoke, deadline);
+        if (envelope?.owner === owner && envelope.missing) {
+            installed = false;
+            if (input.action || !await ensureRunner(deadline) || generation !== runnerGeneration || Date.now() >= deadline)
+                return null;
+            // Installing after a positively missing runner is safe only for this
+            // read-only snapshot/readiness/feature discovery, never for actions.
+            envelope = await executeFixed(invoke, deadline);
+        }
+        const result = envelope?.owner === owner ? envelope.result : null;
+        return result && result.observation && typeof result.observation.status === "string" ? result : null;
+    }
+    async function captureSnapshot(readinessOnly, revision) {
         if (!alive())
             return unavailable("loading", "provider-unavailable");
         if (busy)
             return unavailable("loading", "operation-in-progress");
-        if (!canonicalRoute(contents.getURL())) {
+        const url = contents.getURL();
+        if (!canonicalRoute(url)) {
             admitted = null;
+            if (signInRoute(url))
+                return unavailable("provider", "sign-in");
+            if ((!url || url === "about:blank") && Date.now() - hydratingSince < 10000)
+                return unavailable("loading", "provider-hydrating");
             return unavailable("provider", "provider-route");
         }
         const observedEpoch = epoch;
-        const raw = await evaluate({ nonce: randomUUID() });
-        if (!alive() || observedEpoch !== epoch || busy)
+        const raw = await evaluate({ nonce: randomUUID(), ...(readinessOnly ? { readinessOnly: true } : {}) });
+        if (!alive() || observedEpoch !== epoch || revision !== projectionRevision || busy)
             return unavailable("loading", "provider-changed");
         if (!raw) {
             admitted = null;
@@ -908,13 +1024,20 @@ export function createAssistantProviderAdapter(contents) {
             admitted = null;
             return unavailable("loading", "provider-changed");
         }
+        if (readinessOnly) {
+            admitted = null;
+            if (modelCache?.route === projection.route && modelCache.label)
+                projection.modelLabel = modelCache.label;
+            return { ...projection, token: null };
+        }
         if (projection.status === "ready" && projection.route && !projection.modelLabel) {
-            if (!modelCache || modelCache.route !== projection.route || Date.now() - modelCache.at > 2000) {
+            if (!projection.working && (projection.route === "https://chatgpt.com/" || Date.now() - hydratingSince >= 2500) &&
+                (!modelCache || modelCache.route !== projection.route || Date.now() - modelCache.at > 5000)) {
                 const route = projection.route;
                 let timer;
                 try {
                     const label = await Promise.race([contents.mainFrame.executeJavaScript("(" + readProviderModelLabel.toString() + ")(" + readNativeModelSelection.toString() + ")"), new Promise(resolve => { timer = setTimeout(() => resolve(null), 1200); })]);
-                    if (!alive() || observedEpoch !== epoch || busy)
+                    if (!alive() || observedEpoch !== epoch || revision !== projectionRevision || busy)
                         return unavailable("loading", "provider-changed");
                     modelCache = { route, at: Date.now(), label: typeof label === "string" && label.length <= 80 && !/[\u0000-\u001f\u007f@]/u.test(label) ? label : null };
                 }
@@ -931,13 +1054,43 @@ export function createAssistantProviderAdapter(contents) {
         }
         else if (projection.status !== "ready")
             modelCache = null;
-        if (!alive() || observedEpoch !== epoch || busy || projection.route !== canonicalRoute(contents.getURL()))
+        if (!alive() || observedEpoch !== epoch || revision !== projectionRevision || busy || projection.route !== canonicalRoute(contents.getURL()))
             return unavailable("loading", "provider-changed");
-        const ready = projection.status === "ready" && identity && projection.route;
+        const ready = projection.status === "ready" && identity && projection.route && typeof raw.documentNonce === "string";
         const token = ready ? (admitted?.identity === identity ? admitted.token : randomUUID()) : null;
         const value = { ...projection, token };
-        admitted = ready && token ? { token, identity, route: projection.route, lastUser, canSend: value.canSend, canStop: value.canStop, conversationIds: new Set(value.conversations.map(c => c.id)) } : null;
+        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, conversationIds: new Set(value.conversations.map(c => c.id)) } : null;
+        if (value.status === "ready")
+            cached = { epoch, at: Date.now(), value };
         return value;
+    }
+    async function snapshot(options = {}) {
+        if (options.readinessOnly) {
+            projectionRevision++;
+            admitted = null;
+            cached = null;
+            capture = null;
+            return captureSnapshot(true, projectionRevision);
+        }
+        if (!alive())
+            return unavailable("loading", "provider-unavailable");
+        if (busy)
+            return unavailable("loading", "operation-in-progress");
+        if (cached?.epoch === epoch && Date.now() - cached.at < (cached.value.working ? 400 : 1200) &&
+            cached.value.route === canonicalRoute(contents.getURL()))
+            return cached.value;
+        if (capture?.epoch === epoch && capture.revision === projectionRevision)
+            return capture.promise;
+        const currentEpoch = epoch, revision = projectionRevision;
+        const promise = captureSnapshot(false, revision);
+        capture = { epoch: currentEpoch, revision, promise };
+        try {
+            return await promise;
+        }
+        finally {
+            if (capture?.promise === promise)
+                capture = null;
+        }
     }
     async function act(action, stillSelected = () => true) {
         const compatible = () => alive() && stillSelected();
@@ -960,7 +1113,10 @@ export function createAssistantProviderAdapter(contents) {
         }
         const start = epoch;
         busy = true;
+        projectionRevision++;
         admitted = null;
+        cached = null;
+        capture = null;
         const dispatch = (phase, expiresAt = Date.now() + WAIT_MS) => evaluate({
             nonce: randomUUID(), expected: previous.identity, action: request, expiresAt, ...(phase ? { phase } : {})
         });
@@ -1006,11 +1162,12 @@ export function createAssistantProviderAdapter(contents) {
             }
             const deadline = Date.now() + 5000;
             while (alive() && Date.now() < deadline) {
-                const check = await evaluate({ nonce: randomUUID() });
+                const check = await evaluate({ nonce: randomUUID(), ...(request.kind === "open" ? { readinessOnly: true } : {}) });
                 const next = check?.observation;
                 if (next) {
                     if (request.kind === "open") {
-                        if (next.route === "https://chatgpt.com" + request.id && next.identity)
+                        if (next.route === "https://chatgpt.com" + request.id && canonicalRoute(contents.getURL()) === next.route &&
+                            check.navigationProof?.route === next.route && check.navigationProof.document !== previous.documentNonce)
                             return { outcome: "confirmed" };
                     }
                     else if (request.kind === "stop") {
@@ -1034,6 +1191,7 @@ export function createAssistantProviderAdapter(contents) {
         finally {
             busy = false;
             admitted = null;
+            cached = null;
         }
     }
     async function openFeature(kind, expectedRoute, stillSelected) {
@@ -1041,7 +1199,10 @@ export function createAssistantProviderAdapter(contents) {
             return { outcome: "refused", reason: "provider-changed" };
         const start = epoch;
         busy = true;
+        projectionRevision++;
         admitted = null;
+        cached = null;
+        capture = null;
         modelCache = null;
         const probe = () => evaluate({ nonce: randomUUID(), feature: kind, expectedRoute, expiresAt: Date.now() + WAIT_MS });
         try {
@@ -1083,6 +1244,7 @@ export function createAssistantProviderAdapter(contents) {
         finally {
             busy = false;
             admitted = null;
+            cached = null;
         }
     }
     function dispose() {
@@ -1090,6 +1252,7 @@ export function createAssistantProviderAdapter(contents) {
             return;
         disposed = true;
         invalidate();
+        resetRunner();
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
