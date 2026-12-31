@@ -144,13 +144,13 @@ function pageSettings(input:PageInput):PageResult {
       Appearance:/^(?:Theme|Color theme|Color scheme|Accent color|Text size|Font size|Display density|Color mode|High contrast mode|(?:Light|Dark) (?:code theme|accent color|background color|foreground color)|Tema|Renk teması|Renk düzeni|Vurgu rengi|Metin boyutu|Yazı tipi boyutu|Görüntü yoğunluğu)$/iu,
       Notifications:/^(?:Responses|Task notifications|Tasks|Recommendations|Email notifications|Push notifications|Desktop notifications|Codex|dots|Group chats|Health|Library|Marketing|Personalized tips|Projects|Usage|Yanıtlar|Görev bildirimleri|Görevler|Öneriler|E-posta bildirimleri|Anlık bildirimler|Masaüstü bildirimleri)$/iu,
       Keyboard:/^(?:Enter to send|Send with Enter|Keyboard shortcuts|Enter ile gönder|Klavye kısayolları)$/iu,
-      Personalization:/^(?:Base style and tone|Style and tone|Characteristics|Warm|Enthusiastic|Headers & Lists|Emoji|Temel stil ve ton|Stil ve ton|Özellikler|Samimi|Coşkulu|Başlıklar ve listeler|Emoji)$/iu,
-      Voice:/^(?:Voice|Voice selection|Ses|Ses seçimi)$/iu,
+      Personalization:/^(?:Base style and tone|Style and tone|Characteristics|Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers|Temel stil ve ton|Stil ve ton|Özellikler|Samimi|Coşkulu|Başlıklar ve listeler|Emoji)$/iu,
+      Voice:/^(?:Voice|Voice selection|Language|Intelligence|Background conversations|Start with Voice|Ses|Ses seçimi)$/iu,
       "Data controls":/^(?:Improve the model for everyone|Allow Work network access|Global Privacy Control \(GPC\))$/iu,
     };
     return Boolean(map[section]?.test(value));
   };
-  const mutableLabel=(section:string,value:string)=>section!=="Data controls"&&safeLabel(section,value);
+  const mutableLabel=(section:string,value:string)=>section!=="Data controls"&&safeLabel(section,value)&&!(section==="Voice"&&/^(?:Background conversations|Start with Voice)$/iu.test(value));
   const safeOption=(text:string)=>Boolean(text&&text.length<=100&&!/(?:delete|remove account|reset account|close account|manage account|log.?out|sign.?out|erase|clear history|permission|allow access|purchase|subscribe|upgrade|billing|payment|password|security key|authorize|disable security|\bsil\b|hesabı kaldır|oturumu kapat|izin ver|satın al|abone ol|yükselt|ödeme|parola|yetkilendir)/iu.test(text));
   const popupSelector='[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"],button[aria-haspopup="dialog"],button[aria-haspopup="true"],[role="button"][aria-haspopup="listbox"],[role="button"][aria-haspopup="menu"],[role="button"][aria-haspopup="dialog"],[role="button"][aria-haspopup="true"],button[aria-controls][aria-expanded],[role="button"][aria-controls][aria-expanded],a[href][aria-haspopup="listbox"][aria-controls],a[href][aria-haspopup="menu"][aria-controls],a[href][aria-haspopup="dialog"][aria-controls]';
   const controlSelector='select,input[type="checkbox"],input[type="color"],[role="switch"],[role="checkbox"],'+popupSelector;
@@ -247,7 +247,8 @@ function pageSettings(input:PageInput):PageResult {
     // rendered menu, never a guessed list. Unknown commands, links, nested
     // controls and submenu entries are not interpreted as setting choices.
     const leafField=(category==="General"&&/^(?:App language|Language|Display language|Uygulama dili|Dil|Görüntüleme dili|Send message)$/iu.test(drop.label))||
-      (category==="Personalization"&&/^(?:Base style and tone|Style and tone|Warm|Enthusiastic|Headers & Lists|Emoji|Temel stil ve ton|Stil ve ton|Samimi|Coşkulu|Başlıklar ve listeler)$/iu.test(drop.label));
+      (category==="Personalization"&&/^(?:Base style and tone|Style and tone|Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers|Temel stil ve ton|Stil ve ton|Samimi|Coşkulu|Başlıklar ve listeler)$/iu.test(drop.label))||
+      (category==="Voice"&&/^(?:Voice|Voice selection|Language|Intelligence|Ses|Ses seçimi)$/iu.test(drop.label));
     const standardSelector='[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="radio"]';
     const genericSelector='[role="menuitem"],button[aria-selected],button[aria-checked],[role="button"][aria-selected],[role="button"][aria-checked]';
     const candidates=shown(popup,standardSelector+','+genericSelector).filter(n=>n instanceof HTMLElement) as HTMLElement[];
