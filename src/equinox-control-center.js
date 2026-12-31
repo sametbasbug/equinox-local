@@ -913,13 +913,56 @@ function assistantSidebarGroups(snapshot) {
     }
     return groups;
 }
+const assistantProjectPending = new Map();
+function currentSidebarProject(id, snapshot = assistantPresentationSnapshot?.snapshot) {
+    if (!snapshot?.sidebar || typeof id !== "string" || !/^project:g-p-[a-f0-9]{32}$/u.test(id))
+        return null;
+    const rows = snapshot.sidebar.groups.flatMap(group => group.items).filter(item => item.kind === "project" && item.id === id && item.projectId === id.slice("project:".length));
+    return rows.length === 1 ? rows[0] : null;
+}
+function projectOperationBlocked(tabId) { return !!tabId && assistantProjectPending.has(tabId); }
+async function invokeAssistantSidebarProject(id, operation) {
+    const bridge = window.equinoxShell, current = assistantPresentationSnapshot, snapshot = current?.snapshot;
+    if (!bridge?.assistantSidebarProject || !current || current.tabId !== assistantSelectedTab || !assistantReadySnapshot(snapshot) || !snapshot?.route || !snapshot.token || !assistantPresentationEligible() ||
+        assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || assistantUncertain.has(current.tabId) || attachmentBlocksTab(current.tabId) || projectOperationBlocked(current.tabId) || hasAssistantTabDraft(current.tabId))
+        return;
+    const row = currentSidebarProject(id, snapshot);
+    if (!row || operation === "open" && row.active || operation !== "open" && (typeof row.expanded !== "boolean" || row.expanded === (operation === "expand")))
+        return;
+    saveAssistantDraft();
+    const pending = { tabId: current.tabId, route: snapshot.route, id, operation };
+    assistantNativeAction = { tabId: current.tabId, key: currentAssistantDraftKey(), kind: operation === "open" ? "project-open" : "project-disclosure" };
+    assistantNativeNotice = "";
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    renderAssistantPresentation();
+    let receipt = null;
+    try {
+        receipt = await bridge.assistantSidebarProject({ tabId: pending.tabId, route: pending.route, token: snapshot.token, id, operation });
+    }
+    catch { /* A lost provider navigation receipt is never replayed. */ }
+    finally {
+        if (receipt?.outcome !== "confirmed" && receipt?.outcome !== "refused") {
+            assistantProjectPending.set(pending.tabId, pending);
+            if (assistantSelectedTab === pending.tabId)
+                assistantNativeNotice = "Project navigation could not be verified. Close this tab and reopen the project to continue.";
+        }
+        else if (receipt.outcome === "refused" && assistantSelectedTab === pending.tabId)
+            assistantNativeNotice = "The project action was not accepted.";
+        assistantNativeAction = null;
+        if (operation === "open" && receipt?.outcome === "confirmed")
+            closeCompactAssistantSidebar();
+        invalidateAssistantPresentation(operation !== "open");
+        syncEmbeddedChatLayout();
+    }
+}
 function renderAssistantSidebar(snapshot) {
     const host = $("assistant-native-conversations"), search = ($("assistant-native-search").value || "").trim().toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US");
     const ready = assistantReadySnapshot(assistantPresentationSnapshot?.snapshot), groups = assistantSidebarGroups(snapshot);
     const old = new Map([...host.children].map(node => [node.dataset.listKey, node]));
     const wanted = new Set();
     let position = 0, shownRows = 0;
-    const locked = !ready || !!assistantNativeAction || !!assistantMenuState || !!assistantUncertain.get(assistantSelectedTab ?? "") || !!currentAssistantDraft().trim() || attachmentBlocksTab(assistantSelectedTab);
+    const locked = !ready || !!assistantNativeAction || !!assistantMenuState || !!assistantUncertain.get(assistantSelectedTab ?? "") || !!currentAssistantDraft().trim() || attachmentBlocksTab(assistantSelectedTab) || projectOperationBlocked(assistantSelectedTab);
     const visibleChat = (item) => !search || item.title.toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US").includes(search);
     function place(node, key) { if (host.children[position] !== node)
         host.insertBefore(node, host.children[position] ?? null); wanted.add(key); ++position; }
@@ -1010,31 +1053,32 @@ function renderAssistantSidebar(snapshot) {
                     folder.textContent = "▱";
                     link.append(folder, document.createElement("span"));
                     wrapper.append(toggle, link);
-                    toggle.addEventListener("click", () => { if (assistantSidebarCollapsed.has(projectKey))
-                        assistantSidebarCollapsed.delete(projectKey);
-                    else
-                        assistantSidebarCollapsed.add(projectKey); renderAssistantSidebar(assistantDisplaySnapshot?.snapshot ?? assistantPresentationSnapshot?.snapshot); });
-                    link.addEventListener("click", () => { const id = link.dataset.conversationId; if (id)
-                        void actAssistantPresentation("open", id); });
+                    toggle.addEventListener("click", event => { const id = toggle.dataset.projectId, operation = toggle.dataset.operation; if (event.isTrusted && id && (operation === "expand" || operation === "collapse"))
+                        void invokeAssistantSidebarProject(id, operation); });
+                    link.addEventListener("click", event => { const id = link.dataset.projectId; if (event.isTrusted && id)
+                        void invokeAssistantSidebarProject(id, "open"); });
                 }
                 const toggle = wrapper.querySelector(".assistant-native-project-toggle"), link = wrapper.querySelector(".assistant-native-conversation");
-                const projectOpen = !!search || !assistantSidebarCollapsed.has(projectKey);
-                toggle.hidden = !children.length;
-                toggle.disabled = !!search;
+                const projectOpen = item.expanded === true, actual = currentSidebarProject(item.id);
+                const admitted = !!actual && !!window.equinoxShell?.assistantSidebarProject;
+                toggle.hidden = typeof item.expanded !== "boolean";
+                toggle.disabled = locked || !!search || !admitted || actual?.expanded !== item.expanded;
+                toggle.dataset.projectId = item.id;
+                toggle.dataset.operation = projectOpen ? "collapse" : "expand";
                 toggle.setAttribute("aria-expanded", String(projectOpen));
-                toggle.setAttribute("aria-label", localizeUiText(projectOpen ? "Collapse project chats" : "Expand displayed project chats") + ": " + item.title);
+                toggle.setAttribute("aria-label", localizeUiText(projectOpen ? "Collapse project chats" : "Expand project chats") + ": " + item.title);
                 toggle.textContent = projectOpen ? "⌄" : "›";
-                link.dataset.conversationId = item.id;
+                link.dataset.projectId = item.id;
                 link.lastElementChild.textContent = item.title;
                 link.title = item.title;
                 if (item.active)
                     link.setAttribute("aria-current", "page");
                 else
                     link.removeAttribute("aria-current");
-                link.disabled = locked || item.active || !assistantPresentationSnapshot?.snapshot.conversations.some(row => row.id === item.id && !row.active);
+                link.disabled = locked || item.active || !admitted;
                 place(wrapper, projectKey);
                 shownRows++;
-                if (projectOpen)
+                if (projectOpen || item.expanded === undefined && children.length > 0)
                     for (const child of children)
                         rowButton(child, projectKey + ":chat:" + child.id, 1);
             }
@@ -1045,7 +1089,7 @@ function renderAssistantSidebar(snapshot) {
     for (const [key, node] of old)
         if (!key || !wanted.has(key))
             node.remove();
-    const note = !snapshot ? "Loading conversations…" : search && !shownRows && !position ? "No matching displayed chats." : snapshot.sidebar?.partial ? "Only the sidebar content currently available from ChatGPT is displayed." : !position ? "No chats available in this view." : "";
+    const note = projectOperationBlocked(assistantSelectedTab) ? "Project navigation could not be verified. Close this tab and reopen the project to continue." : !snapshot ? "Loading conversations…" : search && !shownRows && !position ? "No matching displayed chats." : snapshot.sidebar?.partial ? "Only the sidebar content currently available from ChatGPT is displayed." : !position ? "No chats available in this view." : "";
     $("assistant-native-history-note").hidden = !note;
     setText("assistant-native-history-note", note);
     const user = observedAssistantUser(snapshot);
@@ -1695,7 +1739,7 @@ function renderAssistantPresentation() {
     nativeMain.hidden = assistantProviderOpen;
     $("assistant-provider-panel").hidden = !assistantProviderOpen;
     $("assistant-native-title").textContent = display?.title || snapshot?.title || localizeUiText("New chat");
-    const progress = assistantNativeAction ? (assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : "Opening conversation…") :
+    const progress = assistantNativeAction ? (assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : "Opening conversation…") :
         snapshot?.working ? "Agent is responding…" : assistantAwaitingRefresh;
     const unsupported = snapshot?.status === "provider" && !assistantProviderOpen;
     const signedOut = snapshot?.reason === "sign-in";
@@ -1743,7 +1787,7 @@ function renderAssistantPresentation() {
     const attachment = currentAssistantAttachment(true);
     const attachmentReady = attachment?.state === "ready" && !assistantAttachmentPending.has(assistantSelectedTab ?? "");
     const projectPage = !!snapshot?.sidebar?.projectPage;
-    input.disabled = projectPage || !assistantPresentationActive || (!ready && !attachmentReady) || attachmentLocked && !attachmentReady || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
+    input.disabled = projectOperationBlocked(assistantSelectedTab) || projectPage || !assistantPresentationActive || (!ready && !attachmentReady) || attachmentLocked && !attachmentReady || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
     renderAssistantAttachment();
     const working = snapshot?.working === true || (!ready && display?.working === true);
     $("assistant-native-send").hidden = working;
@@ -1753,7 +1797,7 @@ function renderAssistantPresentation() {
     $("assistant-native-new").disabled = !!assistantNativeAction || !!assistantMenuState?.busy;
     $("assistant-native-sign-in").disabled = attachmentLocked || assistantSignInBusy || !window.equinoxShell?.assistantSignIn;
     $("assistant-native-retry").disabled = attachmentLocked;
-    const canOpenMenu = !attachmentLocked && assistantPresentationActive && !!snapshot?.route && !assistantProviderOpen && !assistantNativeAction && !uncertain && !!window.equinoxShell?.assistantNativeMenu;
+    const canOpenMenu = !projectOperationBlocked(assistantSelectedTab) && !attachmentLocked && assistantPresentationActive && !!snapshot?.route && !assistantProviderOpen && !assistantNativeAction && !uncertain && !!window.equinoxShell?.assistantNativeMenu;
     for (const [kind, id] of Object.entries(assistantMenuAnchors)) {
         const button = $(id);
         const providerDraftLocked = kind !== "account" && !!assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab);
@@ -1776,7 +1820,7 @@ function renderAssistantPresentation() {
     const externalDraft = !attachmentLocked && !!assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab) && !assistantProviderOpen;
     $("assistant-native-external-draft").hidden = !externalDraft;
     $("assistant-native-check-draft").disabled = !!assistantNativeAction || !!assistantMenuState || !!uncertain || assistantPresentationBusy;
-    const notice = assistantNativeNotice || (recovery && !ready ? "A menu needs recovery before conversation actions can continue." : externalDraft ? "The provider draft is preserved." : tool && !snapshot?.toolOwned ? "Confirm the selected tool in Files and tools before sending." : unsupported && !attachmentLocked && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
+    const notice = assistantNativeNotice || (projectOperationBlocked(assistantSelectedTab) ? "Project navigation could not be verified. Close this tab and reopen the project to continue." : "") || (recovery && !ready ? "A menu needs recovery before conversation actions can continue." : externalDraft ? "The provider draft is preserved." : tool && !snapshot?.toolOwned ? "Confirm the selected tool in Files and tools before sending." : unsupported && !attachmentLocked && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
     $("assistant-native-notice").hidden = !notice;
     setText("assistant-native-notice", notice);
     const draft = renderAssistantSavedDrafts();
@@ -2433,7 +2477,7 @@ async function dismissAssistantMenu(restoreFocus = true) {
     return invokeAssistantMenu(menu, "close", undefined, restoreFocus);
 }
 async function openAssistantMenu(kind) {
-    if (attachmentBlocksTab(assistantSelectedTab) || assistantNativeAction || assistantProviderOpen || assistantRequiredReview || assistantUncertain.has(assistantSelectedTab ?? ""))
+    if (projectOperationBlocked(assistantSelectedTab) || attachmentBlocksTab(assistantSelectedTab) || assistantNativeAction || assistantProviderOpen || assistantRequiredReview || assistantUncertain.has(assistantSelectedTab ?? ""))
         return;
     if (assistantMenuState?.kind === kind) {
         await dismissAssistantMenu();
@@ -2582,6 +2626,9 @@ function observeAssistantTabSelection(value) {
     for (const tabId of assistantUncertain.keys())
         if (!wanted.has(tabId))
             assistantUncertain.delete(tabId);
+    for (const tabId of assistantProjectPending.keys())
+        if (!wanted.has(tabId))
+            assistantProjectPending.delete(tabId);
     for (const tabId of assistantExternalDraftTabs)
         if (!wanted.has(tabId))
             assistantExternalDraftTabs.delete(tabId);
@@ -2694,7 +2741,7 @@ async function pollAssistantPresentation() {
         assistantSelectedTab = result.tabId;
         acceptAssistantPresentation(result, assistantProviderOpen);
         const snap = result.snapshot;
-        if (snap.reason === "action_uncertain" && !assistantUncertain.has(result.tabId)) {
+        if (snap.reason === "action_uncertain" && !assistantUncertain.has(result.tabId) && !projectOperationBlocked(result.tabId)) {
             assistantUncertain.set(result.tabId, { tabId: result.tabId, key: null, kind: "unknown" });
         }
         const deferPane = snap.status === "provider" && deferInitialProviderPane(result);
@@ -2771,6 +2818,7 @@ function disposeAssistantPresentation() {
     assistantSendKeyPreference = null;
     assistantDrafts.clear();
     assistantUncertain.clear();
+    assistantProjectPending.clear();
     assistantExternalDraftTabs.clear();
     assistantAttachmentPresence.clear();
     assistantAttachmentPending.clear();
@@ -2792,7 +2840,7 @@ function disposeAssistantPresentation() {
 }
 async function actAssistantPresentation(kind, id) {
     const bridge = window.equinoxShell, value = assistantPresentationSnapshot, snapshot = value?.snapshot;
-    if (attachmentBlocksTab(assistantSelectedTab) || !bridge?.assistantPresentationAct || !value || !assistantReadySnapshot(snapshot) || !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantMenuState || assistantUncertain.has(value.tabId))
+    if (projectOperationBlocked(assistantSelectedTab) || attachmentBlocksTab(assistantSelectedTab) || !bridge?.assistantPresentationAct || !value || !assistantReadySnapshot(snapshot) || !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantMenuState || assistantUncertain.has(value.tabId))
         return;
     const token = snapshot.token;
     const key = currentAssistantDraftKey(), text = kind === "send" ? $("assistant-native-input").value : undefined;
@@ -3228,6 +3276,8 @@ function bindAssistantTabs() {
         if (assistantMenuState && !await dismissAssistantMenu(false))
             return;
         if (action === "close" && id && hasAssistantTabDraft(id) && !window.confirm(localizeUiText("Close this tab and discard its saved draft?")))
+            return;
+        if (action === "close" && id && projectOperationBlocked(id) && !window.confirm(localizeUiText("Close this tab with unverified project navigation?")))
             return;
         if (action === "close" && id && assistantUncertain.has(id) && !window.confirm(localizeUiText("This tab has an unconfirmed action. Close it without verifying?")))
             return;
