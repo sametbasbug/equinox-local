@@ -5,8 +5,8 @@ import {readNativeModelSelection} from "./native-worker-model.js";
 
 export type AssistantProviderBlock={kind:"paragraph"|"heading"|"code"|"quote"|"list"|"table"|"opaque";omissionReason?:string;text?:string;level?:number;ordered?:boolean;items?:string[];rows?:string[][];language?:string;runs?:Array<{text:string;format:"plain"|"strong"|"emphasis"|"code"|"link"}>};
 export type AssistantSidebarChat={id:string;title:string;kind:"chat";active:boolean;projectId?:string};
-export type AssistantSidebarProject={id:string;title:string;kind:"project";active:boolean;projectId:string;children?:AssistantSidebarChat[];expanded?:boolean};
-export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>};
+export type AssistantSidebarProject={id:string;title:string;kind:"project";active:boolean;projectId:string;children?:AssistantSidebarChat[];expanded?:boolean;actionable?:boolean};
+export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean};
 export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;projectPage?:{id:string;title:string}};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
@@ -843,6 +843,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   const sidebarProjection=(sidebar:Element)=>{
     const links=new Map<string,HTMLAnchorElement>(),conversations:Observation["conversations"]=[];
     const projectOwners=new Map<string,NativeSidebarProjectOwner>(),ambiguousProjects=new Set<string>(),groups:AssistantSidebarGroup[]=[];
+    const physicalProjects:NativeSidebarProjectOwner[]=[],order=new Map<AssistantSidebarChat|AssistantSidebarProject,Element>();
     let partial=false;
     const clean=(value:string,limit=200)=>{const text=value.replace(/\s+/gu," ").trim();return text&&text.length<=limit&&!/[\u0000-\u001f\u007f]/u.test(text)?text:"";};
     const category=(name:string):AssistantSidebarGroup["kind"]=>{
@@ -882,7 +883,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         }
         if(!content||content.getAttribute("aria-hidden")!==(button.getAttribute("aria-expanded")==="true"?"false":"true")||
           sections.some(section=>section.group.kind===kind)){partial=true;continue;}
-        const group:AssistantSidebarGroup={id:kind,kind,label:name,items:[]};
+        const group:AssistantSidebarGroup={id:kind,kind,label:name,items:[],expanded:button.getAttribute("aria-expanded")==="true"};
         groups.push(group);sections.push({content,heading,group});
       }
     }else partial=true;
@@ -901,14 +902,20 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const buttons=boundedShown(row,'button[data-interactive-row-button][data-sidebar-row-label][aria-expanded][aria-label]',4);
       if(buttons?.length!==1||!(buttons[0] instanceof HTMLButtonElement)){partial=true;continue;}
       const button=buttons[0],title=clean(row.getAttribute("data-app-action-sidebar-project-label")??""),expanded=button.getAttribute("aria-expanded");
-      const labelEvidence=[clean(textOf(button)),clean(button.getAttribute("aria-label")??""),clean(button.getAttribute("data-sidebar-row-label")??"")];
-      if(!title||!labelEvidence.includes(title)||!["true","false"].includes(expanded??"")){partial=true;continue;}
+      const visibleTitle=clean(textOf(button)),ariaTitle=clean(button.getAttribute("aria-label")??"");
+      const labelEvidence=[button.getAttribute("data-sidebar-row-label"),row.getAttribute("aria-label")]
+        .filter(value=>Boolean(value?.trim())).map(value=>clean(value!));
+      if(!title||visibleTitle!==title||ariaTitle!==title||!labelEvidence.every(value=>value===title)||!["true","false"].includes(expanded??"")){partial=true;continue;}
       const canonical=id,opaque="project:"+canonical;
-      if(ambiguousProjects.has(opaque)){partial=true;continue;}
-      if(projectOwners.has(opaque)){projectOwners.delete(opaque);ambiguousProjects.add(opaque);for(const group of groups)group.items=group.items.filter(item=>item.id!==opaque);partial=true;continue;}
       const item:AssistantSidebarProject={id:opaque,title,kind:"project",projectId:canonical,active:Boolean(projectRouteOf(originRoute)&&projectIdOf(originRoute)===canonical),expanded:expanded==="true"};
       const overflows=boundedShown(row,'button[aria-haspopup="menu"]',4),overflow=overflows?.length===1&&overflows[0] instanceof HTMLButtonElement&&overflows[0]!==button?overflows[0]:null;
-      projectOwners.set(opaque,{outer,row,button,overflow,item});
+      const owner={outer,row,button,overflow,item};
+      if(ambiguousProjects.has(opaque)||projectOwners.has(opaque)){
+        const previous=projectOwners.get(opaque);
+        if(previous)previous.item.actionable=false;
+        item.actionable=false;projectOwners.delete(opaque);ambiguousProjects.add(opaque);partial=true;
+      }else projectOwners.set(opaque,owner);
+      physicalProjects.push(owner);order.set(item,outer);
       section.group.items.push(item);
     }
     const anchors=boundedShown(nav,'a[href]',240);
@@ -924,7 +931,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const title=titleOf(node);if(!title){partial=true;continue;}
       const id=new URL(route).pathname,pid=projectIdOf(route);
       const item:AssistantSidebarChat={id,title,kind:"chat",active:route===originRoute,...(pid?{projectId:pid}:{})};
-      const owners=[...projectOwners.values()].filter(owner=>owner.outer.contains(node));
+      const owners=physicalProjects.filter(owner=>owner.outer.contains(node));
       let group:AssistantSidebarGroup|undefined;
       if(owners.length){
         if(owners.length!==1||owners[0]!.item.expanded!==true||pid!==owners[0]!.item.projectId){partial=true;continue;}
@@ -938,7 +945,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
           if(!node.closest('[data-thread-title-trigger]')||!owner||owner.getAttribute("data-sidebar-archive-chatgpt-id")!==id.split("/").at(-1)){partial=true;continue;}
         }
         group=sectionFor(node)?.group??fallbackGroup();
-        if(!group.items.some(value=>value.id===id))group.items.push(item);
+        if(!group.items.some(value=>value.id===id)){group.items.push(item);order.set(item,node);}
       }
       if(!links.has(id)){
         links.set(id,node);conversations.push({id,title,kind:"chat",active:item.active,...(pid?{projectId:pid}:{}),...(group?{group:group.label}:{})});
@@ -947,11 +954,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
     }
     // Keep actual provider row order in each group (pinned may mix project
     // and chat rows). No alphabetical sorting or invented recency.
-    const order=new Map<string,Element>();
-    for(const owner of projectOwners.values())order.set(owner.item.id,owner.outer);
-    for(const [id,node] of links)order.set(id,node);
     for(const group of groups)group.items.sort((a,b)=>{
-      const first=order.get(a.id),second=order.get(b.id);
+      const first=order.get(a),second=order.get(b);
       if(!first||!second)return 0;
       return first.compareDocumentPosition(second)&Node.DOCUMENT_POSITION_FOLLOWING?-1:first===second?0:1;
     });
@@ -1044,7 +1048,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const overflow=fresh.overflow;
       // A menu disclosure must be the same exact project-owned local
       // control, not an arbitrary nearby button or an external action.
-      if(fresh.item.active||!overflow||overflow!==original.overflow||!safeSidebarButton(overflow,true)||overflow.getAttribute("aria-expanded")==="true")return result("refused");
+      if(fresh.item.active||!overflow||overflow!==original.overflow||!safeSidebarButton(overflow,true)||overflow.getAttribute("aria-expanded")!=="false"||overflow.getAttribute("data-state")!=="closed"||!overflow.id||!(overflow.getAttribute("aria-label")??"").includes(fresh.item.title))return result("refused");
       world.__equinoxAssistantSidebarAction={id:request.id,route:originRoute,document:docNonce,owner:fresh};
       if(overflow.hasAttribute("data-state"))overflow.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,buttons:1,bubbles:true,cancelable:true}));
       else overflow.click();
@@ -1058,21 +1062,37 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return fresh&&fresh.item.title===action.owner.item.title&&fresh.item.expanded===action.expanded?result("confirmed",fresh.item.title):result("waiting");
     }
     const overflow=action.owner.overflow;
-    if(!overflow||!overflow.isConnected||!action.owner.outer.isConnected||!action.owner.row.contains(overflow))return result("refused");
+    if(!overflow||!overflow.isConnected||!action.owner.outer.isConnected||!action.owner.row.contains(overflow)||!(overflow.getAttribute("aria-label")??"").includes(action.owner.item.title))return result("refused");
     const menus=shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]');
     if(request.operation==="verify-close")return !menus.length&&overflow.getAttribute("aria-expanded")!=="true"?result("confirmed"):result("waiting");
     if(menus.length!==1||!menus[0]!.matches('[role="menu"]')||!(menus[0] instanceof HTMLElement)||overflow.getAttribute("aria-expanded")!=="true")return result("waiting");
     const menu=menus[0]!;
-    const controls=(overflow.getAttribute("aria-controls")??"").split(/\s+/u).filter(Boolean);
-    const linked=Boolean(menu.id&&controls.includes(menu.id)&&document.querySelectorAll('#'+CSS.escape(menu.id)).length===1||
-      overflow.id&&(menu.getAttribute("aria-labelledby")??"").split(/\s+/u).includes(overflow.id)&&document.querySelectorAll('#'+CSS.escape(overflow.id)).length===1);
+    const controls=(overflow.getAttribute("aria-controls")??"").trim();
+    const labelledBy=(menu.getAttribute("aria-labelledby")??"").trim();
+    const linked=Boolean(menu.id&&overflow.id&&controls===menu.id&&labelledBy===overflow.id&&
+      overflow.matches('button[aria-haspopup="menu"][aria-expanded="true"][data-state="open"]')&&
+      menu.matches('[role="menu"][data-radix-menu-content][data-state="open"]')&&
+      document.querySelectorAll('#'+CSS.escape(menu.id)).length===1&&document.querySelectorAll('#'+CSS.escape(overflow.id)).length===1);
     const items=boundedShown(menu,'[role="menuitem"]',32);
     if(!items)return result("refused");
-    const home=items.filter(node=>/^(?:Project home|Proje ana sayfası)$/iu.test(label(node)));
-    const settings=items.filter(node=>/^(?:Project settings|Proje ayarları)$/iu.test(label(node)));
-    // Exact owned Radix menu or independently observed project menu
-    // signature after one exclusive gesture. Unknown menus are untouched.
-    if(!linked&&!(home.length===1&&settings.length===1&&menu.getAttribute("data-state")==="open"))return result("refused");
+    const exactMenuLabel=(node:Element,pattern:RegExp)=>{
+      const text=textOf(node).replace(/\s+/gu," ").trim();
+      if(!pattern.test(text))return false;
+      const explicit=node.getAttribute("aria-label")?.replace(/\s+/gu," ").trim();
+      const labelledBy=node.getAttribute("aria-labelledby");
+      const references=labelledBy?.trim().split(/\s+/u).filter(Boolean)??[];
+      if(explicit&&explicit!==text)return false;
+      if(references.length){
+        const values=references.map(id=>{const found=document.querySelectorAll('#'+CSS.escape(id));return found.length===1?textOf(found[0]!).replace(/\s+/gu," ").trim():"";});
+        if(values.some(value=>!value)||values.join(" ")!==text)return false;
+      }
+      return true;
+    };
+    const home=items.filter(node=>node.hasAttribute("data-radix-collection-item")&&exactMenuLabel(node,/^(?:Project home|Proje ana sayfası)$/iu));
+    const settings=items.filter(node=>node.hasAttribute("data-radix-collection-item")&&exactMenuLabel(node,/^(?:Project settings|Proje ayarları)$/iu));
+    // Actual provider Radix menu has bidirectional unique owner IDs.
+    // A project-looking but unlinked popup is never treated as owned.
+    if(!linked||home.length!==1||settings.length!==1)return result("refused");
     if(action.menu&&action.menu!==menu)return result("refused");
     action.menu=menu;
     if(request.operation==="close-menu"){
