@@ -945,6 +945,15 @@ function assistantSidebarGroups(snapshot:AssistantProviderSnapshot|undefined):As
 }
 type AssistantProjectPending={tabId:string;route:string;id:string;title:string;operation:AssistantSidebarProjectRequest["operation"];projectId?:string};
 const assistantProjectPending=new Map<string,AssistantProjectPending>();
+const assistantProjectDiagnostics=new Map<string,{route:string;code:string}>();
+const assistantProjectReasonCodes=new Set([
+  "sidebar-project-stale","sidebar-project-unavailable","sidebar-project-trigger-unconfirmed",
+  "sidebar-project-menu-owner","sidebar-project-menu-not-open","sidebar-project-menu-conflict","sidebar-project-menu-link","sidebar-project-menu-items","sidebar-project-menu-unconfirmed",
+  "sidebar-project-home-label","sidebar-project-settings-label","sidebar-project-home-control","sidebar-project-home-route-unconfirmed","sidebar-project-home-route-mismatch","sidebar-project-home-page-unconfirmed",
+  "sidebar-project-page-context","sidebar-project-page-owner","sidebar-project-page-main","sidebar-project-page-heading","sidebar-project-page-title",
+  "sidebar-project-disclosure-unconfirmed","sidebar-project-tab-unconfirmed","sidebar-project-unconfirmed"
+]);
+function verifiedProjectReason(value:unknown){return typeof value==="string"&&assistantProjectReasonCodes.has(value)?value:"";}
 function currentSidebarProject(id:string,snapshot=assistantPresentationSnapshot?.snapshot){
   if(!snapshot?.sidebar||typeof id!=="string"||!/^project:g-p-[a-f0-9]{32}$/u.test(id))return null;
   const rows=snapshot.sidebar.groups.flatMap(group=>group.items).filter(item=>item.kind==="project"&&item.id===id&&item.projectId===id.slice("project:".length));
@@ -980,7 +989,7 @@ function reconcileSidebarProject(result:{tabId:string;snapshot:AssistantProvider
     projectRoute?.[1]===pending.id.slice("project:".length):
     pending.operation==="select"?snapshot.route===pending.route&&page?.id===pending.projectId&&tab?.label===pending.title&&tab.selected===true:
     snapshot.route===pending.route&&(group?group.label===pending.title&&group.expanded===(pending.operation==="expand"):row?.title===pending.title&&row.expanded===(pending.operation==="expand"));
-  if(observed){assistantProjectPending.delete(result.tabId);if(assistantSelectedTab===result.tabId)assistantNativeNotice="";}
+  if(observed){assistantProjectPending.delete(result.tabId);assistantProjectDiagnostics.delete(result.tabId);if(assistantSelectedTab===result.tabId)assistantNativeNotice="";}
 }
 async function invokeAssistantSidebarProject(id:string,operation:AssistantSidebarProjectRequest["operation"]){
   const bridge=window.equinoxShell,current=assistantPresentationSnapshot,snapshot=current?.snapshot;
@@ -991,11 +1000,13 @@ async function invokeAssistantSidebarProject(id:string,operation:AssistantSideba
   if(operation==="select"?(!tab||tab.selected||!page):(!target||operation==="open"&&(!row||row.active)||operation!=="open"&&(typeof target.expanded!=="boolean"||target.expanded===(operation==="expand"))))return;
   saveAssistantDraft();const pending:AssistantProjectPending={tabId:current.tabId,route:snapshot.route,id,title:tab?.label??group?.label??row!.title,operation,...(operation==="select"&&page?{projectId:page.id}:{})};
   assistantNativeAction={tabId:current.tabId,key:currentAssistantDraftKey(),kind:operation==="open"?"project-open":operation==="select"?"project-tab":"project-disclosure"};
-  assistantNativeNotice="";++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderAssistantPresentation();
+  assistantProjectDiagnostics.delete(pending.tabId);assistantNativeNotice="";++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderAssistantPresentation();
   let receipt:AssistantProviderReceipt|null=null;
   try{receipt=await bridge.assistantSidebarProject({tabId:pending.tabId,route:pending.route,token:snapshot.token,id,operation});}
   catch{/* A lost provider navigation receipt is never replayed. */}
   finally{
+    const code=verifiedProjectReason(receipt?.reason);
+    if(code&&receipt?.outcome!=="confirmed")assistantProjectDiagnostics.set(pending.tabId,{route:pending.route,code});
     if(receipt?.outcome!=="confirmed"&&receipt?.outcome!=="refused"){
       assistantProjectPending.set(pending.tabId,pending);
       if(assistantSelectedTab===pending.tabId)assistantNativeNotice="Sidebar navigation could not be verified. Close this tab and reopen it to continue.";
@@ -1349,7 +1360,8 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const historyNotice=assistantHistoryNotice?.tabId===assistantSelectedTab&&assistantHistoryNotice.route===(current?.route??snapshot?.route)?assistantHistoryNotice.text:"";
   const note=refusal?refusal.notice??"Conversation actions could not be opened. Try again after the sidebar refreshes.":historyNotice||(!pendingHistory?.outcome&&pendingHistory?"Loading more conversations…":"")||(projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?(current?.status==="provider"?"The conversation list is currently unavailable in Assistant.":"Loading conversations…"):search&&!shownRows?"No matching displayed chats.":(snapshot.sidebar?.partial||diagnostic)?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"");
   $("assistant-native-history-note").hidden=!note;setText("assistant-native-history-note",note);
-  const diagnosticParts=[diagnostic,refusal?.reason,!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
+  const projectDiagnostic=assistantSelectedTab?assistantProjectDiagnostics.get(assistantSelectedTab):undefined;
+  const diagnosticParts=[diagnostic,refusal?.reason,projectDiagnostic?.code,verifiedProjectReason(current?.eligibilityReason)||verifiedProjectReason(current?.reason),!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
   const details=$("assistant-native-sidebar-diagnostic");
   details.hidden=diagnosticParts.length===0;
   details.textContent=diagnosticParts.length?localizeUiText("Sidebar diagnostic")+": "+diagnosticParts.join("; "):"";
@@ -2716,6 +2728,8 @@ function acceptAssistantPresentation(result:{tabId:string;snapshot:AssistantProv
   const snap=result.snapshot,code=snap.eligibilityReason;
   reconcileSidebarProject(result);
   reconcileAssistantHistory(result);
+  const projectDiagnostic=assistantProjectDiagnostics.get(result.tabId);
+  if(projectDiagnostic&&!projectOperationBlocked(result.tabId)&&snap.route!==null&&snap.route!==projectDiagnostic.route)assistantProjectDiagnostics.delete(result.tabId);
   if(assistantAttachmentReceiptView?.tabId===result.tabId)assistantAttachmentReceiptView=null;
   const attachment=verifiedAssistantAttachment(snap.attachment),ownedAttachment=attachment?.route===snap.route?attachment:null;
   if(snap.attachment&&!ownedAttachment)assistantAttachmentPresence.add(result.tabId);
@@ -2762,6 +2776,7 @@ function observeAssistantTabSelection(value:AssistantTabSnapshot){
   }
   for(const tabId of assistantUncertain.keys())if(!wanted.has(tabId))assistantUncertain.delete(tabId);
   for(const tabId of assistantProjectPending.keys())if(!wanted.has(tabId))assistantProjectPending.delete(tabId);
+  for(const tabId of assistantProjectDiagnostics.keys())if(!wanted.has(tabId))assistantProjectDiagnostics.delete(tabId);
   for(const tabId of assistantExternalDraftTabs)if(!wanted.has(tabId))assistantExternalDraftTabs.delete(tabId);
   for(const tabId of assistantAttachmentPresence)if(!wanted.has(tabId))assistantAttachmentPresence.delete(tabId);
   for(const map of [assistantAttachmentPending,assistantAttachmentAcknowledged,assistantAttachmentTerminalSeen])for(const tabId of map.keys())if(!wanted.has(tabId))map.delete(tabId);
@@ -2904,7 +2919,7 @@ function disposeAssistantPresentation(){
   clearTimeout(assistantPresentationTimer);
   void window.equinoxShell?.assistantPresentation?.(false).catch(()=>{});
   assistantSendKeyPreference=null;
-  assistantDrafts.clear();assistantUncertain.clear();assistantProjectPending.clear();assistantExternalDraftTabs.clear();assistantAttachmentPresence.clear();assistantAttachmentPending.clear();assistantAttachmentAcknowledged.clear();assistantAttachmentTerminalSeen.clear();assistantAttachmentReceiptView=null;assistantMenuRecoveryTargets.clear();assistantLastMenuDiagnostic=null;
+  assistantDrafts.clear();assistantUncertain.clear();assistantProjectPending.clear();assistantProjectDiagnostics.clear();assistantExternalDraftTabs.clear();assistantAttachmentPresence.clear();assistantAttachmentPending.clear();assistantAttachmentAcknowledged.clear();assistantAttachmentTerminalSeen.clear();assistantAttachmentReceiptView=null;assistantMenuRecoveryTargets.clear();assistantLastMenuDiagnostic=null;
   // A destroyed renderer has no remaining local draft. Clear only the
   // presence bits owned by this presentation, not any provider composer.
   for(const tabId of assistantDraftPresence.keys())syncAssistantDraftPresence(tabId);
