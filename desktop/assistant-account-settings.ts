@@ -224,9 +224,14 @@ function pageSettings(input:PageInput):PageResult {
     const heads=shown(document,'h1,[role="heading"][aria-level="1"]');
     const appHeads=heads.filter(n=>n.matches("h1")&&display(n)===target.label&&Boolean(n.closest("header")));
     const outerHeads=heads.filter(n=>["Plugins","Eklentiler"].includes(display(n)));
-    if(heads.length!==2||appHeads.length!==1||outerHeads.length!==1||appHeads[0]===outerHeads[0])return waiting(`plugin-detail-heading-unverified-${Math.min(heads.length,99)}-${Math.min(appHeads.length,99)}-${Math.min(outerHeads.length,99)}`);
+    // The exact live route can render either a standalone app detail
+    // H1 or that app header alongside the underlying Plugins heading.
+    // Both retain the exact verified app name/header and route owner.
+    const standalone=heads.length===1&&appHeads.length===1&&outerHeads.length===0;
+    const layered=heads.length===2&&appHeads.length===1&&outerHeads.length===1&&appHeads[0]!==outerHeads[0];
+    if(!standalone&&!layered)return waiting(`plugin-detail-heading-unverified-${Math.min(heads.length,99)}-${Math.min(appHeads.length,99)}-${Math.min(outerHeads.length,99)}`);
     const head=appHeads[0]!,header=head.closest("header"),detail=header?.parentElement,main=head.closest("main,[role=main]");
-    if(!(main instanceof HTMLElement)||!(detail instanceof HTMLDivElement)||!header||header.parentElement!==detail||!main.contains(detail)||!main.contains(outerHeads[0]!)||!visible(main)||!visible(detail)||detail.closest('nav,[role="navigation"],aside'))return waiting(`plugin-detail-content-unverified-${Number(main instanceof HTMLElement)}-${Number(detail instanceof HTMLDivElement)}-${Number(Boolean(main&&detail&&main.contains(detail)))}-${Number(Boolean(main&&outerHeads[0]&&main.contains(outerHeads[0])))}-${Number(Boolean(detail&&visible(detail)))}`);
+    if(!(main instanceof HTMLElement)||!(detail instanceof HTMLDivElement)||!header||header.parentElement!==detail||!main.contains(detail)||layered&&!main.contains(outerHeads[0]!)||!visible(main)||!visible(detail)||detail.closest('nav,[role="navigation"],aside'))return waiting(`plugin-detail-content-unverified-${Number(main instanceof HTMLElement)}-${Number(detail instanceof HTMLDivElement)}-${Number(Boolean(main&&detail&&main.contains(detail)))}-${Number(Boolean(main&&outerHeads[0]&&main.contains(outerHeads[0])))}-${Number(Boolean(detail&&visible(detail)))}`);
     const rows:PageRow[]=[{node:null,action:"plugin-back",item:{id:"plugin-back",label:"Back to connected apps",kind:"submenu"}}];
     // The actual detail page has a dedicated Skills section: first DIV
     // section title, second DIV grid of rows. Each row has exactly a title
