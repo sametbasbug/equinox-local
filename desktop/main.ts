@@ -1335,12 +1335,13 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
 ipcMain.handle("equinox-shell:assistant-sidebar-action",async(event,value:unknown):Promise<AssistantSidebarActionReceipt>=>{
   const refuse=(reason:string):AssistantSidebarActionReceipt=>({outcome:"refused",reason});
   if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value))return refuse("sidebar-unavailable");
-  const input=value as Record<string,unknown>,{tabId,route,operation,id:rowId,token,action,text}=input;
+  const input=value as Record<string,unknown>,{tabId,route,operation,id:rowId,token,action,text,projectId}=input;
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
   const bounded=(v:unknown,limit:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=limit&&!/[\u0000-\u001f\u007f]/u.test(v);
   const shape=operation==="open"||operation==="recover"?Object.keys(input).length===4&&token===undefined&&action===undefined&&text===undefined:
     operation==="close"?Object.keys(input).length===5&&bounded(token,256)&&action===undefined&&text===undefined:
-    operation==="act"&&bounded(token,256)?(action==="pin"||action==="unpin")&&Object.keys(input).length===6&&text===undefined||action==="rename"&&Object.keys(input).length===7&&bounded(text,200)&&text.trim()===text:false;
+    operation==="move-project"?Object.keys(input).length===6&&bounded(token,256)&&typeof projectId==="string"&&/^project:g-p-[a-f0-9]{32}$/u.test(projectId)&&action===undefined&&text===undefined:
+    operation==="act"&&bounded(token,256)?(action==="pin"||action==="unpin"||action==="move-project"||action==="copy-link")&&Object.keys(input).length===6&&text===undefined||action==="rename"&&Object.keys(input).length===7&&bounded(text,200)&&text.trim()===text:false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
     !tab.worker&&!tab.actionUncertain&&!tab.transcriptSession&&!tab.attachmentSession?.hasState()&&assistantBounds===null&&!view.isProviderPresented()&&
@@ -1348,7 +1349,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action",async(event,value:unknow
   if(!shape||!id||!tab||!view||typeof route!=="string"||typeof rowId!=="string"||!/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId)||!compatible()||assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor)return refuse("sidebar-selection-changed");
   if(operation==="open"){
     if(tab.providerDraftPresent||tab.working||tab.readyEvidence?.route!==route||tab.readyEvidence.working||!tab.readyEvidence.conversationIds.includes(rowId)||view.assistantProvider.hasNativeMenu()||tab.sidebarActions?.isOpen())return refuse("sidebar-row-unavailable");
-    tab.sidebarActions??=createAssistantSidebarActions(view.contents);
+    tab.sidebarActions??=createAssistantSidebarActions(view.contents,url=>{clipboard.writeText(url);return true;});
   }
   const sidebar=tab.sidebarActions;if(!sidebar)return refuse("sidebar-unavailable");
   assistantHumanActionId=id;
@@ -1362,7 +1363,8 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action",async(event,value:unknow
     if(operation==="recover")return sidebar.recover(route,rowId,compatible);
     if(typeof token!=="string")return refuse("sidebar-token-unavailable");
     if(operation==="close")return sidebar.close(route,token,rowId,compatible);
-    if(operation==="act"&&(action==="pin"||action==="unpin"||action==="rename"))return sidebar.act(route,token,rowId,action,compatible,typeof text==="string"?text:undefined);
+    if(operation==="move-project"&&typeof projectId==="string")return sidebar.moveProject(route,token,rowId,projectId,compatible);
+    if(operation==="act"&&(action==="pin"||action==="unpin"||action==="rename"||action==="move-project"||action==="copy-link"))return sidebar.act(route,token,rowId,action,compatible,typeof text==="string"?text:undefined);
     return refuse("sidebar-action-unavailable");
   },refuse("composer_busy"));}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });

@@ -13,12 +13,12 @@ function sidebarOperation(input) {
     if (Date.now() >= input.expires || routeOf(location.href) !== input.route || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(input.id))
         return no("sidebar-route");
     const tidy = (v) => v.normalize("NFC").replace(/\s+/gu, " ").trim();
-    const rendered = (el, allowOwnOpacity = false) => {
+    const rendered = (el) => {
         if (!el.isConnected || el.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))
             return false;
         for (let n = el, depth = 0; n && depth < 24; n = n.parentElement, depth++) {
             const style = getComputedStyle(n);
-            if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 && !(allowOwnOpacity && n === el) ||
+            if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 ||
                 style.clip !== "auto" || /^(?:inset\(50%|circle\(0)/u.test(style.clipPath))
                 return false;
         }
@@ -98,36 +98,61 @@ function sidebarOperation(input) {
     const popupSelector = '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-state="open"][data-side][data-align]';
     const popups = () => shown(document, popupSelector).filter(node => !node.closest('[data-state="closed"]'));
     const safeAction = (el) => el instanceof HTMLElement && !el.closest('a[href],form,[aria-disabled="true"],[disabled]') && !el.querySelector('a[href],form,input,textarea,select,button,[contenteditable="true"]') && !(el instanceof HTMLButtonElement && el.type !== "button") && !el.hasAttribute("href") && !el.hasAttribute("formaction") && !el.hasAttribute("formtarget");
+    const historyNav = () => {
+        const sidebar = document.querySelectorAll('#app-shell-sidebar');
+        if (sidebar.length !== 1)
+            return null;
+        const nav = shown(sidebar[0], 'nav,[role="navigation"]').filter(n => /^(?:Chat history|Sohbet geçmişi)$/iu.test(n.getAttribute("aria-label") ?? ""));
+        return nav.length === 1 ? nav[0] : null;
+    };
     let rowFailure = "sidebar-row-identity";
+    const hoverTokens = ["opacity-0", "group-focus-visible:opacity-100", "group-hover:opacity-100", "group-has-[:focus-visible]:opacity-100", "[@media(hover:none)]:opacity-100", "has-[[data-state=open]]:opacity-100"];
     const exactHoverTrigger = (node, row, title) => {
-        if (!(node instanceof HTMLButtonElement) || !safeAction(node) || !node.id || document.querySelectorAll('#' + CSS.escape(node.id)).length !== 1 ||
+        if (!(node instanceof HTMLButtonElement) || !safeAction(node) || node.getAttribute("type") !== "button" || !node.id || document.querySelectorAll('#' + CSS.escape(node.id)).length !== 1 ||
             node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]') !== row ||
             !node.matches('button[aria-haspopup="menu"][aria-expanded][data-state][aria-label]'))
             return false;
         const expanded = node.getAttribute("aria-expanded"), state = node.getAttribute("data-state");
         if (!(expanded === "false" && state === "closed" || expanded === "true" && state === "open"))
             return false;
-        const spoken = tidy(node.getAttribute("aria-label") ?? "");
-        if (!spoken || !title || !spoken.includes(title) || spoken === title)
+        const spoken = tidy(node.getAttribute("aria-label") ?? ""), tooltip = tidy(node.getAttribute("title") ?? "");
+        if (!title || !spoken || tooltip && tooltip !== spoken ||
+            !(/^(?:Sohbet işlemleri|Conversation actions|Chat actions)$/iu.test(spoken) || spoken === title + " için sohbet işlemleri" ||
+                spoken === "Conversation actions for " + title || spoken === "Chat actions for " + title))
             return false;
+        if (!node.isConnected || node.closest('[hidden],[inert],[aria-hidden="true"],.sr-only') || !visible(row))
+            return false;
+        const hoverWrapper = node.parentElement?.parentElement;
+        let hiddenHover = 0;
+        for (let part = node, depth = 0; part && depth < 24; part = part.parentElement, depth++) {
+            const css = getComputedStyle(part);
+            if (css.display === "none" || css.visibility !== "visible" || css.clip !== "auto" || /^(?:inset\(50%|circle\(0)/u.test(css.clipPath))
+                return false;
+            if (Number(css.opacity) === 0) {
+                // Actual provider makes this one exact two-level DIV wrapper
+                // invisible until hover/focus/menu-open. Never allow arbitrary
+                // hidden ancestors, the row itself, or a second hidden wrapper.
+                if (++hiddenHover !== 1 || part !== hoverWrapper || !(part instanceof HTMLDivElement) || part === row || !row.contains(part) ||
+                    !hoverTokens.every(token => part.classList.contains(token)) ||
+                    part.querySelectorAll('button[aria-haspopup="menu"]').length !== 1)
+                    return false;
+            }
+        }
         const box = node.getBoundingClientRect();
-        return box.width >= 2 && box.height >= 2 && rendered(node, true) && visible(row);
+        return box.width >= 2 && box.height >= 2;
     };
     const rows = () => {
         rowFailure = "sidebar-row-nav";
-        const sidebar = document.querySelectorAll('#app-shell-sidebar');
-        if (sidebar.length !== 1)
-            return [];
-        const nav = shown(sidebar[0], 'nav,[role="navigation"]').filter(n => /^(?:Chat history|Sohbet geçmişi)$/iu.test(n.getAttribute("aria-label") ?? ""));
-        if (nav.length !== 1)
+        const nav = historyNav();
+        if (!nav)
             return [];
         rowFailure = "sidebar-row-link";
-        return shown(nav[0], 'a[data-interactive-row-link][href]').flatMap(node => {
+        return shown(nav, 'a[data-interactive-row-link][href]').flatMap(node => {
             if (!(node instanceof HTMLAnchorElement) || routeOf(node.href) !== "https://chatgpt.com" + input.id || node.hasAttribute("download") || node.target && node.target !== "_self")
                 return [];
             rowFailure = "sidebar-row-owner";
             const title = node.closest('[data-thread-title-trigger]'), row = node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
-            if (!title || !row || !row.contains(title) || !nav[0].contains(row) || row.getAttribute("data-sidebar-archive-chatgpt-id") !== input.id.split("/").at(-1))
+            if (!title || !row || !row.contains(title) || !nav.contains(row) || row.getAttribute("data-sidebar-archive-chatgpt-id") !== input.id.split("/").at(-1))
                 return [];
             rowFailure = "sidebar-row-title";
             const rowTitle = label(node);
@@ -142,23 +167,118 @@ function sidebarOperation(input) {
             return [{ row, title, anchor: node, button: buttons[0] }];
         });
     };
+    const projectRows = () => {
+        const nav = historyNav(), out = [];
+        if (!nav)
+            return out;
+        const outers = shown(nav, '[data-sidebar-project-container-id][data-sidebar-project-kind="local"]');
+        if (outers.length > 96)
+            return out;
+        for (const outer of outers) {
+            const rows = shown(outer, '[role="group"][data-app-action-sidebar-project-row][data-app-action-sidebar-project-id][data-app-action-sidebar-project-label][data-sidebar-project-expandable]');
+            if (rows.length !== 1)
+                continue;
+            const row = rows[0], id = row.getAttribute("data-app-action-sidebar-project-id") ?? "";
+            if (!/^g-p-[a-f0-9]{32}$/u.test(id) || outer.getAttribute("data-sidebar-project-container-id") !== "project:" + id)
+                continue;
+            const buttons = shown(row, 'button[data-interactive-row-button][data-sidebar-row-label][aria-expanded][aria-label]');
+            if (buttons.length !== 1 || !(buttons[0] instanceof HTMLButtonElement))
+                continue;
+            const button = buttons[0], title = tidy(row.getAttribute("data-app-action-sidebar-project-label") ?? "");
+            const evidence = [label(button), tidy(button.getAttribute("aria-label") ?? ""), ...[button.getAttribute("data-sidebar-row-label"), row.getAttribute("aria-label")].filter(value => Boolean(value?.trim())).map(value => tidy(value))];
+            const expanded = button.getAttribute("aria-expanded");
+            if (!title || title.length > 200 || /[\u0000-\u001f\u007f]/u.test(title) || !evidence.every(value => value === title) || !["true", "false"].includes(expanded ?? ""))
+                continue;
+            out.push({ id: "project:" + id, title, outer, row, button, expanded: expanded === "true" });
+        }
+        return out;
+    };
     const world = globalThis;
     const same = (row, state) => row.row === state.row.row && row.anchor === state.row.anchor && row.button === state.row.button && row.title === state.row.title;
     const current = (state) => { const candidates = rows(); return candidates.length === 1 && same(candidates[0], state) ? candidates[0] : null; };
-    const popup = (state) => {
+    const exactLink = (trigger) => {
+        if (trigger.getAttribute("aria-expanded") !== "true" || trigger.getAttribute("data-state") !== "open" || !trigger.id ||
+            document.querySelectorAll('#' + CSS.escape(trigger.id)).length !== 1)
+            return null;
+        const linked = trigger.getAttribute("aria-controls")?.trim();
+        if (!linked || /\s/u.test(linked))
+            return null;
+        const matches = document.querySelectorAll('#' + CSS.escape(linked));
+        const menu = matches[0];
+        if (matches.length !== 1 || !(menu instanceof HTMLElement) || !menu.matches('[role="menu"][data-state="open"][data-radix-menu-content]') || menu.getAttribute("aria-labelledby") !== trigger.id || !visible(menu))
+            return null;
+        return menu;
+    };
+    const popup = (state, allowSubmenu = false) => {
         const row = current(state);
-        if (!row || row.button.getAttribute("aria-expanded") !== "true")
+        if (!row)
             return null;
-        const linked = row.button.getAttribute("aria-controls");
-        if (!linked)
+        const found = exactLink(row.button);
+        if (!found || state.popup && state.popup !== found)
             return null;
-        const matches = Array.from(document.querySelectorAll('[id]')).filter(n => n.id === linked);
-        if (matches.length !== 1 || !(matches[0] instanceof HTMLElement) || matches[0].getAttribute("role") !== "menu" || !visible(matches[0]))
+        const sub = allowSubmenu && state.submenuTrigger ? exactLink(state.submenuTrigger) : null;
+        if (state.submenu && sub && state.submenu !== sub)
             return null;
-        const found = matches[0];
-        if (state.popup && state.popup !== found || popups().some(n => n !== found && (!n.contains(found) && !found.contains(n) || n.matches('[role="dialog"],[role="alertdialog"],[role="listbox"],[role="menu"]'))))
+        if (popups().some(n => n !== found && n !== sub && (!n.contains(found) && !found.contains(n) && (!sub || !n.contains(sub) && !sub.contains(n)) || n.matches('[role="dialog"],[role="alertdialog"],[role="listbox"],[role="menu"]'))))
             return null;
         return found;
+    };
+    const exactNamed = (node, pattern) => {
+        const raw = label(node);
+        if (!pattern.test(raw))
+            return false;
+        for (const attribute of ["aria-label", "title"]) {
+            const value = tidy(node.getAttribute(attribute) ?? "");
+            if (value && value !== raw)
+                return false;
+        }
+        if (node.hasAttribute("aria-labelledby")) {
+            const ids = (node.getAttribute("aria-labelledby") ?? "").trim().split(/\s+/u).filter(Boolean);
+            if (!ids.length || new Set(ids).size !== ids.length)
+                return false;
+            const labels = ids.map(id => { const match = document.querySelectorAll('#' + CSS.escape(id)); return match.length === 1 && visible(match[0]) ? label(match[0]) : ""; });
+            if (labels.some(value => !value) || labels.join(" ") !== raw)
+                return false;
+        }
+        return true;
+    };
+    const submenu = (state, outer) => {
+        const trigger = state.submenuTrigger;
+        if (!trigger || !outer.contains(trigger) || trigger.closest('[role="menu"]') !== outer || !safeAction(trigger) ||
+            !exactNamed(trigger, /^(?:Move to project|Projeye taşı)$/iu) || trigger.getAttribute("aria-haspopup") !== "menu")
+            return null;
+        const sub = exactLink(trigger);
+        if (!sub || sub === outer || state.submenu && state.submenu !== sub)
+            return null;
+        return sub;
+    };
+    const parseTargets = (sub) => {
+        const nodes = shown(sub, '[role="menuitem"]');
+        if (!nodes.length || nodes.length > 96)
+            return null;
+        const projects = projectRows(), choices = new Map(), items = [];
+        const counts = new Map();
+        for (const node of nodes) {
+            const title = label(node);
+            counts.set(title, (counts.get(title) ?? 0) + 1);
+        }
+        for (const [index, node] of nodes.entries()) {
+            if (!(node instanceof HTMLElement) || node.closest('[role="menu"]') !== sub || !node.hasAttribute("data-radix-collection-item"))
+                return null;
+            const title = label(node);
+            if (!title || title.length > 200 || /[\u0000-\u001f\u007f]/u.test(title))
+                return null;
+            const named = projects.filter(project => project.title === title);
+            const owner = named.length === 1 && projects.filter(project => project.id === named[0].id).length === 1 ? named[0] : null;
+            const selectable = Boolean(owner && counts.get(title) === 1 && owner.expanded && !input.id.startsWith("/g/" + owner.id.slice(8)) && input.route !== "https://chatgpt.com" + input.id &&
+                exactNamed(node, new RegExp("^" + title.replace(/[.*+?^{}()|[\]\\]/g, "\\$&") + "$", "u")) && safeAction(node) && !node.hasAttribute("aria-haspopup") &&
+                !/^(?:New project|Yeni proje)$/iu.test(title));
+            const id = owner?.id ?? "unavailable:" + index;
+            if (selectable && owner)
+                choices.set(id, { node, owner });
+            items.push({ id: counts.get(title) === 1 ? id : "unavailable:" + index, label: title, disabled: !selectable });
+        }
+        return { items, choices };
     };
     const parse = (node) => {
         const choices = new Map(), items = [];
@@ -179,10 +299,12 @@ function sidebarOperation(input) {
             const aria = tidy(item.getAttribute("aria-label") ?? "");
             if (aria && !match[0][1].test(aria))
                 return null;
-            const allow = ["pin", "unpin", "rename"].includes(id) && safeAction(item) && !item.hasAttribute("aria-haspopup");
+            const move = id === "move-project" && safeAction(item) && item.getAttribute("aria-haspopup") === "menu" && item.getAttribute("aria-expanded") === "false" && item.getAttribute("data-state") === "closed" && Boolean(item.id) && exactNamed(item, /^(?:Move to project|Projeye taşı)$/iu);
+            const copy = id === "copy-link" && safeAction(item) && !item.hasAttribute("aria-haspopup") && exactNamed(item, /^(?:Copy link|Bağlantıyı kopyala)$/iu);
+            const allow = move || copy || ["pin", "unpin", "rename"].includes(id) && safeAction(item) && !item.hasAttribute("aria-haspopup");
             if (allow)
                 choices.set(id, item);
-            items.push({ id, label: raw, disabled: !allow, ...(id === "archive" ? { confirmation: true } : {}), ...(id === "rename" ? { text: true } : {}) });
+            items.push({ id, label: copy ? "Copy conversation link" : raw, disabled: !allow, ...(id === "archive" ? { confirmation: true } : {}), ...(id === "rename" ? { text: true } : {}) });
         }
         if (choices.has("pin") && choices.has("unpin"))
             return null;
@@ -217,6 +339,28 @@ function sidebarOperation(input) {
         // Disappearance is not archive proof: the sidebar may virtualize or remount.
         if (state.dispatched === "archive")
             return { status: "waiting" };
+        if (state.dispatched === "move-project") {
+            const target = state.moveTarget, projects = projectRows();
+            if (!target || popups().length)
+                return { status: "waiting" };
+            const owners = projects.filter(project => project.id === target.id && project.title === target.title && project.expanded);
+            if (owners.length !== 1 || candidates.length !== 0)
+                return { status: "waiting" };
+            const nav = historyNav();
+            if (!nav)
+                return { status: "waiting" };
+            const allChat = shown(nav, 'a[data-interactive-row-link][href]').filter(node => node instanceof HTMLAnchorElement &&
+                /\/c\//u.test(node.pathname) && node.pathname.split("/").at(-1) === target.chat);
+            const targetId = target.id.slice(8);
+            const matching = allChat.filter(node => node instanceof HTMLAnchorElement && owners[0].outer.contains(node) && node.closest('[data-sidebar-project-container-id]') === owners[0].outer &&
+                routeOf(node.href) === node.origin + node.pathname && new RegExp("^/g/" + targetId + "(?:-[a-z0-9][a-z0-9-]{0,126})?/c/" + target.chat + "$", "u").test(node.pathname) &&
+                label(node) === state.baseline && !node.hasAttribute("download") && (!node.target || node.target === "_self"));
+            if (allChat.length === 1 && matching.length === 1) {
+                delete world.__equinoxNativeSidebarAction;
+                return { status: "confirmed" };
+            }
+            return { status: "waiting" };
+        }
         if (state.dispatched === "rename") {
             if (state.renameSaved && candidates.length === 1 && label(candidates[0].anchor) === state.text && popups().length === 0) {
                 delete world.__equinoxNativeSidebarAction;
@@ -269,7 +413,7 @@ function sidebarOperation(input) {
         }
         return { status: "waiting" };
     }
-    const found = popup(state);
+    const found = popup(state, Boolean(state.submenuTrigger));
     if (!found) {
         if (input.op === "close" && popups().length === 0 && current(state) && current(state).button.getAttribute("aria-expanded") !== "true") {
             delete world.__equinoxNativeSidebarAction;
@@ -283,9 +427,34 @@ function sidebarOperation(input) {
         const row = current(state);
         if (!row)
             return no("sidebar-row-changed");
-        found.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+        const sub = state.submenuTrigger ? submenu(state, found) : null;
+        if (state.submenuTrigger && !sub)
+            return no("sidebar-submenu-changed");
+        (sub ?? found).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
         return { status: "dispatched" };
     }
+    if (input.op === "read-submenu" || input.op === "move-project") {
+        const sub = submenu(state, found);
+        if (!sub)
+            return { status: "waiting" };
+        state.submenu = sub;
+        const parsed = parseTargets(sub);
+        if (!parsed)
+            return no("sidebar-submenu-shape");
+        if (input.op === "read-submenu") {
+            state.projectChoices = parsed.choices;
+            return { status: "open", projectTargets: parsed.items, document: state.document };
+        }
+        const choice = input.projectId ? parsed.choices.get(input.projectId) : null, prior = input.projectId ? state.projectChoices?.get(input.projectId) : null;
+        if (!choice || !prior || choice.node !== prior.node || choice.owner.outer !== prior.owner.outer || choice.owner.row !== prior.owner.row || choice.owner.button !== prior.owner.button || choice.owner.title !== prior.owner.title || popup(state, true) !== found || submenu(state, found) !== sub || Date.now() >= input.expires)
+            return no("sidebar-move-target-changed");
+        state.moveTarget = { id: choice.owner.id, title: choice.owner.title, chat: input.id.split("/").at(-1) };
+        state.dispatched = "move-project";
+        choice.node.click();
+        return { status: "dispatched" };
+    }
+    if (state.submenuTrigger)
+        return no("sidebar-submenu-active");
     const parsed = parse(found);
     if (!parsed)
         return no("sidebar-menu-shape");
@@ -300,13 +469,29 @@ function sidebarOperation(input) {
         return no("sidebar-action-changed");
     if (Date.now() >= input.expires || routeOf(location.href) !== input.route || popup(state) !== found)
         return no("sidebar-action-changed");
+    if (action === "copy-link") {
+        if (!exactNamed(node, /^(?:Copy link|Bağlantıyı kopyala)$/iu))
+            return no("sidebar-copy-link-changed");
+        // Never invoke the site's Copy action (which may have different link
+        // semantics). Dismiss only the exact admitted menu; the native host
+        // will copy the already admitted canonical row path after close proof.
+        found.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+        return { status: "dispatched" };
+    }
+    if (action === "move-project") {
+        if (node.getAttribute("aria-haspopup") !== "menu" || node.getAttribute("aria-expanded") !== "false" || node.getAttribute("data-state") !== "closed" || !node.id)
+            return no("sidebar-submenu-changed");
+        state.submenuTrigger = node;
+        node.click();
+        return { status: "dispatched" };
+    }
     state.dispatched = action;
     if (input.text !== undefined)
         state.text = input.text;
     node.click();
     return { status: "dispatched" };
 }
-export function createAssistantSidebarActions(contents) {
+export function createAssistantSidebarActions(contents, copyCanonicalLink) {
     let session = null, terminal = null, busy = false, disposed = false, generation = 0;
     const invalidate = (details) => { if (details && !details.isMainFrame)
         return; generation++; session = null; terminal = null; };
@@ -373,11 +558,11 @@ export function createAssistantSidebarActions(contents) {
         if (busy || !admitted || admitted.pending || admitted.route !== route || admitted.id !== id || admitted.token !== token || Date.now() >= admitted.expires || !stillSelected())
             return refused("sidebar-action-unadmitted");
         const item = admitted.items.find(i => i.id === action && !i.disabled);
-        if (!item || item.confirmation && !confirmed || action === "rename" && (!text || text.trim() !== text || text.length > 200))
+        if (admitted.projectTargets || !item || action === "copy-link" && !copyCanonicalLink || item.confirmation && !confirmed || action === "rename" && (!text || text.trim() !== text || text.length > 200))
             return refused("sidebar-action-unadmitted");
         busy = true;
         admitted.pending = true;
-        admitted.phase = "action";
+        admitted.phase = action === "move-project" ? "submenu" : action === "copy-link" ? "copy-close" : "action";
         try {
             const expires = Date.now() + 5000;
             const result = await execute({ op: "act", key: admitted.key, route, id, document: admitted.document, action, ...(text !== undefined ? { text } : {}), expires }, stillSelected);
@@ -388,6 +573,33 @@ export function createAssistantSidebarActions(contents) {
             }
             if (!result || session !== admitted)
                 return uncertain("sidebar-action-unconfirmed");
+            if (action === "copy-link") {
+                const verified = await poll({ op: "close-proof", key: admitted.key, route, id, document: admitted.document, expires }, stillSelected, p => p.status === "closed" || p.status === "refused");
+                if (verified?.status !== "closed" || session !== admitted)
+                    return uncertain("sidebar-copy-close-unconfirmed");
+                // Explicit trusted user gesture was the original request; recover
+                // is read-only and never writes the clipboard. The URL comes only
+                // from the already admitted exact row ID, not provider page text.
+                let copied = false;
+                try {
+                    copied = stillSelected() && !disposed && Boolean(copyCanonicalLink?.("https://chatgpt.com" + id));
+                }
+                catch { /* clipboard unavailable */ }
+                terminal = { route, id, ...(!copied ? { copyFailed: true } : {}) };
+                session = null;
+                return copied ? { outcome: "confirmed", menuClosed: true } : { outcome: "refused", reason: "sidebar-copy-failed", menuClosed: true };
+            }
+            if (action === "move-project") {
+                const next = await poll({ op: "read-submenu", key: admitted.key, route, id, document: admitted.document, expires }, stillSelected, p => p.status === "open" || p.status === "refused");
+                if (next?.status !== "open" || !next.projectTargets || session !== admitted)
+                    return uncertain("sidebar-submenu-unconfirmed");
+                admitted.pending = false;
+                delete admitted.phase;
+                admitted.items = [];
+                admitted.projectTargets = next.projectTargets;
+                admitted.token = randomUUID();
+                return { outcome: "confirmed", menu: { token: admitted.token, items: [], projectTargets: admitted.projectTargets } };
+            }
             const verified = await poll({ op: "verify", key: admitted.key, route, id, document: admitted.document, expires }, stillSelected, p => p.status === "confirmed" || p.status === "refused");
             if (verified?.status === "confirmed" && session === admitted) {
                 terminal = { route, id };
@@ -395,6 +607,36 @@ export function createAssistantSidebarActions(contents) {
                 return { outcome: "confirmed" };
             }
             return uncertain("sidebar-action-unconfirmed");
+        }
+        finally {
+            busy = false;
+        }
+    }
+    async function moveProject(route, token, id, projectId, stillSelected) {
+        const admitted = session;
+        if (busy || !admitted || admitted.pending || admitted.route !== route || admitted.id !== id || admitted.token !== token || Date.now() >= admitted.expires || !stillSelected() ||
+            !/^project:g-p-[a-f0-9]{32}$/u.test(projectId) || !admitted.projectTargets?.some(target => target.id === projectId && !target.disabled))
+            return refused("sidebar-move-target-unadmitted");
+        busy = true;
+        admitted.pending = true;
+        admitted.phase = "action";
+        try {
+            const expires = Date.now() + 5000;
+            const result = await execute({ op: "move-project", key: admitted.key, route, id, document: admitted.document, projectId, expires }, stillSelected);
+            if (result?.status === "refused") {
+                admitted.pending = false;
+                delete admitted.phase;
+                return refused(result.reason ?? "sidebar-move-target-refused");
+            }
+            if (!result || session !== admitted || result.status !== "dispatched")
+                return uncertain("sidebar-move-unconfirmed");
+            const verified = await poll({ op: "verify", key: admitted.key, route, id, document: admitted.document, expires }, stillSelected, p => p.status === "confirmed" || p.status === "refused");
+            if (verified?.status === "confirmed" && session === admitted) {
+                terminal = { route, id };
+                session = null;
+                return { outcome: "confirmed" };
+            }
+            return uncertain("sidebar-move-unconfirmed");
         }
         finally {
             busy = false;
@@ -428,15 +670,15 @@ export function createAssistantSidebarActions(contents) {
         if (busy || !stillSelected())
             return refused("sidebar-recovery-unadmitted");
         if (!a)
-            return terminal?.route === route && terminal.id === id ? { outcome: "confirmed" } : refused("sidebar-recovery-unadmitted");
+            return terminal?.route === route && terminal.id === id ? terminal.copyFailed ? { outcome: "refused", reason: "sidebar-copy-not-performed", menuClosed: true } : { outcome: "confirmed" } : refused("sidebar-recovery-unadmitted");
         if (a.route !== route || a.id !== id)
             return refused("sidebar-recovery-unadmitted");
         if (!a.pending)
-            return { outcome: "confirmed", menu: { token: a.token, items: a.items } };
+            return { outcome: "confirmed", menu: { token: a.token, items: a.items, ...(a.projectTargets ? { projectTargets: a.projectTargets } : {}) } };
         busy = true;
         try {
             const expires = Date.now() + 2500;
-            const probe = await execute({ op: a.phase === "open" ? "read" : a.phase === "close" ? "close-proof" : "verify-read", key: a.key, route, id, document: a.document, expires }, stillSelected);
+            const probe = await execute({ op: a.phase === "open" ? "read" : a.phase === "submenu" ? "read-submenu" : (a.phase === "close" || a.phase === "copy-close") ? "close-proof" : "verify-read", key: a.key, route, id, document: a.document, expires }, stillSelected);
             if (session !== a)
                 return uncertain("sidebar-session-changed");
             if (a.phase === "open" && probe?.status === "open" && probe.items && Date.now() < a.expires) {
@@ -445,10 +687,19 @@ export function createAssistantSidebarActions(contents) {
                 a.items = probe.items;
                 return { outcome: "confirmed", menu: { token: a.token, items: a.items } };
             }
+            if (a.phase === "submenu" && probe?.status === "open" && probe.projectTargets && Date.now() < a.expires) {
+                a.pending = false;
+                delete a.phase;
+                a.items = [];
+                a.projectTargets = probe.projectTargets;
+                a.token = randomUUID();
+                return { outcome: "confirmed", menu: { token: a.token, items: [], projectTargets: a.projectTargets } };
+            }
             if (probe?.status === "closed" || probe?.status === "confirmed") {
-                terminal = { route, id };
+                const copyFailed = a.phase === "copy-close";
+                terminal = { route, id, ...(copyFailed ? { copyFailed: true } : {}) };
                 session = null;
-                return { outcome: "confirmed" };
+                return copyFailed ? { outcome: "refused", reason: "sidebar-copy-not-performed", menuClosed: true } : { outcome: "confirmed" };
             }
             return uncertain("sidebar-recovery-unconfirmed");
         }
@@ -456,5 +707,5 @@ export function createAssistantSidebarActions(contents) {
             busy = false;
         }
     }
-    return { menu, act, close, recover, isOpen: () => Boolean(session), observe: () => session ? { route: session.route, id: session.id, pending: Boolean(session.pending) } : null, dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", invalidate); contents.removeListener("render-process-gone", gone); } };
+    return { menu, act, moveProject, close, recover, isOpen: () => Boolean(session), observe: () => session ? { route: session.route, id: session.id, pending: Boolean(session.pending) } : null, dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", invalidate); contents.removeListener("render-process-gone", gone); } };
 }
