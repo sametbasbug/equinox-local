@@ -897,8 +897,11 @@ function providerOperation(input) {
                 ...(typed ? { blocks: safe.flatMap(item => item.projection.blocks) } : {}),
                 ...(projectionReason ? { projectionReason } : {}),
                 ...(providerControls ? { providerControls: true } : {}), ...(turnId ? { turnId } : {}) });
+            // Publication identity and delivery identity are different. The
+            // provider can fill in a message/selection ID after the initial paint;
+            // that metadata upgrade does not prove a new physical user turn.
             if (role === "user") {
-                lastUser = messageId;
+                lastUser = turnId ? "turn:" + turnId : "message:" + id;
                 result.latestText = opaque || truncated || providerOnly || omitted ? null : raw;
             }
         };
@@ -935,13 +938,117 @@ function providerOperation(input) {
             return candidates.filter(node => !candidates.some(other => other !== node && other.contains(node)));
         };
         const messageId = (node) => idOf(node.getAttribute("data-chatgpt-search-message-ids")) ?? idOf(node.getAttribute("data-message-id")) ?? idOf(node.getAttribute("data-chatgpt-selection-message-id"));
-        const userMessageIdentity = (unit, body, key) => {
+        const userMessageIdentity = (unit, body, key, bubbleOwner) => {
             const markers = boundedShown(unit, authorSelector("user"), 128);
             if (!markers)
                 return { id: key, conflict: true };
             const selected = body?.closest('[data-chatgpt-selection-message-id],[data-message-id],[data-chatgpt-search-message-ids]');
-            const identities = new Set([messageId(unit), ...markers.map(messageId), selected && unit.contains(selected) ? messageId(selected) : null].filter((value) => Boolean(value)));
+            const identities = new Set([bubbleOwner, messageId(unit), ...markers.map(messageId), selected && unit.contains(selected) ? messageId(selected) : null].filter((value) => Boolean(value)));
             return { id: identities.values().next().value ?? key, conflict: identities.size > 1 };
+        };
+        const exactBubbleOwner = (turn, bubble, key) => {
+            const canonical = /\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1];
+            // This fallback is narrower than transcriptOwner: it requires a
+            // rendered exact selection root, not an unmarked scroller. A local
+            // alias already admitted and revalidated by transcriptOwner is valid,
+            // but this bubble proof cannot admit a new alias.
+            if (!canonical)
+                return { reason: "turn-user-bubble-route-unverified" };
+            if (!(transcript instanceof Element))
+                return { reason: "turn-user-bubble-root-unverified" };
+            const selectedRoot = transcript.getAttribute("data-chatgpt-conversation-selection-target");
+            if (!selectedRoot)
+                return { reason: "turn-user-bubble-root-unverified" };
+            if (selectedRoot !== canonical) {
+                const bound = world.__equinoxAssistantAliasAdmission;
+                if (!selectedRoot.startsWith("local-chatgpt:") || bound?.document !== docNonce || bound.route !== route || bound.alias !== selectedRoot)
+                    return { reason: "turn-user-bubble-alias-unverified" };
+            }
+            if (bubble.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target") !== selectedRoot)
+                return { reason: "turn-user-bubble-nested-scope-conflict" };
+            if (turn.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target") !== selectedRoot)
+                return { reason: "turn-user-bubble-turn-scope-conflict" };
+            if (!turn.contains(bubble) || bubble.closest('[data-turn-key]')?.getAttribute("data-turn-key") !== key)
+                return { reason: "turn-user-bubble-physical-owner-conflict" };
+            if (bubble.closest(unsupportedTurn) || bubble.querySelector(unsupportedTurn))
+                return { reason: "turn-user-bubble-unsupported" };
+            if (!semanticControlShown(bubble) || bubble.querySelector(authorSelector("assistant") + ', [data-markdown-text-style="assistant-message"]'))
+                return { reason: "turn-user-bubble-role-conflict" };
+            const identities = new Set();
+            // The selection can be a wrapper around the bubble, the bubble
+            // itself, or an owned painted descendant. Read only bounded semantic
+            // marker identities; contradictory or hidden explicit markers never
+            // establish a user identity.
+            const mark = (node, broader = false) => {
+                for (const attr of ["data-message-author-role", "data-conversation-role", "data-turn"]) {
+                    const role = node.getAttribute(attr);
+                    if (role !== null && role !== "user")
+                        return "turn-user-bubble-role-conflict";
+                }
+                for (const attr of ["data-chatgpt-search-unit-key", "data-content-search-unit-key"]) {
+                    const roleKey = node.getAttribute(attr);
+                    if (roleKey !== null && !roleKey.endsWith(":user"))
+                        return "turn-user-bubble-role-conflict";
+                }
+                if (node.matches(authorSelector("assistant")) || node.matches('[data-markdown-text-style="assistant-message"]'))
+                    return "turn-user-bubble-role-conflict";
+                const physical = node.getAttribute("data-turn-key");
+                if (physical !== null && physical !== key)
+                    return "turn-user-bubble-turn-conflict";
+                const conversation = node.getAttribute("data-chatgpt-selection-conversation-id");
+                if (conversation !== null && conversation !== selectedRoot)
+                    return "turn-user-bubble-conversation-conflict";
+                const root = node.getAttribute("data-chatgpt-conversation-selection-target");
+                if (root !== null && root !== selectedRoot)
+                    return "turn-user-bubble-conversation-conflict";
+                for (const attr of ["data-chatgpt-search-message-ids", "data-message-id", "data-chatgpt-selection-message-id"]) {
+                    const raw = node.getAttribute(attr);
+                    if (raw === null)
+                        continue;
+                    const id = idOf(raw);
+                    if (!id)
+                        return "turn-user-bubble-id-invalid";
+                    if (broader) {
+                        if (id !== key)
+                            return "turn-user-bubble-id-conflict";
+                        continue;
+                    }
+                    identities.add(id);
+                }
+                return null;
+            };
+            const markers = bubble.querySelectorAll('[data-turn-key],[data-message-author-role],[data-conversation-role],[data-turn],[data-chatgpt-search-unit-key],[data-content-search-unit-key],[data-chatgpt-conversation-selection-target],[data-chatgpt-selection-conversation-id],[data-chatgpt-search-message-ids],[data-message-id],[data-chatgpt-selection-message-id]');
+            if (markers.length > 32)
+                return { reason: "turn-user-bubble-owner-bounded" };
+            for (const marker of markers) {
+                if (!semanticControlShown(marker))
+                    return { reason: "turn-user-bubble-hidden-marker" };
+                const reason = mark(marker);
+                if (reason)
+                    return { reason };
+            }
+            let node = bubble, depth = 0;
+            while (node && depth++ < 24) {
+                // A common paired turn may also enclose the later assistant.
+                // Generic message identity on that broad wrapper proves the user
+                // only when it is the already observed physical key; otherwise the
+                // ID cannot be attributed to either author without a selection.
+                const broader = node !== bubble && Boolean(node.querySelector(authorSelector("assistant") + ', [data-markdown-text-style="assistant-message"]'));
+                const reason = mark(node, broader);
+                if (reason)
+                    return { reason };
+                if (node === turn)
+                    break;
+                node = node.parentElement;
+            }
+            if (node !== turn)
+                return { reason: "turn-user-bubble-owner-bounded" };
+            if (identities.size > 1)
+                return { reason: "turn-user-bubble-id-conflict" };
+            // Existing native continuity uses the exact physical turn key as the
+            // user epoch and verifies the text inside its semantic bubble. The
+            // same key is a stable identity fallback, not an invented message ID.
+            return { id: identities.values().next().value ?? key };
         };
         const userBodyOf = (unit, key) => {
             const selector = '.bg-user-message.text-user-message,[data-user-message-bubble]';
@@ -1026,22 +1133,25 @@ function providerOperation(input) {
                     return fallback("turn-ambiguous", "turn-id-missing");
                 let user = units(turn, "user");
                 const assistant = units(turn, "assistant");
+                let bubbleOwner;
                 if (!user || !assistant)
                     return fallback("history-bounded", "turn-unit-count-bounded");
                 // A positive, uniquely owned user bubble is also a user unit when
-                // the provider omits its role wrapper. Require its selection/message
-                // ID to be the physical turn key; no text-based identity hypothesis.
+                // the provider omits its role wrapper. Its exact physical boundary
+                // and any exact selection ID are independent evidence.
                 if (!user.length) {
                     const bubbles = boundedShown(turn, '.bg-user-message.text-user-message,[data-user-message-bubble]', 8);
                     if (!bubbles)
                         return fallback("history-bounded", "turn-user-bubble-count-bounded");
-                    const outer = bubbles.filter(node => !bubbles.some(other => other !== node && other.contains(node)));
+                    const painted = bubbles.filter(node => semanticControlShown(node));
+                    const outer = painted.filter(node => !painted.some(other => other !== node && other.contains(node)));
                     if (outer.length) {
                         if (outer.length !== 1)
                             return fallback("turn-unavailable", "turn-user-bubble-multiple");
-                        const bubble = outer[0], selected = bubble.closest('[data-chatgpt-selection-message-id],[data-message-id],[data-chatgpt-search-message-ids]');
-                        if (!selected || !turn.contains(selected) || messageId(selected) !== turnKey || bubble.closest(unsupportedTurn) || bubble.closest(authorSelector("assistant")))
-                            return fallback("turn-unavailable", "turn-user-bubble-owner-unverified");
+                        const bubble = outer[0], proof = exactBubbleOwner(turn, bubble, turnKey);
+                        if (!proof.id)
+                            return fallback("turn-unavailable", proof.reason ?? "turn-user-bubble-owner-unverified");
+                        bubbleOwner = proof.id;
                         user = [bubble];
                     }
                 }
@@ -1068,7 +1178,7 @@ function providerOperation(input) {
                     if (splitState.pending)
                         return fallback("turn-unavailable", "turn-split-user-order");
                     const userUnit = user[0], userBody = userBodyOf(userUnit, turnKey);
-                    const userIdentity = userMessageIdentity(userUnit, userBody, turnKey);
+                    const userIdentity = userMessageIdentity(userUnit, userBody, turnKey, bubbleOwner);
                     if (userIdentity.conflict)
                         return fallback("turn-ambiguous", "turn-user-identity-conflict");
                     push("user", userIdentity.id, userUnit, userBody ? [userBody] : [], turnKey);
@@ -1624,7 +1734,8 @@ export function createAssistantProviderAdapter(contents) {
                         const expectedRoute = previous.route === "https://chatgpt.com/" ? Boolean(next.route && /^https:\/\/chatgpt\.com\/c\//u.test(next.route)) : next.route === previous.route;
                         if (!expectedRoute && next.route !== previous.route)
                             return { outcome: "uncertain", reason: "provider-changed" };
-                        if (expectedRoute && Boolean(next.lastUser) && next.lastUser !== previous.lastUser && check.latestText === request.text && check.draft === false)
+                        const sameUserIdentityKind = previous.lastUser === null || Boolean(next.lastUser && next.lastUser.startsWith("turn:") === previous.lastUser.startsWith("turn:"));
+                        if (expectedRoute && sameUserIdentityKind && Boolean(next.lastUser) && next.lastUser !== previous.lastUser && check.latestText === request.text && check.draft === false)
                             return { outcome: "confirmed" };
                     }
                 }
