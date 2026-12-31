@@ -1733,3 +1733,9 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-history-form {display:flex;align-items:center;gap:6px;padding:5px 6px 7px;min-width:0;}
 .assistant-native-history-form input {flex:1;min-width:0;border-radius:7px;padding:8px 9px;font-size:12px;}
 .assistant-native-history-form .button {flex:none;min-height:34px;font-size:12px;}
+
+.assistant-native-menu-recovery-controls {display:flex;flex-wrap:wrap;gap:6px;padding:4px 8px 8px;}
+.assistant-native-menu-recovery-controls .button {font-size:11px;}
+.assistant-native-menu-dismiss {color:var(--muted);}
+
+.assistant-native-opaque-block {padding:9px 12px;border-inline-start:3px solid var(--line-strong);border-radius:7px;}

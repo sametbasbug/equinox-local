@@ -857,6 +857,8 @@
                 <button id="assistant-native-latest" class="assistant-native-latest" type="button" title="Jump to latest message" aria-label="Jump to latest message" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg></button>
                 <form class="assistant-native-compose" id="assistant-native-form" novalidate>
                   <p class="assistant-native-notice" id="assistant-native-notice" role="status" hidden></p>
+                  <span id="assistant-native-recovery-diagnostic" class="assistant-screen-reader-only" hidden></span>
+                  <button id="assistant-native-recover-menu" class="button secondary compact" type="button" hidden>Recover menu</button>
                   <button id="assistant-native-review-draft" class="button secondary compact" type="button" hidden>Review prepared draft</button>
                   <div class="assistant-native-composer">
                     <textarea id="assistant-native-input" rows="1" maxlength="12000" aria-label="Message" placeholder="Message your agent…" disabled></textarea>
@@ -1577,6 +1579,12 @@
           <button id="assistant-native-history-submit" class="button secondary compact" type="submit">Search</button>
         </form>
         <p id="assistant-native-menu-status" class="assistant-native-menu-status" role="status" hidden></p>
+        <span id="assistant-native-menu-diagnostic" class="assistant-screen-reader-only" hidden></span>
+        <div id="assistant-native-menu-recovery-controls" class="assistant-native-menu-recovery-controls" hidden>
+          <button id="assistant-native-menu-recover" class="button secondary compact" type="button">Recover menu</button>
+          <button id="assistant-native-menu-reopen" class="button secondary compact" type="button">Reopen options</button>
+          <button id="assistant-native-menu-dismiss" class="assistant-native-menu-dismiss button secondary compact" type="button">Dismiss locally</button>
+        </div>
         <p id="assistant-native-history-empty" class="assistant-native-menu-status" role="status" hidden>No matching chats.</p>
         <p id="assistant-native-account-empty" class="assistant-native-account-empty" hidden>Choose a category to view its settings.</p>
         <div id="assistant-native-menu-items" class="assistant-native-menu-items" role="menu" aria-labelledby="assistant-native-menu-title"></div>

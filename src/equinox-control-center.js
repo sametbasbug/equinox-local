@@ -583,6 +583,45 @@ let assistantAwaitingRefresh = "";
 const assistantMenuAnchors = {
     model: "assistant-native-model", effort: "assistant-native-effort", files: "assistant-native-attachments", account: "assistant-native-account", history: "assistant-native-history"
 };
+const assistantMenuRecoveryTargets = new Map();
+let assistantLastMenuDiagnostic = null;
+const assistantMenuReasonCodes = new Set([
+    "unavailable", "selection_changed", "composer_busy", "provider_unavailable", "provider-changed",
+    "native-menu-unavailable", "native-menu-active", "native-menu-stale", "native-menu-choice", "native-menu-document",
+    "native-menu-trigger", "native-menu-unconfirmed", "native-menu-content", "native-menu-catalog", "native-menu-close",
+    "native-menu-selection", "native-menu-selection-unconfirmed", "native-menu-effort-unconfirmed", "native-menu-tool-unconfirmed",
+    "native-menu-remove-stale", "native-menu-remove-unconfirmed", "native-history-query-stale", "native-history-query-unconfirmed",
+    "native-history-stale", "native-history-navigation-unconfirmed", "native-history-route-changed", "native-menu-recovery-unconfirmed", "native-menu-recovery-refused",
+    "native-menu-recover-unconfirmed", "native-menu-recover-refused", "native-menu-recover-unavailable", "native-menu-recovery-unavailable",
+    "account-settings-unavailable", "settings-unavailable", "settings-stale", "settings-choice", "settings-request", "settings-popup-close-unconfirmed",
+    "settings-page-unavailable", "settings-selection-unconfirmed", "settings-selection-stale", "settings-navigation-unconfirmed",
+    "settings-options-unconfirmed", "settings-multiselect-unconfirmed", "settings-value-unconfirmed", "unknown-menu-receipt"
+]);
+function assistantMenuReasonCode(reason) {
+    // These diagnostics come from our fixed local adapter, not the provider.
+    // Admit only its bounded static namespaces and the known main codes.
+    return typeof reason === "string" && reason.length <= 100 && /^[a-z0-9_:-]+$/u.test(reason) &&
+        (assistantMenuReasonCodes.has(reason) || /^(?:settings-|native-menu-|native-history-)[a-z0-9_:-]+$/u.test(reason)) ? reason : "unknown-menu-receipt";
+}
+function exactAssistantMenuRecovery() {
+    const value = assistantPresentationSnapshot ?? assistantDisplaySnapshot, tabId = assistantSelectedTab;
+    const target = tabId ? assistantMenuRecoveryTargets.get(tabId) : undefined;
+    return target && value?.tabId === tabId && value.snapshot.route === target.route ? target : null;
+}
+function rememberAssistantMenuRecovery(target) {
+    if (target.kind !== "account")
+        assistantMenuRecoveryTargets.set(target.tabId, { tabId: target.tabId, route: target.route, kind: target.kind });
+}
+function clearAssistantMenuRecovery(target) {
+    const previous = assistantMenuRecoveryTargets.get(target.tabId);
+    if (previous?.route === target.route && previous.kind === target.kind)
+        assistantMenuRecoveryTargets.delete(target.tabId);
+}
+function renderAssistantMenuDiagnostic(id, code) {
+    const status = $(id);
+    status.hidden = !code;
+    status.textContent = code ? localizeUiText("Menu diagnostic") + ": " + code : "";
+}
 let assistantMenuState = null;
 let assistantAccountInertOwned = false;
 let assistantDraftPanelOpen = false;
@@ -801,12 +840,33 @@ function addAssistantInlineRuns(element, block) {
         element.append(part);
     }
 }
+function assistantHasOpaqueBlocks(item) {
+    return Boolean(item.blocks?.some(block => block.kind === "opaque"));
+}
+function assistantVerifiedCopyText(item) {
+    if (!assistantHasOpaqueBlocks(item))
+        return item.complex ? "" : item.text;
+    // Reconstruct copyable visible text exclusively from recognized siblings.
+    // The omission card is local UI, not model content, and never copied.
+    return (item.blocks ?? []).flatMap(block => {
+        if (block.kind === "opaque")
+            return [];
+        if (block.kind === "list")
+            return [(block.items ?? []).join("\n")];
+        if (block.kind === "table")
+            return [(block.rows ?? []).map(row => row.join("\t")).join("\n")];
+        if (block.kind === "paragraph" || block.kind === "heading" || block.kind === "quote" || block.kind === "code")
+            return [block.text ?? ""];
+        return [];
+    }).filter(text => !!text).join("\n\n");
+}
 function renderAssistantMessageBlocks(host, item) {
-    const signature = JSON.stringify([state.language, item.complex, item.projectionReason, item.providerControls, item.complex ? "" : item.blocks?.length ? item.blocks : item.text]);
+    const partial = assistantHasOpaqueBlocks(item), wholeComplex = item.complex && !partial;
+    const signature = JSON.stringify([state.language, item.complex, item.projectionReason, item.providerControls, wholeComplex ? "" : item.blocks?.length ? item.blocks : item.text]);
     if (assistantMessageBlocks.get(host) === signature)
         return false;
     assistantMessageBlocks.set(host, signature);
-    if (item.complex) {
+    if (wholeComplex) {
         host.classList.remove("is-plain");
         const placeholder = document.createElement("div");
         placeholder.className = "assistant-native-interactive";
@@ -828,7 +888,17 @@ function renderAssistantMessageBlocks(host, item) {
     host.classList.remove("is-plain");
     const nodes = [];
     for (const block of item.blocks) {
-        if (block.kind === "paragraph" || block.kind === "heading" || block.kind === "quote") {
+        if (block.kind === "opaque") {
+            const placeholder = document.createElement("div");
+            placeholder.className = "assistant-native-interactive assistant-native-opaque-block";
+            if (block.omissionReason && /^[a-z0-9_-]{1,80}$/u.test(block.omissionReason))
+                placeholder.title = block.omissionReason;
+            const note = document.createElement("p");
+            note.textContent = localizeUiText("This part of the message is not available in Assistant yet.");
+            placeholder.append(note);
+            nodes.push(placeholder);
+        }
+        else if (block.kind === "paragraph" || block.kind === "heading" || block.kind === "quote") {
             const element = document.createElement(block.kind === "heading" ? "h3" : block.kind === "quote" ? "blockquote" : "p");
             if (block.kind === "heading") {
                 const level = Number.isInteger(block.level) ? Math.max(1, Math.min(6, block.level)) : 3;
@@ -1002,17 +1072,18 @@ function createAssistantMessageRow(role) {
     copyAction.dataset.action = "copy";
     copyAction.append(assistantIcon("M8 7h11v13H8zM5 16H4V4h12v1"));
     copyAction.addEventListener("click", () => {
-        const message = assistantMessageEvidence.get(row);
-        if (!message || message.complex || !message.text)
+        const message = assistantMessageEvidence.get(row), text = message ? assistantVerifiedCopyText(message) : "";
+        if (!message || !text)
             return;
-        void window.equinoxShell?.copyText(message.text).then(ok => {
+        void window.equinoxShell?.copyText(text).then(ok => {
             if (ok) {
                 copyAction.classList.add("is-copied");
                 copyAction.title = localizeUiText("Copied");
                 copyAction.setAttribute("aria-label", copyAction.title);
                 setTimeout(() => { if (copyAction.isConnected) {
                     copyAction.classList.remove("is-copied");
-                    copyAction.title = localizeUiText(assistantMessageEvidence.get(row)?.projectionReason ? "Copy displayed text" : "Copy message");
+                    const current = assistantMessageEvidence.get(row);
+                    copyAction.title = localizeUiText(current && (current.projectionReason || assistantHasOpaqueBlocks(current)) ? "Copy displayed text" : "Copy message");
                     copyAction.setAttribute("aria-label", copyAction.title);
                 } }, 1400);
             }
@@ -1087,12 +1158,12 @@ function renderAssistantMessages(snapshot) {
         if (name.textContent !== identity.name)
             name.textContent = identity.name;
         applyAssistantAvatar(avatar, identity, item.role === "user" ? (user.known ? "U" : "person") : "E");
-        copyAction.hidden = item.complex || !item.text;
+        copyAction.hidden = !assistantVerifiedCopyText(item);
         if (!copyAction.classList.contains("is-copied")) {
-            copyAction.title = localizeUiText(item.projectionReason ? "Copy displayed text" : "Copy message");
+            copyAction.title = localizeUiText(item.projectionReason || assistantHasOpaqueBlocks(item) ? "Copy displayed text" : "Copy message");
             copyAction.setAttribute("aria-label", copyAction.title);
         }
-        genuine.hidden = item.complex || !item.providerControls;
+        genuine.hidden = item.complex || !item.providerControls || assistantHasOpaqueBlocks(item);
         if (renderAssistantMessageBlocks(copy, item))
             changed = true;
         const matching = item.role === "assistant" && item.turnId && assistantTurnCount.get(item.turnId) === 1 && firstUserTurnCount.get(item.turnId) === 1 ? activity.filter(entry => entry.turnId === item.turnId) : [];
@@ -1243,10 +1314,16 @@ function renderAssistantPresentation() {
     input.placeholder = placeholder;
     if (assistantSelectedTab && assistantPresentationActive)
         syncAssistantDraftPresence(assistantSelectedTab);
+    const recovery = exactAssistantMenuRecovery();
+    $("assistant-native-recover-menu").hidden = !recovery || !!assistantMenuState || assistantProviderOpen;
+    $("assistant-native-recover-menu").disabled = !!assistantNativeAction || !!uncertain;
+    const diagnostic = assistantLastMenuDiagnostic;
+    const diagnosticCode = diagnostic?.tabId === assistantSelectedTab && diagnostic.route === (snapshot?.route ?? display?.route) ? diagnostic.code : undefined;
+    renderAssistantMenuDiagnostic("assistant-native-recovery-diagnostic", assistantMenuState ? undefined : diagnosticCode);
     const externalDraft = snapshot?.reason === "provider-draft" && !assistantProviderOpen;
     $("assistant-native-review-draft").hidden = !externalDraft;
     $("assistant-native-review-draft").disabled = !!assistantNativeAction || !!assistantMenuState || !!uncertain;
-    const notice = assistantNativeNotice || (externalDraft ? "A prepared draft needs your review." : unsupported && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
+    const notice = assistantNativeNotice || (recovery && !ready ? "A menu needs recovery before conversation actions can continue." : externalDraft ? "A prepared draft needs your review." : unsupported && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
     $("assistant-native-notice").hidden = !notice;
     setText("assistant-native-notice", notice);
     const draft = renderAssistantSavedDrafts();
@@ -1327,6 +1404,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
             shell.inert = false;
         assistantAccountInertOwned = false;
     }
+    renderAssistantMenuDiagnostic("assistant-native-menu-diagnostic", menu?.reasonCode);
     if (!menu)
         return;
     const heading = $("assistant-native-menu-title"), items = $("assistant-native-menu-items"), status = $("assistant-native-menu-status"), categories = $("assistant-native-account-categories");
@@ -1344,6 +1422,11 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     status.hidden = !status.textContent;
     popup.setAttribute("aria-busy", String(menu.busy));
     $("assistant-native-menu-close").disabled = menu.busy;
+    const tokenlessFailure = menu.failed === true && !menu.menu?.token && !account;
+    $("assistant-native-menu-recovery-controls").hidden = !tokenlessFailure;
+    $("assistant-native-menu-recover").disabled = menu.busy;
+    $("assistant-native-menu-reopen").disabled = menu.busy;
+    $("assistant-native-menu-dismiss").disabled = menu.busy;
     const history = menu.kind === "history", search = $("assistant-native-history-query");
     $("assistant-native-history-form").hidden = !history;
     search.disabled = !history || menu.busy || !menu.menu?.token;
@@ -1416,8 +1499,14 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
                 (items.querySelector('button[aria-checked="true"]:not(:disabled)') || items.querySelector("button:not(:disabled)") || (history && !search.disabled ? search : $("assistant-native-menu-close"))).focus();
         });
 }
-function forgetAssistantMenu(restoreFocus = false) {
+function forgetAssistantMenu(restoreFocus = false, verifiedClosed = false) {
     const old = assistantMenuState;
+    if (old) {
+        if (verifiedClosed)
+            clearAssistantMenuRecovery(old);
+        else
+            rememberAssistantMenuRecovery(old);
+    }
     assistantMenuState = null;
     renderAssistantMenu();
     renderAssistantPresentation();
@@ -1430,11 +1519,10 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, que
     if (!bridge?.assistantNativeMenu || !sameAssistantMenu(menu) || menu.busy)
         return false;
     const token = menu.menu?.token;
-    if (operation !== "open" && !token) {
-        if (operation === "close")
-            forgetAssistantMenu(restoreFocus);
-        return operation === "close";
-    }
+    if (operation !== "open" && operation !== "recover" && !token)
+        return false;
+    if (operation === "recover" && menu.kind === "account")
+        return false;
     if (operation === "select" && !menu.menu?.items.some(item => item.id === id && !item.disabled && item.kind !== "dialog"))
         return false;
     if (operation === "query") {
@@ -1444,6 +1532,7 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, que
     }
     menu.busy = true;
     menu.notice = "";
+    delete menu.reasonCode;
     renderAssistantMenu();
     renderAssistantPresentation();
     // Pause transcript polling while the exact hidden provider menu is owned.
@@ -1451,7 +1540,7 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, que
     clearTimeout(assistantPresentationTimer);
     let result = { outcome: "uncertain" };
     try {
-        result = await bridge.assistantNativeMenu({ tabId: menu.tabId, route: menu.route, kind: menu.kind, operation, ...(token ? { token } : {}), ...(id ? { id } : {}), ...(operation === "query" && query !== undefined ? { query } : {}) });
+        result = await bridge.assistantNativeMenu({ tabId: menu.tabId, route: menu.route, kind: menu.kind, operation, ...(token && operation !== "open" ? { token } : {}), ...(id ? { id } : {}), ...(operation === "query" && query !== undefined ? { query } : {}) });
     }
     catch { /* A lost response is not permission to repeat the action. */ }
     if (!sameAssistantMenu(menu))
@@ -1459,29 +1548,48 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, que
     menu.busy = false;
     if (result.outcome === "confirmed" && !result.menu) {
         assistantNativeNotice = "";
-        forgetAssistantMenu(restoreFocus);
+        assistantLastMenuDiagnostic = null;
+        forgetAssistantMenu(restoreFocus, true);
         invalidateAssistantPresentation(true);
         return true;
     }
-    if (result.outcome === "confirmed" && result.menu && typeof result.menu.token === "string" && !!result.menu.token && typeof result.menu.title === "string" && Array.isArray(result.menu.items) && result.menu.items.length <= 100 && result.menu.items.every(item => typeof item.id === "string" && typeof item.label === "string")) {
-        menu.menu = result.menu;
+    const fresh = result.menu && typeof result.menu.token === "string" && !!result.menu.token && result.menu.token.length <= 256 &&
+        result.menu.token !== token && typeof result.menu.title === "string" && Array.isArray(result.menu.items) && result.menu.items.length <= 100 &&
+        result.menu.items.every(item => typeof item.id === "string" && typeof item.label === "string") ? result.menu : null;
+    const confirmed = result.outcome === "confirmed" && !!fresh;
+    if (confirmed) {
+        menu.menu = fresh;
+        delete menu.failed;
+        delete menu.reasonCode;
+        assistantLastMenuDiagnostic = null;
+        clearAssistantMenuRecovery(menu);
         if (operation === "query")
             menu.queried = true;
         renderAssistantMenu(true, operation === "open");
         renderAssistantPresentation();
         return false;
     }
-    // A refused/uncertain mutation invalidates its menu token. Never
-    // automatically reopen or repeat it after a lost receipt.
-    delete menu.menu;
-    menu.notice = result.outcome === "uncertain" ? "The option could not be confirmed. Check the current selection before trying again." : "These options are not available in Assistant yet.";
-    if (menu.kind === "account") {
+    // A failed result must never restore the consumed token, but an
+    // independently re-observed fresh receipt may identify the actual open
+    // options. The user can inspect those options or close that exact menu.
+    if (fresh)
+        menu.menu = fresh;
+    else
+        delete menu.menu;
+    menu.failed = true;
+    const code = assistantMenuReasonCode(result.reason);
+    menu.reasonCode = code;
+    assistantLastMenuDiagnostic = { tabId: menu.tabId, route: menu.route, kind: menu.kind, code };
+    menu.notice = result.outcome === "uncertain" || result.outcome === "confirmed" ? "The option could not be confirmed. Check the current selection before trying again." : "These options are not available in Assistant yet.";
+    if (menu.kind === "account" && !fresh) {
         assistantNativeNotice = menu.notice;
-        forgetAssistantMenu(restoreFocus);
+        forgetAssistantMenu(restoreFocus, true);
         invalidateAssistantPresentation(true);
         showToast(menu.notice);
         return false;
     }
+    if (!fresh)
+        rememberAssistantMenuRecovery(menu);
     renderAssistantMenu(true);
     renderAssistantPresentation();
     return false;
@@ -1493,9 +1601,12 @@ async function dismissAssistantMenu(restoreFocus = true) {
     if (menu.busy)
         return false;
     if (!menu.menu) {
-        forgetAssistantMenu(restoreFocus);
-        invalidateAssistantPresentation(true);
-        return true;
+        if (menu.kind === "account") {
+            forgetAssistantMenu(restoreFocus, true);
+            invalidateAssistantPresentation(true);
+            return true;
+        }
+        return invokeAssistantMenu(menu, "recover", undefined, restoreFocus);
     }
     return invokeAssistantMenu(menu, "close", undefined, restoreFocus);
 }
@@ -1591,6 +1702,12 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
     if (snap.reason === "sign-in") {
         assistantDisplaySnapshot = null;
     }
+    const recovery = assistantMenuRecoveryTargets.get(result.tabId);
+    if (recovery && ((snap.route !== null && snap.route !== recovery.route) || assistantReadySnapshot(snap))) {
+        assistantMenuRecoveryTargets.delete(result.tabId);
+        if (assistantNativeNotice === "A menu needs recovery before conversation actions can continue.")
+            assistantNativeNotice = "";
+    }
     if (result.tabId === assistantSelectedTab && assistantDisplayableSnapshot(result.snapshot)) {
         assistantDisplaySnapshot = result;
         assistantHydratedTabs.add(result.tabId);
@@ -1624,6 +1741,11 @@ function observeAssistantTabSelection(value) {
     for (const tabId of assistantUncertain.keys())
         if (!wanted.has(tabId))
             assistantUncertain.delete(tabId);
+    for (const tabId of assistantMenuRecoveryTargets.keys())
+        if (!wanted.has(tabId))
+            assistantMenuRecoveryTargets.delete(tabId);
+    if (assistantLastMenuDiagnostic && !wanted.has(assistantLastMenuDiagnostic.tabId))
+        assistantLastMenuDiagnostic = null;
     for (const tabId of assistantDraftPresence.keys())
         if (!wanted.has(tabId))
             assistantDraftPresence.delete(tabId);
@@ -1793,6 +1915,8 @@ function disposeAssistantPresentation() {
     void window.equinoxShell?.assistantPresentation?.(false).catch(() => { });
     assistantDrafts.clear();
     assistantUncertain.clear();
+    assistantMenuRecoveryTargets.clear();
+    assistantLastMenuDiagnostic = null;
     // A destroyed renderer has no remaining local draft. Clear only the
     // presence bits owned by this presentation, not any provider composer.
     for (const tabId of assistantDraftPresence.keys())
@@ -1998,6 +2122,26 @@ function bindAssistantPresentation() {
     for (const [kind, id] of Object.entries(assistantMenuAnchors))
         $(id).addEventListener("click", () => void openAssistantMenu(kind));
     $("assistant-native-menu-close").addEventListener("click", () => void dismissAssistantMenu());
+    $("assistant-native-menu-recover").addEventListener("click", () => { const menu = assistantMenuState; if (menu?.failed && !menu.menu && !menu.busy)
+        void invokeAssistantMenu(menu, "recover"); });
+    $("assistant-native-menu-reopen").addEventListener("click", () => { const menu = assistantMenuState; if (menu?.failed && !menu.menu && !menu.busy)
+        void invokeAssistantMenu(menu, "open"); });
+    $("assistant-native-menu-dismiss").addEventListener("click", () => {
+        const menu = assistantMenuState;
+        if (!menu?.failed || menu.menu || menu.busy)
+            return;
+        assistantNativeNotice = "A menu needs recovery before conversation actions can continue.";
+        forgetAssistantMenu(true);
+        invalidateAssistantPresentation(true);
+    });
+    $("assistant-native-recover-menu").addEventListener("click", () => {
+        const target = exactAssistantMenuRecovery();
+        if (!target || assistantMenuState || assistantNativeAction || assistantProviderOpen || assistantUncertain.has(target.tabId))
+            return;
+        assistantMenuState = { ...target, busy: false, notice: "A menu needs recovery before conversation actions can continue.", failed: true };
+        renderAssistantMenu(true);
+        void invokeAssistantMenu(assistantMenuState, "recover");
+    });
     $("assistant-native-history-query").addEventListener("input", () => {
         const menu = assistantMenuState;
         if (menu?.kind === "history" && !menu.busy)
