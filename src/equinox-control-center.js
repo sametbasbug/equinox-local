@@ -2259,7 +2259,7 @@ async function openAssistantWorkspace(kind, anchor) {
     dialog.setAttribute("aria-labelledby", "assistant-workspace-catalogue-title");
     const header = document.createElement("header"), title = document.createElement("h2"), close = document.createElement("button");
     title.id = "assistant-workspace-catalogue-title";
-    title.textContent = anchor.querySelector("span")?.textContent || localizeUiText(kind === "scheduled" ? "Scheduled" : "Plugins");
+    title.textContent = anchor.querySelector("span")?.textContent || localizeUiText(kind === "scheduled" ? "Scheduled" : kind === "plugins" ? "Plugins" : "Space");
     close.type = "button";
     close.className = "assistant-native-icon";
     close.textContent = "×";
@@ -2304,7 +2304,7 @@ async function openAssistantWorkspace(kind, anchor) {
         return;
     }
     title.textContent = kind === "plugins" ? localizeUiText(catalogue.title) : catalogue.title;
-    note.textContent = localizeUiText(catalogue.partial ? "Only verified visible entries are shown. Changes are unavailable in Assistant." : "Read-only provider catalogue. Changes are unavailable in Assistant.");
+    note.textContent = localizeUiText(kind === "space" ? "Recommended Space items only. Documents cannot be opened or modified here." : catalogue.partial ? "Only verified visible entries are shown. Changes are unavailable in Assistant." : "Read-only provider catalogue. Changes are unavailable in Assistant.");
     const search = document.createElement("input");
     search.type = "search";
     search.placeholder = localizeUiText("Filter displayed entries");
@@ -2437,13 +2437,13 @@ function renderAssistantSidebar(snapshot) {
             row.addEventListener("click", event => { if (!event.isTrusted || row.disabled)
                 return; if (row.dataset.workspaceId === "new-project")
                 void openAssistantProjectCreate(row);
-            else if (row.dataset.workspaceId === "scheduled" || row.dataset.workspaceId === "plugins")
+            else if (row.dataset.workspaceId === "scheduled" || row.dataset.workspaceId === "plugins" || row.dataset.workspaceId === "space")
                 void openAssistantWorkspace(row.dataset.workspaceId, row); });
         }
         row.classList.toggle("is-project-create", inProject);
         row.dataset.workspaceId = item.id;
         row.querySelector("span").textContent = localizeUiText(item.label);
-        const scheduled = (item.id === "scheduled" || item.id === "plugins") && !!window.equinoxShell?.assistantWorkspace;
+        const scheduled = (item.id === "scheduled" || item.id === "plugins" || item.id === "space") && !!window.equinoxShell?.assistantWorkspace;
         const supported = scheduled || item.id === "new-project" && snapshot?.sidebar?.projectCreateAvailable === true && !!window.equinoxShell?.assistantProjectCreate;
         const status = row.querySelector("small");
         status.hidden = supported;

@@ -28,6 +28,7 @@ import { createAssistantProjectSources } from "./assistant-project-sources.js";
 import { createAssistantProjectSourceUpload } from "./assistant-project-source-upload.js";
 import { createAssistantAccountSettings } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions, parseAssistantTranscriptRequest } from "./assistant-transcript-actions.js";
+import { readSpaceWorkspace } from "./assistant-space-workspace.js";
 import { readPluginsWorkspace } from "./assistant-plugins-workspace.js";
 import { readScheduledWorkspace } from "./assistant-scheduled-workspace.js";
 import { installContextMenu } from "./context-menu.js";
@@ -2085,9 +2086,9 @@ ipcMain.handle("equinox-shell:assistant-workspace", async (event, value) => {
         !tab.worker && !tab.ephemeral && !tab.working && !tab.actionUncertain && !tab.providerDraftPresent && !tab.transcriptSession && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() &&
         !view.assistantProvider.hasNativeMenu() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && !accountSettingsView && assistantBounds === null && !view.isProviderPresented() &&
         typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
-    if ((kind !== "scheduled" && kind !== "plugins") || !id || !tab || !view || !prior || prior.token !== token || prior.route !== route || prior.working || !prior.workspaceIds?.includes(kind) || !compatible() || assistantHumanActionId !== null)
+    if ((kind !== "scheduled" && kind !== "plugins" && kind !== "space") || !id || !tab || !view || !prior || prior.token !== token || prior.route !== route || prior.working || !prior.workspaceIds?.includes(kind) || !compatible() || assistantHumanActionId !== null)
         return refuse("workspace-stale");
-    const target = kind === "scheduled" ? "https://chatgpt.com/scheduled" : "https://chatgpt.com/plugins";
+    const target = kind === "scheduled" ? "https://chatgpt.com/scheduled" : kind === "plugins" ? "https://chatgpt.com/plugins" : "https://chatgpt.com/space";
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2108,7 +2109,7 @@ ipcMain.handle("equinox-shell:assistant-workspace", async (event, value) => {
                 const loaded = await Promise.race([contents.loadURL(target).then(() => true).catch(() => false), new Promise(resolve => { timeout = setTimeout(() => resolve(false), 12000); })]);
                 if (!loaded || !current())
                     return refuse("workspace-load-unverified");
-                const result = await Promise.race([kind === "scheduled" ? readScheduledWorkspace(contents, current) : readPluginsWorkspace(contents, current), new Promise(resolve => { if (timeout)
+                const result = await Promise.race([kind === "scheduled" ? readScheduledWorkspace(contents, current) : kind === "plugins" ? readPluginsWorkspace(contents, current) : readSpaceWorkspace(contents, current), new Promise(resolve => { if (timeout)
                         clearTimeout(timeout); timeout = setTimeout(() => resolve(refuse("workspace-catalogue-timeout")), 8000); })]);
                 return current() ? result : refuse("workspace-owner-changed");
             }
