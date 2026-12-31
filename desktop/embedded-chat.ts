@@ -1,4 +1,5 @@
 import { createNativeChatContinuity } from "./native-chat-continuity.js";
+import { createAssistantProviderAdapter } from "./assistant-provider-adapter.js";
 import { installContextMenu } from "./context-menu.js";
 import { decorateNativeToolActivity } from "./native-tool-activity.js";
 import { decorateNativeComposerEnhancements } from "./native-composer-enhancements.js";
@@ -2323,7 +2324,7 @@ const providerDownloads=new Map<number,(event:Electron.Event,item:Electron.Downl
 const providerDownloadSessions=new WeakSet<Session>();
 
 export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "tr" = "en", initialIdentity: ChatIdentity = {name:"",avatar:null}, initialAccent = "#8B6CF0", composition: HomeComposition = "portrait",
-  onLoadState: (value: EmbeddedChatLoadState) => void = () => {}, onBudget: (remainingMs: number | null) => void = () => {}, diagnoseActivity = false, history?: NativeActivityHistory, onConversationChanged:()=>void=()=>{}, options:{worker?:boolean;reviewer?:boolean;savedIdentity?:{instanceId:string;tabId:number};initialUrl?:string;onTabLocation?:(url:string)=>void;onTabState?:(state:{title:string;working:boolean})=>void}={}) {
+  onLoadState: (value: EmbeddedChatLoadState) => void = () => {}, onBudget: (remainingMs: number | null) => void = () => {}, diagnoseActivity = false, history?: NativeActivityHistory, onConversationChanged:()=>void=()=>{}, options:{worker?:boolean;reviewer?:boolean;savedIdentity?:{instanceId:string;tabId:number};initialUrl?:string;onTabLocation?:(url:string)=>void;onTabState?:(state:{title:string;working:boolean})=>void;hasNativeDraft?:()=>boolean}={}) {
   let language = initialLanguage;
   const layoutDiagnostics = new Set<string>();
   const isolated = session.fromPartition("persist:equinox-chatgpt-web-pilot");
@@ -2472,6 +2473,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
 
   view.setVisible(false);
   let chatVisible = false;
+  let projectedPresentation = false;
   let attached = false;
   const [initialWidth=980,initialHeight=700]=win.getContentSize();
   view.setBounds({x:0,y:0,width:Math.max(1,initialWidth),height:Math.max(1,initialHeight)});
@@ -2480,7 +2482,8 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   // their existing viewport size, but attach only for presentation.
   const detachHiddenViews = process.platform === "darwin";
   if (!detachHiddenViews) { win.contentView.addChildView(view); attached = true; }
-  const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible, onBudget,options.worker===true,options.savedIdentity,options.onTabState,options.reviewer===true);
+  const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible||projectedPresentation, onBudget,options.worker===true,options.savedIdentity,options.onTabState,options.reviewer===true,()=>chatVisible,options.hasNativeDraft);
+  const assistantProvider = createAssistantProviderAdapter(providerContents);
   const syncViewBackground = () => {
     if (!providerContents.isDestroyed()) view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#161822" : "#f8faff");
   };
@@ -2557,6 +2560,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   let loadState: EmbeddedChatLoadState = "loading";
   let loadTimeout: ReturnType<typeof setTimeout> | undefined;
   let decorationGeneration = 0;
+  let activityGeneration = 0;
   let decoratedPath: string | null = null;
   let documentGeneration = 0;
   let documentReady = false;
@@ -2572,6 +2576,18 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     const code = "(" + renderAssistantSignInGate.toString() + ")(" + JSON.stringify(language) + "," + JSON.stringify(accent) + ")";
     await providerContents.executeJavaScriptInIsolatedWorld(1002, [{code}]).catch(() => {});
   };
+  const applyActivity = (pathname:string):Promise<boolean> => {
+    const revision=++activityGeneration;
+    const recording=history?.status().enabled===true&&history.status().available;
+    const activityCode="("+decorateNativeToolActivity.toString()+")("+JSON.stringify({pathname,language,recording})+","+revision+");"
+      +(recording?"if(location.pathname.replace(/\\/+$/u,'')==="+JSON.stringify(pathname.replace(/\/+$/u,""))+
+        "){window.__equinoxRunTimeline?.restore("+JSON.stringify(history!.read(pathname))+");}":"");
+    return providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:activityCode}]).then(()=>true,()=>false);
+  };
+  function refreshProjectedActivity(){
+    if(!projectedPresentation||disposed||providerContents.isDestroyed()||!documentReady||!isChatGPTOrigin(providerContents.getURL()))return;
+    void applyActivity(new URL(providerContents.getURL()).pathname);
+  }
   const applyIdentity = async (visible = chatVisible, navigationURL?: string): Promise<boolean> => {
     if (disposed || providerContents.isDestroyed()) return false;
     const url = navigationURL ?? providerContents.getURL();
@@ -2594,12 +2610,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     // provider view. Its route-local activity must survive that transition.
     // The renderer disposes on route change; a full navigation destroys
     // its isolated world. No activity data crosses either boundary.
-    if (update) {
-      const recording=history?.status().enabled===true&&history.status().available;
-      const activityCode = "(" + decorateNativeToolActivity.toString() + ")(" + JSON.stringify({pathname:update.pathname,language:update.language,recording}) + "," + revision + ");"
-        + (recording ? "if(location.pathname.replace(/\\/+$/u,'')===" + JSON.stringify(update.pathname.replace(/\/+$/u,"")) + "){window.__equinoxRunTimeline?.restore(" + JSON.stringify(history!.read(update.pathname)) + ");}" : "");
-      activityReady = providerContents.executeJavaScriptInIsolatedWorld(1002, [{code:activityCode}]).then(() => true, () => false);
-    }
+    if (update) activityReady=applyActivity(update.pathname);
     if (diagnoseActivity && update) {
       // Source-only bounded aggregate diagnostics, never tool or chat contents.
       scheduleDiagnostic(() => {
@@ -2638,6 +2649,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   providerContents.on("did-navigate", (_event,url)=>{if(isChatGPTOrigin(url))options.onTabLocation?.(url);});
   providerContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
     if (isMainFrame) {onBudget(null);onConversationChanged();if(isChatGPTOrigin(url))options.onTabLocation?.(url);}
+    if(isMainFrame&&projectedPresentation&&!chatVisible)refreshProjectedActivity();
     if (isMainFrame && chatVisible && isChatGPTOrigin(url)) {
       void syncSignInGate();
       if (new URL(url).pathname !== decoratedPath) applyIdentity(true, url);
@@ -2676,6 +2688,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     if (loadState !== "loading" && loadFailure !== "style" && loadFailure !== "navigation-timeout") return;
     if (!documentReady) clearLoadTimeout();
     documentReady = true;
+    if(projectedPresentation&&!chatVisible)refreshProjectedActivity();
     if (isChatGPTOrigin(url)) {
       if (styleInstalled) { loadFailure = null; setLoadState("ready"); }
       else {
@@ -2709,7 +2722,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
       clearTimeout(revealTimeout);
       preparingReveal = false;
       chatVisible = false;
-      onBudget(null);
+      if(!projectedPresentation)onBudget(null);
       const wasFocused = providerContents.isFocused();
       view.setVisible(false);
       if (canPresent() && loadState === "loading") {
@@ -2869,6 +2882,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     if (authWindow && !authWindow.isDestroyed()) authWindow.close();
     chatVisible = false;
     clearInterval(historyTimer);
+    assistantProvider.dispose();
     continuity.dispose();
     win.removeListener("show", syncVisibility).removeListener("hide", syncVisibility)
       .removeListener("minimize", syncVisibility).removeListener("restore", syncVisibility);
@@ -2896,6 +2910,15 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   };
   openProvider();
   return {
+    assistantProvider,
+    isProviderPresented:()=>chatVisible&&Boolean(bounds)&&!disposed&&win.isVisible()&&!win.isMinimized(),
+    setProjectedPresentation(value:boolean){
+      const next=value&&!options.worker;
+      if(projectedPresentation===next)return;
+      projectedPresentation=next;
+      if(next&&!chatVisible)refreshProjectedActivity();
+      if(!next&&!chatVisible)onBudget(null);
+    },
     setBounds(value: Rectangle | null): EmbeddedChatLoadState {
       bounds = value;
       syncVisibility();
@@ -2924,13 +2947,13 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     captureBrainReview:continuity.captureBrainReview,
     appendBrainReview:continuity.appendBrainReview,
     historyDiagnostics(): typeof historyDiagnostic { return {...historyDiagnostic}; },
-    refreshHistory(): void { if(chatVisible)applyIdentity(); },
+    refreshHistory(): void { if(chatVisible)applyIdentity(); else refreshProjectedActivity(); },
     async discardHistoryPending(clearRestored=false): Promise<void> {
       if(!providerContents.isDestroyed()&&isChatGPTOrigin(providerContents.getURL()))
         await providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:"window.__equinoxRunTimeline?.discardPending("+JSON.stringify(clearRestored)+")"}]).catch(()=>{});
     },
     setComposition(value: HomeComposition): void { composition = value; if (chatVisible) applyIdentity(); },
-    setLanguage(value: "en" | "tr"): void { language = value; if (chatVisible) { void syncSignInGate(); applyIdentity(); } },
+    setLanguage(value: "en" | "tr"): void { language = value; if (chatVisible) { void syncSignInGate(); applyIdentity(); } else refreshProjectedActivity(); },
     setIdentity(value: ChatIdentity): void { identity = value; if (chatVisible) applyIdentity(); },
     setAccent(value: string): void { accent = value; if (chatVisible) { void syncSignInGate(); applyIdentity(); } },
     async requestMicrophone(): Promise<boolean> {

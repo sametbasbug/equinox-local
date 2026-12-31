@@ -64,6 +64,16 @@ let selectedAssistantTab = null;
 let assistantSession = null;
 let restoringAssistantSession = false;
 let assistantBounds = null;
+let assistantProjectionActive = false;
+let assistantSelectionEpoch = 0;
+let assistantHumanActionId = null;
+function setAssistantProjectionActive(active) {
+    if (assistantProjectionActive === active)
+        return;
+    assistantProjectionActive = active;
+    ++assistantSelectionEpoch;
+    embeddedChat?.setProjectedPresentation(active);
+}
 let nativeWorkers = null;
 let tray = null;
 let quitting = false;
@@ -832,10 +842,17 @@ function selectAssistantTab(id) {
     const tab = assistantTabs.get(id);
     if (!tab || !window || window.isDestroyed())
         return false;
+    if (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null && selectedAssistantTab !== id)
+        return false;
     if (selectedAssistantTab !== id) {
+        embeddedChat?.setProjectedPresentation(false);
         embeddedChat?.setBounds(null);
+        ++assistantSelectionEpoch;
+        if (assistantProjectionActive)
+            assistantBounds = null;
         selectedAssistantTab = id;
         embeddedChat = tab.view;
+        tab.view.setProjectedPresentation(assistantProjectionActive);
         cancelAssistantDraftContext();
         brainReview = null;
         ++brainReviewEpoch;
@@ -879,7 +896,7 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
             if (!host.isDestroyed() && isControlDocument(host.getURL()))
                 host.send("equinox-shell:assistant-conversation-changed");
         }
-    }, { worker, reviewer, ...(saved ? { initialUrl: saved.url, savedIdentity: { instanceId: saved.instanceId, tabId: saved.tabId } } :
+    }, { worker, reviewer, hasNativeDraft: () => { const current = assistantTabs.get(id); return Boolean(current && (current.nativeDraftPresent || current.actionUncertain)); }, ...(saved ? { initialUrl: saved.url, savedIdentity: { instanceId: saved.instanceId, tabId: saved.tabId } } :
             binding ? { initialUrl: binding.canonicalUrl, ...(binding.browserInstanceId && binding.tabId ? { savedIdentity: { instanceId: binding.browserInstanceId, tabId: binding.tabId } } : {}) } : {}),
         onTabLocation: url => {
             const tab = assistantTabs.get(id);
@@ -906,18 +923,19 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
                 sendAssistantTabs();
             }
         } });
-    assistantTabs.set(id, { id, view, title: title ?? (worker ? "Worker" : "New chat"), working: false, worker, loadState: "loading", ...(saved ? { saved } : {}) });
+    assistantTabs.set(id, { id, view, title: title ?? (worker ? "Worker" : "New chat"), working: false, worker, loadState: "loading", nativeDraftPresent: false, actionUncertain: false, ...(saved ? { saved } : {}) });
     sendAssistantTabs();
     persistAssistantTabs();
     return view;
 }
 function removeAssistantTab(id) {
     const tab = assistantTabs.get(id);
-    if (!tab)
+    if (!tab || assistantHumanActionId === id)
         return;
     const ids = [...assistantTabs.keys()], index = ids.indexOf(id);
     assistantTabs.delete(id);
     if (selectedAssistantTab === id) {
+        ++assistantSelectionEpoch;
         selectedAssistantTab = null;
         embeddedChat = null;
     }
@@ -937,6 +955,9 @@ function removeAssistantTab(id) {
 }
 function disposeAssistantTabs() {
     assistantBounds = null;
+    assistantProjectionActive = false;
+    ++assistantSelectionEpoch;
+    assistantHumanActionId = null;
     selectedAssistantTab = null;
     embeddedChat = null;
     for (const tab of assistantTabs.values())
@@ -1196,8 +1217,13 @@ function createWindow() {
         deliverCompanionWorkspace();
     });
     contents.on("page-title-updated", (event) => { event.preventDefault(); window?.setTitle("Equinox Local"); });
-    contents.on("did-start-loading", () => { rendererPausedReceipt = null; assistantBounds = null; embeddedChat?.setBounds(null); });
+    contents.on("did-start-loading", () => { rendererPausedReceipt = null; setAssistantProjectionActive(false); for (const tab of assistantTabs.values())
+        tab.nativeDraftPresent = false; assistantBounds = null; embeddedChat?.setBounds(null); });
     contents.on("render-process-gone", () => {
+        setAssistantProjectionActive(false);
+        for (const tab of assistantTabs.values())
+            tab.nativeDraftPresent = false;
+        assistantBounds = null;
         embeddedChat?.setBounds(null);
         rendererFailed = true;
         updateMenus();
@@ -1245,14 +1271,18 @@ ipcMain.handle("equinox-shell:appearance", (event, value) => {
 });
 // Only the trusted local document can position its child provider view.
 // CSS coordinates are clipped to the window's content bounds in native DIP.
-ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value) => {
+ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value, expectedTabId = null) => {
     if (!trustedSender(event) || quitting || !window)
         throw new Error("Untrusted embedded chat layout.");
+    if (expectedTabId !== null && expectedTabId !== selectedAssistantTab)
+        return;
     if (value === null) {
         assistantBounds = null;
         embeddedChat?.setBounds(null);
         return;
     }
+    if (assistantProjectionActive && (expectedTabId !== selectedAssistantTab || assistantHumanActionId !== null))
+        return;
     if (typeof value !== "object" || Array.isArray(value))
         throw new Error("Invalid embedded chat bounds.");
     const rect = value;
@@ -1278,6 +1308,114 @@ ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value) => {
     }
     return embeddedChat?.setBounds(assistantBounds);
 });
+// The trusted first-party shell alone may observe the selected provider
+// document. No raw HTML, requests, credentials or arbitrary script RPC.
+const presentationUnavailable = (status, reason) => ({
+    status, reason, route: null, token: null, title: "ChatGPT", working: false, canSend: false, canStop: false, messages: [], conversations: [],
+});
+ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = true) => {
+    if (!trustedSender(event) || quitting || typeof active !== "boolean")
+        throw new Error("Untrusted Assistant presentation.");
+    if (!active) {
+        setAssistantProjectionActive(false);
+        return null;
+    }
+    if (!window?.isVisible() || window.isMinimized())
+        return null;
+    setAssistantProjectionActive(true);
+    if (!embeddedChat) {
+        const id = randomUUID();
+        if (!createAssistantTab(id) || !selectAssistantTab(id))
+            return null;
+    }
+    const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch;
+    if (!id || !view)
+        return null;
+    const tab = assistantTabs.get(id);
+    if (!tab || tab.view !== view)
+        return null;
+    const snapshot = tab.worker ? presentationUnavailable("provider", "worker") :
+        tab.loadState === "failed" || tab.loadState === "offline" ? presentationUnavailable("provider", "load_failed") :
+            await view.assistantProvider.snapshot().catch(() => presentationUnavailable("provider", "unavailable"));
+    if (!trustedSender(event) || quitting || !assistantProjectionActive || window?.isMinimized() || !window?.isVisible() ||
+        epoch !== assistantSelectionEpoch || selectedAssistantTab !== id || embeddedChat !== view || assistantTabs.get(id) !== tab)
+        return null;
+    return { tabId: id, snapshot: tab.actionUncertain ? { ...snapshot, status: "provider", reason: "action_uncertain", canSend: false, canStop: false, token: null } : snapshot };
+});
+function parseAssistantProviderAction(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return null;
+    const input = value;
+    if (typeof input.token !== "string" || !input.token || input.token.length > 256 || input.token.includes("\0"))
+        return null;
+    if (input.kind === "send" && Object.keys(input).length === 3 && typeof input.text === "string" && input.text.trim() && input.text.length <= 12_000 && !input.text.includes("\0"))
+        return { kind: "send", token: input.token, text: input.text };
+    if (input.kind === "stop" && Object.keys(input).length === 2)
+        return { kind: "stop", token: input.token };
+    if (input.kind === "open" && Object.keys(input).length === 3 && typeof input.id === "string" && input.id.length > 0 && input.id.length <= 512 && !input.id.includes("\0"))
+        return { kind: "open", token: input.token, id: input.id };
+    return null;
+}
+ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) => {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value))
+        return refuse("unavailable");
+    const input = value;
+    const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch;
+    const tab = id ? assistantTabs.get(id) : null;
+    const action = parseAssistantProviderAction(input.action);
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
+        assistantBounds === null && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch);
+    if (Object.keys(input).length !== 2 || typeof input.tabId !== "string" || input.tabId !== id || !view || !tab || tab.worker || !action || !compatible())
+        return refuse("selection_changed");
+    if (tab.actionUncertain)
+        return refuse("action_uncertain");
+    if (action.kind === "open" && tab.nativeDraftPresent)
+        return refuse("native_draft");
+    if (assistantHumanActionId)
+        return refuse("composer_busy");
+    // Shared with continuation/Brain insertions but independent of all other tabs.
+    assistantHumanActionId = id;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!compatible())
+                return refuse("selection_changed");
+            const result = await view.assistantProvider.act(action, compatible).catch(() => ({ outcome: "uncertain", reason: "provider_unavailable" }));
+            if (result.outcome === "uncertain" && assistantTabs.get(tab.id) === tab)
+                tab.actionUncertain = true;
+            return result;
+        }, refuse("composer_busy"));
+    }
+    finally {
+        if (assistantHumanActionId === id)
+            assistantHumanActionId = null;
+    }
+});
+// Uncertain results are quarantined in main until a human inspects the
+// actual provider pane for this same tab. Reconciliation never sends.
+ipcMain.handle("equinox-shell:assistant-presentation-reconcile", (event, value) => {
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value) || assistantHumanActionId !== null)
+        return false;
+    const input = value;
+    if (Object.keys(input).length !== 1 || typeof input.tabId !== "string" || input.tabId !== selectedAssistantTab)
+        return false;
+    const tab = assistantTabs.get(input.tabId);
+    if (!tab || tab.worker || tab.view !== embeddedChat || !tab.view.isProviderPresented())
+        return false;
+    tab.actionUncertain = false;
+    return true;
+});
+ipcMain.handle("equinox-shell:assistant-draft-presence", (event, value) => {
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value))
+        return;
+    const args = value;
+    if (Object.keys(args).length !== 2 || typeof args.tabId !== "string" || args.tabId !== selectedAssistantTab ||
+        typeof args.hasDraft !== "boolean")
+        return;
+    const tab = assistantTabs.get(args.tabId);
+    if (tab && !tab.worker)
+        tab.nativeDraftPresent = args.hasDraft;
+});
 ipcMain.handle("equinox-shell:assistant-tabs", (event, value) => {
     if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value))
         throw new Error("Invalid Assistant tab request.");
@@ -1285,6 +1423,8 @@ ipcMain.handle("equinox-shell:assistant-tabs", (event, value) => {
     if (input.action === "list")
         return assistantTabSnapshot();
     if (input.action === "new") {
+        if (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null)
+            return assistantTabSnapshot();
         const id = randomUUID();
         if (createAssistantTab(id))
             selectAssistantTab(id);
@@ -1746,8 +1886,12 @@ ipcMain.handle("equinox-shell:task-return", async (event, value) => {
             savedUrl.pathname.replace(/\/$/u, "").split("/").at(-1) !== result.conversationId)
             throw new Error("Invalid saved native conversation.");
         const existing = [...assistantTabs.values()].find(tab => tab.view.workerContinuity.tabIdentity()?.canonicalUrl === result.canonicalUrl);
-        if (existing)
-            selectAssistantTab(existing.id);
+        if (assistantHumanActionId !== null && existing?.id !== selectedAssistantTab)
+            throw new Error(text("Wait for the current Assistant action to finish.", "Asistanın mevcut işleminin bitmesini bekle."));
+        if (existing) {
+            if (!selectAssistantTab(existing.id))
+                throw new Error(text("The saved conversation could not be selected.", "Kayıtlı sohbet seçilemedi."));
+        }
         else {
             const id = randomUUID();
             if (!createAssistantTab(id, false, { canonicalUrl: result.canonicalUrl }) || !selectAssistantTab(id))

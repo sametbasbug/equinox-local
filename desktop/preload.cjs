@@ -77,6 +77,10 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
         },
         requestJson: (request) => ipcRenderer.invoke("equinox-shell:control-request", request),
         assistantTabs: (value) => ipcRenderer.invoke("equinox-shell:assistant-tabs", value),
+        assistantPresentation: (active = true) => ipcRenderer.invoke("equinox-shell:assistant-presentation", active),
+        assistantPresentationAct: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-act", value),
+        assistantDraftPresence: (value) => ipcRenderer.invoke("equinox-shell:assistant-draft-presence", value),
+        assistantPresentationReconcile: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-reconcile", value),
         onAssistantTabs: (callback) => {
             if (typeof callback !== "function")
                 return () => { };
@@ -84,7 +88,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
             ipcRenderer.on("equinox-shell:assistant-tabs", listener);
             return () => ipcRenderer.removeListener("equinox-shell:assistant-tabs", listener);
         },
-        setEmbeddedChatBounds: (bounds) => ipcRenderer.invoke("equinox-shell:embedded-chat-layout", bounds),
+        setEmbeddedChatBounds: (bounds, expectedTabId = null) => ipcRenderer.invoke("equinox-shell:embedded-chat-layout", bounds, expectedTabId),
         retryEmbeddedChat: () => ipcRenderer.invoke("equinox-shell:embedded-chat-retry"),
         onEmbeddedChatStatus: (callback) => {
             if (typeof callback !== "function")
