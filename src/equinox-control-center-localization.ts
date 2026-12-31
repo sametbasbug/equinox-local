@@ -274,6 +274,8 @@ const TR_UI = Object.freeze({
   "Displayed chats": "Görüntülenen sohbetler",
   "Loading conversations…": "Sohbetler yükleniyor…",
   "No matching displayed chats.": "Görüntülenen sohbetlerde eşleşme yok.",
+  "Load more project chats": "Daha fazla proje sohbeti göster",
+  "Loading more project chats…": "Daha fazla proje sohbeti yükleniyor…",
   "Load more conversations": "Daha fazla sohbet yükle",
   "Loading more conversations…": "Daha fazla sohbet yükleniyor…",
   "Refreshing the conversation list…": "Sohbet listesi yenileniyor…",

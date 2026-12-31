@@ -1956,20 +1956,29 @@ function recentSidebarIds(snapshot) {
     const ids = [...rows.map(row => row.id), ...(verifiedHistoryCatalogue(snapshot)?.rows.map(row => row.id) ?? [])];
     return new Set(ids).size === ids.length ? ids : null;
 }
-function canLoadAssistantHistory() {
+function projectChildIds(snapshot, projectId) {
+    const project = currentSidebarProject(projectId, snapshot);
+    if (!project || project.expanded !== true || !project.children?.length || project.children.some(row => row.kind !== "chat" || row.projectId !== project.projectId ||
+        !/^\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/c\/[A-Za-z0-9_-]{8,160}$/u.test(row.id)))
+        return null;
+    const ids = project.children.map(row => row.id);
+    return new Set(ids).size === ids.length ? ids : null;
+}
+function canLoadAssistantHistory(projectId) {
     const current = assistantPresentationSnapshot, snapshot = current?.snapshot;
     return !!window.equinoxShell?.assistantSidebarLoadMore && !!current && current.tabId === assistantSelectedTab && assistantReadySnapshot(snapshot) &&
-        !!snapshot?.route && !!snapshot.token && (verifiedHistoryCatalogue(snapshot)?.state ?? snapshot.sidebar?.pagination?.state) === "available" && !!recentSidebarIds(snapshot) && !snapshot.working && assistantPresentationEligible() &&
+        !!snapshot?.route && !!snapshot.token && (projectId === undefined ? (verifiedHistoryCatalogue(snapshot)?.state ?? snapshot.sidebar?.pagination?.state) === "available" && !!recentSidebarIds(snapshot) :
+        currentSidebarProject(projectId, snapshot)?.childPagination?.state === "available" && !!projectChildIds(snapshot, projectId)) && !snapshot.working && assistantPresentationEligible() &&
         !assistantHistoryLoad && !assistantNativeAction && !assistantMenuState && !assistantProviderOpen && !assistantReconcileBusy && !assistantUncertain.has(current.tabId) &&
         !assistantExternalDraftTabs.has(current.tabId) && !attachmentBlocksTab(current.tabId) && !projectOperationBlocked(current.tabId) && !assistantAuxiliaryBlocksTab(current.tabId) &&
         !$("assistant-native-search").value.trim();
 }
-async function loadAssistantHistory() {
-    if (!canLoadAssistantHistory())
+async function loadAssistantHistory(projectId) {
+    if (!canLoadAssistantHistory(projectId))
         return;
     const current = assistantPresentationSnapshot, snapshot = current.snapshot, bridge = window.equinoxShell;
-    const ids = recentSidebarIds(snapshot);
-    const pending = { tabId: current.tabId, route: snapshot.route, previous: { ...snapshot, messages: [], activity: [] }, ids };
+    const ids = (projectId === undefined ? recentSidebarIds(snapshot) : projectChildIds(snapshot, projectId));
+    const pending = { tabId: current.tabId, route: snapshot.route, previous: { ...snapshot, messages: [], activity: [] }, ids, ...(projectId ? { projectId } : {}) };
     assistantHistoryLoad = pending;
     assistantHistoryNotice = null;
     assistantSidebarRowRefusal = null;
@@ -1980,7 +1989,7 @@ async function loadAssistantHistory() {
     renderAssistantPresentation();
     let receipt = null;
     try {
-        receipt = await bridge.assistantSidebarLoadMore({ tabId: pending.tabId, route: pending.route, token: snapshot.token });
+        receipt = await bridge.assistantSidebarLoadMore({ tabId: pending.tabId, route: pending.route, token: snapshot.token, ...(pending.projectId ? { projectId: pending.projectId } : {}) });
     }
     catch { /* A scroll receipt can be lost; never dispatch it again automatically. */ }
     finally {
@@ -2008,11 +2017,13 @@ function reconcileAssistantHistory(result) {
     }
     if (!pending.outcome || !assistantReadySnapshot(snap) || snap.route !== pending.route)
         return;
-    const ids = recentSidebarIds(snap);
+    const ids = pending.projectId ? projectChildIds(snap, pending.projectId) : recentSidebarIds(snap);
     // Retain the prior projection during refresh. No stale ID gains a mutation
     // token: action buttons still require the separate exact current snapshot.
     if (!ids || ids.length < pending.ids.length || pending.ids.some((id, index) => ids[index] !== id)) {
         assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: "Additional conversations could not be verified. No request was repeated." };
+        if (pending.projectId)
+            assistantHistoryLoad = null;
         return;
     }
     assistantHistoryLoad = null;
@@ -2338,6 +2349,26 @@ function renderAssistantSidebar(snapshot) {
                 if (projectOpen || item.expanded === undefined && children.length > 0)
                     for (const child of children)
                         rowButton(child, projectKey + ":chat:" + child.id, 1);
+                if (!search && projectOpen && item.childPagination?.state === "available" && window.equinoxShell?.assistantSidebarLoadMore) {
+                    const key = projectKey + ":load-more";
+                    let moreChildren = old.get(key);
+                    if (!moreChildren) {
+                        moreChildren = document.createElement("button");
+                        moreChildren.type = "button";
+                        moreChildren.dataset.listKey = key;
+                        moreChildren.className = "assistant-native-history-more";
+                        moreChildren.style.marginInlineStart = "18px";
+                        moreChildren.addEventListener("click", event => { const id = moreChildren.dataset.projectId; if (event.isTrusted && !moreChildren.disabled && id)
+                            void loadAssistantHistory(id); });
+                    }
+                    moreChildren.dataset.projectId = item.id;
+                    const loading = pendingHistory?.projectId === item.id && !pendingHistory.outcome;
+                    moreChildren.textContent = localizeUiText(loading ? "Loading more project chats…" : "Load more project chats");
+                    moreChildren.setAttribute("aria-label", localizeUiText("Load more project chats") + ": " + item.title);
+                    moreChildren.setAttribute("aria-busy", String(loading));
+                    moreChildren.disabled = !canLoadAssistantHistory(item.id);
+                    place(moreChildren, key);
+                }
             }
             else if (item.kind === "chat")
                 rowButton(item, groupKey + ":chat:" + item.id, 0);
@@ -2383,7 +2414,7 @@ function renderAssistantSidebar(snapshot) {
             button.addEventListener("click", event => { if (event.isTrusted && !button.disabled)
                 void loadAssistantHistory(); });
         }
-        const loading = !!pendingHistory && !pendingHistory.outcome;
+        const loading = !!pendingHistory && !pendingHistory.projectId && !pendingHistory.outcome;
         button.textContent = localizeUiText(loading ? "Loading more conversations…" : "Load more conversations");
         button.setAttribute("aria-busy", String(loading));
         button.disabled = !canLoadAssistantHistory();
