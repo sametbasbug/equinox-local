@@ -372,39 +372,46 @@ function pageSettings(input:PageInput):PageResult {
   };
   const petDisabled=(n:Element)=>n.matches(":disabled")||n.hasAttribute("disabled")||n.getAttribute("aria-disabled")==="true"||n.hasAttribute("data-disabled");
   const petFileMatches=(file:HTMLInputElement,sprite:PetSpriteFile|undefined)=>Boolean(sprite&&file.files?.length===1&&file.files[0]!.name===sprite.name&&file.files[0]!.size===sprite.size&&file.files[0]!.type===sprite.mime);
+  let petDialogDiagnostic="not-observed";
+  const petDialogFail=(gate:string)=>{petDialogDiagnostic=gate;return null;};
   const petUploadDialog=()=>{
     const lease=state.petUpload;
     if(!lease||lease.document!==state.document||lease.route!==route||route!==petRoute||!lease.trigger.isConnected||
       document.querySelectorAll("#chatgpt-pet-upload").length!==1||document.getElementById("chatgpt-pet-upload")!==lease.trigger||
-      !petUploadNames.includes(display(lease.trigger)))return null;
+      !petUploadNames.includes(display(lease.trigger)))return petDialogFail("trigger-owner");
     const popups=livePopups(),dialog=popups[0];
-    if(popups.length!==1||!(dialog instanceof HTMLElement)||dialog.getAttribute("role")!=="dialog"||lease.dialog&&lease.dialog!==dialog)return null;
+    if(popups.length!==1||!(dialog instanceof HTMLElement)||dialog.getAttribute("role")!=="dialog"||lease.dialog&&lease.dialog!==dialog)return petDialogFail(`popup-${Math.min(popups.length,99)}-${Number(dialog instanceof HTMLElement)}`);
     const headId=dialog.getAttribute("aria-labelledby")||"",headings=headId&&!/\s/u.test(headId)?document.querySelectorAll('#'+CSS.escape(headId)):[];
-    const head=headings[0];if(headings.length!==1||!head||!dialog.contains(head)||!visible(head)||!head.matches("h1,h2")||!petUploadNames.includes(display(head)))return null;
+    const head=headings[0];if(headings.length!==1||!head||!dialog.contains(head)||!visible(head)||!head.matches("h1,h2")||!petUploadNames.includes(display(head)))return petDialogFail(`heading-${Math.min(headings.length,99)}-${Number(Boolean(head&&dialog.contains(head)))}-${Number(Boolean(head&&visible(head)))}-${Number(Boolean(head&&head.matches("h1,h2")))}`);
     const forms=dialog.querySelectorAll("form"),form=forms[0],files=document.querySelectorAll('input[type="file"]'),file=files[0];
     if(forms.length!==1||!(form instanceof HTMLFormElement)||files.length!==1||!(file instanceof HTMLInputElement)||file.form!==form||!form.contains(file)||
       form.querySelectorAll("input").length!==1||!file.id||document.querySelectorAll('#'+CSS.escape(file.id)).length!==1||file.accept!=="image/png,image/webp"||file.multiple||
       !visible(file)||petDisabled(file)||file.files===null||file.files.length>1||file.hasAttribute("webkitdirectory")||file.hasAttribute("capture")||
-       !exactSettingsDialogForm(form,petRoute))return null;
+       !exactSettingsDialogForm(form,petRoute))return petDialogFail(`form-${Math.min(forms.length,99)}-${Math.min(files.length,99)}-${Number(Boolean(file instanceof HTMLInputElement&&file.form===form))}-${Number(Boolean(file instanceof HTMLInputElement&&visible(file)))}-${Number(Boolean(file instanceof HTMLInputElement&&file.accept==="image/png,image/webp"))}-${Number(Boolean(form instanceof HTMLFormElement&&exactSettingsDialogForm(form,petRoute)))}`);
     const labels=Array.from(file.labels??[]),associated=labels[0],parent=file.parentElement;
     if(labels.length!==1||!associated||associated.control!==file||associated.htmlFor!==file.id||!visible(associated)||display(associated)!=="Sprite sheet"||
       !parent||parent.tagName!=="DIV"||Array.from(parent.children).map(n=>n.tagName.toLowerCase()).join(",")!=="label,input,p"||parent.children[0]!==associated||parent.children[1]!==file||
-      associated.querySelector("button,a,input,select,textarea,[role=button]")||file.closest("a,button,[role=button],summary,[role=link]"))return null;
+      associated.querySelector("button,a,input,select,textarea,[role=button]")||file.closest("a,button,[role=button],summary,[role=link]"))return petDialogFail(`file-label-${Math.min(labels.length,99)}-${Number(Boolean(associated&&visible(associated)))}-${Number(Boolean(associated&&display(associated)==="Sprite sheet"))}-${Number(Boolean(parent&&Array.from(parent.children).map(n=>n.tagName.toLowerCase()).join(",")==="label,input,p"))}`);
     const buttons=shown(dialog,"button").filter(n=>n instanceof HTMLButtonElement) as HTMLButtonElement[];
     const action=(names:string[],kind:"cancel"|"submit"|"close")=>buttons.filter(node=>{
-      if(!names.includes(label(node))||(display(node)&&!names.includes(display(node))&&!(kind==="close"&&["×","✕"].includes(display(node)))))return false;
+      // Radix's actual close control may contain only a decorative SVG
+      // and a visually hidden explicit label. The visible dialog title and
+      // unique exact close button remain required; never use a generic X.
+      const closeSr=kind==="close"&&node.children.length===2&&node.children[0]!.matches('svg[aria-hidden="true"]')&&node.children[1]!.matches("span.sr-only")&&
+        names.includes(normalize(node.children[1]!.textContent||""))&&localAction(node)&&!node.hasAttribute("aria-label")&&!node.hasAttribute("title")&&!node.hasAttribute("aria-labelledby");
+      if(!closeSr&&(!names.includes(label(node))||(display(node)&&!names.includes(display(node))&&!(kind==="close"&&["×","✕"].includes(display(node))))))return false;
       if(node.getAttribute("aria-label")!==null&&!names.includes(node.getAttribute("aria-label")!)||node.getAttribute("title")!==null&&!names.includes(node.getAttribute("title")!)||node.hasAttribute("aria-labelledby")||node.hasAttribute("aria-haspopup")||node.hasAttribute("form")||node.hasAttribute("formaction")||node.hasAttribute("formtarget")||node.hasAttribute("formmethod")||node.hasAttribute("formenctype")||
         node.closest("a,[role=link],summary,[role=button]")||node.querySelector("button,a,input,select,textarea,[role=button]"))return false;
       return kind==="submit"?node.form===form&&node.type==="submit":node.type==="button"&&(kind==="cancel"?node.form===form:node.form===null&&!form.contains(node));
     });
     const cancel=action(["Cancel","İptal"],"cancel"),submit=action(["Upload","Yükle"],"submit"),close=action(["Close dialog","İletişim kutusunu kapat","Close","Kapat"],"close");
     if(buttons.length!==3||cancel.length!==1||submit.length!==1||close.length!==1||
-      lease.form&&lease.form!==form||lease.file&&lease.file!==file||lease.cancel&&lease.cancel!==cancel[0]||lease.submit&&lease.submit!==submit[0])return null;
+      lease.form&&lease.form!==form||lease.file&&lease.file!==file||lease.cancel&&lease.cancel!==cancel[0]||lease.submit&&lease.submit!==submit[0])return petDialogFail(`actions-${Math.min(buttons.length,99)}-${cancel.length}-${submit.length}-${close.length}`);
     if(lease.phase==="opening"){
-      if(file.files.length!==0)return null;
+      if(file.files.length!==0)return petDialogFail("file-not-empty");
       lease.dialog=dialog;lease.form=form;lease.file=file;lease.cancel=cancel[0]!;lease.submit=submit[0]!;lease.phase="editing";
     }
-    return{lease,dialog,form,file,cancel:cancel[0]!,submit:submit[0]!};
+    petDialogDiagnostic="confirmed";return{lease,dialog,form,file,cancel:cancel[0]!,submit:submit[0]!};
   };
   if(state.petUpload){
     const lease=state.petUpload;
@@ -423,7 +430,7 @@ function pageSettings(input:PageInput):PageResult {
       delete state.petUpload;delete state.last;
     }else{
       const proof=petUploadDialog();
-      if(!proof)return livePopups().length?refuse("pet-upload-dialog-unverified"):waiting("pet-upload-dialog-waiting");
+      if(!proof)return livePopups().length?refuse(`pet-upload-dialog-unverified-${petDialogDiagnostic}`):waiting(`pet-upload-dialog-waiting-${petDialogDiagnostic}`);
       const {file,cancel,submit}=proof;
       if(input.operation==="pet-file-check"){
         if(input.petLease===lease.lease&&lease.phase==="picking"&&file.files!.length===0&&input.petPicker===false){lease.phase="editing";return{status:"pet-file-verified"};}
@@ -3016,7 +3023,7 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
       }
       if(result.action==="pet-upload-open"){
         const next=await readSettledPopup(v=>v.popup&&v.title==="Upload a pet"&&v.route===view.route,3300);
-        return next?present(next,"section"):uncertain("pet-upload-dialog-unconfirmed");
+        return next?present(next,"section"):uncertain(`settings-pet-upload-dialog-unconfirmed:${machineReason}`);
       }
       if(result.action==="pet-upload-cancel"){
         const next=await readSettledSection(v=>!v.popup&&v.route===view.route,3000);
