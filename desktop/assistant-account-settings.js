@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 // Account, consent, billing, auth, security and privacy controls are not
 // activated by this adapter. It is a bounded settings presentation, not an API.
 function pageSettings(input) {
-    const refuse = () => ({ status: "refused" });
-    const waiting = () => ({ status: "waiting" });
+    const refuse = (reason = "page-unrecognized") => ({ status: "refused", reason });
+    const waiting = (reason = "page-hydrating") => ({ status: "waiting", reason });
     const route = (() => { try {
         const u = new URL(location.href);
         return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
@@ -13,10 +13,14 @@ function pageSettings(input) {
     catch {
         return null;
     } })();
-    if (!route || Date.now() >= input.expiresAt || input.route && input.route !== route)
-        return refuse();
+    if (!route)
+        return refuse("route-unrecognized");
+    if (Date.now() >= input.expiresAt)
+        return refuse("operation-expired");
+    if (input.route && input.route !== route)
+        return refuse("route-changed");
     if (document.readyState === "loading")
-        return waiting();
+        return waiting("document-loading");
     const categories = [
         ["Security and login", "Güvenlik ve oturum açma"], ["Account", "Hesap"], ["Parental controls", "Ebeveyn denetimleri"], ["Safety & wellbeing", "Güvenlik ve esenlik"], ["Usage", "Kullanım"],
         ["General", "Genel"], ["Appearance", "Görünüm"], ["Notifications", "Bildirimler"], ["Voice", "Ses"], ["Personalization", "Kişiselleştirme"], ["Pets", "Evcil hayvanlar"], ["Keyboard", "Klavye"],
@@ -36,7 +40,7 @@ function pageSettings(input) {
         world.__equinoxNativeAccountSettings = { owner: input.owner, document: input.nonce };
     const state = world.__equinoxNativeAccountSettings;
     if (input.document && state.document !== input.document)
-        return refuse();
+        return refuse("document-changed");
     const activePopups = shown(document, '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
     const popupFor = (node) => {
         const controls = node.getAttribute("aria-controls");
@@ -46,7 +50,7 @@ function pageSettings(input) {
     const drop = state.drop && state.drop.route === route && state.drop.heading.isConnected && state.drop.node.isConnected ? state.drop : null;
     const popup = drop ? popupFor(drop.node) : null;
     if (activePopups.length && !popup)
-        return refuse();
+        return refuse("unowned-popup");
     if (drop && !popup && drop.node.getAttribute("aria-expanded") !== "true")
         delete state.drop;
     const navCandidates = shown(document, 'button,[role="button"],a[href]').filter(n => categoryIndex(label(n)) >= 0);
@@ -55,13 +59,15 @@ function pageSettings(input) {
     // unless our previously proven popup has just obscured its owner.
     const uniqueCategories = categories.map((_, i) => navCandidates.filter(n => categoryIndex(label(n)) === i)).filter(nodes => nodes.length === 1).map(nodes => nodes[0]);
     const headings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => categoryIndex(display(n)) >= 0);
-    if (!popup && (uniqueCategories.length < 5 || headings.length !== 1))
-        return waiting();
+    if (!popup && uniqueCategories.length < 5)
+        return waiting("category-catalog-unverified");
+    if (!popup && headings.length !== 1)
+        return waiting("section-heading-unverified");
     const heading = popup && drop ? drop.heading : headings[0];
     const sectionIndex = categoryIndex(display(heading));
     const category = categories[sectionIndex]?.[0] ?? null;
     if (!category || popup && drop?.category !== category)
-        return waiting();
+        return waiting("section-identity-unverified");
     // A section-control projection includes only the actual region containing
     // the exact page heading, never other sidebars nor hidden account data.
     let region = null;
@@ -128,7 +134,7 @@ function pageSettings(input) {
         rows.push({ item: { id: "back", label: "Back to settings", kind: "submenu" }, node: drop.node, action: "back" });
         const opts = shown(popup, '[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"]').filter(n => n instanceof HTMLElement);
         if (!opts.length || opts.length > 70)
-            return waiting();
+            return waiting("popup-options-unverified");
         for (const node of opts) {
             const name = label(node);
             if (!safeOption(name))
@@ -193,27 +199,38 @@ function pageSettings(input) {
             rows.push({ node: null, action: "back", item: { id: "unavailable", label: "No supported controls in this section", kind: "dialog", disabled: true } });
     }
     if (rows.length === 0 || rows.length > 100 || new Set(rows.map(r => r.item.id)).size !== rows.length)
-        return refuse();
+        return refuse("rows-unverified");
     const fingerprint = JSON.stringify([state.document, route, input.mode, category, Boolean(popup), rows.map(r => [r.item, r.action, r.value])]);
-    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup) };
+    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value })) };
     if (input.operation === "read") {
-        state.last = { fingerprint, rows, mode: input.mode };
+        state.last = { fingerprint, rows, mode: input.mode, route, category };
         return { status: "ready", view };
     }
     if (input.operation === "dismiss") {
         if (!popup || !drop)
-            return refuse();
+            return refuse("popup-unverified");
         const focus = document.activeElement;
         const target = focus instanceof HTMLElement && popup.contains(focus) ? focus : popup;
         target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
         delete state.last;
         return { status: "dispatched", action: "back" };
     }
-    if (input.fingerprint !== fingerprint || state.last?.fingerprint !== fingerprint || state.last.mode !== input.mode || rows.length !== state.last.rows.length || rows.some((r, i) => r.node !== state.last.rows[i].node))
-        return refuse();
+    const prior = state.last;
+    if (!prior || prior.fingerprint !== input.fingerprint || prior.mode !== input.mode || prior.route !== route || prior.category !== category)
+        return refuse("menu-evidence-changed");
     const row = rows.find(r => r.item.id === input.id);
     if (!row || row.item.disabled)
-        return refuse();
+        return refuse("choice-unavailable");
+    // Sidebar nodes can be replaced by React during hydration, even in the
+    // same document. A category navigation is read-only: permit only the same
+    // uniquely observed category ID, exact label and canonical category, in
+    // the same source document/route/section and without a popup. Other
+    // provider actions keep the original strict fingerprint and node checks.
+    const previous = prior.rows.find(r => r.item.id === input.id);
+    const readOnlyCategory = input.mode === "categories" && !popup && row.action === "navigate" && previous?.action === "navigate" &&
+        previous.item.label === row.item.label && previous.value === row.value && !previous.item.disabled;
+    if (!readOnlyCategory && (input.fingerprint !== fingerprint || rows.length !== prior.rows.length || rows.some((r, i) => r.node !== prior.rows[i].node)))
+        return refuse("menu-node-changed");
     const node = row.node;
     delete state.last;
     if (row.action === "back") {
@@ -225,7 +242,7 @@ function pageSettings(input) {
         return { status: "dispatched", action: "back" };
     }
     if (!node || !visible(node) || disabled(node))
-        return refuse();
+        return refuse("control-unavailable");
     if (row.action === "navigate") {
         if (row.value === category)
             return { status: "dispatched", action: "navigate", category };
@@ -296,19 +313,41 @@ export function createAssistantAccountSettings(contents) {
         const prior = current;
         current = null;
         busy = true;
-        const deadline = Date.now() + 6500;
+        const deadline = Date.now() + 8500;
+        let machineReason = "not-observed";
         const compatible = () => alive() && stillSelected() && Date.now() < deadline && Boolean(canonicalSettingsRoute(contents.getURL()));
         async function call(request) {
-            if (!compatible() || contents.isLoadingMainFrame())
+            if (!compatible()) {
+                machineReason = "owner-or-route-changed";
                 return null;
+            }
+            if (contents.isLoadingMainFrame()) {
+                machineReason = "document-loading";
+                return null;
+            }
             const expiresAt = Math.min(deadline, Date.now() + 1200);
             let timer;
             try {
                 const script = `(${pageSettings.toString()})(${JSON.stringify({ ...request, owner, nonce: randomUUID(), expiresAt })})`;
                 const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004, [{ code: script }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
-                return compatible() && result && typeof result.status === "string" ? result : null;
+                if (!compatible()) {
+                    machineReason = "owner-or-route-changed";
+                    return null;
+                }
+                if (!result) {
+                    machineReason = "isolated-operation-timeout";
+                    return null;
+                }
+                if (typeof result.status !== "string") {
+                    machineReason = "invalid-isolated-receipt";
+                    return null;
+                }
+                const receipt = result;
+                machineReason = receipt.status === "refused" || receipt.status === "waiting" ? receipt.reason : receipt.status;
+                return receipt;
             }
             catch {
+                machineReason = "isolated-context-unavailable";
                 return null;
             }
             finally {
@@ -320,8 +359,11 @@ export function createAssistantAccountSettings(contents) {
             const until = Math.min(deadline, Date.now() + ms);
             while (alive() && stillSelected() && Date.now() < until) {
                 const result = await call({ operation: "read", mode });
-                if (result?.status === "ready" && predicate(result.view))
-                    return result.view;
+                if (result?.status === "ready") {
+                    if (predicate(result.view))
+                        return result.view;
+                    machineReason = "observed-state-differs";
+                }
                 await sleep(80);
             }
             return null;
@@ -334,7 +376,7 @@ export function createAssistantAccountSettings(contents) {
         try {
             if (operation === "open") {
                 const view = await readUntil("categories", v => !v.popup, 4800);
-                return view ? present(view, "categories") : refuse("settings-page-unavailable");
+                return view ? present(view, "categories") : refuse(`settings-page-unavailable:${machineReason}`);
             }
             if (!prior)
                 return refuse("settings-stale");
@@ -347,17 +389,39 @@ export function createAssistantAccountSettings(contents) {
                     return uncertain("settings-popup-close-unconfirmed");
                 return await readUntil(mode, v => !v.popup && v.route === view.route, 1300) ? { outcome: "confirmed" } : uncertain("settings-popup-close-unconfirmed");
             }
+            // A category is an explicit read-only navigation, not a settings
+            // mutation. Re-observe the same route and source heading before its
+            // single dispatch; this tolerates a provider hydration/remount without
+            // reusing a prior-document node. The destination must still be the
+            // exact category originally offered to the user.
+            const requestedCategory = mode === "categories" && !view.popup ? view.navigation.find(row => row.id === id) : undefined;
+            if (requestedCategory) {
+                const fresh = await readUntil("categories", v => v.route === view.route && v.category === view.category && !v.popup &&
+                    v.navigation.some(row => row.id === requestedCategory.id && row.label === requestedCategory.label && row.category === requestedCategory.category), 1800);
+                if (!fresh)
+                    return refuse(`settings-navigation-preflight:${machineReason}`);
+                const dispatch = await call({ operation: "choose", mode, route: fresh.route, document: fresh.document, fingerprint: fresh.fingerprint, id: requestedCategory.id });
+                const dispatchReason = machineReason;
+                if (dispatch && dispatch.status !== "dispatched")
+                    return refuse(`settings-navigation-dispatch:${dispatchReason}`);
+                if (dispatch?.status === "dispatched" && (dispatch.action !== "navigate" || dispatch.category !== requestedCategory.category))
+                    return uncertain("settings-navigation-receipt-mismatch");
+                // A full navigation can destroy the click's isolated context before
+                // its receipt returns. Never click again. A later exact destination
+                // observation is sufficient only for this non-mutating navigation.
+                const next = await readUntil("section", v => v.category === requestedCategory.category && !v.popup, 5000);
+                return next ? present(next, "section") : uncertain(`settings-navigation-unconfirmed:${dispatchReason}:${machineReason}`);
+            }
             const result = await call({ operation: "choose", mode, route: view.route, document: view.document, fingerprint: view.fingerprint, id: id });
             if (!result)
-                return uncertain("settings-selection-unconfirmed");
+                return uncertain(`settings-selection-unconfirmed:${machineReason}`);
             if (result.status !== "dispatched") {
+                const reason = machineReason;
                 const fresh = await readUntil(mode, v => v.route === view.route, 800);
-                return fresh ? present(fresh, mode, "refused", "settings-selection-stale") : refuse("settings-selection-stale");
+                return fresh ? present(fresh, mode, "refused", `settings-selection-stale:${reason}`) : refuse(`settings-selection-stale:${reason}`);
             }
-            if (result.action === "navigate") {
-                const next = await readUntil("section", v => v.category === result.category && !v.popup, 3500);
-                return next ? present(next, "section") : uncertain("settings-navigation-unconfirmed");
-            }
+            if (result.action === "navigate")
+                return uncertain("settings-navigation-not-admitted");
             if (result.action === "back") {
                 const nextMode = view.popup ? "section" : "categories";
                 const next = await readUntil(nextMode, v => !v.popup && v.route === view.route, 1500);

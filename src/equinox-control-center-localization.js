@@ -7,6 +7,12 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "This part of the message is not available in Assistant yet.": "Mesajın bu kısmı henüz Asistan’da kullanılamıyor.",
+    "Menu diagnostic": "Menü tanısı",
+    "Recover menu": "Menüyü kurtar",
+    "Reopen options": "Seçenekleri tekrar aç",
+    "Dismiss locally": "Yerel menüyü kapat",
+    "A menu needs recovery before conversation actions can continue.": "Sohbet işlemlerine devam etmek için menünün kurtarılması gerekiyor.",
     "Search chats": "Sohbetlerde ara",
     "No matching chats.": "Eşleşen sohbet bulunamadı.",
     "Limited conversation view": "Sınırlı sohbet görünümü",
