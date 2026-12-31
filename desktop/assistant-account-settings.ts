@@ -33,7 +33,7 @@ type PrivacyOperation="prepare"|"confirm"|"cancel";
 type TextOperation="open"|"save"|"cancel";
 type Operation = "open"|"select"|"close";
 type ArchiveRowEvidence={node:HTMLElement;button:HTMLElement;deleteButton:HTMLElement;title:string;group?:string;link?:HTMLAnchorElement;destination?:string;hrefIdentity?:string;mutable:boolean};
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"privacy-prepare"|"archive-prepare";value?:string;archive?:ArchiveRowEvidence;destination?:string};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"privacy-prepare"|"archive-prepare"|"pet-select";value?:string;archive?:ArchiveRowEvidence;destination?:string;petRadio?:HTMLInputElement;petGroup?:HTMLFieldSetElement};
 type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupScroll?:number;popupDiagnostic:string;instructionView?:true;archiveRestorable?:string[];navigation:Array<{id:string;label:string;category:string;destination?:string}>};
 type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"instruction-opened"}|{status:"instruction-fields";fields:InstructionEditorField[]}|{status:"instruction-saved"}|{status:"instruction-verified"}|{status:"instruction-cancelled"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"refused"|"waiting";reason:string};
 type PageInput = {owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string};
@@ -53,7 +53,7 @@ function pageSettings(input:PageInput):PageResult {
   if(document.readyState==="loading")return waiting("document-loading");
   const categories=[
     ["Security and login","Güvenlik ve oturum açma"],["Account","Hesap"],["Parental controls","Ebeveyn denetimleri"],["Safety & wellbeing","Güvenlik ve esenlik"],["Usage","Kullanım"],
-    ["General","Genel"],["Appearance","Görünüm"],["Notifications","Bildirimler"],["Voice","Ses"],["Personalization","Kişiselleştirme"],["Pets","Evcil hayvanlar"],["Keyboard","Klavye"],
+    ["General","Genel"],["Appearance","Görünüm"],["Notifications","Bildirimler"],["Voice","Ses"],["Personalization","Kişiselleştirme"],["Pets","Evcil hayvanlar","Maskotlar"],["Keyboard","Klavye"],
     ["Archived chats","Arşivlenmiş sohbetler"],["ChatGPT storage","ChatGPT depolama alanı"],["Data controls","Veri denetimleri"],["Plugins","Eklentiler"],["Passwords","Parolalar"],["Browser","Tarayıcı"],["Cloud computer","Bulut bilgisayar"],["Connections","Bağlantılar"],["Codex Cloud"],["Code Review","Kod inceleme"],
   ];
   const normalize=(s:string)=>s.replace(/\s+/gu," ").trim();
@@ -287,7 +287,8 @@ function pageSettings(input:PageInput):PageResult {
     }
     return true;
   };
-  const headings=shown(document,'h1,[role="heading"][aria-level="1"]').filter(n=>categoryIndex(display(n))>=0);
+  const headingCategory=(node:Element)=>route==="https://chatgpt.com/settings/pets"&&["Choose your pet","Maskotunu seç"].includes(display(node))?categoryIndex("Pets"):categoryIndex(display(node));
+  const headings=shown(document,'h1,[role="heading"][aria-level="1"]').filter(n=>headingCategory(n)>=0);
   if(!popup&&headings.length===0){
     // Some routes do not expose a recognized section H1. Do not read their
     // page content or guess a heading. One exact canonical current-route
@@ -352,7 +353,7 @@ function pageSettings(input:PageInput):PageResult {
   }
   if(!popup&&headings.length!==1)return waiting("section-heading-unverified");
   const heading=popup&&drop?drop.heading:headings[0]!;
-  const sectionIndex=categoryIndex(display(heading));
+  const sectionIndex=headingCategory(heading);
   const category=categories[sectionIndex]?.[0]??null;
   if(!category||popup&&drop?.category!==category)return waiting("section-identity-unverified");
   // A single matching category label can be an ordinary setting button
@@ -400,7 +401,7 @@ function pageSettings(input:PageInput):PageResult {
       Notifications:/^(?:Responses|Task notifications|Tasks|Recommendations|Email notifications|Push notifications|Desktop notifications|Codex|dots|Group chats|Health|Library|Marketing|Personalized tips|Projects|Usage|Yanıtlar|Görev bildirimleri|Görevler|Öneriler|E-posta bildirimleri|Anlık bildirimler|Masaüstü bildirimleri)$/iu,
       Keyboard:/^(?:Enter to send|Send with Enter|Keyboard shortcuts|Enter ile gönder|Klavye kısayolları)$/iu,
       Personalization:/^(?:Base style and tone|Style and tone|Characteristics|Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers|Temel stil ve ton|Stil ve ton|Özellikler|Samimi|Coşkulu|Başlıklar ve listeler|Emoji)$/iu,
-      Voice:/^(?:Voice|Voice selection|Language|Intelligence|Background conversations|Start with Voice|Ses|Ses seçimi)$/iu,
+      Voice:/^(?:Voice|Voice selection|Language|Intelligence|Background conversations|Start with Voice|Read aloud model|Always show live transcription|Ses|Ses seçimi)$/iu,
       "Data controls":/^(?:Improve the model for everyone|Allow Work network access|Global Privacy Control \(GPC\))$/iu,
     };
     return Boolean(map[section]?.test(value));
@@ -423,7 +424,35 @@ function pageSettings(input:PageInput):PageResult {
     for(let i=words.length-1;i>0;i--){const name=words.slice(0,i).join(" "),terminal=words.slice(i).join(" ");if(safeLabel(category,name)&&safeOption(terminal))return{name,terminal};}
     return null;
   };
+  // The current Voice settings expose exact provider-owned search-entry
+  // identities. Dialogs and microphone/shortcut/dictionary controls remain
+  // read-only; only the observed language/model menus and live transcription
+  // preference are admitted as ordinary local preferences.
+  const voiceEntries:Record<string,{name:string;kind:"menu"|"dialog"|"switch";mutable:boolean}>={
+    "voice-account-voice":{name:"Voice",kind:"dialog",mutable:false},
+    "voice-dot-voice":{name:"Dot voice",kind:"dialog",mutable:false},
+    "voice-language":{name:"Language",kind:"menu",mutable:true},
+    "voice-account-dictation":{name:"Enable dictation",kind:"switch",mutable:false},
+    "voice-composer-dictation-shortcut":{name:"Dictation shortcut",kind:"menu",mutable:false},
+    "voice-live-transcription":{name:"Always show live transcription",kind:"switch",mutable:true},
+    "voice-account-dictionary":{name:"Dictionary",kind:"dialog",mutable:false},
+    "voice-read-aloud-model":{name:"Read aloud model",kind:"menu",mutable:true},
+  };
+  const voiceOwner=(node:HTMLElement,scope:HTMLElement|null=region)=>{
+    if(category!=="Voice"||route!=="https://chatgpt.com/settings/voice"||!outsideNav(node)||!visible(node))return null;
+    const entry=node.closest('[data-settings-search-entry]');
+    if(!(entry instanceof HTMLElement)||!visible(entry)||scope&&!scope.contains(entry))return null;
+    const id=entry.getAttribute("data-settings-search-entry")||"",spec=voiceEntries[id];
+    if(!Object.hasOwn(voiceEntries,id)||!spec||document.querySelectorAll('[data-settings-search-entry="'+CSS.escape(id)+'"]').length!==1)return null;
+    const selector=spec.kind==="switch"?'[role="switch"],input[type="checkbox"]':'button[aria-haspopup="'+spec.kind+'"],[role="button"][aria-haspopup="'+spec.kind+'"]';
+    const candidates=shown(entry,selector);
+    if(candidates.length!==1||candidates[0]!==node||
+      !localAction(node)||node.closest('[data-settings-search-entry]')!==entry)return null;
+    return{id,spec,entry};
+  };
   const fieldLabel=(node:HTMLElement,scope=region)=>{
+    const owned=voiceOwner(node,scope);
+    if(owned)return owned.spec.name;
     if(!outsideNav(node))return "";
     const name=label(node),explicit=splitField(name);if(explicit)return explicit.name;
     if(name&&!safeOption(name))return "";
@@ -440,6 +469,16 @@ function pageSettings(input:PageInput):PageResult {
     return "";
   };
   const controlValue=(node:HTMLElement,name=fieldLabel(node))=>{
+    const voice=voiceOwner(node);
+    if(voice?.spec.kind==="switch"){
+      if(node instanceof HTMLInputElement)return node.indeterminate?"":String(node.checked);
+      const state=node.getAttribute("aria-checked");
+      return state==="true"||state==="false"?state:"";
+    }
+    if(voice?.id==="voice-read-aloud-model"){
+      const lines=(node.innerText||"").split(/\n/u).map(x=>bounded(x)).filter(Boolean);
+      if(lines.length===2&&/^(?:Read aloud model|Sesli okuma modeli)$/iu.test(lines[0]!)&&safeOption(lines[1]!))return lines[1]!;
+    }
     if(node instanceof HTMLSelectElement)return bounded(node.selectedOptions.length===1?node.selectedOptions[0]!.label:"");
     if(node instanceof HTMLInputElement&&node.type==="checkbox")return node.checked?"true":"false";
     if(node instanceof HTMLInputElement&&node.type==="color")return /^#[0-9a-f]{6}$/iu.test(node.value)?node.value:"";
@@ -454,7 +493,11 @@ function pageSettings(input:PageInput):PageResult {
   };
   const voicePreferencePopup=(node:HTMLElement,name:string)=>{
     if(category!=="Voice")return true;
-    if(!/^(?:Voice|Voice selection|Language|Intelligence|Ses|Ses seçimi)$/iu.test(name))return false;
+    const owner=voiceOwner(node);
+    if(owner)return owner.spec.mutable&&owner.spec.kind==="menu"&&owner.spec.name===name&&Boolean(controlValue(node,name))&&safeVoiceOption(controlValue(node,name));
+    // Preserve the pre-existing language-only compatibility; never use
+    // name recognition to admit another voice control or popup.
+    if(!/^(?:Language|Dil)$/iu.test(name))return false;
     const kind=node.getAttribute("aria-haspopup"),value=controlValue(node,name);
     // Only proven preference list/menu triggers, never anonymous dialog,
     // start/play/preview controls or a direct voice action.
@@ -540,6 +583,36 @@ function pageSettings(input:PageInput):PageResult {
     }
     for(const item of proposed){if(proposed.filter(other=>equal(item.name,other.name)).length!==1){stats.ambiguous++;continue;}items.push(item);}
     stats.named=items.length;return result();
+  };
+  // Pets is a closed radio group, not an arbitrary click catalogue.
+  // Read only unique visible names from the two actual associated labels;
+  // never expose the provider's input value or invent a fallback pet.
+  const petsEvidence=()=>{
+    if(category!=="Pets"||route!=="https://chatgpt.com/settings/pets"||!region||popup||
+      !["Choose your pet","Maskotunu seç"].includes(display(heading)))return null;
+    const sets=document.querySelectorAll('#pets-options');
+    const group=sets[0];if(sets.length!==1||!(group instanceof HTMLFieldSetElement)||!region.contains(group)||!visible(group)||!outsideNav(group))return null;
+    const inputs=Array.from(group.querySelectorAll<HTMLInputElement>('input[type="radio"][name="chatgpt-pet"]'));
+    if(inputs.length!==15||document.querySelectorAll('input[type="radio"][name="chatgpt-pet"]').length!==15||
+      group.querySelectorAll('input').length!==15||inputs.filter(n=>n.checked).length!==1)return null;
+    const rows:Array<{radio:HTMLInputElement;target:HTMLLabelElement;name:string;selected:boolean;disabled:boolean}>=[];
+    for(const radio of inputs){
+      if(!radio.id||document.querySelectorAll('#'+CSS.escape(radio.id)).length!==1||radio.form||
+        radio.closest('form,[inert],[hidden],[aria-hidden="true"]'))return null;
+      const labels=Array.from(radio.labels??[]);
+      if(labels.length!==2||labels.some(n=>!group.contains(n)||n.control!==radio))return null;
+      const namedLabels=labels.filter(visible).map(n=>({node:n,name:display(n),raw:normalize(n.innerText||"")}));
+      if(namedLabels.some(x=>x.raw&&!safeOption(x.name)))return null;
+      const names=namedLabels.filter(x=>safeOption(x.name));
+      if(new Set(names.map(x=>x.name)).size!==1)return null;
+      const named=names[0];if(!named)return null;
+      const target=named.node;
+      if(target.closest('a,form,[role="link"],[href],[target]')||
+        Array.from(target.querySelectorAll('button,a,input,select,textarea,[role="button"],[role="link"],[contenteditable]')).some(n=>n!==radio))return null;
+      rows.push({radio,target,name:named.name,selected:radio.checked,disabled:disabled(group)||disabled(radio)||radio.matches(":disabled")||disabled(target)});
+    }
+    if(new Set(rows.map(x=>x.name.toLowerCase())).size!==rows.length)return null;
+    return {group,rows};
   };
   // Never read a value while discovering this editor. Only explicitly
   // associated visible fields in the exact Personalization section qualify.
@@ -1233,7 +1306,7 @@ function pageSettings(input:PageInput):PageResult {
     // controls and submenu entries are not interpreted as setting choices.
     const leafField=(category==="General"&&/^(?:App language|Language|Display language|Uygulama dili|Dil|Görüntüleme dili|Send message)$/iu.test(drop.label))||
       (category==="Personalization"&&/^(?:Base style and tone|Style and tone|Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers|Temel stil ve ton|Stil ve ton|Samimi|Coşkulu|Başlıklar ve listeler)$/iu.test(drop.label))||
-      (category==="Voice"&&/^(?:Voice|Voice selection|Language|Intelligence|Ses|Ses seçimi)$/iu.test(drop.label));
+      (category==="Voice"&&/^(?:Language|Read aloud model|Dil)$/iu.test(drop.label));
     const standardSelector='[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="radio"]';
     const genericSelector='[role="menuitem"],button[aria-selected],button[aria-checked],[role="button"][aria-selected],[role="button"][aria-checked]';
     const candidates=shown(popup,standardSelector+','+genericSelector).filter(n=>n instanceof HTMLElement) as HTMLElement[];
@@ -1323,9 +1396,18 @@ function pageSettings(input:PageInput):PageResult {
           if(!name){if(node.matches(controlSelector))partial=true;continue;}
           // Duplicate field names are ambiguous. Do not admit either node.
           if(candidates.filter(x=>x.name&&equal(x.name,name)).length!==1){partial=true;continue;}
-          const value=controlValue(node,name);const toggle=node.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]');
+          const value=controlValue(node,name);const voice=voiceOwner(node,region);
+          if(category==="Voice"&&voice&&!voice.spec.mutable){
+            partial=true;
+            if(voice.spec.kind==="switch"){
+              if(value!=="true"&&value!=="false")continue;
+              rows.push({node,action:"unavailable",item:{id:"voice:"+voice.id,label:name,selected:value==="true",disabled:true,kind:"choice",control:"switch"}});
+            }else rows.push({node,action:"unavailable",item:{id:"voice:"+voice.id,label:name,...(value&&safeOption(value)&&safeVoiceOption(value)?{detail:value}:{}),disabled:true,kind:"dialog"}});
+            continue;
+          }
+          const toggle=node.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]');
           if(toggle){if(value!=="true"&&value!=="false"){partial=true;continue;}
-            if(category==="Voice"){
+            if(category==="Voice"&&voice?.id!=="voice-live-transcription"){
               const checked=node instanceof HTMLInputElement&&node.type==="checkbox"&&!node.indeterminate?String(node.checked):node.getAttribute("aria-checked");
               if(checked!=="true"&&checked!=="false"){partial=true;continue;}
               partial=true;rows.push({node,action:"unavailable",item:{id:`control:${rows.length}`,label:name,selected:checked==="true",disabled:true,kind:"choice",control:"switch"}});continue;
@@ -1350,6 +1432,15 @@ function pageSettings(input:PageInput):PageResult {
           }
         }
       }else partial=true;
+    }
+    if(category==="Pets"){
+      const pets=petsEvidence();
+      if(pets)for(const [i,pet] of pets.rows.entries())rows.push({node:pet.target,petRadio:pet.radio,petGroup:pets.group,action:"pet-select",value:pet.name,item:{id:"pet:"+i,label:pet.name,selected:pet.selected,disabled:pet.disabled,kind:"choice"}});
+      else {partial=true;rows.push({node:null,action:"unavailable",item:{id:"pets-unavailable",label:"Pet choices unavailable",disabled:true,kind:"dialog"}});}
+      const uploads=document.querySelectorAll('#chatgpt-pet-upload');
+      if(uploads.length===1&&region?.contains(uploads[0]!)&&visible(uploads[0]!)){
+        partial=true;rows.push({node:null,action:"unavailable",item:{id:"pet-upload",label:"Upload a pet",disabled:true,kind:"dialog"}});
+      }
     }
     if(category==="Voice"&&partial&&region){
       // Bounded structural counts only: no voice names, current values,
@@ -1541,7 +1632,7 @@ function pageSettings(input:PageInput):PageResult {
   const readOnlyCategory=!popup&&row.action==="navigate"&&previous?.action==="navigate"&&
     previous.item.label===row.item.label&&previous.value===row.value&&previous.destination===row.destination&&!previous.item.disabled;
   const localBack=input.mode==="section"&&!popup&&row.action==="back"&&row.item.id==="back"&&previous?.action==="back"&&previous.item.id==="back"&&previous.node===null&&row.node===null;
-  if(!readOnlyCategory&&!localBack&&(input.fingerprint!==fingerprint||rows.length!==prior.rows.length||rows.some((r,i)=>r.action!=="navigate"&&r.node!==prior.rows[i]!.node)))return refuse("menu-node-changed");
+  if(!readOnlyCategory&&!localBack&&(input.fingerprint!==fingerprint||rows.length!==prior.rows.length||rows.some((r,i)=>r.action!=="navigate"&&(r.node!==prior.rows[i]!.node||r.petRadio!==prior.rows[i]!.petRadio||r.petGroup!==prior.rows[i]!.petGroup))))return refuse("menu-node-changed");
   const node=row.node;
   delete state.last;
   if(row.action==="scroll-page"&&popup&&drop&&node&&row.value!==undefined){
@@ -1570,6 +1661,20 @@ function pageSettings(input:PageInput):PageResult {
       return{status:"dispatched",action:"navigate",category:row.value!,destination:row.destination};
     }
     node.click();return{status:"dispatched",action:"navigate",category:row.value!};
+  }
+  if(row.action==="pet-select"&&!popup){
+    const pets=petsEvidence(),p=pets?.rows.filter(x=>x.target===node&&x.radio===row.petRadio&&pets.group===row.petGroup&&x.name===row.item.label&&x.name===row.value&&x.selected===row.item.selected&&!x.disabled);
+    if(!p||p.length!==1)return refuse("pet-selection-unverified");
+    const before=pets!.rows.find(x=>x.selected)!.name;
+    // Associated label activation follows the provider's ordinary native
+    // radio behavior. No focus, raw value assignment, or retry.
+    if(!p[0]!.selected)node.click();
+    return{status:"dispatched",action:"pet-select",label:row.item.label,before,expected:row.item.label};
+  }
+  if(row.action==="toggle"&&!popup&&category==="Voice"&&voiceOwner(node)?.id==="voice-live-transcription"){
+    const before=controlValue(node,row.item.label);
+    if((before!=="true"&&before!=="false")||row.value!==(before==="true"?"false":"true")||!localAction(node))return refuse("control-unavailable");
+    node.click();return{status:"dispatched",action:"toggle",label:row.item.label,before,expected:row.value!};
   }
   if(row.action==="toggle"&&category!=="Voice"&&mutableLabel(category,row.item.label)&&!popup){
     const before=controlValue(node);node.click();return{status:"dispatched",action:"toggle",label:row.item.label,before,expected:row.value!};
@@ -1782,7 +1887,7 @@ export function createAssistantAccountSettings(contents:WebContents) {
       }
       // A genuine option/switch is never clicked a second time. Read only
       // after dispatch, and require the expected selected value or state.
-      const expected=(v:PageRead)=>v.route===view.route&&v.items.some(item=>result.action==="toggle"?!v.popup&&item.id.startsWith("control:")&&item.label===result.label&&item.selected===(result.expected==="true"):v.popup?item.id.startsWith("option:")&&v.title===result.label&&item.label===result.expected&&item.selected===true:item.id.startsWith("control:")&&(item.selected&&item.label===result.label||item.label===result.label&&item.detail===result.expected));
+      const expected=(v:PageRead)=>v.route===view.route&&v.items.some(item=>result.action==="pet-select"?!v.popup&&item.id.startsWith("pet:")&&item.label===result.expected&&item.selected===true:result.action==="toggle"?!v.popup&&item.id.startsWith("control:")&&item.label===result.label&&item.selected===(result.expected==="true"):v.popup?item.id.startsWith("option:")&&v.title===result.label&&item.label===result.expected&&item.selected===true:item.id.startsWith("control:")&&(item.selected&&item.label===result.label||item.label===result.label&&item.detail===result.expected));
       const next=await readUntil("section",expected,2300);
       if(next)return present(next,"section");
       const fresh=await readUntil("section",v=>v.route===view.route&&!v.popup,500);
