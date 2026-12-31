@@ -779,7 +779,8 @@ function providerOperation(input) {
     if (input.nativeMenu) {
         const request = input.nativeMenu;
         const result = (value) => ({ observation: base("provider", "native-menu", originRoute), nativeMenu: value, documentNonce: docNonce });
-        if (input.expectedRoute !== originRoute || !input.expiresAt || Date.now() >= input.expiresAt)
+        if (input.expectedRoute !== originRoute || !input.expiresAt || Date.now() >= input.expiresAt ||
+            (request.document !== undefined ? request.document !== docNonce : request.operation !== "status"))
             return result({ status: "refused" });
         const active = (node) => node.isConnected && !node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]');
         const menus = () => shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"]').filter(active);
@@ -1984,7 +1985,7 @@ export function createAssistantProviderAdapter(contents) {
             // observation only releases stale admission after user/provider close.
             const session = nativeSession;
             const state = await evaluate({ nonce: randomUUID(), expectedRoute: session.route, expiresAt: Date.now() + 800,
-                nativeMenu: { kind: session.kind, session: session.id, operation: "status" } });
+                nativeMenu: { kind: session.kind, session: session.id, operation: "status", ...(session.document ? { document: session.document } : {}) } });
             if (nativeSession === session && epoch === session.epoch && !busy && state?.nativeMenu?.status === "closed")
                 nativeSession = null;
         }
@@ -2153,9 +2154,15 @@ export function createAssistantProviderAdapter(contents) {
             if (!compatible() || Date.now() >= deadline)
                 return null;
             const value = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), nativeMenu: {
-                    kind: session.kind, session: session.id, operation: step, ...(expected ? { expected } : {}), ...(choice ? { id: choice } : {})
+                    kind: session.kind, session: session.id, operation: step, ...(session.document ? { document: session.document } : {}), ...(expected ? { expected } : {}), ...(choice ? { id: choice } : {})
                 } });
-            return compatible() ? value?.nativeMenu ?? null : null;
+            if (!compatible() || !value?.documentNonce)
+                return null;
+            if (session.document !== undefined && value.documentNonce !== session.document)
+                return null;
+            if (!session.document && step === "status")
+                session.document = value.documentNonce;
+            return value.nativeMenu ?? null;
         };
         const readUntil = async (session, accept, ms = 1500) => {
             const until = Math.min(deadline, Date.now() + ms);
@@ -2224,6 +2231,13 @@ export function createAssistantProviderAdapter(contents) {
                 if (!session) {
                     session = { kind, route, id: randomUUID(), epoch: start, token: null };
                     nativeSession = session;
+                    // Observe the actual isolated document nonce before admitting the
+                    // first menu mutation. Reload at the same route is still stale.
+                    const observed = await probe(session, "status");
+                    if (!observed || !session.document) {
+                        nativeSession = null;
+                        return refused("native-menu-document");
+                    }
                     const opened = await probe(session, "trigger");
                     if (opened?.status === "refused") {
                         nativeSession = null;

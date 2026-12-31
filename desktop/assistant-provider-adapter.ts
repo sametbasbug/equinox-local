@@ -39,7 +39,7 @@ export type AssistantNativeMenuKind=FeatureKind|"account";
 export type AssistantNativeMenuItem={id:string;label:string;detail?:string;selected?:boolean;disabled?:boolean;kind?:"choice"|"submenu"|"dialog"};
 export type AssistantNativeMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;title:string;items:AssistantNativeMenuItem[]}};
 type NativeMenuProbe={status:"open"|"closed"|"refused"|"dispatched"|"waiting"|"reveal";fingerprint?:string;items?:AssistantNativeMenuItem[];current?:number;target?:number;toolSelected?:boolean};
-type NativeMenuInput={kind:AssistantNativeMenuKind;session:string;operation:"trigger"|"read"|"status"|"reveal"|"select"|"close";expected?:string;id?:string};
+type NativeMenuInput={kind:AssistantNativeMenuKind;session:string;document?:string;operation:"trigger"|"read"|"status"|"reveal"|"select"|"close";expected?:string;id?:string};
 type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number};
 type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;toolIntent?:string;activeModes?:string[];last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput };
@@ -659,7 +659,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(input.nativeMenu){
     const request=input.nativeMenu;
     const result=(value:NativeMenuProbe):ProbeResult=>({observation:base("provider","native-menu",originRoute),nativeMenu:value,documentNonce:docNonce});
-    if(input.expectedRoute!==originRoute||!input.expiresAt||Date.now()>=input.expiresAt)return result({status:"refused"});
+    if(input.expectedRoute!==originRoute||!input.expiresAt||Date.now()>=input.expiresAt||
+      (request.document!==undefined?request.document!==docNonce:request.operation!=="status"))return result({status:"refused"});
     const active=(node:Element)=>node.isConnected&&!node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]');
     const menus=()=>shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"]').filter(active);
     const signedIn=shown(document,'form[data-chatgpt-composer]:not([data-logged-out])');
@@ -1456,7 +1457,7 @@ function signInRoute(value:string):boolean{
 export function createAssistantProviderAdapter(contents:WebContents) {
   let disposed=false,busy=false,epoch=0,projectionRevision=0,hydratingSince=Date.now();
   let modelCache:{route:string;at:number;label:string|null}|null=null;
-  let nativeSession:{kind:AssistantNativeMenuKind;route:string;id:string;epoch:number;token:string|null;fingerprint?:string;items?:AssistantNativeMenuItem[]}|null=null;
+  let nativeSession:{kind:AssistantNativeMenuKind;route:string;id:string;epoch:number;token:string|null;document?:string;fingerprint?:string;items?:AssistantNativeMenuItem[]}|null=null;
   let admitted:{token:string;identity:string;route:string;documentNonce:string;lastUser:string|null;canSend:boolean;canStop:boolean;conversationIds:Set<string>}|null=null;
   let cached:{epoch:number;at:number;value:AssistantProviderSnapshot}|null=null;
   let capture:{epoch:number;revision:number;promise:Promise<AssistantProviderSnapshot>}|null=null;
@@ -1577,7 +1578,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       // observation only releases stale admission after user/provider close.
       const session=nativeSession;
       const state=await evaluate({nonce:randomUUID(),expectedRoute:session.route,expiresAt:Date.now()+800,
-        nativeMenu:{kind:session.kind,session:session.id,operation:"status"}});
+        nativeMenu:{kind:session.kind,session:session.id,operation:"status",...(session.document?{document:session.document}:{})}});
       if(nativeSession===session&&epoch===session.epoch&&!busy&&state?.nativeMenu?.status==="closed")nativeSession=null;
     }
     if(nativeSession)return {...unavailable("loading","native-menu-open"),route:nativeSession.route};
@@ -1684,8 +1685,11 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const probe=async(session:NonNullable<typeof nativeSession>,step:NativeMenuInput["operation"],expected?:string,choice?:string):Promise<NativeMenuProbe|null>=>{
       if(!compatible()||Date.now()>=deadline)return null;
       const value=await evaluate({nonce:randomUUID(),expectedRoute:route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),nativeMenu:{
-        kind:session.kind,session:session.id,operation:step,...(expected?{expected}:{}),...(choice?{id:choice}:{})}});
-      return compatible()?value?.nativeMenu??null:null;
+        kind:session.kind,session:session.id,operation:step,...(session.document?{document:session.document}:{}),...(expected?{expected}:{}),...(choice?{id:choice}:{})}});
+      if(!compatible()||!value?.documentNonce)return null;
+      if(session.document!==undefined&&value.documentNonce!==session.document)return null;
+      if(!session.document&&step==="status")session.document=value.documentNonce;
+      return value.nativeMenu??null;
     };
     const readUntil=async(session:NonNullable<typeof nativeSession>,accept:(result:NativeMenuProbe)=>boolean,ms=1500):Promise<NativeMenuProbe|null>=>{
       const until=Math.min(deadline,Date.now()+ms);
@@ -1734,6 +1738,10 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         if(!session){
           session={kind,route,id:randomUUID(),epoch:start,token:null};
           nativeSession=session;
+          // Observe the actual isolated document nonce before admitting the
+          // first menu mutation. Reload at the same route is still stale.
+          const observed=await probe(session,"status");
+          if(!observed||!session.document){nativeSession=null;return refused("native-menu-document");}
           const opened=await probe(session,"trigger");
           if(opened?.status==="refused"){nativeSession=null;return refused("native-menu-trigger");}
           if(opened?.status!=="dispatched")return uncertain("native-menu-unconfirmed");
