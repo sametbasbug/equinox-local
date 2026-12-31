@@ -1841,10 +1841,10 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
             return refuse("transcript-token-invalid");
         if (active.phase === "uncertain" && request.operation !== "recover")
             return refuse("transcript-recovery-required");
-        if (request.operation === "begin-edit" && (active.phase !== "menu" || active.role !== "user") || (request.operation === "open-more" || request.operation === "open-feedback") && (active.phase !== "menu" || active.role !== "assistant") || request.operation === "open-fork" && (active.phase !== "more" || active.role !== "assistant") ||
-            (request.operation === "cancel-edit" || request.operation === "submit-edit" || request.operation === "abandon-edit") && active.phase !== "editing" || request.operation === "close" && active.phase === "editing" || request.operation === "copy" && (active.phase !== "menu" || !tab.transcriptCopyDigest))
+        if (request.operation === "begin-edit" && (active.phase !== "menu" || active.role !== "user") || (request.operation === "open-more" || request.operation === "open-feedback") && (active.phase !== "menu" || active.role !== "assistant") || request.operation === "open-fork" && (active.phase !== "more" || active.role !== "assistant") || request.operation === "prepare-retry" && (active.phase !== "more" || active.role !== "assistant") || (request.operation === "confirm-retry" || request.operation === "cancel-retry") && (active.phase !== "retry-confirm" || active.role !== "assistant") ||
+            (request.operation === "cancel-edit" || request.operation === "submit-edit" || request.operation === "abandon-edit") && active.phase !== "editing" || request.operation === "close" && (active.phase === "editing" || active.phase === "retry-confirm") || request.operation === "copy" && (active.phase !== "menu" || !tab.transcriptCopyDigest))
             return refuse("transcript-operation-unavailable");
-        if ((request.operation === "submit-edit" || request.operation === "abandon-edit") && (tab.nativeDraftPresent || tab.working))
+        if ((request.operation === "submit-edit" || request.operation === "confirm-retry" || request.operation === "abandon-edit") && (tab.nativeDraftPresent || tab.working))
             return refuse("transcript-provider-busy");
     }
     let closeUnchangedWorkspace = false;
@@ -1952,7 +1952,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 tab.transcriptTerminal = { token, route: request.route, receipt };
                 return compatible() ? receipt : { outcome: "uncertain", reason: "copy-selection-changed" };
             }
-            const result = await (operation === "begin-edit" ? adapter.beginEdit(token) : operation === "open-more" ? adapter.openMore(token) : operation === "open-feedback" ? adapter.openFeedback(token) : operation === "open-fork" ? adapter.openFork(token) :
+            const result = await (operation === "begin-edit" ? adapter.beginEdit(token) : operation === "open-more" ? adapter.openMore(token) : operation === "open-feedback" ? adapter.openFeedback(token) : operation === "open-fork" ? adapter.openFork(token) : operation === "prepare-retry" ? adapter.prepareRetry(token, compatible) : operation === "confirm-retry" ? adapter.confirmRetry(token, request.confirmationToken, compatible) : operation === "cancel-retry" ? adapter.cancelRetry(token, request.confirmationToken, compatible) :
                 operation === "submit-edit" ? adapter.submitEdit(token, request.text, compatible) : operation === "cancel-edit" ? adapter.cancelEdit(token) :
                     operation === "recover" ? adapter.recover(token, compatible) : adapter.close(token)).catch(() => ({ outcome: "uncertain", reason: "transcript-action-unverified" }));
             if (assistantTabs.get(id) !== tab || tab.transcriptSession !== active)
@@ -1963,6 +1963,14 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 return { outcome: "uncertain", reason: result.reason ?? "transcript-selection-changed" };
             }
             if (result.outcome === "confirmed") {
+                if (result.confirmation && !result.menu && !result.editor && result.confirmation.kind === "retry" && result.confirmation.label === "Regenerate response" && (operation === "prepare-retry" || operation === "recover")) {
+                    active.phase = "retry-confirm";
+                    return compatible() ? result : { outcome: "uncertain", reason: "transcript-selection-changed" };
+                }
+                if (result.confirmation) {
+                    active.phase = "uncertain";
+                    return { outcome: "uncertain", reason: "retry-confirmation-owner-changed" };
+                }
                 if (result.editor && result.editor.token === token) {
                     active.phase = "editing";
                     return compatible() ? result : { outcome: "uncertain", reason: "transcript-selection-changed" };
@@ -1977,12 +1985,20 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                     active.phase = "uncertain";
                     return { outcome: "uncertain", reason: "transcript-receipt-owner-changed" };
                 }
-                // Confirmed dismissal or positively identified edit delivery; retain
+                if ((operation === "confirm-retry" || operation === "recover" && active.phase === "retry-confirm") && !result.retried) {
+                    active.phase = "uncertain";
+                    return { outcome: "uncertain", reason: "retry-delivery-unverified" };
+                }
+                if (result.retried && (!result.responseMessageId || !result.responseMessageId.endsWith(":assistant") || operation !== "confirm-retry" && operation !== "recover")) {
+                    active.phase = "uncertain";
+                    return { outcome: "uncertain", reason: "retry-receipt-owner-changed" };
+                }
+                // Confirmed dismissal or positively identified edit/retry delivery; retain
                 // only its minimal terminal receipt, never the original/new draft.
                 delete tab.transcriptSession;
                 delete tab.providerDraftPresent;
                 delete tab.transcriptCopyDigest;
-                tab.transcriptTerminal = { token, route: request.route, receipt: { outcome: "confirmed", ...(result.copied === false ? { copied: false } : {}), ...(result.deliveredMessageId ? { deliveredMessageId: result.deliveredMessageId } : {}) } };
+                tab.transcriptTerminal = { token, route: request.route, receipt: { outcome: "confirmed", ...(result.copied === false ? { copied: false } : {}), ...(result.retried && result.responseMessageId ? { retried: true, responseMessageId: result.responseMessageId } : {}), ...(result.deliveredMessageId ? { deliveredMessageId: result.deliveredMessageId } : {}) } };
                 await view.assistantProvider.snapshot({ readinessOnly: true }).catch(() => null);
                 return compatible() ? tab.transcriptTerminal.receipt : { outcome: "uncertain", reason: "transcript-selection-changed" };
             }
