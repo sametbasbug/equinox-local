@@ -76,8 +76,13 @@ function pageSettings(input) {
         const voiceIcon = Boolean(voiceRow && voiceRow.tagName === "DIV" && voiceRow.children.length === 4 &&
             Array.from(voiceRow.children).map(child => child.tagName.toLowerCase()).join(",") === "label,input,svg,span" &&
             svg === voiceRow.children[2] && node.parentNode === svg && svg?.children.length === 1 && svg.getAttribute("focusable") === "false");
+        const petCloseButton = svg?.parentElement, petCloseDialog = petCloseButton?.parentElement;
+        const petCloseIcon = Boolean(route === "https://chatgpt.com/settings/pets" && svg?.getAttribute("focusable") === "false" && svg.children.length === 1 && svg.children[0] === node &&
+            petCloseButton instanceof HTMLButtonElement && petCloseButton.type === "button" && petCloseButton.children.length === 2 && petCloseButton.children[0] === svg &&
+            petCloseButton.children[1]?.matches("span.sr-only") && ["Close dialog", "İletişim kutusunu kapat", "Close", "Kapat"].includes(normalize(petCloseButton.children[1]?.textContent || "")) &&
+            petCloseDialog?.getAttribute("role") === "dialog" && petCloseDialog.getAttribute("aria-modal") === "true");
         if (!svg || svg.namespaceURI !== "http://www.w3.org/2000/svg" || svg.localName !== "svg" || svg.getAttribute("aria-hidden") !== "true" && !shortcutGlyph ||
-            ["role", "tabindex", "aria-label", "aria-labelledby", "target"].some(attr => svg.hasAttribute(attr)) || svg.hasAttribute("focusable") && !voiceIcon ||
+            ["role", "tabindex", "aria-label", "aria-labelledby", "target"].some(attr => svg.hasAttribute(attr)) || svg.hasAttribute("focusable") && !voiceIcon && !petCloseIcon ||
             Array.from(svg.attributes).some(attr => attr.name.toLowerCase().startsWith("on")))
             return false;
         for (let part = node; part; part = part.parentElement) {
@@ -492,10 +497,26 @@ function pageSettings(input) {
             return petDialogFail(`heading-${Math.min(headings.length, 99)}-${Number(Boolean(head && dialog.contains(head)))}-${Number(Boolean(head && visible(head)))}-${Number(Boolean(head && head.matches("h1,h2")))}`);
         const forms = dialog.querySelectorAll("form"), form = forms[0], files = document.querySelectorAll('input[type="file"]'), file = files[0];
         if (forms.length !== 1 || !(form instanceof HTMLFormElement) || files.length !== 1 || !(file instanceof HTMLInputElement) || file.form !== form || !form.contains(file) ||
-            form.querySelectorAll("input").length !== 1 || !file.id || document.querySelectorAll('#' + CSS.escape(file.id)).length !== 1 || file.accept !== "image/png,image/webp" || file.multiple ||
+            form.querySelectorAll("input").length !== 2 || form.querySelectorAll("textarea").length !== 1 || form.children.length !== 3 || !Array.from(form.children).every(n => n instanceof HTMLDivElement) || file.name !== "pet-spritesheet" || !file.required || !file.id || document.querySelectorAll('#' + CSS.escape(file.id)).length !== 1 || file.accept !== "image/png,image/webp" || file.multiple ||
             !visible(file) || petDisabled(file) || file.files === null || file.files.length > 1 || file.hasAttribute("webkitdirectory") || file.hasAttribute("capture") ||
             !exactSettingsDialogForm(form, petRoute))
             return petDialogFail(`form-${Math.min(forms.length, 99)}-${Math.min(files.length, 99)}-${Number(Boolean(file instanceof HTMLInputElement && file.form === form))}-${Number(Boolean(file instanceof HTMLInputElement && visible(file)))}-${Number(Boolean(file instanceof HTMLInputElement && file.accept === "image/png,image/webp"))}-${Number(Boolean(form instanceof HTMLFormElement && exactSettingsDialogForm(form, petRoute)))}`);
+        const nameFields = form.querySelectorAll('input[name="pet-name"]'), descriptionFields = form.querySelectorAll('textarea[name="pet-description"]');
+        const name = nameFields[0], description = descriptionFields[0];
+        const exactFieldLabel = (field, names) => {
+            const labels = Array.from(field.labels ?? []);
+            return labels.length === 1 && labels[0].control === field && form.contains(labels[0]) && visible(labels[0]) && names.includes(display(labels[0])) &&
+                (!field.hasAttribute("aria-label") || names.includes(field.getAttribute("aria-label") || "")) && (!field.hasAttribute("title") || names.includes(field.getAttribute("title") || "")) &&
+                !field.hasAttribute("aria-labelledby") && !labels[0].querySelector("button,a,input,textarea,select,[role=button]");
+        };
+        if (nameFields.length !== 1 || descriptionFields.length !== 1 || !(name instanceof HTMLInputElement) || name.type !== "text" || name.form !== form || !name.required || name.maxLength !== 80 || name.disabled || name.readOnly || !visible(name) ||
+            !(description instanceof HTMLTextAreaElement) || description.form !== form || description.required || description.maxLength !== 500 || description.disabled || description.readOnly || !visible(description) ||
+            !exactFieldLabel(name, ["Maskot adı", "Pet name"]) || !exactFieldLabel(description, ["Maskot açıklaması (isteğe bağlı)", "Pet description (optional)"]) ||
+            lease.name && lease.name !== name || lease.description && lease.description !== description)
+            return petDialogFail("text-fields");
+        const described = (file.getAttribute("aria-describedby") || "").split(/\s+/u).filter(Boolean);
+        if (described.length !== 1 || document.querySelectorAll('#' + CSS.escape(described[0])).length !== 1 || !form.contains(document.getElementById(described[0])))
+            return petDialogFail("file-description");
         const labels = Array.from(file.labels ?? []), associated = labels[0], parent = file.parentElement;
         if (labels.length !== 1 || !associated || associated.control !== file || associated.htmlFor !== file.id || !visible(associated) || display(associated) !== "Sprite sheet" ||
             !parent || parent.tagName !== "DIV" || Array.from(parent.children).map(n => n.tagName.toLowerCase()).join(",") !== "label,input,p" || parent.children[0] !== associated || parent.children[1] !== file ||
@@ -520,17 +541,19 @@ function pageSettings(input) {
             lease.form && lease.form !== form || lease.file && lease.file !== file || lease.cancel && lease.cancel !== cancel[0] || lease.submit && lease.submit !== submit[0])
             return petDialogFail(`actions-${Math.min(buttons.length, 99)}-${cancel.length}-${submit.length}-${close.length}`);
         if (lease.phase === "opening") {
-            if (file.files.length !== 0)
-                return petDialogFail("file-not-empty");
+            if (file.files.length !== 0 || name.value !== "" || description.value !== "")
+                return petDialogFail("draft-not-empty");
             lease.dialog = dialog;
             lease.form = form;
             lease.file = file;
+            lease.name = name;
+            lease.description = description;
             lease.cancel = cancel[0];
             lease.submit = submit[0];
             lease.phase = "editing";
         }
         petDialogDiagnostic = "confirmed";
-        return { lease, dialog, form, file, cancel: cancel[0], submit: submit[0] };
+        return { lease, dialog, form, file, name, description, cancel: cancel[0], submit: submit[0] };
     };
     if (state.petUpload) {
         const lease = state.petUpload;
@@ -555,7 +578,7 @@ function pageSettings(input) {
             const proof = petUploadDialog();
             if (!proof)
                 return livePopups().length ? refuse(`pet-upload-dialog-unverified-${petDialogDiagnostic}`) : waiting(`pet-upload-dialog-waiting-${petDialogDiagnostic}`);
-            const { file, cancel, submit } = proof;
+            const { file, name, description, cancel, submit } = proof;
             if (input.operation === "pet-file-check") {
                 if (input.petLease === lease.lease && lease.phase === "picking" && file.files.length === 0 && input.petPicker === false) {
                     lease.phase = "editing";
@@ -579,7 +602,7 @@ function pageSettings(input) {
             const rows = [
                 { node: cancel, action: "pet-upload-cancel", item: { id: "pet-upload-cancel", label: "Cancel", kind: "choice", disabled: petDisabled(cancel) } },
                 { node: file, action: "pet-file-pick", item: { id: "pet-file-pick", label: "Choose sprite sheet for ChatGPT", detail: staged ? "File selected" : "PNG or WebP, up to 20 MiB", kind: "choice", disabled: !empty || !input.petPicker } },
-                { node: submit, action: "pet-upload-submit", item: { id: "pet-upload-submit", label: "Upload", kind: "choice", disabled: !staged || petDisabled(submit) } },
+                { node: submit, action: "pet-upload-submit", item: { id: "pet-upload-submit", label: "Upload", kind: "choice", disabled: !staged || !name.value.trim() || name.value.length > 80 || description.value.length > 500 || petDisabled(submit) } },
             ];
             const fingerprint = JSON.stringify([state.document, route, lease.lease, lease.phase, rows.map(r => [r.item, r.action])]);
             const view = { route, document: state.document, category: "Pets", title: "Upload a pet", fingerprint, items: rows.map(r => r.item), popup: true, partial: false, popupPage: null, popupDiagnostic: "pet-upload-dialog-proven", navigation: [] };
@@ -610,7 +633,7 @@ function pageSettings(input) {
                 cancel.click();
                 return { status: "dispatched", action: "pet-upload-cancel" };
             }
-            if (row.action === "pet-upload-submit" && staged && input.petFile && petFileMatches(file, input.petFile) && input.petFile.name === lease.sprite?.name && input.petFile.size === lease.sprite?.size && input.petFile.mime === lease.sprite?.mime) {
+            if (row.action === "pet-upload-submit" && staged && name.value.trim() && name.value.length <= 80 && description.value.length <= 500 && input.petFile && petFileMatches(file, input.petFile) && input.petFile.name === lease.sprite?.name && input.petFile.size === lease.sprite?.size && input.petFile.mime === lease.sprite?.mime) {
                 lease.phase = "submitted";
                 submit.click();
                 return { status: "dispatched", action: "pet-upload-submit" };
