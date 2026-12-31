@@ -12,7 +12,7 @@ function pageSettings(input) {
         const u = new URL(location.href);
         if (input.instructionQuery && input.operation.startsWith("instruction-") && u.href === "https://chatgpt.com/settings/personalization?instructions=chatgpt")
             return "https://chatgpt.com/settings/personalization";
-        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
     }
     catch {
         return null;
@@ -118,6 +118,48 @@ function pageSettings(input) {
     if (input.document && state.document !== input.document)
         return refuse("document-changed");
     const livePopups = () => shown(document, '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
+    if (/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}\/permissions$/u.test(route)) {
+        // Explicitly opened from the exact active app detail. Merely landing on
+        // another permission route must not authorize its content or actions.
+        const target = input.pluginDetail;
+        if (!target?.permissionOpen || route !== target.route + "/permissions" || target.catalogRoute !== "https://chatgpt.com/settings/plugins-settings" || !bounded(target.label) || livePopups().length)
+            return refuse("plugin-permission-owner-unverified");
+        const heads = shown(document, 'main h1,main [role="heading"][aria-level="1"]');
+        const owned = heads.filter(n => ["İzinler", "Permissions"].includes(display(n)));
+        if (owned.length !== 1)
+            return waiting("plugin-permission-heading-unverified");
+        const head = owned[0], main = head.closest("main,[role=main]");
+        if (!(main instanceof HTMLElement) || !visible(main))
+            return refuse("plugin-permission-main-unverified");
+        const groups = shown(main, "fieldset");
+        const radios = groups.length === 1 ? Array.from(groups[0].querySelectorAll('input[type="radio"]')) : [];
+        const options = [
+            { label: "Always ask", names: ["Her zaman sor", "Always ask"] },
+            { label: "Allow read-only tools", names: ["Salt okunur araçlara izin ver", "Allow read-only tools"] },
+            { label: "Allow low-risk tools (Default)", names: ["Düşük riskli araçlara izin ver (Varsayılan)", "Allow low-risk tools (Default)"] },
+            { label: "Allow all tools (High risk)", names: ["Tüm araçlara izin ver (Yüksek risk)", "Allow all tools (High risk)"] },
+        ];
+        const exact = radios.length === 4 && main.querySelectorAll('input[type="radio"]').length === 4 && radios.every(n => n.name && n.name === radios[0].name && !n.form && n.labels?.length === 1 && groups[0].contains(n.labels[0]) &&
+            options.some(option => option.names.includes(n.getAttribute("aria-label") || ""))) && new Set(radios.map(n => n.getAttribute("aria-label"))).size === 4 && radios.filter(n => n.checked).length === 1 &&
+            options.every(option => radios.filter(n => option.names.includes(n.getAttribute("aria-label") || "")).length === 1);
+        if (!exact)
+            return waiting("plugin-permission-options-unverified");
+        // Provider radio selection may apply immediately and can materially
+        // reduce approval prompts. Until its own final confirmation semantics
+        // are verified, expose the exact current options but do not dispatch.
+        const rows = [{ node: null, action: "plugin-permissions-back", item: { id: "plugin-permissions-back", label: "Back to connected app", kind: "submenu" } }, ...options.map((option, i) => ({ node: null, action: "unavailable", item: { id: `plugin-permission:${i}`, label: option.label, selected: radios.find(n => option.names.includes(n.getAttribute("aria-label") || "")).checked, disabled: true, kind: "choice" } }))];
+        const fingerprint = JSON.stringify([state.document, route, target.label, rows.map(r => r.item)]);
+        const view = { route, document: state.document, category: "Plugins", title: target.label + " · Permissions", fingerprint, items: rows.map(r => r.item), popup: false, partial: true, popupPage: null, popupDiagnostic: "plugin-permission-readonly", pluginPermissionsOpen: true, navigation: [] };
+        if (input.operation === "read") {
+            state.last = { fingerprint, rows, mode: input.mode, route, category: "Plugins" };
+            return { status: "ready", view };
+        }
+        if (input.operation !== "choose" || input.id !== "plugin-permissions-back" || !state.last || state.last.fingerprint !== input.fingerprint || state.last.route !== route || fingerprint !== input.fingerprint)
+            return refuse("plugin-permission-selection-stale");
+        delete state.last;
+        location.assign(target.route);
+        return { status: "dispatched", action: "plugin-permissions-back", destination: target.route };
+    }
     if (/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(route)) {
         // A deep app settings page is never a generic settings route. It is
         // readable only following the exact previously offered native row.
@@ -241,6 +283,19 @@ function pageSettings(input) {
             else
                 counts.ambiguous++;
         }
+        const permissionNames = ["İzin", "Permission"], permissionDetails = ["ChatGPT'nin bu eklentiyi kullanırken ne zaman izin istemesi gerektiğini seç", "Choose when ChatGPT should ask for permission when using this plugin"];
+        const permissionValues = ["Her zaman sor", "Salt okunurlara izin ver", "Salt okunur araçlara izin ver", "Düşük riskli araçlara izin ver", "Tümüne izin ver", "Tüm araçlara izin ver", "Always ask", "Allow read-only tools", "Allow low-risk tools", "Allow all", "Allow all tools"];
+        const permissionRows = shown(detail, "button").filter(n => {
+            if (!(n instanceof HTMLButtonElement) || n.type !== "button" || n.form || !localAction(n) || n.disabled || n.getAttribute("aria-disabled") === "true" || n.hasAttribute("data-disabled") || n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby") || n.hasAttribute("title") || n.children.length !== 2)
+                return false;
+            const left = n.children[0], right = n.children[1], copy = left?.children[1], value = right?.children[0];
+            return left instanceof HTMLDivElement && right instanceof HTMLDivElement && left.children.length === 2 && right.children.length === 2 && copy instanceof HTMLDivElement && copy.children.length === 2 &&
+                permissionNames.includes(display(copy.children[0])) && permissionDetails.includes(display(copy.children[1])) && value instanceof HTMLSpanElement && visible(value) && permissionValues.includes(display(value));
+        });
+        if (permissionRows.length === 1) {
+            const permission = permissionRows[0];
+            rows.push({ node: permission, action: "plugin-permissions", item: { id: "plugin-permissions", label: "Permissions", detail: display(permission.children[1].children[0]), kind: "submenu" } });
+        }
         const disconnect = shown(header, 'button').filter(n => n instanceof HTMLButtonElement && n.type === "button" && ["Disconnect", "Bağlantıyı kes"].includes(display(n)) && (!n.hasAttribute("aria-label") || ["Disconnect", "Bağlantıyı kes"].includes(n.getAttribute("aria-label") || "")));
         if (disconnect.length === 1)
             rows.push({ node: null, action: "unavailable", item: { id: "plugin-disconnect", label: "Disconnect", disabled: true, kind: "dialog" } });
@@ -290,7 +345,17 @@ function pageSettings(input) {
             state.last = { fingerprint, rows, mode: input.mode, route, category: "Plugins" };
             return { status: "ready", view };
         }
-        if (input.operation !== "choose" || input.id !== "plugin-back" || !state.last || state.last.fingerprint !== input.fingerprint || state.last.route !== route || fingerprint !== input.fingerprint)
+        if (input.operation !== "choose" || !state.last || state.last.fingerprint !== input.fingerprint || state.last.route !== route || fingerprint !== input.fingerprint)
+            return refuse("plugin-detail-menu-stale");
+        if (input.id === "plugin-permissions") {
+            const prior = state.last.rows.find(row => row.item.id === input.id), button = permissionRows[0];
+            if (!target.permissionOpen || permissionRows.length !== 1 || prior?.action !== "plugin-permissions" || prior.node !== button)
+                return refuse("plugin-permission-target-changed");
+            delete state.last;
+            button.click();
+            return { status: "dispatched", action: "plugin-permissions", destination: target.route + "/permissions" };
+        }
+        if (input.id !== "plugin-back")
             return refuse("plugin-detail-menu-stale");
         delete state.last;
         location.assign(target.catalogRoute);
@@ -3611,7 +3676,7 @@ function pageSettings(input) {
 }
 function canonicalSettingsRoute(value) { try {
     const u = new URL(value);
-    return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+    return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
 }
 catch {
     return null;
@@ -3815,6 +3880,35 @@ export function createAssistantAccountSettings(contents, petContext) {
                     return present(next, "section");
                 detailTarget = null;
                 return uncertain(`settings-plugin-detail-navigation:${machineReason}`);
+            }
+            if (view.pluginDetailOpen && id === "plugin-permissions") {
+                if (!detailTarget || detailTarget.route !== view.route || detailTarget.permissionOpen)
+                    return refuse("plugin-permission-owner-unverified");
+                const expected = detailTarget.route + "/permissions";
+                detailTarget.permissionOpen = true;
+                const dispatched = await call({ operation: "choose", mode, route: view.route, document: view.document, fingerprint: view.fingerprint, id });
+                if (dispatched && dispatched.status !== "dispatched") {
+                    delete detailTarget.permissionOpen;
+                    return refuse("plugin-permission-dispatch-unconfirmed");
+                }
+                if (dispatched?.status === "dispatched" && (dispatched.action !== "plugin-permissions" || dispatched.destination !== expected))
+                    return uncertain("plugin-permission-receipt-mismatch");
+                const next = await readSettledSection(v => v.route === expected && v.pluginPermissionsOpen === true, 4600);
+                return next ? present(next, "section") : uncertain("plugin-permission-navigation-unconfirmed");
+            }
+            if (view.pluginPermissionsOpen && id === "plugin-permissions-back") {
+                if (!detailTarget?.permissionOpen || detailTarget.route + "/permissions" !== view.route)
+                    return refuse("plugin-permission-owner-unverified");
+                const expected = detailTarget.route;
+                const dispatched = await call({ operation: "choose", mode, route: view.route, document: view.document, fingerprint: view.fingerprint, id });
+                if (dispatched && dispatched.status !== "dispatched")
+                    return refuse("plugin-permission-back-unconfirmed");
+                if (dispatched?.status === "dispatched" && (dispatched.action !== "plugin-permissions-back" || dispatched.destination !== expected))
+                    return uncertain("plugin-permission-back-mismatch");
+                const next = await readSettledSection(v => v.route === expected && v.pluginDetailOpen === true, 4600);
+                if (next)
+                    delete detailTarget.permissionOpen;
+                return next ? present(next, "section") : uncertain("plugin-permission-back-unconfirmed");
             }
             if (view.pluginDetailOpen && id === "plugin-back") {
                 if (!detailTarget || detailTarget.route !== view.route)
@@ -4477,5 +4571,5 @@ export function createAssistantAccountSettings(contents, petContext) {
             busy = false;
         }
     }
-    return { act, actText, actPrivacy, actArchive, actShortcut, actPluginTool, allowsInstructionRoute(value) { return !disposed && instructionQueryLease && value === "https://chatgpt.com/settings/personalization?instructions=chatgpt"; }, allowsPluginRoute(value) { return !disposed && detailTarget !== null && canonicalSettingsRoute(value) === detailTarget.route; }, dispose() { disposed = true; instructionQueryLease = false; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; shortcutEditor = null; pluginToolGrant = null; detailTarget = null; petTransport?.dispose(); } };
+    return { act, actText, actPrivacy, actArchive, actShortcut, actPluginTool, allowsInstructionRoute(value) { return !disposed && instructionQueryLease && value === "https://chatgpt.com/settings/personalization?instructions=chatgpt"; }, allowsPluginRoute(value) { return !disposed && detailTarget !== null && (canonicalSettingsRoute(value) === detailTarget.route || detailTarget.permissionOpen === true && canonicalSettingsRoute(value) === detailTarget.route + "/permissions"); }, dispose() { disposed = true; instructionQueryLease = false; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; shortcutEditor = null; pluginToolGrant = null; detailTarget = null; petTransport?.dispose(); } };
 }

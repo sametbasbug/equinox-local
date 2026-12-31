@@ -39,10 +39,10 @@ type PrivacyOperation="prepare"|"confirm"|"cancel";
 type TextOperation="open"|"save"|"cancel";
 type Operation = "open"|"select"|"close";
 type ArchiveRowEvidence={node:HTMLElement;button:HTMLElement;deleteButton:HTMLElement;title:string;group?:string;link?:HTMLAnchorElement;destination?:string;hrefIdentity?:string;mutable:boolean};
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"privacy-prepare"|"archive-prepare"|"pet-select"|"plugin-detail"|"plugin-back"|"plugin-tool-prepare"|"shortcut-open"|"pet-upload-open"|"pet-file-pick"|"pet-upload-cancel"|"pet-upload-submit"|"voice-open"|"voice-select"|"voice-done"|"voice-cancel";value?:string;archive?:ArchiveRowEvidence;destination?:string;petRadio?:HTMLInputElement;petGroup?:HTMLFieldSetElement;voiceRadio?:HTMLInputElement;voiceLabel?:HTMLLabelElement;voiceSpan?:HTMLElement;voiceGroup?:HTMLElement};
-type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupScroll?:number;popupDiagnostic:string;instructionView?:true;pluginEntries?:Array<{id:string;label:string;destination:string}>;pluginDetailOpen?:true;archiveRestorable?:string[];navigation:Array<{id:string;label:string;category:string;destination?:string}>};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"privacy-prepare"|"archive-prepare"|"pet-select"|"plugin-detail"|"plugin-back"|"plugin-tool-prepare"|"plugin-permissions"|"plugin-permissions-back"|"shortcut-open"|"pet-upload-open"|"pet-file-pick"|"pet-upload-cancel"|"pet-upload-submit"|"voice-open"|"voice-select"|"voice-done"|"voice-cancel";value?:string;archive?:ArchiveRowEvidence;destination?:string;petRadio?:HTMLInputElement;petGroup?:HTMLFieldSetElement;voiceRadio?:HTMLInputElement;voiceLabel?:HTMLLabelElement;voiceSpan?:HTMLElement;voiceGroup?:HTMLElement};
+type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupScroll?:number;popupDiagnostic:string;instructionView?:true;pluginEntries?:Array<{id:string;label:string;destination:string}>;pluginDetailOpen?:true;pluginPermissionsOpen?:true;archiveRestorable?:string[];navigation:Array<{id:string;label:string;category:string;destination?:string}>};
 type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"pet-file-admitted";lease:string}|{status:"pet-file-verified"}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"instruction-opened"}|{status:"instruction-fields";fields:InstructionEditorField[]}|{status:"instruction-saved"}|{status:"instruction-verified"}|{status:"instruction-cancelled"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"shortcut-opened"}|{status:"shortcut-editor";label:string;current?:string}|{status:"shortcut-applied"}|{status:"shortcut-verified"}|{status:"shortcut-cancelled"}|{status:"plugin-tool-prepared";app:string;tool:string;from:boolean;to:boolean}|{status:"plugin-tool-dispatched"}|{status:"plugin-tool-confirmed"}|{status:"refused"|"waiting";reason:string};
-type PluginDetailTarget={route:string;label:string;catalogRoute:string};
+type PluginDetailTarget={route:string;label:string;catalogRoute:string;permissionOpen?:true};
 type PageInput = {instructionQuery?:true;pluginDetail?:PluginDetailTarget;pluginTool?:string;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify"|"shortcut-open"|"shortcut-read"|"shortcut-apply"|"shortcut-verify"|"shortcut-cancel"|"shortcut-return"|"pet-file-check"|"pet-file-confirm"|"plugin-tool-prepare"|"plugin-tool-confirm"|"plugin-tool-cancel"|"plugin-tool-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string;shortcut?:string;chord?:KeyboardChord;petPicker?:boolean;petLease?:string;petFile?:PetSpriteFile};
 
 // The renderer can choose only an opaque item from a previously observed
@@ -53,7 +53,7 @@ type PageInput = {instructionQuery?:true;pluginDetail?:PluginDetailTarget;plugin
 function pageSettings(input:PageInput):PageResult {
   const refuse=(reason="page-unrecognized"):PageResult=>({status:"refused",reason});
   const waiting=(reason="page-hydrating"):PageResult=>({status:"waiting",reason});
-  const route=(()=>{try{const u=new URL(location.href);if(input.instructionQuery&&input.operation.startsWith("instruction-")&&u.href==="https://chatgpt.com/settings/personalization?instructions=chatgpt")return "https://chatgpt.com/settings/personalization";return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}})();
+  const route=(()=>{try{const u=new URL(location.href);if(input.instructionQuery&&input.operation.startsWith("instruction-")&&u.href==="https://chatgpt.com/settings/personalization?instructions=chatgpt")return "https://chatgpt.com/settings/personalization";return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}})();
   if(!route)return refuse("route-unrecognized");
   if(Date.now()>=input.expiresAt)return refuse("operation-expired");
   if(input.route&&input.route!==route)return refuse("route-changed");
@@ -129,6 +129,38 @@ function pageSettings(input:PageInput):PageResult {
   const state=world.__equinoxNativeAccountSettings;
   if(input.document&&state.document!==input.document)return refuse("document-changed");
   const livePopups=()=>shown(document,'[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
+  if(/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}\/permissions$/u.test(route)){
+    // Explicitly opened from the exact active app detail. Merely landing on
+    // another permission route must not authorize its content or actions.
+    const target=input.pluginDetail;
+    if(!target?.permissionOpen||route!==target.route+"/permissions"||target.catalogRoute!=="https://chatgpt.com/settings/plugins-settings"||!bounded(target.label)||livePopups().length)return refuse("plugin-permission-owner-unverified");
+    const heads=shown(document,'main h1,main [role="heading"][aria-level="1"]');
+    const owned=heads.filter(n=>["İzinler","Permissions"].includes(display(n)));
+    if(owned.length!==1)return waiting("plugin-permission-heading-unverified");
+    const head=owned[0]!,main=head.closest("main,[role=main]");
+    if(!(main instanceof HTMLElement)||!visible(main))return refuse("plugin-permission-main-unverified");
+    const groups=shown(main,"fieldset");
+    const radios=groups.length===1?Array.from(groups[0]!.querySelectorAll<HTMLInputElement>('input[type="radio"]')):[];
+    const options=[
+      {label:"Always ask",names:["Her zaman sor","Always ask"]},
+      {label:"Allow read-only tools",names:["Salt okunur araçlara izin ver","Allow read-only tools"]},
+      {label:"Allow low-risk tools (Default)",names:["Düşük riskli araçlara izin ver (Varsayılan)","Allow low-risk tools (Default)"]},
+      {label:"Allow all tools (High risk)",names:["Tüm araçlara izin ver (Yüksek risk)","Allow all tools (High risk)"]},
+    ];
+    const exact=radios.length===4&&main.querySelectorAll('input[type="radio"]').length===4&&radios.every(n=>n.name&&n.name===radios[0]!.name&&!n.form&&n.labels?.length===1&&groups[0]!.contains(n.labels[0]!)&&
+      options.some(option=>option.names.includes(n.getAttribute("aria-label")||"")))&&new Set(radios.map(n=>n.getAttribute("aria-label"))).size===4&&radios.filter(n=>n.checked).length===1&&
+      options.every(option=>radios.filter(n=>option.names.includes(n.getAttribute("aria-label")||"")).length===1);
+    if(!exact)return waiting("plugin-permission-options-unverified");
+    // Provider radio selection may apply immediately and can materially
+    // reduce approval prompts. Until its own final confirmation semantics
+    // are verified, expose the exact current options but do not dispatch.
+    const rows:PageRow[]=[{node:null,action:"plugin-permissions-back",item:{id:"plugin-permissions-back",label:"Back to connected app",kind:"submenu"}},...options.map((option,i):PageRow=>({node:null,action:"unavailable",item:{id:`plugin-permission:${i}`,label:option.label,selected:radios.find(n=>option.names.includes(n.getAttribute("aria-label")||""))!.checked,disabled:true,kind:"choice"}}))];
+    const fingerprint=JSON.stringify([state.document,route,target.label,rows.map(r=>r.item)]);
+    const view:PageRead={route,document:state.document,category:"Plugins",title:target.label+" · Permissions",fingerprint,items:rows.map(r=>r.item),popup:false,partial:true,popupPage:null,popupDiagnostic:"plugin-permission-readonly",pluginPermissionsOpen:true,navigation:[]};
+    if(input.operation==="read"){state.last={fingerprint,rows,mode:input.mode,route,category:"Plugins"};return{status:"ready",view};}
+    if(input.operation!=="choose"||input.id!=="plugin-permissions-back"||!state.last||state.last.fingerprint!==input.fingerprint||state.last.route!==route||fingerprint!==input.fingerprint)return refuse("plugin-permission-selection-stale");
+    delete state.last;location.assign(target.route);return{status:"dispatched",action:"plugin-permissions-back",destination:target.route};
+  }
   if(/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(route)){
     // A deep app settings page is never a generic settings route. It is
     // readable only following the exact previously offered native row.
@@ -208,6 +240,18 @@ function pageSettings(input:PageInput):PageResult {
         }
       }else counts.ambiguous++;
     }
+    const permissionNames=["İzin","Permission"],permissionDetails=["ChatGPT'nin bu eklentiyi kullanırken ne zaman izin istemesi gerektiğini seç","Choose when ChatGPT should ask for permission when using this plugin"];
+    const permissionValues=["Her zaman sor","Salt okunurlara izin ver","Salt okunur araçlara izin ver","Düşük riskli araçlara izin ver","Tümüne izin ver","Tüm araçlara izin ver","Always ask","Allow read-only tools","Allow low-risk tools","Allow all","Allow all tools"];
+    const permissionRows=shown(detail,"button").filter(n=>{
+      if(!(n instanceof HTMLButtonElement)||n.type!=="button"||n.form||!localAction(n)||n.disabled||n.getAttribute("aria-disabled")==="true"||n.hasAttribute("data-disabled")||n.hasAttribute("aria-label")||n.hasAttribute("aria-labelledby")||n.hasAttribute("title")||n.children.length!==2)return false;
+      const left=n.children[0],right=n.children[1],copy=left?.children[1],value=right?.children[0];
+      return left instanceof HTMLDivElement&&right instanceof HTMLDivElement&&left.children.length===2&&right.children.length===2&&copy instanceof HTMLDivElement&&copy.children.length===2&&
+        permissionNames.includes(display(copy.children[0]!))&&permissionDetails.includes(display(copy.children[1]!))&&value instanceof HTMLSpanElement&&visible(value)&&permissionValues.includes(display(value));
+    });
+    if(permissionRows.length===1){
+      const permission=permissionRows[0] as HTMLButtonElement;
+      rows.push({node:permission,action:"plugin-permissions",item:{id:"plugin-permissions",label:"Permissions",detail:display(permission.children[1]!.children[0]!),kind:"submenu"}});
+    }
     const disconnect=shown(header,'button').filter(n=>n instanceof HTMLButtonElement&&n.type==="button"&&["Disconnect","Bağlantıyı kes"].includes(display(n))&&(!n.hasAttribute("aria-label")||["Disconnect","Bağlantıyı kes"].includes(n.getAttribute("aria-label")||"")));
     if(disconnect.length===1)rows.push({node:null,action:"unavailable",item:{id:"plugin-disconnect",label:"Disconnect",disabled:true,kind:"dialog"}});
     const details=shown(header,'button').filter(n=>["Ayrıntıları görüntüle","View details"].includes(display(n)));
@@ -241,7 +285,13 @@ function pageSettings(input:PageInput):PageResult {
       item.node.click();return{status:"plugin-tool-dispatched"};
     }
     if(input.operation==="read"){state.last={fingerprint,rows,mode:input.mode,route,category:"Plugins"};return{status:"ready",view};}
-    if(input.operation!=="choose"||input.id!=="plugin-back"||!state.last||state.last.fingerprint!==input.fingerprint||state.last.route!==route||fingerprint!==input.fingerprint)return refuse("plugin-detail-menu-stale");
+    if(input.operation!=="choose"||!state.last||state.last.fingerprint!==input.fingerprint||state.last.route!==route||fingerprint!==input.fingerprint)return refuse("plugin-detail-menu-stale");
+    if(input.id==="plugin-permissions"){
+      const prior=state.last.rows.find(row=>row.item.id===input.id),button=permissionRows[0];
+      if(!target.permissionOpen||permissionRows.length!==1||prior?.action!=="plugin-permissions"||prior.node!==button)return refuse("plugin-permission-target-changed");
+      delete state.last;(button as HTMLButtonElement).click();return{status:"dispatched",action:"plugin-permissions",destination:target.route+"/permissions"};
+    }
+    if(input.id!=="plugin-back")return refuse("plugin-detail-menu-stale");
     delete state.last;location.assign(target.catalogRoute);return{status:"dispatched",action:"plugin-back",destination:target.catalogRoute};
   }
   // Both observed provider dialogs use one ordinary, action-less React
@@ -2547,7 +2597,7 @@ function pageSettings(input:PageInput):PageResult {
   return refuse();
 }
 
-function canonicalSettingsRoute(value:string):string|null {try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}}
+function canonicalSettingsRoute(value:string):string|null {try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}}
 const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
 export function createAssistantAccountSettings(contents:WebContents,petContext?:PetUploadContext) {
@@ -2651,6 +2701,26 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
         const next=await readSettledSection(v=>v.pluginDetailOpen===true&&v.route===pluginEntry.destination&&v.title===pluginEntry.label,4600);
         if(next)return present(next,"section");
         detailTarget=null;return uncertain(`settings-plugin-detail-navigation:${machineReason}`);
+      }
+      if(view.pluginDetailOpen&&id==="plugin-permissions"){
+        if(!detailTarget||detailTarget.route!==view.route||detailTarget.permissionOpen)return refuse("plugin-permission-owner-unverified");
+        const expected=detailTarget.route+"/permissions";
+        detailTarget.permissionOpen=true;
+        const dispatched=await call({operation:"choose",mode,route:view.route,document:view.document,fingerprint:view.fingerprint,id});
+        if(dispatched&&dispatched.status!=="dispatched"){delete detailTarget.permissionOpen;return refuse("plugin-permission-dispatch-unconfirmed");}
+        if(dispatched?.status==="dispatched"&&(dispatched.action!=="plugin-permissions"||dispatched.destination!==expected))return uncertain("plugin-permission-receipt-mismatch");
+        const next=await readSettledSection(v=>v.route===expected&&v.pluginPermissionsOpen===true,4600);
+        return next?present(next,"section"):uncertain("plugin-permission-navigation-unconfirmed");
+      }
+      if(view.pluginPermissionsOpen&&id==="plugin-permissions-back"){
+        if(!detailTarget?.permissionOpen||detailTarget.route+"/permissions"!==view.route)return refuse("plugin-permission-owner-unverified");
+        const expected=detailTarget.route;
+        const dispatched=await call({operation:"choose",mode,route:view.route,document:view.document,fingerprint:view.fingerprint,id});
+        if(dispatched&&dispatched.status!=="dispatched")return refuse("plugin-permission-back-unconfirmed");
+        if(dispatched?.status==="dispatched"&&(dispatched.action!=="plugin-permissions-back"||dispatched.destination!==expected))return uncertain("plugin-permission-back-mismatch");
+        const next=await readSettledSection(v=>v.route===expected&&v.pluginDetailOpen===true,4600);
+        if(next)delete detailTarget.permissionOpen;
+        return next?present(next,"section"):uncertain("plugin-permission-back-unconfirmed");
       }
       if(view.pluginDetailOpen&&id==="plugin-back"){
         if(!detailTarget||detailTarget.route!==view.route)return refuse("plugin-detail-owner-unverified");
@@ -3087,5 +3157,5 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
       return uncertain("plugin-tool-value-unconfirmed");
     }finally{busy=false;}
   }
-  return{act,actText,actPrivacy,actArchive,actShortcut,actPluginTool,allowsInstructionRoute(value:string){return !disposed&&instructionQueryLease&&value==="https://chatgpt.com/settings/personalization?instructions=chatgpt";},allowsPluginRoute(value:string){return !disposed&&detailTarget!==null&&canonicalSettingsRoute(value)===detailTarget.route;},dispose(){disposed=true;instructionQueryLease=false;current=null;textEditor=null;privacyGrant=null;archiveGrant=null;shortcutEditor=null;pluginToolGrant=null;detailTarget=null;petTransport?.dispose();}};
+  return{act,actText,actPrivacy,actArchive,actShortcut,actPluginTool,allowsInstructionRoute(value:string){return !disposed&&instructionQueryLease&&value==="https://chatgpt.com/settings/personalization?instructions=chatgpt";},allowsPluginRoute(value:string){return !disposed&&detailTarget!==null&&(canonicalSettingsRoute(value)===detailTarget.route||detailTarget.permissionOpen===true&&canonicalSettingsRoute(value)===detailTarget.route+"/permissions");},dispose(){disposed=true;instructionQueryLease=false;current=null;textEditor=null;privacyGrant=null;archiveGrant=null;shortcutEditor=null;pluginToolGrant=null;detailTarget=null;petTransport?.dispose();}};
 }

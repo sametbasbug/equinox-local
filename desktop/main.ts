@@ -114,7 +114,7 @@ function accountSettingTargets(settings:AccountSettingsView,receipt:AssistantNat
     settings.pluginToolTarget={token:receipt.menu.token,app:receipt.menu.title,rows:tools.map(item=>({id:item.id,tool:item.label,from:item.selected!}))};
 }
 function accountSettingsRoute(value:string){
-  try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80}|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname);}catch{return false;}
+  try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80}|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname);}catch{return false;}
 }
 function closeAccountSettingsView(cause:AccountSettingsCloseCause="explicit"){
   const current=accountSettingsView;accountSettingsView=null;
