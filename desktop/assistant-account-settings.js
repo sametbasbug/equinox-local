@@ -723,11 +723,11 @@ function pageSettings(input) {
                                     const descriptions = shown(link, 'div.text-xs.leading-4.text-secondary').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
                                     if (!candidates.length)
                                         return { status: "absent" };
-                                    if (candidates.length !== 1 || descriptions.length !== 1 || candidates[0].contains(descriptions[0]) || descriptions[0].contains(candidates[0]))
+                                    if (candidates.length !== 1 || descriptions.length !== 1 || candidates[0].parentElement !== descriptions[0].parentElement || candidates[0].contains(descriptions[0]) || descriptions[0].contains(candidates[0]))
                                         return { status: "conflict" };
                                     const node = candidates[0], description = descriptions[0], name = appName(display(node)), parts = renderedParts(node, row);
                                     const detail = renderedParts(description, row), all = renderedParts(link, row);
-                                    if (!name || !parts || parts.length !== 1 || parts[0] !== name || !detail || !all || all.filter(x => x === name).length !== 1 || all.some(p => p && p !== name && !detail.includes(p)))
+                                    if (!name || !parts || parts.length !== 1 || parts[0] !== name || !detail || !detail.some(Boolean) || !all || all.filter(x => x === name).length !== 1 || all.some(p => p && p !== name && !detail.includes(p)))
                                         return { status: "conflict" };
                                     for (const attr of ["aria-label", "title"]) {
                                         const actual = link.getAttribute(attr);
