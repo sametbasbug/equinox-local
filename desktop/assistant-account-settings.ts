@@ -569,17 +569,20 @@ function pageSettings(input:PageInput):PageResult {
     if(languageField(field)){
       // When rendered language labels have directional wrappers, recover
       // the actual text, not a guessed language catalog or hidden value.
-      const fallback=!normalize(rawVisible)?renderedLanguageEvidence(node):null;
-      const actual=languageName(rawVisible)||fallback?.name||"";
-      const rejectedLanguage=()=>({...rejected(),...(fallback?{rendered:fallback.stats}:{})});
-      if(!actual)return rejectedLanguage();
+      // Even ordinary innerText may describe a clipped offscreen option.
+      // Require actual positive rendered text evidence at admission and
+      // again after focus; scroll discovery alone supplies no click right.
+      const fallback=renderedLanguageEvidence(node),ordinary=languageName(rawVisible);
+      const actual=fallback.name;
+      const rejectedLanguage=()=>({...rejected(),rendered:fallback.stats});
+      if(!actual||normalize(rawVisible)&&ordinary!==actual)return rejectedLanguage();
       if(rawAria){
         const accessible=languageName(rawAria);
         if(!accessible||accessible!==actual)return rejectedLanguage();
       }
       if(explicitLinked!==null&&languageName(linkedLabel)!==actual)return rejectedLanguage();
       const title=node.getAttribute("title");if(title!==null&&languageName(title)!==actual)return rejectedLanguage();
-      return{name:actual,...(fallback?{rendered:fallback.stats}:{})};
+      return{name:actual,rendered:fallback.stats};
     }
     if(category==="Personalization"){
       const base=/^(?:Base style and tone|Style and tone)$/iu.test(field);
