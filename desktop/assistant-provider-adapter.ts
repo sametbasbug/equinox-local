@@ -39,7 +39,7 @@ export type AssistantNativeMenuKind=FeatureKind|"account";
 export type AssistantNativeMenuItem={id:string;label:string;detail?:string;selected?:boolean;disabled?:boolean;kind?:"choice"|"submenu"|"dialog"};
 export type AssistantNativeMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;title:string;items:AssistantNativeMenuItem[]}};
 type NativeMenuProbe={status:"open"|"closed"|"refused"|"dispatched"|"waiting"|"reveal";fingerprint?:string;items?:AssistantNativeMenuItem[];current?:number;target?:number;toolSelected?:boolean};
-type NativeMenuInput={kind:AssistantNativeMenuKind;session:string;operation:"trigger"|"read"|"reveal"|"select"|"close";expected?:string;id?:string};
+type NativeMenuInput={kind:AssistantNativeMenuKind;session:string;operation:"trigger"|"read"|"status"|"reveal"|"select"|"close";expected?:string;id?:string};
 type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number};
 type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;toolIntent?:string;activeModes?:string[];last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput };
@@ -679,7 +679,16 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const sidebar=document.querySelector("#app-shell-sidebar");
       if(editors.length!==1||outsideEditor(form,editors[0]!)||!sidebar||stopButtons(form)?.length!==0)return result({status:"refused"});
       const owner=transcriptOwner(originRoute);
-      if(owner.scope&&(currentPairApproval(owner.scope)||outerLayoutApproval(owner.scope,form,sidebar)))return result({status:"refused"});
+      if(owner.scope){
+        if(currentPairApproval(owner.scope)||outerLayoutApproval(owner.scope,form,sidebar))return result({status:"refused"});
+      }else{
+        // An old unsupported transcript can still have an active genuine
+        // approval. Do not use failure to identify its owner as permission
+        // to manipulate model/tool controls.
+        const potential=boundedShown(document,'button,[data-testid*="approval"],iframe',4096);
+        if(!potential||potential.some(node=>node.tagName==="IFRAME"||node.matches('[data-testid*="approval"]')||
+          /^(?:Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir)$/iu.test(label(node))))return result({status:"refused"});
+      }
       const candidates=request.kind==="model"||request.kind==="effort"?
         shown(form,'button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]'):
         request.kind==="files"?shown(form,'button').filter(node=>node.getAttribute("type")!=="submit"&&(
@@ -704,6 +713,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         return result({status:"closed",...(current.toolIntent?{toolSelected:modeInComposer(current.toolIntent)}:{})});
       return result({status:"waiting"});
     }
+    if(request.operation==="status")return result({status:"open"});
     const panelCandidates=all(popup,pickerSelector).filter(node=>active(node)&&visible(node));
     const panel=panelCandidates.length===1?panelCandidates[0]!:popup;
     const eligible=(node:Element)=>active(node)&&visible(node)&&popup.contains(node);
@@ -1478,7 +1488,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const generation=runnerGeneration;
     // Never install a replacement world to perform an already admitted
     // mutation. A missing old document/runner is an uncertain/refused action.
-    const nativeMutation=Boolean(input.nativeMenu&&input.nativeMenu.operation!=="read");
+    const nativeMutation=Boolean(input.nativeMenu&&["trigger","reveal","select","close"].includes(input.nativeMenu.operation));
     if((input.action||nativeMutation)&&!installed)return null;
     if(!await ensureRunner(deadline)||!stableDocument()||Date.now()>=deadline||generation!==runnerGeneration)return null;
     const invoke="(()=>{const runner=globalThis["+JSON.stringify(runnerKey)+"],owner="+JSON.stringify(owner)+
@@ -1538,6 +1548,14 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     return value;
   }
   async function snapshot(options:{readinessOnly?:boolean}={}):Promise<AssistantProviderSnapshot>{
+    if(nativeSession&&!busy&&stableDocument()){
+      // Never silently dismiss a menu while polling. A positive closed
+      // observation only releases stale admission after user/provider close.
+      const session=nativeSession;
+      const state=await evaluate({nonce:randomUUID(),expectedRoute:session.route,expiresAt:Date.now()+800,
+        nativeMenu:{kind:session.kind,session:session.id,operation:"status"}});
+      if(nativeSession===session&&epoch===session.epoch&&!busy&&state?.nativeMenu?.status==="closed")nativeSession=null;
+    }
     if(nativeSession)return {...unavailable("loading","native-menu-open"),route:nativeSession.route};
     if(options.readinessOnly){
       projectionRevision++;admitted=null;cached=null;capture=null;
@@ -1632,7 +1650,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return refused("native-menu-unavailable");
     const start=epoch;
     const compatible=()=>stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===route;
-    if(nativeSession&&(nativeSession.kind!==kind||nativeSession.route!==route||nativeSession.epoch!==start))return refused("native-menu-active");
+    if(nativeSession&&(nativeSession.route!==route||nativeSession.epoch!==start||operation!=="open"&&nativeSession.kind!==kind))return refused("native-menu-active");
     if(operation!=="open"&&(!nativeSession||!token||nativeSession.token!==token))return refused("native-menu-stale");
     if(operation==="select"&&(!id||!nativeSession?.items?.some(item=>item.id===id&&!item.disabled&&item.kind==="choice")))return refused("native-menu-choice");
     const prior=nativeSession;
@@ -1674,6 +1692,13 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       if(!await ensureRunner(Math.min(deadline,Date.now()+WAIT_MS))||!compatible())return refused("provider-changed");
       if(operation==="open"){
         let session=prior;
+        // Explicitly opening another app menu normally closes the old one.
+        // Close only the previously owned exact provider popup; if an
+        // unknown modal took over, refuse without touching it.
+        if(session&&session.kind!==kind){
+          if(!await close(session))return uncertain("native-menu-active");
+          session=null;
+        }
         if(session){
           // A previously unknown result is resolved only by fresh observation,
           // never by retrying its click. Opening again is an explicit new intent.
