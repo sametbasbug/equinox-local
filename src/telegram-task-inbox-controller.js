@@ -22,6 +22,7 @@ const CONTROL_CARD_TTL_MS = 30 * 60 * 1000;
 const CHAT_PICKER_TTL_MS = 30 * 60 * 1000;
 const CONTROL_CONFIRM_TTL_MS = 30 * 1000;
 const DEFAULT_POLL_MS = 2_500;
+const TELEGRAM_LONG_POLL_SECONDS = 20;
 const MAX_BACKOFF_MS = 30_000;
 const CALLBACK_RE = /^eqx:([abcdfxpurentq]):([a-z0-9-]{6,40})$/u;
 // The existing paired-human, route and message-ID checks remain authoritative.
@@ -553,6 +554,11 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
     let timer = null;
     let operationTail = Promise.resolve();
     let backoffMs = pollMs;
+    let inboundTimer = null;
+    let inboundFlight = null;
+    let inboundAbort = null;
+    let inboundPaused = false;
+    let inboundBackoffMs = pollMs;
     // Polls, explicit syncs and lifecycle operations all share one state writer.
     const serialize = (operation) => {
         const result = operationTail.then(operation);
@@ -1694,19 +1700,106 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
         const status = await getTelegramStatus();
         if (!status?.ready)
             return { configured: false };
+        if (status.pairing?.active)
+            return { configured: true, pairing: true };
         const remoteControlEnabled = status.remoteControl?.enabled !== false;
         if (!remoteControlEnabled) {
-            await pollInbound();
             const discarded = await discardPending();
             return { configured: true, remoteControlEnabled: false, discarded };
         }
         const typing = await maybeSendTyping();
         const bridgeBefore = await processChatBridgeResponse();
-        await pollInbound();
         const processed = await processPending();
         const bridgeAfter = await processChatBridgeResponse();
         const synced = await syncTasks(true);
         return { configured: true, remoteControlEnabled: true, typing, ...processed, bridgeBefore: bridgeBefore.status, bridgeAfter: bridgeAfter.status, changed: synced.changed };
+    };
+    // Hold at most one long-running request outside the state-writer queue.
+    // Keep outgoing typing, task cards, and chat responses on their own cadence.
+    // Only the durable commit and subsequent command processing are serialized.
+    const scheduleInbound = (delayMs) => {
+        if (stopped || inboundPaused || inboundTimer || inboundFlight)
+            return;
+        inboundTimer = setTimeoutImpl(() => {
+            inboundTimer = null;
+            if (stopped || inboundPaused || inboundFlight)
+                return;
+            const owner = new AbortController();
+            inboundAbort = owner;
+            let nextDelay = pollMs;
+            const started = performance.now();
+            const run = async () => {
+                try {
+                    const status = await getTelegramStatus();
+                    owner.signal.throwIfAborted();
+                    // Pairing is its own explicit consumer of getUpdates.
+                    if (!status?.ready || status.pairing?.active)
+                        return;
+                    const result = await pollInbound({
+                        waitSeconds: TELEGRAM_LONG_POLL_SECONDS, signal: owner.signal,
+                        commit: (operation) => serialize(operation),
+                    });
+                    owner.signal.throwIfAborted();
+                    inboundBackoffMs = pollMs;
+                    nextDelay = result?.received > 0 ? 0 : Math.max(250, pollMs - (performance.now() - started));
+                    if (result?.received > 0)
+                        await serialize(async () => {
+                            if (stopped || inboundPaused || owner.signal.aborted)
+                                return;
+                            const current = await getTelegramStatus();
+                            if (!current?.ready || current.pairing?.active)
+                                return;
+                            if (current.remoteControl?.enabled === false)
+                                await discardPending();
+                            else
+                                await processPending();
+                        });
+                }
+                catch (error) {
+                    if (owner.signal.aborted)
+                        return;
+                    emit({ component: "telegram-task-inbox", type: "telegram.inbound_poll_failed", severity: "warn", status: "failed", message: "Telegram inbound long poll failed.", details: { error: errorMessage(error).slice(0, 240) } });
+                    const retryAfterMs = error?.retryAfterMs ?? 0;
+                    inboundBackoffMs = Math.max(retryAfterMs, Math.min(MAX_BACKOFF_MS, Math.max(pollMs, inboundBackoffMs * 2)));
+                    nextDelay = inboundBackoffMs;
+                }
+            };
+            inboundFlight = run().finally(() => {
+                if (inboundAbort === owner)
+                    inboundAbort = null;
+                inboundFlight = null;
+                scheduleInbound(nextDelay);
+            });
+        }, delayMs);
+        inboundTimer?.unref?.();
+    };
+    const stopInbound = async () => {
+        if (inboundTimer)
+            clearTimeoutImpl(inboundTimer);
+        inboundTimer = null;
+        inboundAbort?.abort();
+        // A valid response may already be queued in the writer; wait outside
+        // serialize so it can settle, never start a second getUpdates consumer.
+        await inboundFlight;
+    };
+    const withConnectionChange = async (operation, resetOptions) => {
+        inboundPaused = true;
+        try {
+            await stopInbound();
+            return await serialize(async () => {
+                if (resetOptions?.before)
+                    await reset({ persistState: resetOptions.persistState ?? false });
+                const result = await operation();
+                if (resetOptions && !resetOptions.before)
+                    await reset({ persistState: resetOptions.persistState ?? false });
+                return result;
+            });
+        }
+        finally {
+            inboundPaused = false;
+            inboundBackoffMs = pollMs;
+            scheduleInbound(0);
+        }
     };
     const schedule = (delayMs) => {
         if (stopped || timer)
@@ -1736,6 +1829,7 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
         await initialize();
         stopped = false;
         schedule(0);
+        scheduleInbound(0);
         return snapshot();
     };
     const reset = async ({ persistState = false } = {}) => {
@@ -1770,18 +1864,21 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
         chatBridgeAttachmentStatus: state?.chatBridgeAttachment?.status ?? null,
         ambiguousActions: state?.actions?.filter((item) => item.status === "ambiguous").length ?? 0,
         backoffMs,
+        inboundBackoffMs,
     });
     return Object.freeze({
         initialize: () => serialize(initialize),
         start: () => serialize(start),
-        shutdown: () => {
+        shutdown: async () => {
             stopped = true;
             if (timer)
                 clearTimeoutImpl(timer);
             timer = null;
+            await stopInbound();
             return serialize(shutdown);
         },
-        reset: (options) => serialize(() => reset(options)),
+        withConnectionChange,
+        reset: (options) => withConnectionChange(async () => reset(options)),
         cycle: () => serialize(cycle),
         syncTasks: () => serialize(syncTasks),
         processPending: () => serialize(processPending),

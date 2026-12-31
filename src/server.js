@@ -3163,29 +3163,24 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
         }),
         updateTelegramRemoteControl: async ({ enabled }) => withMutationLocks(["telegram"], async () => (setTelegramRemoteControlEnabled({ enabled }))),
         updateTelegramDownloads: async ({ path: downloadPath }) => withMutationLocks(["telegram"], async () => (setTelegramDownloadLocation({ downloadPath }))),
-        configureTelegram: async (body) => withMutationLocks(["telegram"], async () => {
+        configureTelegram: async (body) => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(async () => {
             const telegram = await configureTelegramIntegration({
                 botToken: body?.botToken,
                 telegramUserId: body?.telegramUserId,
             });
-            await telegramTaskInboxController.reset({ persistState: true });
             await syncTelegramCommandMenuSafely("configure");
             return telegram;
-        }),
-        startTelegramPairing: async (body) => withMutationLocks(["telegram"], async () => (startTelegramPairing({ botToken: body?.botToken }))),
-        pollTelegramPairing: async () => pollTelegramPairing(),
-        confirmTelegramPairing: async () => withMutationLocks(["telegram"], async () => {
+        }, { persistState: true })),
+        startTelegramPairing: async (body) => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(() => (startTelegramPairing({ botToken: body?.botToken })))),
+        pollTelegramPairing: async () => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(() => pollTelegramPairing())),
+        confirmTelegramPairing: async () => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(async () => {
             const telegram = await confirmTelegramPairing();
-            await telegramTaskInboxController.reset({ persistState: true });
             await syncTelegramCommandMenuSafely("pairing_confirm");
             return telegram;
-        }),
-        cancelTelegramPairing: async () => withMutationLocks(["telegram"], async () => cancelTelegramPairing()),
+        }, { persistState: true })),
+        cancelTelegramPairing: async () => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(() => cancelTelegramPairing())),
         testTelegram: async () => withMutationLocks(["telegram"], async () => testTelegramIntegration()),
-        disconnectTelegram: async () => withMutationLocks(["telegram"], async () => {
-            await telegramTaskInboxController.reset({ persistState: false });
-            return disconnectTelegramIntegration();
-        }),
+        disconnectTelegram: async () => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(() => disconnectTelegramIntegration(), { persistState: false, before: true })),
         getHttpProfiles: async () => getAuthenticatedHttpProfiles(),
         getPlugins: pluginCatalog.status,
         connectBrain: async (vault, enableMemory) => withMutationLocks(["plugins"], () => pluginCatalog.connect(vault, enableMemory)),
