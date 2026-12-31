@@ -1462,7 +1462,12 @@ async function invokeAssistantTranscript(state:AssistantTranscriptState,operatio
     (operation==="close"||operation==="cancel-edit"||operation==="recover"&&!state.submitted))){
     forgetAssistantTranscriptAction();invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="refused"&&receipt.reason!=="transcript-selection-changed"&&!receipt.menu&&!receipt.editor&&operation==="menu"){
-    forgetAssistantTranscriptAction();assistantNativeNotice="Message actions are unavailable for this message.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
+    forgetAssistantTranscriptAction();
+    // Only fixed bounded gate identifiers can reach the user-visible
+    // diagnostic. Never include transcript text, ids, selectors or raw DOM.
+    const code=receipt.reason&&/^(?:transcript|prompt|assistant|message|provider|copy|edit|more)-[a-z0-9-]{1,100}$/u.test(receipt.reason)?receipt.reason:null;
+    assistantNativeNotice=code?localizeUiText("Message actions are unavailable for this message.")+" ("+code+")":"Message actions are unavailable for this message.";
+    invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="refused"&&receipt.reason!=="transcript-selection-changed"&&!receipt.menu&&!receipt.editor&&operation!=="recover"){
     if(operation==="submit-edit")state.submitted=false;
     state.notice="The message action was not accepted.";

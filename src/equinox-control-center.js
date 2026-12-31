@@ -1754,7 +1754,10 @@ async function invokeAssistantTranscript(state, operation) {
     }
     else if (receipt?.outcome === "refused" && receipt.reason !== "transcript-selection-changed" && !receipt.menu && !receipt.editor && operation === "menu") {
         forgetAssistantTranscriptAction();
-        assistantNativeNotice = "Message actions are unavailable for this message.";
+        // Only fixed bounded gate identifiers can reach the user-visible
+        // diagnostic. Never include transcript text, ids, selectors or raw DOM.
+        const code = receipt.reason && /^(?:transcript|prompt|assistant|message|provider|copy|edit|more)-[a-z0-9-]{1,100}$/u.test(receipt.reason) ? receipt.reason : null;
+        assistantNativeNotice = code ? localizeUiText("Message actions are unavailable for this message.") + " (" + code + ")" : "Message actions are unavailable for this message.";
         invalidateAssistantPresentation(true);
         syncEmbeddedChatLayout();
         return;

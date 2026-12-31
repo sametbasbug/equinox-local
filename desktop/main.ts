@@ -1379,11 +1379,22 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&request.tabId===id&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&view&&embeddedChat===view&&tab&&assistantTabs.get(id)===tab&&
     assistantBounds===null&&!view.isProviderPresented()&&!tab.sidebarActions?.isOpen()&&!tab.sidebarProjectReview&&restorableAssistantUrl(view.contents.getURL())===request.route);
-  if(!id||!tab||!view||tab.worker||tab.sidebarActions?.isOpen()||!compatible()||assistantHumanActionId!==null||tab.actionUncertain||tab.attachmentSession?.hasState()||
-    accountSettingsView||brainReview||brainReviewBusy||assistantDraftBusy||assistantDraftContext)return refuse("transcript-selection-changed");
+  if(!id||!tab||!view)return refuse("transcript-tab-missing");
+  if(tab.worker)return refuse("transcript-worker");
+  if(tab.sidebarActions?.isOpen()||tab.sidebarProjectReview)return refuse("transcript-sidebar-active");
+  if(!compatible())return refuse("transcript-selection-changed");
+  if(assistantHumanActionId!==null)return refuse("transcript-human-action-active");
+  if(tab.actionUncertain)return refuse("transcript-prior-action-uncertain");
+  if(tab.attachmentSession?.hasState())return refuse("transcript-attachment-active");
+  if(accountSettingsView)return refuse("transcript-account-active");
+  if(brainReview||brainReviewBusy||assistantDraftBusy||assistantDraftContext)return refuse("transcript-draft-review-active");
   const active=tab.transcriptSession;
   if(request.operation==="menu"){
-    if(active||tab.nativeDraftPresent||tab.providerDraftPresent||tab.working||view.assistantProvider.hasActiveNativeMenu())return refuse("transcript-provider-busy");
+    if(active)return refuse("transcript-session-active");
+    if(tab.nativeDraftPresent)return refuse("transcript-native-draft-active");
+    if(tab.providerDraftPresent)return refuse("transcript-provider-draft-active");
+    if(tab.working)return refuse("transcript-provider-working");
+    if(view.assistantProvider.hasActiveNativeMenu())return refuse("transcript-provider-menu-active");
   }else{
     // A lost terminal response may be recovered without another read or
     // dispatch. Never expose text or reissue a submitted token.
@@ -1405,9 +1416,19 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
       // No renderer-invented message ID, role or physical turn is accepted.
       await view.assistantProvider.snapshot({readinessOnly:true}).catch(()=>null);
       const fresh=await view.assistantProvider.snapshot().catch(()=>null);
-      if(!compatible()||!fresh||fresh.status!=="ready"||fresh.route!==request.route||fresh.working||fresh.toolMode||!fresh.token||view.assistantProvider.hasActiveNativeMenu())return refuse("transcript-snapshot-unavailable");
+      if(!compatible())return refuse("transcript-selection-changed");
+      if(!fresh)return refuse("transcript-snapshot-no-receipt");
+      if(fresh.status!=="ready")return refuse(fresh.status==="loading"?"transcript-snapshot-loading":"transcript-snapshot-provider");
+      if(fresh.route!==request.route)return refuse("transcript-snapshot-route");
+      if(fresh.working)return refuse("transcript-snapshot-working");
+      if(fresh.toolMode)return refuse("transcript-snapshot-tool-mode");
+      if(!fresh.token)return refuse("transcript-snapshot-admission");
+      if(view.assistantProvider.hasActiveNativeMenu())return refuse("transcript-provider-menu-active");
       const matches=fresh.messages.filter(message=>message.id===request.messageId&&message.role===request.role&&message.turnId===request.turnId);
-      if(matches.length!==1)return refuse("transcript-message-unverified");
+      if(matches.length!==1){
+        const identities=fresh.messages.filter(message=>message.id===request.messageId&&message.role===request.role);
+        return refuse(matches.length>1?"transcript-message-duplicate":identities.length===1?"transcript-message-turn-changed":"transcript-message-id-changed");
+      }
       const target:AssistantTranscriptTarget={route:request.route,messageId:request.messageId,role:request.role,...(request.turnId?{turnId:request.turnId}:{})};
       const result=await adapter.menu(target).catch(()=>refuse("transcript-menu-unavailable"));
       if(assistantTabs.get(id)!==tab)return refuse("transcript-selection-changed");
