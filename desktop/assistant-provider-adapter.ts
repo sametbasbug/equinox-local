@@ -1230,12 +1230,27 @@ function providerOperation(input:ProbeInput):ProbeResult {
     if(draft?(!sameProjectComposer(draft.owner,owner)||exactText(composer)!==draft.text):!emptyEditor(composer))return null;
     projectComposeGate="project-compose-ready";return owner;
   };
+  const projectSendLabel=(button:HTMLButtonElement):boolean=>{
+    const normalize=(value:string)=>value.trim().replace(/\s+/gu," ");
+    const names=[button.getAttribute("aria-label"),button.getAttribute("title")].filter((value):value is string=>value!==null).map(normalize);
+    const refs=button.getAttribute("aria-labelledby");
+    if(refs!==null){
+      const ids=refs.trim().split(/\s+/u);
+      if(!ids.length||ids.length>8||ids.some(id=>!id||id.length>200))return false;
+      const nodes=ids.map(id=>document.querySelectorAll("#"+CSS.escape(id)));
+      if(nodes.some(matches=>matches.length!==1))return false;
+      names.push(normalize(nodes.map(matches=>matches[0]!.textContent??"").join(" ")));
+    }
+    const rendered=normalize(button.innerText??"");
+    if(rendered)names.push(rendered);
+    return names.length>0&&names.every(name=>sendLabel.test(name));
+  };
   const projectSubmitButton=(owner:ProjectComposerOwner):HTMLButtonElement|null=>{
     const {form}=owner,buttons=boundedShown(form,'button',128);
-    const sends=buttons?.filter(node=>node instanceof HTMLButtonElement&&(node.matches(sendSelector)||node.matches('[data-composer-body] button.bg-composer-primary[type="submit"]')&&sendLabel.test(label(node))));
+    const sends=buttons?.filter(node=>node instanceof HTMLButtonElement&&(node.matches(sendSelector)||node.matches('[data-composer-body] button.bg-composer-primary[type="submit"]')));
     if(sends?.length!==1||!(sends[0] instanceof HTMLButtonElement))return null;
     const button=sends[0]!;
-    if(button.type!=="submit"||button.form!==form||!form.contains(button)||!controlShown(button)||!enabled(button)||!sendLabel.test(label(button))||
+    if(button.type!=="submit"||button.form!==form||!form.contains(button)||!controlShown(button)||!enabled(button)||!projectSendLabel(button)||
       button.closest('a,area,[href],[role="link"]')||["form","formaction","formtarget","formmethod","formenctype","formnovalidate","target"].some(attr=>button.hasAttribute(attr))||
       button.querySelector('a,area,[href],[role="link"],button,input,select,textarea,form,[contenteditable="true"],[role="button"]'))return null;
     return button;
@@ -1315,13 +1330,21 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(action.kind==="send"){
         const refuseProject=(reason:string,uncertain=false):ProbeResult=>({observation,receipt:{outcome:uncertain?"uncertain":"refused",reason},documentNonce:docNonce});
         const admitted=world.__equinoxAssistantProjectComposer;
+        const originalLocation=location.href,liveDocument=document;
+        const projectRouteLive=()=>document===liveDocument&&world.__equinoxAssistantAdapterDocument===docNonce&&document.readyState!=="loading"&&
+          location.href===originalLocation&&projectRouteOf(location.href)===originRoute&&Boolean(input.expiresAt&&Date.now()<input.expiresAt)&&
+          admitted?.form.ownerDocument===document&&admitted.composer.ownerDocument===document;
         if(!context||!composerOwner||!admitted||!sameProjectComposer(admitted,composerOwner)||input.expected!==observation.identity||action.projectId!==admitted.projectId||
-          !input.expiresAt||Date.now()>=input.expiresAt||projectRouteOf(location.href)!==originRoute||!action.text.trim()||action.text.length>12000)return refuseProject("project-composer-unverified",input.phase==="click");
+          !projectRouteLive()||!action.text.trim()||action.text.length>12000)return refuseProject("project-composer-unverified",input.phase==="click");
         if(input.phase==="insert"){
           if(world.__equinoxAssistantProjectInsertion||!emptyEditor(admitted.composer))return refuseProject("project-composer-draft-active");
           admitted.composer.focus();
+          // Focus handlers can synchronously navigate or replace the
+          // composer. Recheck before inspecting the newly focused DOM,
+          // then immediately before the editing primitive.
+          if(!projectRouteLive())return refuseProject("project-composer-changed");
           const focused=projectPageContext(),fresh=focused?projectComposer(focused):null;
-          if(!fresh||!sameProjectComposer(admitted,fresh)||document.activeElement!==admitted.composer||!emptyEditor(admitted.composer)||Date.now()>=input.expiresAt)return refuseProject("project-composer-changed");
+          if(!fresh||!sameProjectComposer(admitted,fresh)||document.activeElement!==admitted.composer||!emptyEditor(admitted.composer)||!projectRouteLive())return refuseProject("project-composer-changed");
           // Standard browser editing, exactly as normal native send.
           try{if(!document.execCommand("insertText",false,action.text)||exactText(admitted.composer)!==action.text||editorHasObjects(admitted.composer))return refuseProject("project-insertion-unconfirmed",true);}
           catch{return refuseProject("project-insertion-unconfirmed",true);}
@@ -1332,7 +1355,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         const send=projectSubmitButton(admitted);
         if(!send)return {observation,stage:"waiting",documentNonce:docNonce};
         const freshContext=projectPageContext(insertion),fresh=freshContext?projectComposer(freshContext,insertion):null;
-        if(!fresh||!sameProjectComposer(admitted,fresh)||projectSubmitButton(fresh)!==send||document.activeElement!==admitted.composer||Date.now()>=input.expiresAt||projectRouteOf(location.href)!==originRoute)return refuseProject("project-send-changed",true);
+        if(!fresh||!sameProjectComposer(admitted,fresh)||projectSubmitButton(fresh)!==send||document.activeElement!==admitted.composer||!projectRouteLive())return refuseProject("project-send-changed",true);
         // Preserve exact newly admitted project + prompt for SPA alias proof.
         world.__equinoxAssistantAliasAdmission={document:docNonce,expiresAt:Date.now()+15000,expectedText:action.text,projectId:context.parent.item.projectId};
         delete world.__equinoxAssistantProjectInsertion;delete world.__equinoxAssistantProjectComposer;
