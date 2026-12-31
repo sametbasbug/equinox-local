@@ -49,6 +49,40 @@ function pageSettings(input) {
         const b = n.getBoundingClientRect(), s = getComputedStyle(n);
         return b.width > 0 && b.height > 0 && s.visibility === "visible" && s.display !== "none";
     };
+    // The actual provider buttons and radio rows use external SVG sprite
+    // fragments for decorative geometry. A genuine SVG <use> is not an
+    // HTML anchor. Admit only a childless use in an explicitly aria-hidden
+    // SVG with a same-origin HTTPS .svg fragment; every real link, role,
+    // focusable or scripted element remains fenced.
+    const decorativeSvgUse = (node) => {
+        if (node.namespaceURI !== "http://www.w3.org/2000/svg" || node.localName !== "use" || node.childNodes.length ||
+            ["target", "role", "tabindex", "focusable", "aria-label", "aria-labelledby", "xlink:href"].some(attr => node.hasAttribute(attr)) ||
+            Array.from(node.attributes).some(attr => attr.name.toLowerCase().startsWith("on")))
+            return false;
+        const svg = node.ownerSVGElement;
+        if (!svg || svg.namespaceURI !== "http://www.w3.org/2000/svg" || svg.localName !== "svg" || svg.getAttribute("aria-hidden") !== "true" ||
+            ["role", "tabindex", "focusable", "aria-label", "aria-labelledby", "target"].some(attr => svg.hasAttribute(attr)) ||
+            Array.from(svg.attributes).some(attr => attr.name.toLowerCase().startsWith("on")))
+            return false;
+        for (let part = node; part; part = part.parentElement) {
+            if (part.hasAttribute("tabindex") || part.hasAttribute("role") || part.hasAttribute("target") || part.hasAttribute("contenteditable") ||
+                Array.from(part.attributes).some(a => /^on/iu.test(a.name)) || part !== node && part.hasAttribute("href"))
+                return false;
+            if (part === svg)
+                break;
+        }
+        const raw = node.getAttribute("href");
+        try {
+            if (!raw)
+                return false;
+            const u = new URL(raw, location.href);
+            return u.protocol === "https:" && u.origin === location.origin && !u.username && !u.password && !u.search && u.pathname.endsWith(".svg") && /^#[A-Za-z0-9_.:-]{1,120}$/u.test(u.hash);
+        }
+        catch {
+            return false;
+        }
+    };
+    const actionDescendant = (root, selector) => Array.from(root.querySelectorAll(selector)).some(node => !decorativeSvgUse(node));
     // A projected local preference cannot double as a navigation or form
     // action. Recheck this at dispatch, including after focus handlers run.
     // Decorative spans/icons are fine, nested actionable descendants are not.
@@ -62,35 +96,14 @@ function pageSettings(input) {
         if (node instanceof HTMLInputElement && !node.matches('input[type="radio"],input[type="checkbox"]'))
             return false;
         const actionable = 'button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
-        const decorativeUse = (candidate) => {
-            if (candidate.namespaceURI !== "http://www.w3.org/2000/svg" || candidate.localName !== "use" || !candidate.hasAttribute("href"))
-                return false;
-            const svg = candidate.closest('svg[aria-hidden="true"]');
-            if (!svg || !node.contains(svg) || candidate.children.length || candidate.hasAttribute("xlink:href"))
-                return false;
-            for (let part = candidate; part; part = part.parentElement) {
-                if (part.hasAttribute("tabindex") || part.hasAttribute("role") || part.hasAttribute("target") || part.hasAttribute("contenteditable") ||
-                    Array.from(part.attributes).some(a => /^on/iu.test(a.name)) || part !== candidate && part.hasAttribute("href"))
-                    return false;
-                if (part === svg)
-                    break;
-            }
-            try {
-                const u = new URL(candidate.getAttribute("href"), location.href);
-                return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && /\.svg$/iu.test(u.pathname) && /^#[A-Za-z0-9_.:-]{1,120}$/u.test(u.hash);
-            }
-            catch {
-                return false;
-            }
-        };
-        return Array.from(node.querySelectorAll(actionable + ',[tabindex]:not([tabindex="-1"])')).every(decorativeUse) && !node.parentElement?.closest(actionable);
+        return !actionDescendant(node, actionable + ',[tabindex]:not([tabindex="-1"])') && !node.parentElement?.closest(actionable);
     };
     // The provider's settings layout has one explicit app MAIN focus
     // surface with tabindex=-1. It is a route-owned passive focus target,
     // not an actionable row. Do not admit other outer tabindex ancestors.
-    const passiveSettingsMain = (node, owned) => Boolean(node && node !== owned && node.tagName === "MAIN" && node.hasAttribute("data-app-shell-main-surface") &&
-        node.getAttribute("tabindex") === "-1" && node.contains(owned) && document.querySelectorAll('main[data-app-shell-main-surface]').length === 1 &&
-        (!node.hasAttribute("role") || node.getAttribute("role") === "main") &&
+    const passiveSettingsMain = (node, owned) => Boolean(node && node !== owned && node.tagName === "MAIN" && node.getAttribute("data-app-shell-main-surface") === "browser" && node.hasAttribute("data-codex-history-swipe-page") && Boolean(node.id) &&
+        node.getAttribute("tabindex") === "-1" && node.contains(owned) && document.querySelectorAll('main[data-app-shell-main-surface="browser"]').length === 1 &&
+        !node.hasAttribute("role") &&
         !node.matches('[href],[target],form,[contenteditable],[role="button"],[role="link"],[role="switch"],[role="radio"],[role="option"],[role="menuitem"]') &&
         !["aria-haspopup", "aria-expanded", "aria-controls", "aria-owns", "onclick", "onkeydown", "onkeyup", "onkeypress", "onpointerdown", "onmousedown"].some(attr => node.hasAttribute(attr)));
     const shown = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(visible);
@@ -313,7 +326,7 @@ function pageSettings(input) {
             visible: Number(Boolean(node && visible(node))), action: Number(Boolean(button && localAction(button))), text: Number(Boolean(node && petUploadNames.includes(display(node)))), label: Number(Boolean(node && label(node) === display(node))),
             controls: Number(Boolean(node?.hasAttribute("aria-controls") || node?.hasAttribute("aria-owns"))), disabled: Number(Boolean(button?.disabled)),
             link: Number(Boolean(node?.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))),
-            child: Number(Boolean(node?.querySelector(triggerActions))), childTab: Number(Boolean(node?.querySelector('[tabindex]:not([tabindex="-1"])'))),
+            child: Number(Boolean(node && actionDescendant(node, triggerActions))), childSvgUse: node ? Array.from(node.querySelectorAll("use[href]")).filter(decorativeSvgUse).length : 0, childTab: Number(Boolean(node?.querySelector('[tabindex]:not([tabindex="-1"])'))),
             ancestor: Number(Boolean(node?.parentElement?.closest(triggerActions))), ancestorMain: Number(Boolean(node && passiveSettingsMain(node.closest('main[data-app-shell-main-surface]'), node))) };
         petTriggerDiagnostic = "pet-upload:" + Object.entries(flags).map(([key, value]) => key + "=" + value).join(";");
         return nodes.length === 1 && button && flags.type && !flags.form && flags.visible && flags.action && flags.text && flags.label && !flags.controls && !flags.disabled ? button : null;
@@ -999,7 +1012,7 @@ function pageSettings(input) {
         if (!fields)
             return fail("field");
         const dotLabel = (text) => id === "voice-dot-voice" && Boolean(bounded(text)) &&
-            /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70})$/iu.test(text) && !/(?:start|preview|play|microphone|başlat|önizle|oynat|mikrofon)/iu.test(text);
+            /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70}|[^\s].{0,70}[’']s voice)$/iu.test(text) && !/(?:start|preview|play|microphone|başlat|önizle|oynat|mikrofon)/iu.test(text);
         const isField = (text) => fields.some(name => equal(text, name)) || dotLabel(text);
         const raw = node.innerText || "", rendered = normalize(raw), lines = raw.split(/\n/u).map(normalize).filter(Boolean);
         const acceptable = (text) => Boolean(bounded(text) && safeOption(text) && safeVoiceOption(text));
@@ -1127,7 +1140,7 @@ function pageSettings(input) {
                     if (!text)
                         return false;
                     const known = Object.values(names).flat().some(field => equal(field, text)) ||
-                        /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70}|Voice|Dot voice|Enable dictation|Dictation shortcut|Dictionary|Ses|Dikteyi etkinleştir|Dikte kısayolu|Sözlük)$/iu.test(text);
+                        /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70}|[^\s].{0,70}[’']s voice|Voice|Dot voice|Enable dictation|Dictation shortcut|Dictionary|Ses|Dikteyi etkinleştir|Dikte kısayolu|Sözlük)$/iu.test(text);
                     const activation = /^(?:Start|Preview|Play|Record|Enable microphone|Open microphone|Start voice|Başlat|Önizle|Oynat|Kaydet|Mikrofonu aç|Sesi başlat|Konuşmayı başlat)(?:\s|$)/iu.test(text);
                     return known || activation || n.matches('label,[data-setting-label],h2,h3') && !isField(text);
                 }))
@@ -1286,7 +1299,7 @@ function pageSettings(input) {
             if (!names.includes(label(b)) || b.hasAttribute("aria-haspopup") ||
                 display(b) && !names.includes(display(b)) && !(kind === "close" && ["×", "✕"].includes(display(b))) ||
                 b.matches('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]') ||
-                b.parentElement?.closest(actionFence) || b.querySelector(actionFence + ",input,select,textarea"))
+                b.parentElement?.closest(actionFence) || actionDescendant(b, actionFence + ",input,select,textarea"))
                 return false;
             for (const attr of ["title", "aria-label"]) {
                 const value = b.getAttribute(attr);
@@ -1336,10 +1349,10 @@ function pageSettings(input) {
                 labelCount: labels.length !== 1, labelOwner: !associated || associated !== parent?.children[0] || associated.control !== radio || associated.htmlFor !== radio.id,
                 labelVisible: !associated || !visible(associated), labelRole: Boolean(associated?.hasAttribute("role")), labelTab: Boolean(associated?.hasAttribute("tabindex")),
                 labelAria: Boolean(associated?.hasAttribute("aria-label") || associated?.hasAttribute("aria-labelledby")), labelText: Boolean(associated && normalize(associated.innerText || "")),
-                labelAction: Boolean(associated?.querySelector(actionFence + ",input,select,textarea")), ancestorAction: Boolean(parent?.closest(actionFence)), childAction: Boolean(parent?.querySelector(actionFence)),
+                labelAction: Boolean(associated && actionDescendant(associated, actionFence + ",input,select,textarea")), ancestorAction: Boolean(parent?.closest(actionFence)), childAction: Boolean(parent && actionDescendant(parent, actionFence)),
                 childTab: Boolean(parent && Array.from(parent.querySelectorAll("[tabindex]")).some(n => n !== radio)), span: !(span instanceof HTMLElement), spanVisible: !span || !visible(span),
                 nameBounded: !name || name !== normalize(raw), nameSafe: !safeOption(name), voiceSafe: !safeVoiceOption(name), spanAgreement: !span || display(span) !== name,
-                radioAria: radio.hasAttribute("aria-labelledby"), radioTitle: radio.hasAttribute("title"), spanAction: Boolean(span?.querySelector(actionFence + ",input,select,textarea"))
+                radioAria: radio.hasAttribute("aria-labelledby"), radioTitle: radio.hasAttribute("title"), spanAction: Boolean(span && actionDescendant(span, actionFence + ",input,select,textarea"))
             };
             for (const key of Object.keys(failures))
                 if (failures[key])
@@ -1739,7 +1752,7 @@ function pageSettings(input) {
             if (distinct.size !== 1)
                 info.labelNames++;
             const named = names[0], target = named?.node;
-            const childAction = Boolean(target && Array.from(target.querySelectorAll(petActionable + ',input,select,textarea')).some(n => n !== radio));
+            const childAction = Boolean(target && Array.from(target.querySelectorAll(petActionable + ',input,select,textarea')).some(n => n !== radio && !decorativeSvgUse(n)));
             if (childAction)
                 info.childAction++;
             if (!idOkay || radio.form || hidden || blockedAncestor || !labelsOkay || unsafe || distinct.size !== 1 || !named || !target || childAction)
