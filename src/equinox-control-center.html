@@ -817,7 +817,7 @@
               <div class="assistant-header-actions">
                 <p id="assistant-native-status" role="status" hidden></p>
                 <span id="native-turn-budget" class="native-turn-budget" hidden></span>
-                <button type="button" id="assistant-native-features" class="assistant-native-outline" title="Open ChatGPT controls" aria-label="Open ChatGPT controls"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h16M4 16h16" stroke-linecap="round"/><circle cx="9" cy="8" r="2.5" fill="var(--bg)"/><circle cx="15" cy="16" r="2.5" fill="var(--bg)"/></svg><span>ChatGPT controls</span></button>
+
               </div>
             </header>
             <div class="assistant-native-layout" id="assistant-native-layout">
@@ -831,8 +831,13 @@
                 <p id="assistant-native-history-note" class="assistant-native-sidebar-note" hidden></p>
                 <div class="assistant-native-sidebar-bottom">
                   <button id="assistant-native-saved-drafts" class="assistant-native-subtle" type="button" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8m-8 4h8m-8 4h5"/></svg><span>Saved drafts</span></button>
+                  <section id="assistant-native-drafts-panel" class="assistant-native-drafts-panel" aria-label="Saved drafts" hidden>
+                    <header><strong>Saved drafts</strong><button type="button" class="assistant-native-icon" id="assistant-native-drafts-close" title="Close" aria-label="Close">×</button></header>
+                    <select id="assistant-provider-draft-select" aria-label="Choose saved draft" hidden></select>
+                    <div><button id="assistant-provider-copy-draft" class="button secondary compact" type="button" hidden>Copy saved draft</button><button id="assistant-provider-discard-draft" class="button secondary compact" type="button" hidden>Discard saved draft</button></div>
+                  </section>
                   <button type="button" id="assistant-native-history" class="assistant-native-subtle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 9m0-5v5h5m3-1v4l3 2"/></svg><span>All history and search</span><span class="assistant-native-chevron" aria-hidden="true">›</span></button>
-                  <button id="assistant-native-account" class="assistant-native-account" type="button" title="Open ChatGPT account controls" aria-label="Open ChatGPT account controls" hidden><span class="assistant-native-avatar" id="assistant-native-account-avatar" aria-hidden="true"></span><span class="assistant-native-account-details"><strong id="assistant-native-account-name"></strong><small id="assistant-native-account-caption">ChatGPT account</small></span><svg class="assistant-native-account-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+                  <button id="assistant-native-account" class="assistant-native-account" type="button" title="Account settings" aria-label="Account settings" hidden><span class="assistant-native-avatar" id="assistant-native-account-avatar" aria-hidden="true"></span><span class="assistant-native-account-details"><strong id="assistant-native-account-name"></strong><small id="assistant-native-account-caption">ChatGPT account</small></span><svg class="assistant-native-account-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
                 </div>
               </aside>
               <div class="assistant-native-main" aria-labelledby="assistant-native-title">
@@ -843,6 +848,7 @@
                     <h2 id="assistant-native-welcome">What can we work on?</h2>
                     <p id="assistant-native-empty-note" hidden></p>
                     <button id="assistant-native-retry" class="button secondary compact" type="button" hidden>Try again</button>
+                    <button id="assistant-native-sign-in" class="button primary compact" type="button" hidden>Sign in</button>
                   </div>
                   <div id="assistant-native-messages" class="assistant-native-messages"></div>
                   <div id="assistant-native-progress" class="assistant-native-progress" role="status" hidden><span class="assistant-native-progress-mark" aria-hidden="true"></span><span id="assistant-native-progress-label"></span></div>
@@ -850,6 +856,7 @@
                 <button id="assistant-native-latest" class="assistant-native-latest" type="button" title="Jump to latest message" aria-label="Jump to latest message" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg></button>
                 <form class="assistant-native-compose" id="assistant-native-form" novalidate>
                   <p class="assistant-native-notice" id="assistant-native-notice" role="status" hidden></p>
+                  <button id="assistant-native-review-draft" class="button secondary compact" type="button" hidden>Review prepared draft</button>
                   <div class="assistant-native-composer">
                     <textarea id="assistant-native-input" rows="1" maxlength="12000" aria-label="Message" placeholder="Message your agent…" disabled></textarea>
                     <div class="assistant-native-toolbar">
@@ -869,14 +876,11 @@
                 </div>
               </div>
             </div>
-            <section id="assistant-provider-panel" class="assistant-provider-panel" aria-label="ChatGPT controls" hidden>
+            <section id="assistant-provider-panel" class="assistant-provider-panel" aria-labelledby="assistant-provider-title" hidden>
               <header class="assistant-provider-panel-head">
-                <div><p class="eyebrow">ChatGPT controls</p><p id="assistant-provider-note" role="status">The genuine ChatGPT controls for this conversation.</p></div>
+                <div><h3 id="assistant-provider-title" class="eyebrow">Complete the required interaction.</h3><p id="assistant-provider-note" role="status"></p></div>
                 <div class="assistant-provider-actions">
-                  <select id="assistant-provider-draft-select" aria-label="Choose saved draft" hidden></select>
-                  <button id="assistant-provider-copy-draft" class="button secondary compact" type="button" hidden>Copy saved draft</button>
-                  <button id="assistant-provider-discard-draft" class="button secondary compact" type="button" hidden>Discard saved draft</button>
-                  <button id="assistant-provider-return" class="button secondary compact" type="button" disabled>Return to conversation</button>
+                  <button id="assistant-provider-close" class="button secondary compact" type="button">Close</button>
                 </div>
               </header>
               <div id="assistant-provider-reconcile" class="assistant-provider-reconcile" hidden><p id="assistant-provider-reconcile-note" role="alert"></p><div><button id="assistant-provider-sent" type="button" class="button secondary compact">Message was sent</button><button id="assistant-provider-not-sent" type="button" class="button secondary compact">Message was not sent</button><button id="assistant-provider-checked" type="button" class="button secondary compact">I checked the conversation</button></div></div>
@@ -1557,5 +1561,10 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <section id="assistant-native-menu" class="assistant-native-menu" aria-labelledby="assistant-native-menu-title" hidden>
+    <header class="assistant-native-menu-header"><strong id="assistant-native-menu-title"></strong><button id="assistant-native-menu-close" class="assistant-native-icon" type="button" title="Close" aria-label="Close">×</button></header>
+    <p id="assistant-native-menu-status" class="assistant-native-menu-status" role="status" hidden></p>
+    <div id="assistant-native-menu-items" class="assistant-native-menu-items" role="menu" aria-labelledby="assistant-native-menu-title"></div>
+  </section>
 </body>
 </html>
