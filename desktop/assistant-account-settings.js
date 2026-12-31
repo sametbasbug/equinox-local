@@ -943,8 +943,39 @@ function pageSettings(input) {
     };
     const sameArchiveRow = (a, b) => a.node === b.node && a.button === b.button && a.deleteButton === b.deleteButton &&
         a.link === b.link && a.destination === b.destination && a.hrefIdentity === b.hrefIdentity && a.title === b.title && a.group === b.group;
+    const languageDisabled = (node, field) => {
+        if (!languageField(field))
+            return disabled(node);
+        if (node.getAttribute("aria-disabled") === "true" || node.hasAttribute("disabled") || node.matches(":disabled") ||
+            node.parentElement?.closest('[aria-disabled="true"],[disabled],[data-disabled]') || getComputedStyle(node).pointerEvents === "none")
+            return true;
+        const data = node.getAttribute("data-disabled");
+        return data !== null && !(data === "false" && node.getAttribute("aria-disabled") === "false");
+    };
+    const languageViewport = (popup, field) => {
+        if (!languageField(field))
+            return null;
+        const options = shown(popup, '[role="option"],[role="menuitemradio"],[role="radio"],[role="menuitem"]');
+        if (options.length < 2 || options.length > 350)
+            return null;
+        const ancestors = [];
+        for (let node = options[0].parentElement; node && popup.contains(node); node = node.parentElement) {
+            if (node instanceof HTMLElement && options.every(option => node.contains(option)) && visible(node) &&
+                /^(?:auto|scroll)$/u.test(getComputedStyle(node).overflowY) && node.clientHeight >= 32 && node.scrollHeight - node.clientHeight >= 8)
+                ancestors.push(node);
+            if (node === popup)
+                break;
+        }
+        // Never guess among nested competing scroll regions.
+        if (ancestors.length !== 1)
+            return null;
+        const node = ancestors[0], max = Math.max(0, node.scrollHeight - node.clientHeight), top = node.scrollTop, step = Math.max(24, Math.floor(node.clientHeight * .78));
+        if (!Number.isFinite(top) || top < 0 || top > max + 2)
+            return null;
+        return { node, max, top, previous: Math.max(0, Math.round(top - step)), next: Math.min(max, Math.round(top + step)) };
+    };
     const rows = [];
-    let title = "Settings", partial = false, popupPage = null, popupDiagnostic = popupOwnerDiagnostic;
+    let title = "Settings", partial = false, popupPage = null, popupScroll, popupDiagnostic = popupOwnerDiagnostic;
     const appendCategories = () => {
         for (const node of uniqueCategories) {
             const name = label(node);
@@ -975,6 +1006,7 @@ function pageSettings(input) {
         let generic = 0, standard = 0, skipped = 0, nested = 0, actionRejected = 0, leafRejected = 0, labelRejected = 0, stateRejected = 0, optionRole = 0, radioRole = 0, checkRole = 0, unsafeLink = 0, unsafeForm = 0, unsafeChild = 0, unsafeAncestor = 0;
         const rejectionCounts = { empty: 0, length: 0, direction: 0, control: 0, private: 0, unsafe: 0 };
         const renderedCounts = { tested: 0, admitted: 0, tagOption: 0, child: 0, range: 0, pseudo: 0, title: 0, lang: 0 };
+        const disabledCounts = { ariaTrue: 0, ariaFalse: 0, native: 0, dataEmpty: 0, dataTrue: 0, dataFalse: 0, dataOther: 0, pointer: 0, ancestor: 0, ambiguous: 0 };
         const currentValue = controlValue(drop.node, drop.label);
         if (candidates.length <= 350)
             for (const node of candidates) {
@@ -1034,19 +1066,44 @@ function pageSettings(input) {
                     skipped++;
                     continue;
                 }
-                admitted.push({ node, name, ...(presentation.detail ? { detail: presentation.detail } : {}), generic: extra, check, selected, disabled: disabled(node) });
+                const ariaDisabled = node.getAttribute("aria-disabled"), dataDisabled = node.getAttribute("data-disabled");
+                if (ariaDisabled === "true")
+                    disabledCounts.ariaTrue++;
+                if (ariaDisabled === "false")
+                    disabledCounts.ariaFalse++;
+                if (node.hasAttribute("disabled") || node.matches(":disabled"))
+                    disabledCounts.native++;
+                if (dataDisabled === "")
+                    disabledCounts.dataEmpty++;
+                else if (dataDisabled === "true")
+                    disabledCounts.dataTrue++;
+                else if (dataDisabled === "false")
+                    disabledCounts.dataFalse++;
+                else if (dataDisabled !== null)
+                    disabledCounts.dataOther++;
+                if (getComputedStyle(node).pointerEvents === "none")
+                    disabledCounts.pointer++;
+                if (node.parentElement?.closest('[aria-disabled="true"],[disabled],[data-disabled]'))
+                    disabledCounts.ancestor++;
+                admitted.push({ node, name, ...(presentation.detail ? { detail: presentation.detail } : {}), generic: extra, check, selected, disabled: languageDisabled(node, drop.label) });
             }
         const limit = 160, pageSize = 80, available = admitted.slice(0, limit);
         const maxPage = Math.max(0, Math.ceil(available.length / pageSize) - 1);
         drop.page = Math.min(drop.page, maxPage);
         popupPage = drop.page;
         const start = drop.page * pageSize, end = Math.min(start + pageSize, available.length);
+        disabledCounts.ambiguous = available.filter(x => admitted.filter(y => equal(x.name, y.name)).length !== 1).length;
         const enabled = available.filter(x => !x.disabled && admitted.filter(y => equal(x.name, y.name)).length === 1).length;
-        popupDiagnostic = `popup-options: raw=${Math.min(candidates.length, 999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};labelReasons=${Object.values(rejectionCounts).join("/")};rendered=${Object.values(renderedCounts).map(x => Math.min(x, 9999)).join("/")};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page + 1}/${maxPage + 1}`;
+        const viewport = languageViewport(popup, drop.label);
+        if (viewport)
+            popupScroll = viewport.top;
+        popupDiagnostic = `popup-options: raw=${Math.min(candidates.length, 999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};labelReasons=${Object.values(rejectionCounts).join("/")};rendered=${Object.values(renderedCounts).map(x => Math.min(x, 9999)).join("/")};disabled=${Object.values(disabledCounts).join("/")};scroll=${viewport ? 1 : 0};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page + 1}/${maxPage + 1}`;
         partial = skipped > 0 || candidates.length > 350 || admitted.length > limit || enabled === 0;
         if (currentValue && safeChoice(currentValue) && !admitted.some(x => x.selected || equal(x.name, currentValue)) && !(popup.getAttribute("aria-multiselectable") === "true" || admitted.some(x => x.check))) {
             rows.push({ node: null, action: "unavailable", item: { id: "current-value", label: currentValue, detail: "Current setting", selected: true, disabled: true, kind: "choice" } });
         }
+        if (viewport && viewport.top >= 2)
+            rows.push({ node: viewport.node, action: "scroll-page", value: String(viewport.previous), item: { id: "scroll:previous", label: "Scroll up", kind: "submenu" } });
         if (drop.page > 0)
             rows.push({ node: drop.node, action: "page", value: String(drop.page - 1), item: { id: "page:previous", label: "Previous options", kind: "submenu" } });
         for (let i = start; i < end; i++) {
@@ -1056,6 +1113,8 @@ function pageSettings(input) {
                 partial = true;
             rows.push({ node: option.node, action: option.check ? "check-option" : "option", value: option.check ? String(!option.selected) : option.name, item: { id: `option:${i}`, label: option.name, ...(option.detail ? { detail: option.detail } : {}), selected: option.selected, disabled: option.disabled || ambiguous, kind: "choice", ...(option.check ? { control: "switch" } : {}) } });
         }
+        if (viewport && viewport.max - viewport.top >= 2)
+            rows.push({ node: viewport.node, action: "scroll-page", value: String(viewport.next), item: { id: "scroll:next", label: "Scroll down", kind: "submenu" } });
         if (drop.page < maxPage)
             rows.push({ node: drop.node, action: "page", value: String(drop.page + 1), item: { id: "page:next", label: "More options", kind: "submenu" } });
         if (enabled === 0)
@@ -1214,8 +1273,8 @@ function pageSettings(input) {
     }
     if (rows.length === 0 || rows.length > 100 || new Set(rows.map(r => r.item.id)).size !== rows.length)
         return refuse("rows-unverified");
-    const fingerprint = JSON.stringify([state.document, route, input.mode, category, Boolean(popup), partial, rows.map(r => [r.item, r.action, r.value, r.destination])]);
-    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), partial, popupPage, popupDiagnostic, ...(category === "Archived chats" ? { archiveRestorable: rows.filter(r => r.action === "archive-prepare").map(r => r.item.id) } : {}), navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value, ...(r.destination ? { destination: r.destination } : {}) })) };
+    const fingerprint = JSON.stringify([state.document, route, input.mode, category, Boolean(popup), partial, popupScroll ?? null, rows.map(r => [r.item, r.action, r.value, r.destination])]);
+    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), partial, popupPage, ...(popupScroll !== undefined ? { popupScroll } : {}), popupDiagnostic, ...(category === "Archived chats" ? { archiveRestorable: rows.filter(r => r.action === "archive-prepare").map(r => r.item.id) } : {}), navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value, ...(r.destination ? { destination: r.destination } : {}) })) };
     if (input.operation === "read") {
         state.last = { fingerprint, rows, mode: input.mode, route, category };
         return { status: "ready", view };
@@ -1405,6 +1464,15 @@ function pageSettings(input) {
         return refuse("menu-node-changed");
     const node = row.node;
     delete state.last;
+    if (row.action === "scroll-page" && popup && drop && node && row.value !== undefined) {
+        const viewport = languageViewport(popup, drop.label), target = Number(row.value);
+        if (!viewport || viewport.node !== node || !Number.isFinite(target) || target !== (row.item.id === "scroll:previous" ? viewport.previous : row.item.id === "scroll:next" ? viewport.next : -1) || Math.abs(target - viewport.top) < 2 || popupFor(drop.node) !== popup)
+            return refuse("popup-scroll-unverified");
+        // A single reversible offset change in the actual owned viewport.
+        // No focus, keyboard/selection action, global scroll or retry.
+        node.scrollTo({ top: target, behavior: "instant" });
+        return { status: "dispatched", action: "scroll-page", expected: String(target) };
+    }
     if (row.action === "page" && popup && drop && row.node === drop.node && row.value !== undefined) {
         const page = Number(row.value);
         if (!Number.isInteger(page) || page < 0 || page > 1 || Math.abs(page - drop.page) !== 1)
@@ -1420,7 +1488,7 @@ function pageSettings(input) {
         }
         return { status: "dispatched", action: "back" };
     }
-    if (!node || !visible(node) || disabled(node))
+    if (!node || !visible(node) || (popup && drop && (row.action === "option" || row.action === "check-option") ? languageDisabled(node, drop.label) : disabled(node)))
         return refuse("control-unavailable");
     if (row.action === "navigate") {
         if (row.value === category)
@@ -1485,7 +1553,7 @@ function pageSettings(input) {
             return false;
         const beforeSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
         node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || disabled(node) || popupFor(field) !== popup || !popup.contains(node))
+        if (!localAction(node) || !visible(node) || languageDisabled(node, fieldName) || popupFor(field) !== popup || !popup.contains(node))
             return false;
         const afterPresentation = optionPresentation(node, fieldName), afterLabel = afterPresentation.name, afterValue = controlValue(field, fieldName), after = popupOptionState(node, popup, afterLabel, afterValue);
         const afterSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
@@ -1743,6 +1811,10 @@ export function createAssistantAccountSettings(contents) {
             if (result.action === "dropdown") {
                 const next = await readSettledPopup(v => v.popup && v.title === result.label && v.route === view.route, 3300);
                 return next ? present(next, "section") : uncertain(`settings-options-unconfirmed:${machineReason}`);
+            }
+            if (result.action === "scroll-page") {
+                const next = await readSettledPopup(v => v.popup && v.title === view.title && v.route === view.route && typeof v.popupScroll === "number" && Math.abs(v.popupScroll - Number(result.expected)) <= 2, 3100);
+                return next ? present(next, "section") : uncertain(`settings-options-scroll-unconfirmed:${machineReason}`);
             }
             if (result.action === "page") {
                 const next = await readSettledPopup(v => v.popup && v.title === view.title && v.route === view.route && v.popupPage === Number(result.expected), 1800);
