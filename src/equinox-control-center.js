@@ -1825,7 +1825,7 @@ function transcriptActionAvailable(item) {
 }
 function verifiedTranscriptMenu(menu) {
     return menu && transcriptBoundId(menu.token) && (menu.kind === undefined || ["message", "response", "more", "feedback", "fork"].includes(menu.kind)) && typeof menu.title === "string" && menu.title.length <= 160 && Array.isArray(menu.items) && menu.items.length <= 30 &&
-        menu.items.every(row => row && transcriptBoundId(row.id) && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 160 && ["edit", "more", "feedback", "fork", "copy", "unavailable", "information"].includes(row.kind) && typeof row.disabled === "boolean") && new Set(menu.items.map(row => row.id)).size === menu.items.length ? menu : null;
+        menu.items.every(row => row && transcriptBoundId(row.id) && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 160 && ["edit", "more", "feedback", "fork", "copy", "retry", "unavailable", "information"].includes(row.kind) && typeof row.disabled === "boolean") && new Set(menu.items.map(row => row.id)).size === menu.items.length ? menu : null;
 }
 function transcriptMenuMatchesRole(menu, role) {
     return menu.kind === undefined || role === "user" && menu.kind === "message" || role === "assistant" && ["response", "more", "feedback", "fork"].includes(menu.kind);
@@ -1833,15 +1833,19 @@ function transcriptMenuMatchesRole(menu, role) {
 function verifiedTranscriptEditor(editor) {
     return editor && transcriptBoundId(editor.token) && typeof editor.text === "string" && Number.isInteger(editor.maxLength) && editor.maxLength > 0 && editor.maxLength <= 12000 && editor.text.length <= editor.maxLength && typeof editor.canSubmit === "boolean" ? editor : null;
 }
+function verifiedTranscriptConfirmation(confirmation) {
+    return confirmation && confirmation.kind === "retry" && confirmation.label === "Regenerate response" && transcriptBoundId(confirmation.token) ? confirmation : null;
+}
 function forgetAssistantTranscriptAction() { if (assistantTranscriptAction) {
     assistantTranscriptAction.text = undefined;
     assistantTranscriptAction.editor = undefined;
+    assistantTranscriptAction.retryConfirmation = undefined;
     assistantTranscriptAction = null;
 } }
 function restoreAssistantTranscriptAction(result) {
     const observed = result.snapshot.transcriptAction;
     if (observed && observed.route === result.snapshot.route && transcriptRoute(observed.route) && transcriptBoundId(observed.messageId) && transcriptBoundId(observed.token) &&
-        (observed.role === "user" || observed.role === "assistant") && (observed.turnId === undefined || transcriptBoundId(observed.turnId)) && ["menu", "more", "feedback", "fork", "editing", "uncertain"].includes(observed.phase)) {
+        (observed.role === "user" || observed.role === "assistant") && (observed.turnId === undefined || transcriptBoundId(observed.turnId)) && ["menu", "more", "feedback", "fork", "retry-confirm", "editing", "uncertain"].includes(observed.phase)) {
         const previous = assistantTranscriptAction;
         if (previous && previous.tabId === result.tabId && previous.route === observed.route && previous.messageId === observed.messageId && previous.role === observed.role && previous.turnId === observed.turnId) {
             previous.token = observed.token;
@@ -1876,6 +1880,14 @@ async function invokeAssistantTranscript(state, operation) {
         return;
     if (operation === "open-fork" && (state.role !== "assistant" || state.menu?.kind !== "more" || !state.menu.items.some(row => row.kind === "fork" && !row.disabled)))
         return;
+    if (operation === "prepare-retry" && (state.role !== "assistant" || state.menu?.kind !== "more" || state.retryAttempted || !state.menu.items.some(row => row.kind === "retry" && !row.disabled)))
+        return;
+    if (operation === "confirm-retry" && (state.role !== "assistant" || state.retryAttempted || !state.retryConfirmation))
+        return;
+    if (operation === "cancel-retry" && !state.retryConfirmation)
+        return;
+    if (state.retryConfirmation && operation !== "confirm-retry" && operation !== "cancel-retry" && operation !== "recover")
+        return;
     if (operation === "copy" && (!rootMenu || state.copyAttempted || !state.menu?.items.some(row => row.kind === "copy" && !row.disabled)))
         return;
     if (operation === "submit-edit" && !assistantTranscriptCanSubmit(state))
@@ -1888,13 +1900,15 @@ async function invokeAssistantTranscript(state, operation) {
         return;
     const base = { tabId: state.tabId, route: state.route };
     const request = operation === "menu" ? { ...base, operation, messageId: state.messageId, role: state.role, ...(state.turnId ? { turnId: state.turnId } : {}) } :
-        operation === "submit-edit" ? { ...base, operation, token: state.token, text: state.text } : { ...base, operation, token: state.token };
+        operation === "submit-edit" ? { ...base, operation, token: state.token, text: state.text } : operation === "confirm-retry" || operation === "cancel-retry" ? { ...base, operation, token: state.token, confirmationToken: state.retryConfirmation.token } : { ...base, operation, token: state.token };
     state.busy = true;
     state.notice = "";
     if (operation === "submit-edit")
         state.submitted = true;
     if (operation === "copy")
         state.copyAttempted = true;
+    if (operation === "confirm-retry")
+        state.retryAttempted = true;
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
     renderAssistantPresentation();
@@ -1906,11 +1920,21 @@ async function invokeAssistantTranscript(state, operation) {
     if (assistantTranscriptAction !== state)
         return;
     state.busy = false;
-    const menu = verifiedTranscriptMenu(receipt?.menu), editor = verifiedTranscriptEditor(receipt?.editor);
-    if (receipt?.outcome === "confirmed" && menu && !editor && transcriptMenuMatchesRole(menu, state.role) && (operation === "menu" && (menu.kind === undefined || menu.kind === "message" || menu.kind === "response") || operation === "open-more" && (menu.kind === undefined || menu.kind === "more") || operation === "open-feedback" && menu.kind === "feedback" || operation === "open-fork" && menu.kind === "fork" || operation === "close" && menu.kind === "more" || operation === "recover")) {
+    const menu = verifiedTranscriptMenu(receipt?.menu), editor = verifiedTranscriptEditor(receipt?.editor), confirmation = verifiedTranscriptConfirmation(receipt?.confirmation);
+    if (receipt?.outcome === "confirmed" && confirmation && !menu && !editor && state.role === "assistant" && (operation === "prepare-retry" || operation === "recover")) {
+        state.retryConfirmation = confirmation;
+        state.menu = undefined;
+        state.editor = undefined;
+        state.uncertain = false;
+        state.needsMeta = false;
+        if (state.retryAttempted)
+            state.notice = "Previous retry could not be verified. No action was repeated.";
+    }
+    else if (receipt?.outcome === "confirmed" && menu && !editor && !confirmation && transcriptMenuMatchesRole(menu, state.role) && (operation === "menu" && (menu.kind === undefined || menu.kind === "message" || menu.kind === "response") || operation === "open-more" && (menu.kind === undefined || menu.kind === "more") || operation === "open-feedback" && menu.kind === "feedback" || operation === "open-fork" && menu.kind === "fork" || (operation === "close" || operation === "cancel-retry") && menu.kind === "more" || operation === "recover")) {
         state.menu = menu;
         state.token = menu.token;
         state.editor = undefined;
+        state.retryConfirmation = undefined;
         if (!state.submitted)
             state.text = undefined;
         state.uncertain = false;
@@ -1920,8 +1944,10 @@ async function invokeAssistantTranscript(state, operation) {
             state.notice = "Previous edit could not be verified. No action was repeated.";
         if (state.copyAttempted)
             state.notice = "Copy could not be verified. No action was repeated.";
+        if (state.retryAttempted)
+            state.notice = "Previous retry could not be verified. No action was repeated.";
     }
-    else if (receipt?.outcome === "confirmed" && editor && !menu && state.role === "user" && (operation === "begin-edit" || operation === "recover")) {
+    else if (receipt?.outcome === "confirmed" && editor && !menu && !confirmation && state.role === "user" && (operation === "begin-edit" || operation === "recover")) {
         state.menu = undefined;
         state.token = editor.token;
         state.editor = editor;
@@ -1931,16 +1957,23 @@ async function invokeAssistantTranscript(state, operation) {
         if (state.submitted)
             state.notice = "Previous edit could not be verified. No action was repeated.";
     }
-    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && receipt.copied === true && (operation === "copy" || operation === "recover")) {
+    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && !receipt.confirmation && receipt.retried === true && transcriptBoundId(receipt.responseMessageId) && receipt.responseMessageId.endsWith(":assistant") && (operation === "confirm-retry" || operation === "recover")) {
+        forgetAssistantTranscriptAction();
+        assistantNativeNotice = "A regenerated response was received.";
+        invalidateAssistantPresentation(true);
+        syncEmbeddedChatLayout();
+        return;
+    }
+    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && !receipt.confirmation && receipt.copied === true && (operation === "copy" || operation === "recover")) {
         forgetAssistantTranscriptAction();
         assistantNativeNotice = "Message copied.";
         invalidateAssistantPresentation(true);
         syncEmbeddedChatLayout();
         return;
     }
-    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor &&
+    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && !receipt.confirmation &&
         ((operation === "submit-edit" || operation === "recover" && state.submitted) && transcriptBoundId(receipt.deliveredMessageId) && receipt.deliveredMessageId !== state.messageId ||
-            (operation === "close" || operation === "cancel-edit" || operation === "abandon-edit" || operation === "recover" && !state.submitted))) {
+            (operation === "close" || operation === "cancel-edit" || operation === "abandon-edit" || operation === "recover" && !state.submitted && !state.retryAttempted))) {
         forgetAssistantTranscriptAction();
         if (state.copyAttempted)
             assistantNativeNotice = "Copy could not be verified. No action was repeated.";
@@ -1963,13 +1996,15 @@ async function invokeAssistantTranscript(state, operation) {
             state.submitted = false;
         if (operation === "copy")
             state.copyAttempted = false;
+        if (operation === "confirm-retry")
+            state.retryAttempted = false;
         const code = receipt.reason && /^(?:transcript|prompt|assistant|message|provider|copy|edit|more|fork|feedback|retry)-[a-z0-9-]{1,100}$/u.test(receipt.reason) ? receipt.reason : null;
         state.notice = code ? localizeUiText("The message action was not accepted.") + " (" + code + ")" : "The message action was not accepted.";
     }
     else {
         state.uncertain = true;
         state.needsMeta = true;
-        state.notice = "The message action could not be verified. Your edit is preserved and no action was repeated.";
+        state.notice = state.retryAttempted ? "Previous retry could not be verified. No action was repeated." : "The message action could not be verified. Your edit is preserved and no action was repeated.";
     }
     renderAssistantPresentation();
     syncEmbeddedChatLayout();
@@ -1995,10 +2030,10 @@ function renderAssistantTranscriptPanel(host, state) {
             return;
         event.preventDefault();
         event.stopPropagation();
-        void invokeAssistantTranscript(state, state.editor ? "cancel-edit" : "close");
+        void invokeAssistantTranscript(state, state.editor ? "cancel-edit" : state.retryConfirmation ? "cancel-retry" : "close");
     });
     const title = document.createElement("h3");
-    title.textContent = localizeUiText(state.editor ? "Edit message" : state.menu?.title ?? "Message actions");
+    title.textContent = localizeUiText(state.editor ? "Edit message" : state.retryConfirmation ? "Regenerate response" : state.menu?.title ?? "Message actions");
     panel.append(title);
     if (state.notice) {
         const note = document.createElement("p");
@@ -2024,7 +2059,17 @@ function renderAssistantTranscriptPanel(host, state) {
             void invokeAssistantTranscript(state, operation); });
         return node;
     }
-    if (state.editor) {
+    if (state.retryConfirmation) {
+        const explanation = document.createElement("p");
+        explanation.className = "assistant-native-inline-note";
+        explanation.textContent = localizeUiText("Regenerating this response may change the conversation from this point.");
+        panel.append(explanation);
+        const footer = document.createElement("div");
+        footer.className = "assistant-native-transcript-footer";
+        footer.append(button("Cancel", "cancel-retry", state.uncertain), button("Regenerate response", "confirm-retry", state.uncertain || !!state.retryAttempted, true));
+        panel.append(footer);
+    }
+    else if (state.editor) {
         const input = document.createElement("textarea");
         input.value = state.text ?? state.editor.text;
         input.maxLength = state.editor.maxLength;
@@ -2062,7 +2107,7 @@ function renderAssistantTranscriptPanel(host, state) {
             const root = state.menu.kind === undefined || state.menu.kind === "message" || state.menu.kind === "response";
             const operation = root && item.kind === "edit" && state.role === "user" && !state.submitted ? "begin-edit" :
                 root && item.kind === "more" && state.role === "assistant" ? "open-more" : root && item.kind === "feedback" && state.role === "assistant" ? "open-feedback" :
-                    state.menu.kind === "more" && item.kind === "fork" && state.role === "assistant" ? "open-fork" : root && item.kind === "copy" && !state.copyAttempted ? "copy" : null;
+                    state.menu.kind === "more" && item.kind === "fork" && state.role === "assistant" ? "open-fork" : state.menu.kind === "more" && item.kind === "retry" && state.role === "assistant" && !state.retryAttempted ? "prepare-retry" : root && item.kind === "copy" && !state.copyAttempted ? "copy" : null;
             if (operation) {
                 panel.append(button(item.label, operation, item.disabled || state.uncertain));
             }

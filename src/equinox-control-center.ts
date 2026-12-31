@@ -55,11 +55,12 @@ type AssistantSidebarRowMenu={token:string;items:Array<{id:AssistantSidebarRowAc
 type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebarRowMenu;pending?:boolean;menuClosed?:boolean};
 type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover"|"move-project";id:string;token?:string;action?:AssistantSidebarRowAction;text?:string;projectId?:string};
 type AssistantTranscriptTarget={route:string;messageId:string;role:"user"|"assistant";turnId?:string|undefined};
-type AssistantTranscriptMeta=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"editing"|"uncertain"};
-type AssistantTranscriptMenu={token:string;title:string;kind?:"message"|"response"|"more"|"feedback"|"fork";items:Array<{id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"unavailable"|"information";disabled:boolean}>};
+type AssistantTranscriptMeta=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"editing"|"uncertain"};
+type AssistantTranscriptMenu={token:string;title:string;kind?:"message"|"response"|"more"|"feedback"|"fork";items:Array<{id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"retry"|"unavailable"|"information";disabled:boolean}>};
 type AssistantTranscriptEditor={token:string;text:string;maxLength:number;canSubmit:boolean};
-type AssistantTranscriptRequest={tabId:string;route:string}&({operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}|{operation:"begin-edit"|"open-more"|"open-feedback"|"open-fork"|"copy"|"cancel-edit"|"abandon-edit"|"close"|"recover";token:string}|{operation:"submit-edit";token:string;text:string});
-type AssistantTranscriptReceipt=AssistantProviderReceipt&{menu?:AssistantTranscriptMenu;editor?:AssistantTranscriptEditor;deliveredMessageId?:string;copied?:boolean};
+type AssistantTranscriptConfirmation={token:string;kind:"retry";label:"Regenerate response"};
+type AssistantTranscriptRequest={tabId:string;route:string}&({operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}|{operation:"begin-edit"|"open-more"|"open-feedback"|"open-fork"|"copy"|"cancel-edit"|"abandon-edit"|"close"|"recover"|"prepare-retry";token:string}|{operation:"submit-edit";token:string;text:string}|{operation:"confirm-retry"|"cancel-retry";token:string;confirmationToken:string});
+type AssistantTranscriptReceipt=AssistantProviderReceipt&{menu?:AssistantTranscriptMenu;editor?:AssistantTranscriptEditor;deliveredMessageId?:string;copied?:boolean;retried?:boolean;responseMessageId?:string;confirmation?:AssistantTranscriptConfirmation};
 type AssistantSidebarProjectRequest={tabId:string;route:string;token:string;id:string;operation:"expand"|"collapse"|"open"|"select"};
 type AssistantProviderSnapshot = {
   status:"ready"|"provider"|"loading";route:string|null;token:string|null;title:string;
@@ -1496,7 +1497,7 @@ function renderAssistantActivity(host:HTMLElement,items:AssistantProviderActivit
   }
   host.replaceChildren(...rows);return true;
 }
-type AssistantTranscriptState=AssistantTranscriptTarget&{tabId:string;token?:string;menu?:AssistantTranscriptMenu|undefined;editor?:AssistantTranscriptEditor|undefined;text?:string|undefined;busy:boolean;uncertain:boolean;notice:string;submitted?:boolean;needsMeta?:boolean;copyAttempted?:boolean};
+type AssistantTranscriptState=AssistantTranscriptTarget&{tabId:string;token?:string;menu?:AssistantTranscriptMenu|undefined;editor?:AssistantTranscriptEditor|undefined;retryConfirmation?:AssistantTranscriptConfirmation|undefined;retryAttempted?:boolean;text?:string|undefined;busy:boolean;uncertain:boolean;notice:string;submitted?:boolean;needsMeta?:boolean;copyAttempted?:boolean};
 let assistantTranscriptAction:AssistantTranscriptState|null=null;
 function transcriptBlocksTab(tabId:string|null){return !!tabId&&assistantTranscriptAction?.tabId===tabId;}
 function transcriptBoundId(value:unknown):value is string{return typeof value==="string"&&value.length>0&&value.length<=256&&!/[\u0000-\u001f\u007f]/u.test(value);}
@@ -1515,7 +1516,7 @@ function transcriptActionAvailable(item:AssistantProviderSnapshot["messages"][nu
 }
 function verifiedTranscriptMenu(menu:AssistantTranscriptMenu|undefined){
   return menu&&transcriptBoundId(menu.token)&&(menu.kind===undefined||["message","response","more","feedback","fork"].includes(menu.kind))&&typeof menu.title==="string"&&menu.title.length<=160&&Array.isArray(menu.items)&&menu.items.length<=30&&
-    menu.items.every(row=>row&&transcriptBoundId(row.id)&&typeof row.label==="string"&&row.label.length>0&&row.label.length<=160&&["edit","more","feedback","fork","copy","unavailable","information"].includes(row.kind)&&typeof row.disabled==="boolean")&&new Set(menu.items.map(row=>row.id)).size===menu.items.length?menu:null;
+    menu.items.every(row=>row&&transcriptBoundId(row.id)&&typeof row.label==="string"&&row.label.length>0&&row.label.length<=160&&["edit","more","feedback","fork","copy","retry","unavailable","information"].includes(row.kind)&&typeof row.disabled==="boolean")&&new Set(menu.items.map(row=>row.id)).size===menu.items.length?menu:null;
 }
 function transcriptMenuMatchesRole(menu:AssistantTranscriptMenu,role:"user"|"assistant"){
   return menu.kind===undefined||role==="user"&&menu.kind==="message"||role==="assistant"&&["response","more","feedback","fork"].includes(menu.kind);
@@ -1523,11 +1524,14 @@ function transcriptMenuMatchesRole(menu:AssistantTranscriptMenu,role:"user"|"ass
 function verifiedTranscriptEditor(editor:AssistantTranscriptEditor|undefined){
   return editor&&transcriptBoundId(editor.token)&&typeof editor.text==="string"&&Number.isInteger(editor.maxLength)&&editor.maxLength>0&&editor.maxLength<=12000&&editor.text.length<=editor.maxLength&&typeof editor.canSubmit==="boolean"?editor:null;
 }
-function forgetAssistantTranscriptAction(){if(assistantTranscriptAction){assistantTranscriptAction.text=undefined;assistantTranscriptAction.editor=undefined;assistantTranscriptAction=null;}}
+function verifiedTranscriptConfirmation(confirmation:AssistantTranscriptConfirmation|undefined){
+  return confirmation&&confirmation.kind==="retry"&&confirmation.label==="Regenerate response"&&transcriptBoundId(confirmation.token)?confirmation:null;
+}
+function forgetAssistantTranscriptAction(){if(assistantTranscriptAction){assistantTranscriptAction.text=undefined;assistantTranscriptAction.editor=undefined;assistantTranscriptAction.retryConfirmation=undefined;assistantTranscriptAction=null;}}
 function restoreAssistantTranscriptAction(result:{tabId:string;snapshot:AssistantProviderSnapshot}){
   const observed=result.snapshot.transcriptAction;
   if(observed&&observed.route===result.snapshot.route&&transcriptRoute(observed.route)&&transcriptBoundId(observed.messageId)&&transcriptBoundId(observed.token)&&
-    (observed.role==="user"||observed.role==="assistant")&&(observed.turnId===undefined||transcriptBoundId(observed.turnId))&&["menu","more","feedback","fork","editing","uncertain"].includes(observed.phase)){
+    (observed.role==="user"||observed.role==="assistant")&&(observed.turnId===undefined||transcriptBoundId(observed.turnId))&&["menu","more","feedback","fork","retry-confirm","editing","uncertain"].includes(observed.phase)){
     const previous=assistantTranscriptAction;
     if(previous&&previous.tabId===result.tabId&&previous.route===observed.route&&previous.messageId===observed.messageId&&previous.role===observed.role&&previous.turnId===observed.turnId){
       previous.token=observed.token;previous.needsMeta=false;previous.uncertain=true;previous.notice="Recover the message controls before continuing.";
@@ -1552,6 +1556,10 @@ async function invokeAssistantTranscript(state:AssistantTranscriptState,operatio
   if(operation==="open-more"&&(state.role!=="assistant"||!rootMenu||!state.menu?.items.some(row=>row.kind==="more"&&!row.disabled)))return;
   if(operation==="open-feedback"&&(state.role!=="assistant"||!rootMenu||!state.menu?.items.some(row=>row.kind==="feedback"&&!row.disabled)))return;
   if(operation==="open-fork"&&(state.role!=="assistant"||state.menu?.kind!=="more"||!state.menu.items.some(row=>row.kind==="fork"&&!row.disabled)))return;
+  if(operation==="prepare-retry"&&(state.role!=="assistant"||state.menu?.kind!=="more"||state.retryAttempted||!state.menu.items.some(row=>row.kind==="retry"&&!row.disabled)))return;
+  if(operation==="confirm-retry"&&(state.role!=="assistant"||state.retryAttempted||!state.retryConfirmation))return;
+  if(operation==="cancel-retry"&&!state.retryConfirmation)return;
+  if(state.retryConfirmation&&operation!=="confirm-retry"&&operation!=="cancel-retry"&&operation!=="recover")return;
   if(operation==="copy"&&(!rootMenu||state.copyAttempted||!state.menu?.items.some(row=>row.kind==="copy"&&!row.disabled)))return;
   if(operation==="submit-edit"&&!assistantTranscriptCanSubmit(state))return;
   if(operation==="cancel-edit"&&!state.editor)return;
@@ -1559,27 +1567,33 @@ async function invokeAssistantTranscript(state:AssistantTranscriptState,operatio
   if(operation==="close"&&!state.menu)return;
   const base={tabId:state.tabId,route:state.route};
   const request:AssistantTranscriptRequest=operation==="menu"?{...base,operation,messageId:state.messageId,role:state.role,...(state.turnId?{turnId:state.turnId}:{})}:
-    operation==="submit-edit"?{...base,operation,token:state.token!,text:state.text!}:{...base,operation,token:state.token!};
-  state.busy=true;state.notice="";if(operation==="submit-edit")state.submitted=true;if(operation==="copy")state.copyAttempted=true;
+    operation==="submit-edit"?{...base,operation,token:state.token!,text:state.text!}:operation==="confirm-retry"||operation==="cancel-retry"?{...base,operation,token:state.token!,confirmationToken:state.retryConfirmation!.token}:{...base,operation,token:state.token!};
+  state.busy=true;state.notice="";if(operation==="submit-edit")state.submitted=true;if(operation==="copy")state.copyAttempted=true;if(operation==="confirm-retry")state.retryAttempted=true;
   ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderAssistantPresentation();
   let receipt:AssistantTranscriptReceipt|null=null;
   try{receipt=await bridge.assistantTranscriptActions(request);}catch{/* Lost receipt cannot establish a provider action. */}
   if(assistantTranscriptAction!==state)return;
   state.busy=false;
-  const menu=verifiedTranscriptMenu(receipt?.menu),editor=verifiedTranscriptEditor(receipt?.editor);
-  if(receipt?.outcome==="confirmed"&&menu&&!editor&&transcriptMenuMatchesRole(menu,state.role)&&(operation==="menu"&&(menu.kind===undefined||menu.kind==="message"||menu.kind==="response")||operation==="open-more"&&(menu.kind===undefined||menu.kind==="more")||operation==="open-feedback"&&menu.kind==="feedback"||operation==="open-fork"&&menu.kind==="fork"||operation==="close"&&menu.kind==="more"||operation==="recover")){
-    state.menu=menu;state.token=menu.token;state.editor=undefined;if(!state.submitted)state.text=undefined;state.uncertain=false;state.needsMeta=false;
+  const menu=verifiedTranscriptMenu(receipt?.menu),editor=verifiedTranscriptEditor(receipt?.editor),confirmation=verifiedTranscriptConfirmation(receipt?.confirmation);
+  if(receipt?.outcome==="confirmed"&&confirmation&&!menu&&!editor&&state.role==="assistant"&&(operation==="prepare-retry"||operation==="recover")){
+    state.retryConfirmation=confirmation;state.menu=undefined;state.editor=undefined;state.uncertain=false;state.needsMeta=false;
+    if(state.retryAttempted)state.notice="Previous retry could not be verified. No action was repeated.";
+  }else if(receipt?.outcome==="confirmed"&&menu&&!editor&&!confirmation&&transcriptMenuMatchesRole(menu,state.role)&&(operation==="menu"&&(menu.kind===undefined||menu.kind==="message"||menu.kind==="response")||operation==="open-more"&&(menu.kind===undefined||menu.kind==="more")||operation==="open-feedback"&&menu.kind==="feedback"||operation==="open-fork"&&menu.kind==="fork"||(operation==="close"||operation==="cancel-retry")&&menu.kind==="more"||operation==="recover")){
+    state.menu=menu;state.token=menu.token;state.editor=undefined;state.retryConfirmation=undefined;if(!state.submitted)state.text=undefined;state.uncertain=false;state.needsMeta=false;
     // Never repeat a previously submitted edit even if a menu was recovered.
     if(state.submitted)state.notice="Previous edit could not be verified. No action was repeated.";
     if(state.copyAttempted)state.notice="Copy could not be verified. No action was repeated.";
-  }else if(receipt?.outcome==="confirmed"&&editor&&!menu&&state.role==="user"&&(operation==="begin-edit"||operation==="recover")){
+    if(state.retryAttempted)state.notice="Previous retry could not be verified. No action was repeated.";
+  }else if(receipt?.outcome==="confirmed"&&editor&&!menu&&!confirmation&&state.role==="user"&&(operation==="begin-edit"||operation==="recover")){
     state.menu=undefined;state.token=editor.token;state.editor=editor;state.text=state.text??editor.text;state.uncertain=false;state.needsMeta=false;
     if(state.submitted)state.notice="Previous edit could not be verified. No action was repeated.";
-  }else if(receipt?.outcome==="confirmed"&&!receipt.menu&&!receipt.editor&&receipt.copied===true&&(operation==="copy"||operation==="recover")){
+  }else if(receipt?.outcome==="confirmed"&&!receipt.menu&&!receipt.editor&&!receipt.confirmation&&receipt.retried===true&&transcriptBoundId(receipt.responseMessageId)&&receipt.responseMessageId.endsWith(":assistant")&&(operation==="confirm-retry"||operation==="recover")){
+    forgetAssistantTranscriptAction();assistantNativeNotice="A regenerated response was received.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
+  }else if(receipt?.outcome==="confirmed"&&!receipt.menu&&!receipt.editor&&!receipt.confirmation&&receipt.copied===true&&(operation==="copy"||operation==="recover")){
     forgetAssistantTranscriptAction();assistantNativeNotice="Message copied.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
-  }else if(receipt?.outcome==="confirmed"&&!receipt.menu&&!receipt.editor&&
+  }else if(receipt?.outcome==="confirmed"&&!receipt.menu&&!receipt.editor&&!receipt.confirmation&&
     ((operation==="submit-edit"||operation==="recover"&&state.submitted)&&transcriptBoundId(receipt.deliveredMessageId)&&receipt.deliveredMessageId!==state.messageId||
-    (operation==="close"||operation==="cancel-edit"||operation==="abandon-edit"||operation==="recover"&&!state.submitted))){
+    (operation==="close"||operation==="cancel-edit"||operation==="abandon-edit"||operation==="recover"&&!state.submitted&&!state.retryAttempted))){
     forgetAssistantTranscriptAction();if(state.copyAttempted)assistantNativeNotice="Copy could not be verified. No action was repeated.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="refused"&&receipt.reason!=="transcript-selection-changed"&&!receipt.menu&&!receipt.editor&&operation==="menu"){
     forgetAssistantTranscriptAction();
@@ -1590,11 +1604,11 @@ async function invokeAssistantTranscript(state:AssistantTranscriptState,operatio
     invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="refused"&&receipt.reason!=="transcript-selection-changed"&&!receipt.menu&&!receipt.editor&&operation!=="recover"){
     if(operation==="submit-edit")state.submitted=false;
-    if(operation==="copy")state.copyAttempted=false;
+    if(operation==="copy")state.copyAttempted=false;if(operation==="confirm-retry")state.retryAttempted=false;
     const code=receipt.reason&&/^(?:transcript|prompt|assistant|message|provider|copy|edit|more|fork|feedback|retry)-[a-z0-9-]{1,100}$/u.test(receipt.reason)?receipt.reason:null;
     state.notice=code?localizeUiText("The message action was not accepted.")+" ("+code+")":"The message action was not accepted.";
   }else{
-    state.uncertain=true;state.needsMeta=true;state.notice="The message action could not be verified. Your edit is preserved and no action was repeated.";
+    state.uncertain=true;state.needsMeta=true;state.notice=state.retryAttempted?"Previous retry could not be verified. No action was repeated.":"The message action could not be verified. Your edit is preserved and no action was repeated.";
   }
   renderAssistantPresentation();syncEmbeddedChatLayout();
   if(state.uncertain&&state.needsMeta)scheduleAssistantPresentation(0);
@@ -1611,16 +1625,20 @@ function renderAssistantTranscriptPanel(host:HTMLElement,state:AssistantTranscri
   const panel=document.createElement("section");panel.className="assistant-native-transcript-panel";panel.setAttribute("aria-label",localizeUiText("Message actions"));
   panel.addEventListener("keydown",event=>{
     if(!event.isTrusted||event.isComposing||event.key!=="Escape"||state.busy||state.uncertain)return;
-    event.preventDefault();event.stopPropagation();void invokeAssistantTranscript(state,state.editor?"cancel-edit":"close");
+    event.preventDefault();event.stopPropagation();void invokeAssistantTranscript(state,state.editor?"cancel-edit":state.retryConfirmation?"cancel-retry":"close");
   });
-  const title=document.createElement("h3");title.textContent=localizeUiText(state.editor?"Edit message":state.menu?.title??"Message actions");panel.append(title);
+  const title=document.createElement("h3");title.textContent=localizeUiText(state.editor?"Edit message":state.retryConfirmation?"Regenerate response":state.menu?.title??"Message actions");panel.append(title);
   if(state.notice){const note=document.createElement("p");note.className="assistant-native-inline-note";note.setAttribute("role","status");note.textContent=localizeUiText(state.notice);panel.append(note);}
   if(state.busy){const note=document.createElement("p");note.textContent=localizeUiText("Checking message controls…");note.setAttribute("role","status");panel.append(note);}
   function button(label:string,operation:AssistantTranscriptRequest["operation"],disabled=false,primary=false){
     const node=document.createElement("button");node.type="button";node.className=primary?"assistant-native-send":"assistant-native-outline";node.textContent=localizeUiText(label);node.disabled=disabled||state.busy;node.dataset.transcriptOperation=operation;
     node.addEventListener("click",event=>{if(event.isTrusted)void invokeAssistantTranscript(state,operation);});return node;
   }
-  if(state.editor){
+  if(state.retryConfirmation){
+    const explanation=document.createElement("p");explanation.className="assistant-native-inline-note";explanation.textContent=localizeUiText("Regenerating this response may change the conversation from this point.");panel.append(explanation);
+    const footer=document.createElement("div");footer.className="assistant-native-transcript-footer";
+    footer.append(button("Cancel","cancel-retry",state.uncertain),button("Regenerate response","confirm-retry",state.uncertain||!!state.retryAttempted,true));panel.append(footer);
+  }else if(state.editor){
     const input=document.createElement("textarea");input.value=state.text??state.editor.text;input.maxLength=state.editor.maxLength;input.setAttribute("aria-label",localizeUiText("Edited message"));input.readOnly=state.busy||state.uncertain||!!state.submitted;
     const send=button("Send edited message","submit-edit",!assistantTranscriptCanSubmit(state),true);
     input.addEventListener("input",event=>{if(event.isTrusted&&!input.readOnly&&assistantTranscriptAction===state){state.text=input.value;send.disabled=!assistantTranscriptCanSubmit(state);const abandon=panel.querySelector<HTMLButtonElement>('[data-transcript-operation="abandon-edit"]');if(abandon)abandon.disabled=state.text!==state.editor?.text;}});
@@ -1635,7 +1653,7 @@ function renderAssistantTranscriptPanel(host:HTMLElement,state:AssistantTranscri
       const root=state.menu.kind===undefined||state.menu.kind==="message"||state.menu.kind==="response";
       const operation=root&&item.kind==="edit"&&state.role==="user"&&!state.submitted?"begin-edit":
         root&&item.kind==="more"&&state.role==="assistant"?"open-more":root&&item.kind==="feedback"&&state.role==="assistant"?"open-feedback":
-        state.menu.kind==="more"&&item.kind==="fork"&&state.role==="assistant"?"open-fork":root&&item.kind==="copy"&&!state.copyAttempted?"copy":null;
+        state.menu.kind==="more"&&item.kind==="fork"&&state.role==="assistant"?"open-fork":state.menu.kind==="more"&&item.kind==="retry"&&state.role==="assistant"&&!state.retryAttempted?"prepare-retry":root&&item.kind==="copy"&&!state.copyAttempted?"copy":null;
       if(operation){panel.append(button(item.label,operation,item.disabled||state.uncertain));}
       else{const row=document.createElement("p");row.className="assistant-native-transcript-information";row.textContent=item.label;row.setAttribute("aria-disabled","true");panel.append(row);}
     }
