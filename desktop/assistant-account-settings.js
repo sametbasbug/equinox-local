@@ -10,7 +10,9 @@ function pageSettings(input) {
     const waiting = (reason = "page-hydrating") => ({ status: "waiting", reason });
     const route = (() => { try {
         const u = new URL(location.href);
-        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+        if (input.instructionQuery && input.operation.startsWith("instruction-") && u.href === "https://chatgpt.com/settings/personalization?instructions=chatgpt")
+            return "https://chatgpt.com/settings/personalization";
+        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
     }
     catch {
         return null;
@@ -47,6 +49,40 @@ function pageSettings(input) {
         const b = n.getBoundingClientRect(), s = getComputedStyle(n);
         return b.width > 0 && b.height > 0 && s.visibility === "visible" && s.display !== "none";
     };
+    // The actual provider buttons and radio rows use external SVG sprite
+    // fragments for decorative geometry. A genuine SVG <use> is not an
+    // HTML anchor. Admit only a childless use in an explicitly aria-hidden
+    // SVG with a same-origin HTTPS .svg fragment; every real link, role,
+    // focusable or scripted element remains fenced.
+    const decorativeSvgUse = (node) => {
+        if (node.namespaceURI !== "http://www.w3.org/2000/svg" || node.localName !== "use" || node.childNodes.length ||
+            ["target", "role", "tabindex", "focusable", "aria-label", "aria-labelledby", "xlink:href"].some(attr => node.hasAttribute(attr)) ||
+            Array.from(node.attributes).some(attr => attr.name.toLowerCase().startsWith("on")))
+            return false;
+        const svg = node.ownerSVGElement;
+        if (!svg || svg.namespaceURI !== "http://www.w3.org/2000/svg" || svg.localName !== "svg" || svg.getAttribute("aria-hidden") !== "true" ||
+            ["role", "tabindex", "focusable", "aria-label", "aria-labelledby", "target"].some(attr => svg.hasAttribute(attr)) ||
+            Array.from(svg.attributes).some(attr => attr.name.toLowerCase().startsWith("on")))
+            return false;
+        for (let part = node; part; part = part.parentElement) {
+            if (part.hasAttribute("tabindex") || part.hasAttribute("role") || part.hasAttribute("target") || part.hasAttribute("contenteditable") ||
+                Array.from(part.attributes).some(a => /^on/iu.test(a.name)) || part !== node && part.hasAttribute("href"))
+                return false;
+            if (part === svg)
+                break;
+        }
+        const raw = node.getAttribute("href");
+        try {
+            if (!raw)
+                return false;
+            const u = new URL(raw, location.href);
+            return u.protocol === "https:" && u.origin === location.origin && !u.username && !u.password && !u.search && u.pathname.endsWith(".svg") && /^#[A-Za-z0-9_.:-]{1,120}$/u.test(u.hash);
+        }
+        catch {
+            return false;
+        }
+    };
+    const actionDescendant = (root, selector) => Array.from(root.querySelectorAll(selector)).some(node => !decorativeSvgUse(node));
     // A projected local preference cannot double as a navigation or form
     // action. Recheck this at dispatch, including after focus handlers run.
     // Decorative spans/icons are fine, nested actionable descendants are not.
@@ -60,8 +96,16 @@ function pageSettings(input) {
         if (node instanceof HTMLInputElement && !node.matches('input[type="radio"],input[type="checkbox"]'))
             return false;
         const actionable = 'button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
-        return !node.querySelector(actionable + ',[tabindex]:not([tabindex="-1"])') && !node.parentElement?.closest(actionable);
+        return !actionDescendant(node, actionable + ',[tabindex]:not([tabindex="-1"])') && !node.parentElement?.closest(actionable);
     };
+    // The provider's settings layout has one explicit app MAIN focus
+    // surface with tabindex=-1. It is a route-owned passive focus target,
+    // not an actionable row. Do not admit other outer tabindex ancestors.
+    const passiveSettingsMain = (node, owned) => Boolean(node && node !== owned && node.tagName === "MAIN" && node.getAttribute("data-app-shell-main-surface") === "browser" && node.hasAttribute("data-codex-history-swipe-page") && Boolean(node.id) &&
+        node.getAttribute("tabindex") === "-1" && node.contains(owned) && document.querySelectorAll('main[data-app-shell-main-surface="browser"]').length === 1 &&
+        !node.hasAttribute("role") &&
+        !node.matches('[href],[target],form,[contenteditable],[role="button"],[role="link"],[role="switch"],[role="radio"],[role="option"],[role="menuitem"]') &&
+        !["aria-haspopup", "aria-expanded", "aria-controls", "aria-owns", "onclick", "onkeydown", "onkeyup", "onkeypress", "onpointerdown", "onmousedown"].some(attr => node.hasAttribute(attr)));
     const shown = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(visible);
     const display = (n) => n.matches("textarea,[contenteditable]") || n.querySelector("textarea,[contenteditable]") ? "" : bounded(n.innerText || "");
     const label = (n) => bounded(n.getAttribute("aria-label") || ((n.getAttribute("aria-labelledby") || "").split(/\s+/u).filter(Boolean).map(id => { const label = document.getElementById(id); return label && visible(label) ? display(label) : ""; }).join(" ")) || n.getAttribute("title") || display(n));
@@ -74,6 +118,48 @@ function pageSettings(input) {
     if (input.document && state.document !== input.document)
         return refuse("document-changed");
     const livePopups = () => shown(document, '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
+    if (/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}\/permissions$/u.test(route)) {
+        // Explicitly opened from the exact active app detail. Merely landing on
+        // another permission route must not authorize its content or actions.
+        const target = input.pluginDetail;
+        if (!target?.permissionOpen || route !== target.route + "/permissions" || target.catalogRoute !== "https://chatgpt.com/settings/plugins-settings" || !bounded(target.label) || livePopups().length)
+            return refuse("plugin-permission-owner-unverified");
+        const heads = shown(document, 'main h1,main [role="heading"][aria-level="1"]');
+        const owned = heads.filter(n => ["İzinler", "Permissions"].includes(display(n)));
+        if (owned.length !== 1)
+            return waiting("plugin-permission-heading-unverified");
+        const head = owned[0], main = head.closest("main,[role=main]");
+        if (!(main instanceof HTMLElement) || !visible(main))
+            return refuse("plugin-permission-main-unverified");
+        const groups = shown(main, "fieldset");
+        const radios = groups.length === 1 ? Array.from(groups[0].querySelectorAll('input[type="radio"]')) : [];
+        const options = [
+            { label: "Always ask", names: ["Her zaman sor", "Always ask"] },
+            { label: "Allow read-only tools", names: ["Salt okunur araçlara izin ver", "Allow read-only tools"] },
+            { label: "Allow low-risk tools (Default)", names: ["Düşük riskli araçlara izin ver (Varsayılan)", "Allow low-risk tools (Default)"] },
+            { label: "Allow all tools (High risk)", names: ["Tüm araçlara izin ver (Yüksek risk)", "Allow all tools (High risk)"] },
+        ];
+        const exact = radios.length === 4 && main.querySelectorAll('input[type="radio"]').length === 4 && radios.every(n => n.name && n.name === radios[0].name && !n.form && n.labels?.length === 1 && groups[0].contains(n.labels[0]) &&
+            options.some(option => option.names.includes(n.getAttribute("aria-label") || ""))) && new Set(radios.map(n => n.getAttribute("aria-label"))).size === 4 && radios.filter(n => n.checked).length === 1 &&
+            options.every(option => radios.filter(n => option.names.includes(n.getAttribute("aria-label") || "")).length === 1);
+        if (!exact)
+            return waiting("plugin-permission-options-unverified");
+        // Provider radio selection may apply immediately and can materially
+        // reduce approval prompts. Until its own final confirmation semantics
+        // are verified, expose the exact current options but do not dispatch.
+        const rows = [{ node: null, action: "plugin-permissions-back", item: { id: "plugin-permissions-back", label: "Back to connected app", kind: "submenu" } }, ...options.map((option, i) => ({ node: null, action: "unavailable", item: { id: `plugin-permission:${i}`, label: option.label, selected: radios.find(n => option.names.includes(n.getAttribute("aria-label") || "")).checked, disabled: true, kind: "choice" } }))];
+        const fingerprint = JSON.stringify([state.document, route, target.label, rows.map(r => r.item)]);
+        const view = { route, document: state.document, category: "Plugins", title: target.label + " · Permissions", fingerprint, items: rows.map(r => r.item), popup: false, partial: true, popupPage: null, popupDiagnostic: "plugin-permission-readonly", pluginPermissionsOpen: true, navigation: [] };
+        if (input.operation === "read") {
+            state.last = { fingerprint, rows, mode: input.mode, route, category: "Plugins" };
+            return { status: "ready", view };
+        }
+        if (input.operation !== "choose" || input.id !== "plugin-permissions-back" || !state.last || state.last.fingerprint !== input.fingerprint || state.last.route !== route || fingerprint !== input.fingerprint)
+            return refuse("plugin-permission-selection-stale");
+        delete state.last;
+        location.assign(target.route);
+        return { status: "dispatched", action: "plugin-permissions-back", destination: target.route };
+    }
     if (/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(route)) {
         // A deep app settings page is never a generic settings route. It is
         // readable only following the exact previously offered native row.
@@ -84,10 +170,10 @@ function pageSettings(input) {
         const appHeads = heads.filter(n => n.matches("h1") && display(n) === target.label && Boolean(n.closest("header")));
         const outerHeads = heads.filter(n => ["Plugins", "Eklentiler"].includes(display(n)));
         if (heads.length !== 2 || appHeads.length !== 1 || outerHeads.length !== 1 || appHeads[0] === outerHeads[0])
-            return waiting("plugin-detail-heading-unverified");
+            return waiting(`plugin-detail-heading-unverified-${Math.min(heads.length, 99)}-${Math.min(appHeads.length, 99)}-${Math.min(outerHeads.length, 99)}`);
         const head = appHeads[0], header = head.closest("header"), detail = header?.parentElement, main = head.closest("main,[role=main]");
         if (!(main instanceof HTMLElement) || !(detail instanceof HTMLDivElement) || !header || header.parentElement !== detail || !main.contains(detail) || !main.contains(outerHeads[0]) || !visible(main) || !visible(detail) || detail.closest('nav,[role="navigation"],aside'))
-            return waiting("plugin-detail-content-unverified");
+            return waiting(`plugin-detail-content-unverified-${Number(main instanceof HTMLElement)}-${Number(detail instanceof HTMLDivElement)}-${Number(Boolean(main && detail && main.contains(detail)))}-${Number(Boolean(main && outerHeads[0] && main.contains(outerHeads[0])))}-${Number(Boolean(detail && visible(detail)))}`);
         const rows = [{ node: null, action: "plugin-back", item: { id: "plugin-back", label: "Back to connected apps", kind: "submenu" } }];
         // The actual detail page has a dedicated Skills section: first DIV
         // section title, second DIV grid of rows. Each row has exactly a title
@@ -120,26 +206,37 @@ function pageSettings(input) {
                         counts.ambiguous++;
                         continue;
                     }
+                    // Same detached-layout rule as verified catalog names: exact
+                    // title DIV under the actual tool row, positive own innerText,
+                    // bounded matching raw text, no hidden/foreign text.
                     const walker = document.createTreeWalker(titleNode, NodeFilter.SHOW_TEXT), parts = [];
-                    let scanned = 0;
-                    for (let text = walker.nextNode(); text && scanned < 20; text = walker.nextNode(), scanned++) {
+                    let scanned = 0, clean = true;
+                    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+                        if (++scanned > 40) {
+                            clean = false;
+                            break;
+                        }
                         const parent = text.parentElement, raw = text.nodeValue || "";
-                        if (!parent || !visible(parent) || !normalize(raw))
+                        if (!parent || !normalize(raw))
                             continue;
-                        let opaque = true;
-                        for (let ancestor = parent; ancestor; ancestor = ancestor.parentElement) {
+                        if (parent.closest('script,style,template,textarea,[contenteditable],[hidden],[inert],[aria-hidden="true"]')) {
+                            clean = false;
+                            break;
+                        }
+                        for (let ancestor = parent; ancestor && action.contains(ancestor); ancestor = ancestor.parentElement) {
                             const style = getComputedStyle(ancestor);
-                            if (Number(style.opacity) === 0 || style.clipPath !== "none" || style.clip !== "auto" || style.contentVisibility === "hidden") {
-                                opaque = false;
+                            if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 || style.contentVisibility === "hidden" || Boolean(style.clipPath && style.clipPath !== "none") || Boolean(style.clip && style.clip !== "auto")) {
+                                clean = false;
                                 break;
                             }
                         }
-                        if (!opaque)
-                            continue;
-                        if (!parent.closest("script,style,template,textarea,[contenteditable]") && parseFloat(getComputedStyle(parent).fontSize) > 0)
-                            parts.push(bounded(raw));
+                        if (!clean || parseFloat(getComputedStyle(parent).fontSize) <= 0) {
+                            clean = false;
+                            break;
+                        }
+                        parts.push(raw);
                     }
-                    if (scanned >= 20 || parts.length !== 1 || parts[0] !== name) {
+                    if (!clean || !parts.length || normalize(parts.join("")) !== name) {
                         counts.ambiguous++;
                         continue;
                     }
@@ -185,6 +282,19 @@ function pageSettings(input) {
             }
             else
                 counts.ambiguous++;
+        }
+        const permissionNames = ["İzin", "Permission"], permissionDetails = ["ChatGPT'nin bu eklentiyi kullanırken ne zaman izin istemesi gerektiğini seç", "Choose when ChatGPT should ask for permission when using this plugin"];
+        const permissionValues = ["Her zaman sor", "Salt okunurlara izin ver", "Salt okunur araçlara izin ver", "Düşük riskli araçlara izin ver", "Tümüne izin ver", "Tüm araçlara izin ver", "Always ask", "Allow read-only tools", "Allow low-risk tools", "Allow all", "Allow all tools"];
+        const permissionRows = shown(detail, "button").filter(n => {
+            if (!(n instanceof HTMLButtonElement) || n.type !== "button" || n.form || !localAction(n) || n.disabled || n.getAttribute("aria-disabled") === "true" || n.hasAttribute("data-disabled") || n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby") || n.hasAttribute("title") || n.children.length !== 2)
+                return false;
+            const left = n.children[0], right = n.children[1], copy = left?.children[1], value = right?.children[0];
+            return left instanceof HTMLDivElement && right instanceof HTMLDivElement && left.children.length === 2 && right.children.length === 2 && copy instanceof HTMLDivElement && copy.children.length === 2 &&
+                permissionNames.includes(display(copy.children[0])) && permissionDetails.includes(display(copy.children[1])) && value instanceof HTMLSpanElement && visible(value) && permissionValues.includes(display(value));
+        });
+        if (permissionRows.length === 1) {
+            const permission = permissionRows[0];
+            rows.push({ node: permission, action: "plugin-permissions", item: { id: "plugin-permissions", label: "Permissions", detail: display(permission.children[1].children[0]), kind: "submenu" } });
         }
         const disconnect = shown(header, 'button').filter(n => n instanceof HTMLButtonElement && n.type === "button" && ["Disconnect", "Bağlantıyı kes"].includes(display(n)) && (!n.hasAttribute("aria-label") || ["Disconnect", "Bağlantıyı kes"].includes(n.getAttribute("aria-label") || "")));
         if (disconnect.length === 1)
@@ -235,7 +345,17 @@ function pageSettings(input) {
             state.last = { fingerprint, rows, mode: input.mode, route, category: "Plugins" };
             return { status: "ready", view };
         }
-        if (input.operation !== "choose" || input.id !== "plugin-back" || !state.last || state.last.fingerprint !== input.fingerprint || state.last.route !== route || fingerprint !== input.fingerprint)
+        if (input.operation !== "choose" || !state.last || state.last.fingerprint !== input.fingerprint || state.last.route !== route || fingerprint !== input.fingerprint)
+            return refuse("plugin-detail-menu-stale");
+        if (input.id === "plugin-permissions") {
+            const prior = state.last.rows.find(row => row.item.id === input.id), button = permissionRows[0];
+            if (!target.permissionOpen || permissionRows.length !== 1 || prior?.action !== "plugin-permissions" || prior.node !== button)
+                return refuse("plugin-permission-target-changed");
+            delete state.last;
+            button.click();
+            return { status: "dispatched", action: "plugin-permissions", destination: target.route + "/permissions" };
+        }
+        if (input.id !== "plugin-back")
             return refuse("plugin-detail-menu-stale");
         delete state.last;
         location.assign(target.catalogRoute);
@@ -266,9 +386,13 @@ function pageSettings(input) {
     const petTrigger = () => {
         const nodes = document.querySelectorAll("#chatgpt-pet-upload"), node = nodes[0];
         const button = node instanceof HTMLButtonElement ? node : null;
+        const triggerActions = 'button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
         const flags = { picker: Number(Boolean(input.petPicker)), count: Math.min(nodes.length, 99), button: Number(Boolean(button)), type: Number(button?.type === "button"), form: Number(Boolean(button?.form)),
             visible: Number(Boolean(node && visible(node))), action: Number(Boolean(button && localAction(button))), text: Number(Boolean(node && petUploadNames.includes(display(node)))), label: Number(Boolean(node && label(node) === display(node))),
-            controls: Number(Boolean(node?.hasAttribute("aria-controls") || node?.hasAttribute("aria-owns"))), disabled: Number(Boolean(button?.disabled)) };
+            controls: Number(Boolean(node?.hasAttribute("aria-controls") || node?.hasAttribute("aria-owns"))), disabled: Number(Boolean(button?.disabled)),
+            link: Number(Boolean(node?.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))),
+            child: Number(Boolean(node && actionDescendant(node, triggerActions))), childSvgUse: node ? Array.from(node.querySelectorAll("use[href]")).filter(decorativeSvgUse).length : 0, childTab: Number(Boolean(node?.querySelector('[tabindex]:not([tabindex="-1"])'))),
+            ancestor: Number(Boolean(node?.parentElement?.closest(triggerActions))), ancestorMain: Number(Boolean(node && passiveSettingsMain(node.closest('main[data-app-shell-main-surface]'), node))) };
         petTriggerDiagnostic = "pet-upload:" + Object.entries(flags).map(([key, value]) => key + "=" + value).join(";");
         return nodes.length === 1 && button && flags.type && !flags.form && flags.visible && flags.action && flags.text && flags.label && !flags.controls && !flags.disabled ? button : null;
     };
@@ -419,7 +543,7 @@ function pageSettings(input) {
         { id: "about", name: "other_user_message", labels: ["Hakkında daha fazlası", "More about you"], label: "More about you" },
     ];
     const instructionCurrent = () => { try {
-        return route === instructionRoute && location.href.replace(/\/$/u, "") === instructionRoute && Date.now() < input.expiresAt && livePopups().length === 0;
+        return route === instructionRoute && (location.href.replace(/\/$/u, "") === instructionRoute || input.instructionQuery === true && location.href === instructionRoute + "?instructions=chatgpt") && Date.now() < input.expiresAt && livePopups().length === 0;
     }
     catch {
         return false;
@@ -457,7 +581,7 @@ function pageSettings(input) {
     let instructionGate = "not-observed";
     const instructionFail = (gate) => { instructionGate = gate; return null; };
     const instructionTrigger = () => {
-        if (!instructionCurrent())
+        if (!instructionCurrent() || location.href.replace(/\/$/u, "") !== instructionRoute)
             return instructionFail("route-or-popup");
         const heads = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => ["Personalization", "Kişiselleştirme"].includes(display(n)));
         if (heads.length !== 1)
@@ -953,7 +1077,7 @@ function pageSettings(input) {
         if (!fields)
             return fail("field");
         const dotLabel = (text) => id === "voice-dot-voice" && Boolean(bounded(text)) &&
-            /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70})$/iu.test(text) && !/(?:start|preview|play|microphone|başlat|önizle|oynat|mikrofon)/iu.test(text);
+            /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70}|[^\s].{0,70}[’']s voice)$/iu.test(text) && !/(?:start|preview|play|microphone|başlat|önizle|oynat|mikrofon)/iu.test(text);
         const isField = (text) => fields.some(name => equal(text, name)) || dotLabel(text);
         const raw = node.innerText || "", rendered = normalize(raw), lines = raw.split(/\n/u).map(normalize).filter(Boolean);
         const acceptable = (text) => Boolean(bounded(text) && safeOption(text) && safeVoiceOption(text));
@@ -1081,7 +1205,7 @@ function pageSettings(input) {
                     if (!text)
                         return false;
                     const known = Object.values(names).flat().some(field => equal(field, text)) ||
-                        /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70}|Voice|Dot voice|Enable dictation|Dictation shortcut|Dictionary|Ses|Dikteyi etkinleştir|Dikte kısayolu|Sözlük)$/iu.test(text);
+                        /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70}|[^\s].{0,70}[’']s voice|Voice|Dot voice|Enable dictation|Dictation shortcut|Dictionary|Ses|Dikteyi etkinleştir|Dikte kısayolu|Sözlük)$/iu.test(text);
                     const activation = /^(?:Start|Preview|Play|Record|Enable microphone|Open microphone|Start voice|Başlat|Önizle|Oynat|Kaydet|Mikrofonu aç|Sesi başlat|Konuşmayı başlat)(?:\s|$)/iu.test(text);
                     return known || activation || n.matches('label,[data-setting-label],h2,h3') && !isField(text);
                 }))
@@ -1212,7 +1336,7 @@ function pageSettings(input) {
     // Cancel button is the sole commit/cancel action. Selection may play
     // provider preview audio; never initiate playback or choose automatically.
     let voiceDialogDiagnostic = "voice-dialog-unverified";
-    const voiceDialog = () => {
+    const voiceDialogShell = () => {
         const session = drop?.voice;
         if (category !== "Voice" || route !== "https://chatgpt.com/settings/voice" || !popup || !drop || !session ||
             !["voice-account-voice", "voice-dot-voice"].includes(session.id) || !session.entry.isConnected || !session.entry.contains(drop.node) ||
@@ -1232,35 +1356,7 @@ function pageSettings(input) {
         if (forms.length !== 1 || !(form instanceof HTMLFormElement) || !exactSettingsDialogForm(form, route) || session.form && session.form !== form)
             return null;
         voiceDialogDiagnostic = "voice-dialog-form-proven";
-        const inputs = Array.from(popup.querySelectorAll('input[type="radio"]'));
-        const groups = Array.from(form.querySelectorAll("fieldset")).filter(g => visible(g) && !g.hasAttribute("role") && inputs.every(n => g.contains(n)));
-        const group = groups.length === 1 ? groups[0] : null;
-        const sameName = inputs[0]?.name;
-        if (inputs.length !== 42 || popup.querySelectorAll('input').length !== 42 || !group || !sameName ||
-            inputs.filter(n => n.checked).length !== 1 || inputs.some(n => n.name !== sameName || n.form !== form || !form.contains(n)) || Array.from(document.querySelectorAll('input[type="radio"]')).filter(n => n.name === sameName).length !== 42)
-            return null;
-        voiceDialogDiagnostic = "voice-dialog-group-proven";
         const actionFence = 'button,a,area,[href],[target],summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="switch"],[role="combobox"],[contenteditable]';
-        const options = [];
-        for (const radio of inputs) {
-            const parent = radio.parentElement, labels = Array.from(radio.labels ?? []), associated = labels[0];
-            if (!radio.id || document.querySelectorAll('#' + CSS.escape(radio.id)).length !== 1 || radio.form !== form || radio.closest('[inert]') || !visible(radio) ||
-                !parent || parent.tagName !== "DIV" || parent.hasAttribute("role") || parent.hasAttribute("tabindex") || parent.children.length !== 4 ||
-                Array.from(parent.children).map(n => n.tagName.toLowerCase()).join(",") !== "label,input,svg,span" ||
-                labels.length !== 1 || !associated || associated !== parent.children[0] || associated.control !== radio || associated.htmlFor !== radio.id ||
-                !visible(associated) || associated.hasAttribute("role") || associated.hasAttribute("tabindex") || associated.hasAttribute("aria-label") || associated.hasAttribute("aria-labelledby") ||
-                normalize(associated.innerText || "") || associated.querySelector(actionFence + ",input,select,textarea") || parent.closest(actionFence) || parent.querySelector(actionFence) || Array.from(parent.querySelectorAll("[tabindex]")).some(n => n !== radio))
-                return null;
-            const span = parent.children[3], raw = radio.getAttribute("aria-label") || "", name = bounded(raw);
-            if (!(span instanceof HTMLElement) || !visible(span) || !safeChoice(name) || name !== normalize(raw) || display(span) !== name ||
-                radio.hasAttribute("aria-labelledby") || radio.hasAttribute("title") || span.querySelector(actionFence + ",input,select,textarea"))
-                return null;
-            options.push({ radio, label: associated, span, name, selected: radio.checked, disabled: disabled(radio) || radio.matches(":disabled") || disabled(associated) });
-        }
-        if (new Set(options.map(n => n.name.toLowerCase())).size !== options.length)
-            return null;
-        const selected = options.find(n => n.selected);
-        voiceDialogDiagnostic = "voice-dialog-options-proven";
         const buttons = shown(popup, 'button').filter(n => n instanceof HTMLButtonElement);
         const exactButton = (names, kind) => buttons.filter(b => {
             if (kind === "done" ? b.type !== "submit" || b.form !== form : kind === "cancel" ? b.type !== "button" || b.form !== form : b.type !== "button" || b.form !== null || form.contains(b))
@@ -1268,7 +1364,7 @@ function pageSettings(input) {
             if (!names.includes(label(b)) || b.hasAttribute("aria-haspopup") ||
                 display(b) && !names.includes(display(b)) && !(kind === "close" && ["×", "✕"].includes(display(b))) ||
                 b.matches('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]') ||
-                b.parentElement?.closest(actionFence) || b.querySelector(actionFence + ",input,select,textarea"))
+                b.parentElement?.closest(actionFence) || actionDescendant(b, actionFence + ",input,select,textarea"))
                 return false;
             for (const attr of ["title", "aria-label"]) {
                 const value = b.getAttribute(attr);
@@ -1286,8 +1382,61 @@ function pageSettings(input) {
             return true;
         });
         const done = exactButton(["Done", "Bitti"], "done"), cancel = exactButton(["Cancel", "İptal"], "cancel"), close = exactButton(["Close", "Kapat"], "close");
+        if (cancel.length !== 1 || session.cancel && session.cancel !== cancel[0])
+            return null;
+        session.dialog = popup;
+        session.form = form;
+        session.cancel = cancel[0];
+        return { session, popup, form, cancel: cancel[0], done: done.length === 1 ? done[0] : null, close: close.length === 1 ? close[0] : null, buttonCount: buttons.length, actionFence };
+    };
+    const voiceDialog = () => {
+        const shell = voiceDialogShell();
+        if (!shell)
+            return null;
+        const { session, popup, form, actionFence } = shell;
+        const inputs = Array.from(popup.querySelectorAll('input[type="radio"]'));
+        const groups = Array.from(form.querySelectorAll("fieldset")).filter(g => visible(g) && !g.hasAttribute("role") && inputs.every(n => g.contains(n)));
+        const group = groups.length === 1 ? groups[0] : null;
+        const sameName = inputs[0]?.name;
+        if (inputs.length !== 42 || popup.querySelectorAll('input').length !== 42 || !group || !sameName ||
+            inputs.filter(n => n.checked).length !== 1 || inputs.some(n => n.name !== sameName || n.form !== form || !form.contains(n)) || Array.from(document.querySelectorAll('input[type="radio"]')).filter(n => n.name === sameName).length !== 42)
+            return null;
+        voiceDialogDiagnostic = "voice-dialog-group-proven";
+        const options = [];
+        const stats = { id: 0, form: 0, inert: 0, radioVisible: 0, parent: 0, parentRole: 0, parentTab: 0, children: 0, labelCount: 0, labelOwner: 0, labelVisible: 0, labelRole: 0, labelTab: 0, labelAria: 0, labelText: 0, labelAction: 0, ancestorAction: 0, childAction: 0, childTab: 0, span: 0, spanVisible: 0, nameBounded: 0, nameSafe: 0, voiceSafe: 0, spanAgreement: 0, radioAria: 0, radioTitle: 0, spanAction: 0, admitted: 0, unique: 0 };
+        for (const radio of inputs) {
+            const parent = radio.parentElement, labels = Array.from(radio.labels ?? []), associated = labels[0];
+            const structure = Boolean(parent && parent.tagName === "DIV" && parent.children.length === 4 && Array.from(parent.children).map(n => n.tagName.toLowerCase()).join(",") === "label,input,svg,span");
+            const span = parent?.children[3], raw = radio.getAttribute("aria-label") || "", name = bounded(raw);
+            const failures = {
+                id: !radio.id || document.querySelectorAll('#' + CSS.escape(radio.id)).length !== 1, form: radio.form !== form, inert: Boolean(radio.closest('[inert]')), radioVisible: !visible(radio),
+                parent: !parent || parent.tagName !== "DIV", parentRole: Boolean(parent?.hasAttribute("role")), parentTab: Boolean(parent?.hasAttribute("tabindex")), children: !structure,
+                labelCount: labels.length !== 1, labelOwner: !associated || associated !== parent?.children[0] || associated.control !== radio || associated.htmlFor !== radio.id,
+                labelVisible: !associated || !visible(associated), labelRole: Boolean(associated?.hasAttribute("role")), labelTab: Boolean(associated?.hasAttribute("tabindex")),
+                labelAria: Boolean(associated?.hasAttribute("aria-label") || associated?.hasAttribute("aria-labelledby")), labelText: Boolean(associated && normalize(associated.innerText || "")),
+                labelAction: Boolean(associated && actionDescendant(associated, actionFence + ",input,select,textarea")), ancestorAction: Boolean(parent?.closest(actionFence)), childAction: Boolean(parent && actionDescendant(parent, actionFence)),
+                childTab: Boolean(parent && Array.from(parent.querySelectorAll("[tabindex]")).some(n => n !== radio)), span: !(span instanceof HTMLElement), spanVisible: !span || !visible(span),
+                nameBounded: !name || name !== normalize(raw), nameSafe: !safeOption(name), voiceSafe: !safeVoiceOption(name), spanAgreement: !span || display(span) !== name,
+                radioAria: radio.hasAttribute("aria-labelledby"), radioTitle: radio.hasAttribute("title"), spanAction: Boolean(span && actionDescendant(span, actionFence + ",input,select,textarea"))
+            };
+            for (const key of Object.keys(failures))
+                if (failures[key])
+                    stats[key]++;
+            if (Object.values(failures).some(Boolean) || !associated || !(span instanceof HTMLElement))
+                continue;
+            options.push({ radio, label: associated, span, name, selected: radio.checked, disabled: disabled(radio) || radio.matches(":disabled") || disabled(associated) });
+        }
+        stats.admitted = options.length;
+        stats.unique = new Set(options.map(n => n.name.toLowerCase())).size;
+        voiceDialogDiagnostic = "voice-dialog-options:" + Object.entries(stats).map(([key, value]) => key + "=" + Math.min(value, 99)).join(";");
+        if (options.length !== inputs.length)
+            return null;
+        if (new Set(options.map(n => n.name.toLowerCase())).size !== options.length)
+            return null;
+        const selected = options.find(n => n.selected);
+        voiceDialogDiagnostic = "voice-dialog-options-proven";
         const audio = popup.querySelectorAll("audio");
-        if (buttons.length !== 3 || done.length !== 1 || cancel.length !== 1 || close.length !== 1 || audio.length !== 1 || audio[0].autoplay)
+        if (shell.buttonCount !== 3 || !shell.done || !shell.close || audio.length !== 1 || audio[0].autoplay)
             return null;
         if (!session.opened) {
             if (!audio[0].paused || selected.name !== session.baseline)
@@ -1302,7 +1451,7 @@ function pageSettings(input) {
         if (selected.name !== session.pending)
             return null;
         voiceDialogDiagnostic = "voice-dialog-confirmed";
-        return { session, group, options, selected, done: done[0], cancel: cancel[0] };
+        return { session, group, options, selected, done: shell.done, cancel: shell.cancel };
     };
     const rawControlSelector = controlSelector + ',button,[role="button"],a[href][aria-haspopup]';
     const controlsIn = (scope) => {
@@ -1356,13 +1505,29 @@ function pageSettings(input) {
     // The actual Keyboard route contains dozens of exact shortcut rows.
     // Read that bounded catalogue directly rather than repeatedly scanning
     // every Edit/Create/Clear control as a generic settings candidate.
+    const shortcutVisible = (row, node) => {
+        if (visible(node))
+            return true;
+        // Actual shortcut Edit/Create buttons use a tooltip's own closed
+        // state, while remaining real 36px visible controls. Do not exempt
+        // any ancestor closed state, hidden/inert element, or other buttons.
+        if (!(node instanceof HTMLButtonElement) || !row.contains(node) || node.getAttribute("data-state") !== "closed" ||
+            node.hasAttribute("aria-haspopup") || node.hasAttribute("aria-expanded") || node.hasAttribute("aria-controls") ||
+            !node.isConnected || node.closest('[hidden],[inert],[aria-hidden="true"]') || node.parentElement?.closest('[data-state="closed"]'))
+            return false;
+        if (!/^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/u.test(row.id) || !visible(row) || !node.hasAttribute("aria-label"))
+            return false;
+        const box = node.getBoundingClientRect(), style = getComputedStyle(node);
+        return box.width > 0 && box.height > 0 && style.visibility === "visible" && style.display !== "none" && Number(style.opacity) > 0;
+    };
+    const shortcutButtons = (row) => Array.from(row.querySelectorAll("button")).filter(n => shortcutVisible(row, n));
     const shortcutButton = (row, name, kind) => {
         const names = {
             edit: ["Edit", "Edit shortcut", "Düzenle", "Kısayolu düzenle", `Edit shortcut for ${name}`, `Change shortcut for ${name}`, `Change keyboard shortcut for ${name}`, `Edit keyboard shortcut for ${name}`, `Change ${name} shortcut`, `Edit ${name} shortcut`, `${name} için kısayolu düzenle`, `${name} için kısayolu değiştir`],
             create: ["Create", "Create shortcut", "Set shortcut", "Oluştur", "Kısayol oluştur", `Set shortcut for ${name}`, `Create shortcut for ${name}`, `Create a new shortcut for ${name}`, `Set keyboard shortcut for ${name}`, `Set ${name} shortcut`, `${name} için kısayol ayarla`, `${name} için yeni kısayol oluştur`],
             cancel: ["Cancel", "Cancel shortcut", "İptal", "Kısayolu iptal et", `Cancel shortcut for ${name}`, `${name} için kısayolu iptal et`],
         };
-        const candidates = shown(row, "button").filter((node) => {
+        const candidates = shortcutButtons(row).filter((node) => {
             if (!(node instanceof HTMLButtonElement) || node.type !== "button" || node.form || disabled(node) || !localAction(node) || node.getAttribute("aria-busy") === "true")
                 return false;
             const visibleName = display(node), aria = node.getAttribute("aria-label"), title = node.getAttribute("title"), linked = node.getAttribute("aria-labelledby");
@@ -1471,7 +1636,7 @@ function pageSettings(input) {
                 stats.ambiguous++;
                 continue;
             }
-            const buttons = shown(row, "button");
+            const buttons = shortcutButtons(row);
             stats.buttons += buttons.length;
             stats.buttonType += buttons.filter(n => n instanceof HTMLButtonElement && n.type === "button" && !n.form).length;
             stats.local += buttons.filter(n => n instanceof HTMLElement && localAction(n) && !disabled(n)).length;
@@ -1555,7 +1720,7 @@ function pageSettings(input) {
             !node.hasAttribute("onclick") && !node.hasAttribute("onkeydown") && !node.hasAttribute("onkeyup") && !node.hasAttribute("onkeypress") && !node.hasAttribute("onpointerdown") && !node.hasAttribute("onmousedown"));
         const forbiddenAncestor = (node) => {
             for (let current = node; current; current = current.parentElement)
-                if (current.matches(petActionable) && !passivePetAncestor(current))
+                if (current.matches(petActionable) && !passivePetAncestor(current) && !passiveSettingsMain(current, group))
                     return current;
             return null;
         };
@@ -1652,7 +1817,7 @@ function pageSettings(input) {
             if (distinct.size !== 1)
                 info.labelNames++;
             const named = names[0], target = named?.node;
-            const childAction = Boolean(target && Array.from(target.querySelectorAll(petActionable + ',input,select,textarea')).some(n => n !== radio));
+            const childAction = Boolean(target && Array.from(target.querySelectorAll(petActionable + ',input,select,textarea')).some(n => n !== radio && !decorativeSvgUse(n)));
             if (childAction)
                 info.childAction++;
             if (!idOkay || radio.form || hidden || blockedAncestor || !labelsOkay || unsafe || distinct.size !== 1 || !named || !target || childAction)
@@ -2770,6 +2935,9 @@ function pageSettings(input) {
         popupDiagnostic = voiceDialogDiagnostic;
         if (!proof) {
             partial = true;
+            const cancelProof = voiceDialogShell();
+            if (cancelProof)
+                rows.push({ node: cancelProof.cancel, action: "voice-cancel", value: cancelProof.session.baseline, item: { id: "voice-cancel", label: "Cancel", kind: "choice", disabled: disabled(cancelProof.cancel) } });
             rows.push({ node: null, action: "unavailable", item: { id: "voice-dialog-unavailable", label: "Voice choices unavailable", detail: popupDiagnostic, disabled: true, kind: "dialog" } });
         }
         else {
@@ -3128,7 +3296,7 @@ function pageSettings(input) {
         if (!popup || !drop)
             return refuse("popup-unverified");
         if (drop.voice) {
-            const proof = voiceDialog();
+            const proof = voiceDialogShell();
             if (!proof || disabled(proof.cancel))
                 return refuse("voice-cancel-unverified");
             proof.cancel.click();
@@ -3333,7 +3501,14 @@ function pageSettings(input) {
         node.click();
         return { status: "dispatched", action: "voice-open", label: row.item.label };
     }
-    if (drop?.voice && popup && ["voice-select", "voice-done", "voice-cancel"].includes(row.action)) {
+    if (drop?.voice && popup && row.action === "voice-cancel") {
+        const proof = voiceDialogShell();
+        if (!proof || proof.cancel !== node || row.value !== proof.session.baseline || disabled(proof.cancel))
+            return refuse("voice-cancel-unverified");
+        proof.cancel.click();
+        return { status: "dispatched", action: "voice-cancel", label: drop.label, expected: proof.session.baseline };
+    }
+    if (drop?.voice && popup && ["voice-select", "voice-done"].includes(row.action)) {
         const proof = voiceDialog();
         if (!proof)
             return refuse("voice-dialog-unverified");
@@ -3374,7 +3549,9 @@ function pageSettings(input) {
         const catalog = pluginCatalogEvidence(), entry = catalog.entries.find(x => x.link === node && x.name === row.item.label && x.link.href === row.destination);
         if (!entry || !row.destination || !visible(entry.link) || !/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(row.destination))
             return refuse("plugin-detail-target-changed");
-        location.assign(row.destination);
+        if (entry.link.hasAttribute("download") || entry.link.target && entry.link.target !== "_self" || entry.link.href !== row.destination)
+            return refuse("plugin-detail-target-changed");
+        entry.link.click();
         return { status: "dispatched", action: "plugin-detail", label: row.item.label, destination: row.destination };
     }
     if (row.action === "back") {
@@ -3499,7 +3676,7 @@ function pageSettings(input) {
 }
 function canonicalSettingsRoute(value) { try {
     const u = new URL(value);
-    return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+    return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
 }
 catch {
     return null;
@@ -3509,7 +3686,7 @@ export function createAssistantAccountSettings(contents, petContext) {
     const petTransport = petContext ? createPetUploadHandoff(contents, petContext) : null;
     let petFile = null;
     const owner = randomUUID();
-    let disposed = false, busy = false;
+    let disposed = false, busy = false, instructionQueryLease = false;
     let textEditor = null;
     let privacyGrant = null;
     let archiveGrant = null;
@@ -3687,22 +3864,51 @@ export function createAssistantAccountSettings(contents, petContext) {
             if (pluginEntry) {
                 const fresh = await readUntil(mode, v => v.route === view.route && v.category === "Plugins" && !v.popup && v.pluginEntries?.some(row => row.id === pluginEntry.id && row.label === pluginEntry.label && row.destination === pluginEntry.destination) === true, 1800);
                 if (!fresh)
-                    return refuse("plugin-detail-preflight-unconfirmed");
+                    return refuse(`settings-plugin-detail-preflight:${machineReason}`);
                 detailTarget = { route: pluginEntry.destination, label: pluginEntry.label, catalogRoute: view.route };
                 const dispatched = await call({ operation: "choose", mode, route: fresh.route, document: fresh.document, fingerprint: fresh.fingerprint, id: pluginEntry.id });
                 if (dispatched && dispatched.status !== "dispatched") {
                     detailTarget = null;
-                    return refuse("plugin-detail-dispatch-unconfirmed");
+                    return refuse(`settings-plugin-detail-dispatch:${machineReason}`);
                 }
                 if (dispatched?.status === "dispatched" && (dispatched.action !== "plugin-detail" || dispatched.destination !== pluginEntry.destination || dispatched.label !== pluginEntry.label)) {
                     detailTarget = null;
-                    return uncertain("plugin-detail-receipt-mismatch");
+                    return uncertain("settings-plugin-detail-receipt-mismatch");
                 }
                 const next = await readSettledSection(v => v.pluginDetailOpen === true && v.route === pluginEntry.destination && v.title === pluginEntry.label, 4600);
                 if (next)
                     return present(next, "section");
                 detailTarget = null;
-                return uncertain("plugin-detail-navigation-unconfirmed");
+                return uncertain(`settings-plugin-detail-navigation:${machineReason}`);
+            }
+            if (view.pluginDetailOpen && id === "plugin-permissions") {
+                if (!detailTarget || detailTarget.route !== view.route || detailTarget.permissionOpen)
+                    return refuse("plugin-permission-owner-unverified");
+                const expected = detailTarget.route + "/permissions";
+                detailTarget.permissionOpen = true;
+                const dispatched = await call({ operation: "choose", mode, route: view.route, document: view.document, fingerprint: view.fingerprint, id });
+                if (dispatched && dispatched.status !== "dispatched") {
+                    delete detailTarget.permissionOpen;
+                    return refuse("plugin-permission-dispatch-unconfirmed");
+                }
+                if (dispatched?.status === "dispatched" && (dispatched.action !== "plugin-permissions" || dispatched.destination !== expected))
+                    return uncertain("plugin-permission-receipt-mismatch");
+                const next = await readSettledSection(v => v.route === expected && v.pluginPermissionsOpen === true, 4600);
+                return next ? present(next, "section") : uncertain("plugin-permission-navigation-unconfirmed");
+            }
+            if (view.pluginPermissionsOpen && id === "plugin-permissions-back") {
+                if (!detailTarget?.permissionOpen || detailTarget.route + "/permissions" !== view.route)
+                    return refuse("plugin-permission-owner-unverified");
+                const expected = detailTarget.route;
+                const dispatched = await call({ operation: "choose", mode, route: view.route, document: view.document, fingerprint: view.fingerprint, id });
+                if (dispatched && dispatched.status !== "dispatched")
+                    return refuse("plugin-permission-back-unconfirmed");
+                if (dispatched?.status === "dispatched" && (dispatched.action !== "plugin-permissions-back" || dispatched.destination !== expected))
+                    return uncertain("plugin-permission-back-mismatch");
+                const next = await readSettledSection(v => v.route === expected && v.pluginDetailOpen === true, 4600);
+                if (next)
+                    delete detailTarget.permissionOpen;
+                return next ? present(next, "section") : uncertain("plugin-permission-back-unconfirmed");
             }
             if (view.pluginDetailOpen && id === "plugin-back") {
                 if (!detailTarget || detailTarget.route !== view.route)
@@ -3871,14 +4077,18 @@ export function createAssistantAccountSettings(contents, petContext) {
         busy = true;
         const deadline = Date.now() + 7000;
         const route = prior?.view.route ?? editor?.route, document = prior?.view.document ?? editor?.document;
-        const compatible = () => Boolean(route && document && alive() && stillSelected() && Date.now() < deadline && canonicalSettingsRoute(contents.getURL()) === route && !contents.isLoadingMainFrame());
+        const instructionOwned = route === "https://chatgpt.com/settings/personalization" && (prior?.view.instructionView === true || Boolean(editor?.fields));
+        if (instructionOwned)
+            instructionQueryLease = true;
+        const exactInstructionQuery = () => instructionOwned && instructionQueryLease && contents.getURL() === "https://chatgpt.com/settings/personalization?instructions=chatgpt";
+        const compatible = () => Boolean(route && document && alive() && stillSelected() && Date.now() < deadline && (canonicalSettingsRoute(contents.getURL()) === route || exactInstructionQuery()) && !contents.isLoadingMainFrame());
         async function call(request) {
             if (!compatible())
                 return null;
             const expiresAt = Math.min(deadline, Date.now() + 1000);
             let timer;
             try {
-                const script = `(${pageSettings.toString()})(${JSON.stringify({ ...request, owner, nonce: randomUUID(), route, document, mode: "section", expiresAt })})`;
+                const script = `(${pageSettings.toString()})(${JSON.stringify({ ...request, ...(instructionOwned && instructionQueryLease ? { instructionQuery: true } : {}), owner, nonce: randomUUID(), route, document, mode: "section", expiresAt })})`;
                 const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004, [{ code: script }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
                 return compatible() && result && typeof result.status === "string" ? result : null;
             }
@@ -4006,6 +4216,8 @@ export function createAssistantAccountSettings(contents, petContext) {
         }
         finally {
             busy = false;
+            if (!textEditor && alive() && canonicalSettingsRoute(contents.getURL()) === route)
+                instructionQueryLease = false;
         }
     }
     async function actPrivacy(operation, token, id, stillSelected) {
@@ -4359,5 +4571,5 @@ export function createAssistantAccountSettings(contents, petContext) {
             busy = false;
         }
     }
-    return { act, actText, actPrivacy, actArchive, actShortcut, actPluginTool, allowsPluginRoute(value) { return !disposed && detailTarget !== null && canonicalSettingsRoute(value) === detailTarget.route; }, dispose() { disposed = true; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; shortcutEditor = null; pluginToolGrant = null; detailTarget = null; petTransport?.dispose(); } };
+    return { act, actText, actPrivacy, actArchive, actShortcut, actPluginTool, allowsInstructionRoute(value) { return !disposed && instructionQueryLease && value === "https://chatgpt.com/settings/personalization?instructions=chatgpt"; }, allowsPluginRoute(value) { return !disposed && detailTarget !== null && (canonicalSettingsRoute(value) === detailTarget.route || detailTarget.permissionOpen === true && canonicalSettingsRoute(value) === detailTarget.route + "/permissions"); }, dispose() { disposed = true; instructionQueryLease = false; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; shortcutEditor = null; pluginToolGrant = null; detailTarget = null; petTransport?.dispose(); } };
 }

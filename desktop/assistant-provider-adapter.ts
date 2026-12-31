@@ -5,11 +5,11 @@ import {readNativeModelSelection} from "./native-worker-model.js";
 
 export type AssistantProviderBlock={kind:"paragraph"|"heading"|"code"|"quote"|"list"|"table"|"opaque";omissionReason?:string;text?:string;level?:number;ordered?:boolean;items?:string[];rows?:string[][];language?:string;runs?:Array<{text:string;format:"plain"|"strong"|"emphasis"|"code"|"link"}>};
 export type AssistantSidebarChat={id:string;title:string;kind:"chat";active:boolean;projectId?:string};
-export type AssistantSidebarProject={id:string;title:string;kind:"project";active:boolean;projectId:string;children?:AssistantSidebarChat[];expanded?:boolean;actionable?:boolean};
+export type AssistantSidebarProject={id:string;title:string;kind:"project";active:boolean;projectId:string;children?:AssistantSidebarChat[];expanded?:boolean;actionable?:boolean;projectMenuOwner?:true};
 export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean;actionable?:boolean};
 type ProjectTabId="project-tab:chats"|"project-tab:sources";
 type ProjectTab={id:ProjectTabId;label:string;selected:boolean};
-export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}}};
+export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}}};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
   route: string | null;
@@ -18,9 +18,10 @@ export type AssistantProviderSnapshot = {
   working: boolean;
   canSend: boolean;
   canStop: boolean;
-  messages: Array<{ id: string; role: "user" | "assistant"; text: string; complex: boolean; blocks?:AssistantProviderBlock[];projectionReason?:string;providerControls?:boolean;turnId?:string }>;
+  messages: Array<{ id: string; role: "user" | "assistant"; text: string; complex: boolean; blocks?:AssistantProviderBlock[];projectionReason?:string;providerControls?:boolean;turnId?:string;acceptedPrompt?:boolean }>;
   conversations: Array<{ id: string; title: string; active: boolean;group?:string;kind?:"chat"|"project";projectId?:string }>;
   sidebar?:AssistantSidebar;
+  projectMenu?:{route:string;id:string;pending:boolean};
   modelLabel?:string;
   effortLabel?:string;
   toolLabel?:string;
@@ -34,13 +35,16 @@ export type AssistantProviderSnapshot = {
   eligibilityReason?:string;
 };
 export type AssistantProviderAction =
-  | { kind: "send"; token: string; text: string }
+  | { kind: "send"; token: string; text: string; projectId?:string }
   | { kind: "stop"; token: string }
   | { kind:"remove-tool";token:string;mode:"web-search"|"image" }
   | { kind: "open"; token: string; id: string };
+export type AssistantProjectMenuItem={id:"settings"|"pin"|"unpin"|"share"|"rename"|"home"|"delete";label:string;disabled:boolean};
+export type AssistantProjectMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantProjectMenuItem[]};editor?:{token:string;label:string;value:string;maxLength:number};pending?:boolean;menuClosed?:boolean};
 export type AssistantProviderReceipt = {
   outcome: "confirmed" | "refused" | "uncertain";
   reason?: string;
+  diagnostic?:string;
 };
 
 type Action = Omit<Extract<AssistantProviderAction, {kind:"send"}>, "token"> |
@@ -70,14 +74,16 @@ type NativeAttachmentWorld={document:string;route:string;identity:string;form:HT
   insertion?:{text:string;userIdentity:string|null;observationIdentity:string};clicked?:boolean};
 type NativeAttachmentProbe={status:"admitted"|"confirmed"|"waiting"|"refused"|"dispatched"|"inserted";identity?:string;userIdentity?:string|null};
 type NativeSidebarGroupOwner={heading:Element;content:Element;button:HTMLButtonElement;item:AssistantSidebarGroup};
-type NativeSidebarProjectOwner={outer:Element;row:Element;button:HTMLButtonElement;overflow:HTMLButtonElement|null;item:AssistantSidebarProject};
+type NativeSidebarProjectOwner={outer:Element;row:Element;button:HTMLButtonElement;overflow:HTMLButtonElement|null;item:AssistantSidebarProject;group?:"pinned"|"projects"};
 type NativeProjectTabOwner={projectId:string;main:Element;button:HTMLButtonElement;panelId:string;item:ProjectTab};
 type NativeSidebarHistoryOwner={scroller:HTMLDivElement;section:Element;heading:Element;content:Element;ids:string[];state:"available"|"at-end"|"limit";top:number;max:number};
 type NativeSidebarHistoryInput={operation:"scroll"|"verify";document:string};
 type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused"};
-type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"choose-home"|"close-menu"|"verify-close";expanded?:boolean};
-type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string};
-type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;homeDispatched?:boolean;closed?:boolean};
+type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"read-menu"|"choose-home"|"choose-rename"|"choose-pin"|"choose-unpin"|"read-rename"|"rename-save"|"rename-cancel"|"verify-rename"|"verify-transfer"|"close-menu"|"verify-close";expanded?:boolean;menuOnly?:boolean;text?:string};
+type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string;items?:AssistantProjectMenuItem[]};
+type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;menuItems?:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>;homeDispatched?:boolean;closed?:boolean;transfer?:"pinned"|"projects";rename?:{dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;save?:HTMLButtonElement;cancel?:HTMLButtonElement;expected?:string;dispatched?:boolean;cancelled?:boolean}};
+type ProjectComposerOwner={document:string;route:string;projectId:string;title:string;main:Element;row:Element;form:HTMLFormElement;composer:HTMLElement};
+type ProjectComposerInsertion={owner:ProjectComposerOwner;text:string};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput;nativeAttachment?:NativeAttachmentInput;sidebarProject?:NativeSidebarProjectInput;sidebarHistory?:NativeSidebarHistoryInput;attachmentDelivery?:{files:readonly AssistantAttachmentFile[];text:string} };
 type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string;removedToolNonce?:string;toolRemovalAbsent?:boolean; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe;nativeAttachment?:NativeAttachmentProbe;sidebarProject?:NativeSidebarProjectProbe;sidebarHistory?:NativeSidebarHistoryProbe;attachmentDeliveredUser?:string };
 
@@ -98,6 +104,14 @@ function canonicalRoute(value:string):string|null {
        /^\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project\/?$/u.test(url.pathname))?
         url.origin+url.pathname.replace(/\/$/u,"") : null;
   } catch { return null; }
+}
+
+function projectHomeIdentity(value:string):string|null{
+  return /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(value)?.[1]??null;
+}
+function projectChatIdentity(value:string):{project:string;chat:string}|null{
+  const match=/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(value);
+  return match?{project:match[1]!,chat:match[2]!}:null;
 }
 
 // A fixed isolated-world function; the caller supplies only an opaque
@@ -370,7 +384,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         const boundAlias=admission?.document===docNonce&&admission.route===route&&admission.alias===alias;
         const nav=performance.getEntriesByType("navigation");
         const freshExactDocument=nav.length===1&&routeOf(nav[0]!.name)===route;
-        const admittedSend=admission?.document===docNonce&&!admission.route&&Date.now()<admission.expiresAt&&(!admission.alias||admission.alias===alias);
+        const admittedSend=admission?.document===docNonce&&!admission.route&&Date.now()<admission.expiresAt&&(!admission.alias||admission.alias===alias)&&(!admission.projectId||projectIdOf(route)===admission.projectId);
         if(boundAlias||(freshExactDocument||admittedSend)&&!admission?.route){
           const turns=boundedShown(candidate,'[data-turn-key]',128);
           const parents=turns?.filter(node=>!turns.some(other=>other!==node&&other.contains(node)))??[];
@@ -766,13 +780,18 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>;history?:NativeSidebarHistoryOwner};__equinoxAssistantSidebarHistoryAction?:{route:string;document:string;owner:NativeSidebarHistoryOwner};__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string}};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantProjectComposer?:ProjectComposerOwner;__equinoxAssistantProjectInsertion?:ProjectComposerInsertion;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>;history?:NativeSidebarHistoryOwner};__equinoxAssistantSidebarHistoryAction?:{route:string;document:string;owner:NativeSidebarHistoryOwner};__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string;projectId?:string}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
   if(world.__equinoxAssistantAliasAdmission&&!world.__equinoxAssistantAliasAdmission.route&&Date.now()>=world.__equinoxAssistantAliasAdmission.expiresAt)delete world.__equinoxAssistantAliasAdmission;
   if(!world.__equinoxAssistantHydration||world.__equinoxAssistantHydration.route!==originRoute)
     world.__equinoxAssistantHydration={route:originRoute,since:Date.now(),lastWorking:0};
   const hydration=world.__equinoxAssistantHydration;
+  // Retire old composer ownership when the actual project document/route
+  // is no longer current. Never use a stale inserted draft for another page.
+  if(world.__equinoxAssistantProjectComposer&&(world.__equinoxAssistantProjectComposer.document!==docNonce||world.__equinoxAssistantProjectComposer.route!==originRoute||!world.__equinoxAssistantProjectComposer.composer.isConnected))delete world.__equinoxAssistantProjectComposer;
+  if(world.__equinoxAssistantProjectInsertion&&(world.__equinoxAssistantProjectInsertion.owner.document!==docNonce||world.__equinoxAssistantProjectInsertion.owner.route!==originRoute||!world.__equinoxAssistantProjectInsertion.owner.composer.isConnected))delete world.__equinoxAssistantProjectInsertion;
+
   if(world.__equinoxAssistantOwnedHint&&(world.__equinoxAssistantOwnedHint.document!==docNonce||
     world.__equinoxAssistantOwnedHint.route!==originRoute||!world.__equinoxAssistantOwnedHint.node.isConnected)){
     delete world.__equinoxAssistantOwnedHint;delete world.__equinoxAssistantHintInsertion;
@@ -928,7 +947,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const headings=boundedShown(nav,'h2',48);
       if(!headings)partial=true;
       else for(const heading of headings){
-        const name=clean(textOf(heading),100),kind=category(name);
+        const name=ownedCompactText(heading,100),kind=category(name);
         if(kind==="other")continue;
         const button=heading.closest('button[aria-expanded]')??(shown(heading,'button[aria-expanded]').length===1?shown(heading,'button[aria-expanded]')[0]:null);
         if(!(button instanceof HTMLButtonElement)||!["true","false"].includes(button.getAttribute("aria-expanded")??"")){partial=true;continue;}
@@ -937,7 +956,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         // another named section or infer a group from row order alone.
         let content:Element|null=null;
         for(let owner=heading.parentElement,depth=0;owner&&owner!==nav&&depth<6;owner=owner.parentElement,depth++){
-          if(headings.filter(candidate=>owner!.contains(candidate)&&category(clean(textOf(candidate),100))!=="other").length!==1)break;
+          if(headings.filter(candidate=>owner!.contains(candidate)&&category(ownedCompactText(candidate,100))!=="other").length!==1)break;
           const headingChild=Array.from(owner.children).find(child=>child===heading||child.contains(heading));
           const candidates=Array.from(owner.children).filter(child=>child!==headingChild&&child.matches('div[aria-hidden]'));
           if(candidates.length===1){content=candidates[0]!;break;}
@@ -953,11 +972,11 @@ function providerOperation(input:ProbeInput):ProbeResult {
           if(!ids.length||new Set(ids).size!==ids.length)return false;
           const labels=ids.map(id=>{
             const nodes=document.querySelectorAll('#'+CSS.escape(id));
-            return nodes.length===1&&visible(nodes[0]!)?clean(textOf(nodes[0]!),100):"";
+            return nodes.length===1&&visible(nodes[0]!)?ownedCompactText(nodes[0]!,100):"";
           });
           return labels.every(Boolean)&&labels.join(" ")===name;
         };
-        if(headings.filter(candidate=>category(clean(textOf(candidate),100))===kind).length===1&&clean(textOf(button),100)===name&&
+        if(headings.filter(candidate=>category(ownedCompactText(candidate,100))===kind).length===1&&ownedCompactText(button,100)===name&&
           [button.getAttribute("aria-label"),button.getAttribute("title")].filter(value=>Boolean(value?.trim())).every(value=>clean(value!,100)===name)&&
           exactLabelledBy(button)&&exactLabelledBy(heading)&&exactLabelledBy(content))
           groupOwners.set("group:"+kind,{heading,content,button,item:group});
@@ -999,11 +1018,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const canonical=id,opaque="project:"+canonical;
       const item:AssistantSidebarProject={id:opaque,title,kind:"project",projectId:canonical,active:Boolean(projectRouteOf(originRoute)&&projectIdOf(originRoute)===canonical),expanded:expanded==="true"};
       const overflows=boundedShown(row,'button[aria-haspopup="menu"]',4),overflow=overflows?.length===1&&overflows[0] instanceof HTMLButtonElement&&overflows[0]!==button?overflows[0]:null;
-      const owner={outer,row,button,overflow,item};
+      if(overflow&&safeSidebarButton(overflow,true)&&overflow.getAttribute("aria-expanded")==="false"&&overflow.getAttribute("data-state")==="closed"&&overflow.id&&document.querySelectorAll('#'+CSS.escape(overflow.id)).length===1&&(overflow.getAttribute("aria-label")??"").includes(title))item.projectMenuOwner=true;
+      const owner:NativeSidebarProjectOwner={outer,row,button,overflow,item,group:section.group.kind as "pinned"|"projects"};
       if(ambiguousProjects.has(opaque)||projectOwners.has(opaque)){
         const previous=projectOwners.get(opaque);
-        if(previous)previous.item.actionable=false;
-        item.actionable=false;projectOwners.delete(opaque);ambiguousProjects.add(opaque);partial=true;
+        if(previous){previous.item.actionable=false;delete previous.item.projectMenuOwner;}
+        item.actionable=false;delete item.projectMenuOwner;projectOwners.delete(opaque);ambiguousProjects.add(opaque);partial=true;
       }else projectOwners.set(opaque,owner);
       physicalProjects.push(owner);order.set(item,outer);
       section.group.items.push(item);
@@ -1066,43 +1086,57 @@ function providerOperation(input:ProbeInput):ProbeResult {
     // generic scroll. All currently visible recent links must agree with
     // the individually admitted row identities and physical section.
     let history:NativeSidebarHistoryOwner|undefined;
+    const recentGroup=groups.find(group=>group.kind==="recent");
     const recent=groupOwners.get("group:recent");
     const scrollers=historyNavs.length===1?boundedShown(nav,'div[data-app-action-sidebar-scroll]',4):null;
     const scroll=scrollers?.length===1&&scrollers[0] instanceof HTMLDivElement?scrollers[0]:null;
     const recentSection=recent?.heading.closest('section[data-sidebar-recents][data-app-action-sidebar-section][data-app-action-sidebar-section-collapsed]');
-    if(recent&&recent.item.expanded&&scroll&&recentSection&&recentSection.getAttribute("data-sidebar-recents")==="true"&&recentSection.getAttribute("data-app-action-sidebar-section")===""&&
-      recentSection.getAttribute("data-app-action-sidebar-section-collapsed")==="false"&&recentSection.getAttribute("data-app-action-sidebar-section-heading")==="Recents"&&
-      scroll.contains(recentSection)&&recentSection.contains(recent.content)&&recentSection.contains(recent.heading)&&
-      boundedShown(scroll,'section[data-sidebar-recents]',4)?.length===1&&["auto","scroll"].includes(getComputedStyle(scroll).overflowY)&&
-      scroll.clientHeight>=2&&scroll.scrollHeight>=scroll.clientHeight){
-      const anchors=boundedShown(recent.content,'a[data-interactive-row-link][href]',240);
-      const ids=recent.item.items.flatMap(item=>item.kind==="chat"?[item.id]:[]);
-      const exact=anchors?.map(node=>{
-        if(!(node instanceof HTMLAnchorElement)||node.hasAttribute("download")||node.target&&node.target!=="_self"||node.closest('[data-sidebar-project-container-id]'))return null;
-        const route=routeOf(node.href);if(!route||route==="https://chatgpt.com/")return null;
-        const id=new URL(route).pathname,owner=node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
-        if(!owner||!recent.content.contains(owner)||!node.closest('[data-thread-title-trigger]')||owner.getAttribute("data-sidebar-archive-chatgpt-id")!==id.split("/").at(-1))return null;
-        return id;
-      });
-      const top=scroll.scrollTop,max=scroll.scrollHeight-scroll.clientHeight;
-      const cap=conversations.length>=120||Boolean(anchors&&anchors.length>=120);
-      if(Number.isFinite(top)&&top>=-1&&top<=max+1&&Number.isFinite(max)&&max>=0&&exact&&exact.every(Boolean)&&
-        new Set(exact).size===exact.length&&(cap||exact.length===ids.length&&exact.every((id,index)=>id===ids[index]))){
-        history={scroller:scroll,section:recentSection,heading:recent.heading,content:recent.content,ids:ids.slice(),
-          state:cap?"limit":max-top>2?"available":"at-end",top,max};
-      }
+    const sectionMarker=Boolean(recentSection&&recentSection.getAttribute("data-sidebar-recents")==="true"&&recentSection.getAttribute("data-app-action-sidebar-section")===""&&
+      recentSection.getAttribute("data-app-action-sidebar-section-collapsed")==="false"&&recentSection.getAttribute("data-app-action-sidebar-section-heading")==="Recents");
+    const contained=Boolean(scroll&&recentSection&&recent&&scroll.contains(recentSection)&&recentSection.contains(recent.content)&&recentSection.contains(recent.heading));
+    const uniqueSection=Boolean(scroll&&boundedShown(scroll,'section[data-sidebar-recents]',4)?.length===1);
+    const overflow=scroll?getComputedStyle(scroll).overflowY:"";
+    const recentAnchors=recent?boundedShown(recent.content,'a[data-interactive-row-link][href]',240):null;
+    const ids=recent?.item.items.flatMap(item=>item.kind==="chat"?[item.id]:[])??[];
+    const exact=recent?recentAnchors?.map(node=>{
+      if(!(node instanceof HTMLAnchorElement)||node.hasAttribute("download")||node.target&&node.target!=="_self"||node.closest('[data-sidebar-project-container-id]'))return null;
+      const route=routeOf(node.href);if(!route||route==="https://chatgpt.com/")return null;
+      const id=new URL(route).pathname,owner=node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
+      if(!owner||!recent.content.contains(owner)||!node.closest('[data-thread-title-trigger]')||owner.getAttribute("data-sidebar-archive-chatgpt-id")!==id.split("/").at(-1))return null;
+      return id;
+    }):null;
+    const top=scroll?.scrollTop??0,max=scroll?scroll.scrollHeight-scroll.clientHeight:0;
+    const cap=conversations.length>=120||Boolean(recentAnchors&&recentAnchors.length>=120);
+    const validMetrics=Boolean(scroll&&scroll.clientHeight>=2&&scroll.scrollHeight>=scroll.clientHeight&&Number.isFinite(top)&&top>=-1&&top<=max+1&&Number.isFinite(max)&&max>=0);
+    const ordered=Boolean(exact&&exact.length===ids.length&&exact.every((id,index)=>id===ids[index]));
+    const unique=Boolean(exact&&exact.every(Boolean)&&new Set(exact).size===exact.length);
+    if(recent&&recent.item.expanded&&scroll&&recentSection&&sectionMarker&&contained&&uniqueSection&&["auto","scroll"].includes(overflow)&&validMetrics&&unique&&(cap||ordered)){
+      history={scroller:scroll,section:recentSection,heading:recent.heading,content:recent.content,ids:ids.slice(),
+        state:cap?"limit":max-top>2?"available":"at-end",top,max};
     }
+    const bit=(value:unknown)=>value?1:0;
+    const metric=(value:number|undefined)=>Math.min(999999,Math.max(0,Math.round(Number.isFinite(value)?value!:0)));
+    const rect=scroll?.getBoundingClientRect();
+    // Static counts/geometry and positive structural gates only; never
+    // include an account title, chat identifier, source text or selector.
+    const historyDiagnostic=historyNavs.length===1?
+      "history-gate group="+[bit(recentGroup),bit(recent),bit(recentGroup?.expanded)].join("/")+
+      " scroll="+[boundedCount(nav,'div[data-app-action-sidebar-scroll]'),scrollers?.length??999,bit(scroll)].join("/")+
+      " section="+[boundedCount(nav,'section[data-sidebar-recents="true"]'),bit(recentSection),bit(sectionMarker),bit(contained),bit(uniqueSection)].join("/")+
+      " metrics="+[metric(rect?.width),metric(rect?.height),metric(scroll?.clientHeight),metric(scroll?.scrollHeight),metric(top),metric(max),bit(validMetrics)].join("/")+
+      " rows="+[recentAnchors?.length??999,ids.length,exact?.filter(Boolean).length??0,bit(unique),bit(ordered)].join("/")+
+      " overflow="+(["auto","scroll"].includes(overflow)?overflow:"other")+" state="+(history?.state??"unavailable"):undefined;
     const diagnostic=(partial||groups.some(group=>["projects","pinned"].includes(group.kind)&&group.expanded&&group.items.length===0))?
       "project-gate nav="+historyNavs.length+" out="+boundedCount(sidebar,projectSelector)+"/"+boundedCount(nav,projectSelector)+"/"+(projectOuters?.length??999)+
       " markers="+boundedCount(nav,'[data-app-action-sidebar-project-row]')+"/"+boundedCount(nav,'[data-app-action-sidebar-project-id]')+"/"+boundedCount(nav,'[data-sidebar-project-container-id]')+
       " reject="+[projectGate.section,projectGate.row,projectGate.identity,projectGate.button,projectGate.title,projectGate.textMissing,projectGate.textConflict,projectGate.ariaMissing,projectGate.ariaConflict,projectGate.extraConflict,projectGate.expanded].join("/")+
       " ok="+projectGate.admitted:undefined;
-    return{links,conversations,projectOwners,groupOwners,history,sidebar:{groups,partial,...(history?{pagination:{state:history.state}}:{}),...(diagnostic?{diagnostic}:{}),...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
+    return{links,conversations,projectOwners,groupOwners,history,sidebar:{groups,partial,...(history?{pagination:{state:history.state}}:{}),...(historyDiagnostic?{historyDiagnostic}:{}),...(diagnostic?{diagnostic}:{}),...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
   };
   const safeSidebarButton=(node:HTMLButtonElement,hoverAction=false)=>node.isConnected&&(controlShown(node)||hoverAction&&semanticControlShown(node,true)&&node.getBoundingClientRect().width>=2&&node.getBoundingClientRect().height>=2)&&enabled(node)&&!node.form&&
     !["submit","reset"].includes((node.getAttribute("type")??"").toLowerCase())&&!node.closest('a,area,[href],[role="link"]')&&
     !["form","formaction","formtarget","formmethod","formenctype","formnovalidate","target"].some(attribute=>node.hasAttribute(attribute));
-  const sidebarContext=()=>{
+  const sidebarContext=(projectDraft?:ProjectComposerInsertion)=>{
     if(document.readyState==="loading"||modalReason()||document.querySelector('form[data-logged-out]'))return null;
     const sidebars=shown(document,'#app-shell-sidebar');
     if(sidebars.length!==1)return null;
@@ -1111,7 +1145,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const forms=shown(document,'form[data-chatgpt-composer]');
     if(forms.length>1)return null;
     const form=forms[0],editors=form?shown(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]'):[];
-    if(form&&(editors.length!==1||!emptyEditor(editors[0]!)||outsideEditor(form,editors[0]!)||stopButtons(form)?.length!==0||
+    const exactProjectDraft=Boolean(projectDraft&&projectDraft.owner.document===docNonce&&projectDraft.owner.route===originRoute&&projectDraft.owner.form===form&&projectDraft.owner.composer===editors[0]&&exactText(editors[0]!)===projectDraft.text&&!editorHasObjects(editors[0]!));
+    if(form&&(editors.length!==1||!emptyEditor(editors[0]!)&&!exactProjectDraft||outsideEditor(form,editors[0]!)||stopButtons(form)?.length!==0||
       form.querySelector(attachmentSelector)||all(form,'input[type="file"]').some(node=>Boolean((node as HTMLInputElement).files?.length))))return null;
     if(!form&&!projectRouteOf(originRoute)||!form&&shown(document,'[contenteditable="true"],textarea').length)return null;
     const scope=transcriptOwner(originRoute).scope;
@@ -1142,8 +1177,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
     return{owners,panel,selected:selected[0]!};
   };
   let projectPageGate="sidebar-project-page-context";
-  const projectPageContext=()=>{
-    const sidebar=sidebarContext();
+  const projectPageContext=(projectDraft?:ProjectComposerInsertion)=>{
+    const sidebar=sidebarContext(projectDraft);
     if(!sidebar||!projectRouteOf(originRoute)){projectPageGate="sidebar-project-page-context";return null;}
     const navigation=sidebarProjection(sidebar),project=navigation.sidebar.projectPage;
     const main=boundedShown(document,'main[data-app-shell-main-surface="browser"]',8);
@@ -1165,10 +1200,66 @@ function providerOperation(input:ProbeInput):ProbeResult {
     projectPageGate="project-catalog";
     return{navigation,project,parent,main:main[0]!,tabs:projectTabs(main[0]!,project.id)};
   };
+  const sameProjectComposer=(a:ProjectComposerOwner,b:ProjectComposerOwner)=>a.document===b.document&&a.route===b.route&&a.projectId===b.projectId&&a.title===b.title&&a.main===b.main&&a.row===b.row&&a.form===b.form&&a.composer===b.composer;
+  let projectComposeGate="project-compose-context";
+  const projectComposer=(context:NonNullable<ReturnType<typeof projectPageContext>>,draft?:ProjectComposerInsertion):ProjectComposerOwner|null=>{
+    projectComposeGate="project-compose-context";
+    if(!projectRouteOf(originRoute)||context.parent.item.projectId!==projectIdOf(originRoute)||context.project.id!=="project:"+context.parent.item.projectId||context.tabs?.selected.item.id!=="project-tab:chats")return null;
+    projectComposeGate="project-compose-unique-form";
+    const forms=boundedShown(document,'form[data-chatgpt-composer]',8);
+    if(forms?.length!==1||!(forms[0] instanceof HTMLFormElement))return null;
+    const form=forms[0]!,self=(target:string|null)=>!target||target.toLowerCase()==="_self";
+    projectComposeGate="project-compose-form-or-pending";
+    if(!context.main.contains(form)||form.getAttribute("data-composer-placement")!=="home"||form.getAttribute("data-thread-find-composer")!=="true"||
+      form.hasAttribute("data-logged-out")||projectRouteOf(form.action)!==originRoute||!self(form.getAttribute("target"))||!self(document.querySelector("base[target]")?.getAttribute("target")??null)||
+      !["","post"].includes((form.getAttribute("method")??"").toLowerCase())||form.querySelector(attachmentSelector+', [data-system-hint-type], [data-prompt-link-href], [aria-busy="true"]')||
+      all(form,'input[type="file"]').some(node=>Boolean((node as HTMLInputElement).files?.length))||stopButtons(form)?.length!==0)return null;
+    projectComposeGate="project-compose-unique-editor";
+    const editors=boundedShown(form,'[data-composer-markdown][contenteditable="true"][role="textbox"]',8);
+    if(editors?.length!==1||!(editors[0] instanceof HTMLElement))return null;
+    projectComposeGate="project-compose-editor-owner";
+    const composer=editors[0]!,labels=[context.project.title+" içinde Yeni sohbet",context.project.title+" içinde yeni sohbet","New chat in "+context.project.title];
+    if(!labels.includes(composer.getAttribute("aria-label")??"")||composer.getAttribute("aria-multiline")!=="true"||!composer.closest('[data-composer-input][data-composer-input-variant="home"]')||
+      outsideEditor(form,composer)||editorHasObjects(composer)||knownHint(composer))return null;
+    projectComposeGate="project-compose-tool-active";
+    const controls=boundedShown(form,'button,[role="button"],[role="switch"],[role="checkbox"]',128);
+    if(!controls||controls.some(node=>["aria-pressed","aria-selected","aria-checked"].some(attr=>node.getAttribute(attr)==="true")||
+      /^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu.test(label(node))))return null;
+    const owner:ProjectComposerOwner={document:docNonce,route:originRoute,projectId:context.project.id,title:context.project.title,main:context.main,row:context.parent.row,form,composer};
+    projectComposeGate="project-compose-draft-active";
+    if(draft?(!sameProjectComposer(draft.owner,owner)||exactText(composer)!==draft.text):!emptyEditor(composer))return null;
+    projectComposeGate="project-compose-ready";return owner;
+  };
+  const projectSendLabel=(button:HTMLButtonElement):boolean=>{
+    const normalize=(value:string)=>value.trim().replace(/\s+/gu," ");
+    const names=[button.getAttribute("aria-label"),button.getAttribute("title")].filter((value):value is string=>value!==null).map(normalize);
+    const refs=button.getAttribute("aria-labelledby");
+    if(refs!==null){
+      const ids=refs.trim().split(/\s+/u);
+      if(!ids.length||ids.length>8||ids.some(id=>!id||id.length>200))return false;
+      const nodes=ids.map(id=>document.querySelectorAll("#"+CSS.escape(id)));
+      if(nodes.some(matches=>matches.length!==1))return false;
+      names.push(normalize(nodes.map(matches=>matches[0]!.textContent??"").join(" ")));
+    }
+    const rendered=normalize(button.innerText??"");
+    if(rendered)names.push(rendered);
+    return names.length>0&&names.every(name=>sendLabel.test(name));
+  };
+  const projectSubmitButton=(owner:ProjectComposerOwner):HTMLButtonElement|null=>{
+    const {form}=owner,buttons=boundedShown(form,'button',128);
+    const sends=buttons?.filter(node=>node instanceof HTMLButtonElement&&(node.matches(sendSelector)||node.matches('[data-composer-body] button.bg-composer-primary[type="submit"]')));
+    if(sends?.length!==1||!(sends[0] instanceof HTMLButtonElement))return null;
+    const button=sends[0]!;
+    if(button.type!=="submit"||button.form!==form||!form.contains(button)||!controlShown(button)||!enabled(button)||!projectSendLabel(button)||
+      button.closest('a,area,[href],[role="link"]')||["form","formaction","formtarget","formmethod","formenctype","formnovalidate","target"].some(attr=>button.hasAttribute(attr))||
+      button.querySelector('a,area,[href],[role="link"],button,input,select,textarea,form,[contenteditable="true"],[role="button"]'))return null;
+    return button;
+  };
   const projectPageProjection=():ProbeResult=>{
     const sidebar=document.querySelector("#app-shell-sidebar");
     if(!sidebar||document.readyState==="loading"||document.querySelector('form[data-logged-out]'))return{observation:base("loading","provider-hydrating",originRoute)};
-    const context=projectPageContext();
+    const insertion=input.action?.kind==="send"&&input.phase==="click"?world.__equinoxAssistantProjectInsertion:undefined;
+    const context=projectPageContext(insertion);
     const navigation=context?.navigation??sidebarProjection(sidebar),project=navigation.sidebar.projectPage;
     const verified=Boolean(context);
     if(context&&project){
@@ -1189,23 +1280,88 @@ function providerOperation(input:ProbeInput):ProbeResult {
             if(!navigation.links.has(id)){navigation.links.set(id,node);navigation.conversations.push(child);}
           }else navigation.sidebar.partial=true;
         }else{
-          // Only report an empty visible catalogue when the exact selected
-          // panel contains no other visible text or interactive content.
-          // Do not claim source files/links are absent from other panels.
+          // Actual Sources panel has one exact local Add source trigger.
+          // Open only the verified source menu; source creation, upload
+          // and connectors remain unavailable until separately proven.
           const controls=boundedShown(tabs.panel,'button,a[href],input,textarea,[role="button"],[role="link"],[role="listitem"],[role="menuitem"],[contenteditable="true"],iframe',120);
           const add=controls?.filter(node=>node instanceof HTMLButtonElement&&node.getAttribute("type")==="button"&&node.getAttribute("aria-haspopup")==="menu"&&/^(?:Add source|Kaynak ekle)$/iu.test(ownedCompactText(node,100)));
-          const addText=add?.length===1?ownedCompactText(add[0]!,100):"";
-          const empty=Boolean(controls?.length===1&&addText&&textOf(tabs.panel).replace(/\s+/gu," ").trim()===addText);
-          project.sourceCatalogue={state:empty?"empty":"unavailable",addAvailable:false};
+          const trigger=add?.length===1&&add[0] instanceof HTMLButtonElement?add[0]:null;
+          const addText=trigger?ownedCompactText(trigger,100):"";
+          const menuAvailable=Boolean(trigger&&addText&&safeSidebarButton(trigger)&&trigger.id&&document.querySelectorAll('#'+CSS.escape(trigger.id)).length===1&&
+            trigger.getAttribute("aria-expanded")==="false"&&trigger.getAttribute("data-state")==="closed"&&
+            [trigger.getAttribute("aria-label"),trigger.getAttribute("title")].filter(value=>Boolean(value?.trim())).every(value=>value!.replace(/\s+/gu," ").trim()===addText)&&!trigger.hasAttribute("aria-labelledby"));
+          // A detached panel may return empty innerText despite a visible
+          // Add button. Only report visible-empty after bounded inspection
+          // proves no other rendered text/control outside this exact trigger.
+          let foreignText=false,visited=0;
+          const check=(node:Node,depth:number)=>{
+            if(foreignText||node===trigger)return;
+            if(++visited>128||depth>12){foreignText=true;return;}
+            if(node.nodeType===Node.TEXT_NODE){
+              if(!node.nodeValue?.trim())return;
+              const parent=node.parentElement;
+              if(parent&&!parent.closest('[hidden],[inert],[aria-hidden="true"],.sr-only')&&paintedIsland(parent))foreignText=true;
+              return;
+            }
+            if(!(node instanceof Element))return;
+            if(node!==tabs.panel){const css=getComputedStyle(node);
+              if(node.matches('[hidden],[inert],[aria-hidden="true"],.sr-only')||css.display==="none"||css.visibility!=="visible"||css.opacity==="0"||css.clip!=="auto"||/^(?:inset\(50%|circle\(0)/u.test(css.clipPath))return;
+            }
+            if(node.tagName.toLowerCase()==="svg"){if(node.querySelector("text"))foreignText=true;return;}
+            for(const child of node.childNodes)check(child,depth+1);
+          };
+          check(tabs.panel,0);
+          const empty=Boolean(controls?.length===1&&trigger&&addText&&!foreignText);
+          project.sourceCatalogue={state:empty?"empty":"unavailable",addAvailable:false,...(menuAvailable?{menuAvailable:true as const}:{})};
         }
       }else navigation.sidebar.partial=true;
     }
-    const observation:Observation={...base(verified?"ready":"provider",projectPageGate,originRoute),title:project?.title??"Project",
+    const composerOwner=context?projectComposer(context,insertion):null;
+    if(project){project.canCompose=Boolean(composerOwner&&!insertion);if(!project.canCompose)project.composeReason=projectComposeGate;}
+    const observation:Observation={...base(verified?"ready":"provider",projectPageGate,originRoute),title:project?.title??"Project",canSend:Boolean(composerOwner&&!insertion),
       conversations:navigation.conversations,sidebar:navigation.sidebar,identity:verified?JSON.stringify([docNonce,originRoute,"project-catalog",project!.id]):null};
-    if(!input.action&&!input.readinessOnly)world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners,...(navigation.history?{history:navigation.history}:{}),...(context?.tabs?{tabs:context.tabs.owners}:{})};
+    if(!input.action&&!input.readinessOnly){
+      world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners,...(navigation.history?{history:navigation.history}:{}),...(context?.tabs?{tabs:context.tabs.owners}:{})};
+      if(composerOwner&&!insertion)world.__equinoxAssistantProjectComposer=composerOwner;else delete world.__equinoxAssistantProjectComposer;
+    }
     if(input.readinessOnly)return{observation,documentNonce:docNonce,...(verified?{navigationProof:{route:originRoute,document:docNonce}}:{})};
     if(input.action){
       const action=input.action;
+      if(action.kind==="send"){
+        const refuseProject=(reason:string,uncertain=false):ProbeResult=>({observation,receipt:{outcome:uncertain?"uncertain":"refused",reason},documentNonce:docNonce});
+        const admitted=world.__equinoxAssistantProjectComposer;
+        const originalLocation=location.href,liveDocument=document;
+        const projectRouteLive=()=>document===liveDocument&&world.__equinoxAssistantAdapterDocument===docNonce&&document.readyState!=="loading"&&
+          location.href===originalLocation&&projectRouteOf(location.href)===originRoute&&Boolean(input.expiresAt&&Date.now()<input.expiresAt)&&
+          admitted?.form.ownerDocument===document&&admitted.composer.ownerDocument===document;
+        if(!context||!composerOwner||!admitted||!sameProjectComposer(admitted,composerOwner)||input.expected!==observation.identity||action.projectId!==admitted.projectId||
+          !projectRouteLive()||!action.text.trim()||action.text.length>12000)return refuseProject("project-composer-unverified",input.phase==="click");
+        if(input.phase==="insert"){
+          if(world.__equinoxAssistantProjectInsertion||!emptyEditor(admitted.composer))return refuseProject("project-composer-draft-active");
+          admitted.composer.focus();
+          // Focus handlers can synchronously navigate or replace the
+          // composer. Recheck before inspecting the newly focused DOM,
+          // then immediately before the editing primitive.
+          if(!projectRouteLive())return refuseProject("project-composer-changed");
+          const focused=projectPageContext(),fresh=focused?projectComposer(focused):null;
+          if(!fresh||!sameProjectComposer(admitted,fresh)||document.activeElement!==admitted.composer||!emptyEditor(admitted.composer)||!projectRouteLive())return refuseProject("project-composer-changed");
+          // Standard browser editing, exactly as normal native send.
+          try{if(!document.execCommand("insertText",false,action.text)||exactText(admitted.composer)!==action.text||editorHasObjects(admitted.composer))return refuseProject("project-insertion-unconfirmed",true);}
+          catch{return refuseProject("project-insertion-unconfirmed",true);}
+          world.__equinoxAssistantProjectInsertion={owner:admitted,text:action.text};
+          return {observation,stage:"inserted",documentNonce:docNonce};
+        }
+        if(input.phase!=="click"||!insertion||!sameProjectComposer(admitted,insertion.owner)||insertion.text!==action.text||document.activeElement!==admitted.composer||exactText(admitted.composer)!==action.text)return refuseProject("project-draft-changed",true);
+        const send=projectSubmitButton(admitted);
+        if(!send)return {observation,stage:"waiting",documentNonce:docNonce};
+        const freshContext=projectPageContext(insertion),fresh=freshContext?projectComposer(freshContext,insertion):null;
+        if(!fresh||!sameProjectComposer(admitted,fresh)||projectSubmitButton(fresh)!==send||document.activeElement!==admitted.composer||!projectRouteLive())return refuseProject("project-send-changed",true);
+        // Preserve exact newly admitted project + prompt for SPA alias proof.
+        world.__equinoxAssistantAliasAdmission={document:docNonce,expiresAt:Date.now()+15000,expectedText:action.text,projectId:context.parent.item.projectId};
+        delete world.__equinoxAssistantProjectInsertion;delete world.__equinoxAssistantProjectComposer;
+        send.click(); // exactly one dispatch; no guessed URL or retry
+        return {observation,stage:"clicked",documentNonce:docNonce};
+      }
       if(action.kind!=="open"||!verified||input.expected!==observation.identity||!input.expiresAt||Date.now()>=input.expiresAt||
         projectRouteOf(location.href)!==originRoute)return{observation,receipt:{outcome:"refused",reason:"project-catalog-unavailable"}};
       const link=navigation.links.get(action.id),target=link?routeOf(link.href):null;
@@ -1242,8 +1398,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
     return result("dispatched");
   }
   if(input.sidebarProject){
-    const request=input.sidebarProject,result=(status:NativeSidebarProjectProbe["status"],title?:string,reason?:string):ProbeResult=>
-      ({observation:base("provider","sidebar-project",originRoute),sidebarProject:{status,...(title?{title}:{}),...(reason?{reason}:{})},documentNonce:docNonce});
+    const request=input.sidebarProject,result=(status:NativeSidebarProjectProbe["status"],title?:string,reason?:string,detail?:string|AssistantProjectMenuItem[]):ProbeResult=>
+      ({observation:base("provider","sidebar-project",originRoute),sidebarProject:{status,...(title?{title}:{}),...(reason?{reason}:{}),...(typeof detail==="string"?{diagnostic:detail}:detail?{items:detail}:{})},documentNonce:docNonce});
     if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt)return result("refused");
     const prior=world.__equinoxAssistantSidebarProjection,action=world.__equinoxAssistantSidebarAction;
     if(/^project-tab:(?:chats|sources)$/u.test(request.id)){
@@ -1283,7 +1439,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(!sidebar||!prior||prior.route!==originRoute||prior.document!==docNonce)return result("refused");
       const original=prior.owners.get(request.id),fresh=sidebarProjection(sidebar).projectOwners.get(request.id);
       if(!original||!fresh||original.outer!==fresh.outer||original.row!==fresh.row||original.button!==fresh.button||
-        original.item.title!==fresh.item.title||original.item.expanded!==fresh.item.expanded)return result("refused");
+        original.item.title!==fresh.item.title||original.item.expanded!==fresh.item.expanded||original.group!==fresh.group)return result("refused");
       if(request.operation==="toggle"){
         if(typeof request.expanded!=="boolean"||!safeSidebarButton(fresh.button))return result("refused");
         if(fresh.item.expanded===request.expanded)return result("confirmed",fresh.item.title);
@@ -1293,21 +1449,100 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const overflow=fresh.overflow;
       // A menu disclosure must be the same exact project-owned local
       // control, not an arbitrary nearby button or an external action.
-      if(fresh.item.active||!overflow||overflow!==original.overflow||!safeSidebarButton(overflow,true)||overflow.getAttribute("aria-expanded")!=="false"||overflow.getAttribute("data-state")!=="closed"||!overflow.id||document.querySelectorAll('#'+CSS.escape(overflow.id)).length!==1||!(overflow.getAttribute("aria-label")??"").includes(fresh.item.title))return result("refused");
+      if(!request.menuOnly&&fresh.item.active||request.menuOnly&&(!fresh.item.projectMenuOwner||!original.item.projectMenuOwner||shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').length>0)||!overflow||overflow!==original.overflow||!safeSidebarButton(overflow,true)||overflow.getAttribute("aria-expanded")!=="false"||overflow.getAttribute("data-state")!=="closed"||!overflow.id||document.querySelectorAll('#'+CSS.escape(overflow.id)).length!==1||!(overflow.getAttribute("aria-label")??"").includes(fresh.item.title))return result("refused");
       world.__equinoxAssistantSidebarAction={id:request.id,route:originRoute,document:docNonce,owner:fresh};
       if(overflow.hasAttribute("data-state"))overflow.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,buttons:1,bubbles:true,cancelable:true}));
       else overflow.click();
       return result("dispatched",fresh.item.title);
     }
-    if(!action||action.id!==request.id||action.route!==originRoute||action.document!==docNonce)return result("refused");
+    if(!action||action.id!==request.id||action.route!==originRoute||action.document!==docNonce){
+      // The opening receipt may be lost before any click. A recover can
+      // retire this exact admission only if the original row and its
+      // exact overflow are still positively observed closed and no popup
+      // exists; never infer closure from a missing owner.
+      if(request.menuOnly&&request.operation==="verify-close"&&prior?.route===originRoute&&prior.document===docNonce){
+        const sidebar=sidebarContext(),original=prior.owners.get(request.id),fresh=sidebar?sidebarProjection(sidebar).projectOwners.get(request.id):null;
+        if(original&&fresh&&original.outer===fresh.outer&&original.row===fresh.row&&original.overflow===fresh.overflow&&fresh.item.projectMenuOwner&&
+          original.item.title===fresh.item.title&&fresh.overflow?.getAttribute("aria-expanded")==="false"&&fresh.overflow.getAttribute("data-state")==="closed"&&
+          !shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').length)return result("confirmed");
+      }
+      return result("refused");
+    }
     if(request.operation==="verify-toggle"){
       if(action.expanded!==request.expanded)return result("refused");
       const sidebar=sidebarContext();if(!sidebar)return result("waiting");
       const fresh=sidebarProjection(sidebar).projectOwners.get(action.id);
       return fresh&&fresh.item.title===action.owner.item.title&&fresh.item.expanded===action.expanded?result("confirmed",fresh.item.title):result("waiting");
     }
+    if(request.operation==="verify-transfer"||request.operation==="verify-rename"){
+      const sidebar=sidebarContext();if(!sidebar)return result("waiting");
+      const fresh=sidebarProjection(sidebar).projectOwners.get(action.id);
+      if(request.operation==="verify-transfer"){
+        if(!action.transfer)return result("refused");
+        return fresh&&fresh.item.title===action.owner.item.title&&fresh.group===action.transfer?result("confirmed",fresh.item.title):result("waiting");
+      }
+      if(!action.rename||!action.rename.dispatched&&!action.rename.cancelled)return result("refused");
+      const expected=action.rename.cancelled?action.owner.item.title:action.rename.expected;
+      return fresh&&fresh.item.title===expected&&fresh.group===action.owner.group?result("confirmed",fresh.item.title):result("waiting");
+    }
+    if(request.operation==="read-rename"||request.operation==="rename-save"||request.operation==="rename-cancel"){
+      const state=action.rename;
+      if(!state||state.dispatched||state.cancelled)return result("refused",undefined,"project-rename-stale");
+      const popups=shown(document,'[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]');
+      if(!popups.length)return result("waiting");
+      const d=popups[0];if(popups.length!==1||!(d instanceof HTMLElement)||d.getAttribute("role")!=="dialog"||state.dialog&&state.dialog!==d)return result("refused",undefined,"project-rename-dialog");
+      const headingId=d.getAttribute("aria-labelledby")??"",headings=headingId&&!/\s/u.test(headingId)?document.querySelectorAll('#'+CSS.escape(headingId)):[];
+      const h=headings[0];if(headings.length!==1||!h||!d.contains(h)||!visible(h)||h.tagName!=="H2"||!["Rename project","Projeyi yeniden adlandır"].includes(ownedCompactText(h,100)))return result("refused",undefined,"project-rename-heading");
+      const forms=d.querySelectorAll("form"),form=forms[0],fields=d.querySelectorAll("input,textarea,select,[contenteditable=true]"),field=fields[0];
+      if(forms.length!==1||!(form instanceof HTMLFormElement)||["action","method","target","enctype","name","novalidate"].some(attr=>form.hasAttribute(attr))||form.noValidate||form.method!=="get"||form.target||
+        form.enctype!=="application/x-www-form-urlencoded"||navigationRouteOf(form.action)!==originRoute||document.querySelector('base[target]:not([target="_self"])')||
+        form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')||fields.length!==1||!(field instanceof HTMLInputElement)||field.form!==form||field.type!=="text"||
+        field.hasAttribute("type")||field.hasAttribute("name")||field.id||field.maxLength!==-1||field.readOnly||field.disabled||!controlShown(field)||
+        !["Project name","Proje adı"].includes(field.getAttribute("aria-label")??"")||field.getAttribute("placeholder")!==field.getAttribute("aria-label")||field.hasAttribute("aria-labelledby")||
+        (field.labels?.length??0)!==0||field.parentElement?.tagName!=="DIV"||state.form&&state.form!==form||state.field&&state.field!==field)return result("refused",undefined,"project-rename-form");
+      const buttons=shown(d,"button").filter(n=>n instanceof HTMLButtonElement) as HTMLButtonElement[];
+      const exact=(button:HTMLButtonElement,names:string[],type:string,owner:HTMLFormElement|null)=>button.type===type&&button.form===owner&&
+        names.includes(ownedCompactText(button,100))&&!button.hasAttribute("aria-haspopup")&&!button.hasAttribute("aria-labelledby")&&
+        (!button.hasAttribute("aria-label")||names.includes(button.getAttribute("aria-label")??""))&&(!button.hasAttribute("title")||names.includes(button.getAttribute("title")??""))&&
+        !button.matches('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!button.closest('a,area,[href],[role=link]')&&!button.querySelector('button,a[href],input,select,textarea,[role=button]');
+      const saves=buttons.filter(b=>exact(b,["Save","Kaydet"],"submit",form)),cancels=buttons.filter(b=>exact(b,["Cancel","İptal"],"button",form));
+      const close=buttons.filter(b=>b.type==="button"&&!b.form&&!form.contains(b)&&!b.hasAttribute("aria-haspopup")&&["Close","Close dialog","Kapat","İletişim kutusunu kapat"].includes(label(b)));
+      if(buttons.length!==3||saves.length!==1||cancels.length!==1||close.length!==1||state.save&&state.save!==saves[0]||state.cancel&&state.cancel!==cancels[0])return result("refused",undefined,"project-rename-controls");
+      const save=saves[0]!,cancel=cancels[0]!;
+      if(!state.dialog){
+        if(field.value!==action.owner.item.title)return result("refused",undefined,"project-rename-current");
+        state.dialog=d;state.form=form;state.field=field;state.save=save;state.cancel=cancel;
+      }
+      if(request.operation==="read-rename")return field.value===action.owner.item.title?result("confirmed",action.owner.item.title):result("refused",undefined,"project-rename-current");
+      if(request.operation==="rename-cancel"){
+        if(!enabled(cancel)||field.value!==action.owner.item.title)return result("refused",undefined,"project-rename-cancel");
+        state.cancelled=true;cancel.click();return result("dispatched",action.owner.item.title);
+      }
+      const text=request.text;
+      if(typeof text!=="string"||!text||text.length>200||text.trim()!==text||/[\u0000-\u001f\u007f]/u.test(text)||field.value!==action.owner.item.title||!enabled(save))return result("refused",undefined,"project-rename-text");
+      if(text===action.owner.item.title){state.cancelled=true;cancel.click();return result("dispatched",text);}
+      const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
+      if(!setter)return result("refused",undefined,"project-rename-field");
+      // The only typed text is from the owning native editor. A single
+      // explicit Save operates on this one positively recognized form.
+      setter.call(field,text);field.dispatchEvent(new Event("input",{bubbles:true}));
+      if(!state.dialog.isConnected||!form.contains(field)||!form.contains(save)||field.form!==form||save.form!==form||field.value!==text||!enabled(save)||!exact(save,["Save","Kaydet"],"submit",form)||!exact(cancel,["Cancel","İptal"],"button",form)||
+        !controlShown(field)||field.hasAttribute("type")||field.hasAttribute("name")||Boolean(field.id)||field.maxLength!==-1||field.disabled||field.readOnly||field.hasAttribute("aria-labelledby")||!["Project name","Proje adı"].includes(field.getAttribute("aria-label")??"")||field.getAttribute("placeholder")!==field.getAttribute("aria-label")||
+        shown(document,'[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]').length!==1||
+        shown(document,'[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')[0]!==d||
+        d.querySelectorAll("form").length!==1||d.querySelector("form")!==form||!d.contains(h)||!["Rename project","Projeyi yeniden adlandır"].includes(ownedCompactText(h,100))||
+        document.querySelector('base[target]:not([target="_self"])')||navigationRouteOf(location.href)!==originRoute||world.__equinoxAssistantAdapterDocument!==docNonce||request.document!==docNonce||
+        form.querySelectorAll("input,textarea,select,[contenteditable=true]").length!==1||form.querySelector("input")!==field||form.querySelectorAll('button[type="submit"]').length!==1||form.querySelector('button[type="submit"]')!==save||
+        ["action","method","target","enctype","name","novalidate"].some(attr=>form.hasAttribute(attr))||form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')||navigationRouteOf(form.action)!==originRoute||
+        Date.now()>=input.expiresAt)return result("refused",undefined,"project-rename-changed");
+      state.expected=text;state.dispatched=true;save.click();return result("dispatched",text);
+    }
     const overflow=action.owner.overflow;
-    if(!overflow||!overflow.isConnected||!action.owner.outer.isConnected||!action.owner.row.contains(overflow)||!(overflow.getAttribute("aria-label")??"").includes(action.owner.item.title))return result("refused",undefined,"sidebar-project-menu-owner");
+    if(!overflow||!overflow.isConnected||!action.owner.outer.isConnected||!action.owner.outer.contains(action.owner.row)||!action.owner.row.contains(overflow)||
+      action.owner.outer.getAttribute("data-sidebar-project-container-id")!==action.id||action.owner.outer.getAttribute("data-sidebar-project-kind")!=="local"||
+      action.owner.row.getAttribute("data-app-action-sidebar-project-id")!==action.owner.item.projectId||action.owner.row.getAttribute("data-app-action-sidebar-project-label")!==action.owner.item.title||
+      document.querySelectorAll('[data-sidebar-project-container-id="'+CSS.escape(action.id)+'"]').length!==1||
+      !(overflow.getAttribute("aria-label")??"").includes(action.owner.item.title))return result("refused",undefined,"sidebar-project-menu-owner");
     const menus=shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]');
     if(request.operation==="verify-close")return !menus.length&&overflow.getAttribute("aria-expanded")==="false"&&overflow.getAttribute("data-state")==="closed"?result("confirmed"):result("waiting");
     if(!menus.length)return result("waiting",undefined,"sidebar-project-menu-not-open");
@@ -1348,18 +1583,101 @@ function providerOperation(input:ProbeInput):ProbeResult {
     };
     const home=items.filter(node=>node.closest('[role="menu"]')===menu&&node.hasAttribute("data-radix-collection-item")&&exactMenuLabel(node,/^(?:Project home|Proje ana sayfası)$/iu));
     const settings=items.filter(node=>node.closest('[role="menu"]')===menu&&node.hasAttribute("data-radix-collection-item")&&exactMenuLabel(node,/^(?:Project settings|Proje ayarları)$/iu));
-    if(home.length!==1)return result("refused",undefined,"sidebar-project-home-label");
-    if(settings.length!==1)return result("refused",undefined,"sidebar-project-settings-label");
-    if(request.operation!=="choose-home"||action.homeDispatched||action.closed||home.length!==1||!(home[0] instanceof HTMLElement)||!controlShown(home[0])||
-      home[0].getAttribute("aria-disabled")==="true")return result("refused",undefined,"sidebar-project-home-control");
-    const item=home[0];
+    const item=home.length===1?home[0]:undefined;
+    const rect=item?.getBoundingClientRect(),html=item instanceof HTMLElement;
+    let opacityZero=false,clipped=false;
+    for(let part=item??null,depth=0;part&&depth<12;part=part.parentElement,depth++){
+      const css=getComputedStyle(part);if(Number(css.opacity)===0)opacityZero=true;
+      if(css.clip!=="auto"||/^(?:inset\(50%|circle\(0(?:px|%|\s|\)))/u.test(css.clipPath)||css.visibility!=="visible"||css.display==="none")clipped=true;
+    }
+    const bit=(value:unknown)=>value?1:0;
+    const painted=Boolean(item&&controlShown(item)),disabled=Boolean(item&&(item.getAttribute("aria-disabled")==="true"||item.hasAttribute("disabled")||item.hasAttribute("data-disabled")));
+    const ancestorLink=Boolean(item?.parentElement?.closest('a,area,[href],[role="link"]'));
+    const decorativeUse=(node:Element)=>{
+      if(node.namespaceURI!=="http://www.w3.org/2000/svg"||node.localName!=="use"||!node.closest('svg[aria-hidden="true"]')||
+        node.hasAttribute("role")||node.hasAttribute("tabindex")||node.hasAttribute("focusable")&&node.getAttribute("focusable")!=="false"||
+        Array.from(node.attributes).some(attribute=>/^on/iu.test(attribute.name)))return false;
+      const svg=node.closest("svg");
+      if(!svg||svg.getAttribute("aria-hidden")!=="true"||svg.hasAttribute("role")||svg.hasAttribute("tabindex")||
+        Array.from(svg.attributes).some(attribute=>/^on/iu.test(attribute.name))||(()=>{const control=svg.closest('a,area,[role="link"],button,[role="button"]');return Boolean(control&&control!==item);})())return false;
+      for(let part:Element|null=node,depth=0;part&&part!==svg&&depth<8;part=part.parentElement,depth++){
+        if(part.hasAttribute("role")||part.hasAttribute("tabindex")||part.hasAttribute("focusable")&&part.getAttribute("focusable")!=="false"||
+          Array.from(part.attributes).some(attribute=>/^on/iu.test(attribute.name)))return false;
+      }
+      const href=node.getAttribute("href"),xlink=node.getAttributeNS("http://www.w3.org/1999/xlink","href");
+      if(href&&xlink&&href!==xlink)return false;
+      try{
+        const target=new URL(href??xlink??"",location.href);
+        return target.protocol==="https:"&&target.origin===location.origin&&!target.username&&!target.password&&!target.search&&
+          /\.svg$/iu.test(target.pathname)&&/^#[A-Za-z0-9_.:-]{1,160}$/u.test(target.hash);
+      }catch{return false;}
+    };
+    const descendantHrefs=item?Array.from(item.querySelectorAll('[href],[xlink\\:href]')):[];
+    const decorativeCount=descendantHrefs.filter(decorativeUse).length;
+    const childLink=Boolean(item&&(item.querySelector('a,area,[role="link"]')||descendantHrefs.some(node=>!decorativeUse(node))));
+    const ancestorForm=Boolean(item?.closest('form')),childForm=Boolean(item?.querySelector('form'));
+    const ownLink=Boolean(item?.matches('a,area,[href],[role="link"]'));
+    const tag=item instanceof HTMLAnchorElement?"a":item instanceof HTMLButtonElement?"button":item?.tagName==="DIV"?"div":item?"other":"none";
+    const diagnostic="project-home-gate items="+items.length+" home="+home.length+" settings="+settings.length+" tag="+tag+
+      " hrefs="+Math.min(99,descendantHrefs.length)+"/"+Math.min(99,decorativeCount)+" bits="+[bit(html),bit(item&&visible(item)),bit(painted),bit(rect&&rect.width>=2&&rect.height>=2),bit(disabled),bit(ownLink),bit(ancestorLink),bit(childLink),bit(ancestorForm),bit(childForm),bit(opacityZero),bit(clipped)].join("/");
+    if(home.length!==1)return result("refused",undefined,"sidebar-project-home-label",diagnostic);
+    if(settings.length!==1)return result("refused",undefined,"sidebar-project-settings-label",diagnostic);
+    if(request.operation==="read-menu"||action.menuItems){
+      const recognized:Array<{id:AssistantProjectMenuItem["id"];pattern:RegExp}>=[
+        {id:"settings",pattern:/^(?:Project settings|Proje ayarları)$/iu},
+        {id:"pin",pattern:/^(?:Pin project|Projeyi sabitle)$/iu},
+        {id:"unpin",pattern:/^(?:Unpin project|Projenin sabitlemesini kaldır)$/iu},
+        {id:"share",pattern:/^(?:Share project|Projeyi paylaş)$/iu},
+        {id:"rename",pattern:/^(?:Rename project|Projeyi yeniden adlandır)$/iu},
+        {id:"home",pattern:/^(?:Project home|Proje ana sayfası)$/iu},
+        {id:"delete",pattern:/^(?:Delete project|Projeyi sil)$/iu},
+      ];
+      const catalogue:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>=[];
+      if(action.homeDispatched||action.closed)return result("refused",undefined,"sidebar-project-menu-stale");
+      for(const node of items){
+        if(!(node instanceof HTMLElement)||node.closest('[role="menu"]')!==menu||!node.hasAttribute("data-radix-collection-item")||!controlShown(node)||
+          node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[contenteditable="true"]'))return result("refused",undefined,"sidebar-project-menu-items");
+        const candidates=recognized.filter(item=>exactMenuLabel(node,item.pattern));
+        if(candidates.length!==1)return result("refused",undefined,"sidebar-project-menu-label");
+        const id=candidates[0]!.id;
+        // Only the already verified Project home path is an actionable
+        // navigation. Other actual commands stay visibly disabled until
+        // separately proven exact flows exist; no generic menu click.
+        catalogue.push({node,item:{id,label:ownedCompactText(node,100),disabled:!(id==="home"||id==="rename"||id==="pin"&&action.owner.group==="projects"||id==="unpin"&&action.owner.group==="pinned")||node.getAttribute("aria-disabled")==="true"||node.hasAttribute("data-disabled")||node.matches(":disabled")}});
+      }
+      if(catalogue.length!==6||new Set(catalogue.map(row=>row.item.id)).size!==6||
+        catalogue.filter(row=>row.item.id==="pin"||row.item.id==="unpin").length!==1||
+        !["settings","share","rename","home","delete"].every(id=>catalogue.some(row=>row.item.id===id)))return result("refused",undefined,"sidebar-project-menu-catalogue");
+      if(action.menuItems&&(action.menuItems.length!==catalogue.length||catalogue.some((row,i)=>row.node!==action.menuItems![i]!.node||JSON.stringify(row.item)!==JSON.stringify(action.menuItems![i]!.item))))return result("refused",undefined,"sidebar-project-menu-changed");
+      if(request.operation==="read-menu"){
+        action.menuItems=catalogue;
+        return result("confirmed",action.owner.item.title,undefined,catalogue.map(row=>row.item));
+      }
+      if(["choose-rename","choose-pin","choose-unpin"].includes(request.operation)){
+        const choice=request.operation==="choose-rename"?"rename":request.operation==="choose-pin"?"pin":"unpin",selected=catalogue.filter(row=>row.item.id===choice&&!row.item.disabled);
+        if(selected.length!==1||action.rename||action.transfer)return result("refused",undefined,"project-menu-choice");
+        const node=selected[0]!.node;
+        if(node.closest('a,area,[href],[role="link"],form')||node.querySelector('a[href],button,input,select,textarea,form')||node instanceof HTMLButtonElement&&!safeSidebarButton(node))return result("refused",undefined,"project-menu-choice");
+        if(choice==="rename")action.rename={};else action.transfer=choice==="pin"?"pinned":"projects";
+        node.click();return result("dispatched",action.owner.item.title);
+      }
+      if(!catalogue.some(row=>row.node===home[0]&&row.item.id==="home"&&!row.item.disabled))return result("refused",undefined,"sidebar-project-home-unavailable");
+    }
+    if(request.operation!=="choose-home"||action.homeDispatched||action.closed||!html||disabled)return result("refused",undefined,"sidebar-project-home-control",diagnostic);
+    // Radix animates menu opacity on entry. The exact item can be
+    // semantically present before its painted control is ready; wait for
+    // positive real rendering instead of rejecting instantly or clicking
+    // a hidden control. No second trigger or item click is attempted.
+    if(!painted){
+      if(item&&visible(item)&&rect&&rect.width>=2&&rect.height>=2&&opacityZero&&!clipped)return result("waiting",undefined,"sidebar-project-home-control-paint",diagnostic);
+      return result("refused",undefined,"sidebar-project-home-control",diagnostic);
+    }
     if(item instanceof HTMLAnchorElement){
       const destination=projectRouteOf(item.href);
-      if(!destination||projectIdOf(destination)!==action.owner.item.projectId||item.target&&item.target!=="_self"||item.hasAttribute("download"))return result("refused",undefined,"sidebar-project-home-control");
+      if(!destination||projectIdOf(destination)!==action.owner.item.projectId||item.target&&item.target!=="_self"||item.hasAttribute("download")||ancestorLink||ancestorForm||childForm)return result("refused",undefined,"sidebar-project-home-control",diagnostic);
       action.homeDispatched=true;location.assign(destination);
     }else{
-      if(item.closest('a,area,[href],[role="link"],form')||item.querySelector('a[href],form')||
-        item instanceof HTMLButtonElement&&!safeSidebarButton(item))return result("refused",undefined,"sidebar-project-home-control");
+      if(!item||ownLink||ancestorLink||childLink||ancestorForm||childForm||item instanceof HTMLButtonElement&&!safeSidebarButton(item))return result("refused",undefined,"sidebar-project-home-control",diagnostic);
       action.homeDispatched=true;item.click();
     }
     return result("dispatched",action.owner.item.title);
@@ -2541,7 +2859,18 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(!projectionReason&&(opaque||omitted||extraProviderIsland))projectionReason="provider-island";
       complex||=opaque||truncated||providerControls;bounded||=truncated;
       const typed=role==="assistant"&&!truncated&&safe.length>0&&safe.every(item=>!item.projection.reason||item.projection.partial);
-      messages.push({id:messageId,role,text,complex:opaque||truncated,
+      // New project delivery must see an actual accepted prompt identity,
+      // not an unaccepted draft, a synthetic turn alias or unrelated prose.
+      const acceptedPrompt=(()=>{
+        if(role!=="user"||opaque||truncated||providerControls||projectionReason||bodies.length!==1||!turnId||!id)return false;
+        const body=bodies[0]!,turn=body.closest('[data-turn-key]');
+        const accepted=body.closest('[data-chatgpt-search-unit-key$=":user"][data-chatgpt-search-message-ids][data-accepted-prompt-id]');
+        if(!turn||turn.getAttribute("data-turn-key")!==turnId||!accepted||!turn.contains(accepted)||!accepted.contains(body)||!(unit.contains(accepted)||accepted.contains(unit))||
+          accepted.getAttribute("data-accepted-prompt-id")!==id||accepted.getAttribute("data-chatgpt-search-message-ids")!==id)return false;
+        const matches=boundedShown(turn,'[data-chatgpt-search-unit-key$=":user"][data-chatgpt-search-message-ids][data-accepted-prompt-id]',8);
+        return matches?.length===1&&matches[0]===accepted;
+      })();
+      messages.push({id:messageId,role,text,complex:opaque||truncated,...(acceptedPrompt?{acceptedPrompt:true}:{}),
         ...(typed?{blocks:safe.flatMap(item=>item.projection.blocks)}:{}),
         ...(projectionReason?{projectionReason}:{}),
         ...(providerControls?{providerControls:true}:{}),...(turnId?{turnId}:{})});
@@ -3043,6 +3372,8 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   let modelCache:{route:string;at:number;label:string|null}|null=null;
   let attachmentAdmission:{expected:AssistantAttachmentAdmission;epoch:number}|null=null;
   let ownedAttachment:{expected:AssistantAttachmentAdmission;epoch:number;files:AssistantAttachmentFile[];proofIdentity:string;operation?:"remove"|"send"}|null=null;
+  let projectMenuTerminal:{id:string;originRoute:string;route:string;epoch:number}|null=null;
+  let projectMenuSession:{route:string;id:string;epoch:number;document:string;title?:string;token?:string;items?:AssistantProjectMenuItem[];phase:"opening"|"open"|"rename-opening"|"editing"|"acting"|"closing"|"uncertain";editorToken?:string;pendingChoice?:"pin"|"unpin"|"rename"|"home";expectedTitle?:string}|null=null;
   let nativeSession:{kind:AssistantNativeMenuKind;route:string;id:string;epoch:number;token:string|null;document?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];destinations?:Record<string,string>;allowAttachment?:boolean}|null=null;
   let admitted:{token:string;identity:string;route:string;documentNonce:string;lastUser:string|null;canSend:boolean;canStop:boolean;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean;conversationIds:Set<string>;projectIds:Set<string>;historyAvailable:boolean}|null=null;
   let cached:{epoch:number;at:number;value:AssistantProviderSnapshot}|null=null;
@@ -3054,7 +3385,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   const installScript="(()=>{const key="+JSON.stringify(runnerKey)+",owner="+JSON.stringify(owner)+
     ";const old=globalThis[key];if(old?.owner===owner&&typeof old.run==='function')return owner;Object.defineProperty(globalThis,key,{configurable:true,value:Object.freeze({owner,run:("+providerOperation.toString()+")})});return owner})()";
   let installed=false,runnerGeneration=0,installing:{generation:number;promise:Promise<boolean>}|null=null;
-  const invalidate=()=>{epoch++;projectionRevision++;nativeSession=null;attachmentAdmission=null;ownedAttachment=null;admitted=null;modelCache=null;cached=null;capture=null;hydratingSince=Date.now();};
+  const invalidate=()=>{epoch++;projectionRevision++;nativeSession=null;projectMenuSession=null;projectMenuTerminal=null;attachmentAdmission=null;ownedAttachment=null;admitted=null;modelCache=null;cached=null;capture=null;hydratingSince=Date.now();};
   const resetRunner=()=>{runnerGeneration++;installed=false;installing=null;};
   const onNavigation=(details:{isMainFrame:boolean;isSameDocument?:boolean})=>{
     if(!details.isMainFrame)return;
@@ -3101,7 +3432,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     // mutation. A missing old document/runner is an uncertain/refused action.
     const nativeMutation=Boolean(input.nativeMenu&&["trigger","retry-trigger","reveal","select","close","query","remove"].includes(input.nativeMenu.operation)||
       input.nativeAttachment&&["remove","insert","click"].includes(input.nativeAttachment.operation)||
-      input.sidebarProject&&["toggle","select-tab","open-menu","choose-home","close-menu"].includes(input.sidebarProject.operation)||input.sidebarHistory?.operation==="scroll");
+      input.sidebarProject&&["toggle","select-tab","open-menu","choose-home","choose-rename","choose-pin","choose-unpin","rename-save","rename-cancel","close-menu"].includes(input.sidebarProject.operation)||input.sidebarHistory?.operation==="scroll");
     if((input.action||nativeMutation)&&!installed)return null;
     if(!await ensureRunner(deadline)||!stableDocument()||Date.now()>=deadline||generation!==runnerGeneration)return null;
     const invoke="(()=>{const runner=globalThis["+JSON.stringify(runnerKey)+"],owner="+JSON.stringify(owner)+
@@ -3161,6 +3492,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     return value;
   }
   async function snapshot(options:{readinessOnly?:boolean}={}):Promise<AssistantProviderSnapshot>{
+    if(projectMenuSession)return {...unavailable("loading","project-menu-active"),route:projectMenuSession.route,projectMenu:{route:projectMenuSession.route,id:projectMenuSession.id,pending:projectMenuSession.phase!=="open"&&projectMenuSession.phase!=="editing"}};
     if(attachmentAdmission)return {...unavailable("loading","native-attachment-pending"),route:attachmentAdmission.expected.route};
     if(ownedAttachment?.operation)return {...unavailable("loading","native-attachment-pending"),route:ownedAttachment.expected.route};
     if(nativeSession&&!busy&&stableDocument()){
@@ -3189,13 +3521,15 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   }
   async function act(action:AssistantProviderAction,stillSelected:()=>boolean=()=>true):Promise<AssistantProviderReceipt>{
     const compatible=()=>stableDocument()&&stillSelected();
-    if(!compatible()||busy||nativeSession||attachmentAdmission||ownedAttachment||!action||typeof action!=="object"||!admitted||action.token!==admitted.token)
+    if(!compatible()||busy||nativeSession||projectMenuSession||attachmentAdmission||ownedAttachment||!action||typeof action!=="object"||!admitted||action.token!==admitted.token)
       return{outcome:"refused",reason:"stale-or-busy"};
     const previous=admitted;
     let request:Action;
+    const homeProject=projectHomeIdentity(previous.route);
     if(action.kind==="send"&&typeof action.text==="string"&&action.text.length<=12000&&action.text.trim()&&
-      !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(action.text)&&previous.canSend)
-      request={kind:"send",text:action.text};
+      !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(action.text)&&previous.canSend&&
+      (homeProject?action.projectId==="project:"+homeProject&&previous.projectIds.has(action.projectId):action.projectId===undefined))
+      request={kind:"send",text:action.text,...(action.projectId?{projectId:action.projectId}:{})};
     else if(action.kind==="stop"&&previous.canStop)request={kind:"stop"};
     else if(action.kind==="remove-tool"&&previous.toolRemovable&&previous.toolMode===action.mode)request={kind:"remove-tool",mode:action.mode};
     else if(action.kind==="open"&&typeof action.id==="string"&&previous.conversationIds.has(action.id))
@@ -3203,7 +3537,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     else return{outcome:"refused",reason:"action-unavailable"};
     if(canonicalRoute(contents.getURL())!==previous.route){invalidate();return{outcome:"refused",reason:"provider-changed"};}
     const start=epoch;
-    busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
+    projectMenuTerminal=null;busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
     let clickedToolLabel:string|undefined,removedToolNonce:string|undefined;
     const dispatch=(phase?:ProbeInput["phase"],expiresAt=Date.now()+WAIT_MS)=>evaluate({
       nonce:randomUUID(),expected:previous.identity,action:request,expiresAt,...(phase?{phase}:{})});
@@ -3244,7 +3578,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
           if(!removedToolNonce)return{outcome:"uncertain",reason:"tool-remove-unconfirmed"};
         }
       }
-      const deadline=Date.now()+5000;
+      const deadline=Date.now()+(homeProject&&request.kind==="send"?9000:5000);
       while(alive()&&Date.now()<deadline){
         const check=await evaluate({nonce:randomUUID(),...(request.kind==="open"?{readinessOnly:true}:{})});
         const next=check?.observation;
@@ -3259,6 +3593,18 @@ export function createAssistantProviderAdapter(contents:WebContents) {
             if(next.route!==previous.route||next.lastUser!==previous.lastUser)return{outcome:"uncertain",reason:"provider-changed"};
             if(!next.working&&(next.status==="ready"||next.reason==="active-interactive"))return{outcome:"confirmed"};
           }else{
+            if(request.kind==="send"&&homeProject){
+              const destination=next.route?projectChatIdentity(next.route):null;
+              if(next.route!==previous.route&&(!destination||destination.project!==homeProject))return {outcome:"uncertain",reason:"project-send-route-changed"};
+              if(!stillSelected()||canonicalRoute(contents.getURL())!==next.route)return {outcome:"uncertain",reason:"provider-selection-changed"};
+              if(destination){
+                const previouslyKnown=[...previous.conversationIds].some(id=>projectChatIdentity("https://chatgpt.com"+id)?.chat===destination.chat);
+                const users=next.messages.filter(message=>message.role==="user");
+                if(!previouslyKnown&&previous.lastUser===null&&users.length===1&&users[0]!.acceptedPrompt===true&&!users[0]!.complex&&!users[0]!.projectionReason&&next.lastUser&&
+                  check.latestText===request.text&&users[0]!.text===request.text&&check.draft===false)return {outcome:"confirmed"};
+              }
+              await delay(80);continue;
+            }
             const expectedRoute=previous.route==="https://chatgpt.com/"?Boolean(next.route&&/^https:\/\/chatgpt\.com\/c\//u.test(next.route)):next.route===previous.route;
             if(!expectedRoute&&next.route!==previous.route)return{outcome:"uncertain",reason:"provider-changed"};
             const sameUserIdentityKind=previous.lastUser===null||Boolean(next.lastUser&&next.lastUser.startsWith("turn:")===previous.lastUser.startsWith("turn:"));
@@ -3275,8 +3621,8 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   async function sidebarLoadMore(route:string,token:string,stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
     const previous=admitted,start=epoch,selected=()=>alive()&&stillSelected();
     const sameDocument=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
-    if(!previous||previous.token!==token||previous.route!==route||!previous.historyAvailable||busy||nativeSession||attachmentAdmission||ownedAttachment||!sameDocument())return{outcome:"refused",reason:"sidebar-history-stale"};
-    busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
+    if(!previous||previous.token!==token||previous.route!==route||!previous.historyAvailable||busy||nativeSession||projectMenuSession||attachmentAdmission||ownedAttachment||!sameDocument())return{outcome:"refused",reason:"sidebar-history-stale"};
+    projectMenuTerminal=null;busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
     const deadline=Date.now()+6500;
     const probe=async(operation:NativeSidebarHistoryInput["operation"])=>{
       if(!sameDocument()||Date.now()>=deadline)return null;
@@ -3298,14 +3644,14 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     }finally{busy=false;admitted=null;cached=null;}
   }
   async function sidebarProject(route:string,token:string,id:string,operation:"expand"|"collapse"|"open"|"select",stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
-    const refused=(reason:string):AssistantProviderReceipt=>({outcome:"refused",reason});
-    const uncertain=(reason:string):AssistantProviderReceipt=>({outcome:"uncertain",reason});
+    const refused=(reason:string,diagnostic?:string):AssistantProviderReceipt=>({outcome:"refused",reason,...(diagnostic?{diagnostic}:{})});
+    const uncertain=(reason:string,diagnostic?:string):AssistantProviderReceipt=>({outcome:"uncertain",reason,...(diagnostic?{diagnostic}:{})});
     const previous=admitted,start=epoch;
     const selected=()=>alive()&&stillSelected();
     const sameDocument=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
     if(!previous||previous.token!==token||previous.route!==route||!previous.projectIds.has(id)||!/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent)|project-tab:(?:chats|sources))$/u.test(id)||id.startsWith("group:")&&operation==="open"||
-      id.startsWith("project-tab:")!==(operation==="select")||!["expand","collapse","open","select"].includes(operation)||busy||nativeSession||attachmentAdmission||ownedAttachment||!sameDocument())return refused("sidebar-project-stale");
-    busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
+      id.startsWith("project-tab:")!==(operation==="select")||!["expand","collapse","open","select"].includes(operation)||busy||nativeSession||projectMenuSession||attachmentAdmission||ownedAttachment||!sameDocument())return refused("sidebar-project-stale");
+    projectMenuTerminal=null;busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
     const deadline=Date.now()+6500,expanded=operation==="expand";
     const probe=async(step:NativeSidebarProjectInput["operation"])=>{
       if(!sameDocument()||Date.now()>=deadline)return null;
@@ -3328,11 +3674,11 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         }
         return uncertain("sidebar-project-disclosure-unconfirmed");
       }
-      let clicked=false,menuReason="sidebar-project-menu-unconfirmed";
+      let clicked=false,menuReason="sidebar-project-menu-unconfirmed",menuDiagnostic:string|undefined;
       const menuDeadline=Math.min(deadline,Date.now()+2700);
       while(sameDocument()&&Date.now()<menuDeadline){
         const next=await probe("choose-home");
-        if(next?.reason)menuReason=next.reason;
+        if(next?.reason)menuReason=next.reason;if(next?.diagnostic)menuDiagnostic=next.diagnostic;
         if(next?.status==="dispatched"&&next.title===first.title){clicked=true;break;}
         // A missing receipt may be the one dispatched Project home click,
         // even before the route event arrives. Never close/retry after it;
@@ -3344,16 +3690,16 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       if(!clicked){
         if(sameDocument()){
           const closed=await probe("verify-close");
-          if(closed?.status==="confirmed")return refused(menuReason);
+          if(closed?.status==="confirmed")return refused(menuReason,menuDiagnostic);
           const close=await probe("close-menu");
           if(close?.status==="dispatched"){
             while(sameDocument()&&Date.now()<deadline){
-              if((await probe("verify-close"))?.status==="confirmed")return refused(menuReason);
+              if((await probe("verify-close"))?.status==="confirmed")return refused(menuReason,menuDiagnostic);
               await delay(80);
             }
           }
         }
-        return uncertain(menuReason);
+        return uncertain(menuReason,menuDiagnostic);
       }
       // The actual provider action supplies the destination. Never invent
       // a project slug or navigate the guessed /g/.../project path.
@@ -3368,14 +3714,197 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         }else if(current&&current!==route)routeReason="sidebar-project-home-route-mismatch";
         await delay(100);
       }
-      return uncertain(routeReason);
+      return uncertain(routeReason,menuDiagnostic);
+    }finally{busy=false;admitted=null;cached=null;capture=null;projectionRevision++;}
+  }
+  async function sidebarProjectMenu(route:string,id:string,operation:"open"|"act"|"close"|"recover"|"rename-save"|"rename-cancel",token:string|undefined,choice:string|undefined,stillSelected:()=>boolean,text?:string):Promise<AssistantProjectMenuReceipt>{
+    const refused=(reason:string,closed=false):AssistantProjectMenuReceipt=>({outcome:"refused",reason,pending:Boolean(projectMenuSession),...(closed?{menuClosed:true}: {})});
+    const uncertain=(reason:string):AssistantProjectMenuReceipt=>({outcome:"uncertain",reason,pending:Boolean(projectMenuSession)});
+    const start=epoch,selected=()=>alive()&&stillSelected(),same=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
+    if(operation==="recover"&&!projectMenuSession&&projectMenuTerminal){
+      const terminal=projectMenuTerminal;
+      if(!busy&&selected()&&stableDocument()&&terminal.id===id&&terminal.epoch===epoch&&(route===terminal.originRoute||route===terminal.route)&&
+        canonicalRoute(contents.getURL())===terminal.route&&token===undefined&&choice===undefined&&text===undefined)return{outcome:"confirmed",pending:false,menuClosed:true};
+      return refused("project-menu-terminal-stale");
+    }
+    if(!/^project:g-p-[a-f0-9]{32}$/u.test(id)||busy||nativeSession||attachmentAdmission||ownedAttachment||!same())return refused("project-menu-unavailable");
+    const previous=admitted;
+    let session=projectMenuSession;
+    if(operation==="open"){
+      if(session||!previous||previous.route!==route||previous.token!==token||!previous.projectIds.has(id)||choice!==undefined)return refused("project-menu-stale");
+      projectMenuTerminal=null;session={route,id,epoch:start,document:previous.documentNonce,phase:"opening"};projectMenuSession=session;
+    }else if(!session||session.route!==route||session.id!==id||session.epoch!==start||operation!=="recover"&&(operation==="rename-save"||operation==="rename-cancel"?session.editorToken!==token:session.token!==token)||
+      operation==="recover"&&token!==undefined&&session.token!==token||operation==="act"&&(!["home","rename","pin","unpin"].includes(choice??"")||session.phase!=="open"||!session.items?.some(item=>item.id===choice&&!item.disabled))||operation!=="act"&&choice!==undefined||
+      (operation==="rename-save"||operation==="rename-cancel")&&session.phase!=="editing"||operation==="rename-save"&&(typeof text!=="string"||!text||text.length>200||text.trim()!==text||/[\u0000-\u001f\u007f]/u.test(text))||operation!=="rename-save"&&text!==undefined)return refused("project-menu-stale");
+    busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
+    const deadline=Date.now()+6500;
+    const probe=async(step:NativeSidebarProjectInput["operation"],renameText?:string)=>{
+      if(!same()||Date.now()>=deadline||projectMenuSession!==session)return null;
+      const receipt=await evaluate({nonce:randomUUID(),expectedRoute:route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),
+        sidebarProject:{id,document:session!.document,operation:step,menuOnly:true,...(renameText!==undefined?{text:renameText}:{})}});
+      return receipt?.documentNonce===session!.document?receipt.sidebarProject??null:null;
+    };
+    // The terminal contains no project name, entered text or editor
+    // state. Preserve only the exact action identity and actually verified
+    // resulting route/epoch, so a lost IPC receipt never forces a replay.
+    const finish=(observedRoute:string=route):AssistantProjectMenuReceipt=>{
+      if(!selected()||!stableDocument()||canonicalRoute(contents.getURL())!==observedRoute)return uncertain("project-menu-terminal-unconfirmed");
+      projectMenuTerminal={id,originRoute:route,route:observedRoute,epoch};
+      if(projectMenuSession===session)projectMenuSession=null;
+      return{outcome:"confirmed",pending:false,menuClosed:true};
+    };
+    const observedClosed=async()=>{
+      if((await probe("verify-close"))?.status!=="confirmed")return false;
+      projectMenuSession=null;return true;
+    };
+    const close=async()=>{
+      session!.phase="closing";
+      if(await observedClosed())return true;
+      const dispatched=await probe("close-menu");
+      if(dispatched?.status!=="dispatched")return false;
+      while(same()&&Date.now()<deadline){if((await probe("verify-close"))?.status==="confirmed"){projectMenuSession=null;return true;}await delay(100);}
+      return false;
+    };
+    try{
+      // Recovery is strictly observational. It may rotate a positively
+      // observed menu/editor token, retire a positively confirmed close or
+      // postcondition, or report uncertainty. It never dispatches Escape,
+      // Cancel, a selection, text insertion or any provider mutation.
+      if(operation==="recover"){
+        const pending=session!.pendingChoice;
+        if(pending==="pin"||pending==="unpin"||pending==="rename"&&session!.expectedTitle){
+          const observed=await probe(pending==="rename"?"verify-rename":"verify-transfer");
+          if(observed?.status==="confirmed"&&observed.title===(pending==="rename"?session!.expectedTitle:session!.title)){
+            return finish();
+          }
+          return uncertain("project-menu-action-unconfirmed");
+        }
+        if(pending==="home"){
+          const current=canonicalRoute(contents.getURL());
+          if(current===route&&stableDocument()&&(await probe("verify-close"))?.status==="confirmed"){
+            const check=await evaluate({nonce:randomUUID(),readinessOnly:true,expiresAt:Math.min(deadline,Date.now()+WAIT_MS)});
+            if(same()&&check?.navigationProof?.route===current&&check.observation.sidebar?.projectPage?.id===id&&check.observation.sidebar.projectPage.title===session!.title){
+              return finish();
+            }
+          }
+          return uncertain("project-menu-navigation-unconfirmed");
+        }
+        if(["rename-opening","editing"].includes(session!.phase)){
+          const read=await probe("read-rename");
+          if(read?.status==="confirmed"&&read.title&&read.title===session!.title){
+            session!.phase="editing";session!.editorToken=randomUUID();delete session!.token;
+            return{outcome:"confirmed",editor:{token:session!.editorToken,label:"Project name",value:read.title,maxLength:200}};
+          }
+          return uncertain("project-rename-dialog-unconfirmed");
+        }
+        const read=await probe("read-menu");
+        if(read?.status==="confirmed"&&read.title&&(!session!.title||session!.title===read.title)&&read.items?.length===6){
+          session!.title=read.title;session!.items=read.items;session!.token=randomUUID();session!.phase="open";
+          return{outcome:"confirmed",menu:{token:session!.token,items:read.items}};
+        }
+        if(await observedClosed())return finish();
+        return uncertain("project-menu-state-unconfirmed");
+      }
+      if(operation==="rename-save"||operation==="rename-cancel"){
+        const save=operation==="rename-save",expected=save?text:session!.title;
+        session!.phase="acting";session!.pendingChoice="rename";if(expected!==undefined)session!.expectedTitle=expected;
+        const dispatch=await probe(save?"rename-save":"rename-cancel",save?text:undefined);
+        if(dispatch?.status==="refused"){
+          // Refusal is not success or permission to retry a possibly
+          // edited provider draft. Explicit recovery is required.
+          session!.phase="uncertain";return uncertain(dispatch.reason??"project-rename-unconfirmed");
+        }
+        while(selected()&&Date.now()<deadline){
+          if(same()){
+            const check=await probe("verify-rename");
+            if(check?.status==="confirmed"&&check.title===expected)return finish();
+          }else if(save&&stableDocument()){
+            const current=canonicalRoute(contents.getURL());
+            if(current&&/^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(current)){
+              const check=await evaluate({nonce:randomUUID(),readinessOnly:true,expiresAt:Math.min(deadline,Date.now()+WAIT_MS)});
+              if(selected()&&canonicalRoute(contents.getURL())===current&&check?.observation.sidebar?.projectPage?.id===id&&check.observation.sidebar.projectPage.title===expected)return finish(current);
+            }
+          }
+          await delay(100);
+        }
+        if(projectMenuSession===session)session!.phase="uncertain";return uncertain("project-rename-unconfirmed");
+      }
+      if(operation==="close"){
+        if(session!.phase==="acting"||session!.pendingChoice||["rename-opening","editing"].includes(session!.phase))return uncertain("project-menu-action-pending");
+        if(await close())return finish();
+        session!.phase="uncertain";return uncertain("project-menu-close-unconfirmed");
+      }
+      if(operation==="open"){
+        const first=await probe("open-menu");
+        if(first?.status==="refused"){projectMenuSession=null;return refused(first.reason??"project-menu-trigger");}
+        if(first?.status!=="dispatched"||!first.title){session!.phase="uncertain";return uncertain("project-menu-trigger-unconfirmed");}
+        session!.title=first.title;
+        let reason="project-menu-catalogue-unconfirmed";
+        const until=Math.min(deadline,Date.now()+2800);
+        while(same()&&Date.now()<until){
+          const read=await probe("read-menu");
+          if(read?.status==="confirmed"&&read.title===first.title&&read.items?.length===6){
+            session!.items=read.items;session!.token=randomUUID();session!.phase="open";
+            return{outcome:"confirmed",menu:{token:session!.token,items:read.items}};
+          }
+          if(read?.reason)reason=read.reason;if(read?.status==="refused")break;await delay(90);
+        }
+        if(await observedClosed())return refused(reason,true);
+        session!.phase="uncertain";return uncertain(reason);
+      }
+      if(choice==="rename"){
+        session!.phase="rename-opening";
+        const dispatch=await probe("choose-rename");
+        if(dispatch?.status==="refused"){if(await observedClosed())return refused(dispatch.reason??"project-rename-unavailable",true);session!.phase="uncertain";return uncertain("project-rename-unavailable");}
+        const until=Math.min(deadline,Date.now()+3000);
+        while(same()&&Date.now()<until){
+          const read=await probe("read-rename");
+          if(read?.status==="confirmed"&&read.title&&read.title===session!.title){session!.phase="editing";session!.editorToken=randomUUID();delete session!.token;return{outcome:"confirmed",editor:{token:session!.editorToken,label:"Project name",value:read.title,maxLength:200}};}
+          if(read?.status==="refused")break;await delay(100);
+        }
+        return uncertain("project-rename-dialog-unconfirmed");
+      }
+      if(choice==="pin"||choice==="unpin"){
+        session!.phase="acting";session!.pendingChoice=choice;
+        const dispatch=await probe(choice==="pin"?"choose-pin":"choose-unpin");
+        if(dispatch?.status==="refused"){if(await observedClosed())return refused(dispatch.reason??"project-pin-unavailable",true);session!.phase="uncertain";return uncertain("project-pin-unavailable");}
+        while(same()&&Date.now()<deadline){
+          const check=await probe("verify-transfer");
+          if(check?.status==="confirmed"&&check.title===session!.title)return finish();
+          await delay(100);
+        }
+        if(projectMenuSession===session)session!.phase="uncertain";return uncertain("project-pin-state-unconfirmed");
+      }
+      session!.phase="acting";session!.pendingChoice="home";
+      const dispatch=await probe("choose-home");
+      if(dispatch?.status==="refused"){
+        if(await observedClosed())return refused(dispatch.reason??"project-menu-home-unavailable",true);
+        session!.phase="uncertain";return uncertain("project-menu-home-unconfirmed");
+      }
+      // A lost receipt may be the single actual provider navigation. Do
+      // not issue another home click or close after this point.
+      while(selected()&&Date.now()<deadline){
+        const current=canonicalRoute(contents.getURL());
+        if(stableDocument()&&current&&/^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(current)){
+          const closed=current!==route||(await probe("verify-close"))?.status==="confirmed";
+          if(closed){
+            const check=await evaluate({nonce:randomUUID(),readinessOnly:true,expiresAt:Math.min(deadline,Date.now()+WAIT_MS)});
+            if(selected()&&canonicalRoute(contents.getURL())===current&&check?.navigationProof?.route===current&&check.observation.sidebar?.projectPage?.id===id&&check.observation.sidebar.projectPage.title===session!.title){
+              return finish(current);
+            }
+          }
+        }
+        await delay(100);
+      }
+      if(projectMenuSession===session)session!.phase="uncertain";
+      return uncertain("project-menu-home-unconfirmed");
     }finally{busy=false;admitted=null;cached=null;capture=null;projectionRevision++;}
   }
   async function nativeMenu(kind:AssistantNativeMenuKind,route:string,operation:"open"|"select"|"close"|"query"|"recover",token:string|undefined,id:string|undefined,stillSelected:()=>boolean,query?:string,attachmentTabId?:string,allowAttachment=false):Promise<AssistantNativeMenuReceipt>{
     const refused=(reason:string):AssistantNativeMenuReceipt=>({outcome:"refused",reason});
     const uncertain=(reason:string):AssistantNativeMenuReceipt=>({outcome:"uncertain",reason});
     if(!["model","effort","files","account","history"].includes(kind)||!["open","select","close","query","recover"].includes(operation)||
-      operation==="query"&&(kind!=="history"||typeof query!=="string"||query.length>160||/[\u0000-\u001f\u007f]/u.test(query))||!stableDocument()||!stillSelected()||canonicalRoute(contents.getURL())!==route||busy||attachmentAdmission||ownedAttachment||attachmentTabId&&(kind!=="files"||operation!=="select"||!id?.startsWith("attach:")))
+      operation==="query"&&(kind!=="history"||typeof query!=="string"||query.length>160||/[\u0000-\u001f\u007f]/u.test(query))||!stableDocument()||!stillSelected()||canonicalRoute(contents.getURL())!==route||busy||projectMenuSession||attachmentAdmission||ownedAttachment||attachmentTabId&&(kind!=="files"||operation!=="select"||!id?.startsWith("attach:")))
       return refused("native-menu-unavailable");
     const start=epoch;
     const compatible=()=>stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===route;
@@ -3384,6 +3913,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     if(operation==="recover"&&token&&nativeSession?.token!==token)return refused("native-menu-stale");
     if(operation==="select"&&(!id||!nativeSession?.items?.some(item=>item.id===id&&(!item.disabled&&item.kind==="choice"||Boolean(attachmentTabId&&nativeSession?.allowAttachment&&!item.disabled&&item.id.startsWith("attach:")&&item.kind==="dialog")))))return refused("native-menu-choice");
     const prior=nativeSession;
+    projectMenuTerminal=null;
     if(prior)prior.token=null; // One admitted operation, no duplicate dispatch.
     busy=true;projectionRevision++;admitted=null;cached=null;capture=null;modelCache=null;
     const deadline=Date.now()+6500;
@@ -3724,5 +4254,5 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   }
   function dispose(){if(disposed)return;disposed=true;invalidate();resetRunner();
     contents.removeListener("did-start-navigation",onNavigation);contents.removeListener("render-process-gone",onGone);}
-  return{snapshot,act,nativeMenu,sidebarProject,sidebarLoadMore,hasNativeMenu:()=>Boolean(nativeSession),hasActiveNativeMenu:()=>Boolean(nativeSession),prepareAttachment,checkAttachmentAdmission,confirmAttachment,cancelAttachment,removeOwnedAttachment,sendOwnedAttachment,dispose};
+  return{snapshot,act,nativeMenu,sidebarProject,sidebarProjectMenu,sidebarLoadMore,hasProjectMenu:()=>Boolean(projectMenuSession),observeProjectMenu:()=>projectMenuSession?{route:projectMenuSession.route,id:projectMenuSession.id,pending:projectMenuSession.phase!=="open",title:projectMenuSession.title}:null,observeProjectMenuTerminal:()=>projectMenuTerminal?{id:projectMenuTerminal.id,originRoute:projectMenuTerminal.originRoute,route:projectMenuTerminal.route}:null,retireProjectMenuTerminal:()=>{projectMenuTerminal=null;},hasNativeMenu:()=>Boolean(nativeSession||projectMenuSession),hasActiveNativeMenu:()=>Boolean(nativeSession||projectMenuSession),prepareAttachment,checkAttachmentAdmission,confirmAttachment,cancelAttachment,removeOwnedAttachment,sendOwnedAttachment,dispose};
 }

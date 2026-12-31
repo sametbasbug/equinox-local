@@ -1,0 +1,217 @@
+import {randomUUID} from "node:crypto";
+import type {WebContents} from "electron";
+
+export type AssistantProjectSourceItem={id:"upload-file"|"paste-text"|"space"|"slack"|"google-drive";label:string;disabled:true};
+export type AssistantProjectSourceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantProjectSourceItem[]};pending?:boolean};
+type Probe={status:"dispatched"|"open"|"closed"|"refused"|"waiting";reason?:string;items?:AssistantProjectSourceItem[]};
+type Input={operation:"open"|"read"|"close"|"close-proof";key:string;route:string;id:string;title:string;expires:number};
+
+// Fixed read-only source menu projection. Opening/dismissing the observed
+// menu is the only interaction; no source item, file picker, clipboard,
+// connector, arbitrary selector, URL, content or value is admitted.
+function sourceOperation(input:Input):Probe{
+  const refused=(reason:string):Probe=>({status:"refused",reason});
+  const routeMatch=/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(input.route);
+  if(!routeMatch||"project:"+routeMatch[1]!==input.id||location.href.replace(/\/$/u,"")!==input.route||Date.now()>=input.expires)return refused("project-source-route");
+  const tidy=(value:string)=>value.replace(/\s+/gu," ").trim();
+  const rendered=(node:Element)=>{
+    if(!node.isConnected||node.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))return false;
+    for(let part:Element|null=node,depth=0;part&&depth<24;part=part.parentElement,depth++){
+      const css=getComputedStyle(part);
+      if(css.display==="none"||css.visibility!=="visible"||Number(css.opacity)===0||css.clip!=="auto"||/^(?:inset\(50%|circle\(0)/u.test(css.clipPath))return false;
+    }return true;
+  };
+  const visible=(node:Element)=>{
+    if(!rendered(node))return false;
+    const box=node.getBoundingClientRect();if(box.width>0&&box.height>0)return true;
+    if(getComputedStyle(node).display!=="contents")return false;
+    const children=Array.from(node.querySelectorAll('button,h1,h2,h3,a[href]'));return children.length<=256&&children.some(child=>{const rect=child.getBoundingClientRect();return rendered(child)&&rect.width>0&&rect.height>0;});
+  };
+  const shown=(root:ParentNode,selector:string,limit=128)=>{const nodes=Array.from(root.querySelectorAll(selector));return nodes.length<=limit?nodes.filter(visible):null;};
+  const name=(root:Element)=>{
+    const inner=root instanceof HTMLElement?root.innerText:"";
+    const clean=(value:string)=>{const text=tidy(value);return text.length<=200&&!/[\u0000-\u001f\u007f]/u.test(text)?text:"";};
+    if(inner.trim())return clean(inner);
+    let visited=0,invalid=false;const fragments:string[]=[];
+    const walk=(node:Node,depth:number)=>{
+      if(invalid||++visited>96||depth>10){invalid=true;return;}
+      if(node.nodeType===Node.TEXT_NODE){
+        const raw=node.nodeValue??"";if(!raw.trim()){if(fragments.length)fragments.push(raw);return;}
+        const parent=node.parentElement;if(!parent||!rendered(parent))return;
+        const css=getComputedStyle(parent);if(!(Number.parseFloat(css.fontSize)>0)||css.color==="transparent"||/^rgba\([^)]*,\s*0(?:\.0+)?\)$/u.test(css.color)||Math.abs(Number.parseFloat(css.textIndent)||0)>=1000)return;
+        if(!/^(?:BUTTON|DIV|SPAN|P|H1|H2|H3|STRONG|B|EM|I|SMALL)$/u.test(parent.tagName)){invalid=true;return;}
+        const range=document.createRange();range.selectNodeContents(node);
+        const positive=Array.from(range.getClientRects()).some(r=>r.width>0&&r.height>0);
+        const leaf=parent.children.length===0&&visible(parent)&&Array.from(parent.childNodes).filter(child=>child.nodeType===Node.TEXT_NODE&&Boolean(child.nodeValue?.trim())).length===1;
+        if(!positive&&!leaf){invalid=true;return;}fragments.push(raw);return;
+      }
+      if(!(node instanceof Element)||node!==root&&!rendered(node))return;
+      if(node!==root&&node.matches('a[href],button,input,select,textarea,[contenteditable="true"],iframe,[role="button"],[role="link"]')){invalid=true;return;}
+      if(node.tagName.toLowerCase()==="svg"){if(node.querySelector("text"))invalid=true;return;}
+      for(const child of node.childNodes)walk(child,depth+1);
+    };walk(root,0);return invalid?"":clean(fragments.join(""));
+  };
+  const exactName=(node:Element,wanted:string)=>{
+    if(!wanted||name(node)!==wanted)return false;
+    for(const attr of ["aria-label","title"]){const value=tidy(node.getAttribute(attr)??"");if(value&&value!==wanted)return false;}
+    if(node.hasAttribute("aria-labelledby")){
+      const ids=(node.getAttribute("aria-labelledby")??"").trim().split(/\s+/u).filter(Boolean);
+      if(!ids.length||new Set(ids).size!==ids.length)return false;
+      const values=ids.map(id=>{const matches=document.querySelectorAll('#'+CSS.escape(id));return matches.length===1&&visible(matches[0]!)?name(matches[0]!):"";});
+      if(values.some(value=>!value)||values.join(" ")!==wanted)return false;
+    }
+    return true;
+  };
+  const uniqueId=(id:string)=>Boolean(id&&document.querySelectorAll('#'+CSS.escape(id)).length===1);
+  const safeButton=(node:HTMLButtonElement)=>node.getAttribute("type")==="button"&&!node.disabled&&node.getAttribute("aria-disabled")!=="true"&&!node.form&&
+    !node.closest('form,a[href],[role="link"]')&&!["formaction","formmethod","formtarget","formnovalidate","formenctype","form","target"].some(a=>node.hasAttribute(a));
+  const owner=()=>{
+    const sidebars=shown(document,'#app-shell-sidebar',4),mains=shown(document,'main[data-app-shell-main-surface="browser"]',4);
+    if(sidebars?.length!==1||mains?.length!==1||document.querySelector('form[data-logged-out]'))return null;
+    const sidebar=sidebars[0]!,main=mains[0]!;
+    const rows=shown(sidebar,'[role="group"][data-app-action-sidebar-project-row][data-app-action-sidebar-project-id][data-app-action-sidebar-project-label][data-sidebar-project-expandable]',96);
+    const matched=rows?.filter(row=>row.getAttribute("data-app-action-sidebar-project-id")===routeMatch[1]);
+    if(matched?.length!==1)return null;const project=matched[0]!,outer=project.closest('[data-sidebar-project-container-id][data-sidebar-project-kind="local"]');
+    const projectButtons=shown(project,'button[data-interactive-row-button][data-sidebar-row-label][aria-expanded][aria-label]',4);
+    if(!outer||outer.getAttribute("data-sidebar-project-container-id")!==input.id||project.getAttribute("data-app-action-sidebar-project-label")!==input.title||
+      projectButtons?.length!==1||projectButtons[0]!.getAttribute("aria-label")!==input.title||!exactName(projectButtons[0]!,input.title)||
+      [project.getAttribute("aria-label"),projectButtons[0]!.getAttribute("data-sidebar-row-label")].filter(value=>Boolean(value?.trim())).some(value=>tidy(value!)!==input.title))return null;
+    const headings=shown(main,'h1',4),tabs=shown(main,'[role="tab"]',4),panels=shown(main,'[role="tabpanel"]',4);
+    if(headings?.length!==1||!exactName(headings[0]!,input.title)||tabs?.length!==2||panels?.length!==1)return null;
+    const sources=tabs.filter(tab=>/^(?:Sources|Kaynaklar)$/iu.test(name(tab))),chats=tabs.filter(tab=>/^(?:Chats|Sohbetler)$/iu.test(name(tab)));
+    if(sources.length!==1||chats.length!==1||!(sources[0] instanceof HTMLButtonElement)||!(chats[0] instanceof HTMLButtonElement))return null;
+    const sourceTab=sources[0],chatTab=chats[0],panel=panels[0]!;
+    if(!safeButton(sourceTab)||!safeButton(chatTab)||!exactName(sourceTab,name(sourceTab))||!exactName(chatTab,name(chatTab))||
+      sourceTab.getAttribute("aria-selected")!=="true"||chatTab.getAttribute("aria-selected")!=="false"||
+      !uniqueId(sourceTab.id)||!uniqueId(chatTab.id)||!uniqueId(panel.id)||sourceTab.getAttribute("aria-controls")!==panel.id||panel.getAttribute("aria-labelledby")!==sourceTab.id)return null;
+    const unselectedPanelId=chatTab.getAttribute("aria-controls");if(!unselectedPanelId||unselectedPanelId===panel.id||document.querySelectorAll('#'+CSS.escape(unselectedPanelId)).length)return null;
+    const buttons=shown(panel,'button[aria-haspopup="menu"]',32),add=buttons?.filter(button=>/^(?:Add source|Kaynak ekle)$/iu.test(name(button)));
+    if(add?.length!==1||!(add[0] instanceof HTMLButtonElement))return null;
+    const trigger=add[0],expanded=trigger.getAttribute("aria-expanded"),state=trigger.getAttribute("data-state");
+    if(!safeButton(trigger)||!uniqueId(trigger.id)||!exactName(trigger,name(trigger))||!(expanded==="false"&&state==="closed"||expanded==="true"&&state==="open"))return null;
+    return{sidebar,project,outer,main,heading:headings[0]!,sourceTab,chatTab,panel,trigger};
+  };
+  type Owner=NonNullable<ReturnType<typeof owner>>;
+  type State={key:string;route:string;id:string;owner:Owner;menu?:HTMLElement;closing?:boolean};
+  type Terminal={key:string;route:string;id:string};
+  const world=window as Window&{__equinoxAssistantProjectSourceMenu?:State;__equinoxAssistantProjectSourceTerminal?:Terminal};
+  const same=(a:Owner,b:Owner)=>a.project===b.project&&a.outer===b.outer&&a.main===b.main&&a.heading===b.heading&&a.sourceTab===b.sourceTab&&a.chatTab===b.chatTab&&a.panel===b.panel&&a.trigger===b.trigger&&a.sidebar===b.sidebar;
+  const popups=()=>shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]',64);
+  const finish=(state:State):Probe=>{world.__equinoxAssistantProjectSourceTerminal={key:state.key,route:state.route,id:state.id};delete world.__equinoxAssistantProjectSourceMenu;return{status:"closed"};};
+  if(input.operation==="open"){
+    if(world.__equinoxAssistantProjectSourceMenu?.route!==input.route)delete world.__equinoxAssistantProjectSourceMenu;
+    const fresh=owner(),menus=popups();
+    if(world.__equinoxAssistantProjectSourceMenu||!fresh||!menus||menus.length||fresh.trigger.getAttribute("aria-expanded")!=="false")return refused("project-source-owner");
+    // On open the main trusted snapshot has also verified the absence of
+    // a dirty composer. Check again for any visible provider draft/editor.
+    const forms=shown(document,'form[data-chatgpt-composer]',8);
+    if(!forms||forms.some(form=>Array.from(form.querySelectorAll('[contenteditable="true"],textarea,input[type="file"]')).some(node=>
+      node instanceof HTMLInputElement?Boolean(node.files?.length):node instanceof HTMLTextAreaElement?Boolean(node.value.trim()):Boolean(name(node))))||
+      forms.some(form=>form.querySelector('[class*="composer-attachment"],[data-testid*="attachment"],[data-testid="stop-button"]')))return refused("project-source-draft");
+    delete world.__equinoxAssistantProjectSourceTerminal;world.__equinoxAssistantProjectSourceMenu={key:input.key,route:input.route,id:input.id,owner:fresh};
+    fresh.trigger.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,bubbles:true,cancelable:true}));
+    return{status:"dispatched"};
+  }
+  const state=world.__equinoxAssistantProjectSourceMenu;
+  if(!state){const terminal=world.__equinoxAssistantProjectSourceTerminal;
+    return input.operation==="close-proof"&&terminal?.key===input.key&&terminal.route===input.route&&terminal.id===input.id?{status:"closed"}:refused("project-source-session");}
+  if(state.key!==input.key||state.route!==input.route||state.id!==input.id)return refused("project-source-session");
+  const fresh=owner(),menus=popups();
+  if(!fresh||!same(fresh,state.owner)||!menus)return refused("project-source-owner");
+  if(!menus.length&&fresh.trigger.getAttribute("aria-expanded")==="false"&&fresh.trigger.getAttribute("data-state")==="closed"){
+    if(input.operation==="close"||input.operation==="close-proof"||state.closing)return finish(state);
+    return{status:"waiting"};
+  }
+  if(menus.length!==1||!(menus[0] instanceof HTMLElement))return{status:"waiting"};
+  const menu=menus[0];
+  if(!menu.matches('[role="menu"][data-radix-menu-content][data-state="open"]')||!uniqueId(menu.id)||
+    fresh.trigger.getAttribute("aria-expanded")!=="true"||fresh.trigger.getAttribute("data-state")!=="open"||
+    fresh.trigger.getAttribute("aria-controls")!==menu.id||menu.getAttribute("aria-labelledby")!==fresh.trigger.id||state.menu&&state.menu!==menu)return refused("project-source-menu-link");
+  state.menu=menu;
+  if(input.operation==="close"){
+    if(state.closing)return refused("project-source-close-pending");
+    state.closing=true;const focus=document.activeElement,target=focus instanceof HTMLElement&&menu.contains(focus)?focus:menu;
+    target.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true,cancelable:true}));
+    return{status:"dispatched"};
+  }
+  if(input.operation==="close-proof")return{status:"waiting"};
+  if(input.operation!=="read"||state.closing)return refused("project-source-session");
+  const nodes=shown(menu,'[role="menuitem"]',16);
+  if(!nodes?.length)return refused("project-source-menu-items");
+  const items:AssistantProjectSourceItem[]=[],definitions:Array<[AssistantProjectSourceItem["id"],RegExp]>=[
+    ["upload-file",/^(?:Upload files?|Dosya yükle)$/iu],["paste-text",/^(?:Paste text|Metin yapıştır)$/iu],
+    ["space",/^Space$/iu],["slack",/^Slack$/iu],["google-drive",/^Google Drive$/iu]];
+  for(const node of nodes){
+    if(node.closest('[role="menu"]')!==menu||!node.hasAttribute("data-radix-collection-item")||node.hasAttribute("aria-haspopup"))return refused("project-source-menu-items");
+    const text=name(node),matching=definitions.filter(([,pattern])=>pattern.test(text));
+    if(matching.length!==1||!exactName(node,text)||items.some(item=>item.id===matching[0]![0]))return refused("project-source-menu-items");
+    items.push({id:matching[0]![0],label:text,disabled:true});
+  }
+  return{status:"open",items};
+}
+
+export function createAssistantProjectSources(contents:WebContents){
+  type Session={key:string;route:string;id:string;title:string;token:string;items:AssistantProjectSourceItem[];pending:boolean;phase:"open"|"menu"|"close"};
+  let session:Session|null=null,terminal:{route:string;id:string}|null=null,busy=false,disposed=false,generation=0;
+  const invalidate=(details?:{isMainFrame:boolean})=>{if(details&&!details.isMainFrame)return;generation++;session=null;terminal=null;};
+  const gone=()=>invalidate();contents.on("did-start-navigation",invalidate);contents.on("render-process-gone",gone);
+  const refused=(reason:string):AssistantProjectSourceReceipt=>({outcome:"refused",reason});
+  const uncertain=(reason:string):AssistantProjectSourceReceipt=>({outcome:"uncertain",reason,pending:true});
+  const exec=async(a:Session,operation:Input["operation"],selected:()=>boolean,expires:number):Promise<Probe|null>=>{
+    if(disposed||contents.isDestroyed()||contents.isLoadingMainFrame()||!selected()||Date.now()>=expires)return null;
+    const started=generation;let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      const input:Input={operation,key:a.key,route:a.route,id:a.id,title:a.title,expires};
+      const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1003,[{code:`(${sourceOperation.toString()})(${JSON.stringify(input)})`}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expires-Date.now()));})]);
+      return started===generation&&!disposed&&selected()&&result&&typeof result.status==="string"?result:null;
+    }catch{return null;}finally{if(timer)clearTimeout(timer);}
+  };
+  const poll=async(a:Session,op:Input["operation"],selected:()=>boolean,expires:number)=>{
+    while(Date.now()<expires){const probe=await exec(a,op,selected,expires);if(!probe||probe.status!=="waiting")return probe;await new Promise(resolve=>setTimeout(resolve,90));}return null;
+  };
+  const menu=(a:Session,items:AssistantProjectSourceItem[]):AssistantProjectSourceReceipt=>{a.pending=false;a.phase="menu";a.items=items;return{outcome:"confirmed",menu:{token:a.token,items}};};
+  const closed=(a:Session):AssistantProjectSourceReceipt=>{terminal={route:a.route,id:a.id};session=null;return{outcome:"confirmed"};};
+  async function open(route:string,id:string,title:string,selected:()=>boolean):Promise<AssistantProjectSourceReceipt>{
+    if(busy||session||!selected()||!title||title.length>200)return refused("project-source-busy");
+    busy=true;const a:Session={key:randomUUID(),route,id,title,token:randomUUID(),items:[],pending:true,phase:"open"};session=a;terminal=null;
+    try{const expires=Date.now()+3000,first=await exec(a,"open",selected,expires);
+      if(first?.status==="refused"){if(session===a)session=null;return refused(first.reason??"project-source-unavailable");}
+      if(first?.status!=="dispatched"||session!==a)return uncertain("project-source-open-unconfirmed");
+      const probe=await poll(a,"read",selected,expires);
+      if(probe?.status==="open"&&probe.items&&session===a)return menu(a,probe.items);
+      if(probe?.status==="refused"&&session===a){
+        // Exact owned closure can recover from a future unrecognized menu
+        // shape. No leaf is ever invoked and no second gesture is emitted.
+        a.phase="close";const close=await exec(a,"close",selected,Date.now()+1500);
+        const proof=close?.status==="closed"?close:close?.status==="dispatched"?await poll(a,"close-proof",selected,Date.now()+1500):null;
+        if(proof?.status==="closed"&&session===a){closed(a);return refused(probe.reason??"project-source-menu-unavailable");}
+      }
+      if(session===a&&a.phase==="open"){
+        const proof=await exec(a,"close-proof",selected,Date.now()+1000);
+        if(proof?.status==="closed"){closed(a);return refused("project-source-menu-unavailable");}
+      }
+      return uncertain("project-source-open-unconfirmed");
+    }finally{busy=false;}
+  }
+  async function close(route:string,id:string,token:string,selected:()=>boolean):Promise<AssistantProjectSourceReceipt>{
+    const a=session;if(busy||!a||a.pending||a.phase!=="menu"||a.route!==route||a.id!==id||a.token!==token||!selected())return refused("project-source-close-stale");
+    busy=true;a.pending=true;a.phase="close";
+    try{const expires=Date.now()+3000,first=await exec(a,"close",selected,expires);
+      const proof=first?.status==="closed"?first:first?.status==="dispatched"?await poll(a,"close-proof",selected,expires):null;
+      return proof?.status==="closed"&&session===a?closed(a):uncertain("project-source-close-unconfirmed");
+    }finally{busy=false;}
+  }
+  async function recover(route:string,id:string,selected:()=>boolean):Promise<AssistantProjectSourceReceipt>{
+    const a=session;if(busy||!selected())return refused("project-source-recovery-stale");
+    if(!a)return terminal?.route===route&&terminal.id===id?{outcome:"confirmed"}:refused("project-source-recovery-stale");
+    if(a.route!==route||a.id!==id)return refused("project-source-recovery-stale");
+    if(!a.pending)return{outcome:"confirmed",menu:{token:a.token,items:a.items}};
+    busy=true;try{const expires=Date.now()+2500,probe=await exec(a,a.phase==="close"?"close-proof":"read",selected,expires);
+      if(session!==a)return uncertain("project-source-owner");
+      if(probe?.status==="open"&&probe.items&&a.phase==="open")return menu(a,probe.items);
+      if(probe?.status==="closed")return closed(a);
+      return uncertain("project-source-recovery-unconfirmed");
+    }finally{busy=false;}
+  }
+  return{open,close,recover,isOpen:()=>Boolean(session),observe:()=>session?{route:session.route,id:session.id,pending:session.pending}:null,dispose(){disposed=true;invalidate();contents.removeListener("did-start-navigation",invalidate);contents.removeListener("render-process-gone",gone);}};
+}

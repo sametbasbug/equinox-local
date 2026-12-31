@@ -199,8 +199,25 @@ function transcriptOperation(input:Input):Result {
     if(identifiers.length>8){assistantFailure="assistant-search-id-bounded";return null;}
     if(identifiers.some(value=>!idValid(value))){assistantFailure="assistant-search-id-shape";return null;}
     if(identifiers.includes(userId)){assistantFailure="assistant-search-id-user-conflict";return null;}
-    if(new Set(identifiers).size!==identifiers.length){assistantFailure="assistant-search-id-duplicate";return null;}
-    return identifiers;
+    // The provider can publish the same chunk identifier repeatedly in
+    // one physical search unit. This is a set of response identities,
+    // not a list of separately owned messages. Normalize only here;
+    // projectionIdOf still receives the untouched full attribute, as in
+    // the snapshot (a repeated token remains a multi-token turn ID).
+    const unique=[...new Set(identifiers)];
+    // Repetition within one attribute is harmless; a second physical
+    // search-unit owner is not. Check exact token membership, including
+    // hidden units, before admitting a response or proving regeneration.
+    const all=bounded(transcript,'[data-chatgpt-search-unit-key][data-chatgpt-search-message-ids]',512);
+    if(!all){assistantFailure="assistant-search-owner-bounded";return null;}
+    let competing=0;
+    for(const candidate of all){
+      if(candidate===assistantUnit)continue;
+      const other=candidate.getAttribute("data-chatgpt-search-message-ids")?.trim();
+      if(other?.split(/\s+/u).some(value=>unique.includes(value)))competing++;
+    }
+    if(competing){assistantFailure="assistant-search-owner-conflict-"+Math.min(competing,9);return null;}
+    return unique;
   };
   const projectionIdOf=(value:string|null):string|null=>{const normalized=value?.trim()??"";return idValid(normalized)?normalized:null;};
   let assistantProjectionSource:"raw-single"|"direct-message"|"direct-selection"|"turn-single"|"turn-multi"|"turn-multiple-owners"="turn-multi";

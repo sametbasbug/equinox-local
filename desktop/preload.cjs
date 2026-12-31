@@ -78,7 +78,12 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
         requestJson: (request) => ipcRenderer.invoke("equinox-shell:control-request", request),
         assistantTabs: (value) => ipcRenderer.invoke("equinox-shell:assistant-tabs", value),
         assistantPresentation: (active = true, readinessOnly = false) => ipcRenderer.invoke("equinox-shell:assistant-presentation", active, readinessOnly),
-        assistantPresentationAct: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-act", value),
+        assistantPresentationAct: (value) => {
+            const action = value && typeof value === "object" ? value.action : undefined;
+            if (action?.kind === "send" && action.projectId !== undefined && !navigator.userActivation?.isActive)
+                return Promise.resolve({ outcome: "refused", reason: "project-send-user-gesture" });
+            return ipcRenderer.invoke("equinox-shell:assistant-presentation-act", value);
+        },
         assistantNativeMenu: (value) => {
             const request = value && typeof value === "object" ? value : null;
             // Native account choices include file pickers, preference writes and
@@ -93,7 +98,19 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
                 return Promise.resolve({ outcome: "refused", reason: "sidebar-user-gesture" });
             return ipcRenderer.invoke("equinox-shell:assistant-sidebar-action", value);
         },
+        assistantProjectSources: (value) => {
+            const operation = value && typeof value === "object" ? value.operation : undefined;
+            if (operation !== "recover" && !navigator.userActivation?.isActive)
+                return Promise.resolve({ outcome: "refused", reason: "project-source-user-gesture" });
+            return ipcRenderer.invoke("equinox-shell:assistant-project-sources", value);
+        },
         assistantSidebarLoadMore: (value) => navigator.userActivation?.isActive ? ipcRenderer.invoke("equinox-shell:assistant-sidebar-load-more", value) : Promise.resolve({ outcome: "refused", reason: "sidebar-history-user-gesture" }),
+        assistantProjectMenu: (value) => {
+            const operation = value && typeof value === "object" ? value.operation : undefined;
+            if (operation !== "recover" && !navigator.userActivation?.isActive)
+                return Promise.resolve({ outcome: "refused", reason: "project-menu-user-gesture" });
+            return ipcRenderer.invoke("equinox-shell:assistant-project-menu", value);
+        },
         assistantSidebarProject: (value) => navigator.userActivation?.isActive ? ipcRenderer.invoke("equinox-shell:assistant-sidebar-project", value) : Promise.resolve({ outcome: "refused", reason: "sidebar-project-user-gesture" }),
         assistantTranscriptActions: (value) => {
             if (!navigator.userActivation?.isActive)
