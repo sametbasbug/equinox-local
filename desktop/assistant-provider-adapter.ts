@@ -883,7 +883,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   // a structurally visible local title/control. Fall back only to bounded,
   // locally rendered direct text nodes within that exact local owner. Never
   // use unfiltered textContent, a hidden helper or unrelated row text.
-  const ownedCompactText=(root:Element,limit=200)=>{
+  const ownedCompactText=(root:Element,limit=200,opacityAnimationOwner?:Element)=>{
       const clean=(value:string)=>{const text=value.replace(/\s+/gu," ").trim();return text&&text.length<=limit&&!/[\u0000-\u001f\u007f]/u.test(text)?text:"";};
       const inner=textOf(root);
       if(inner.trim())return clean(inner);
@@ -893,7 +893,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         if(!element.isConnected||element.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))return false;
         for(let part:Element|null=element,depth=0;part&&depth<24;part=part.parentElement,depth++){
           const css=getComputedStyle(part);
-          if(css.display==="none"||css.visibility!=="visible"||Number(css.opacity)===0||css.clip!=="auto"||
+          if(css.display==="none"||css.visibility!=="visible"||Number(css.opacity)===0&&part!==opacityAnimationOwner||css.clip!=="auto"||
             /^(?:inset\(50%|circle\(0)/u.test(css.clipPath))return false;
         }
         const style=getComputedStyle(element);
@@ -2026,7 +2026,18 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return result("refused",undefined,"sidebar-project-menu-owner:"+checks.map(bit=>bit?"1":"0").join(""),diagnostic);
     }
     const menus=shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]');
-    if(request.operation==="verify-close")return !menus.length&&overflow.getAttribute("aria-expanded")==="false"&&overflow.getAttribute("data-state")==="closed"?result("confirmed"):result("waiting");
+    if(request.operation==="verify-close"){
+      const collapsed=overflow.getAttribute("aria-expanded")==="false"&&overflow.getAttribute("data-state")==="closed";
+      // Radix can retain its exact exiting DOM indefinitely in a detached
+      // compositor. Closure is a positive semantic transition on both the
+      // original owner and its already admitted menu, not missing paint.
+      const exiting=Boolean(action.menu&&action.menu.isConnected&&action.menu.matches('[role="menu"][data-radix-menu-content][data-state="closed"]')&&
+        action.menu.id&&action.menu.getAttribute("aria-labelledby")===overflow.id&&document.querySelectorAll('#'+CSS.escape(action.menu.id)).length===1&&
+        (!overflow.getAttribute("aria-controls")||overflow.getAttribute("aria-controls")===action.menu.id));
+      const foreignOpen=all(document,'[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"],[role="listbox"][data-state="open"]').some(n=>n!==action.menu);
+      const closed=collapsed&&!foreignOpen&&menus.every(n=>n===action.menu&&exiting)&&(!action.menu?.isConnected||exiting);
+      return closed?result("confirmed"):result("waiting",undefined,"project-menu-close-gate:"+[collapsed,exiting,foreignOpen,menus.length>0,Boolean(action.menu?.isConnected)].map(bit=>bit?1:0).join(""));
+    }
     if(!menus.length)return result("waiting",undefined,"sidebar-project-menu-not-open");
     if(menus.length!==1||!menus[0]!.matches('[role="menu"]')||!(menus[0] instanceof HTMLElement))return result("refused",undefined,"sidebar-project-menu-conflict");
     if(overflow.getAttribute("aria-expanded")!=="true")return result("waiting",undefined,"sidebar-project-menu-not-open");
@@ -2060,8 +2071,39 @@ function providerOperation(input:ProbeInput):ProbeResult {
     }
     const items=boundedShown(menu,'[role="menuitem"]',32);
     if(!items)return result("refused",undefined,"sidebar-project-menu-items");
+    // Only an exact reciprocal open Radix menu may carry a frozen entry
+    // opacity animation, and only on the menu itself. Positive visible
+    // geometry, non-inert ancestry, an actual CSS animation whose own
+    // keyframes transition opacity from 0 to a positive value, and no
+    // other hidden/transparent ancestor are required on every read/action.
+    const menuEntryOpacity=()=>{
+      if(getComputedStyle(menu).opacity!=="0"||!visible(menu))return null;
+      const entry=menu.getAnimations().filter(animation=>{
+        if(!(animation instanceof CSSAnimation)||!(animation.effect instanceof KeyframeEffect)||animation.effect.target!==menu||
+          !["running","paused"].includes(animation.playState)&&!animation.pending)return false;
+        const frames=animation.effect.getKeyframes();
+        return frames.length>=2&&frames.length<=16&&Number(frames[0]?.opacity)===0&&Number(frames.at(-1)?.opacity)>0;
+      });
+      return entry.length===1?menu:null;
+    };
+    const animationOwner=menuEntryOpacity();
+    const menuControlShown=(node:Element)=>{
+      if(controlShown(node))return true;
+      if(!animationOwner||!visible(node)||node.closest('[role="menu"]')!==menu)return false;
+      const bounds=node.getBoundingClientRect();if(bounds.width<2||bounds.height<2)return false;
+      let reached=false;
+      for(let part:Element|null=node,depth=0;part;part=part.parentElement,depth++){
+        if(depth>=24)return false;
+        const css=getComputedStyle(part);
+        if(css.display==="none"||css.visibility!=="visible"||Number(css.opacity)===0&&part!==animationOwner||css.clip!=="auto"||
+          /^(?:inset\(50%|circle\(0(?:px|%|\s|\)))/u.test(css.clipPath))return false;
+        if(part===animationOwner)reached=true;
+      }
+      return reached;
+    };
+    const menuText=(node:Element)=>ownedCompactText(node,100,menuControlShown(node)?animationOwner??undefined:undefined);
     const exactMenuLabel=(node:Element,pattern:RegExp)=>{
-      const text=ownedCompactText(node,100);
+      const text=menuText(node);
       if(!pattern.test(text))return false;
       const explicit=node.getAttribute("aria-label")?.replace(/\s+/gu," ").trim();
       const labelledBy=node.getAttribute("aria-labelledby");
@@ -2080,14 +2122,18 @@ function providerOperation(input:ProbeInput):ProbeResult {
     // can be empty until opacity settles. Delay catalogue interpretation
     // only for the exact, geometrically visible transient paint condition.
     if(request.menuOnly&&request.operation==="read-menu"&&items.some(node=>{
-      if(controlShown(node)||!visible(node))return false;
+      if(menuControlShown(node)||!visible(node))return false;
       const bounds=node.getBoundingClientRect();let transparent=false,clipping=false;
       for(let part:Element|null=node,depth=0;part&&depth<12;part=part.parentElement,depth++){
         const css=getComputedStyle(part);if(Number(css.opacity)===0)transparent=true;
         if(css.clip!=="auto"||/^(?:inset\(50%|circle\(0(?:px|%|\s|\)))/u.test(css.clipPath)||css.visibility!=="visible"||css.display==="none")clipping=true;
       }
       return bounds.width>=2&&bounds.height>=2&&transparent&&!clipping;
-    }))return result("waiting",undefined,"sidebar-project-menu-item-paint");
+    })){
+      const css=getComputedStyle(menu),animationCount=Math.min(9,menu.getAnimations().length);
+      const parent=menu.parentElement,wrapper=Boolean(parent?.hasAttribute("data-radix-popper-content-wrapper"));
+      return result("waiting",undefined,"sidebar-project-menu-item-paint:"+[Number(css.opacity)===0,css.animationName!=="none",Boolean(animationOwner),wrapper,Boolean(parent&&Number(getComputedStyle(parent).opacity)===0)].map(bit=>bit?1:0).join("")+":"+animationCount);
+    }
     const home=items.filter(node=>node.closest('[role="menu"]')===menu&&node.hasAttribute("data-radix-collection-item")&&exactMenuLabel(node,/^(?:Project home|Proje ana sayfası)$/iu));
     const settings=items.filter(node=>node.closest('[role="menu"]')===menu&&node.hasAttribute("data-radix-collection-item")&&exactMenuLabel(node,/^(?:Project settings|Proje ayarları)$/iu));
     const item=home.length===1?home[0]:undefined;
@@ -2098,7 +2144,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(css.clip!=="auto"||/^(?:inset\(50%|circle\(0(?:px|%|\s|\)))/u.test(css.clipPath)||css.visibility!=="visible"||css.display==="none")clipped=true;
     }
     const bit=(value:unknown)=>value?1:0;
-    const painted=Boolean(item&&controlShown(item)),disabled=Boolean(item&&(item.getAttribute("aria-disabled")==="true"||item.hasAttribute("disabled")||item.hasAttribute("data-disabled")));
+    const painted=Boolean(item&&menuControlShown(item)),disabled=Boolean(item&&(item.getAttribute("aria-disabled")==="true"||item.hasAttribute("disabled")||item.hasAttribute("data-disabled")));
     const ancestorLink=Boolean(item?.parentElement?.closest('a,area,[href],[role="link"]'));
     const decorativeUse=(node:Element)=>{
       if(node.namespaceURI!=="http://www.w3.org/2000/svg"||node.localName!=="use"||!node.closest('svg[aria-hidden="true"]')||
@@ -2147,7 +2193,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         // Radix's opening animation may initially leave a genuine visible
         // item at opacity zero. Require positive painted content before
         // returning choices, but let that bounded transient condition settle.
-        if(!controlShown(node)){
+        if(!menuControlShown(node)){
           const bounds=node.getBoundingClientRect();let transparent=false,clipping=false;
           for(let part:Element|null=node,depth=0;part&&depth<12;part=part.parentElement,depth++){
             const css=getComputedStyle(part);if(Number(css.opacity)===0)transparent=true;
@@ -2162,7 +2208,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         // Only the already verified Project home path is an actionable
         // navigation. Other actual commands stay visibly disabled until
         // separately proven exact flows exist; no generic menu click.
-        catalogue.push({node,item:{id,label:ownedCompactText(node,100),disabled:!(id==="home"||id==="rename"||id==="pin"&&action.owner.group==="projects"||id==="unpin"&&action.owner.group==="pinned")||node.getAttribute("aria-disabled")==="true"||node.hasAttribute("data-disabled")||node.matches(":disabled")}});
+        catalogue.push({node,item:{id,label:menuText(node),disabled:!(id==="home"||id==="rename"||id==="pin"&&action.owner.group==="projects"||id==="unpin"&&action.owner.group==="pinned")||node.getAttribute("aria-disabled")==="true"||node.hasAttribute("data-disabled")||node.matches(":disabled")}});
       }
       if(catalogue.length!==6||new Set(catalogue.map(row=>row.item.id)).size!==6||
         catalogue.filter(row=>row.item.id==="pin"||row.item.id==="unpin").length!==1||
@@ -4349,12 +4395,13 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       session!.title=observed.title;session!.items=[];session!.token=randomUUID();session!.phase="open";
       return{outcome:"confirmed",reason,menu:{token:session!.token,items:[]}};
     };
+    let closeReason="project-menu-close-unconfirmed";
     const close=async()=>{
       session!.phase="closing";
       if(await observedClosed())return true;
       const dispatched=await probe("close-menu");
       if(dispatched?.status!=="dispatched")return false;
-      while(same()&&Date.now()<deadline){if((await probe("verify-close"))?.status==="confirmed"){projectMenuSession=null;return true;}await delay(100);}
+      while(same()&&Date.now()<deadline){const check=await probe("verify-close");if(check?.status==="confirmed"){projectMenuSession=null;return true;}if(check?.reason)closeReason=check.reason;await delay(100);}
       return false;
     };
     try{
@@ -4432,7 +4479,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       if(operation==="close"){
         if(session!.phase==="acting"||session!.pendingChoice||["rename-opening","editing"].includes(session!.phase))return uncertain("project-menu-action-pending");
         if(await close())return finish();
-        session!.phase="uncertain";return uncertain("project-menu-close-unconfirmed");
+        session!.phase="uncertain";return uncertain(closeReason);
       }
       if(operation==="open"){
         const first=await probe("open-menu");
