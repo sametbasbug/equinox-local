@@ -3,7 +3,7 @@ import type { WebContents } from "electron";
 
 export type AssistantAccountSettingsItem = {
   id:string; label:string; detail?:string; selected?:boolean; disabled?:boolean;
-  kind?:"choice"|"submenu"|"dialog";
+  kind?:"choice"|"submenu"|"dialog"; control?:"switch";
 };
 export type AssistantAccountSettingsReceipt = {
   outcome:"confirmed"|"refused"|"uncertain"; reason?:string;
@@ -11,8 +11,8 @@ export type AssistantAccountSettingsReceipt = {
 };
 
 type Operation = "open"|"select"|"close";
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable";value?:string};
-type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;navigation:Array<{id:string;label:string;category:string}>};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page";value?:string};
+type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupDiagnostic:string;navigation:Array<{id:string;label:string;category:string}>};
 type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string}|{status:"refused"|"waiting";reason:string};
 type PageInput = {owner:string;nonce:string;operation:"read"|"choose"|"dismiss";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number};
 
@@ -52,24 +52,33 @@ function pageSettings(input:PageInput):PageResult {
   const label=(n:Element)=>bounded(n.getAttribute("aria-label")||((n.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean).map(id=>{const label=document.getElementById(id);return label&&visible(label)?display(label):"";}).join(" "))||n.getAttribute("title")||display(n));
   const equal=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
   const categoryIndex=(value:string)=>categories.findIndex(labels=>labels.some(x=>equal(x,value)));
-  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string}}};
+  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key"}}};
   if(!world.__equinoxNativeAccountSettings||world.__equinoxNativeAccountSettings.owner!==input.owner)world.__equinoxNativeAccountSettings={owner:input.owner,document:input.nonce};
   const state=world.__equinoxNativeAccountSettings;
   if(input.document&&state.document!==input.document)return refuse("document-changed");
   const activePopups=shown(document,'[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
   const popupFor=(node:HTMLElement)=>{
-    const controls=node.getAttribute("aria-controls");const popup=controls?document.getElementById(controls):null;
-    const expanded=node.getAttribute("aria-expanded"),kind=node.getAttribute("aria-haspopup");
-    // A dialog owner may expose aria-controls and aria-haspopup without an
-    // expanded attribute. It is admitted only after our explicit trigger
-    // and only while that exact controlled dialog is visible.
-    const validRole=popup instanceof HTMLElement&&(popup.matches('[role="listbox"],[role="menu"]')||kind==="dialog"&&popup.matches('[role="dialog"]'));
-    return (expanded==="true"||expanded===null&&kind==="dialog")&&validRole&&visible(popup)&&activePopups.every(x=>x===popup||popup.contains(x)&&!x.matches('[role="alertdialog"],[role="dialog"]'))?popup:null;
+    const expanded=node.getAttribute("aria-expanded"),kind=node.getAttribute("aria-haspopup"),id=node.id;
+    const ids=(value:string|null)=>(value||"").split(/\s+/u).filter(Boolean);
+    const exactId=(value:string)=>Boolean(value&&value.length<=160&&document.querySelectorAll('#'+CSS.escape(value)).length===1);
+    const controlled=ids(node.getAttribute("aria-controls")).concat(ids(node.getAttribute("aria-owns"))).filter(exactId);
+    // A provider popup can identify the trigger via aria-labelledby rather
+    // than aria-controls. It must still uniquely point at this exact live
+    // trigger; a sole unowned popup is not enough.
+    const linked=activePopups.filter(p=>controlled.includes(p.id)||exactId(id)&&ids(p.getAttribute("aria-labelledby")).includes(id));
+    const candidates=linked.filter(p=>p instanceof HTMLElement&&(p.matches('[role="listbox"],[role="menu"]')||kind==="dialog"&&p.matches('[role="dialog"]'))&&activePopups.every(x=>x===p||p.contains(x)&&!x.matches('[role="alertdialog"],[role="dialog"]')));
+    if(candidates.length!==1)return null;
+    const popup=candidates[0]!;
+    if(expanded!=="true"&&!(expanded===null&&["dialog","menu","listbox","true"].includes(kind||"")))return null;
+    return popup as HTMLElement;
   };
-  const drop=state.drop&&state.drop.route===route&&state.drop.heading.isConnected&&state.drop.node.isConnected?state.drop:null;
+  const recordedDrop=state.drop&&state.drop.route===route&&state.drop.heading.isConnected?state.drop:null;
+  const drop=recordedDrop?.node.isConnected?recordedDrop:null;
   const popup=drop?popupFor(drop.node):null;
-  if(activePopups.length&&!popup)return refuse("unowned-popup");
-  if(drop&&!popup&&drop.node.getAttribute("aria-expanded")==="false")delete state.drop;
+  const popupOwnerDiagnostic=recordedDrop?`popup-owner:active=${Math.min(activePopups.length,99)};trigger=${drop?1:0};controls=${recordedDrop.node.hasAttribute("aria-controls")?1:0};owns=${recordedDrop.node.hasAttribute("aria-owns")?1:0};expanded=${recordedDrop.node.getAttribute("aria-expanded")==="true"?1:recordedDrop.node.getAttribute("aria-expanded")==="false"?0:-1};dispatch=${recordedDrop.dispatch}`:"popup-owner:none";
+  if(activePopups.length&&!popup)return refuse(`unowned-popup:${popupOwnerDiagnostic}`);
+  if(drop&&popup)drop.opened=true;
+  if(drop&&!popup&&drop.opened)delete state.drop;
   const navCandidates=shown(document,'button,[role="button"],a[href]').filter(n=>categoryIndex(label(n))>=0) as HTMLElement[];
   const navIndices=new Map(navCandidates.map(node=>[node,categoryIndex(label(node))]));
   const headings=shown(document,'h1,[role="heading"][aria-level="1"]').filter(n=>categoryIndex(display(n))>=0);
@@ -129,7 +138,7 @@ function pageSettings(input:PageInput):PageResult {
     return Boolean(map[section]?.test(value));
   };
   const mutableLabel=(section:string,value:string)=>section!=="Data controls"&&safeLabel(section,value);
-  const safeOption=(text:string)=>Boolean(text&&text.length<=100&&!/(?:delete|remove account|sign.?out|permission|allow access|purchase|subscribe|upgrade|billing|payment|password|security key|authorize|disable security|sil|hesabı kaldır|oturumu kapat|izin ver|satın al|abone ol|yükselt|ödeme|parola|yetkilendir)/iu.test(text));
+  const safeOption=(text:string)=>Boolean(text&&text.length<=100&&!/(?:delete|remove account|reset account|close account|manage account|log.?out|sign.?out|erase|clear history|permission|allow access|purchase|subscribe|upgrade|billing|payment|password|security key|authorize|disable security|\bsil\b|hesabı kaldır|oturumu kapat|izin ver|satın al|abone ol|yükselt|ödeme|parola|yetkilendir)/iu.test(text));
   const popupSelector='[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"],button[aria-haspopup="dialog"],button[aria-haspopup="true"],[role="button"][aria-haspopup="listbox"],[role="button"][aria-haspopup="menu"],[role="button"][aria-haspopup="dialog"],[role="button"][aria-haspopup="true"],button[aria-controls][aria-expanded],[role="button"][aria-controls][aria-expanded],a[href][aria-haspopup="listbox"][aria-controls],a[href][aria-haspopup="menu"][aria-controls],a[href][aria-haspopup="dialog"][aria-controls]';
   const controlSelector='select,input[type="checkbox"],input[type="color"],[role="switch"],[role="checkbox"],'+popupSelector;
   const popupControl=(node:HTMLElement)=>node.matches(popupSelector)&&(!(node instanceof HTMLAnchorElement)||node.getAttribute('role')==='button'&&(!node.getAttribute('href')||node.getAttribute('href')==='#'||node.href===location.href));
@@ -212,7 +221,7 @@ function pageSettings(input:PageInput):PageResult {
     if(best){region=best.node;scopeDepth=best.depth;scopeShared=best.shared;scopeLabels=best.labels;scopeRaw=best.raw;}
   }
   const rows:PageRow[]=[];
-  let title="Settings",partial=false;
+  let title="Settings",partial=false,popupPage:number|null=null,popupDiagnostic=popupOwnerDiagnostic;
   const appendCategories=()=>{
     for(const node of uniqueCategories){const name=label(node);const idx=categoryIndex(name);if(idx<0)continue;
       rows.push({node,action:"navigate",value:categories[idx]![0]!,item:{id:`category:${idx}`,label:name,selected:idx===sectionIndex,disabled:disabled(node),kind:"submenu"}});}
@@ -220,15 +229,48 @@ function pageSettings(input:PageInput):PageResult {
   if(popup&&drop){
     title=drop.label;
     rows.push({item:{id:"back",label:"Back to settings",kind:"submenu"},node:drop.node,action:"back"});
-    const opts=shown(popup,'[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="radio"]').filter(n=>n instanceof HTMLElement);
-    if(!opts.length||opts.length>70)return waiting("popup-options-unverified");
-    for(const node of opts as HTMLElement[]){
-      const name=label(node);if(!safeOption(name)){partial=true;continue;}
-      const check=node.getAttribute("role")==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&node.getAttribute("role")==="option";
-      const status=node.getAttribute(node.getAttribute("role")==="option"?"aria-selected":"aria-checked");
-      if((check||node.getAttribute("role")==="radio")&&status!=="true"&&status!=="false"){partial=true;continue;}
-      rows.push({node,action:check?"check-option":"option",value:check?String(status!=="true"):name,item:{id:`option:${rows.length}`,label:name,selected:status==="true",disabled:disabled(node),kind:"choice"}});
+    // For these two benign provider fields, a genuine owned menuitem is
+    // itself a selectable semantic row. Its label comes from the actual
+    // rendered menu, never a guessed list. Unknown commands, links, nested
+    // controls and submenu entries are not interpreted as setting choices.
+    const leafField=/^(?:App language|Language|Display language|Uygulama dili|Dil|Görüntüleme dili|Send message)$/iu.test(drop.label);
+    const standardSelector='[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="radio"]';
+    const genericSelector='[role="menuitem"],button[aria-selected],button[aria-checked],[role="button"][aria-selected],[role="button"][aria-checked]';
+    const candidates=shown(popup,standardSelector+','+genericSelector).filter(n=>n instanceof HTMLElement) as HTMLElement[];
+    const leaf=(node:HTMLElement)=>!node.closest('a[href]')&&(!node.getAttribute("aria-haspopup")||node.getAttribute("aria-haspopup")==="false")&&
+      !node.hasAttribute("aria-expanded")&&!node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"]');
+    const admitted:Array<{node:HTMLElement;name:string;generic:boolean;check:boolean;selected:boolean;disabled:boolean}>=[];
+    let generic=0,standard=0,skipped=0;
+    const currentValue=controlValue(drop.node,drop.label);
+    if(candidates.length<=350)for(const node of candidates){
+      if(candidates.some(other=>other!==node&&other.contains(node)))continue;
+      const extra=!node.matches(standardSelector);if(extra)generic++;else standard++;
+      if(extra&&(!leafField||!leaf(node))){skipped++;continue;}
+      const name=label(node);if(!safeOption(name)){skipped++;continue;}
+      const role=node.getAttribute("role"),check=role==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&role==="option";
+      const status=role==="option"?node.getAttribute("aria-selected"):node.getAttribute("aria-checked")??node.getAttribute("aria-selected");
+      if((check||role==="radio")&&status!=="true"&&status!=="false"){skipped++;continue;}
+      const selected=status==="true"||status===null&&Boolean(currentValue)&&equal(name,currentValue);
+      admitted.push({node,name,generic:extra,check,selected,disabled:disabled(node)});
     }
+    const limit=160,pageSize=80,available=admitted.slice(0,limit);
+    const maxPage=Math.max(0,Math.ceil(available.length/pageSize)-1);
+    drop.page=Math.min(drop.page,maxPage);popupPage=drop.page;
+    const start=drop.page*pageSize,end=Math.min(start+pageSize,available.length);
+    const enabled=available.filter(x=>!x.disabled&&admitted.filter(y=>equal(x.name,y.name)).length===1).length;
+    popupDiagnostic=`popup-options: raw=${Math.min(candidates.length,999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};page=${drop.page+1}/${maxPage+1}`;
+    partial=skipped>0||candidates.length>350||admitted.length>limit||enabled===0;
+    if(drop.page>0)rows.push({node:drop.node,action:"page",value:String(drop.page-1),item:{id:"page:previous",label:"Previous options",kind:"submenu"}});
+    for(let i=start;i<end;i++){
+      const option=available[i]!;
+      const ambiguous=admitted.filter(other=>equal(other.name,option.name)).length!==1;
+      if(ambiguous)partial=true;
+      rows.push({node:option.node,action:option.check?"check-option":"option",value:option.check?String(!option.selected):option.name,item:{id:`option:${i}`,label:option.name,selected:option.selected,disabled:option.disabled||ambiguous,kind:"choice",...(option.check?{control:"switch" as const}:{})}});
+    }
+    if(drop.page<maxPage)rows.push({node:drop.node,action:"page",value:String(drop.page+1),item:{id:"page:next",label:"More options",kind:"submenu"}});
+    if(enabled===0)rows.push({node:null,action:"unavailable",item:{id:"option-unavailable",label:"No selectable options currently visible",detail:popupDiagnostic,disabled:true,kind:"dialog"}});
+    else if(admitted.length>limit||candidates.length>350)rows.push({node:null,action:"unavailable",item:{id:"option-unavailable",label:"Additional options unavailable",detail:popupDiagnostic,disabled:true,kind:"dialog"}});
+
   }else if(input.mode==="categories"){
     appendCategories();
   }else{
@@ -256,7 +298,7 @@ function pageSettings(input:PageInput):PageResult {
           // Duplicate field names are ambiguous. Do not admit either node.
           if(candidates.filter(x=>x.name&&equal(x.name,name)).length!==1){partial=true;continue;}
           const value=controlValue(node,name);const toggle=node.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]');
-          if(toggle){if(value!=="true"&&value!=="false"){partial=true;continue;}if(!mutableLabel(category,name))partial=true;rows.push({node,action:"toggle",value:value==="true"?"false":"true",item:{id:`control:${rows.length}`,label:name,selected:value==="true",disabled:disabled(node)||!mutableLabel(category,name),kind:"choice"}});}
+          if(toggle){if(value!=="true"&&value!=="false"){partial=true;continue;}if(!mutableLabel(category,name))partial=true;rows.push({node,action:"toggle",value:value==="true"?"false":"true",item:{id:`control:${rows.length}`,label:name,selected:value==="true",disabled:disabled(node)||!mutableLabel(category,name),kind:"choice",control:"switch"}});}
           else if(!mutableLabel(category,name)){partial=true;continue;}
           else if(node instanceof HTMLSelectElement){
             if(node.multiple||node.options.length<1||node.options.length>70){partial=true;continue;}
@@ -279,7 +321,7 @@ function pageSettings(input:PageInput):PageResult {
   }
   if(rows.length===0||rows.length>100||new Set(rows.map(r=>r.item.id)).size!==rows.length)return refuse("rows-unverified");
   const fingerprint=JSON.stringify([state.document,route,input.mode,category,Boolean(popup),partial,rows.map(r=>[r.item,r.action,r.value])]);
-  const view:PageRead={route,document:state.document,category,title,fingerprint,items:rows.map(r=>r.item),popup:Boolean(popup),partial,navigation:rows.filter(r=>r.action==="navigate"&&r.value&&!r.item.disabled).map(r=>({id:r.item.id,label:r.item.label,category:r.value!}))};
+  const view:PageRead={route,document:state.document,category,title,fingerprint,items:rows.map(r=>r.item),popup:Boolean(popup),partial,popupPage,popupDiagnostic,navigation:rows.filter(r=>r.action==="navigate"&&r.value&&!r.item.disabled).map(r=>({id:r.item.id,label:r.item.label,category:r.value!}))};
   if(input.operation==="read"){
     state.last={fingerprint,rows,mode:input.mode,route,category};return{status:"ready",view};
   }
@@ -305,6 +347,10 @@ function pageSettings(input:PageInput):PageResult {
   if(!readOnlyCategory&&!localBack&&(input.fingerprint!==fingerprint||rows.length!==prior.rows.length||rows.some((r,i)=>r.action!=="navigate"&&r.node!==prior.rows[i]!.node)))return refuse("menu-node-changed");
   const node=row.node;
   delete state.last;
+  if(row.action==="page"&&popup&&drop&&row.node===drop.node&&row.value!==undefined){
+    const page=Number(row.value);if(!Number.isInteger(page)||page<0||page>1||Math.abs(page-drop.page)!==1)return refuse("popup-page-unverified");
+    drop.page=page;return{status:"dispatched",action:"page",expected:String(page)};
+  }
   if(row.action==="back"){
     if(popup&&drop){const focus=document.activeElement;const target=focus instanceof HTMLElement&&popup.contains(focus)?focus:popup;target.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true,cancelable:true}));}
     return{status:"dispatched",action:"back"};
@@ -318,9 +364,14 @@ function pageSettings(input:PageInput):PageResult {
     const before=controlValue(node);node.click();return{status:"dispatched",action:"toggle",label:row.item.label,before,expected:row.value!};
   }
   if(row.action==="dropdown"&&!popup&&mutableLabel(category,row.item.label)&&popupControl(node)&&node.getAttribute("aria-expanded")!=="true"){
-    state.drop={node,heading,label:row.item.label,route,category};
+    // Native non-Radix button activation is click-based; a synthetic Enter
+    // does not trigger its browser default action. Radix keyboard controls
+    // and custom ARIA controls retain their proven keyboard path. Dispatch
+    // exactly once, then observe rather than guessing a second action.
+    const dispatch=node.getAttribute("aria-haspopup")==="dialog"||node instanceof HTMLButtonElement&&!node.hasAttribute("data-state")?"click":"key";
+    state.drop={node,heading,label:row.item.label,route,category,page:0,opened:false,dispatch};
     node.focus({preventScroll:true});
-    if(node.getAttribute("aria-haspopup")==="dialog")node.click();
+    if(dispatch==="click")node.click();
     else node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"dropdown",label:row.item.label};
   }
@@ -336,7 +387,7 @@ function pageSettings(input:PageInput):PageResult {
   }
   if(row.action==="option"&&popup&&drop&&popup.contains(node)&&mutableLabel(category,drop.label)&&safeOption(row.item.label)){
     const before=controlValue(drop.node,drop.label);node.focus({preventScroll:true});
-    if(node.getAttribute("role")==="radio")node.click();
+    if(node.getAttribute("role")==="radio"||node instanceof HTMLButtonElement&&!node.hasAttribute("data-radix-collection-item")&&!node.hasAttribute("data-state")&&!node.matches('[role="option"],[role="menuitemradio"]'))node.click();
     else node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"option",label:drop.label,before,expected:row.value!};
   }
@@ -400,6 +451,23 @@ export function createAssistantAccountSettings(contents:WebContents) {
       }
       return alive()&&stillSelected()&&latest&&Date.now()-stableAt>=200&&positive>=2?latest:null;
     };
+    const readSettledPopup=async(predicate:(view:PageRead)=>boolean,ms=3300):Promise<PageRead|null>=>{
+      const until=Math.min(deadline,Date.now()+ms);let latest:PageRead|null=null,seenAt=0,stableAt=0,positive=0;
+      while(alive()&&stillSelected()&&Date.now()<until){
+        const result=await call({operation:"read",mode:"section"});
+        if(result?.status==="ready"&&predicate(result.view)){
+          const now=Date.now(),view=result.view;
+          if(!seenAt)seenAt=now;
+          if(latest?.fingerprint===view.fingerprint)positive++;else{stableAt=now;positive=1;}
+          latest=view;
+          const selectable=view.items.some(item=>item.id.startsWith("option:")&&!item.disabled);
+          if(positive>=3&&now-stableAt>=280&&now-seenAt>=(selectable?650:2200))return view;
+        }else if(result?.status==="ready"){machineReason=result.view.popupDiagnostic;latest=null;seenAt=0;stableAt=0;positive=0;}
+        else{latest=null;seenAt=0;stableAt=0;positive=0;}
+        await sleep(100);
+      }
+      return alive()&&stillSelected()&&latest&&Date.now()-stableAt>=200&&positive>=2?latest:null;
+    };
     const present=(view:PageRead,mode:PageInput["mode"],outcome:"confirmed"|"refused"|"uncertain"="confirmed",reason?:string):AssistantAccountSettingsReceipt=>{
       const next=randomUUID();current={token:next,view,mode};return{outcome,...(reason?{reason}:{}),menu:{token:next,title:view.title,items:view.items,...(view.partial?{partial:true}:{})}};
     };
@@ -446,7 +514,11 @@ export function createAssistantAccountSettings(contents:WebContents) {
         const next=nextMode==="section"?await readSettledSection(v=>!v.popup&&v.route===view.route,2200):await readUntil(nextMode,v=>!v.popup&&v.route===view.route,1500);return next?present(next,nextMode):uncertain("settings-navigation-unconfirmed");
       }
       if(result.action==="dropdown"){
-        const next=await readUntil("section",v=>v.popup&&v.title===result.label&&v.route===view.route,1700);return next?present(next,"section"):uncertain("settings-options-unconfirmed");
+        const next=await readSettledPopup(v=>v.popup&&v.title===result.label&&v.route===view.route,3300);return next?present(next,"section"):uncertain(`settings-options-unconfirmed:${machineReason}`);
+      }
+      if(result.action==="page"){
+        const next=await readSettledPopup(v=>v.popup&&v.title===view.title&&v.route===view.route&&v.popupPage===Number(result.expected),1800);
+        return next?present(next,"section"):uncertain(`settings-options-page-unconfirmed:${machineReason}`);
       }
       if(result.action==="check-option"){
         // A multiselect remains open after a genuine choice. Verify the
