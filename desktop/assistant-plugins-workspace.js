@@ -50,23 +50,26 @@ function pagePluginsWorkspace(query, expiresAt) {
     if (document.readyState === "loading")
         return wait("plugins-workspace-loading");
     const clips = (value) => /^(?:hidden|clip|auto|scroll|overlay)$/u.test(value);
+    const paintContains = (style) => /(?:^|\s)(?:paint|strict|content)(?:\s|$)/u.test(style.contain) || style.contentVisibility === "auto";
     const clippedBounds = (node) => {
         if (!node.isConnected || node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]'))
             return null;
         let bounds = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
-        for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
+        for (let ancestor = node, depth = 0; ancestor; ancestor = ancestor.parentElement, depth++) {
+            if (depth >= 80 || Date.now() >= expiresAt)
+                return null;
             const style = getComputedStyle(ancestor);
             if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) <= 0 ||
                 style.contentVisibility === "hidden" || style.clipPath && style.clipPath !== "none" || style.clip && style.clip !== "auto" ||
                 /opacity\(\s*0(?:\.0+)?%?\s*\)/iu.test(style.filter) || style.maskImage && style.maskImage !== "none")
                 return null;
-            if (ancestor !== node && (clips(style.overflowX) || clips(style.overflowY))) {
-                const r = ancestor.getBoundingClientRect();
-                if (clips(style.overflowX)) {
+            if (ancestor !== node && (paintContains(style) || clips(style.overflowX) || clips(style.overflowY))) {
+                const paint = paintContains(style), r = ancestor.getBoundingClientRect();
+                if (paint || clips(style.overflowX)) {
                     bounds.left = Math.max(bounds.left, r.left + ancestor.clientLeft);
                     bounds.right = Math.min(bounds.right, r.left + ancestor.clientLeft + ancestor.clientWidth);
                 }
-                if (clips(style.overflowY)) {
+                if (paint || clips(style.overflowY)) {
                     bounds.top = Math.max(bounds.top, r.top + ancestor.clientTop);
                     bounds.bottom = Math.min(bounds.bottom, r.top + ancestor.clientTop + ancestor.clientHeight);
                 }
@@ -112,11 +115,11 @@ function pagePluginsWorkspace(query, expiresAt) {
             // The node's own overflow can clip the text even when its box is
             // visible (the provider's truncate/ellipsis title is a common case).
             const own = parent.getBoundingClientRect();
-            if (clips(style.overflowX)) {
+            if (paintContains(style) || clips(style.overflowX)) {
                 bounds.left = Math.max(bounds.left, own.left + parent.clientLeft);
                 bounds.right = Math.min(bounds.right, own.left + parent.clientLeft + parent.clientWidth);
             }
-            if (clips(style.overflowY)) {
+            if (paintContains(style) || clips(style.overflowY)) {
                 bounds.top = Math.max(bounds.top, own.top + parent.clientTop);
                 bounds.bottom = Math.min(bounds.bottom, own.top + parent.clientTop + parent.clientHeight);
             }
