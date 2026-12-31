@@ -1199,6 +1199,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
       if(operation==="close"&&receipt.outcome==="confirmed"&&accountSettingsView===settings)closeAccountSettingsView();
       return receipt;
     }
+    if(operation==="open")closeAccountSettingsView();
     return view.assistantProvider.nativeMenu(kind,route,operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,compatible)
       .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"provider_unavailable"}));
   },refuse("composer_busy"));}
