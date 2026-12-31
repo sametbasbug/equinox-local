@@ -1550,7 +1550,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project", async (event, value) =
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && assistantBounds === null && !view.isProviderPresented());
+        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && assistantBounds === null && !view.isProviderPresented());
     if (!compatible() || !id || !tab || !view || typeof route !== "string" || restorableAssistantUrl(route) !== route ||
         restorableAssistantUrl(view.contents.getURL()) !== route || typeof token !== "string" || !token || token.length > 256 ||
         typeof projectId !== "string" || !/^project:g-p-[a-f0-9]{32}$/u.test(projectId) ||
