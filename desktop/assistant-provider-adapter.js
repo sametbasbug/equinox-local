@@ -825,7 +825,7 @@ function providerOperation(input) {
         const request = input.nativeMenu;
         const result = (value) => ({ observation: base("provider", "native-menu", originRoute), nativeMenu: value, documentNonce: docNonce });
         if (input.expectedRoute !== originRoute || !input.expiresAt || Date.now() >= input.expiresAt ||
-            (request.document !== undefined ? request.document !== docNonce : request.operation !== "status"))
+            (request.document !== undefined ? request.document !== docNonce : request.operation !== "status" && request.operation !== "recover-status"))
             return result({ status: "refused" });
         const active = (node) => node.isConnected && !node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]');
         const menus = () => shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"]').filter(active);
@@ -873,21 +873,48 @@ function providerOperation(input) {
         };
         const modeInComposer = (mode) => modeEvidence(mode)?.selected === true;
         const same = Boolean(current && current.route === originRoute && current.session === request.session && current.kind === request.kind);
+        const searchName = (value) => /^(?:Search chats|Search conversations|Search history|Sohbetlerde ara|Sohbetleri ara|Sohbet geçmişinde ara)(?:…|\.\.\.)?$/iu.test(value.trim());
+        const historyNamed = (popup) => searchName(label(popup)) ||
+            shown(popup, 'h1,h2,h3,[role="heading"]').some(node => searchName(label(node)));
         const historyInput = (popup) => {
-            const inputs = shown(popup, 'input[type="text"],input[type="search"],input:not([type])').filter(node => [node.getAttribute("placeholder"), node.getAttribute("aria-label")].some(value => /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)(?:…|\.\.\.)?$/iu.test(value?.trim() ?? "")));
-            return inputs.length === 1 && inputs[0] instanceof HTMLInputElement ? inputs[0] : null;
+            const inputs = shown(popup, 'input[type="text"],input[type="search"],input:not([type])').filter(node => node instanceof HTMLInputElement && !node.disabled && !node.readOnly);
+            const recognized = inputs.filter(node => [node.getAttribute("placeholder"), node.getAttribute("aria-label")].some(value => searchName(value ?? "")));
+            // The genuine search dialog's exact accessible name can establish
+            // ownership even when the single search input uses a generic label.
+            const wanted = recognized.length ? recognized : historyNamed(popup) ? inputs : [];
+            return wanted.length === 1 && wanted[0] instanceof HTMLInputElement ? wanted[0] : null;
+        };
+        const filesNamed = (popup) => {
+            if (!popup.matches('[role="menu"],[role="dialog"]'))
+                return false;
+            const controls = shown(popup, 'button,[role="menuitem"],[role="menuitemradio"],[role="option"]');
+            const hasAdd = controls.some(node => /^(?:Add photos & files|Add photos and files|Fotoğraf ve dosya ekle)$/iu.test(label(node)));
+            const hasOther = controls.some(node => /^(?:Space files|Web search|Search the web|Deep research|Alan dosyaları|Web'de ara|Web’de ara|Derin araştırma)$/iu.test(label(node)));
+            const sections = Boolean(popup.querySelector('[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]'));
+            return hasAdd && (hasOther || sections) || sections && hasOther;
         };
         function popupFor(state) {
-            if (state.kind === "history") {
-                if (!state.anchor.isConnected)
-                    return null;
-                const matching = menus().filter(node => node.matches('[role="dialog"]') && historyInput(node));
-                if (matching.length !== 1 || menus().length !== 1 || !(matching[0] instanceof HTMLElement))
+            const visibleMenus = menus();
+            if (state.kind === "history" || state.kind === "files") {
+                // Search and the composer tool popover may be portalled without
+                // aria-controls. Bind only the unique newly shown, independently
+                // recognized semantic popup after our exact admitted trigger. Nested
+                // own menus are fine; unrelated dialogs are never closed.
+                const matching = visibleMenus.filter(node => state.kind === "history" ?
+                    node.matches('[role="dialog"]') && (historyNamed(node) || historyInput(node)) :
+                    filesNamed(node));
+                if (matching.length !== 1 || !(matching[0] instanceof HTMLElement) || visibleMenus.some(node => node !== matching[0] && !matching[0].contains(node)))
                     return null;
                 const found = matching[0];
-                if (state.historyPopup && state.historyPopup !== found)
+                const controls = state.anchor.getAttribute("aria-controls");
+                const linked = controls ? document.getElementById(controls) : null;
+                if (linked && linked !== found && !linked.contains(found) && !found.contains(linked))
                     return null;
-                state.historyPopup = found;
+                if (state.ownedPopup && state.ownedPopup !== found)
+                    return null;
+                state.ownedPopup = found;
+                if (state.kind === "history")
+                    state.historyPopup = found;
                 return found;
             }
             if (!state.anchor.isConnected || state.anchor.getAttribute("aria-expanded") !== "true")
@@ -895,32 +922,38 @@ function providerOperation(input) {
             const controls = state.anchor.getAttribute("aria-controls"), popup = controls ? document.getElementById(controls) : null;
             if (!(popup instanceof HTMLElement) || !popup.matches('[role="menu"],[role="dialog"]') || !active(popup) || !visible(popup))
                 return null;
-            const other = menus();
-            if (other.some(node => node !== popup && !popup.contains(node)))
+            if (visibleMenus.some(node => node !== popup && !popup.contains(node)))
                 return null;
             if (state.kind === "model" || state.kind === "effort") {
-                if (!popup.matches(pickerSelector) && !popup.querySelector(pickerSelector + ', [data-model-picker-view-toggle], [role="slider"][aria-valuenow], [role="menuitemradio"]'))
+                if (!popup.matches(pickerSelector) && !popup.querySelector(pickerSelector + ', [data-model-picker-view-toggle], [role="slider"][aria-valuenow], [role="menuitemradio"], [data-reasoning-slider]'))
                     return null;
             }
-            else if (state.kind === "files") {
-                if (!popup.querySelector('[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]') &&
-                    !shown(popup, 'button,[role="menuitem"]').some(node => /^(?:Add photos & files|Add photos and files|Fotoğraf ve dosya ekle)$/iu.test(label(node))))
-                    return null;
-            }
+            // The exact genuine aria-controls owner can replace its own catalog
+            // panel after revealing the model or effort subview.
             return popup;
         }
+        const triggerIdentity = (node) => JSON.stringify([node.getAttribute("aria-controls") ?? "", node.getAttribute("aria-expanded") ?? "", node.getAttribute("aria-label") ?? "", node.getAttribute("data-testid") ?? "", node.getAttribute("data-selected-reasoning-effort") ?? "", tidy(textOf(node), 120)]);
+        const canRetryTrigger = (state) => !state.triggerRetried && !state.ownedPopup && state.kind === "files" &&
+            state.anchor.isConnected && controlShown(state.anchor) && state.anchor.getAttribute("aria-expanded") !== "true" &&
+            state.anchor.getAttribute("aria-disabled") !== "true" && !(state.anchor instanceof HTMLButtonElement && state.anchor.disabled) &&
+            !menus().length && !modalReason() && triggerIdentity(state.anchor) === state.triggerIdentity &&
+            !document.querySelector('[role="menu"][data-state="open"],[role="dialog"][data-state="open"]');
         const key = (node, value) => { node.focus({ preventScroll: true }); node.dispatchEvent(new KeyboardEvent("keydown", { key: value, code: value, bubbles: true, cancelable: true })); };
+        if (request.operation === "recover-status") {
+            return result(!menus().length && !modalReason() && signedIn.length === 1 ?
+                { status: "closed" } : { status: "refused", reason: "native-menu-popup-owner" });
+        }
         if (request.operation === "trigger") {
             if (same)
-                return result({ status: "waiting" });
+                return result({ status: "waiting", reason: "native-menu-existing" });
             if (current?.anchor.isConnected && current.anchor.getAttribute("aria-expanded") === "true")
-                return result({ status: "refused" });
+                return result({ status: "refused", reason: "native-menu-prior-expanded" });
             if (signedIn.length !== 1 || menus().length || modalReason())
-                return result({ status: "refused" });
+                return result({ status: "refused", reason: "native-menu-trigger-context" });
             const form = signedIn[0], editors = shown(form, '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
             const sidebar = document.querySelector("#app-shell-sidebar");
             if (editors.length !== 1 || outsideEditor(form, editors[0]) || !sidebar || stopButtons(form)?.length !== 0)
-                return result({ status: "refused" });
+                return result({ status: "refused", reason: "native-menu-composer-context" });
             const owner = transcriptOwner(originRoute);
             if (owner.scope) {
                 if (currentPairApproval(owner.scope) || outerLayoutApproval(owner.scope, form, sidebar))
@@ -943,12 +976,12 @@ function providerOperation(input) {
                     shown(sidebar, 'button,[role="button"],a').filter(node => node.matches('[data-initial-home-action="search"],[data-testid="search-chats-button"]') ||
                         /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(label(node)));
             if (candidates.length !== 1)
-                return result({ status: "refused" });
+                return result({ status: "refused", reason: candidates.length ? "native-menu-trigger-ambiguous" : "native-menu-trigger-absent" });
             const anchor = candidates[0];
             if (!(anchor instanceof HTMLElement) || anchor.getAttribute("aria-expanded") === "true" || anchor.getAttribute("aria-disabled") === "true" ||
                 anchor instanceof HTMLButtonElement && anchor.disabled || !controlShown(anchor) ||
                 request.kind === "history" && anchor instanceof HTMLAnchorElement && Boolean(anchor.getAttribute("href")) && anchor.getAttribute("href") !== "#" && routeOf(anchor.href) !== originRoute)
-                return result({ status: "refused" });
+                return result({ status: "refused", reason: "native-menu-trigger-inactive" });
             // Preserve exact owner across the provider's Radix modal. The real
             // trigger opens on pointerdown, also in a hidden unfocused tab.
             const modes = ["web-search", "deep-research", "image", "study"];
@@ -956,7 +989,7 @@ function providerOperation(input) {
                 const remove = modeEvidence(mode)?.remove;
                 return remove ? [{ mode, node: remove, label: tidy(label(remove), 120) }] : [];
             }) : [];
-            const state = { route: originRoute, session: request.session, kind: request.kind, anchor, ...(request.kind === "files" ? { activeModes: modes.filter(modeInComposer), removals } : {}) };
+            const state = { route: originRoute, session: request.session, kind: request.kind, anchor, triggerIdentity: triggerIdentity(anchor), ...(request.kind === "files" ? { activeModes: modes.filter(modeInComposer), removals } : {}) };
             world.__equinoxAssistantNativeMenu = state;
             if (request.kind === "history")
                 anchor.click();
@@ -965,8 +998,17 @@ function providerOperation(input) {
             return result({ status: "dispatched" });
         }
         if (!same || !current)
-            return result({ status: "refused" });
+            return result({ status: "refused", reason: "native-menu-owner" });
         const popup = popupFor(current);
+        if (request.operation === "retry-trigger") {
+            // Only the read-only tool-menu opening path is eligible for one click
+            // after a positively unchanged, non-expanded trigger and no popup.
+            if (popup || !canRetryTrigger(current))
+                return result({ status: "refused", reason: "native-menu-trigger-changed" });
+            current.triggerRetried = true;
+            current.anchor.click();
+            return result({ status: "dispatched" });
+        }
         if (request.operation === "remove") {
             const intent = current.removeIntent;
             if (popup || menus().length || current.anchor.getAttribute("aria-expanded") === "true" || modalReason() || !intent || request.id !== intent.id)
@@ -981,10 +1023,11 @@ function providerOperation(input) {
             return result({ status: "dispatched" });
         }
         if (!popup) {
-            if (!menus().length && current.anchor.isConnected && current.anchor.getAttribute("aria-expanded") !== "true")
-                return result({ status: "closed", ...(current.toolIntent ? { toolSelected: modeInComposer(current.toolIntent) } : {}),
+            if (!menus().length && (current.anchor.isConnected && current.anchor.getAttribute("aria-expanded") !== "true" ||
+                current.ownedPopup && !current.ownedPopup.isConnected))
+                return result({ status: "closed", ...(canRetryTrigger(current) ? { reason: "native-menu-trigger-click-required" } : {}), ...(current.toolIntent ? { toolSelected: modeInComposer(current.toolIntent) } : {}),
                     ...(current.removedMode ? { toolAbsent: modeEvidence(current.removedMode)?.selected === false } : {}) });
-            return result({ status: "waiting" });
+            return result({ status: "waiting", reason: menus().length ? "native-menu-popup-owner" : "native-menu-popup-pending" });
         }
         if (request.operation === "status")
             return result({ status: "open" });
@@ -994,9 +1037,61 @@ function providerOperation(input) {
         const rows = [];
         const isDisabled = (node) => node.getAttribute("aria-disabled") === "true" || node instanceof HTMLButtonElement && node.disabled || node.hasAttribute("data-disabled");
         const modelRows = all(panel, '[role="menuitemradio"]').filter(eligible);
-        const sliders = all(panel, '[role="slider"][aria-valuenow]').filter(eligible);
+        const sliderPosition = (node) => {
+            const rawText = node.getAttribute("aria-valuetext") || node.getAttribute("aria-label") || "";
+            const spoken = [node.getAttribute("aria-valuetext"), node.getAttribute("aria-label")].map(value => value?.trim().match(/^(.+?),?\s+(\d+)\s+(?:of|\/)\s+(\d+)(?:\.\s*Use Left and Right arrow keys to adjust power\.?)?$/iu)).find(Boolean);
+            const v = node.getAttribute("aria-valuenow"), lo = node.getAttribute("aria-valuemin"), hi = node.getAttribute("aria-valuemax");
+            let min = lo === null ? NaN : Number(lo), max = hi === null ? NaN : Number(hi), value = v === null ? NaN : Number(v);
+            let valueText = spoken ? tidy(spoken[1].replace(/,$/u, ""), 80) : tidy(rawText, 80);
+            if (!Number.isInteger(min) || !Number.isInteger(max) || !Number.isInteger(value)) {
+                if (!spoken)
+                    return null;
+                const position = Number(spoken[2]), total = Number(spoken[3]);
+                if (!Number.isInteger(position) || !Number.isInteger(total) || position < 1 || position > total || total > 13)
+                    return null;
+                // Use actual numeric values if their offset matches the explicitly
+                // spoken position. Otherwise a focusable Power control exposes a
+                // genuine 1-based positional range through its accessibility text.
+                const offset = Number.isInteger(value) ? value - position : 0;
+                if (offset !== 0 && offset !== -1)
+                    return null;
+                min = 1 + offset;
+                max = total + offset;
+                value = position + offset;
+                if (lo !== null && Number(lo) !== min || hi !== null && Number(hi) !== max)
+                    return null;
+            }
+            return Number.isInteger(min) && Number.isInteger(max) && Number.isInteger(value) && min >= 0 && max <= 13 && max - min <= 12 && value >= min && value <= max ? { min, max, value, valueText } : null;
+        };
+        const reportedSliders = all(panel, '[role="slider"],[data-reasoning-slider], [data-reasoning-slider] [tabindex], [data-reasoning-slider] [aria-valuetext], [data-reasoning-slider] [aria-label]').filter(eligible);
+        const sliders = reportedSliders.filter(node => node instanceof HTMLElement && Boolean(sliderPosition(node)) &&
+            (node.getAttribute("role") === "slider" || node.tabIndex >= 0 && Boolean(node.closest('[data-reasoning-slider]')) && /power/i.test([node.getAttribute("aria-valuetext"), node.getAttribute("aria-label")].join(" "))));
         const toggleCandidates = all(panel, '[data-model-picker-view-toggle],[role="menuitem"][aria-expanded]').filter(eligible);
         const catalogToggle = toggleCandidates.length === 1 && toggleCandidates[0] instanceof HTMLElement ? toggleCandidates[0] : null;
+        if (request.kind === "effort" && modelRows.length && !sliders.length) {
+            const toggles = all(panel, '[data-model-picker-view-toggle],button[aria-label],[role="menuitem"][aria-label]').filter(node => eligible(node) &&
+                !node.closest('[role="menuitemradio"]') && (node.hasAttribute("data-model-picker-view-toggle") ||
+                /^(?:Back|Back to thinking options|Back to power|Thinking options|Power|Geri|Düşünme seçenekleri)$/iu.test(label(node))));
+            const toggle = toggles.length === 1 && toggles[0] instanceof HTMLElement ? toggles[0] : null;
+            if (!toggle) {
+                if (request.operation !== "close")
+                    return result({ status: "waiting", reason: "native-menu-effort-view" });
+            }
+            else {
+                const capture = JSON.stringify([docNonce, originRoute, request.session, "effort-view", tidy(label(toggle))]);
+                if (request.operation === "reveal" && request.expected === capture && current.last?.fingerprint === capture && current.last.popup === popup && current.last.rows[0]?.node === toggle && !isDisabled(toggle)) {
+                    delete current.last;
+                    toggle.click();
+                    return result({ status: "dispatched" });
+                }
+                if (request.operation === "read") {
+                    current.last = { fingerprint: capture, popup, rows: [{ item: { id: "effort-view", label: "Thinking" }, node: toggle }] };
+                    return result({ status: "reveal", fingerprint: capture });
+                }
+                if (request.operation !== "close")
+                    return result({ status: "refused", reason: "native-menu-effort-view" });
+            }
+        }
         if (request.kind === "model" && !modelRows.length) {
             if (!catalogToggle)
                 return result({ status: "waiting" });
@@ -1033,11 +1128,11 @@ function providerOperation(input) {
         else if (request.kind === "effort" && sliders.length === 1) {
             const slider = sliders[0];
             if (!(slider instanceof HTMLElement))
-                return result({ status: "refused" });
-            const min = Number(slider.getAttribute("aria-valuemin")), max = Number(slider.getAttribute("aria-valuemax")), value = Number(slider.getAttribute("aria-valuenow"));
-            if (!slider.hasAttribute("aria-valuemin") || !slider.hasAttribute("aria-valuemax") || !Number.isInteger(min) || !Number.isInteger(max) || !Number.isInteger(value) || min < 0 || max > 12 || max < min || value < min || value > max)
-                return result({ status: "refused" });
-            const valueText = tidy(slider.getAttribute("aria-valuetext") || "", 80);
+                return result({ status: "refused", reason: "native-menu-effort-control" });
+            const range = sliderPosition(slider);
+            if (!range)
+                return result({ status: "refused", reason: "native-menu-effort-range" });
+            const { min, max, value, valueText } = range;
             // Only use explicitly rendered, owned tick labels with exact values.
             const ticks = new Map();
             const tickScope = slider.closest('[data-reasoning-slider]') ?? slider.parentElement;
@@ -1053,11 +1148,15 @@ function providerOperation(input) {
             for (let n = min; n <= max; n++)
                 rows.push({ node: slider, value: n, item: { id: "level:" + n, label: ticks.get(n) || (n === value && valueText ? valueText : `${n - min + 1} / ${max - min + 1}`), selected: n === value, disabled: isDisabled(slider), kind: "choice" } });
         }
+        else if (request.kind === "effort") {
+            if (request.operation !== "close")
+                return result({ status: "waiting", reason: reportedSliders.length ? "native-menu-effort-range" : "native-menu-effort-control" });
+        }
         else if (request.kind === "history") {
             const input = historyInput(popup);
-            if (!input)
-                return result({ status: "waiting" });
-            if (request.operation === "query") {
+            if (!input && request.operation !== "close")
+                return result({ status: "waiting", reason: "native-menu-history-input" });
+            if (request.operation === "query" && input) {
                 const value = request.query, last = current.last;
                 if (typeof value !== "string" || value.length > 160 || /[\u0000-\u001f\u007f]/u.test(value) || !last || request.expected !== last.fingerprint ||
                     last.popup !== popup)
@@ -1078,7 +1177,7 @@ function providerOperation(input) {
                 input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
                 return result({ status: "dispatched" });
             }
-            if (request.operation === "read" || request.operation === "select") {
+            if ((request.operation === "read" || request.operation === "select") && input) {
                 const links = boundedShown(popup, 'a[href]', 96);
                 if (!links || input.value !== (current.historyQuery ?? input.value))
                     return result({ status: "waiting" });
@@ -1115,7 +1214,7 @@ function providerOperation(input) {
             // authentication, subscription, approvals, external actions and
             // account mutations are not dispatched through a detached view.
             const whitelist = request.kind === "files" ? /^(?:Add photos & files|Add photos and files|Space files|Web search|Search the web|Deep research|Create image|Create an image|Study and learn|Fotoğraf ve dosya ekle|Alan dosyaları|Web'de ara|Web’de ara|Web araması|Derin araştırma|Görsel oluştur|Çalış ve öğren)$/iu : /^(?:Settings|Personalization|Help|Ayarlar|Kişiselleştirme|Yardım)$/iu;
-            const candidates = all(popup, '[role="menuitem"],[role="menuitemradio"],button').filter(eligible);
+            const candidates = all(popup, '[role="menuitem"],[role="menuitemradio"],[role="option"],button').filter(eligible);
             if (candidates.length > 96)
                 return result({ status: "refused" });
             for (const node of candidates) {
@@ -1147,9 +1246,9 @@ function providerOperation(input) {
         }
         if (request.operation === "read") {
             if ((!rows.length && request.kind !== "history") || rows.length > 48 || request.kind !== "history" && new Set(rows.map(row => row.item.label)).size !== rows.length)
-                return result({ status: "waiting" });
+                return result({ status: "waiting", reason: "native-menu-rows-empty" });
             current.last = { fingerprint: fingerprints, rows, popup };
-            return result({ status: "open", fingerprint: fingerprints, items: rows.map(row => row.item), ...(request.kind === "history" ? { destinations: Object.fromEntries(rows.map(row => [row.item.id, row.destination])) } : {}), ...(request.kind === "effort" && sliders.length === 1 ? { current: Number(sliders[0].getAttribute("aria-valuenow")) } : {}) });
+            return result({ status: "open", fingerprint: fingerprints, items: rows.map(row => row.item), ...(request.kind === "history" ? { destinations: Object.fromEntries(rows.map(row => [row.item.id, row.destination])) } : {}), ...(request.kind === "effort" && sliders.length === 1 ? { current: sliderPosition(sliders[0])?.value ?? -1 } : {}) });
         }
         if (request.operation !== "select" || request.expected !== fingerprints || current.last?.fingerprint !== fingerprints || current.last.popup !== popup ||
             rows.length !== current.last.rows.length || rows.some((row, i) => row.node !== current.last.rows[i].node))
@@ -1162,9 +1261,9 @@ function providerOperation(input) {
         if (row.item.selected)
             return result({ status: "open", fingerprint: fingerprints, items: rows.map(x => x.item), ...(row.value !== undefined ? { current: row.value, target: row.value } : {}) });
         if (row.value !== undefined) {
-            const value = Number(row.node.getAttribute("aria-valuenow"));
-            if (!Number.isInteger(value) || value === row.value)
-                return result({ status: "refused" });
+            const value = sliderPosition(row.node)?.value;
+            if (value === undefined || !Number.isInteger(value) || value === row.value)
+                return result({ status: "refused", reason: "native-menu-effort-range" });
             const arrow = value < row.value ? "ArrowRight" : "ArrowLeft";
             key(row.node, arrow);
             row.node.dispatchEvent(new KeyboardEvent("keyup", { key: arrow, code: arrow, bubbles: true }));
@@ -1186,7 +1285,7 @@ function providerOperation(input) {
             if (!mode)
                 return result({ status: "refused" });
             current.toolIntent = mode;
-            if (row.node instanceof HTMLButtonElement)
+            if (row.node instanceof HTMLButtonElement || row.node.getAttribute("role") === "option")
                 row.node.click();
             else
                 key(row.node, "Enter");
@@ -2038,7 +2137,7 @@ export function createAssistantProviderAdapter(contents) {
         const generation = runnerGeneration;
         // Never install a replacement world to perform an already admitted
         // mutation. A missing old document/runner is an uncertain/refused action.
-        const nativeMutation = Boolean(input.nativeMenu && ["trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation));
+        const nativeMutation = Boolean(input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation));
         if ((input.action || nativeMutation) && !installed)
             return null;
         if (!await ensureRunner(deadline) || !stableDocument() || Date.now() >= deadline || generation !== runnerGeneration)
@@ -2279,14 +2378,16 @@ export function createAssistantProviderAdapter(contents) {
     async function nativeMenu(kind, route, operation, token, id, stillSelected, query) {
         const refused = (reason) => ({ outcome: "refused", reason });
         const uncertain = (reason) => ({ outcome: "uncertain", reason });
-        if (!["model", "effort", "files", "account", "history"].includes(kind) || !["open", "select", "close", "query"].includes(operation) ||
+        if (!["model", "effort", "files", "account", "history"].includes(kind) || !["open", "select", "close", "query", "recover"].includes(operation) ||
             operation === "query" && (kind !== "history" || typeof query !== "string" || query.length > 160 || /[\u0000-\u001f\u007f]/u.test(query)) || !stableDocument() || !stillSelected() || canonicalRoute(contents.getURL()) !== route || busy)
             return refused("native-menu-unavailable");
         const start = epoch;
         const compatible = () => stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === route;
         if (nativeSession && (nativeSession.route !== route || nativeSession.epoch !== start || operation !== "open" && nativeSession.kind !== kind))
             return refused("native-menu-active");
-        if (operation !== "open" && (!nativeSession || !token || nativeSession.token !== token))
+        if (operation !== "open" && operation !== "recover" && (!nativeSession || !token || nativeSession.token !== token))
+            return refused("native-menu-stale");
+        if (operation === "recover" && token && nativeSession?.token !== token)
             return refused("native-menu-stale");
         if (operation === "select" && (!id || !nativeSession?.items?.some(item => item.id === id && !item.disabled && item.kind === "choice")))
             return refused("native-menu-choice");
@@ -2300,6 +2401,7 @@ export function createAssistantProviderAdapter(contents) {
         capture = null;
         modelCache = null;
         const deadline = Date.now() + 6500;
+        let lastDiagnostic = "";
         const probe = async (session, step, expected, choice, search) => {
             if (!compatible() || Date.now() >= deadline)
                 return null;
@@ -2312,6 +2414,8 @@ export function createAssistantProviderAdapter(contents) {
                 return null;
             if (!session.document && step === "status")
                 session.document = value.documentNonce;
+            if (value.nativeMenu?.reason && /^native-menu-[a-z-]{1,64}$/u.test(value.nativeMenu.reason))
+                lastDiagnostic = value.nativeMenu.reason;
             return value.nativeMenu ?? null;
         };
         const readUntil = async (session, accept, ms = 1500) => {
@@ -2359,6 +2463,15 @@ export function createAssistantProviderAdapter(contents) {
         try {
             if (!await ensureRunner(Math.min(deadline, Date.now() + WAIT_MS)) || !compatible())
                 return refused("provider-changed");
+            if (operation === "recover") {
+                if (prior)
+                    return await close(prior) ? { outcome: "confirmed" } : refused(lastDiagnostic || "native-menu-popup-owner");
+                // No previous opaque admission: confirm absence read-only. Never
+                // send Escape or click an unowned provider control.
+                const candidate = { kind, route, id: randomUUID(), epoch: start, token: null };
+                const absent = await probe(candidate, "recover-status");
+                return absent?.status === "closed" ? { outcome: "confirmed" } : refused(absent?.reason ?? "native-menu-popup-owner");
+            }
             if (operation === "open") {
                 let session = prior;
                 // Explicitly opening another app menu normally closes the old one.
@@ -2395,13 +2508,21 @@ export function createAssistantProviderAdapter(contents) {
                     const opened = await probe(session, "trigger");
                     if (opened?.status === "refused") {
                         nativeSession = null;
-                        return refused("native-menu-trigger");
+                        return refused(opened.reason ?? "native-menu-trigger");
                     }
                     if (opened?.status !== "dispatched")
                         return uncertain("native-menu-unconfirmed");
                 }
                 let view = await readUntil(session, value => value.status === "open" || value.status === "reveal" || value.status === "refused");
-                if (view?.status === "reveal" && kind === "model") {
+                if (!view && kind === "files" && lastDiagnostic === "native-menu-trigger-click-required") {
+                    // Positively unchanged trigger, no mounted or pending popup.
+                    // This is a bounded alternate event to open a read-only menu,
+                    // never a second model/tool selection or blind mutation replay.
+                    const retry = await probe(session, "retry-trigger");
+                    if (retry?.status === "dispatched")
+                        view = await readUntil(session, value => value.status === "open" || value.status === "refused");
+                }
+                if (view?.status === "reveal" && (kind === "model" || kind === "effort")) {
                     const reveal = await probe(session, "reveal", view.fingerprint);
                     if (reveal?.status !== "dispatched")
                         return uncertain("native-menu-catalog");
@@ -2409,9 +2530,10 @@ export function createAssistantProviderAdapter(contents) {
                 }
                 if (view?.status === "open")
                     return present(session, view);
+                const diagnostic = view?.reason ?? lastDiagnostic;
                 if (await close(session))
-                    return refused("native-menu-content");
-                return uncertain("native-menu-unconfirmed");
+                    return refused(diagnostic || "native-menu-content");
+                return uncertain(diagnostic || "native-menu-unconfirmed");
             }
             const session = prior;
             if (operation === "close")
