@@ -1045,7 +1045,7 @@ function sidebarSafeHistoryDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=220&&/^history-gate group=[01]\/[01]\/[01] scroll=\d{1,3}\/\d{1,3}\/[01] section=\d{1,3}(?:\/[01]){4} metrics=\d{1,6}(?:\/\d{1,6}){5}\/[01] rows=\d{1,3}\/\d{1,3}\/\d{1,3}\/[01]\/[01] overflow=(?:auto|scroll|other) state=(?:available|at-end|limit|unavailable)$/u.test(value)?value:"";
 }
 function sidebarPinDetail(value:unknown){
-  return typeof value==="string"&&new Set(["sidebar-pin-menu-control","sidebar-pin-row-owner","sidebar-pin-source-section","sidebar-pin-destination-section","sidebar-pin-destination-collapsed"]).has(value)?value:"";
+  return typeof value==="string"&&/^(?:sidebar-pin-menu-control|sidebar-pin-row-owner|sidebar-pin-(?:source|destination)-(?:section|marker|heading|toggle|label|expanded|content|project|physical|multiple|group-mismatch|collapsed)|sidebar-archive-(?:menu-control|source-unverified|active-conversation|project-conversation))$/u.test(value)?value:"";
 }
 function sidebarSafeActionReason(value:unknown){
   return typeof value==="string"&&new Set([
