@@ -100,7 +100,7 @@ function applyTheme() {
   // window; the provider's own explicit theme setting remains authoritative.
   window.equinoxShell?.setAppearance(preference);
   const themeMeta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement|null;
-  if (themeMeta) themeMeta.content = resolved === "dark" ? "#19191d" : "#f6f5f2";
+  if (themeMeta) themeMeta.content = resolved === "dark" ? "#222224" : "#f5f5f5";
   for (const button of document.querySelectorAll<HTMLElement>("[data-theme-value]")) {
     const active = button.dataset.themeValue === preference;
     button.classList.toggle("is-active", active);
@@ -384,7 +384,7 @@ const sections: Record<string, { title: string; summary?: string }> = {
     summary: "Manage the agent’s isolated browser and your personal Chrome separately.",
   },
   chat: { title: "Assistant" },
-  plugins: { title: "Plugins" },
+  plugins: { title: "Catalog", summary:"Manage connected tools, skills and shared memory." },
   brain: { title: "Equinox Brain", summary: "Manage your connected memory vault." },
   permissions: {
     title: "Safety & access",
@@ -1557,6 +1557,20 @@ function bindEmbeddedChatLayout() {
   }, { once: true });
 }
 
+const compactWorkspaceNavMedia=window.matchMedia("(max-width:760px)");
+function updateWorkspaceNavigationToggle(){
+  const toggle=$("local-sidebar-toggle"),plugin=state.activeSection==="plugins"||state.activeSection==="brain";
+  const visible=compactWorkspaceNavMedia.matches?document.body.classList.contains("secondary-sidebar-open"):!document.body.classList.contains("secondary-sidebar-collapsed");
+  const caption=localizeUiText(visible?"Hide navigation":"Show navigation");
+  toggle.setAttribute("aria-controls",plugin?"plugins-navigation":"control-center-nav");
+  toggle.setAttribute("aria-expanded",String(visible));
+  toggle.setAttribute("aria-label",caption);toggle.title=caption;
+}
+function closeCompactWorkspaceNavigation(){
+  if(!document.body.classList.contains("secondary-sidebar-open"))return;
+  document.body.classList.remove("secondary-sidebar-open");
+  updateWorkspaceNavigationToggle();
+}
 let lastLocalSection = "dashboard";
 
 function switchSection(section: UiRemoteData, { remember = false } = {}) {
@@ -1570,12 +1584,16 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
   state.activeSection = section;
   if(section!=="chat"){closeBrainReview();closeAssistantDraftPanel();closeAssistantTaskPanel();closeWorkspaceReview();closeTerminalDock();}
   const chatActive = section === "chat";
-  const pluginsActive = section === "plugins";
+  const pluginsActive = section === "plugins" || section === "brain";
   const localActive = !chatActive && !pluginsActive && section !== "setup";
   document.body.classList.toggle("plugins-workspace-active", pluginsActive);
   if (localActive) lastLocalSection = section;
   document.body.classList.toggle("chat-workspace-active", chatActive);
   $("control-center-nav").hidden = !localActive;
+  $("plugins-navigation").hidden = !pluginsActive;
+  $("local-sidebar-toggle").hidden=!localActive&&!pluginsActive;
+  if(changed||chatActive||section==="setup")closeCompactWorkspaceNavigation();
+  updateWorkspaceNavigationToggle();
   $("chat-microphone-button").hidden = !chatActive;
   $("assistant-task-toggle").hidden = !chatActive || state.setupMode;
   $("assistant-draft-toggle").hidden = !chatActive || state.setupMode || !window.equinoxShell?.prepareAssistantDraft;
@@ -1590,7 +1608,7 @@ function switchSection(section: UiRemoteData, { remember = false } = {}) {
     }
   }
   for (const button of document.querySelectorAll<HTMLElement>(".nav-item")) {
-    const active = button.id === "workspace-local" ? localActive : button.dataset.section === section;
+    const active = button.id === "workspace-local" ? localActive : button.id==="workspace-plugins"?pluginsActive:button.dataset.section === section;
     button.classList.toggle("is-active", active);
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -4747,7 +4765,6 @@ function renderPlugins() {
   setText("brain-update-review",state.brainUpdateBusy?(state.brainUpdateApplying?"Updating Brain…":"Checking…"):"Check for updates");
   $("brain-update-status").dataset.available=String(canUpdate);
   if (loaded && !brain) {
-    if (lastLocalSection === "brain") lastLocalSection = "dashboard";
     if (state.activeSection === "brain") switchSection("plugins", {remember:true});
   }
 }
@@ -6910,10 +6927,31 @@ function bindEvents() {
     switchSection(destination === "chat" ? "chat" : lastLocalSection, { remember: true });
   });
   window.addEventListener("pagehide", () => unsubscribeCompanionWorkspace?.(), { once: true });
+  const closeWorkspaceNavigationOnEscape=(event:KeyboardEvent)=>{
+    if(event.key!=="Escape"||!document.body.classList.contains("secondary-sidebar-open")||document.querySelector("dialog[open]"))return;
+    event.preventDefault();closeCompactWorkspaceNavigation();$("local-sidebar-toggle").focus();
+  };
+  document.addEventListener("keydown",closeWorkspaceNavigationOnEscape);
+  window.addEventListener("pagehide",()=>document.removeEventListener("keydown",closeWorkspaceNavigationOnEscape),{once:true});
+  $("local-sidebar-toggle").addEventListener("click",()=>{
+    if(compactWorkspaceNavMedia.matches){
+      const open=document.body.classList.toggle("secondary-sidebar-open");
+      if(open)(document.querySelector<HTMLElement>(".local-navigation:not([hidden]) .nav-item.is-active")??document.querySelector<HTMLElement>(".local-navigation:not([hidden]) .nav-item"))?.focus();
+    }else document.body.classList.toggle("secondary-sidebar-collapsed");
+    updateWorkspaceNavigationToggle();
+  });
+  const updateWorkspaceNavigation=()=>{
+    closeCompactWorkspaceNavigation();
+    updateWorkspaceNavigationToggle();
+  };
+  compactWorkspaceNavMedia.addEventListener("change",updateWorkspaceNavigation);
+  window.addEventListener("pagehide",()=>compactWorkspaceNavMedia.removeEventListener("change",updateWorkspaceNavigation),{once:true});
   for (const button of document.querySelectorAll<HTMLElement>(".nav-item")) {
     button.addEventListener("click", () => {
-      if (button.closest("#settings-dialog")) $("settings-dialog").close();
+      const wasCompactOpen=document.body.classList.contains("secondary-sidebar-open")&&!!button.closest(".local-navigation");
+      closeCompactWorkspaceNavigation();
       switchSection(button.id === "workspace-local" ? lastLocalSection : button.dataset.section, { remember: true });
+      if(wasCompactOpen)$("local-sidebar-toggle").focus();
     });
   }
   for (const button of document.querySelectorAll<HTMLElement>("[data-jump-section]")) {
@@ -6941,6 +6979,36 @@ function bindEvents() {
     });
   }
   const settingsDialog = $("settings-dialog");
+  const settingsTabs=[...document.querySelectorAll<HTMLButtonElement>("[data-settings-section]")];
+  const selectSettingsPane=(id:string,focus=false)=>{
+    const target=settingsTabs.find(tab=>tab.dataset.settingsSection===id);
+    if(!target)return;
+    for(const tab of settingsTabs){
+      const selected=tab===target;
+      tab.classList.toggle("is-active",selected);
+      tab.setAttribute("aria-selected",String(selected));
+      tab.tabIndex=selected?0:-1;
+      const panel=document.getElementById(tab.getAttribute("aria-controls")??"");
+      if(panel)panel.hidden=!selected;
+    }
+    const content=settingsDialog.querySelector<HTMLElement>(".settings-content");
+    if(content)content.scrollTop=0;
+    if(focus)target.focus();
+  };
+  for(const tab of settingsTabs)tab.addEventListener("click",()=>selectSettingsPane(tab.dataset.settingsSection??""));
+  $("settings-nav").addEventListener("keydown",event=>{
+    const index=settingsTabs.findIndex(tab=>tab===document.activeElement);
+    if(index<0)return;
+    const key=event.key;
+    const next=key==="Home"?0:key==="End"?settingsTabs.length-1:key==="ArrowDown"||key==="ArrowRight"?(index+1)%settingsTabs.length:key==="ArrowUp"||key==="ArrowLeft"?(index+settingsTabs.length-1)%settingsTabs.length:-1;
+    if(next<0)return;
+    event.preventDefault();selectSettingsPane(settingsTabs[next]!.dataset.settingsSection??"",true);
+  });
+  const compactSettings=window.matchMedia("(max-width:700px)");
+  const updateSettingsOrientation=()=>$("settings-nav").setAttribute("aria-orientation",compactSettings.matches?"horizontal":"vertical");
+  compactSettings.addEventListener("change",updateSettingsOrientation);
+  updateSettingsOrientation();
+  window.addEventListener("pagehide",()=>compactSettings.removeEventListener("change",updateSettingsOrientation),{once:true});
   function renderChatIdentity(identity: {name:string;avatar:string|null}) {
     assistantAgentIdentity=identity;
     renderAssistantPresentation();
