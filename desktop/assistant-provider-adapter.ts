@@ -16,6 +16,7 @@ export type AssistantProviderSnapshot = {
   modelLabel?:string;
   effortLabel?:string;
   toolLabel?:string;
+  toolMode?:"web-search"|"image";
   toolOwned?:boolean;
   userName?:string;
   userAvatar?:string|null;
@@ -46,9 +47,9 @@ type KnownHint={kind:"search"|"picture_v2";label:string;mode:"web-search"|"image
 type OwnedHint=KnownHint&{document:string;route:string;session:string};
 type HintInsertion={owner:OwnedHint;text:string;baselineVisible:string;baselinePlain:string};
 type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number;destination?:string;hrefIdentity?:string;newTabTarget?:boolean;removeMode?:string};
-type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string;hint?:KnownHint}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string;hrefIdentity?:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
+type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string;hint?:KnownHint}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyVerifiedQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string;hrefIdentity?:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput };
-type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe };
+type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe };
 
 const WORLD = 1003;
 const WAIT_MS = 2500;
@@ -345,7 +346,14 @@ function providerOperation(input:ProbeInput):ProbeResult {
             if(admittedSend&&user){
               const bubbles=boundedShown(user,'.bg-user-message.text-user-message,[data-user-message-bubble]',8);
               const bodies=bubbles?.filter(node=>!bubbles.some(other=>other!==node&&other.contains(node)))??[];
-              if(bodies.length===1&&exactText(bodies[0]!)===admission.expectedText)matchedPrompt=true;
+              if(bodies.length===1&&typeof admission.expectedText==="string"){
+                const rendered=exactText(bodies[0]!);
+                // Only the actual tool label attested at the one send click
+                // may explain this exact provider-rendered message prefix.
+                // No inferred label, arbitrary prefix removal or whitespace normalization.
+                if(rendered===admission.expectedText||admission.expectedToolLabel&&
+                  rendered===admission.expectedToolLabel+"\n "+admission.expectedText)matchedPrompt=true;
+              }
             }
           }
           // The full-navigation PerformanceNavigationTiming entry proves
@@ -717,7 +725,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string}};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
   if(world.__equinoxAssistantAliasAdmission&&!world.__equinoxAssistantAliasAdmission.route&&Date.now()>=world.__equinoxAssistantAliasAdmission.expiresAt)delete world.__equinoxAssistantAliasAdmission;
@@ -1025,7 +1033,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
           const exactLinked=Boolean(linked&&(linked===found||linked.contains(found)||found.contains(linked)));
           // The same search text alone could describe an unrelated
           // search modal. Remount requires independent history identity.
-          if(state.kind!=="history"||state.historyBefore===undefined||queryProof===undefined||state.ownedPopup.isConnected||
+          const sameVerifiedQuery=Boolean(queryProof&&state.historyVerifiedQuery===queryProof&&state.last);
+          if(state.kind!=="history"||state.historyBefore===undefined&&!sameVerifiedQuery||queryProof===undefined||state.ownedPopup.isConnected||
             (!independentlyNamed&&!actualResult&&!exactLinked)||historyInput(found,Boolean(linked),queryProof)?.value!==queryProof)return null;
         }
         state.ownedPopup=found;
@@ -1114,7 +1123,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       else anchor.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,buttons:1,bubbles:true,cancelable:true}));
       return result({status:"dispatched"});
     }
-    if(!same||!current)return result({status:"refused",reason:"native-menu-owner"});
+    if(!same||!current)return result({status:"refused",reason:!current?"native-menu-owner-missing":current.route!==originRoute?"native-menu-owner-route":current.session!==request.session?"native-menu-owner-session":"native-menu-owner-kind"});
     const popup=popupFor(current);
     if(request.operation==="retry-trigger"){
       // Only the read-only tool-menu opening path is eligible for one click
@@ -1368,7 +1377,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
           return result({status:"dispatched"});
         }
         current.historyBefore=last.rows.map(row=>({node:row.node,destination:row.destination!,...(row.hrefIdentity?{hrefIdentity:row.hrefIdentity}:{})}));
-        current.historyQuery=value;delete current.last;
+        current.historyQuery=value;delete current.historyVerifiedQuery;delete current.last;
         const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
         if(!setter)return result({status:"refused"});
         input.focus({preventScroll:true});setter.call(input,value);
@@ -1413,6 +1422,10 @@ function providerOperation(input:ProbeInput):ProbeResult {
             return result({status:"waiting",reason:`native-menu-history-d${countClass(links.length)}-r${countClass(rows.length)}-s${countClass(facts.filter(x=>x.same).length)}-p${countClass(facts.filter(x=>x.path).length)}-q${countClass(facts.filter(x=>x.decorated).length)}-t${countClass(facts.filter(x=>x.target&&x.target!=="_self").length)}-v${countClass(facts.filter(x=>x.eligible).length)}-n${countClass(facts.filter(x=>x.title).length)}`});
           }
           delete current.historyBefore;
+          // A nonempty explicit query with positive new results admits only
+          // their observed logical canonical destination and title. It can
+          // survive a provider search rendering remount, not another query.
+          if(current.historyQuery&&rows.length)current.historyVerifiedQuery=current.historyQuery;
         }
       }
     }else if(request.kind==="files"||request.kind==="account"){
@@ -1457,10 +1470,31 @@ function providerOperation(input:ProbeInput):ProbeResult {
       current.last={fingerprint:fingerprints,rows,popup};
       return result({status:"open",fingerprint:fingerprints,items:rows.map(row=>row.item),...(request.kind==="history"?{destinations:Object.fromEntries(rows.map(row=>[row.item.id,row.destination!]))}:{}),...(request.kind==="effort"&&sliders.length===1?{current:sliderPosition(sliders[0]!)?.value??-1}:{})});
     }
-    if(request.operation!=="select"||request.expected!==fingerprints||current.last?.fingerprint!==fingerprints||current.last.popup!==popup||
-      rows.length!==current.last.rows.length||rows.some((row,i)=>row.node!==current.last!.rows[i]!.node||row.hrefIdentity!==current.last!.rows[i]!.hrefIdentity))return result({status:"refused"});
-    const target=rows.filter(row=>row.item.id===request.id);
-    if(target.length!==1||target[0]!.item.disabled||target[0]!.item.kind!=="choice")return result({status:"refused"});
+    if(request.operation!=="select"||!current.last||request.expected!==current.last.fingerprint)return result({status:"refused",reason:"native-menu-selection-admission"});
+    const exactMenu=request.expected===fingerprints&&current.last.popup===popup&&rows.length===current.last.rows.length&&
+      !rows.some((row,i)=>row.node!==current.last!.rows[i]!.node||row.hrefIdentity!==current.last!.rows[i]!.hrefIdentity);
+    let target=rows.filter(row=>row.item.id===request.id);
+    const verifiedSearch=request.kind==="history"&&Boolean(current.historyQuery&&current.historyVerifiedQuery===current.historyQuery);
+    if(!exactMenu){
+      if(!verifiedSearch)return result({status:"refused",reason:"native-menu-selection-changed"});
+      const original=current.last.rows.filter(row=>row.item.id===request.id&&!row.item.disabled&&row.item.kind==="choice");
+      if(original.length!==1||!original[0]!.destination)return result({status:"refused",reason:"native-menu-history-selection"});
+      // Result lists are reactive, but the explicitly admitted destination
+      // and title cannot change. Rebind only one independently rendered,
+      // unique exact canonical target in the same verified search popup.
+      const admitted=original[0]!;
+      const linked=linkedRoot(current);
+      const searchInput=historyInput(popup,Boolean(linked&&(linked===popup||linked.contains(popup)||popup.contains(linked)))||current.historyPopup===popup,current.historyQuery);
+      if(!searchInput||searchInput.value!==current.historyQuery||foreignPopup(popup,menus()))return result({status:"refused",reason:"native-menu-history-selection-owner"});
+      const candidates=boundedShown(popup,'a[href]',96);
+      if(!candidates)return result({status:"refused",reason:"native-menu-history-selection-owner"});
+      const matches=candidates.filter((node):node is HTMLAnchorElement=>node instanceof HTMLAnchorElement&&eligible(node)&&!node.hasAttribute("download")&&
+        historyDestination(node)===admitted.destination);
+      if(matches.length!==1||historyTitle(matches[0]!)!==admitted.item.label)return result({status:"refused",reason:"native-menu-history-selection-changed"});
+      target=rows.filter(row=>row.node===matches[0]&&row.destination===admitted.destination&&row.item.label===admitted.item.label&&
+        row.newTabTarget===admitted.newTabTarget);
+    }
+    if(target.length!==1||target[0]!.item.disabled||target[0]!.item.kind!=="choice")return result({status:"refused",reason:"native-menu-selection-choice"});
     const row=target[0]!;
     delete current.last;
     if(row.item.selected){
@@ -1495,7 +1529,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(row.newTabTarget?target!=="_blank":target&&target!=="_self")return result({status:"refused"});
       // The local app owns the selected tab. Use only the explicitly
       // admitted, exact same-origin conversation href, not a guessed path.
-      if(row.newTabTarget||routeOf(row.node.href)!==row.destination)location.assign(row.destination);else row.node.click();
+      if(verifiedSearch||row.newTabTarget||routeOf(row.node.href)!==row.destination)location.assign(row.destination);else row.node.click();
     }else if(request.kind==="files"){
       const mode=toolModeName(row.item.label);
       if(!mode||!safeToolAction(row.node)||isDisabled(row.node))return result({status:"refused"});
@@ -2032,7 +2066,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     if(layoutApproval)result.latestText=null;
     result.observation={status,route,identity:layoutApproval?null:identity,lastUser:layoutApproval?null:lastUser,title:(document.title||"ChatGPT").trim().slice(0,200),working,
       canSend:status==="ready"&&!working&&(!result.knownHint||Boolean(result.ownedHint))&&Boolean(result.send||buttons.filter(button=>button.matches('[data-composer-body] button.bg-composer-primary')&&voiceLabel.test(label(button))).length===1),canStop:status==="ready"&&Boolean(result.stop)&&Boolean(lastUser),
-      messages,conversations:availableConversations,...(eligibilityReason?{eligibilityReason}:{}),...(modelLabel?{modelLabel}:{}),...(effortLabel?{effortLabel}:{}),...(result.knownHint?{toolLabel:result.knownHint.label,toolOwned:Boolean(result.ownedHint)}:{}),...(userName?{userName}:{}),...(userAvatar!==undefined?{userAvatar}:{}),...(activeInteractive?{reason:"active-interactive"}:dirty?{reason:"provider-draft"}:complex?{reason:"rich-content"}:{})};
+      messages,conversations:availableConversations,...(eligibilityReason?{eligibilityReason}:{}),...(modelLabel?{modelLabel}:{}),...(effortLabel?{effortLabel}:{}),...(result.knownHint?{toolLabel:result.knownHint.label,toolMode:result.knownHint.mode,toolOwned:Boolean(result.ownedHint)}:{}),...(userName?{userName}:{}),...(userAvatar!==undefined?{userAvatar}:{}),...(activeInteractive?{reason:"active-interactive"}:dirty?{reason:"provider-draft"}:complex?{reason:"rich-content"}:{})};
     return result;
   }
   const project=(state:ReturnType<typeof inspect>):ProbeResult=>
@@ -2058,15 +2092,18 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return receipt("uncertain","provider-draft-changed");
     if(!initial.send||!enabled(initial.send)||!controlShown(initial.send))return stage("waiting");
     if(Date.now()>=input.expiresAt||routeOf(location.href)!==before.route)return receipt("uncertain","operation-expired");
+    // A known owned marker can only attest its label after exact insertion
+    // AND the current composer/marker/text and send control were revalidated.
+    const clickedToolLabel=initial.ownedHint&&insertion?.owner===initial.ownedHint?initial.ownedHint.label:undefined;
     if(before.route==="https://chatgpt.com/"&&before.lastUser===null){
       const roots=boundedShown(document,'[data-chatgpt-conversation-selection-target]',8);
       const alias=roots?.length===1?roots[0]!.getAttribute("data-chatgpt-conversation-selection-target"):null;
       world.__equinoxAssistantAliasAdmission={document:docNonce,expiresAt:Date.now()+15000,expectedText:action.text,
-        ...(alias?.startsWith("local-chatgpt:")?{alias}:{})};
+        ...(clickedToolLabel?{expectedToolLabel:clickedToolLabel}:{}),...(alias?.startsWith("local-chatgpt:")?{alias}:{})};
     }
     delete world.__equinoxAssistantHintInsertion;
     initial.send.click(); // Exactly one dispatch. Never retry an ambiguous click.
-    return stage("clicked");
+    return {...stage("clicked"),...(clickedToolLabel?{clickedToolLabel}:{})};
   }
   if(before.status!=="ready")return receipt("refused","provider-changed");
   if(action.kind==="open"){
@@ -2296,6 +2333,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     if(canonicalRoute(contents.getURL())!==previous.route){invalidate();return{outcome:"refused",reason:"provider-changed"};}
     const start=epoch;
     busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
+    let clickedToolLabel:string|undefined;
     const dispatch=(phase?:ProbeInput["phase"],expiresAt=Date.now()+WAIT_MS)=>evaluate({
       nonce:randomUUID(),expected:previous.identity,action:request,expiresAt,...(phase?{phase}:{})});
     try{
@@ -2312,7 +2350,12 @@ export function createAssistantProviderAdapter(contents:WebContents) {
           // that no click happened. Unknown results are never retried.
           if(!compatible()||epoch!==start)return{outcome:"uncertain",reason:"provider-selection-changed"};
           const attempt=await dispatch("click",Math.min(deadline,Date.now()+WAIT_MS));
-          if(attempt?.stage==="clicked"){clicked=true;break;}
+          if(attempt?.stage==="clicked"){
+            clicked=true;
+            if(typeof attempt.clickedToolLabel==="string"&&/^(?:Web search|Web araması|Create image|Görsel oluştur)$/iu.test(attempt.clickedToolLabel))
+              clickedToolLabel=attempt.clickedToolLabel;
+            break;
+          }
           if(attempt?.receipt)return{outcome:"uncertain",reason:attempt.receipt.reason??"send-unconfirmed"};
           if(attempt?.stage!=="waiting")return{outcome:"uncertain",reason:"send-unconfirmed"};
           await delay(60);
@@ -2341,7 +2384,8 @@ export function createAssistantProviderAdapter(contents:WebContents) {
             const expectedRoute=previous.route==="https://chatgpt.com/"?Boolean(next.route&&/^https:\/\/chatgpt\.com\/c\//u.test(next.route)):next.route===previous.route;
             if(!expectedRoute&&next.route!==previous.route)return{outcome:"uncertain",reason:"provider-changed"};
             const sameUserIdentityKind=previous.lastUser===null||Boolean(next.lastUser&&next.lastUser.startsWith("turn:")===previous.lastUser.startsWith("turn:"));
-            if(expectedRoute&&sameUserIdentityKind&&Boolean(next.lastUser)&&next.lastUser!==previous.lastUser&&check.latestText===request.text&&check.draft===false)
+            const exactSubmittedText=check.latestText===request.text||Boolean(clickedToolLabel&&check.latestText===clickedToolLabel+"\n "+request.text);
+            if(expectedRoute&&sameUserIdentityKind&&Boolean(next.lastUser)&&next.lastUser!==previous.lastUser&&exactSubmittedText&&check.draft===false)
               return{outcome:"confirmed"};
           }
         }
@@ -2374,7 +2418,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       if(!compatible()||!value?.documentNonce)return null;
       if(session.document!==undefined&&value.documentNonce!==session.document)return null;
       if(!session.document&&step==="status")session.document=value.documentNonce;
-      if(value.nativeMenu?.reason&&/^native-menu-[a-z0-9-]{1,80}$/u.test(value.nativeMenu.reason))lastDiagnostic=value.nativeMenu.reason;
+      if(step!=="status"&&step!=="recover-status"&&value.nativeMenu?.reason&&/^native-menu-[a-z0-9-]{1,80}$/u.test(value.nativeMenu.reason))lastDiagnostic=value.nativeMenu.reason;
       return value.nativeMenu??null;
     };
     const readUntil=async(session:NonNullable<typeof nativeSession>,accept:(result:NativeMenuProbe)=>boolean,ms=1500):Promise<NativeMenuProbe|null>=>{
@@ -2440,6 +2484,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
           const opened=await probe(session,"trigger");
           if(opened?.status==="refused"){nativeSession=null;return refused(opened.reason??"native-menu-trigger");}
           if(opened?.status!=="dispatched")return uncertain("native-menu-unconfirmed");
+          lastDiagnostic=""; // Initial nonce observation was not an admitted menu operation.
         }
         let view=await readUntil(session,value=>value.status==="open"||value.status==="reveal"||value.status==="refused");
         if(!view&&kind==="files"&&lastDiagnostic==="native-menu-trigger-click-required"){
