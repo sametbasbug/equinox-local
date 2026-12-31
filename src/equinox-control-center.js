@@ -589,6 +589,7 @@ let assistantProviderFeatureRequest = null;
 let assistantProviderFeatureSerial = 0, assistantProviderFeatureInFlight = false;
 let assistantSelectedTab = null;
 let assistantProviderOpen = false, assistantProviderReason = "";
+let assistantProviderDetail = null;
 let assistantInitialHydration = null;
 const assistantHydratedTabs = new Set(), assistantHydrationDeadlines = new Map();
 let assistantNativeAction = null;
@@ -1015,7 +1016,7 @@ function createAssistantMessageRow(role) {
                 copyAction.setAttribute("aria-label", copyAction.title);
                 setTimeout(() => { if (copyAction.isConnected) {
                     copyAction.classList.remove("is-copied");
-                    copyAction.title = localizeUiText("Copy message");
+                    copyAction.title = localizeUiText(assistantMessageEvidence.get(row)?.projectionReason ? "Copy displayed text" : "Copy message");
                     copyAction.setAttribute("aria-label", copyAction.title);
                 } }, 1400);
             }
@@ -1102,13 +1103,13 @@ function renderAssistantMessages(snapshot) {
         applyAssistantAvatar(avatar, identity, item.role === "user" ? (user.known ? "U" : "person") : "E");
         copyAction.hidden = item.complex || !item.text;
         if (!copyAction.classList.contains("is-copied")) {
-            copyAction.title = localizeUiText("Copy message");
+            copyAction.title = localizeUiText(item.projectionReason ? "Copy displayed text" : "Copy message");
             copyAction.setAttribute("aria-label", copyAction.title);
         }
         providerAction.title = localizeUiText("ChatGPT message actions");
         providerAction.setAttribute("aria-label", providerAction.title);
         providerAction.disabled = !!assistantNativeAction;
-        genuine.textContent = localizeUiText("Open ChatGPT controls");
+        genuine.textContent = localizeUiText(item.projectionReason ? "View remaining content in ChatGPT" : "Open ChatGPT controls");
         genuine.hidden = item.complex || !item.providerControls;
         genuine.disabled = !!assistantNativeAction;
         if (renderAssistantMessageBlocks(copy, item))
@@ -1257,6 +1258,8 @@ function renderAssistantPresentation() {
     if (draft)
         providerNote += " " + localizeUiText("Your Assistant draft is saved separately; copy it into ChatGPT if needed.");
     $("assistant-provider-note").textContent = providerNote;
+    const detail = assistantProviderDetail;
+    $("assistant-provider-note").title = detail && detail.tabId === assistantSelectedTab && detail.route === snapshot?.route ? detail.code : "";
     $("assistant-provider-copy-draft").hidden = !draft;
     $("assistant-provider-discard-draft").hidden = !draft || !!uncertain;
     $("assistant-provider-return").disabled = !assistantCanReturn(snapshot) || !!assistantNativeAction || !!uncertain || assistantReturnBusy || assistantReconcileBusy || assistantProviderFeatureInFlight || !!assistantProviderFeatureRequest;
@@ -1319,6 +1322,7 @@ function openAssistantProvider(reason = "The genuine ChatGPT controls for this c
     assistantProviderFeatureRequest = kind && value?.snapshot.route && value.tabId === assistantSelectedTab ? { tabId: value.tabId, route: value.snapshot.route, kind, expiresAt: Date.now() + 12000, serial } : null;
     assistantProviderOpen = true;
     assistantProviderReason = reason;
+    assistantProviderDetail = null;
     invalidateAssistantPresentation(true);
     syncEmbeddedChatLayout();
 }
@@ -1342,8 +1346,14 @@ function invalidateAssistantPresentation(keepDisplay = false) {
     renderAssistantPresentation();
     scheduleAssistantPresentation(0);
 }
-function acceptAssistantPresentation(result) {
+function acceptAssistantPresentation(result, readinessOnly = false) {
     assistantPresentationSnapshot = result;
+    const snap = result.snapshot, code = snap.eligibilityReason;
+    if (!readinessOnly) {
+        assistantProviderDetail = snap.status === "provider" && snap.route && code && /^[a-z0-9_-]{1,80}$/u.test(code) ? { tabId: result.tabId, route: snap.route, code } : null;
+    }
+    else if (assistantProviderDetail && (assistantProviderDetail.tabId !== result.tabId || assistantProviderDetail.route !== snap.route))
+        assistantProviderDetail = null;
     if (result.snapshot.route !== null && result.tabId === assistantSelectedTab)
         setAssistantDraftKey(assistantDraftKey(result.tabId, result.snapshot.route));
     if (assistantReadySnapshot(result.snapshot)) {
@@ -1409,6 +1419,7 @@ function observeAssistantTabSelection(value) {
         assistantDraftPresence.delete(assistantSelectedTab);
     assistantProviderOpen = !!value.activeId && assistantUncertain.has(value.activeId);
     assistantProviderReason = "";
+    assistantProviderDetail = null;
     assistantNativeNotice = "";
     assistantProviderDraftKey = null;
     $("assistant-native-search").value = "";
@@ -1469,7 +1480,7 @@ async function pollAssistantPresentation() {
             assistantInitialHydration = { tabId: result.tabId, until: Date.now() + 1000 };
         }
         assistantSelectedTab = result.tabId;
-        acceptAssistantPresentation(result);
+        acceptAssistantPresentation(result, assistantProviderOpen);
         const snap = result.snapshot;
         if (snap.reason === "action_uncertain" && !assistantUncertain.has(result.tabId)) {
             assistantUncertain.set(result.tabId, { tabId: result.tabId, key: null, kind: "unknown" });
@@ -1660,7 +1671,7 @@ async function returnAssistantProvider() {
             return;
         acceptAssistantPresentation(value);
         if (!assistantReadySnapshot(value.snapshot)) {
-            assistantProviderReason = "Finish or close the ChatGPT controls before returning.";
+            assistantProviderReason = ["provider-popup", "provider-outside-editor", "provider-draft-text", "provider-attachment", "provider-approval-button", "provider-iframe", "provider-input-control"].includes(value.snapshot.eligibilityReason ?? "") ? "Finish or close the ChatGPT controls before returning." : "Some conversation content is not available in the local view yet.";
             return;
         }
         assistantProviderOpen = false;
