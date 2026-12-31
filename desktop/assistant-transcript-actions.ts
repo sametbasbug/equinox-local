@@ -79,8 +79,38 @@ function transcriptOperation(input:Input):Result {
   const visible=(node:Element)=>visibleGeometry(node);
   const potentialVisible=(node:Element)=>visibleGeometry(node,true);
   const enabled=(node:HTMLButtonElement)=>!node.disabled&&node.getAttribute("aria-disabled")!=="true";
-  const nestedAction='a,area,[href],button,input,select,textarea,form,[contenteditable="true"],[role="button"],[role="link"]';
-  const localButton=(node:HTMLButtonElement)=>!node.closest('a,area,[href],[role="link"],[target],form,[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!node.form&&node.getAttribute("type")!=="submit"&&node.getAttribute("type")!=="reset"&&!node.querySelector(nestedAction);
+  const nestedAction='a,area,button,input,select,textarea,form,[contenteditable="true"],[role="button"],[role="link"],[role="menuitem"],[target],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]';
+  const decorativeGlyph=(node:Element,owner:HTMLElement):boolean=>{
+    // SVG <use href="...svg#glyph"> is an observed noninteractive
+    // provider icon reference, not a navigation target. No HTML/SVG
+    // anchor, arbitrary href, navigable descendant or remote sprite is
+    // exempted from the local-action check.
+    if(node.namespaceURI!=="http://www.w3.org/2000/svg"||node.localName!=="use"||!owner.contains(node)||node.children.length)return false;
+    const svg=node.closest("svg");
+    if(!svg||!owner.contains(svg)||svg.namespaceURI!=="http://www.w3.org/2000/svg"||svg.getAttribute("aria-hidden")!=="true"||
+      svg.closest('a,area,button,[role="button"],[role="menuitem"],[role="link"]')!==owner)return false;
+    let part:Element|null=node,depth=0;
+    for(;part&&depth++<8;part=part.parentElement){
+      if(part.hasAttribute("role")||part.hasAttribute("tabindex")||part.hasAttribute("focusable")&&part.getAttribute("focusable")!=="false"||
+        Array.from(part.attributes).some(attribute=>/^on/iu.test(attribute.name)))return false;
+      if(part===svg)break;
+      if(part!==node&&(part.hasAttribute("href")||part.hasAttributeNS("http://www.w3.org/1999/xlink","href")))return false;
+    }
+    if(part!==svg)return false;
+    const href=node.getAttribute("href"),xlink=node.getAttributeNS("http://www.w3.org/1999/xlink","href");
+    if(!href&&!xlink||href!==null&&xlink!==null&&href!==xlink)return false;
+    try{
+      const target=new URL(href??xlink!,location.href);
+      return target.protocol==="https:"&&target.origin===location.origin&&!target.username&&!target.password&&!target.search&&
+        /^\/cdn\/assets\/startup-v2\/optimized\/assets\/icons-[a-f0-9]{8,64}\.svg$/u.test(target.pathname)&&/^#codex-icon-[a-z0-9-]{1,120}$/u.test(target.hash);
+    }catch{return false;}
+  };
+  const hasNestedAction=(owner:HTMLElement)=>{
+    if(owner.querySelector(nestedAction))return true;
+    const refs=owner.querySelectorAll('[href],[xlink\\:href]');
+    return refs.length>16||Array.from(refs).some(node=>!decorativeGlyph(node,owner));
+  };
+  const localButton=(node:HTMLButtonElement)=>!node.closest('a,area,[href],[role="link"],[target],form,[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!node.form&&node.getAttribute("type")!=="submit"&&node.getAttribute("type")!=="reset"&&!hasNestedAction(node);
   const normalizeLabel=(value:string)=>value.trim().replace(/\s+/gu," ");
   const uniqueId=(id:string|null):Element|null=>{
     if(!id||id.length>200||/[\s\u0000-\u001f\u007f]/u.test(id))return null;
@@ -570,7 +600,7 @@ function transcriptOperation(input:Input):Result {
     const buttons=bounded(root,'button',128)?.filter(n=>visible(n)&&equal(n,["İptal et","Cancel"]));
     if(buttons?.length!==1||buttons[0]!==cancel||cancel.closest('[data-accepted-prompt-id]')!==root)return refuse("edit-cancel-button-unverified");
     if(cancel.type!=="button"||!enabled(cancel)||!equal(cancel,["İptal et","Cancel"])||!visible(cancel))return refuse("edit-cancel-button-disabled");
-    if(!noFormOverrides(cancel)||cancel.querySelector(nestedAction))return refuse("edit-cancel-button-overrides");
+    if(!noFormOverrides(cancel)||hasNestedAction(cancel))return refuse("edit-cancel-button-overrides");
     const parentForm=cancel.form,editorForm=editor.closest("form");
     if(parentForm&&(!root.contains(parentForm)||!parentForm.contains(cancel)||parentForm.matches('[data-chatgpt-composer]'))||
       editorForm&&(!root.contains(editorForm)||editorForm.matches('[data-chatgpt-composer]'))||parentForm&&editorForm&&parentForm!==editorForm||!parentForm&&!localButton(cancel))return refuse("edit-cancel-form-unverified");
@@ -601,7 +631,7 @@ function transcriptOperation(input:Input):Result {
   const forkNames=["Konuşmayı dallandır","Fork conversation"];
   const safeFork=(node:Element,rootPopup:Element):node is HTMLElement=>node instanceof HTMLElement&&node.tagName==="DIV"&&node.matches('[role="menuitem"][aria-haspopup="menu"]')&&node.closest('[role="menu"]')===rootPopup&&visible(node)&&
     node.getAttribute("aria-disabled")!=="true"&&!node.hasAttribute("data-disabled")&&equal(node,forkNames)&&uniqueId(node.id)===node&&
-    !node.closest('a,area,[href],[target],form,[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!node.querySelector(nestedAction);
+    !node.closest('a,area,[href],[target],form,[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!hasNestedAction(node);
   const ownedFork=():Element|null=>{
     const parent=ownedRoot(true),trigger=state.fork;
     if(state.rootMenuKind!=="more"||!parent||!trigger||!safeFork(trigger,parent)||state.forkId!==trigger.id||state.forkLabel!==label(trigger))return null;
@@ -612,7 +642,7 @@ function transcriptOperation(input:Input):Result {
   const retryNames=["Retry","Yeniden dene","Try again"];
   const safeRetry=(node:Element,popup:Element):node is HTMLElement=>node instanceof HTMLElement&&node.tagName==="DIV"&&node.matches('[role="menuitem"][data-radix-collection-item]:not([aria-haspopup]):not([aria-controls]):not([aria-expanded]):not([data-state]):not([aria-label]):not([aria-labelledby]):not([title])')&&
     node.closest('[role="menu"]')===popup&&visible(node)&&node.getAttribute("aria-disabled")!=="true"&&!node.hasAttribute("data-disabled")&&equal(node,retryNames)&&
-    !node.closest('a,area,[href],[target],form,[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!node.querySelector(nestedAction);
+    !node.closest('a,area,[href],[target],form,[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!hasNestedAction(node);
   const retryCurrent=():{node:HTMLElement;ids:string[];userId:string}|null=>{
     if(!state.retry||!state.popup||ownedRoot()!==state.popup||state.rootMenuKind!=="more"||!safeRetry(state.retry,state.popup)||state.retryLabel!==label(state.retry)||!noPending(undefined,state.popup)||!ownerLive())return null;
     const rows=bounded(state.popup,'[role="menuitem"]',24)?.filter(n=>visible(n)&&equal(n,retryNames));
