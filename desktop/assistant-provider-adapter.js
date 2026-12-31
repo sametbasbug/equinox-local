@@ -83,9 +83,13 @@ function providerOperation(input) {
     const voiceLabel = /^(?:Voice mode|Start voice mode|Start voice|Use voice mode|Sesli mod|Sesli modu başlat|Sesli sohbeti başlat)$/iu;
     const attachmentSelector = 'span[class*="group/composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="image-preview"],[data-testid*="attachment-chip"],[class*="resource-card"]';
     const activitySpacing = '[data-spacing="activity"]';
-    const hardActivityIsland = '[class~="group/activity-header"],[data-mcp-app-portal-target],.eq-run-host,[data-equinox-run-loading],[data-equinox-activity-ui],[data-equinox-native-run]';
+    const portalMarker = '[data-mcp-app-portal-target]';
+    const strictActivityIsland = '[class~="group/activity-header"],.eq-run-host,[data-equinox-run-loading],[data-equinox-activity-ui],[data-equinox-native-run]';
+    const hardActivityIsland = portalMarker + ',' + strictActivityIsland;
     const activityIsland = activitySpacing + ',' + hardActivityIsland;
-    const unsupportedTurn = activityIsland + ',[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
+    const nonLayoutUnsupported = strictActivityIsland + ',[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
+    const genericActivityLayout = activitySpacing + ',' + portalMarker;
+    const unsupportedTurn = genericActivityLayout + ',' + nonLayoutUnsupported;
     // Genuine controls are not hidden accessibility/clipboard helpers.
     // Narrow bounded CSS checks apply only to the small set of controls; the
     // rich transcript parser does not perform per-text Range/layout scans.
@@ -206,6 +210,7 @@ function providerOperation(input) {
         const editors = boundedShown(document, '[contenteditable="true"],textarea', 64);
         return !editors || editors.some(element => element !== composer && !composer.contains(element) && !form.contains(element) && semanticControlShown(element));
     };
+    const approvalLabel = /^(?:Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir)$/iu;
     const approvalReason = (turn, eligible) => {
         if (!turn)
             return null;
@@ -221,7 +226,7 @@ function providerOperation(input) {
         const buttons = scoped("button");
         if (!buttons)
             return "provider-control-bounded";
-        if (buttons.some(button => semanticControlShown(button, true) && /^(?:Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir)$/iu.test(label(button))))
+        if (buttons.some(button => semanticControlShown(button, true) && approvalLabel.test(label(button))))
             return "provider-approval-button";
         const candidates = scoped('iframe,input:not([type="hidden"]),select,textarea,[role="dialog"],[role="alertdialog"],[data-testid*="approval"]');
         if (!candidates)
@@ -231,39 +236,79 @@ function providerOperation(input) {
             return "provider-iframe";
         return controls.length ? "provider-input-control" : null;
     };
-    // A spacing exemption must not hide active controls outside physical
-    // turns. Known old messages and the independently guarded composer/sidebar
-    // are excluded. The same check protects the lightweight Return probe.
+    // Some documents mount the MCP portal target on a shared layout
+    // ancestor, not on the actual per-invocation resource. An outer spacing
+    // or portal marker is a layout boundary only when a positive, exact
+    // modern turn and its canonical (or already admitted) transcript own
+    // the projected node. A real portal INSIDE the turn remains an island.
+    const externalActivityLayout = (scope, route, node, turn, layout) => {
+        if (!layout.matches(genericActivityLayout) || layout.matches(nonLayoutUnsupported) ||
+            layout === turn || turn.contains(layout) || !layout.contains(turn) || !turn.contains(node) ||
+            node.closest('[data-turn-key]')?.getAttribute("data-turn-key") !== turn.getAttribute("data-turn-key") ||
+            !(scope instanceof Element) || !scope.contains(turn))
+            return false;
+        const canonical = /\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1];
+        const selected = scope.getAttribute("data-chatgpt-conversation-selection-target");
+        const bound = world.__equinoxAssistantAliasAdmission;
+        if (!canonical || !selected || selected !== canonical &&
+            !(selected.startsWith("local-chatgpt:") && bound?.document === docNonce && bound.route === route && bound.alias === selected))
+            return false;
+        if (node.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target") !== selected ||
+            turn.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target") !== selected)
+            return false;
+        return true;
+    };
+    // Exempting the containing layout must not hide an actual unowned
+    // invocation, popup, approval or input sharing that layout. Scan its
+    // complete bounded outer scope, not just the selected message.
     const outerLayoutApproval = (scope, form, sidebar) => {
+        const route = routeOf(location.href);
         const turns = boundedShown(scope, '[data-turn-key]', 128);
-        if (!turns)
+        if (!turns || !route)
             return "provider-layout-bounded";
         const modern = turns.filter(node => !turns.some(other => other !== node && other.contains(node)));
-        const layouts = new Set();
+        if (turns.some(node => {
+            const owner = modern.find(turn => turn.contains(node));
+            return !owner || !idOf(owner.getAttribute("data-turn-key")) || owner.getAttribute("data-turn-key") !== node.getAttribute("data-turn-key");
+        }))
+            return "provider-layout-bounded";
+        const layouts = new Set(), structural = new Set();
         for (const turn of modern) {
-            let outer = turn.parentElement?.closest(activitySpacing), depth = 0;
-            if (!outer)
-                continue;
-            for (let next = outer.parentElement?.closest(activitySpacing); next; next = outer.parentElement?.closest(activitySpacing)) {
-                if (++depth > 8)
+            let marker = turn.parentElement?.closest(activityIsland), outer, depth = 0;
+            while (marker) {
+                if (++depth > 16)
                     return "provider-layout-bounded";
-                outer = next;
+                if (!externalActivityLayout(scope, route, turn, turn, marker))
+                    return "provider-unowned-activity";
+                structural.add(marker);
+                outer = marker;
+                marker = marker.parentElement?.closest(activityIsland);
             }
-            layouts.add(outer);
-            if (layouts.size > 16)
+            if (outer)
+                layouts.add(outer);
+            if (layouts.size > 16 || structural.size > 128)
                 return "provider-layout-bounded";
         }
         const unowned = (node) => !form.contains(node) && !sidebar.contains(node) && !modern.some(turn => turn.contains(node));
+        // A separately mounted unowned approval outside the containing portal
+        // is still a gate. Do not let the layout exemption hide it.
+        if (layouts.size) {
+            const globalApproval = approvalReason(document.documentElement, unowned);
+            if (globalApproval)
+                return globalApproval;
+        }
+        else if (modern.length) {
+            const buttons = document.querySelectorAll("button");
+            if (buttons.length > 4096)
+                return "provider-control-bounded";
+            if (Array.from(buttons).some(node => unowned(node) && semanticControlShown(node, true) && approvalLabel.test(label(node))))
+                return "provider-approval-button";
+        }
         for (const layout of layouts) {
-            const approval = approvalReason(layout, unowned);
-            if (approval)
-                return approval;
-            if (layout.matches(hardActivityIsland) && unowned(layout) && paintedIsland(layout))
-                return "provider-unowned-activity";
             const islands = layout.querySelectorAll(hardActivityIsland);
             if (islands.length > 128)
                 return "provider-layout-bounded";
-            if (Array.from(islands).some(node => unowned(node) && paintedIsland(node)))
+            if (Array.from(islands).some(node => !structural.has(node) && unowned(node) && paintedIsland(node)))
                 return "provider-unowned-activity";
         }
         return null;
@@ -1313,48 +1358,30 @@ function providerOperation(input) {
             if (!owner || owner.getAttribute("data-turn-key") !== child.getAttribute("data-turn-key"))
                 return fallback("turn-ambiguous", "turn-nested-owner-conflict");
         }
-        // Native activity uses data-spacing=activity to group adjacent layout
-        // slots, not as a run identity. Only exempt this single generic marker
-        // strictly ABOVE an exact modern physical message wrapper. Actual run,
-        // portal, header, attachment and resource ancestry remains global.
-        const hardUnsupported = hardActivityIsland + ',[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
-        const externalActivityLayout = (node, turn, spacing) => {
-            if (spacing === turn || turn.contains(spacing) || !spacing.contains(turn) || !turn.contains(node) ||
-                node.closest('[data-turn-key]')?.getAttribute("data-turn-key") !== turn.getAttribute("data-turn-key") ||
-                !(transcript instanceof Element) || !transcript.contains(turn))
-                return false;
-            const canonical = /\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1];
-            const selected = transcript.getAttribute("data-chatgpt-conversation-selection-target");
-            const bound = world.__equinoxAssistantAliasAdmission;
-            if (!canonical || !selected || selected !== canonical &&
-                !(selected.startsWith("local-chatgpt:") && bound?.document === docNonce && bound.route === route && bound.alias === selected))
-                return false;
-            if (node.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target") !== selected ||
-                turn.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target") !== selected)
-                return false;
-            return true;
+        // Check every matching ancestor. A generic outer portal must not
+        // conceal a nested real invocation or another disallowed ancestor.
+        const nonLayoutAncestor = (node, turn, selector) => {
+            let ancestor = node.closest(selector), depth = 0;
+            while (ancestor) {
+                if (++depth > 16 || !externalActivityLayout(transcript, route, node, turn, ancestor))
+                    return ancestor;
+                ancestor = ancestor.parentElement?.closest(selector) ?? null;
+            }
+            return null;
         };
-        const unsupportedAncestor = (node, turn) => {
-            const hard = node.closest(hardUnsupported);
-            if (hard)
-                return hard;
-            const spacing = node.closest(activitySpacing);
-            return spacing && !externalActivityLayout(node, turn, spacing) ? spacing : null;
-        };
+        const unsupportedAncestor = (node, turn) => nonLayoutAncestor(node, turn, unsupportedTurn);
         const activityAncestorReason = (node, turn) => {
-            const hard = node.closest(hardActivityIsland);
-            if (hard)
-                return hard.matches('[data-mcp-app-portal-target]') ? "turn-user-bubble-portal-ancestor" :
-                    hard.matches('.eq-run-host,[data-equinox-run-loading],[data-equinox-activity-ui],[data-equinox-native-run]') ? "turn-user-bubble-run-ancestor" : "turn-user-bubble-header-ancestor";
-            const spacing = node.closest(activitySpacing);
-            if (!spacing || externalActivityLayout(node, turn, spacing))
+            const ancestor = nonLayoutAncestor(node, turn, activityIsland);
+            if (!ancestor)
                 return null;
-            return turn.contains(spacing) ? "turn-user-bubble-spacing-inside" : "turn-user-bubble-spacing-owner-unverified";
+            if (ancestor.matches(strictActivityIsland))
+                return ancestor.matches('[class~="group/activity-header"]') ? "turn-user-bubble-header-ancestor" : "turn-user-bubble-run-ancestor";
+            if (ancestor.matches(portalMarker))
+                return "turn-user-bubble-portal-ancestor";
+            return turn.contains(ancestor) ? "turn-user-bubble-spacing-inside" : "turn-user-bubble-spacing-owner-unverified";
         };
         const latest = modern.at(-1);
-        const currentApproval = approvalReason(latest);
-        if (currentApproval)
-            return fallback("active-interactive", currentApproval);
+        let observedApproval = approvalReason(latest);
         const units = (turn, role) => {
             const selector = authorSelector(role);
             const observed = boundedShown(turn, selector, 128);
@@ -1675,9 +1702,7 @@ function providerOperation(input) {
                     return fallback("turn-unavailable", "turn-split-assistant-missing");
                 }
                 if (index === modern.length - 1 && splitAssistant) {
-                    const splitApproval = approvalReason(pending.wrapper);
-                    if (splitApproval)
-                        return fallback("active-interactive", splitApproval);
+                    observedApproval ??= approvalReason(pending.wrapper);
                 }
             }
         }
@@ -1706,8 +1731,6 @@ function providerOperation(input) {
             }
         }
         const layoutApproval = outerLayoutApproval(transcript, form, sidebar);
-        if (layoutApproval)
-            return fallback("active-interactive", layoutApproval);
         const home = route === "https://chatgpt.com/";
         if (bounded)
             return fallback("history-bounded", "message-content-bounded");
@@ -1772,19 +1795,24 @@ function providerOperation(input) {
         const availableConversations = conversations;
         const identity = JSON.stringify([docNonce, route, lastTurn, lastUser, messages.at(-1)?.id ?? null, working]);
         const dirty = result.draft || result.attachment;
-        const unresolved = currentPairApproval(transcript);
+        const unresolved = observedApproval ?? currentPairApproval(transcript) ?? layoutApproval;
         // A known opaque interactive island may require the real pane while it
         // is generating. An ordinary rich parser/shape mismatch is a placeholder,
         // not evidence that human interaction or approval is required.
         const activeOpaque = working && messages.slice(messages.findLastIndex(message => message.role === "user"))
             .some(message => message.complex && ["provider-island", "interactive-content", "interactive-code", "interactive-table", "user-provider-island", "user-attachment-ancestor", "user-resource-ancestor", "user-activity-island", "user-attachment-island", "user-resource-island"].includes(message.projectionReason ?? ""));
         const activeInteractive = Boolean(unresolved) || activeOpaque;
-        const eligibilityReason = dirty ? (result.attachment ? "provider-attachment" : "provider-draft-text") : unresolved ?? (activeOpaque ? "provider-opaque-working" : null);
+        const eligibilityReason = unresolved ?? (dirty ? (result.attachment ? "provider-attachment" : "provider-draft-text") : activeOpaque ? "provider-opaque-working" : null);
         result.activeInteractive = activeInteractive;
         const status = dirty || activeInteractive ? "provider" : "ready";
-        result.observation = { status, route, identity, lastUser, title: (document.title || "ChatGPT").trim().slice(0, 200), working,
+        // Preserve recognized content for passive review when an active
+        // control blocks action. An unresolved outer boundary must never
+        // establish a send/delivery identity from that observation.
+        if (layoutApproval)
+            result.latestText = null;
+        result.observation = { status, route, identity: layoutApproval ? null : identity, lastUser: layoutApproval ? null : lastUser, title: (document.title || "ChatGPT").trim().slice(0, 200), working,
             canSend: status === "ready" && !working && Boolean(result.send || buttons.filter(button => button.matches('[data-composer-body] button.bg-composer-primary') && voiceLabel.test(label(button))).length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
-            messages, conversations: availableConversations, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(dirty ? { reason: "provider-draft" } : activeInteractive ? { reason: "active-interactive" } : complex ? { reason: "rich-content" } : {}) };
+            messages, conversations: availableConversations, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(activeInteractive ? { reason: "active-interactive" } : dirty ? { reason: "provider-draft" } : complex ? { reason: "rich-content" } : {}) };
         return result;
     }
     const project = (state) => ({ observation: state.observation, latestText: state.latestText, draft: state.draft || state.attachment, documentNonce: docNonce });

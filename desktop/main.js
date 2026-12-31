@@ -1,4 +1,4 @@
-import { clipboard, app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification as DesktopNotification, screen, session, shell, Tray } from "electron";
+import { clipboard, app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification as DesktopNotification, screen, session, shell, Tray } from "electron";
 import fs from "node:fs";
 import { randomInt, randomUUID } from "node:crypto";
 import os from "node:os";
@@ -17,6 +17,7 @@ import { createCompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
 import { openAssistantSession, restorableAssistantUrl } from "./assistant-session.js";
 import { createEmbeddedChat } from "./embedded-chat.js";
+import { createAssistantAccountSettings } from "./assistant-account-settings.js";
 import { installContextMenu } from "./context-menu.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
@@ -67,10 +68,69 @@ let assistantBounds = null;
 let assistantProjectionActive = false;
 let assistantSelectionEpoch = 0;
 let assistantHumanActionId = null;
+// Account preferences are a separate, non-presented provider document in
+// the existing isolated session. Never replace the conversation document.
+let accountSettingsView = null;
+function accountSettingsRoute(value) {
+    try {
+        const u = new URL(value);
+        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]{1,80})?\/?$/u.test(u.pathname);
+    }
+    catch {
+        return false;
+    }
+}
+function closeAccountSettingsView() {
+    const current = accountSettingsView;
+    accountSettingsView = null;
+    if (!current)
+        return;
+    current.adapter.dispose();
+    if (!current.view.webContents.isDestroyed())
+        current.view.webContents.close();
+}
+async function openAccountSettingsView(tabId, source) {
+    // A new explicit open always observes a fresh settings document. It must
+    // not inherit a popup or an uncertain previous selection.
+    closeAccountSettingsView();
+    const settings = new WebContentsView({ webPreferences: { session: source.contents.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
+    settings.setBounds({ x: 0, y: 0, width: 1080, height: 760 });
+    settings.setVisible(false);
+    const contents = settings.webContents;
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    contents.on("will-navigate", event => { if (!accountSettingsRoute(event.url))
+        event.preventDefault(); });
+    contents.on("will-redirect", event => { if (!accountSettingsRoute(event.url))
+        event.preventDefault(); });
+    const entry = { tabId, view: settings, adapter: createAssistantAccountSettings(contents) };
+    accountSettingsView = entry;
+    const invalidRoute = (_event, url) => { if (accountSettingsView === entry && !accountSettingsRoute(url))
+        closeAccountSettingsView(); };
+    contents.on("did-navigate", invalidRoute);
+    contents.on("did-navigate-in-page", (_event, url, isMainFrame) => { if (isMainFrame)
+        invalidRoute(_event, url); });
+    contents.on("render-process-gone", () => { if (accountSettingsView === entry)
+        closeAccountSettingsView(); });
+    let timeout;
+    try {
+        const loaded = await Promise.race([contents.loadURL("https://chatgpt.com/settings/account").then(() => true).catch(() => false), new Promise(resolve => { timeout = setTimeout(() => resolve(false), 12000); })]);
+        if (loaded && accountSettingsView === entry && !contents.isDestroyed() && accountSettingsRoute(contents.getURL()))
+            return entry;
+        if (accountSettingsView === entry)
+            closeAccountSettingsView();
+        return null;
+    }
+    finally {
+        if (timeout)
+            clearTimeout(timeout);
+    }
+}
 function setAssistantProjectionActive(active) {
     if (assistantProjectionActive === active)
         return;
     assistantProjectionActive = active;
+    if (!active)
+        closeAccountSettingsView();
     ++assistantSelectionEpoch;
     embeddedChat?.setProjectedPresentation(active);
 }
@@ -839,6 +899,7 @@ function selectAssistantTab(id) {
     if (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null && selectedAssistantTab !== id)
         return false;
     if (selectedAssistantTab !== id) {
+        closeAccountSettingsView();
         embeddedChat?.setProjectedPresentation(false);
         embeddedChat?.setBounds(null);
         ++assistantSelectionEpoch;
@@ -885,7 +946,10 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
             host.send("equinox-shell:native-turn-budget", remaining);
     }, runtimeRole === "source", activityHistory, (nextUrl) => {
         if (selectedAssistantTab === id) {
+            closeAccountSettingsView();
             cancelAssistantDraftContext();
+            brainReview = null;
+            ++brainReviewEpoch;
             if (!host.isDestroyed() && isControlDocument(host.getURL()))
                 host.send("equinox-shell:assistant-conversation-changed", { tabId: id, route: typeof nextUrl === "string" ? restorableAssistantUrl(nextUrl) : null });
         }
@@ -928,6 +992,7 @@ function removeAssistantTab(id) {
     const ids = [...assistantTabs.keys()], index = ids.indexOf(id);
     assistantTabs.delete(id);
     if (selectedAssistantTab === id) {
+        closeAccountSettingsView();
         ++assistantSelectionEpoch;
         selectedAssistantTab = null;
         embeddedChat = null;
@@ -947,6 +1012,7 @@ function removeAssistantTab(id) {
     persistAssistantTabs();
 }
 function disposeAssistantTabs() {
+    closeAccountSettingsView();
     assistantBounds = null;
     assistantProjectionActive = false;
     ++assistantSelectionEpoch;
@@ -1401,25 +1467,41 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
     const input = value;
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch;
     const tab = id ? assistantTabs.get(id) : null;
-    const { kind, route, operation, token, id: optionId } = input;
+    const { kind, route, operation, token, id: optionId, query } = input;
     const bounded = (v, limit) => typeof v === "string" && v.length > 0 && v.length <= limit && !/[\u0000-\u001f\u007f]/u.test(v);
-    const shape = operation === "open" ? Object.keys(input).length === 4 && token === undefined && optionId === undefined :
-        operation === "close" ? Object.keys(input).length === 5 && bounded(token, 256) && optionId === undefined :
-            operation === "select" ? Object.keys(input).length === 6 && bounded(token, 256) && bounded(optionId, 256) : false;
-    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
-        assistantBounds === null && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab &&
-        !view?.isProviderPresented() && typeof route === "string" && restorableAssistantUrl(view.contents.getURL()) === route);
+    const shape = operation === "open" ? Object.keys(input).length === 4 && token === undefined && optionId === undefined && query === undefined :
+        operation === "close" ? Object.keys(input).length === 5 && bounded(token, 256) && optionId === undefined && query === undefined :
+            operation === "select" ? Object.keys(input).length === 6 && bounded(token, 256) && bounded(optionId, 256) && query === undefined :
+                operation === "query" ? kind === "history" && Object.keys(input).length === 6 && bounded(token, 256) && optionId === undefined && typeof query === "string" && query.length <= 160 && !/[\u0000-\u001f\u007f]/u.test(query) : false;
+    const sameOwner = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
+        assistantBounds === null && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab && !view?.isProviderPresented());
+    const compatible = () => sameOwner() && typeof route === "string" && restorableAssistantUrl(view.contents.getURL()) === route;
     if (!shape || input.tabId !== id || !tab || tab.worker || !view || tab.actionUncertain ||
         typeof route !== "string" || restorableAssistantUrl(route) !== route ||
         (kind !== "model" && kind !== "effort" && kind !== "files" && kind !== "history" && kind !== "account") ||
-        (operation !== "open" && operation !== "select" && operation !== "close") || !compatible() || assistantHumanActionId !== null)
+        (operation !== "open" && operation !== "select" && operation !== "close" && operation !== "query") || kind === "history" && operation === "select" && tab.nativeDraftPresent || !compatible() || assistantHumanActionId !== null)
         return refuse("selection_changed");
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
             if (!compatible())
                 return refuse("selection_changed");
-            return view.assistantProvider.nativeMenu(kind, route, operation, typeof token === "string" ? token : undefined, typeof optionId === "string" ? optionId : undefined, compatible)
+            if (kind === "account") {
+                if (operation === "query")
+                    return refuse("account-settings-unavailable");
+                const settings = operation === "open" ? await openAccountSettingsView(id, view) : accountSettingsView;
+                if (!settings || settings.tabId !== id || !compatible() || accountSettingsView !== settings)
+                    return refuse("account-settings-unavailable");
+                const current = () => compatible() && accountSettingsView === settings && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL());
+                const receipt = await settings.adapter.act(operation, typeof token === "string" ? token : undefined, typeof optionId === "string" ? optionId : undefined, current)
+                    .catch(() => ({ outcome: "uncertain", reason: "account-settings-unavailable" }));
+                if ((operation === "close" || receipt.outcome !== "confirmed") && accountSettingsView === settings)
+                    closeAccountSettingsView();
+                return receipt;
+            }
+            if (operation === "open")
+                closeAccountSettingsView();
+            return view.assistantProvider.nativeMenu(kind, route, operation, typeof token === "string" ? token : undefined, typeof optionId === "string" ? optionId : undefined, sameOwner, typeof query === "string" ? query : undefined)
                 .catch(() => ({ outcome: "uncertain", reason: "provider_unavailable" }));
         }, refuse("composer_busy"));
     }
