@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 // The renderer can choose only an opaque item from a previously observed
 // settings menu. There is no CSS/URL/text input or generalized DOM action IPC.
-// Account, consent, billing, auth, security and privacy controls are not
-// activated by this adapter. It is a bounded settings presentation, not an API.
+// Generic selections cannot change account, consent, billing, auth,
+// security or privacy. One explicit human-confirmed model improvement
+// preference has its own narrow operation below, not an agent API.
 function pageSettings(input) {
     const refuse = (reason = "page-unrecognized") => ({ status: "refused", reason });
     const waiting = (reason = "page-hydrating") => ({ status: "waiting", reason });
@@ -434,6 +435,25 @@ function pageSettings(input) {
         const selected = status === "true" || status === null && Boolean(currentValue) && equal(name, currentValue);
         return { role, check, status, selected };
     };
+    // Only this exact provider-visible data-control setting has a separate
+    // human confirmation flow. The generic menu cannot mutate this row.
+    const privacyEvidence = () => {
+        if (category !== "Data controls" || popup || route !== "https://chatgpt.com/settings/data-controls" || canonicalSettingsAction(location.href) !== route ||
+            Date.now() >= input.expiresAt || !region || !region.isConnected || !heading.isConnected || !region.contains(heading) || !visible(heading) || display(heading) !== "Data controls" || livePopups().length)
+            return null;
+        const liveHeadings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => categoryIndex(display(n)) >= 0);
+        if (liveHeadings.length !== 1 || liveHeadings[0] !== heading)
+            return null;
+        const controls = controlsIn(region)?.outer ?? [];
+        const named = controls.filter(n => fieldLabel(n, region) === "Improve the model for everyone");
+        if (named.length !== 1)
+            return null;
+        const node = named[0];
+        if (!node.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]') || !visible(node) || disabled(node) || !localAction(node) || node.getAttribute("aria-busy") === "true" || node.getAttribute("aria-haspopup") && node.getAttribute("aria-haspopup") !== "false" || node.hasAttribute("aria-expanded"))
+            return null;
+        const value = controlValue(node, "Improve the model for everyone");
+        return value === "true" || value === "false" ? { node, value: value === "true" } : null;
+    };
     const rows = [];
     let title = "Settings", partial = false, popupPage = null, popupDiagnostic = popupOwnerDiagnostic;
     const appendCategories = () => {
@@ -586,6 +606,13 @@ function pageSettings(input) {
                             partial = true;
                             continue;
                         }
+                        if (category === "Data controls" && name === "Improve the model for everyone") {
+                            const proof = privacyEvidence();
+                            if (proof?.node === node) {
+                                rows.push({ node, action: "privacy-prepare", item: { id: "model-improvement", label: name, selected: proof.value, kind: "choice", control: "privacy-switch" } });
+                                continue;
+                            }
+                        }
                         if (!mutableLabel(category, name))
                             partial = true;
                         rows.push({ node, action: "toggle", value: value === "true" ? "false" : "true", item: { id: `control:${rows.length}`, label: name, selected: value === "true", disabled: disabled(node) || !mutableLabel(category, name), kind: "choice", control: "switch" } });
@@ -713,6 +740,47 @@ function pageSettings(input) {
         save.click();
         return { status: "text-dispatched" };
     }
+    if (input.operation === "privacy-prepare" || input.operation === "privacy-confirm" || input.operation === "privacy-cancel" || input.operation === "privacy-verify") {
+        if (category !== "Data controls" || popup || !input.privacy)
+            return refuse("privacy-unverified");
+        const grant = state.privacy;
+        if (input.operation === "privacy-cancel") {
+            if (grant?.token !== input.privacy)
+                return refuse("privacy-stale");
+            delete state.privacy;
+            return { status: "privacy-confirmed" };
+        }
+        const proof = privacyEvidence();
+        if (!proof)
+            return refuse("privacy-unverified");
+        if (input.operation === "privacy-prepare") {
+            const prior = state.last;
+            const row = prior?.rows.find(r => r.item.id === input.id);
+            if (input.id !== "model-improvement" || !prior || prior.fingerprint !== input.fingerprint || fingerprint !== input.fingerprint || row?.node !== proof.node || row.action !== "privacy-prepare" || row.item.selected !== proof.value)
+                return refuse("privacy-stale");
+            delete state.last;
+            state.privacy = { token: input.privacy, node: proof.node, heading, route, document: state.document, from: proof.value, to: !proof.value, expires: Date.now() + 60_000, dispatched: false };
+            const lease = input.privacy;
+            setTimeout(() => { if (state.privacy?.token === lease)
+                delete state.privacy; }, 60_000);
+            return { status: "privacy-prepared", from: proof.value, to: !proof.value };
+        }
+        if (!grant || grant.token !== input.privacy || grant.route !== route || grant.document !== state.document || Date.now() >= grant.expires)
+            return refuse("privacy-stale");
+        if (input.operation === "privacy-verify") {
+            return grant.dispatched && proof.value === grant.to ? { status: "privacy-confirmed" } : waiting("privacy-value-unconfirmed");
+        }
+        if (grant.dispatched || grant.node !== proof.node || grant.heading !== heading || proof.value !== grant.from)
+            return refuse("privacy-stale");
+        // Consume prior confirmation before the sole dispatch. Provider-owned
+        // confirmation dialogs, if any, are not handled or approved here.
+        grant.dispatched = true;
+        const final = privacyEvidence();
+        if (!final || final.node !== proof.node || final.value !== grant.from)
+            return refuse("privacy-stale");
+        final.node.click();
+        return { status: "privacy-dispatched" };
+    }
     const prior = state.last;
     if (!prior || prior.fingerprint !== input.fingerprint || prior.mode !== input.mode || prior.route !== route || prior.category !== category)
         return refuse("menu-evidence-changed");
@@ -833,16 +901,17 @@ export function createAssistantAccountSettings(contents) {
     const owner = randomUUID();
     let disposed = false, busy = false;
     let textEditor = null;
+    let privacyGrant = null;
     let current = null;
     const refuse = (reason) => ({ outcome: "refused", reason });
     const uncertain = (reason) => ({ outcome: "uncertain", reason });
     const alive = () => !disposed && !contents.isDestroyed();
     async function act(operation, token, id, stillSelected) {
-        if (!alive() || !stillSelected() || busy || textEditor)
+        if (!alive() || !stillSelected() || busy || textEditor || privacyGrant)
             return refuse("settings-unavailable");
         if (operation !== "open" && (!current || current.token !== token))
             return refuse("settings-stale");
-        if (operation === "select" && (!id || !current?.view.items.some(item => item.id === id && !item.disabled && item.control !== "text")))
+        if (operation === "select" && (!id || !current?.view.items.some(item => item.id === id && !item.disabled && item.control !== "text" && item.control !== "privacy-switch")))
             return refuse("settings-choice");
         if (operation === "open" && (token !== undefined || id !== undefined) || operation === "close" && id !== undefined)
             return refuse("settings-request");
@@ -1065,7 +1134,7 @@ export function createAssistantAccountSettings(contents) {
         }
     }
     async function actText(operation, token, id, value, stillSelected) {
-        if (!alive() || !stillSelected() || busy)
+        if (!alive() || !stillSelected() || busy || privacyGrant)
             return refuse("settings-unavailable");
         if (operation === "open") {
             if (textEditor || !current || current.token !== token || id !== "custom-instructions" || value !== undefined || !current.view.items.some(item => item.id === id && !item.disabled && item.control === "text"))
@@ -1149,5 +1218,95 @@ export function createAssistantAccountSettings(contents) {
             busy = false;
         }
     }
-    return { act, actText, dispose() { disposed = true; current = null; textEditor = null; } };
+    async function actPrivacy(operation, token, id, stillSelected) {
+        if (!alive() || !stillSelected() || busy || textEditor)
+            return refuse("settings-unavailable");
+        if (privacyGrant && Date.now() >= privacyGrant.expires)
+            privacyGrant = null;
+        if (operation === "prepare") {
+            if (privacyGrant || !current || current.token !== token || id !== "model-improvement" || !current.view.items.some(item => item.id === id && !item.disabled && item.control === "privacy-switch"))
+                return refuse("privacy-stale");
+        }
+        else if (!privacyGrant || privacyGrant.token !== token || id !== undefined)
+            return refuse("privacy-stale");
+        const prior = current, grant = privacyGrant;
+        current = null;
+        privacyGrant = null;
+        busy = true;
+        const deadline = Date.now() + 5000, route = prior?.view.route ?? grant?.route, document = prior?.view.document ?? grant?.document;
+        const compatible = () => Boolean(route && document && alive() && stillSelected() && Date.now() < deadline && canonicalSettingsRoute(contents.getURL()) === route && !contents.isLoadingMainFrame());
+        async function call(request) {
+            if (!compatible())
+                return null;
+            const expiresAt = Math.min(deadline, Date.now() + 1000);
+            let timer;
+            try {
+                const script = `(${pageSettings.toString()})(${JSON.stringify({ ...request, owner, nonce: randomUUID(), route, document, mode: "section", expiresAt })})`;
+                const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004, [{ code: script }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
+                return compatible() && result && typeof result.status === "string" ? result : null;
+            }
+            catch {
+                return null;
+            }
+            finally {
+                if (timer)
+                    clearTimeout(timer);
+            }
+        }
+        async function menu(outcome, reason) {
+            const r = await call({ operation: "read" });
+            if (r?.status !== "ready" || r.view.category !== "Data controls" || r.view.popup)
+                return { outcome, ...(reason ? { reason } : {}) };
+            const next = randomUUID();
+            current = { token: next, view: r.view, mode: "section" };
+            return { outcome, ...(reason ? { reason } : {}), menu: { token: next, title: r.view.title, items: r.view.items, ...(r.view.partial ? { partial: true } : {}) } };
+        }
+        try {
+            if (operation === "prepare" && prior) {
+                const next = randomUUID(), r = await call({ operation: "privacy-prepare", privacy: next, id: id, fingerprint: prior.view.fingerprint });
+                if (r?.status !== "privacy-prepared" || typeof r.from !== "boolean" || r.to !== !r.from)
+                    return menu("refused", "privacy-unverified");
+                privacyGrant = { token: next, route: prior.view.route, document: prior.view.document, from: r.from, to: r.to, expires: Date.now() + 60_000 };
+                setTimeout(() => { if (privacyGrant?.token === next)
+                    privacyGrant = null; }, 60_000);
+                return { outcome: "confirmed", confirmation: { token: next, label: "Improve the model for everyone", from: r.from, to: r.to } };
+            }
+            if (!grant)
+                return refuse("privacy-stale");
+            if (operation === "cancel") {
+                await call({ operation: "privacy-cancel", privacy: grant.token });
+                return menu("confirmed");
+            }
+            const r = await call({ operation: "privacy-confirm", privacy: grant.token });
+            if (r?.status !== "privacy-dispatched") {
+                await call({ operation: "privacy-cancel", privacy: grant.token });
+                return menu(r?.status === "refused" ? "refused" : "uncertain", "privacy-confirm-unverified");
+            }
+            let stable = 0, observations = 0;
+            while (compatible()) {
+                const checked = await call({ operation: "privacy-verify", privacy: grant.token });
+                if (checked?.status === "refused" && checked.reason.startsWith("unowned-popup"))
+                    return menu("uncertain", "privacy-provider-confirmation-unverified");
+                if (checked?.status === "privacy-confirmed") {
+                    if (!stable)
+                        stable = Date.now();
+                    observations++;
+                    if (observations >= 3 && Date.now() - stable >= 500) {
+                        await call({ operation: "privacy-cancel", privacy: grant.token });
+                        return menu("confirmed");
+                    }
+                }
+                else {
+                    stable = 0;
+                    observations = 0;
+                }
+                await sleep(120);
+            }
+            return uncertain("privacy-value-unconfirmed");
+        }
+        finally {
+            busy = false;
+        }
+    }
+    return { act, actText, actPrivacy, dispose() { disposed = true; current = null; textEditor = null; privacyGrant = null; } };
 }
