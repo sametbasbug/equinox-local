@@ -81,6 +81,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
         assistantPresentationAct: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-act", value),
         assistantNativeMenu: (value) => ipcRenderer.invoke("equinox-shell:assistant-native-menu", value),
         assistantAccountText: (value) => ipcRenderer.invoke("equinox-shell:assistant-account-text", value),
+        assistantAccountPrivacy: (value) => ipcRenderer.invoke("equinox-shell:assistant-account-privacy", value),
         assistantSignIn: (value) => ipcRenderer.invoke("equinox-shell:assistant-sign-in", value),
         assistantDraftPresence: (value) => ipcRenderer.invoke("equinox-shell:assistant-draft-presence", value),
         assistantPresentationReconcile: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-reconcile", value),

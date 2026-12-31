@@ -1599,6 +1599,20 @@
         <p id="assistant-native-history-empty" class="assistant-native-menu-status" role="status" hidden>No matching chats.</p>
         <p id="assistant-native-account-empty" class="assistant-native-account-empty" hidden>Choose a category to view its settings.</p>
         <p id="assistant-native-account-partial" class="assistant-native-account-empty" role="status" hidden>Some settings in this section are not available in Assistant yet.</p>
+        <section id="assistant-native-account-privacy-confirmation" class="assistant-native-account-privacy-confirmation" aria-labelledby="assistant-native-account-category-title" hidden>
+          <p class="assistant-native-privacy-label">Improve the model for everyone</p>
+          <div class="assistant-native-privacy-change">
+            <div><span>Current value</span><strong id="assistant-native-account-privacy-from"></strong></div>
+            <span aria-hidden="true">→</span>
+            <div><span>New value</span><strong id="assistant-native-account-privacy-to"></strong></div>
+          </div>
+          <p id="assistant-native-account-privacy-consequence"></p>
+          <p class="assistant-native-privacy-scope">This changes your connected ChatGPT account, not just this app.</p>
+          <div class="assistant-native-account-text-actions">
+            <button id="assistant-native-account-privacy-cancel" class="button secondary" type="button">Cancel</button>
+            <button id="assistant-native-account-privacy-confirm" class="button primary" type="button">Confirm</button>
+          </div>
+        </section>
         <section id="assistant-native-account-text-editor" class="assistant-native-account-text-editor" aria-labelledby="assistant-native-account-category-title" hidden>
           <p>Tell ChatGPT what it should keep in mind when responding. Changes apply to your connected account.</p>
           <label class="field" for="assistant-native-account-text-value"><span>Custom Instructions</span>

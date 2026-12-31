@@ -80,14 +80,19 @@ let assistantHumanActionId:string|null=null;
 // the existing isolated session. Never replace the conversation document.
 type AccountTextEditor={token:string;label:"Custom Instructions";value:string;maxLength:number};
 type AccountTextReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;editor?:AccountTextEditor;menu?:NonNullable<AssistantNativeMenuReceipt["menu"]>};
-type AccountTextAdapter=ReturnType<typeof createAssistantAccountSettings>&{actText?:(operation:"open"|"save"|"cancel",token:string,id:string|undefined,text:string|undefined,stillSelected:()=>boolean)=>Promise<AccountTextReceipt>};
-type AccountSettingsView={tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number}};
+type AccountPrivacyConfirmation={token:string;label:"Improve the model for everyone";from:boolean;to:boolean};
+type AccountPrivacyReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;confirmation?:AccountPrivacyConfirmation;menu?:NonNullable<AssistantNativeMenuReceipt["menu"]>};
+type AccountTextAdapter=ReturnType<typeof createAssistantAccountSettings>&{actText?:(operation:"open"|"save"|"cancel",token:string,id:string|undefined,text:string|undefined,stillSelected:()=>boolean)=>Promise<AccountTextReceipt>;actPrivacy?:(operation:"prepare"|"confirm"|"cancel",token:string,id:string|undefined,stillSelected:()=>boolean)=>Promise<AccountPrivacyReceipt>};
+type AccountSettingsView={tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation};
 let accountSettingsView:AccountSettingsView|null=null;
-function accountTextTarget(settings:AccountSettingsView,receipt:AssistantNativeMenuReceipt){
-  delete settings.textTarget;
+function accountSettingTargets(settings:AccountSettingsView,receipt:AssistantNativeMenuReceipt){
+  delete settings.textTarget;delete settings.privacyTarget;
   if(receipt.outcome!=="confirmed"||!receipt.menu)return;
   const rows=receipt.menu.items.filter(item=>item.id==="custom-instructions"&&item.label==="Custom Instructions"&&item.kind==="dialog"&&item.control==="text"&&!item.disabled);
   if(rows.length===1)settings.textTarget={token:receipt.menu.token,id:rows[0]!.id};
+  const privacy=receipt.menu.items.filter(item=>item.id==="model-improvement"&&item.label==="Improve the model for everyone"&&
+    item.kind==="choice"&&(item as {control?:string}).control==="privacy-switch"&&typeof item.selected==="boolean"&&!item.disabled);
+  if(privacy.length===1)settings.privacyTarget={token:receipt.menu.token,from:privacy[0]!.selected!};
 }
 function accountSettingsRoute(value:string){
   try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80})?\/?$/u.test(u.pathname);}catch{return false;}
@@ -1178,7 +1183,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async(event,value:unk
     assistantBounds===null&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&!view?.isProviderPresented());
   if(Object.keys(input).length!==2||typeof input.tabId!=="string"||input.tabId!==id||!view||!tab||tab.worker||!action||!compatible())return refuse("selection_changed");
   if(tab.actionUncertain)return refuse("action_uncertain");
-  if(accountSettingsView?.textEditor)return refuse("account-text-editor-active");
+  if(accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation)return refuse("account-setting-confirmation-active");
   if(action.kind==="open"&&(tab.nativeDraftPresent||tab.providerDraftPresent))return refuse("native_draft");
   if(assistantHumanActionId)return refuse("composer_busy");
   // Shared with continuation/Brain insertions but independent of all other tabs.
@@ -1233,9 +1238,9 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
   assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return refuse("selection_changed");
-    if(accountSettingsView?.textEditor&&!(kind==="account"&&operation==="recover"))return refuse("account-text-editor-active");
+    if((accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation)&&!(kind==="account"&&operation==="recover"))return refuse("account-setting-confirmation-active");
     if(kind==="account"){
-      if(operation==="query"||operation==="select"&&optionId==="custom-instructions")return refuse("account-settings-unavailable");
+      if(operation==="query"||operation==="select"&&(optionId==="custom-instructions"||optionId==="model-improvement"))return refuse("account-settings-unavailable");
       if(operation==="recover"){if(accountSettingsView?.tabId===id&&accountSettingsView.route===route)closeAccountSettingsView();return {outcome:"confirmed"} as AssistantNativeMenuReceipt;}
       const settings=operation==="open"?await openAccountSettingsView(id!,view,route):accountSettingsView;
       if(!settings||settings.tabId!==id||settings.route!==route||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
@@ -1243,7 +1248,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
       const receipt=await settings.adapter.act(operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,current)
         .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"account-settings-unavailable"}));
       if((operation==="close"||receipt.outcome!=="confirmed"&&!receipt.menu)&&accountSettingsView===settings)closeAccountSettingsView();
-      else if(accountSettingsView===settings)accountTextTarget(settings,receipt);
+      else if(accountSettingsView===settings)accountSettingTargets(settings,receipt);
       return receipt;
     }
     if(operation==="open")closeAccountSettingsView();
@@ -1269,14 +1274,14 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
     tab&&!tab.worker&&!tab.actionUncertain&&view&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&
     restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route&&settings&&accountSettingsView===settings&&
     settings.tabId===tabIdNow&&settings.route===route&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL()));
-  if(!shape||!bounded(token,256)||!settings?.adapter.actText||!view||!tabIdNow||!compatible()||assistantHumanActionId!==null)return refuse("account-text-selection-changed");
+  if(!shape||!bounded(token,256)||!settings?.adapter.actText||settings.privacyConfirmation||!view||!tabIdNow||!compatible()||assistantHumanActionId!==null)return refuse("account-text-selection-changed");
   if(operation==="open"?(!!settings.textEditor||settings.textTarget?.token!==token||settings.textTarget.id!==fieldId):
     settings.textEditor?.token!==token||operation==="save"&&(typeof text!=="string"||text.length>settings.textEditor.maxLength))
     return refuse("account-text-token-changed");
   assistantHumanActionId=tabIdNow;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return refuse("account-text-selection-changed");
-    delete settings.textTarget;delete settings.textEditor;
+    delete settings.textTarget;delete settings.privacyTarget;delete settings.textEditor;
     const result=await settings.adapter.actText!(operation as "open"|"save"|"cancel",token,typeof fieldId==="string"?fieldId:undefined,typeof text==="string"?text:undefined,compatible)
       .catch(():AccountTextReceipt=>({outcome:"uncertain",reason:"account-text-unavailable"}));
     if(!compatible()){if(accountSettingsView===settings)closeAccountSettingsView();return {outcome:"uncertain",reason:"account-text-selection-changed"} as AccountTextReceipt;}
@@ -1287,13 +1292,61 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
       return {outcome:"confirmed",editor:{token:result.editor.token,label:"Custom Instructions",value:result.editor.value,maxLength:result.editor.maxLength}};
     }
     if(result.outcome==="confirmed"&&operation!=="open"&&!result.editor){
-      if(result.menu)accountTextTarget(settings,result);else closeAccountSettingsView();
+      if(result.menu)accountSettingTargets(settings,result);else closeAccountSettingsView();
       return {outcome:"confirmed",...(result.menu?{menu:result.menu}:{})};
     }
     // Lost or unverified save/cancel never retries a provider mutation. The
     // local editor can retain its unsaved text only for user copy/close.
     closeAccountSettingsView();
     return {outcome:result.outcome==="refused"?"refused":"uncertain",reason:"account-text-unverified"};
+  },refuse("composer_busy"));}
+  finally{if(assistantHumanActionId===tabIdNow)assistantHumanActionId=null;}
+});
+// Model improvement is the only admitted privacy control. A verified menu
+// row permits preparation, not mutation. Only the local confirmation token
+// for its exact observed old/new boolean may dispatch the single consent
+// change. There is no agent command, generic menu click or renderer value.
+ipcMain.handle("equinox-shell:assistant-account-privacy",async(event,value:unknown):Promise<AccountPrivacyReceipt>=>{
+  const refuse=(reason:string):AccountPrivacyReceipt=>({outcome:"refused",reason});
+  if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value))return refuse("account-privacy-unavailable");
+  const input=value as Record<string,unknown>,{tabId,route,operation,token,id:fieldId}=input;
+  const tabIdNow=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=tabIdNow?assistantTabs.get(tabIdNow):null,settings=accountSettingsView;
+  const bounded=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&v.length<=256&&!/[\u0000-\u001f\u007f]/u.test(v);
+  const shape=operation==="prepare"?Object.keys(input).length===5&&fieldId==="model-improvement":
+    operation==="confirm"||operation==="cancel"?Object.keys(input).length===4&&fieldId===undefined:false;
+  const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
+    tabIdNow&&tabId===tabIdNow&&selectedAssistantTab===tabIdNow&&epoch===assistantSelectionEpoch&&embeddedChat===view&&assistantTabs.get(tabIdNow)===tab&&
+    tab&&!tab.worker&&!tab.actionUncertain&&view&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&
+    restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route&&settings&&accountSettingsView===settings&&
+    settings.tabId===tabIdNow&&settings.route===route&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL()));
+  if(!shape||!bounded(token)||!settings?.adapter.actPrivacy||settings.textEditor||!view||!tabIdNow||!compatible()||assistantHumanActionId!==null)return refuse("account-privacy-selection-changed");
+  const target=settings.privacyTarget,confirmation=settings.privacyConfirmation;
+  if(operation==="prepare"?!!confirmation||target?.token!==token:confirmation?.token!==token)return refuse("account-privacy-token-changed");
+  assistantHumanActionId=tabIdNow;
+  try{return await view.workerContinuity.withProviderMutation(async()=>{
+    if(!compatible())return refuse("account-privacy-selection-changed");
+    delete settings.textTarget;delete settings.privacyTarget;delete settings.privacyConfirmation;
+    const result=await settings.adapter.actPrivacy!(operation as "prepare"|"confirm"|"cancel",token,typeof fieldId==="string"?fieldId:undefined,compatible)
+      .catch(():AccountPrivacyReceipt=>({outcome:"uncertain",reason:"account-privacy-unavailable"}));
+    if(!compatible()){if(accountSettingsView===settings)closeAccountSettingsView();return {outcome:"uncertain",reason:"account-privacy-selection-changed"} as AccountPrivacyReceipt;}
+    if(result.outcome==="confirmed"&&operation==="prepare"&&target&&result.confirmation&&bounded(result.confirmation.token)&&result.confirmation.token!==token&&
+      result.confirmation.label==="Improve the model for everyone"&&result.confirmation.from===target.from&&result.confirmation.to===!target.from){
+      const next:AccountPrivacyConfirmation={token:result.confirmation.token,label:"Improve the model for everyone",from:target.from,to:!target.from};
+      settings.privacyConfirmation=next;return {outcome:"confirmed",confirmation:next};
+    }
+    if(result.outcome==="confirmed"&&operation!=="prepare"&&!result.confirmation){
+      const rows=result.menu?.items.filter(item=>item.id==="model-improvement"&&item.label==="Improve the model for everyone"&&item.kind==="choice"&&
+        (item as {control?:string}).control==="privacy-switch"&&typeof item.selected==="boolean"&&!item.disabled);
+      const postcondition=operation==="cancel"||confirmation&&result.menu&&result.menu.token!==token&&rows?.length===1&&rows[0]!.selected===confirmation.to;
+      if(postcondition){
+        if(result.menu)accountSettingTargets(settings,result);else closeAccountSettingsView();
+        return {outcome:"confirmed",...(result.menu?{menu:result.menu}:{})};
+      }
+    }
+    // Discard this exact hidden settings owner after an uncertain dispatch.
+    // Neither preparation nor confirmation will ever be replayed here.
+    closeAccountSettingsView();
+    return {outcome:result.outcome==="refused"?"refused":"uncertain",reason:"account-privacy-unverified"};
   },refuse("composer_busy"));}
   finally{if(assistantHumanActionId===tabIdNow)assistantHumanActionId=null;}
 });
