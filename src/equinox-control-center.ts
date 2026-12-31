@@ -278,7 +278,7 @@ const DYNAMIC_TEXT_IDS = new Set([
   "draft-dialog-copy", "draft-dialog-save", "task-draft-note", "chat-provider-status",
   "assistant-native-title", "assistant-native-status", "assistant-native-history-note", "assistant-native-welcome",
   "assistant-native-empty-note", "assistant-native-notice", "assistant-native-home-avatar", "assistant-native-home-name",
-  "assistant-native-agent-name", "assistant-native-header-avatar", "assistant-native-account-name","assistant-native-account-avatar","assistant-native-account-caption",
+  "assistant-native-account-name","assistant-native-account-avatar","assistant-native-account-caption",
   "assistant-native-progress-label", "assistant-native-model-label","assistant-native-effort-label","assistant-provider-note", "assistant-provider-reconcile-note",
   "agent-control-badge", "agent-control-copy", "active-terminal-count", "active-process-count", "active-work-count",
   "turn-budget-badge", "turn-budget-copy", "turn-budget-elapsed", "turn-budget-remaining", "turn-budget-stage", "turn-budget-fallback-reset", "auto-continue-max-hops", "save-turn-budget-button",
@@ -681,7 +681,7 @@ function resizeAssistantInput(){
   const input=$("assistant-native-input") as unknown as HTMLTextAreaElement;
   if(!input)return;
   input.style.height="auto";
-  input.style.height=Math.min(180,Math.max(48,input.scrollHeight))+"px";
+  input.style.height=Math.min(180,Math.max(40,input.scrollHeight))+"px";
 }
 function assistantPresentationEligible(){
   return !assistantPresentationDisposed&&state.activeSection==="chat"&&!state.setupMode&&
@@ -727,8 +727,8 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const wanted=new Set<string>();let position=0,lastGroup:string|undefined;
   const ready=assistantReadySnapshot(assistantPresentationSnapshot?.snapshot);
   for(const item of conversations){
-    const group=typeof item.group==="string"?item.group.trim():"";
-    if(group&&group!==lastGroup){
+    const group=(typeof item.group==="string"?item.group.trim():"")||localizeUiText("Recent chats");
+    if(group!==lastGroup){
       const key="group:"+item.id;
       const heading=old.get(key)??document.createElement("p");
       heading.dataset.listKey=key;heading.className="assistant-native-conversation-group";
@@ -741,7 +741,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
     let button=old.get(key) as HTMLButtonElement|undefined;
     if(!button){
       button=document.createElement("button");button.type="button";button.className="assistant-native-conversation";button.dataset.listKey=key;button.dataset.conversationId=item.id;
-      button.append(assistantIcon("M20 11a8 8 0 0 1-8 8H5l1.5-4A8 8 0 1 1 20 11Z"),document.createElement("span"));
+      button.append(document.createElement("span"));
       button.addEventListener("click",()=>void actAssistantPresentation("open",item.id));
     }
     const label=button.querySelector("span")!;
@@ -961,7 +961,11 @@ function renderAssistantMessages(snapshot:AssistantProviderSnapshot|undefined){
   for(const [key,node] of old)if(!key||!want.has(key)){node.remove();changed=true;}
   $("assistant-native-empty").hidden=messages.length>0;
   const home=messages.length===0;
-  $("assistant-native-layout").querySelector(".assistant-native-main")?.classList.toggle("is-home",home);
+  const main=$("assistant-native-layout").querySelector(".assistant-native-main");
+  if(main&&main.classList.contains("is-home")!==home){
+    main.classList.toggle("is-home",home);
+    resizeAssistantInput();
+  }
   const portrait=$("assistant-native-home-avatar");
   portrait.hidden=assistantHomeComposition==="type";
   applyAssistantAvatar(portrait,assistantAgentIdentity,"E");
@@ -972,10 +976,6 @@ function renderAssistantMessages(snapshot:AssistantProviderSnapshot|undefined){
   $("assistant-native-empty-note").hidden=displayReady;
   setText("assistant-native-empty-note",unavailable?"ChatGPT could not be opened. Try reconnecting.":"Connecting to your ChatGPT session.");
   $("assistant-native-retry").hidden=!unavailable;
-  $("assistant-native-home-actions").hidden=!home||!displayReady;
-  $("assistant-native-home-context").hidden=$("assistant-draft-toggle").hidden;
-  $("assistant-native-home-context").disabled=!!assistantNativeAction;
-  $("assistant-native-home-attach").disabled=!!assistantNativeAction;
   if(changed&&nearBottom&&!assistantProviderOpen)feed.scrollTop=feed.scrollHeight;
   updateAssistantLatest();
 }
@@ -1012,11 +1012,11 @@ function renderAssistantPresentation(){
   $("assistant-native-layout").hidden=assistantProviderOpen;
   $("assistant-provider-panel").hidden=!assistantProviderOpen;
   $("assistant-native-title").textContent=display?.title||snapshot?.title||localizeUiText("New chat");
-  $("assistant-native-agent-name").textContent=assistantAgentIdentity.name;
-  applyAssistantAvatar($("assistant-native-header-avatar"),assistantAgentIdentity,"E");
   const progress=assistantNativeAction?(assistantNativeAction.kind==="send"?"Sending message…":assistantNativeAction.kind==="stop"?"Stopping response…":"Opening conversation…"):
     snapshot?.working?"Agent is responding…":assistantAwaitingRefresh;
   const stateLabel=ready||progress?"":chatLoadState==="failed"||chatLoadState==="offline"?"ChatGPT connection unavailable":"Connecting to ChatGPT…";
+  updateAssistantSidebarToggle();
+  $("assistant-native-status").title=localizeUiText(stateLabel);
   $("assistant-native-status").hidden=!stateLabel;
   if($("assistant-native-status").textContent!==localizeUiText(stateLabel))setText("assistant-native-status",stateLabel);
   renderAssistantSidebar(display);
@@ -1171,7 +1171,7 @@ function observeAssistantTabSelection(value:AssistantTabSnapshot){
   assistantProviderReason="";assistantNativeNotice="";assistantProviderDraftKey=null;
   $("assistant-native-search").value="";
   $("assistant-native-layout").classList.remove("is-sidebar-open");
-  $("assistant-native-sidebar-toggle").setAttribute("aria-expanded","false");
+  updateAssistantSidebarToggle();
   invalidateAssistantPresentation();
   syncEmbeddedChatLayout();
 }
@@ -1306,6 +1306,7 @@ async function actAssistantPresentation(kind:AssistantProviderAction["kind"],id?
       if(assistantSelectedTab===value.tabId){assistantProviderOpen=true;assistantProviderReason=kind==="open"?"Inspect the current conversation before continuing. Navigation will not be repeated.":"Check the genuine conversation before continuing.";}
     }
     if(outcome==="refused"&&assistantSelectedTab===value.tabId)assistantNativeNotice="The action was not submitted. Review your conversation and try again.";
+    if(kind==="open"&&assistantSelectedTab===value.tabId&&outcome!=="uncertain")closeCompactAssistantSidebar();
     assistantNativeAction=null;
     const retain=assistantSelectedTab===value.tabId&&kind!=="open"&&assistantDisplaySnapshot?.snapshot.route===snapshot!.route;
     if(retain&&outcome==="confirmed")assistantAwaitingRefresh=kind==="send"?"Confirming conversation…":"Refreshing conversation…";
@@ -1368,12 +1369,33 @@ function discardAssistantDraftInProvider(){
   syncAssistantDraftPresence(tabId);
   renderAssistantPresentation();
 }
+function assistantCompactSidebar(){
+  return $("assistant-presentation").clientWidth<=760;
+}
+function updateAssistantSidebarToggle(){
+  const toggle=$("assistant-native-sidebar-toggle"),layout=$("assistant-native-layout");
+  const visible=assistantCompactSidebar()?layout.classList.contains("is-sidebar-open"):!layout.classList.contains("is-sidebar-collapsed");
+  const caption=localizeUiText(visible?"Hide conversations":"Show conversations");
+  toggle.setAttribute("aria-expanded",String(visible));
+  toggle.setAttribute("aria-label",caption);toggle.title=caption;
+}
+function closeCompactAssistantSidebar(){
+  const layout=$("assistant-native-layout");
+  if(layout.classList.contains("is-sidebar-open")){
+    layout.classList.remove("is-sidebar-open");
+    updateAssistantSidebarToggle();
+    if(assistantCompactSidebar())$("assistant-native-sidebar-toggle").focus();
+  }
+}
 function bindAssistantPresentation(){
   const input=$("assistant-native-input") as unknown as HTMLTextAreaElement;
   const toggle=$("assistant-native-sidebar-toggle"),layout=$("assistant-native-layout");
   toggle.addEventListener("click",()=>{
-    const open=layout.classList.toggle("is-sidebar-open");toggle.setAttribute("aria-expanded",String(open));
-    if(open)$("assistant-native-search").focus();
+    if(assistantCompactSidebar()){
+      const open=layout.classList.toggle("is-sidebar-open");
+      if(open)$("assistant-native-search").focus();
+    }else layout.classList.toggle("is-sidebar-collapsed");
+    updateAssistantSidebarToggle();
   });
   input.addEventListener("input",()=>{
     assistantNativeNotice="";saveAssistantDraft();resizeAssistantInput();
@@ -1399,9 +1421,9 @@ function bindAssistantPresentation(){
   $("assistant-native-attachments").addEventListener("click",()=>openAssistantProvider("Use ChatGPT’s attachments, apps, and tools here.","files"));
   $("assistant-native-model").addEventListener("click",()=>openAssistantProvider("Choose the available model and thinking options in ChatGPT.","model"));
   $("assistant-native-effort").addEventListener("click",()=>openAssistantProvider("Choose the available thinking options in ChatGPT.","effort"));
-  $("assistant-native-home-context").addEventListener("click",()=>$("assistant-draft-toggle").click());
-  $("assistant-native-home-attach").addEventListener("click",()=>$("assistant-native-attachments").click());
   const feed=$("assistant-native-feed"),form=$("assistant-native-form");
+  const sidebarObserver=new ResizeObserver(updateAssistantSidebarToggle);
+  sidebarObserver.observe($("assistant-presentation"));
   feed.addEventListener("scroll",updateAssistantLatest,{passive:true});
   $("assistant-native-latest").addEventListener("click",()=>{feed.scrollTop=feed.scrollHeight;input.focus();});
   const composeObserver=new ResizeObserver(()=>{
@@ -1409,7 +1431,7 @@ function bindAssistantPresentation(){
     updateAssistantLatest();
   });
   composeObserver.observe(form);
-  window.addEventListener("pagehide",()=>composeObserver.disconnect(),{once:true});
+  window.addEventListener("pagehide",()=>{composeObserver.disconnect();sidebarObserver.disconnect();},{once:true});
   $("assistant-native-saved-drafts").addEventListener("click",()=>openAssistantProvider("Manage saved Assistant drafts here."));
   $("assistant-provider-draft-select").addEventListener("change",()=>{
     const key=$("assistant-provider-draft-select").value;
@@ -1431,7 +1453,7 @@ function bindAssistantTabs(){
   const bridge=window.equinoxShell;
   if(!bridge?.assistantTabs)return;
   const host=$("assistant-tabs"),add=document.getElementById("assistant-tab-new") as HTMLButtonElement;
-  let pending=false,disposed=false;
+  let pending=false,disposed=false,lastActiveId:string|null=null;
   function render(snapshot:AssistantTabSnapshot){
     if(disposed)return;
     if(!snapshot||!Array.isArray(snapshot.tabs))return;
@@ -1447,7 +1469,7 @@ function bindAssistantTabs(){
         const icon=document.createElementNS("http://www.w3.org/2000/svg","svg");icon.setAttribute("viewBox","0 0 24 24");icon.setAttribute("fill","none");icon.setAttribute("stroke","currentColor");icon.setAttribute("stroke-width","1.6");icon.classList.add("assistant-tab-icon");icon.setAttribute("aria-hidden","true");
         const path=document.createElementNS("http://www.w3.org/2000/svg","path");path.setAttribute("d",tab.worker?"M8 5h8v5H8zM5 10h14v8H5zM9 18v2m6-2v2M9 14h1m4 0h1":"M20 11a8 8 0 0 1-8 8H5l1.5-4A8 8 0 1 1 20 11Z");icon.append(path);
         const label=document.createElement("span");label.className="assistant-tab-label";
-        const dot=document.createElement("span");dot.className="assistant-tab-working";dot.hidden=true;
+        const dot=document.createElement("span");dot.className="assistant-tab-working";dot.hidden=true;dot.setAttribute("aria-hidden","true");
         select.append(icon,label,dot);
         const close=document.createElement("button");close.type="button";close.className="assistant-tab-close";close.textContent="×";
         select.addEventListener("click",()=>void action("select",tab.id));
@@ -1459,7 +1481,18 @@ function bindAssistantTabs(){
       const select=row.querySelector("button")!,label=row.querySelector(".assistant-tab-label")!,dot=row.querySelector(".assistant-tab-working") as HTMLElement,close=row.querySelector(".assistant-tab-close") as HTMLButtonElement;
       const title=tab.title==="New chat"?localizeUiText("New chat"):tab.title;
       label.textContent=title;select.title=title;select.setAttribute("aria-selected",String(selected));dot.hidden=!tab.working;dot.style.display=tab.working?"block":"none";
+      select.setAttribute("aria-label",tab.working?title+" · "+localizeUiText("Agent is responding…"):title);
       close.title=localizeUiText("Close tab");close.setAttribute("aria-label",localizeUiText("Close tab")+": "+title);
+    }
+    if(lastActiveId!==snapshot.activeId){
+      lastActiveId=snapshot.activeId;
+      const active=[...host.children].find(child=>(child as HTMLElement).dataset.tabId===snapshot.activeId);
+      if(active)requestAnimationFrame(()=>{
+        if(!active.isConnected||!active.classList.contains("is-active"))return;
+        const tab=active.getBoundingClientRect(),strip=host.getBoundingClientRect();
+        if(tab.left<strip.left)host.scrollLeft+=tab.left-strip.left;
+        else if(tab.right>strip.right)host.scrollLeft+=tab.right-strip.right;
+      });
     }
     add.disabled=snapshot.tabs.length>=24;
     add.title=localizeUiText("New tab");add.setAttribute("aria-label",add.title);
@@ -4884,6 +4917,10 @@ function closeTerminalDock(){
   $("terminal-dock-toggle").setAttribute("aria-expanded","false");syncEmbeddedChatLayout();
 }
 function toggleTerminalDock(){
+  if(window.matchMedia("(max-width:680px)").matches&&(!$("assistant-task-panel").hidden||!$("workspace-review-panel").hidden)){
+    closeAssistantTaskPanel();closeWorkspaceReview();
+    if(!$("terminal-dock").hidden)return;
+  }
   if(!$("terminal-dock").hidden){closeTerminalDock();return;}
   if($("terminal-dock-toggle").hidden)return;
   $("terminal-dock").hidden=false;$("terminal-dock-toggle").setAttribute("aria-expanded","true");renderTerminalDock();
