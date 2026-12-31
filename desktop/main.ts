@@ -1180,20 +1180,22 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
   const shape=operation==="open"?Object.keys(input).length===4&&token===undefined&&optionId===undefined&&query===undefined:
     operation==="close"?Object.keys(input).length===5&&bounded(token,256)&&optionId===undefined&&query===undefined:
     operation==="select"?Object.keys(input).length===6&&bounded(token,256)&&bounded(optionId,256)&&query===undefined:
-    operation==="query"?kind==="history"&&Object.keys(input).length===6&&bounded(token,256)&&optionId===undefined&&typeof query==="string"&&query.length<=160&&!/[\u0000-\u001f\u007f]/u.test(query):false;
+    operation==="query"?kind==="history"&&Object.keys(input).length===6&&bounded(token,256)&&optionId===undefined&&typeof query==="string"&&query.length<=160&&!/[\u0000-\u001f\u007f]/u.test(query):
+    operation==="recover"?(token===undefined?Object.keys(input).length===4:Object.keys(input).length===5&&bounded(token,256))&&optionId===undefined&&query===undefined:false;
   const sameOwner=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     assistantBounds===null&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&!view?.isProviderPresented());
   const compatible=()=>sameOwner()&&typeof route==="string"&&restorableAssistantUrl(view!.contents.getURL())===route;
   if(!shape||input.tabId!==id||!tab||tab.worker||!view||tab.actionUncertain||
     typeof route!=="string"||restorableAssistantUrl(route)!==route||
     (kind!=="model"&&kind!=="effort"&&kind!=="files"&&kind!=="history"&&kind!=="account")||
-    (operation!=="open"&&operation!=="select"&&operation!=="close"&&operation!=="query")||kind==="history"&&operation==="select"&&tab.nativeDraftPresent||!compatible()||assistantHumanActionId!==null)
+    (operation!=="open"&&operation!=="select"&&operation!=="close"&&operation!=="query"&&operation!=="recover")||kind==="history"&&operation==="select"&&tab.nativeDraftPresent||!compatible()||assistantHumanActionId!==null)
     return refuse("selection_changed");
   assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return refuse("selection_changed");
     if(kind==="account"){
       if(operation==="query")return refuse("account-settings-unavailable");
+      if(operation==="recover"){if(accountSettingsView?.tabId===id&&accountSettingsView.route===route)closeAccountSettingsView();return {outcome:"confirmed"} as AssistantNativeMenuReceipt;}
       const settings=operation==="open"?await openAccountSettingsView(id!,view,route):accountSettingsView;
       if(!settings||settings.tabId!==id||settings.route!==route||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
       const current=()=>compatible()&&accountSettingsView===settings&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL());
