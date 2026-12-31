@@ -22,7 +22,7 @@ import type { CompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
 import { openAssistantSession, restorableAssistantUrl, type SavedAssistantTab } from "./assistant-session.js";
 import { createEmbeddedChat, type EmbeddedChatLoadState } from "./embedded-chat.js";
-import type { AssistantProviderAction, AssistantProviderReceipt, AssistantProviderSnapshot, AssistantNativeMenuReceipt } from "./assistant-provider-adapter.js";
+import type { AssistantProviderAction, AssistantProviderReceipt, AssistantProviderSnapshot, AssistantNativeMenuReceipt, AssistantProjectMenuReceipt } from "./assistant-provider-adapter.js";
 import { createAssistantAttachmentHandoff } from "./assistant-attachment-handoff.js";
 import { openAssistantAttachmentStaging, assistantAttachmentStagingDiagnostic, type AssistantAttachmentStaging } from "./assistant-attachment-staging.js";
 import { createAssistantAttachmentSession, type AssistantAttachmentSession, type AssistantAttachmentReceipt, type AssistantAttachmentPresentation } from "./assistant-attachment-session.js";
@@ -65,7 +65,7 @@ let backgroundLaunch = process.argv.includes("--startup");
 let revealOnFirstLoad = !backgroundLaunch;
 let window: BrowserWindow | null = null;
 type AssistantView=ReturnType<typeof createEmbeddedChat>;
-type AssistantReadyEvidence={token:string;route:string;lastUserId:string|null;working:boolean;conversationIds:string[];historyAvailable?:boolean;projects?:Array<{id:string;title:string;expanded?:boolean}>;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean};
+type AssistantReadyEvidence={token:string;route:string;lastUserId:string|null;working:boolean;conversationIds:string[];historyAvailable?:boolean;projects?:Array<{id:string;title:string;expanded?:boolean;projectMenuOwner?:true}>;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean};
 type AssistantActionReview={token:string;kind:AssistantProviderAction["kind"];route:string;prior:AssistantReadyEvidence|null;
   outcome:AssistantProviderReceipt["outcome"];textHash?:string;targetRoute?:string};
 type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"tool-removed"|"refused"|"unresolved"};
@@ -791,7 +791,7 @@ function selectAssistantTab(id:string){
       contents.send("equinox-shell:native-turn-budget",null);
     }
   }
-  if(tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.transcriptSession)assistantBounds=null;
+  if(tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.view.assistantProvider.hasProjectMenu()||tab.transcriptSession)assistantBounds=null;
   const state=tab.view.setBounds(assistantBounds);
   if(assistantBounds)window.webContents.send("equinox-shell:embedded-chat-status",state);
   sendAssistantTabs();
@@ -815,7 +815,7 @@ function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:
     if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:native-turn-budget",remaining);
   },runtimeRole==="source",activityHistory,(nextUrl)=>{
     if(selectedAssistantTab===id){if(accountSettingsView?.tabId===id&&accountSettingsView.route!==restorableAssistantUrl(nextUrl))closeAccountSettingsView("conversation-route");cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed",{tabId:id,route:typeof nextUrl==="string"?restorableAssistantUrl(nextUrl):null});}
-  },{worker,reviewer,hasNativeDraft:()=>{const current=assistantTabs.get(id);return Boolean(current&&(current.nativeDraftPresent||current.actionUncertain||current.transcriptSession||current.attachmentSession?.hasState()||current.sidebarActions?.isOpen()));},...(saved?{initialUrl:saved.url,savedIdentity:{instanceId:saved.instanceId,tabId:saved.tabId}}:
+  },{worker,reviewer,hasNativeDraft:()=>{const current=assistantTabs.get(id);return Boolean(current&&(current.nativeDraftPresent||current.actionUncertain||current.transcriptSession||current.attachmentSession?.hasState()||current.sidebarActions?.isOpen()||current.view.assistantProvider.hasProjectMenu()));},...(saved?{initialUrl:saved.url,savedIdentity:{instanceId:saved.instanceId,tabId:saved.tabId}}:
     binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),
     onTabLocation:url=>{
       const tab=assistantTabs.get(id);
@@ -1130,7 +1130,7 @@ ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value: unknown, exp
   if (!trustedSender(event) || quitting || !window) throw new Error("Untrusted embedded chat layout.");
   if(expectedTabId!==null&&expectedTabId!==selectedAssistantTab)return;
   if (value === null) { assistantBounds=null;embeddedChat?.setBounds(null); return; }
-  if(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState()||assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen()||assistantTabs.get(selectedAssistantTab)?.transcriptSession)||assistantProjectionActive&&(expectedTabId!==selectedAssistantTab||assistantHumanActionId!==null))return;
+  if(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState()||assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen()||assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu()||assistantTabs.get(selectedAssistantTab)?.transcriptSession)||assistantProjectionActive&&(expectedTabId!==selectedAssistantTab||assistantHumanActionId!==null))return;
   if (typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid embedded chat bounds.");
   const rect = value as Record<string, unknown>;
   const keys = ["x", "y", "width", "height"];
@@ -1202,7 +1202,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
   }
   if(!readinessOnly&&!tab.actionUncertain&&!tab.transcriptSession&&!tab.attachmentSession?.hasState()&&snapshot.status==="ready"&&snapshot.token&&snapshot.route){
     tab.readyEvidence={token:snapshot.token,route:snapshot.route,lastUserId:snapshot.messages.findLast(message=>message.role==="user")?.id??null,working:snapshot.working,
-      conversationIds:snapshot.conversations.map(row=>row.id),historyAvailable:snapshot.sidebar?.pagination?.state==="available",...(snapshot.sidebar?{projects:[...snapshot.sidebar.groups.flatMap(group=>[...group.items.flatMap(item=>item.kind==="project"&&item.actionable!==false?[{id:item.id,title:item.title,...(item.expanded!==undefined?{expanded:item.expanded}:{})}]:[]),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?[{id:"group:"+group.id,title:group.label,expanded:group.expanded}]:[])]),...(snapshot.sidebar.projectPage?.tabs?.map(tab=>({id:tab.id,title:tab.label,expanded:tab.selected}))??[])]}:{}),...(snapshot.toolRemovable===true&&snapshot.toolMode?{toolMode:snapshot.toolMode,toolRemovable:true}:{})};
+      conversationIds:snapshot.conversations.map(row=>row.id),historyAvailable:snapshot.sidebar?.pagination?.state==="available",...(snapshot.sidebar?{projects:[...snapshot.sidebar.groups.flatMap(group=>[...group.items.flatMap(item=>item.kind==="project"&&item.actionable!==false?[{id:item.id,title:item.title,...(item.expanded!==undefined?{expanded:item.expanded}:{}),...(item.projectMenuOwner?{projectMenuOwner:true as const}:{})}]:[]),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?[{id:"group:"+group.id,title:group.label,expanded:group.expanded}]:[])]),...(snapshot.sidebar.projectPage?.tabs?.map(tab=>({id:tab.id,title:tab.label,expanded:tab.selected}))??[])]}:{}),...(snapshot.toolRemovable===true&&snapshot.toolMode?{toolMode:snapshot.toolMode,toolRemovable:true}:{})};
   }else if(!readinessOnly)delete tab.readyEvidence;
   return {tabId:id,snapshot:tab.actionUncertain?{...presentation,status:"provider",reason:"action_uncertain",canSend:false,canStop:false,token:null}:tab.transcriptSession?{...presentation,transcriptAction:{...tab.transcriptSession},canSend:false,canStop:false,token:null}:presentation};
 });
@@ -1229,7 +1229,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async(event,value:unk
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     assistantBounds===null&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&!view?.isProviderPresented());
   if(Object.keys(input).length!==2||typeof input.tabId!=="string"||input.tabId!==id||!view||!tab||tab.worker||!action||!compatible())return refuse("selection_changed");
-  if(tab.actionUncertain||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.transcriptSession)return refuse("action_uncertain");
+  if(tab.actionUncertain||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.view.assistantProvider.hasProjectMenu()||tab.transcriptSession)return refuse("action_uncertain");
   if(accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("account-setting-confirmation-active");
   if(action.kind==="open"&&(tab.nativeDraftPresent||tab.providerDraftPresent))return refuse("native_draft");
   if(assistantHumanActionId)return refuse("composer_busy");
@@ -1270,7 +1270,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project",async(event,value:unkno
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
-    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&assistantBounds===null&&!view.isProviderPresented());
+    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.view.assistantProvider.hasProjectMenu()&&!tab.transcriptSession&&assistantBounds===null&&!view.isProviderPresented());
   if(!compatible()||!id||!tab||!view||typeof route!=="string"||restorableAssistantUrl(route)!==route||
     restorableAssistantUrl(view.contents.getURL())!==route||typeof token!=="string"||!token||token.length>256||
     typeof projectId!=="string"||!/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent)|project-tab:(?:chats|sources))$/u.test(projectId)||projectId.startsWith("group:")&&operation==="open"||
@@ -1292,6 +1292,43 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project",async(event,value:unkno
   },refuse("composer_busy"));}
   finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });
+// Exact native three-dot project menu, separate from disclosure/open.
+ipcMain.handle("equinox-shell:assistant-project-menu",async(event,value:unknown):Promise<AssistantProjectMenuReceipt>=>{
+  const refuse=(reason:string):AssistantProjectMenuReceipt=>({outcome:"refused",reason});
+  if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value))return refuse("project-menu-unavailable");
+  const input=value as Record<string,unknown>,{tabId,route,id:projectId,operation,token,action}=input;
+  const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
+  const bounded=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&v.length<=256&&!/[\u0000-\u001f\u007f]/u.test(v);
+  const shape=operation==="open"||operation==="close"?Object.keys(input).length===5&&bounded(token)&&action===undefined:
+    operation==="act"?Object.keys(input).length===6&&bounded(token)&&action==="home":
+    operation==="recover"?Object.keys(input).length===4&&token===undefined&&action===undefined:false;
+  const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
+    id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
+    !tab.worker&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&assistantBounds===null&&!view.isProviderPresented());
+  if(!shape||!compatible()||!id||!tab||!view||typeof route!=="string"||restorableAssistantUrl(route)!==route||restorableAssistantUrl(view.contents.getURL())!==route||
+    typeof projectId!=="string"||!/^project:g-p-[a-f0-9]{32}$/u.test(projectId)||assistantHumanActionId!==null||
+    accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("project-menu-stale");
+  const before=view.assistantProvider.observeProjectMenu(),project=tab.readyEvidence?.projects?.find(row=>row.id===projectId);
+  if(operation==="open"&&(tab.actionUncertain||tab.providerDraftPresent||tab.nativeDraftPresent||tab.working||tab.readyEvidence?.route!==route||
+    tab.readyEvidence.token!==token||tab.readyEvidence.working||project?.projectMenuOwner!==true||view.assistantProvider.hasNativeMenu())||
+    operation!=="open"&&(!before||before.id!==projectId||before.route!==route)||
+    operation==="act"&&(tab.actionUncertain||tab.providerDraftPresent||tab.nativeDraftPresent))return refuse("project-menu-stale");
+  assistantHumanActionId=id;
+  try{return await view.workerContinuity.withProviderMutation(async()=>{
+    if(!compatible()||restorableAssistantUrl(view.contents.getURL())!==route)return refuse("project-menu-stale");
+    delete tab.readyEvidence;delete tab.actionReview;delete tab.terminalReview;
+    const result=await view.assistantProvider.sidebarProjectMenu(route,projectId,operation as "open"|"act"|"close"|"recover",typeof token==="string"?token:undefined,typeof action==="string"?action:undefined,compatible)
+      .catch(():AssistantProjectMenuReceipt=>({outcome:"uncertain",reason:"project-menu-unconfirmed",pending:view.assistantProvider.hasProjectMenu()}));
+    // An uncertain actual navigation may have invalidated the old menu
+    // document. Do not silently admit another action in that case.
+    if(assistantTabs.get(id)===tab&&operation==="act"&&result.outcome==="uncertain"&&!view.assistantProvider.hasProjectMenu()){
+      tab.actionUncertain=true;
+      if(before?.title)tab.sidebarProjectReview={id:projectId,title:before.title,route,operation:"open"};
+    }
+    return result;
+  },refuse("composer_busy"));}
+  finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
+});
 // Explicit local recent-history pagination. This is a bounded read-only
 // provider scroll; no query, destination or callback comes from the renderer.
 ipcMain.handle("equinox-shell:assistant-sidebar-load-more",async(event,value:unknown):Promise<AssistantProviderReceipt>=>{
@@ -1301,7 +1338,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more",async(event,value:unk
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
-    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&
+    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.view.assistantProvider.hasProjectMenu()&&!tab.transcriptSession&&
     !accountSettingsView?.textEditor&&!accountSettingsView?.privacyConfirmation&&!accountSettingsView?.shortcutEditor&&!accountSettingsView?.pluginToolConfirmation&&
     !view.assistantProvider.hasNativeMenu()&&assistantBounds===null&&!view.isProviderPresented()&&
     typeof route==="string"&&restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route);
@@ -1338,7 +1375,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
   const sameOwner=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     assistantBounds===null&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&!view?.isProviderPresented());
   const compatible=()=>sameOwner()&&typeof route==="string"&&restorableAssistantUrl(view!.contents.getURL())===route;
-  if(!shape||input.tabId!==id||!tab||tab.worker||!view||tab.actionUncertain||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.transcriptSession||
+  if(!shape||input.tabId!==id||!tab||tab.worker||!view||tab.actionUncertain||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.view.assistantProvider.hasProjectMenu()||tab.transcriptSession||
     typeof route!=="string"||restorableAssistantUrl(route)!==route||
     (kind!=="model"&&kind!=="effort"&&kind!=="files"&&kind!=="history"&&kind!=="account")||
     (operation!=="open"&&operation!=="select"&&operation!=="close"&&operation!=="query"&&operation!=="recover")||kind==="history"&&operation==="select"&&tab.nativeDraftPresent||
@@ -1424,10 +1461,10 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&request.tabId===id&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&view&&embeddedChat===view&&tab&&assistantTabs.get(id)===tab&&
-    assistantBounds===null&&!view.isProviderPresented()&&!tab.sidebarActions?.isOpen()&&!tab.sidebarProjectReview&&restorableAssistantUrl(view.contents.getURL())===request.route);
+    assistantBounds===null&&!view.isProviderPresented()&&!tab.sidebarActions?.isOpen()&&!tab.view.assistantProvider.hasProjectMenu()&&!tab.sidebarProjectReview&&restorableAssistantUrl(view.contents.getURL())===request.route);
   if(!id||!tab||!view)return refuse("transcript-tab-missing");
   if(tab.worker)return refuse("transcript-worker");
-  if(tab.sidebarActions?.isOpen()||tab.sidebarProjectReview)return refuse("transcript-sidebar-active");
+  if(tab.sidebarActions?.isOpen()||tab.view.assistantProvider.hasProjectMenu()||tab.sidebarProjectReview)return refuse("transcript-sidebar-active");
   if(!compatible())return refuse("transcript-selection-changed");
   if(assistantHumanActionId!==null)return refuse("transcript-human-action-active");
   if(tab.actionUncertain)return refuse("transcript-prior-action-uncertain");
@@ -1587,7 +1624,7 @@ ipcMain.handle("equinox-shell:assistant-attachment",async(event,value:unknown):P
     operation==="acknowledge"?Object.keys(input).length===4:false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&parent===window&&parent?.isVisible()&&!parent.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
-    !tab.worker&&!tab.actionUncertain&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&assistantBounds===null&&!view.isProviderPresented());
+    !tab.worker&&!tab.actionUncertain&&!tab.sidebarActions?.isOpen()&&!tab.view.assistantProvider.hasProjectMenu()&&!tab.transcriptSession&&assistantBounds===null&&!view.isProviderPresented());
   if(!shape||!bounded(token,256)||typeof route!=="string"||restorableAssistantUrl(route)!==route||!id||!tab||!view||!parent||
     !compatible()||restorableAssistantUrl(view.contents.getURL())!==route||assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("attachment-selection-changed");
   if(operation==="pick"){
@@ -1637,7 +1674,7 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
     if(tab.worker)return "worker";
     if(tab.actionUncertain)return "action-review";
     if(tab.attachmentSession?.hasState())return "attachment";
-    if(tab.sidebarActions?.isOpen())return "sidebar";
+    if(tab.sidebarActions?.isOpen()||tab.view.assistantProvider.hasProjectMenu())return "sidebar";
     if(tab.transcriptSession)return "transcript";
     if(assistantBounds!==null||view.isProviderPresented())return "provider-visible";
     if(typeof route!=="string"||restorableAssistantUrl(route)!==route||restorableAssistantUrl(view.contents.getURL())!==route)return "conversation-route";
@@ -1707,7 +1744,7 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut",async(event,value:unkn
     operation==="cancel"?Object.keys(input).length===4&&fieldId===undefined&&chord===undefined:
     operation==="apply"?Object.keys(input).length===5&&fieldId===undefined&&validChord(chord):false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&tabIdNow&&tabId===tabIdNow&&selectedAssistantTab===tabIdNow&&epoch===assistantSelectionEpoch&&embeddedChat===view&&assistantTabs.get(tabIdNow)===tab&&
-    tab&&!tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&view&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&
+    tab&&!tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.view.assistantProvider.hasProjectMenu()&&!tab.transcriptSession&&view&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&
     restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route&&settings&&accountSettingsView===settings&&settings.tabId===tabIdNow&&settings.route===route&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL()));
   if(!shape||!bounded(token,256)||!settings||settings.textEditor||settings.privacyConfirmation||settings.pluginToolConfirmation||!view||!tabIdNow||!compatible()||assistantHumanActionId!==null)return refuse("account-shortcut-selection-changed");
   const target=operation==="open"&&settings.shortcutTarget?.token===token?settings.shortcutTarget.rows.find(row=>row.id===fieldId):undefined;
@@ -1743,7 +1780,7 @@ ipcMain.handle("equinox-shell:assistant-account-plugin-tool",async(event,value:u
     operation==="confirm"||operation==="cancel"?Object.keys(input).length===4&&fieldId===undefined:false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     tabIdNow&&tabId===tabIdNow&&selectedAssistantTab===tabIdNow&&epoch===assistantSelectionEpoch&&embeddedChat===view&&assistantTabs.get(tabIdNow)===tab&&
-    tab&&!tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&view&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&
+    tab&&!tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.view.assistantProvider.hasProjectMenu()&&!tab.transcriptSession&&view&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&
     restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route&&settings&&accountSettingsView===settings&&
     settings.tabId===tabIdNow&&settings.route===route&&!settings.view.webContents.isDestroyed()&&settings.adapter.allowsPluginRoute(settings.view.webContents.getURL()));
   if(!shape||!bounded(token,256)||!settings||settings.textEditor||settings.privacyConfirmation||settings.shortcutEditor||!view||!tabIdNow||!compatible()||assistantHumanActionId!==null)return refuse("account-plugin-tool-selection-changed");
@@ -1784,7 +1821,7 @@ ipcMain.handle("equinox-shell:assistant-account-privacy",async(event,value:unkno
     operation==="confirm"||operation==="cancel"?Object.keys(input).length===4&&fieldId===undefined:false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     tabIdNow&&tabId===tabIdNow&&selectedAssistantTab===tabIdNow&&epoch===assistantSelectionEpoch&&embeddedChat===view&&assistantTabs.get(tabIdNow)===tab&&
-    tab&&!tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&view&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&
+    tab&&!tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.view.assistantProvider.hasProjectMenu()&&!tab.transcriptSession&&view&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&
     restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route&&settings&&accountSettingsView===settings&&
     settings.tabId===tabIdNow&&settings.route===route&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL()));
   if(!shape||!bounded(token)||!settings?.adapter.actPrivacy||settings.textEditor||settings.shortcutEditor||settings.pluginToolConfirmation||!view||!tabIdNow||!compatible()||assistantHumanActionId!==null)return refuse("account-privacy-selection-changed");
@@ -1826,7 +1863,7 @@ ipcMain.handle("equinox-shell:assistant-sign-in",async(event,value:unknown)=>{
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     tabId===id&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&assistantBounds===null);
-  if(!tab||tab.worker||!view||tab.actionUncertain||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.transcriptSession||assistantHumanActionId!==null||!compatible())return false;
+  if(!tab||tab.worker||!view||tab.actionUncertain||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.view.assistantProvider.hasProjectMenu()||tab.transcriptSession||assistantHumanActionId!==null||!compatible())return false;
   assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return false;
@@ -1879,7 +1916,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-reconcile",async(event,valu
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&assistantBounds===null&&
     id===input.tabId&&selectedAssistantTab===id&&embeddedChat===view&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&
     tab?.actionReview===review&&!view?.isProviderPresented()&&view&&restorableAssistantUrl(view.contents.getURL())===input.route);
-  if(!id||!tab||tab.worker||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.transcriptSession||!view||!compatible())return unresolved;
+  if(!id||!tab||tab.worker||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.view.assistantProvider.hasProjectMenu()||tab.transcriptSession||!view||!compatible())return unresolved;
   // A positive proof remains available even if IPC delivery or selection
   // changed after recording it. Keep one bounded terminal result per tab,
   // tied to the proof route and exact action token (hash only).
@@ -1930,10 +1967,10 @@ ipcMain.handle("equinox-shell:assistant-tabs", (event,value:unknown)=>{
   return assistantTabSnapshot();
 });
 ipcMain.handle("equinox-shell:embedded-chat-retry", (event) => {
-  if (trustedSender(event) && !quitting && !(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState()||assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen()||assistantTabs.get(selectedAssistantTab)?.transcriptSession))) embeddedChat?.retry();
+  if (trustedSender(event) && !quitting && !(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState()||assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen()||assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu()||assistantTabs.get(selectedAssistantTab)?.transcriptSession))) embeddedChat?.retry();
 });
 ipcMain.handle("equinox-shell:embedded-chat-microphone", async (event) => {
-  if (!trustedSender(event) || quitting || !embeddedChat || selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState()||assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen()||assistantTabs.get(selectedAssistantTab)?.transcriptSession)) return false;
+  if (!trustedSender(event) || quitting || !embeddedChat || selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState()||assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen()||assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu()||assistantTabs.get(selectedAssistantTab)?.transcriptSession)) return false;
   return await embeddedChat.requestMicrophone();
 });
 
@@ -1949,7 +1986,7 @@ async function localDraftReceipt(event:IpcMainInvokeEvent,view:AssistantView,tar
   const route=target.canonicalUrl??(target.home==="root"?"https://chatgpt.com/":null);
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     tabId&&tabId===selectedAssistantTab&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(tabId)===tab&&tab.view===view&&view===embeddedChat&&
-    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&assistantBounds===null&&!view.isProviderPresented()&&route&&restorableAssistantUrl(view.contents.getURL())===route&&Date.now()<target.expiresAt);
+    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.view.assistantProvider.hasProjectMenu()&&!tab.transcriptSession&&assistantBounds===null&&!view.isProviderPresented()&&route&&restorableAssistantUrl(view.contents.getURL())===route&&Date.now()<target.expiresAt);
   if(!text.trim()||text.length>12000||!compatible()||assistantHumanActionId!==null)return false;
   assistantHumanActionId=tabId;
   try{return await view.workerContinuity.withProviderMutation(async()=>{

@@ -1265,12 +1265,17 @@ function providerOperation(input) {
                 const canonical = id, opaque = "project:" + canonical;
                 const item = { id: opaque, title, kind: "project", projectId: canonical, active: Boolean(projectRouteOf(originRoute) && projectIdOf(originRoute) === canonical), expanded: expanded === "true" };
                 const overflows = boundedShown(row, 'button[aria-haspopup="menu"]', 4), overflow = overflows?.length === 1 && overflows[0] instanceof HTMLButtonElement && overflows[0] !== button ? overflows[0] : null;
+                if (overflow && safeSidebarButton(overflow, true) && overflow.getAttribute("aria-expanded") === "false" && overflow.getAttribute("data-state") === "closed" && overflow.id && document.querySelectorAll('#' + CSS.escape(overflow.id)).length === 1 && (overflow.getAttribute("aria-label") ?? "").includes(title))
+                    item.projectMenuOwner = true;
                 const owner = { outer, row, button, overflow, item };
                 if (ambiguousProjects.has(opaque) || projectOwners.has(opaque)) {
                     const previous = projectOwners.get(opaque);
-                    if (previous)
+                    if (previous) {
                         previous.item.actionable = false;
+                        delete previous.item.projectMenuOwner;
+                    }
                     item.actionable = false;
+                    delete item.projectMenuOwner;
                     projectOwners.delete(opaque);
                     ambiguousProjects.add(opaque);
                     partial = true;
@@ -1719,7 +1724,7 @@ function providerOperation(input) {
         return result("dispatched");
     }
     if (input.sidebarProject) {
-        const request = input.sidebarProject, result = (status, title, reason, diagnostic) => ({ observation: base("provider", "sidebar-project", originRoute), sidebarProject: { status, ...(title ? { title } : {}), ...(reason ? { reason } : {}), ...(diagnostic ? { diagnostic } : {}) }, documentNonce: docNonce });
+        const request = input.sidebarProject, result = (status, title, reason, detail) => ({ observation: base("provider", "sidebar-project", originRoute), sidebarProject: { status, ...(title ? { title } : {}), ...(reason ? { reason } : {}), ...(typeof detail === "string" ? { diagnostic: detail } : detail ? { items: detail } : {}) }, documentNonce: docNonce });
         if (input.expectedRoute !== originRoute || request.document !== docNonce || !input.expiresAt || Date.now() >= input.expiresAt)
             return result("refused");
         const prior = world.__equinoxAssistantSidebarProjection, action = world.__equinoxAssistantSidebarAction;
@@ -1784,7 +1789,7 @@ function providerOperation(input) {
             const overflow = fresh.overflow;
             // A menu disclosure must be the same exact project-owned local
             // control, not an arbitrary nearby button or an external action.
-            if (fresh.item.active || !overflow || overflow !== original.overflow || !safeSidebarButton(overflow, true) || overflow.getAttribute("aria-expanded") !== "false" || overflow.getAttribute("data-state") !== "closed" || !overflow.id || document.querySelectorAll('#' + CSS.escape(overflow.id)).length !== 1 || !(overflow.getAttribute("aria-label") ?? "").includes(fresh.item.title))
+            if (!request.menuOnly && fresh.item.active || request.menuOnly && (!fresh.item.projectMenuOwner || !original.item.projectMenuOwner || shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').length > 0) || !overflow || overflow !== original.overflow || !safeSidebarButton(overflow, true) || overflow.getAttribute("aria-expanded") !== "false" || overflow.getAttribute("data-state") !== "closed" || !overflow.id || document.querySelectorAll('#' + CSS.escape(overflow.id)).length !== 1 || !(overflow.getAttribute("aria-label") ?? "").includes(fresh.item.title))
                 return result("refused");
             world.__equinoxAssistantSidebarAction = { id: request.id, route: originRoute, document: docNonce, owner: fresh };
             if (overflow.hasAttribute("data-state"))
@@ -1793,8 +1798,20 @@ function providerOperation(input) {
                 overflow.click();
             return result("dispatched", fresh.item.title);
         }
-        if (!action || action.id !== request.id || action.route !== originRoute || action.document !== docNonce)
+        if (!action || action.id !== request.id || action.route !== originRoute || action.document !== docNonce) {
+            // The opening receipt may be lost before any click. A recover can
+            // retire this exact admission only if the original row and its
+            // exact overflow are still positively observed closed and no popup
+            // exists; never infer closure from a missing owner.
+            if (request.menuOnly && request.operation === "verify-close" && prior?.route === originRoute && prior.document === docNonce) {
+                const sidebar = sidebarContext(), original = prior.owners.get(request.id), fresh = sidebar ? sidebarProjection(sidebar).projectOwners.get(request.id) : null;
+                if (original && fresh && original.outer === fresh.outer && original.row === fresh.row && original.overflow === fresh.overflow && fresh.item.projectMenuOwner &&
+                    original.item.title === fresh.item.title && fresh.overflow?.getAttribute("aria-expanded") === "false" && fresh.overflow.getAttribute("data-state") === "closed" &&
+                    !shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').length)
+                    return result("confirmed");
+            }
             return result("refused");
+        }
         if (request.operation === "verify-toggle") {
             if (action.expanded !== request.expanded)
                 return result("refused");
@@ -1805,7 +1822,11 @@ function providerOperation(input) {
             return fresh && fresh.item.title === action.owner.item.title && fresh.item.expanded === action.expanded ? result("confirmed", fresh.item.title) : result("waiting");
         }
         const overflow = action.owner.overflow;
-        if (!overflow || !overflow.isConnected || !action.owner.outer.isConnected || !action.owner.row.contains(overflow) || !(overflow.getAttribute("aria-label") ?? "").includes(action.owner.item.title))
+        if (!overflow || !overflow.isConnected || !action.owner.outer.isConnected || !action.owner.outer.contains(action.owner.row) || !action.owner.row.contains(overflow) ||
+            action.owner.outer.getAttribute("data-sidebar-project-container-id") !== action.id || action.owner.outer.getAttribute("data-sidebar-project-kind") !== "local" ||
+            action.owner.row.getAttribute("data-app-action-sidebar-project-id") !== action.owner.item.projectId || action.owner.row.getAttribute("data-app-action-sidebar-project-label") !== action.owner.item.title ||
+            document.querySelectorAll('[data-sidebar-project-container-id="' + CSS.escape(action.id) + '"]').length !== 1 ||
+            !(overflow.getAttribute("aria-label") ?? "").includes(action.owner.item.title))
             return result("refused", undefined, "sidebar-project-menu-owner");
         const menus = shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]');
         if (request.operation === "verify-close")
@@ -1911,6 +1932,45 @@ function providerOperation(input) {
             return result("refused", undefined, "sidebar-project-home-label", diagnostic);
         if (settings.length !== 1)
             return result("refused", undefined, "sidebar-project-settings-label", diagnostic);
+        if (request.operation === "read-menu" || action.menuItems) {
+            const recognized = [
+                { id: "settings", pattern: /^(?:Project settings|Proje ayarları)$/iu },
+                { id: "pin", pattern: /^(?:Pin project|Projeyi sabitle)$/iu },
+                { id: "unpin", pattern: /^(?:Unpin project|Projenin sabitlemesini kaldır)$/iu },
+                { id: "share", pattern: /^(?:Share project|Projeyi paylaş)$/iu },
+                { id: "rename", pattern: /^(?:Rename project|Projeyi yeniden adlandır)$/iu },
+                { id: "home", pattern: /^(?:Project home|Proje ana sayfası)$/iu },
+                { id: "delete", pattern: /^(?:Delete project|Projeyi sil)$/iu },
+            ];
+            const catalogue = [];
+            if (action.homeDispatched || action.closed)
+                return result("refused", undefined, "sidebar-project-menu-stale");
+            for (const node of items) {
+                if (!(node instanceof HTMLElement) || node.closest('[role="menu"]') !== menu || !node.hasAttribute("data-radix-collection-item") || !controlShown(node) ||
+                    node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[contenteditable="true"]'))
+                    return result("refused", undefined, "sidebar-project-menu-items");
+                const candidates = recognized.filter(item => exactMenuLabel(node, item.pattern));
+                if (candidates.length !== 1)
+                    return result("refused", undefined, "sidebar-project-menu-label");
+                const id = candidates[0].id;
+                // Only the already verified Project home path is an actionable
+                // navigation. Other actual commands stay visibly disabled until
+                // separately proven exact flows exist; no generic menu click.
+                catalogue.push({ node, item: { id, label: ownedCompactText(node, 100), disabled: id !== "home" || node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled") || node.matches(":disabled") } });
+            }
+            if (catalogue.length !== 6 || new Set(catalogue.map(row => row.item.id)).size !== 6 ||
+                catalogue.filter(row => row.item.id === "pin" || row.item.id === "unpin").length !== 1 ||
+                !["settings", "share", "rename", "home", "delete"].every(id => catalogue.some(row => row.item.id === id)))
+                return result("refused", undefined, "sidebar-project-menu-catalogue");
+            if (action.menuItems && (action.menuItems.length !== catalogue.length || catalogue.some((row, i) => row.node !== action.menuItems[i].node || JSON.stringify(row.item) !== JSON.stringify(action.menuItems[i].item))))
+                return result("refused", undefined, "sidebar-project-menu-changed");
+            if (request.operation === "read-menu") {
+                action.menuItems = catalogue;
+                return result("confirmed", action.owner.item.title, undefined, catalogue.map(row => row.item));
+            }
+            if (!catalogue.some(row => row.node === home[0] && row.item.id === "home" && !row.item.disabled))
+                return result("refused", undefined, "sidebar-project-home-unavailable");
+        }
         if (request.operation !== "choose-home" || action.homeDispatched || action.closed || !html || disabled)
             return result("refused", undefined, "sidebar-project-home-control", diagnostic);
         // Radix animates menu opacity on entry. The exact item can be
@@ -4034,6 +4094,7 @@ export function createAssistantProviderAdapter(contents) {
     let modelCache = null;
     let attachmentAdmission = null;
     let ownedAttachment = null;
+    let projectMenuSession = null;
     let nativeSession = null;
     let admitted = null;
     let cached = null;
@@ -4045,7 +4106,7 @@ export function createAssistantProviderAdapter(contents) {
     const installScript = "(()=>{const key=" + JSON.stringify(runnerKey) + ",owner=" + JSON.stringify(owner) +
         ";const old=globalThis[key];if(old?.owner===owner&&typeof old.run==='function')return owner;Object.defineProperty(globalThis,key,{configurable:true,value:Object.freeze({owner,run:(" + providerOperation.toString() + ")})});return owner})()";
     let installed = false, runnerGeneration = 0, installing = null;
-    const invalidate = () => { epoch++; projectionRevision++; nativeSession = null; attachmentAdmission = null; ownedAttachment = null; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
+    const invalidate = () => { epoch++; projectionRevision++; nativeSession = null; projectMenuSession = null; attachmentAdmission = null; ownedAttachment = null; admitted = null; modelCache = null; cached = null; capture = null; hydratingSince = Date.now(); };
     const resetRunner = () => { runnerGeneration++; installed = false; installing = null; };
     const onNavigation = (details) => {
         if (!details.isMainFrame)
@@ -4209,6 +4270,8 @@ export function createAssistantProviderAdapter(contents) {
         return value;
     }
     async function snapshot(options = {}) {
+        if (projectMenuSession)
+            return { ...unavailable("loading", "project-menu-active"), route: projectMenuSession.route, projectMenu: { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open" } };
         if (attachmentAdmission)
             return { ...unavailable("loading", "native-attachment-pending"), route: attachmentAdmission.expected.route };
         if (ownedAttachment?.operation)
@@ -4258,7 +4321,7 @@ export function createAssistantProviderAdapter(contents) {
     }
     async function act(action, stillSelected = () => true) {
         const compatible = () => stableDocument() && stillSelected();
-        if (!compatible() || busy || nativeSession || attachmentAdmission || ownedAttachment || !action || typeof action !== "object" || !admitted || action.token !== admitted.token)
+        if (!compatible() || busy || nativeSession || projectMenuSession || attachmentAdmission || ownedAttachment || !action || typeof action !== "object" || !admitted || action.token !== admitted.token)
             return { outcome: "refused", reason: "stale-or-busy" };
         const previous = admitted;
         let request;
@@ -4397,7 +4460,7 @@ export function createAssistantProviderAdapter(contents) {
     async function sidebarLoadMore(route, token, stillSelected) {
         const previous = admitted, start = epoch, selected = () => alive() && stillSelected();
         const sameDocument = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
-        if (!previous || previous.token !== token || previous.route !== route || !previous.historyAvailable || busy || nativeSession || attachmentAdmission || ownedAttachment || !sameDocument())
+        if (!previous || previous.token !== token || previous.route !== route || !previous.historyAvailable || busy || nativeSession || projectMenuSession || attachmentAdmission || ownedAttachment || !sameDocument())
             return { outcome: "refused", reason: "sidebar-history-stale" };
         busy = true;
         projectionRevision++;
@@ -4441,7 +4504,7 @@ export function createAssistantProviderAdapter(contents) {
         const selected = () => alive() && stillSelected();
         const sameDocument = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
         if (!previous || previous.token !== token || previous.route !== route || !previous.projectIds.has(id) || !/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent)|project-tab:(?:chats|sources))$/u.test(id) || id.startsWith("group:") && operation === "open" ||
-            id.startsWith("project-tab:") !== (operation === "select") || !["expand", "collapse", "open", "select"].includes(operation) || busy || nativeSession || attachmentAdmission || ownedAttachment || !sameDocument())
+            id.startsWith("project-tab:") !== (operation === "select") || !["expand", "collapse", "open", "select"].includes(operation) || busy || nativeSession || projectMenuSession || attachmentAdmission || ownedAttachment || !sameDocument())
             return refused("sidebar-project-stale");
         busy = true;
         projectionRevision++;
@@ -4545,11 +4608,137 @@ export function createAssistantProviderAdapter(contents) {
             projectionRevision++;
         }
     }
+    async function sidebarProjectMenu(route, id, operation, token, choice, stillSelected) {
+        const refused = (reason) => ({ outcome: "refused", reason });
+        const uncertain = (reason) => ({ outcome: "uncertain", reason, pending: Boolean(projectMenuSession) });
+        const start = epoch, selected = () => alive() && stillSelected(), same = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
+        if (!/^project:g-p-[a-f0-9]{32}$/u.test(id) || busy || nativeSession || attachmentAdmission || ownedAttachment || !same())
+            return refused("project-menu-unavailable");
+        const previous = admitted;
+        let session = projectMenuSession;
+        if (operation === "open") {
+            if (session || !previous || previous.route !== route || previous.token !== token || !previous.projectIds.has(id) || choice !== undefined)
+                return refused("project-menu-stale");
+            session = { route, id, epoch: start, document: previous.documentNonce, phase: "opening" };
+            projectMenuSession = session;
+        }
+        else if (!session || session.route !== route || session.id !== id || session.epoch !== start || operation !== "recover" && session.token !== token ||
+            operation === "recover" && token !== undefined && session.token !== token || operation === "act" && (choice !== "home" || session.phase !== "open" || !session.items?.some(item => item.id === "home" && !item.disabled)) || operation !== "act" && choice !== undefined)
+            return refused("project-menu-stale");
+        busy = true;
+        projectionRevision++;
+        admitted = null;
+        cached = null;
+        capture = null;
+        const deadline = Date.now() + 6500;
+        const probe = async (step) => {
+            if (!same() || Date.now() >= deadline || projectMenuSession !== session)
+                return null;
+            const receipt = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS),
+                sidebarProject: { id, document: session.document, operation: step, menuOnly: true } });
+            return receipt?.documentNonce === session.document ? receipt.sidebarProject ?? null : null;
+        };
+        const close = async () => {
+            session.phase = "closing";
+            if ((await probe("verify-close"))?.status === "confirmed") {
+                projectMenuSession = null;
+                return true;
+            }
+            const dispatched = await probe("close-menu");
+            if (dispatched?.status !== "dispatched")
+                return false;
+            while (same() && Date.now() < deadline) {
+                if ((await probe("verify-close"))?.status === "confirmed") {
+                    projectMenuSession = null;
+                    return true;
+                }
+                await delay(100);
+            }
+            return false;
+        };
+        try {
+            if (operation === "close" || operation === "recover") {
+                if (session.phase === "acting")
+                    return uncertain("project-menu-navigation-pending");
+                if (await close())
+                    return { outcome: "confirmed" };
+                session.phase = "uncertain";
+                return uncertain("project-menu-close-unconfirmed");
+            }
+            if (operation === "open") {
+                const first = await probe("open-menu");
+                if (first?.status === "refused") {
+                    projectMenuSession = null;
+                    return refused(first.reason ?? "project-menu-trigger");
+                }
+                if (first?.status !== "dispatched" || !first.title) {
+                    session.phase = "uncertain";
+                    return uncertain("project-menu-trigger-unconfirmed");
+                }
+                session.title = first.title;
+                let reason = "project-menu-catalogue-unconfirmed";
+                const until = Math.min(deadline, Date.now() + 2800);
+                while (same() && Date.now() < until) {
+                    const read = await probe("read-menu");
+                    if (read?.status === "confirmed" && read.title === first.title && read.items?.length === 6) {
+                        session.items = read.items;
+                        session.token = randomUUID();
+                        session.phase = "open";
+                        return { outcome: "confirmed", menu: { token: session.token, items: read.items } };
+                    }
+                    if (read?.reason)
+                        reason = read.reason;
+                    if (read?.status === "refused")
+                        break;
+                    await delay(90);
+                }
+                if (await close())
+                    return refused(reason);
+                session.phase = "uncertain";
+                return uncertain(reason);
+            }
+            session.phase = "acting";
+            const dispatch = await probe("choose-home");
+            if (dispatch?.status === "refused") {
+                if (await close())
+                    return refused(dispatch.reason ?? "project-menu-home-unavailable");
+                session.phase = "uncertain";
+                return uncertain("project-menu-home-unconfirmed");
+            }
+            // A lost receipt may be the single actual provider navigation. Do
+            // not issue another home click or close after this point.
+            while (selected() && Date.now() < deadline) {
+                const current = canonicalRoute(contents.getURL());
+                if (stableDocument() && current && /^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(current)) {
+                    const closed = current !== route || (await probe("verify-close"))?.status === "confirmed";
+                    if (closed) {
+                        const check = await evaluate({ nonce: randomUUID(), readinessOnly: true, expiresAt: Math.min(deadline, Date.now() + WAIT_MS) });
+                        if (selected() && canonicalRoute(contents.getURL()) === current && check?.navigationProof?.route === current && check.observation.sidebar?.projectPage?.id === id && check.observation.sidebar.projectPage.title === session.title) {
+                            if (projectMenuSession === session)
+                                projectMenuSession = null;
+                            return { outcome: "confirmed" };
+                        }
+                    }
+                }
+                await delay(100);
+            }
+            if (projectMenuSession === session)
+                session.phase = "uncertain";
+            return uncertain("project-menu-home-unconfirmed");
+        }
+        finally {
+            busy = false;
+            admitted = null;
+            cached = null;
+            capture = null;
+            projectionRevision++;
+        }
+    }
     async function nativeMenu(kind, route, operation, token, id, stillSelected, query, attachmentTabId, allowAttachment = false) {
         const refused = (reason) => ({ outcome: "refused", reason });
         const uncertain = (reason) => ({ outcome: "uncertain", reason });
         if (!["model", "effort", "files", "account", "history"].includes(kind) || !["open", "select", "close", "query", "recover"].includes(operation) ||
-            operation === "query" && (kind !== "history" || typeof query !== "string" || query.length > 160 || /[\u0000-\u001f\u007f]/u.test(query)) || !stableDocument() || !stillSelected() || canonicalRoute(contents.getURL()) !== route || busy || attachmentAdmission || ownedAttachment || attachmentTabId && (kind !== "files" || operation !== "select" || !id?.startsWith("attach:")))
+            operation === "query" && (kind !== "history" || typeof query !== "string" || query.length > 160 || /[\u0000-\u001f\u007f]/u.test(query)) || !stableDocument() || !stillSelected() || canonicalRoute(contents.getURL()) !== route || busy || projectMenuSession || attachmentAdmission || ownedAttachment || attachmentTabId && (kind !== "files" || operation !== "select" || !id?.startsWith("attach:")))
             return refused("native-menu-unavailable");
         const start = epoch;
         const compatible = () => stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === route;
@@ -5061,5 +5250,5 @@ export function createAssistantProviderAdapter(contents) {
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
-    return { snapshot, act, nativeMenu, sidebarProject, sidebarLoadMore, hasNativeMenu: () => Boolean(nativeSession), hasActiveNativeMenu: () => Boolean(nativeSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
+    return { snapshot, act, nativeMenu, sidebarProject, sidebarProjectMenu, sidebarLoadMore, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
 }
