@@ -85,6 +85,14 @@ function pageSettings(input) {
         };
         return Array.from(node.querySelectorAll(actionable + ',[tabindex]:not([tabindex="-1"])')).every(decorativeUse) && !node.parentElement?.closest(actionable);
     };
+    // The provider's settings layout has one explicit app MAIN focus
+    // surface with tabindex=-1. It is a route-owned passive focus target,
+    // not an actionable row. Do not admit other outer tabindex ancestors.
+    const passiveSettingsMain = (node, owned) => Boolean(node && node !== owned && node.tagName === "MAIN" && node.hasAttribute("data-app-shell-main-surface") &&
+        node.getAttribute("tabindex") === "-1" && node.contains(owned) && document.querySelectorAll('main[data-app-shell-main-surface]').length === 1 &&
+        (!node.hasAttribute("role") || node.getAttribute("role") === "main") &&
+        !node.matches('[href],[target],form,[contenteditable],[role="button"],[role="link"],[role="switch"],[role="radio"],[role="option"],[role="menuitem"]') &&
+        !["aria-haspopup", "aria-expanded", "aria-controls", "aria-owns", "onclick", "onkeydown", "onkeyup", "onkeypress", "onpointerdown", "onmousedown"].some(attr => node.hasAttribute(attr)));
     const shown = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(visible);
     const display = (n) => n.matches("textarea,[contenteditable]") || n.querySelector("textarea,[contenteditable]") ? "" : bounded(n.innerText || "");
     const label = (n) => bounded(n.getAttribute("aria-label") || ((n.getAttribute("aria-labelledby") || "").split(/\s+/u).filter(Boolean).map(id => { const label = document.getElementById(id); return label && visible(label) ? display(label) : ""; }).join(" ")) || n.getAttribute("title") || display(n));
@@ -300,9 +308,13 @@ function pageSettings(input) {
     const petTrigger = () => {
         const nodes = document.querySelectorAll("#chatgpt-pet-upload"), node = nodes[0];
         const button = node instanceof HTMLButtonElement ? node : null;
+        const triggerActions = 'button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
         const flags = { picker: Number(Boolean(input.petPicker)), count: Math.min(nodes.length, 99), button: Number(Boolean(button)), type: Number(button?.type === "button"), form: Number(Boolean(button?.form)),
             visible: Number(Boolean(node && visible(node))), action: Number(Boolean(button && localAction(button))), text: Number(Boolean(node && petUploadNames.includes(display(node)))), label: Number(Boolean(node && label(node) === display(node))),
-            controls: Number(Boolean(node?.hasAttribute("aria-controls") || node?.hasAttribute("aria-owns"))), disabled: Number(Boolean(button?.disabled)) };
+            controls: Number(Boolean(node?.hasAttribute("aria-controls") || node?.hasAttribute("aria-owns"))), disabled: Number(Boolean(button?.disabled)),
+            link: Number(Boolean(node?.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))),
+            child: Number(Boolean(node?.querySelector(triggerActions))), childTab: Number(Boolean(node?.querySelector('[tabindex]:not([tabindex="-1"])'))),
+            ancestor: Number(Boolean(node?.parentElement?.closest(triggerActions))), ancestorMain: Number(Boolean(node && passiveSettingsMain(node.closest('main[data-app-shell-main-surface]'), node))) };
         petTriggerDiagnostic = "pet-upload:" + Object.entries(flags).map(([key, value]) => key + "=" + value).join(";");
         return nodes.length === 1 && button && flags.type && !flags.form && flags.visible && flags.action && flags.text && flags.label && !flags.controls && !flags.disabled ? button : null;
     };
@@ -1246,7 +1258,7 @@ function pageSettings(input) {
     // Cancel button is the sole commit/cancel action. Selection may play
     // provider preview audio; never initiate playback or choose automatically.
     let voiceDialogDiagnostic = "voice-dialog-unverified";
-    const voiceDialog = () => {
+    const voiceDialogShell = () => {
         const session = drop?.voice;
         if (category !== "Voice" || route !== "https://chatgpt.com/settings/voice" || !popup || !drop || !session ||
             !["voice-account-voice", "voice-dot-voice"].includes(session.id) || !session.entry.isConnected || !session.entry.contains(drop.node) ||
@@ -1266,35 +1278,7 @@ function pageSettings(input) {
         if (forms.length !== 1 || !(form instanceof HTMLFormElement) || !exactSettingsDialogForm(form, route) || session.form && session.form !== form)
             return null;
         voiceDialogDiagnostic = "voice-dialog-form-proven";
-        const inputs = Array.from(popup.querySelectorAll('input[type="radio"]'));
-        const groups = Array.from(form.querySelectorAll("fieldset")).filter(g => visible(g) && !g.hasAttribute("role") && inputs.every(n => g.contains(n)));
-        const group = groups.length === 1 ? groups[0] : null;
-        const sameName = inputs[0]?.name;
-        if (inputs.length !== 42 || popup.querySelectorAll('input').length !== 42 || !group || !sameName ||
-            inputs.filter(n => n.checked).length !== 1 || inputs.some(n => n.name !== sameName || n.form !== form || !form.contains(n)) || Array.from(document.querySelectorAll('input[type="radio"]')).filter(n => n.name === sameName).length !== 42)
-            return null;
-        voiceDialogDiagnostic = "voice-dialog-group-proven";
         const actionFence = 'button,a,area,[href],[target],summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="switch"],[role="combobox"],[contenteditable]';
-        const options = [];
-        for (const radio of inputs) {
-            const parent = radio.parentElement, labels = Array.from(radio.labels ?? []), associated = labels[0];
-            if (!radio.id || document.querySelectorAll('#' + CSS.escape(radio.id)).length !== 1 || radio.form !== form || radio.closest('[inert]') || !visible(radio) ||
-                !parent || parent.tagName !== "DIV" || parent.hasAttribute("role") || parent.hasAttribute("tabindex") || parent.children.length !== 4 ||
-                Array.from(parent.children).map(n => n.tagName.toLowerCase()).join(",") !== "label,input,svg,span" ||
-                labels.length !== 1 || !associated || associated !== parent.children[0] || associated.control !== radio || associated.htmlFor !== radio.id ||
-                !visible(associated) || associated.hasAttribute("role") || associated.hasAttribute("tabindex") || associated.hasAttribute("aria-label") || associated.hasAttribute("aria-labelledby") ||
-                normalize(associated.innerText || "") || associated.querySelector(actionFence + ",input,select,textarea") || parent.closest(actionFence) || parent.querySelector(actionFence) || Array.from(parent.querySelectorAll("[tabindex]")).some(n => n !== radio))
-                return null;
-            const span = parent.children[3], raw = radio.getAttribute("aria-label") || "", name = bounded(raw);
-            if (!(span instanceof HTMLElement) || !visible(span) || !safeChoice(name) || name !== normalize(raw) || display(span) !== name ||
-                radio.hasAttribute("aria-labelledby") || radio.hasAttribute("title") || span.querySelector(actionFence + ",input,select,textarea"))
-                return null;
-            options.push({ radio, label: associated, span, name, selected: radio.checked, disabled: disabled(radio) || radio.matches(":disabled") || disabled(associated) });
-        }
-        if (new Set(options.map(n => n.name.toLowerCase())).size !== options.length)
-            return null;
-        const selected = options.find(n => n.selected);
-        voiceDialogDiagnostic = "voice-dialog-options-proven";
         const buttons = shown(popup, 'button').filter(n => n instanceof HTMLButtonElement);
         const exactButton = (names, kind) => buttons.filter(b => {
             if (kind === "done" ? b.type !== "submit" || b.form !== form : kind === "cancel" ? b.type !== "button" || b.form !== form : b.type !== "button" || b.form !== null || form.contains(b))
@@ -1320,8 +1304,61 @@ function pageSettings(input) {
             return true;
         });
         const done = exactButton(["Done", "Bitti"], "done"), cancel = exactButton(["Cancel", "İptal"], "cancel"), close = exactButton(["Close", "Kapat"], "close");
+        if (cancel.length !== 1 || session.cancel && session.cancel !== cancel[0])
+            return null;
+        session.dialog = popup;
+        session.form = form;
+        session.cancel = cancel[0];
+        return { session, popup, form, cancel: cancel[0], done: done.length === 1 ? done[0] : null, close: close.length === 1 ? close[0] : null, buttonCount: buttons.length, actionFence };
+    };
+    const voiceDialog = () => {
+        const shell = voiceDialogShell();
+        if (!shell)
+            return null;
+        const { session, popup, form, actionFence } = shell;
+        const inputs = Array.from(popup.querySelectorAll('input[type="radio"]'));
+        const groups = Array.from(form.querySelectorAll("fieldset")).filter(g => visible(g) && !g.hasAttribute("role") && inputs.every(n => g.contains(n)));
+        const group = groups.length === 1 ? groups[0] : null;
+        const sameName = inputs[0]?.name;
+        if (inputs.length !== 42 || popup.querySelectorAll('input').length !== 42 || !group || !sameName ||
+            inputs.filter(n => n.checked).length !== 1 || inputs.some(n => n.name !== sameName || n.form !== form || !form.contains(n)) || Array.from(document.querySelectorAll('input[type="radio"]')).filter(n => n.name === sameName).length !== 42)
+            return null;
+        voiceDialogDiagnostic = "voice-dialog-group-proven";
+        const options = [];
+        const stats = { id: 0, form: 0, inert: 0, radioVisible: 0, parent: 0, parentRole: 0, parentTab: 0, children: 0, labelCount: 0, labelOwner: 0, labelVisible: 0, labelRole: 0, labelTab: 0, labelAria: 0, labelText: 0, labelAction: 0, ancestorAction: 0, childAction: 0, childTab: 0, span: 0, spanVisible: 0, nameBounded: 0, nameSafe: 0, voiceSafe: 0, spanAgreement: 0, radioAria: 0, radioTitle: 0, spanAction: 0, admitted: 0, unique: 0 };
+        for (const radio of inputs) {
+            const parent = radio.parentElement, labels = Array.from(radio.labels ?? []), associated = labels[0];
+            const structure = Boolean(parent && parent.tagName === "DIV" && parent.children.length === 4 && Array.from(parent.children).map(n => n.tagName.toLowerCase()).join(",") === "label,input,svg,span");
+            const span = parent?.children[3], raw = radio.getAttribute("aria-label") || "", name = bounded(raw);
+            const failures = {
+                id: !radio.id || document.querySelectorAll('#' + CSS.escape(radio.id)).length !== 1, form: radio.form !== form, inert: Boolean(radio.closest('[inert]')), radioVisible: !visible(radio),
+                parent: !parent || parent.tagName !== "DIV", parentRole: Boolean(parent?.hasAttribute("role")), parentTab: Boolean(parent?.hasAttribute("tabindex")), children: !structure,
+                labelCount: labels.length !== 1, labelOwner: !associated || associated !== parent?.children[0] || associated.control !== radio || associated.htmlFor !== radio.id,
+                labelVisible: !associated || !visible(associated), labelRole: Boolean(associated?.hasAttribute("role")), labelTab: Boolean(associated?.hasAttribute("tabindex")),
+                labelAria: Boolean(associated?.hasAttribute("aria-label") || associated?.hasAttribute("aria-labelledby")), labelText: Boolean(associated && normalize(associated.innerText || "")),
+                labelAction: Boolean(associated?.querySelector(actionFence + ",input,select,textarea")), ancestorAction: Boolean(parent?.closest(actionFence)), childAction: Boolean(parent?.querySelector(actionFence)),
+                childTab: Boolean(parent && Array.from(parent.querySelectorAll("[tabindex]")).some(n => n !== radio)), span: !(span instanceof HTMLElement), spanVisible: !span || !visible(span),
+                nameBounded: !name || name !== normalize(raw), nameSafe: !safeOption(name), voiceSafe: !safeVoiceOption(name), spanAgreement: !span || display(span) !== name,
+                radioAria: radio.hasAttribute("aria-labelledby"), radioTitle: radio.hasAttribute("title"), spanAction: Boolean(span?.querySelector(actionFence + ",input,select,textarea"))
+            };
+            for (const key of Object.keys(failures))
+                if (failures[key])
+                    stats[key]++;
+            if (Object.values(failures).some(Boolean) || !associated || !(span instanceof HTMLElement))
+                continue;
+            options.push({ radio, label: associated, span, name, selected: radio.checked, disabled: disabled(radio) || radio.matches(":disabled") || disabled(associated) });
+        }
+        stats.admitted = options.length;
+        stats.unique = new Set(options.map(n => n.name.toLowerCase())).size;
+        voiceDialogDiagnostic = "voice-dialog-options:" + Object.entries(stats).map(([key, value]) => key + "=" + Math.min(value, 99)).join(";");
+        if (options.length !== inputs.length)
+            return null;
+        if (new Set(options.map(n => n.name.toLowerCase())).size !== options.length)
+            return null;
+        const selected = options.find(n => n.selected);
+        voiceDialogDiagnostic = "voice-dialog-options-proven";
         const audio = popup.querySelectorAll("audio");
-        if (buttons.length !== 3 || done.length !== 1 || cancel.length !== 1 || close.length !== 1 || audio.length !== 1 || audio[0].autoplay)
+        if (shell.buttonCount !== 3 || !shell.done || !shell.close || audio.length !== 1 || audio[0].autoplay)
             return null;
         if (!session.opened) {
             if (!audio[0].paused || selected.name !== session.baseline)
@@ -1336,7 +1373,7 @@ function pageSettings(input) {
         if (selected.name !== session.pending)
             return null;
         voiceDialogDiagnostic = "voice-dialog-confirmed";
-        return { session, group, options, selected, done: done[0], cancel: cancel[0] };
+        return { session, group, options, selected, done: shell.done, cancel: shell.cancel };
     };
     const rawControlSelector = controlSelector + ',button,[role="button"],a[href][aria-haspopup]';
     const controlsIn = (scope) => {
@@ -1605,7 +1642,7 @@ function pageSettings(input) {
             !node.hasAttribute("onclick") && !node.hasAttribute("onkeydown") && !node.hasAttribute("onkeyup") && !node.hasAttribute("onkeypress") && !node.hasAttribute("onpointerdown") && !node.hasAttribute("onmousedown"));
         const forbiddenAncestor = (node) => {
             for (let current = node; current; current = current.parentElement)
-                if (current.matches(petActionable) && !passivePetAncestor(current))
+                if (current.matches(petActionable) && !passivePetAncestor(current) && !passiveSettingsMain(current, group))
                     return current;
             return null;
         };
@@ -2820,6 +2857,9 @@ function pageSettings(input) {
         popupDiagnostic = voiceDialogDiagnostic;
         if (!proof) {
             partial = true;
+            const cancelProof = voiceDialogShell();
+            if (cancelProof)
+                rows.push({ node: cancelProof.cancel, action: "voice-cancel", value: cancelProof.session.baseline, item: { id: "voice-cancel", label: "Cancel", kind: "choice", disabled: disabled(cancelProof.cancel) } });
             rows.push({ node: null, action: "unavailable", item: { id: "voice-dialog-unavailable", label: "Voice choices unavailable", detail: popupDiagnostic, disabled: true, kind: "dialog" } });
         }
         else {
@@ -3178,7 +3218,7 @@ function pageSettings(input) {
         if (!popup || !drop)
             return refuse("popup-unverified");
         if (drop.voice) {
-            const proof = voiceDialog();
+            const proof = voiceDialogShell();
             if (!proof || disabled(proof.cancel))
                 return refuse("voice-cancel-unverified");
             proof.cancel.click();
@@ -3383,7 +3423,14 @@ function pageSettings(input) {
         node.click();
         return { status: "dispatched", action: "voice-open", label: row.item.label };
     }
-    if (drop?.voice && popup && ["voice-select", "voice-done", "voice-cancel"].includes(row.action)) {
+    if (drop?.voice && popup && row.action === "voice-cancel") {
+        const proof = voiceDialogShell();
+        if (!proof || proof.cancel !== node || row.value !== proof.session.baseline || disabled(proof.cancel))
+            return refuse("voice-cancel-unverified");
+        proof.cancel.click();
+        return { status: "dispatched", action: "voice-cancel", label: drop.label, expected: proof.session.baseline };
+    }
+    if (drop?.voice && popup && ["voice-select", "voice-done"].includes(row.action)) {
         const proof = voiceDialog();
         if (!proof)
             return refuse("voice-dialog-unverified");
