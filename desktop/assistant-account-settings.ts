@@ -3,7 +3,7 @@ import type { WebContents } from "electron";
 
 export type AssistantAccountSettingsItem = {
   id:string; label:string; detail?:string; selected?:boolean; disabled?:boolean;
-  kind?:"choice"|"submenu"|"dialog"; control?:"switch"|"text"|"privacy-switch";
+  kind?:"choice"|"submenu"|"dialog"; control?:"switch"|"text"|"privacy-switch"|"shortcut";
 };
 export type AssistantAccountSettingsReceipt = {
   outcome:"confirmed"|"refused"|"uncertain"; reason?:string;
@@ -28,16 +28,19 @@ export type AssistantAccountArchiveReceipt={
   confirmation?:{token:string;label:"Unarchive chat";title:string;group?:string};
   menu?:NonNullable<AssistantAccountSettingsReceipt["menu"]>;
 };
+export type KeyboardChord={key:string;code:string;altKey:boolean;ctrlKey:boolean;metaKey:boolean;shiftKey:boolean};
+export type AssistantAccountShortcutReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;editor?:{token:string;label:string;current?:string};menu?:NonNullable<AssistantAccountSettingsReceipt["menu"]>};
+type ShortcutOperation="open"|"apply"|"cancel";
 type ArchiveOperation="prepare"|"confirm"|"cancel";
 type PrivacyOperation="prepare"|"confirm"|"cancel";
 type TextOperation="open"|"save"|"cancel";
 type Operation = "open"|"select"|"close";
 type ArchiveRowEvidence={node:HTMLElement;button:HTMLElement;deleteButton:HTMLElement;title:string;group?:string;link?:HTMLAnchorElement;destination?:string;hrefIdentity?:string;mutable:boolean};
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"privacy-prepare"|"archive-prepare"|"pet-select"|"plugin-detail"|"plugin-back";value?:string;archive?:ArchiveRowEvidence;destination?:string;petRadio?:HTMLInputElement;petGroup?:HTMLFieldSetElement};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"privacy-prepare"|"archive-prepare"|"pet-select"|"plugin-detail"|"plugin-back"|"shortcut-open";value?:string;archive?:ArchiveRowEvidence;destination?:string;petRadio?:HTMLInputElement;petGroup?:HTMLFieldSetElement};
 type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupScroll?:number;popupDiagnostic:string;instructionView?:true;pluginEntries?:Array<{id:string;label:string;destination:string}>;pluginDetailOpen?:true;archiveRestorable?:string[];navigation:Array<{id:string;label:string;category:string;destination?:string}>};
-type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"instruction-opened"}|{status:"instruction-fields";fields:InstructionEditorField[]}|{status:"instruction-saved"}|{status:"instruction-verified"}|{status:"instruction-cancelled"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"refused"|"waiting";reason:string};
+type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"instruction-opened"}|{status:"instruction-fields";fields:InstructionEditorField[]}|{status:"instruction-saved"}|{status:"instruction-verified"}|{status:"instruction-cancelled"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"shortcut-opened"}|{status:"shortcut-editor";label:string;current?:string}|{status:"shortcut-applied"}|{status:"shortcut-verified"}|{status:"shortcut-cancelled"}|{status:"refused"|"waiting";reason:string};
 type PluginDetailTarget={route:string;label:string;catalogRoute:string};
-type PageInput = {pluginDetail?:PluginDetailTarget;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string};
+type PageInput = {pluginDetail?:PluginDetailTarget;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify"|"shortcut-open"|"shortcut-read"|"shortcut-apply"|"shortcut-verify"|"shortcut-cancel"|"shortcut-return";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string;shortcut?:string;chord?:KeyboardChord};
 
 // The renderer can choose only an opaque item from a previously observed
 // settings menu. There is no CSS/URL/text input or generalized DOM action IPC.
@@ -87,7 +90,7 @@ function pageSettings(input:PageInput):PageResult {
   const label=(n:Element)=>bounded(n.getAttribute("aria-label")||((n.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean).map(id=>{const label=document.getElementById(id);return label&&visible(label)?display(label):"";}).join(" "))||n.getAttribute("title")||display(n));
   const equal=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
   const categoryIndex=(value:string)=>categories.findIndex(labels=>labels.some(x=>equal(x,value)));
-  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key"};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};instructions?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saving"|"verifying"|"cancelled";baseline?:InstructionValues;expected?:InstructionValues;main?:HTMLElement;fields?:HTMLTextAreaElement[];save?:HTMLButtonElement;cancel?:HTMLButtonElement};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
+  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key"};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};instructions?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saving"|"verifying"|"cancelled";baseline?:InstructionValues;expected?:InstructionValues;main?:HTMLElement;fields?:HTMLTextAreaElement[];save?:HTMLButtonElement;cancel?:HTMLButtonElement};shortcut?:{token:string;route:string;document:string;expires:number;rowId:string;label:string;oldKeys:string[];phase:"opening"|"editing"|"applied"|"cancelled";row?:HTMLElement;input?:HTMLInputElement;cancel?:HTMLButtonElement;expected?:KeyboardChord};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
   if(!world.__equinoxNativeAccountSettings||world.__equinoxNativeAccountSettings.owner!==input.owner)world.__equinoxNativeAccountSettings={owner:input.owner,document:input.nonce};
   const state=world.__equinoxNativeAccountSettings;
   if(input.document&&state.document!==input.document)return refuse("document-changed");
@@ -745,9 +748,59 @@ function pageSettings(input:PageInput):PageResult {
   // The actual Keyboard route contains dozens of exact shortcut rows.
   // Read that bounded catalogue directly rather than repeatedly scanning
   // every Edit/Create/Clear control as a generic settings candidate.
+  const shortcutButton=(row:HTMLElement,name:string,kind:"edit"|"create"|"cancel")=>{
+    const names:Record<typeof kind,string[]>={
+      edit:["Edit","Edit shortcut","Düzenle","Kısayolu düzenle",`Edit shortcut for ${name}`,`${name} için kısayolu düzenle`,`${name} için kısayolu değiştir`],
+      create:["Create","Create shortcut","Set shortcut","Oluştur","Kısayol oluştur",`Set shortcut for ${name}`,`${name} için kısayol ayarla`,`${name} için yeni kısayol oluştur`],
+      cancel:["Cancel","Cancel shortcut","İptal","Kısayolu iptal et",`Cancel shortcut for ${name}`,`${name} için kısayolu iptal et`],
+    };
+    const candidates=shown(row,"button").filter((node):node is HTMLButtonElement=>{
+      if(!(node instanceof HTMLButtonElement)||node.type!=="button"||node.form||disabled(node)||!localAction(node)||node.getAttribute("aria-busy")==="true")return false;
+      const visibleName=display(node),aria=node.getAttribute("aria-label"),title=node.getAttribute("title"),linked=node.getAttribute("aria-labelledby");
+      let positive=Boolean(visibleName&&names[kind].includes(visibleName));
+      if(visibleName&&!names[kind].includes(visibleName))return false;
+      for(const explicit of [aria,title])if(explicit!==null){if(!names[kind].includes(bounded(explicit)))return false;positive=true;}
+      if(linked!==null){
+        const ids=linked.split(/\s+/u).filter(Boolean);if(ids.length!==1)return false;
+        const found=document.querySelectorAll('#'+CSS.escape(ids[0]!));
+        if(found.length!==1||!row.contains(found[0]!)||!visible(found[0]!)||!names[kind].includes(display(found[0]!)))return false;
+        positive=true;
+      }
+      return positive;
+    });
+    return candidates.length===1?candidates[0]!:null;
+  };
+  const validChord=(value:unknown):value is KeyboardChord=>{
+    if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==6)return false;
+    const c=value as KeyboardChord;
+    return typeof c.key==="string"&&typeof c.code==="string"&&c.key.length<=20&&c.code.length<=24&&
+      [c.altKey,c.ctrlKey,c.metaKey,c.shiftKey].every(v=>typeof v==="boolean")&&
+      (/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c.key)||c.key===" "||/^(?:ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-9]|2[0-4]))$/u.test(c.key))&&
+      /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|Space|F(?:[1-9]|1[0-9]|2[0-4])|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|NumpadAdd|NumpadSubtract|NumpadMultiply|NumpadDivide|NumpadDecimal|NumpadEnter)$/u.test(c.code);
+  };
+  const shortcutMatches=(keys:string[],chord:KeyboardChord)=>{
+    // Only compare actual visible kbd labels with the captured user chord.
+    // No shortcut defaults, guessed key combinations or inferred changes.
+    const modAliases:Record<string,string>={"⌘":"meta","cmd":"meta","command":"meta","meta":"meta","win":"meta","windows":"meta","super":"meta","⌃":"ctrl","ctrl":"ctrl","control":"ctrl","⌥":"alt","alt":"alt","option":"alt","⇧":"shift","shift":"shift"};
+    const keyAliases:Record<string,string>={"esc":"escape","del":"delete","return":"enter","↵":"enter","⏎":"enter","space":" ","spacebar":" ","↑":"arrowup","↓":"arrowdown","←":"arrowleft","→":"arrowright","←delete":"backspace","⌫":"backspace","⌦":"delete"};
+    const actualMods:string[]=[],actualKeys:string[]=[];
+    for(const key of keys){
+      const raw=normalize(key).toLowerCase();
+      const parts=raw==="+"?["+"]:raw.split(/\s*\+\s*/u);
+      for(let part of parts){
+        part=part.trim();
+        while(/^[⌘⌃⌥⇧]/u.test(part)){actualMods.push(modAliases[part[0]!]!);part=part.slice(1);}
+        if(!part)continue;
+        if(modAliases[part])actualMods.push(modAliases[part]!);else actualKeys.push(keyAliases[part]??part);
+      }
+    }
+    const expectedMods=[...(chord.metaKey?["meta"]:[]),...(chord.ctrlKey?["ctrl"]:[]),...(chord.altKey?["alt"]:[]),...(chord.shiftKey?["shift"]:[])];
+    const expectedKey=keyAliases[chord.key.toLowerCase()]??chord.key.toLowerCase();
+    return actualKeys.length===1&&actualKeys[0]===expectedKey&&actualMods.length===expectedMods.length&&new Set(actualMods).size===actualMods.length&&expectedMods.every(mod=>actualMods.includes(mod));
+  };
   const keyboardCatalogue=()=>{
     const stats={rows:0,owned:0,named:0,keys:0,unassigned:0,ambiguous:0};
-    const items:Array<{name:string;detail?:string}>=[];
+    const items:Array<{name:string;detail?:string;row:HTMLElement;keys:string[];button?:HTMLButtonElement}>=[];
     const result=()=>({items,detail:`keyboard-catalog: rows=${stats.rows}; owned=${stats.owned}; named=${stats.named}; keys=${stats.keys}; unassigned=${stats.unassigned}; ambiguous=${stats.ambiguous}`});
     if(category!=="Keyboard"||popup||route!=="https://chatgpt.com/settings/keyboard-shortcuts"||!navRoot||!visible(heading)||!["Keyboard","Klavye"].includes(display(heading)))return result();
     const candidates=shown(document,'[id^="keyboard-shortcut-"]').filter((n):n is HTMLElement=>n instanceof HTMLElement&&outsideNav(n)&&/^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/u.test(n.id));
@@ -762,7 +815,7 @@ function pageSettings(input:PageInput):PageResult {
     }
     if(!owner)return result();
     stats.owned=candidates.length;
-    const proposed:Array<{name:string;detail?:string}>=[];
+    const proposed:Array<{name:string;detail?:string;row:HTMLElement;keys:string[];button?:HTMLButtonElement}>=[];
     for(const row of candidates){
       const heads=shown(row,'h3,[role="heading"][aria-level="3"]').filter(outsideNav);
       if(heads.length!==1){stats.ambiguous++;continue;}
@@ -772,12 +825,10 @@ function pageSettings(input:PageInput):PageResult {
       if(keyNodes.length>12){stats.ambiguous++;continue;}
       const keys=keyNodes.map(node=>bounded(display(node),32));
       if(keys.some(key=>!key||!/[\p{L}\p{N}\p{S}\p{P}]/u.test(key))){stats.ambiguous++;continue;}
-      if(keys.length){stats.keys++;proposed.push({name,detail:keys.join(" + ")});}
-      else{
-        const create=shown(row,'button,[role="button"]').filter(node=>["Create","Create shortcut","Set shortcut","Oluştur","Kısayol oluştur",`Set shortcut for ${name}`,`${name} için kısayol ayarla`].includes(label(node)));
-        if(create.length===1){stats.unassigned++;proposed.push({name,detail:"Not assigned"});}
-        else proposed.push({name});
-      }
+      const edit=shortcutButton(row,name,keys.length?"edit":"create");
+      if(keys.length){stats.keys++;proposed.push({name,detail:keys.join(" + "),row,keys,...(edit?{button:edit}:{})});}
+      else if(edit){stats.unassigned++;proposed.push({name,detail:"Not assigned",row,keys,button:edit});}
+      else proposed.push({name,row,keys});
     }
     for(const item of proposed){if(proposed.filter(other=>equal(item.name,other.name)).length!==1){stats.ambiguous++;continue;}items.push(item);}
     stats.named=items.length;return result();
@@ -1552,6 +1603,51 @@ function pageSettings(input:PageInput):PageResult {
     if(!Number.isFinite(top)||top<0||top>max+2)return null;
     return{node,max,top,previous:Math.max(0,Math.round(top-step)),next:Math.min(max,Math.round(top+step))};
   };
+  if(input.operation.startsWith("shortcut-")){
+    if(category!=="Keyboard"||popup||route!=="https://chatgpt.com/settings/keyboard-shortcuts"||!input.shortcut||livePopups().length)return refuse("shortcut-unverified");
+    const catalog=keyboardCatalogue();
+    if(input.operation==="shortcut-open"){
+      const prior=state.last,row=prior?.rows.find(r=>r.item.id===input.id);
+      if(!prior||prior.fingerprint!==input.fingerprint||prior.route!==route||prior.category!==category||row?.action!=="shortcut-open"||!row.node)return refuse("shortcut-stale");
+      const item=catalog.items.find(x=>x.button===row.node&&x.name===row.item.label&&x.detail===row.item.detail);
+      if(!item||!item.button)return refuse("shortcut-unverified");
+      delete state.last;
+      state.shortcut={token:input.shortcut,route,document:state.document,expires:Date.now()+120_000,rowId:item.row.id,label:item.name,oldKeys:item.keys,phase:"opening"};
+      const lease=input.shortcut;setTimeout(()=>{if(state.shortcut?.token===lease)delete state.shortcut;},120_000);
+      item.button.click();return{status:"shortcut-opened"};
+    }
+    const grant=state.shortcut;
+    if(!grant||grant.token!==input.shortcut||grant.route!==route||grant.document!==state.document||Date.now()>=grant.expires)return refuse("shortcut-stale");
+    const item=catalog.items.find(x=>x.row.id===grant.rowId&&x.name===grant.label);
+    if(!item)return waiting("shortcut-row-unverified");
+    const capture=shown(item.row,'input[data-codex-shortcut-capture]').filter((n):n is HTMLInputElement=>n instanceof HTMLInputElement&&n.type==="text"&&n.readOnly&&!n.disabled&&!n.form&&n.getAttribute("aria-disabled")!=="true"&&[`Shortcut for ${item.name}`,`Keyboard shortcut for ${item.name}`,`Set shortcut for ${item.name}`,`${item.name} için kısayol`,`${item.name} için klavye kısayolu`,`${item.name} için kısayol ayarla`,`${item.name} için kısayol kaydı`].includes(n.getAttribute("aria-label")||"")&&!n.closest('a,[role="link"],form'));
+    const cancel=shortcutButton(item.row,item.name,"cancel");
+    const soleEditor=capture.length===1&&Boolean(cancel)&&shown(item.row,'button,[role="button"]').every(node=>node===cancel)&&
+      shown(item.row,'input,textarea,select,[contenteditable],[role="textbox"]').length===1&&document.querySelectorAll('input[data-codex-shortcut-capture]').length===1;
+    if(input.operation==="shortcut-read"){
+      if(grant.phase!=="opening"||!soleEditor||!cancel||document.activeElement!==capture[0])return waiting("shortcut-editor-unverified");
+      grant.phase="editing";grant.row=item.row;grant.input=capture[0]!;grant.cancel=cancel;
+      return{status:"shortcut-editor",label:grant.label,...(grant.oldKeys.length?{current:grant.oldKeys.join(" + ")}:{})};
+    }
+    if(input.operation==="shortcut-verify"){
+      if(grant.phase!=="applied"||!grant.expected||capture.length||!item.button||!shortcutMatches(item.keys,grant.expected))return waiting("shortcut-change-unconfirmed");
+      delete state.shortcut;return{status:"shortcut-verified"};
+    }
+    if(input.operation==="shortcut-return"){
+      if(grant.phase!=="cancelled"||capture.length||!item.button||JSON.stringify(item.keys)!==JSON.stringify(grant.oldKeys))return waiting("shortcut-cancel-unconfirmed");
+      delete state.shortcut;return{status:"shortcut-cancelled"};
+    }
+    if(grant.phase!=="editing"||item.row!==grant.row||!soleEditor||capture[0]!==grant.input||cancel!==grant.cancel||document.activeElement!==grant.input)return refuse("shortcut-editor-stale");
+    if(input.operation==="shortcut-cancel"){
+      grant.phase="cancelled";cancel.click();return{status:"shortcut-cancelled"};
+    }
+    if(input.operation!=="shortcut-apply"||!validChord(input.chord)||shortcutMatches(grant.oldKeys,input.chord))return refuse("shortcut-chord-unverified");
+    grant.phase="applied";grant.expected=input.chord;
+    // Exactly one local keydown to the verified readonly provider capture.
+    // No global shortcut, key replay, text assignment or guessed default.
+    grant.input.dispatchEvent(new KeyboardEvent("keydown",{...input.chord,bubbles:true,cancelable:true}));
+    return{status:"shortcut-applied"};
+  }
   const rows:PageRow[]=[];
   let title="Settings",partial=false,popupPage:number|null=null,popupScroll:number|undefined,popupDiagnostic=popupOwnerDiagnostic;
   const appendCategories=()=>{
@@ -1729,8 +1825,8 @@ function pageSettings(input:PageInput):PageResult {
     }
     if(category==="Keyboard"){
       partial=true;const keyboard=keyboardCatalogue();
-      for(const [index,item] of keyboard.items.entries())rows.push({node:null,action:"unavailable",item:{id:`keyboard-catalog:${index}`,label:item.name,...(item.detail?{detail:item.detail}:{}),disabled:true,kind:"dialog"}});
-      rows.push({node:null,action:"unavailable",item:{id:"keyboard-catalog-diagnostic",label:keyboard.items.length?"Keyboard shortcuts are read-only":"Keyboard shortcuts unavailable",detail:keyboard.detail,disabled:true,kind:"dialog"}});
+      for(const [index,item] of keyboard.items.entries())rows.push({node:item.button??null,action:item.button?"shortcut-open":"unavailable",item:{id:`keyboard-catalog:${index}`,label:item.name,...(item.detail?{detail:item.detail}:{}),disabled:!item.button,kind:"dialog",...(item.button?{control:"shortcut" as const}:{})}});
+      rows.push({node:null,action:"unavailable",item:{id:"keyboard-catalog-diagnostic",label:keyboard.items.some(item=>item.button)?"Keyboard shortcuts":keyboard.items.length?"Keyboard shortcuts are read-only":"Keyboard shortcuts unavailable",detail:keyboard.detail,disabled:true,kind:"dialog"}});
     }
     if(category==="Plugins"){
       partial=true;const catalog=pluginCatalogEvidence();
@@ -2009,14 +2105,14 @@ const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
 export function createAssistantAccountSettings(contents:WebContents) {
   const owner=randomUUID();let disposed=false,busy=false;let textEditor:{token:string;route:string;document:string;maxLength:number;fields?:Record<InstructionFieldId,number>}|null=null;let privacyGrant:{token:string;route:string;document:string;from:boolean;to:boolean;expires:number}|null=null;
-  let archiveGrant:{token:string;route:string;document:string;title:string;group?:string;expires:number}|null=null;let detailTarget:PluginDetailTarget|null=null;let current:{token:string;view:PageRead;mode:PageInput["mode"]}|null=null;
+  let archiveGrant:{token:string;route:string;document:string;title:string;group?:string;expires:number}|null=null;let detailTarget:PluginDetailTarget|null=null;let shortcutEditor:{token:string;route:string;document:string;expires:number}|null=null;let current:{token:string;view:PageRead;mode:PageInput["mode"]}|null=null;
   const refuse=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"refused",reason});
   const uncertain=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"uncertain",reason});
   const alive=()=>!disposed&&!contents.isDestroyed();
   async function act(operation:Operation,token:string|undefined,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountSettingsReceipt>{
-    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||archiveGrant)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||archiveGrant||shortcutEditor)return refuse("settings-unavailable");
     if(operation!=="open"&&(!current||current.token!==token))return refuse("settings-stale");
-    if(operation==="select"&&(!id||!current?.view.items.some(item=>item.id===id&&!item.disabled&&item.control!=="text"&&item.control!=="privacy-switch")))return refuse("settings-choice");
+    if(operation==="select"&&(!id||!current?.view.items.some(item=>item.id===id&&!item.disabled&&item.control!=="text"&&item.control!=="privacy-switch"&&item.control!=="shortcut")))return refuse("settings-choice");
     if(operation==="open"&&(token!==undefined||id!==undefined)||operation==="close"&&id!==undefined)return refuse("settings-request");
     const prior=current;current=null;busy=true;const deadline=Date.now()+8500;
     let machineReason="not-observed";
@@ -2190,7 +2286,7 @@ export function createAssistantAccountSettings(contents:WebContents) {
     }finally{busy=false;}
   }
   async function actText(operation:TextOperation,token:string,id:string|undefined,value:string|InstructionValues|undefined,stillSelected:()=>boolean):Promise<AssistantAccountTextReceipt>{
-    if(!alive()||!stillSelected()||busy||privacyGrant||archiveGrant)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||privacyGrant||archiveGrant||shortcutEditor)return refuse("settings-unavailable");
     if(operation==="open"){
       if(textEditor||!current||current.token!==token||id!=="custom-instructions"||value!==undefined||!current.view.items.some(item=>item.id===id&&!item.disabled&&item.control==="text"))return refuse("text-editor-stale");
     }else if(!textEditor||textEditor.token!==token||id!==undefined||operation==="cancel"&&value!==undefined||operation==="save"&&(textEditor.fields?(!value||typeof value!=="object"||Object.keys(value).length!==4||Object.entries(textEditor.fields).some(([key,max])=>typeof value[key as InstructionFieldId]!=="string"||value[key as InstructionFieldId].length>max)):typeof value!=="string"||value.length<1||value.length>textEditor.maxLength))return refuse("text-editor-stale");
@@ -2291,7 +2387,7 @@ export function createAssistantAccountSettings(contents:WebContents) {
     }finally{busy=false;}
   }
   async function actPrivacy(operation:PrivacyOperation,token:string,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountPrivacyReceipt>{
-    if(!alive()||!stillSelected()||busy||textEditor||archiveGrant)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||textEditor||archiveGrant||shortcutEditor)return refuse("settings-unavailable");
     if(privacyGrant&&Date.now()>=privacyGrant.expires)privacyGrant=null;
     if(operation==="prepare"){
       if(privacyGrant||!current||current.token!==token||id!=="model-improvement"||!current.view.items.some(item=>item.id===id&&!item.disabled&&item.control==="privacy-switch"))return refuse("privacy-stale");
@@ -2346,7 +2442,7 @@ export function createAssistantAccountSettings(contents:WebContents) {
   // exact provider row shape is verified live. Generic settings selections
   // cannot invoke this separate human confirmation action.
   async function actArchive(operation:ArchiveOperation,token:string,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountArchiveReceipt>{
-    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||shortcutEditor)return refuse("settings-unavailable");
     if(archiveGrant&&Date.now()>=archiveGrant.expires)archiveGrant=null;
     if(operation==="prepare"){
       if(archiveGrant||!current||current.token!==token||!id||!current.view.archiveRestorable?.includes(id))return refuse("archive-stale");
@@ -2398,5 +2494,49 @@ export function createAssistantAccountSettings(contents:WebContents) {
       return uncertain("archive-value-unconfirmed");
     }finally{busy=false;}
   }
-  return{act,actText,actPrivacy,actArchive,allowsPluginRoute(value:string){return !disposed&&detailTarget!==null&&canonicalSettingsRoute(value)===detailTarget.route;},dispose(){disposed=true;current=null;textEditor=null;privacyGrant=null;archiveGrant=null;detailTarget=null;}};
+  async function actShortcut(operation:ShortcutOperation,token:string,id:string|undefined,chord:KeyboardChord|undefined,stillSelected:()=>boolean):Promise<AssistantAccountShortcutReceipt>{
+    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||archiveGrant)return refuse("settings-unavailable");
+    if(shortcutEditor&&Date.now()>=shortcutEditor.expires)shortcutEditor=null;
+    if(operation==="open"){
+      if(shortcutEditor||!current||current.token!==token||!id||chord!==undefined||!current.view.items.some(item=>item.id===id&&item.control==="shortcut"&&!item.disabled))return refuse("shortcut-stale");
+    }else if(!shortcutEditor||shortcutEditor.token!==token||id!==undefined||operation==="cancel"&&chord!==undefined||operation==="apply"&&!chord)return refuse("shortcut-stale");
+    const prior=current,editor=shortcutEditor;current=null;shortcutEditor=null;busy=true;
+    const deadline=Date.now()+5500,route=prior?.view.route??editor?.route,document=prior?.view.document??editor?.document;
+    const compatible=()=>Boolean(route&&document&&alive()&&stillSelected()&&Date.now()<deadline&&canonicalSettingsRoute(contents.getURL())===route&&!contents.isLoadingMainFrame());
+    async function call(request:Omit<PageInput,"owner"|"nonce"|"expiresAt"|"route"|"document"|"mode">):Promise<PageResult|null>{
+      if(!compatible())return null;const expiresAt=Math.min(deadline,Date.now()+1200);let timer:ReturnType<typeof setTimeout>|undefined;
+      try{const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004,[{code:`(${pageSettings.toString()})(${JSON.stringify({...request,owner,nonce:randomUUID(),route,document,mode:"section",expiresAt})})`}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expiresAt-Date.now()));})]);return compatible()&&result&&typeof result.status==="string"?result as PageResult:null;}catch{return null;}finally{if(timer)clearTimeout(timer);}
+    }
+    async function menu(outcome:"confirmed"|"uncertain"|"refused",reason?:string):Promise<AssistantAccountShortcutReceipt>{
+      const r=await call({operation:"read"});
+      if(r?.status!=="ready"||r.view.category!=="Keyboard"||r.view.popup)return{outcome,...(reason?{reason}:{})};
+      const next=randomUUID();current={token:next,view:r.view,mode:"section"};
+      return{outcome,...(reason?{reason}:{}),menu:{token:next,title:r.view.title,items:r.view.items,...(r.view.partial?{partial:true}:{})}};
+    }
+    try{
+      if(operation==="open"&&prior){
+        const next=randomUUID(),r=await call({operation:"shortcut-open",shortcut:next,id:id!,fingerprint:prior.view.fingerprint});
+        if(r?.status!=="shortcut-opened")return menu("refused","shortcut-unverified");
+        while(compatible()){
+          const read=await call({operation:"shortcut-read",shortcut:next});
+          if(read?.status==="shortcut-editor"){
+            shortcutEditor={token:next,route:prior.view.route,document:prior.view.document,expires:Date.now()+120_000};
+            return{outcome:"confirmed",editor:{token:next,label:read.label,...(read.current?{current:read.current}:{})}};
+          }
+          if(read?.status==="refused")break;await sleep(120);
+        }
+        return uncertain("shortcut-editor-unconfirmed");
+      }
+      if(!editor)return refuse("shortcut-stale");
+      const sent=await call(operation==="apply"?{operation:"shortcut-apply",shortcut:editor.token,chord:chord!}:{operation:"shortcut-cancel",shortcut:editor.token});
+      if(sent?.status!==(operation==="apply"?"shortcut-applied":"shortcut-cancelled"))return uncertain("shortcut-action-unconfirmed");
+      while(compatible()){
+        const read=await call({operation:operation==="apply"?"shortcut-verify":"shortcut-return",shortcut:editor.token});
+        if(read?.status===(operation==="apply"?"shortcut-verified":"shortcut-cancelled"))return menu("confirmed");
+        if(read?.status==="refused")break;await sleep(120);
+      }
+      return uncertain("shortcut-action-unconfirmed");
+    }finally{busy=false;}
+  }
+  return{act,actText,actPrivacy,actArchive,actShortcut,allowsPluginRoute(value:string){return !disposed&&detailTarget!==null&&canonicalSettingsRoute(value)===detailTarget.route;},dispose(){disposed=true;current=null;textEditor=null;privacyGrant=null;archiveGrant=null;shortcutEditor=null;detailTarget=null;}};
 }

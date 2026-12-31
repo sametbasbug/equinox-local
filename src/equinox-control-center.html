@@ -1636,6 +1636,18 @@
             <button id="assistant-native-account-privacy-confirm" class="button primary" type="button">Confirm</button>
           </div>
         </section>
+        <section id="assistant-native-account-shortcut-editor" class="assistant-native-account-text-editor" aria-labelledby="assistant-native-account-shortcut-label" hidden>
+          <h3 id="assistant-native-account-shortcut-label"></h3>
+          <p><span>Current shortcut</span>: <kbd id="assistant-native-account-shortcut-current"></kbd></p>
+          <label class="field" for="assistant-native-account-shortcut-capture"><span>Press a new shortcut</span>
+            <input id="assistant-native-account-shortcut-capture" type="text" readonly autocomplete="off" placeholder="Press keys">
+          </label>
+          <p>The shortcut changes only when you choose Apply.</p>
+          <div class="assistant-native-account-text-actions">
+            <button id="assistant-native-account-shortcut-cancel" class="button secondary" type="button">Cancel</button>
+            <button id="assistant-native-account-shortcut-apply" class="button primary" type="button" disabled>Apply</button>
+          </div>
+        </section>
         <section id="assistant-native-account-text-editor" class="assistant-native-account-text-editor" aria-labelledby="assistant-native-account-category-title" hidden>
           <p>Tell ChatGPT what it should keep in mind when responding. Changes apply to your connected account.</p>
           <label class="field" for="assistant-native-account-text-value"><span id="assistant-native-account-text-label">Custom Instructions</span>

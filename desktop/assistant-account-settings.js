@@ -1003,6 +1003,74 @@ function pageSettings(input) {
     // The actual Keyboard route contains dozens of exact shortcut rows.
     // Read that bounded catalogue directly rather than repeatedly scanning
     // every Edit/Create/Clear control as a generic settings candidate.
+    const shortcutButton = (row, name, kind) => {
+        const names = {
+            edit: ["Edit", "Edit shortcut", "Düzenle", "Kısayolu düzenle", `Edit shortcut for ${name}`, `${name} için kısayolu düzenle`, `${name} için kısayolu değiştir`],
+            create: ["Create", "Create shortcut", "Set shortcut", "Oluştur", "Kısayol oluştur", `Set shortcut for ${name}`, `${name} için kısayol ayarla`, `${name} için yeni kısayol oluştur`],
+            cancel: ["Cancel", "Cancel shortcut", "İptal", "Kısayolu iptal et", `Cancel shortcut for ${name}`, `${name} için kısayolu iptal et`],
+        };
+        const candidates = shown(row, "button").filter((node) => {
+            if (!(node instanceof HTMLButtonElement) || node.type !== "button" || node.form || disabled(node) || !localAction(node) || node.getAttribute("aria-busy") === "true")
+                return false;
+            const visibleName = display(node), aria = node.getAttribute("aria-label"), title = node.getAttribute("title"), linked = node.getAttribute("aria-labelledby");
+            let positive = Boolean(visibleName && names[kind].includes(visibleName));
+            if (visibleName && !names[kind].includes(visibleName))
+                return false;
+            for (const explicit of [aria, title])
+                if (explicit !== null) {
+                    if (!names[kind].includes(bounded(explicit)))
+                        return false;
+                    positive = true;
+                }
+            if (linked !== null) {
+                const ids = linked.split(/\s+/u).filter(Boolean);
+                if (ids.length !== 1)
+                    return false;
+                const found = document.querySelectorAll('#' + CSS.escape(ids[0]));
+                if (found.length !== 1 || !row.contains(found[0]) || !visible(found[0]) || !names[kind].includes(display(found[0])))
+                    return false;
+                positive = true;
+            }
+            return positive;
+        });
+        return candidates.length === 1 ? candidates[0] : null;
+    };
+    const validChord = (value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 6)
+            return false;
+        const c = value;
+        return typeof c.key === "string" && typeof c.code === "string" && c.key.length <= 20 && c.code.length <= 24 &&
+            [c.altKey, c.ctrlKey, c.metaKey, c.shiftKey].every(v => typeof v === "boolean") &&
+            (/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c.key) || c.key === " " || /^(?:ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-9]|2[0-4]))$/u.test(c.key)) &&
+            /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|Space|F(?:[1-9]|1[0-9]|2[0-4])|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|NumpadAdd|NumpadSubtract|NumpadMultiply|NumpadDivide|NumpadDecimal|NumpadEnter)$/u.test(c.code);
+    };
+    const shortcutMatches = (keys, chord) => {
+        // Only compare actual visible kbd labels with the captured user chord.
+        // No shortcut defaults, guessed key combinations or inferred changes.
+        const modAliases = { "⌘": "meta", "cmd": "meta", "command": "meta", "meta": "meta", "win": "meta", "windows": "meta", "super": "meta", "⌃": "ctrl", "ctrl": "ctrl", "control": "ctrl", "⌥": "alt", "alt": "alt", "option": "alt", "⇧": "shift", "shift": "shift" };
+        const keyAliases = { "esc": "escape", "del": "delete", "return": "enter", "↵": "enter", "⏎": "enter", "space": " ", "spacebar": " ", "↑": "arrowup", "↓": "arrowdown", "←": "arrowleft", "→": "arrowright", "←delete": "backspace", "⌫": "backspace", "⌦": "delete" };
+        const actualMods = [], actualKeys = [];
+        for (const key of keys) {
+            const raw = normalize(key).toLowerCase();
+            const parts = raw === "+" ? ["+"] : raw.split(/\s*\+\s*/u);
+            for (let part of parts) {
+                part = part.trim();
+                while (/^[⌘⌃⌥⇧]/u.test(part)) {
+                    actualMods.push(modAliases[part[0]]);
+                    part = part.slice(1);
+                }
+                if (!part)
+                    continue;
+                if (modAliases[part])
+                    actualMods.push(modAliases[part]);
+                else
+                    actualKeys.push(keyAliases[part] ?? part);
+            }
+        }
+        const expectedMods = [...(chord.metaKey ? ["meta"] : []), ...(chord.ctrlKey ? ["ctrl"] : []), ...(chord.altKey ? ["alt"] : []), ...(chord.shiftKey ? ["shift"] : [])];
+        const expectedKey = keyAliases[chord.key.toLowerCase()] ?? chord.key.toLowerCase();
+        return actualKeys.length === 1 && actualKeys[0] === expectedKey && actualMods.length === expectedMods.length && new Set(actualMods).size === actualMods.length && expectedMods.every(mod => actualMods.includes(mod));
+    };
     const keyboardCatalogue = () => {
         const stats = { rows: 0, owned: 0, named: 0, keys: 0, unassigned: 0, ambiguous: 0 };
         const items = [];
@@ -1050,19 +1118,17 @@ function pageSettings(input) {
                 stats.ambiguous++;
                 continue;
             }
+            const edit = shortcutButton(row, name, keys.length ? "edit" : "create");
             if (keys.length) {
                 stats.keys++;
-                proposed.push({ name, detail: keys.join(" + ") });
+                proposed.push({ name, detail: keys.join(" + "), row, keys, ...(edit ? { button: edit } : {}) });
             }
-            else {
-                const create = shown(row, 'button,[role="button"]').filter(node => ["Create", "Create shortcut", "Set shortcut", "Oluştur", "Kısayol oluştur", `Set shortcut for ${name}`, `${name} için kısayol ayarla`].includes(label(node)));
-                if (create.length === 1) {
-                    stats.unassigned++;
-                    proposed.push({ name, detail: "Not assigned" });
-                }
-                else
-                    proposed.push({ name });
+            else if (edit) {
+                stats.unassigned++;
+                proposed.push({ name, detail: "Not assigned", row, keys, button: edit });
             }
+            else
+                proposed.push({ name, row, keys });
         }
         for (const item of proposed) {
             if (proposed.filter(other => equal(item.name, other.name)).length !== 1) {
@@ -2181,6 +2247,72 @@ function pageSettings(input) {
             return null;
         return { node, max, top, previous: Math.max(0, Math.round(top - step)), next: Math.min(max, Math.round(top + step)) };
     };
+    if (input.operation.startsWith("shortcut-")) {
+        if (category !== "Keyboard" || popup || route !== "https://chatgpt.com/settings/keyboard-shortcuts" || !input.shortcut || livePopups().length)
+            return refuse("shortcut-unverified");
+        const catalog = keyboardCatalogue();
+        if (input.operation === "shortcut-open") {
+            const prior = state.last, row = prior?.rows.find(r => r.item.id === input.id);
+            if (!prior || prior.fingerprint !== input.fingerprint || prior.route !== route || prior.category !== category || row?.action !== "shortcut-open" || !row.node)
+                return refuse("shortcut-stale");
+            const item = catalog.items.find(x => x.button === row.node && x.name === row.item.label && x.detail === row.item.detail);
+            if (!item || !item.button)
+                return refuse("shortcut-unverified");
+            delete state.last;
+            state.shortcut = { token: input.shortcut, route, document: state.document, expires: Date.now() + 120_000, rowId: item.row.id, label: item.name, oldKeys: item.keys, phase: "opening" };
+            const lease = input.shortcut;
+            setTimeout(() => { if (state.shortcut?.token === lease)
+                delete state.shortcut; }, 120_000);
+            item.button.click();
+            return { status: "shortcut-opened" };
+        }
+        const grant = state.shortcut;
+        if (!grant || grant.token !== input.shortcut || grant.route !== route || grant.document !== state.document || Date.now() >= grant.expires)
+            return refuse("shortcut-stale");
+        const item = catalog.items.find(x => x.row.id === grant.rowId && x.name === grant.label);
+        if (!item)
+            return waiting("shortcut-row-unverified");
+        const capture = shown(item.row, 'input[data-codex-shortcut-capture]').filter((n) => n instanceof HTMLInputElement && n.type === "text" && n.readOnly && !n.disabled && !n.form && n.getAttribute("aria-disabled") !== "true" && [`Shortcut for ${item.name}`, `Keyboard shortcut for ${item.name}`, `Set shortcut for ${item.name}`, `${item.name} için kısayol`, `${item.name} için klavye kısayolu`, `${item.name} için kısayol ayarla`, `${item.name} için kısayol kaydı`].includes(n.getAttribute("aria-label") || "") && !n.closest('a,[role="link"],form'));
+        const cancel = shortcutButton(item.row, item.name, "cancel");
+        const soleEditor = capture.length === 1 && Boolean(cancel) && shown(item.row, 'button,[role="button"]').every(node => node === cancel) &&
+            shown(item.row, 'input,textarea,select,[contenteditable],[role="textbox"]').length === 1 && document.querySelectorAll('input[data-codex-shortcut-capture]').length === 1;
+        if (input.operation === "shortcut-read") {
+            if (grant.phase !== "opening" || !soleEditor || !cancel || document.activeElement !== capture[0])
+                return waiting("shortcut-editor-unverified");
+            grant.phase = "editing";
+            grant.row = item.row;
+            grant.input = capture[0];
+            grant.cancel = cancel;
+            return { status: "shortcut-editor", label: grant.label, ...(grant.oldKeys.length ? { current: grant.oldKeys.join(" + ") } : {}) };
+        }
+        if (input.operation === "shortcut-verify") {
+            if (grant.phase !== "applied" || !grant.expected || capture.length || !item.button || !shortcutMatches(item.keys, grant.expected))
+                return waiting("shortcut-change-unconfirmed");
+            delete state.shortcut;
+            return { status: "shortcut-verified" };
+        }
+        if (input.operation === "shortcut-return") {
+            if (grant.phase !== "cancelled" || capture.length || !item.button || JSON.stringify(item.keys) !== JSON.stringify(grant.oldKeys))
+                return waiting("shortcut-cancel-unconfirmed");
+            delete state.shortcut;
+            return { status: "shortcut-cancelled" };
+        }
+        if (grant.phase !== "editing" || item.row !== grant.row || !soleEditor || capture[0] !== grant.input || cancel !== grant.cancel || document.activeElement !== grant.input)
+            return refuse("shortcut-editor-stale");
+        if (input.operation === "shortcut-cancel") {
+            grant.phase = "cancelled";
+            cancel.click();
+            return { status: "shortcut-cancelled" };
+        }
+        if (input.operation !== "shortcut-apply" || !validChord(input.chord) || shortcutMatches(grant.oldKeys, input.chord))
+            return refuse("shortcut-chord-unverified");
+        grant.phase = "applied";
+        grant.expected = input.chord;
+        // Exactly one local keydown to the verified readonly provider capture.
+        // No global shortcut, key replay, text assignment or guessed default.
+        grant.input.dispatchEvent(new KeyboardEvent("keydown", { ...input.chord, bubbles: true, cancelable: true }));
+        return { status: "shortcut-applied" };
+    }
     const rows = [];
     let title = "Settings", partial = false, popupPage = null, popupScroll, popupDiagnostic = popupOwnerDiagnostic;
     const appendCategories = () => {
@@ -2485,8 +2617,8 @@ function pageSettings(input) {
             partial = true;
             const keyboard = keyboardCatalogue();
             for (const [index, item] of keyboard.items.entries())
-                rows.push({ node: null, action: "unavailable", item: { id: `keyboard-catalog:${index}`, label: item.name, ...(item.detail ? { detail: item.detail } : {}), disabled: true, kind: "dialog" } });
-            rows.push({ node: null, action: "unavailable", item: { id: "keyboard-catalog-diagnostic", label: keyboard.items.length ? "Keyboard shortcuts are read-only" : "Keyboard shortcuts unavailable", detail: keyboard.detail, disabled: true, kind: "dialog" } });
+                rows.push({ node: item.button ?? null, action: item.button ? "shortcut-open" : "unavailable", item: { id: `keyboard-catalog:${index}`, label: item.name, ...(item.detail ? { detail: item.detail } : {}), disabled: !item.button, kind: "dialog", ...(item.button ? { control: "shortcut" } : {}) } });
+            rows.push({ node: null, action: "unavailable", item: { id: "keyboard-catalog-diagnostic", label: keyboard.items.some(item => item.button) ? "Keyboard shortcuts" : keyboard.items.length ? "Keyboard shortcuts are read-only" : "Keyboard shortcuts unavailable", detail: keyboard.detail, disabled: true, kind: "dialog" } });
         }
         if (category === "Plugins") {
             partial = true;
@@ -2873,16 +3005,17 @@ export function createAssistantAccountSettings(contents) {
     let privacyGrant = null;
     let archiveGrant = null;
     let detailTarget = null;
+    let shortcutEditor = null;
     let current = null;
     const refuse = (reason) => ({ outcome: "refused", reason });
     const uncertain = (reason) => ({ outcome: "uncertain", reason });
     const alive = () => !disposed && !contents.isDestroyed();
     async function act(operation, token, id, stillSelected) {
-        if (!alive() || !stillSelected() || busy || textEditor || privacyGrant || archiveGrant)
+        if (!alive() || !stillSelected() || busy || textEditor || privacyGrant || archiveGrant || shortcutEditor)
             return refuse("settings-unavailable");
         if (operation !== "open" && (!current || current.token !== token))
             return refuse("settings-stale");
-        if (operation === "select" && (!id || !current?.view.items.some(item => item.id === id && !item.disabled && item.control !== "text" && item.control !== "privacy-switch")))
+        if (operation === "select" && (!id || !current?.view.items.some(item => item.id === id && !item.disabled && item.control !== "text" && item.control !== "privacy-switch" && item.control !== "shortcut")))
             return refuse("settings-choice");
         if (operation === "open" && (token !== undefined || id !== undefined) || operation === "close" && id !== undefined)
             return refuse("settings-request");
@@ -3157,7 +3290,7 @@ export function createAssistantAccountSettings(contents) {
         }
     }
     async function actText(operation, token, id, value, stillSelected) {
-        if (!alive() || !stillSelected() || busy || privacyGrant || archiveGrant)
+        if (!alive() || !stillSelected() || busy || privacyGrant || archiveGrant || shortcutEditor)
             return refuse("settings-unavailable");
         if (operation === "open") {
             if (textEditor || !current || current.token !== token || id !== "custom-instructions" || value !== undefined || !current.view.items.some(item => item.id === id && !item.disabled && item.control === "text"))
@@ -3309,7 +3442,7 @@ export function createAssistantAccountSettings(contents) {
         }
     }
     async function actPrivacy(operation, token, id, stillSelected) {
-        if (!alive() || !stillSelected() || busy || textEditor || archiveGrant)
+        if (!alive() || !stillSelected() || busy || textEditor || archiveGrant || shortcutEditor)
             return refuse("settings-unavailable");
         if (privacyGrant && Date.now() >= privacyGrant.expires)
             privacyGrant = null;
@@ -3402,7 +3535,7 @@ export function createAssistantAccountSettings(contents) {
     // exact provider row shape is verified live. Generic settings selections
     // cannot invoke this separate human confirmation action.
     async function actArchive(operation, token, id, stillSelected) {
-        if (!alive() || !stillSelected() || busy || textEditor || privacyGrant)
+        if (!alive() || !stillSelected() || busy || textEditor || privacyGrant || shortcutEditor)
             return refuse("settings-unavailable");
         if (archiveGrant && Date.now() >= archiveGrant.expires)
             archiveGrant = null;
@@ -3490,5 +3623,83 @@ export function createAssistantAccountSettings(contents) {
             busy = false;
         }
     }
-    return { act, actText, actPrivacy, actArchive, allowsPluginRoute(value) { return !disposed && detailTarget !== null && canonicalSettingsRoute(value) === detailTarget.route; }, dispose() { disposed = true; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; detailTarget = null; } };
+    async function actShortcut(operation, token, id, chord, stillSelected) {
+        if (!alive() || !stillSelected() || busy || textEditor || privacyGrant || archiveGrant)
+            return refuse("settings-unavailable");
+        if (shortcutEditor && Date.now() >= shortcutEditor.expires)
+            shortcutEditor = null;
+        if (operation === "open") {
+            if (shortcutEditor || !current || current.token !== token || !id || chord !== undefined || !current.view.items.some(item => item.id === id && item.control === "shortcut" && !item.disabled))
+                return refuse("shortcut-stale");
+        }
+        else if (!shortcutEditor || shortcutEditor.token !== token || id !== undefined || operation === "cancel" && chord !== undefined || operation === "apply" && !chord)
+            return refuse("shortcut-stale");
+        const prior = current, editor = shortcutEditor;
+        current = null;
+        shortcutEditor = null;
+        busy = true;
+        const deadline = Date.now() + 5500, route = prior?.view.route ?? editor?.route, document = prior?.view.document ?? editor?.document;
+        const compatible = () => Boolean(route && document && alive() && stillSelected() && Date.now() < deadline && canonicalSettingsRoute(contents.getURL()) === route && !contents.isLoadingMainFrame());
+        async function call(request) {
+            if (!compatible())
+                return null;
+            const expiresAt = Math.min(deadline, Date.now() + 1200);
+            let timer;
+            try {
+                const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004, [{ code: `(${pageSettings.toString()})(${JSON.stringify({ ...request, owner, nonce: randomUUID(), route, document, mode: "section", expiresAt })})` }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
+                return compatible() && result && typeof result.status === "string" ? result : null;
+            }
+            catch {
+                return null;
+            }
+            finally {
+                if (timer)
+                    clearTimeout(timer);
+            }
+        }
+        async function menu(outcome, reason) {
+            const r = await call({ operation: "read" });
+            if (r?.status !== "ready" || r.view.category !== "Keyboard" || r.view.popup)
+                return { outcome, ...(reason ? { reason } : {}) };
+            const next = randomUUID();
+            current = { token: next, view: r.view, mode: "section" };
+            return { outcome, ...(reason ? { reason } : {}), menu: { token: next, title: r.view.title, items: r.view.items, ...(r.view.partial ? { partial: true } : {}) } };
+        }
+        try {
+            if (operation === "open" && prior) {
+                const next = randomUUID(), r = await call({ operation: "shortcut-open", shortcut: next, id: id, fingerprint: prior.view.fingerprint });
+                if (r?.status !== "shortcut-opened")
+                    return menu("refused", "shortcut-unverified");
+                while (compatible()) {
+                    const read = await call({ operation: "shortcut-read", shortcut: next });
+                    if (read?.status === "shortcut-editor") {
+                        shortcutEditor = { token: next, route: prior.view.route, document: prior.view.document, expires: Date.now() + 120_000 };
+                        return { outcome: "confirmed", editor: { token: next, label: read.label, ...(read.current ? { current: read.current } : {}) } };
+                    }
+                    if (read?.status === "refused")
+                        break;
+                    await sleep(120);
+                }
+                return uncertain("shortcut-editor-unconfirmed");
+            }
+            if (!editor)
+                return refuse("shortcut-stale");
+            const sent = await call(operation === "apply" ? { operation: "shortcut-apply", shortcut: editor.token, chord: chord } : { operation: "shortcut-cancel", shortcut: editor.token });
+            if (sent?.status !== (operation === "apply" ? "shortcut-applied" : "shortcut-cancelled"))
+                return uncertain("shortcut-action-unconfirmed");
+            while (compatible()) {
+                const read = await call({ operation: operation === "apply" ? "shortcut-verify" : "shortcut-return", shortcut: editor.token });
+                if (read?.status === (operation === "apply" ? "shortcut-verified" : "shortcut-cancelled"))
+                    return menu("confirmed");
+                if (read?.status === "refused")
+                    break;
+                await sleep(120);
+            }
+            return uncertain("shortcut-action-unconfirmed");
+        }
+        finally {
+            busy = false;
+        }
+    }
+    return { act, actText, actPrivacy, actArchive, actShortcut, allowsPluginRoute(value) { return !disposed && detailTarget !== null && canonicalSettingsRoute(value) === detailTarget.route; }, dispose() { disposed = true; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; shortcutEditor = null; detailTarget = null; } };
 }

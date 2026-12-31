@@ -80,6 +80,7 @@ let accountSettingsView = null;
 function accountSettingTargets(settings, receipt) {
     delete settings.textTarget;
     delete settings.privacyTarget;
+    delete settings.shortcutTarget;
     if (receipt.outcome !== "confirmed" || !receipt.menu)
         return;
     const rows = receipt.menu.items.filter(item => item.id === "custom-instructions" && item.label === "Custom Instructions" && item.kind === "dialog" && item.control === "text" && !item.disabled);
@@ -89,6 +90,9 @@ function accountSettingTargets(settings, receipt) {
         item.kind === "choice" && item.control === "privacy-switch" && typeof item.selected === "boolean" && !item.disabled);
     if (privacy.length === 1)
         settings.privacyTarget = { token: receipt.menu.token, from: privacy[0].selected };
+    const shortcuts = receipt.menu.items.filter(item => /^keyboard-catalog:\d+$/u.test(item.id) && item.kind === "dialog" && item.control === "shortcut" && !item.disabled);
+    if (shortcuts.length && shortcuts.length <= 75 && new Set(shortcuts.map(item => item.id)).size === shortcuts.length)
+        settings.shortcutTarget = { token: receipt.menu.token, rows: shortcuts.map(item => ({ id: item.id, label: item.label })) };
 }
 function accountSettingsRoute(value) {
     try {
@@ -1515,7 +1519,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
         return refuse("selection_changed");
     if (tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.transcriptSession)
         return refuse("action_uncertain");
-    if (accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation)
+    if (accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor)
         return refuse("account-setting-confirmation-active");
     if (action.kind === "open" && (tab.nativeDraftPresent || tab.providerDraftPresent))
         return refuse("native_draft");
@@ -1629,10 +1633,10 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
         return await view.workerContinuity.withProviderMutation(async () => {
             if (!compatible())
                 return refuse("selection_changed");
-            if ((accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation) && !(kind === "account" && operation === "recover"))
+            if ((accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor) && !(kind === "account" && operation === "recover"))
                 return refuse("account-setting-confirmation-active");
             if (kind === "account") {
-                if (operation === "query" || operation === "select" && (optionId === "custom-instructions" || optionId === "model-improvement"))
+                if (operation === "query" || operation === "select" && (optionId === "custom-instructions" || optionId === "model-improvement" || typeof optionId === "string" && /^keyboard-catalog:\d+$/u.test(optionId)))
                     return refuse("account-settings-unavailable");
                 if (operation === "recover") {
                     if (accountSettingsView?.tabId === id && accountSettingsView.route === route)
@@ -1941,7 +1945,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
         return null;
     };
     const compatible = () => ownershipGate() === null;
-    const initialGate = !shape ? "shape" : !bounded(token, 256) ? "token" : !settings?.adapter.actText ? "adapter" : settings.privacyConfirmation ? "privacy" : ownershipGate() ?? (assistantHumanActionId !== null ? "busy" : null);
+    const initialGate = !shape ? "shape" : !bounded(token, 256) ? "token" : !settings?.adapter.actText ? "adapter" : settings.privacyConfirmation ? "privacy" : settings.shortcutEditor ? "shortcut" : ownershipGate() ?? (assistantHumanActionId !== null ? "busy" : null);
     if (initialGate)
         return refuse(`account-text-selection-changed-entry-${initialGate}`);
     if (!settings || !view || !tabIdNow || typeof token !== "string")
@@ -2005,6 +2009,70 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
             assistantHumanActionId = null;
     }
 });
+// Exact keyboard shortcut editor. Only a verified menu row and a fresh
+// user capture token can deliver a single bounded key chord to its owner.
+ipcMain.handle("equinox-shell:assistant-account-shortcut", async (event, value) => {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value))
+        return refuse("account-shortcut-unavailable");
+    const input = value, { tabId, route, operation, token, id: fieldId, chord } = input;
+    const tabIdNow = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = tabIdNow ? assistantTabs.get(tabIdNow) : null, settings = accountSettingsView;
+    const bounded = (v, limit) => typeof v === "string" && v.length > 0 && v.length <= limit && !/[\u0000-\u001f\u007f]/u.test(v);
+    const validChord = (value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 6)
+            return false;
+        const c = value;
+        return ["key", "code", "altKey", "ctrlKey", "metaKey", "shiftKey"].every(k => Object.hasOwn(value, k)) && typeof c.key === "string" && typeof c.code === "string" && c.key.length <= 20 && c.code.length <= 24 &&
+            [c.altKey, c.ctrlKey, c.metaKey, c.shiftKey].every(v => typeof v === "boolean") &&
+            (/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c.key) || c.key === " " || /^(?:ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-9]|2[0-4]))$/u.test(c.key)) &&
+            /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|Space|F(?:[1-9]|1[0-9]|2[0-4])|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|NumpadAdd|NumpadSubtract|NumpadMultiply|NumpadDivide|NumpadDecimal|NumpadEnter)$/u.test(c.code);
+    };
+    const shape = operation === "open" ? Object.keys(input).length === 5 && typeof fieldId === "string" && /^keyboard-catalog:\d+$/u.test(fieldId) && chord === undefined :
+        operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined && chord === undefined :
+            operation === "apply" ? Object.keys(input).length === 5 && fieldId === undefined && validChord(chord) : false;
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
+        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
+        restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings && settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
+    if (!shape || !bounded(token, 256) || !settings || settings.textEditor || settings.privacyConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
+        return refuse("account-shortcut-selection-changed");
+    const target = operation === "open" && settings.shortcutTarget?.token === token ? settings.shortcutTarget.rows.find(row => row.id === fieldId) : undefined;
+    if (operation === "open" ? !!settings.shortcutEditor || !target : settings.shortcutEditor?.token !== token)
+        return refuse("account-shortcut-token-changed");
+    assistantHumanActionId = tabIdNow;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!compatible())
+                return refuse("account-shortcut-selection-changed");
+            delete settings.textTarget;
+            delete settings.privacyTarget;
+            delete settings.shortcutTarget;
+            delete settings.shortcutEditor;
+            const result = await settings.adapter.actShortcut(operation, token, typeof fieldId === "string" ? fieldId : undefined, validChord(chord) ? chord : undefined, compatible).catch(() => ({ outcome: "uncertain", reason: "account-shortcut-unavailable" }));
+            if (!compatible()) {
+                if (accountSettingsView === settings)
+                    closeAccountSettingsView();
+                return { outcome: "uncertain", reason: "account-shortcut-selection-changed" };
+            }
+            if (result.outcome === "confirmed" && operation === "open" && result.editor && bounded(result.editor.token, 256) && result.editor.token !== token && result.editor.label === target?.label && bounded(result.editor.label, 100) && (result.editor.current === undefined || bounded(result.editor.current, 256))) {
+                settings.shortcutEditor = { token: result.editor.token, label: result.editor.label };
+                return { outcome: "confirmed", editor: { token: result.editor.token, label: result.editor.label, ...(result.editor.current ? { current: result.editor.current } : {}) } };
+            }
+            if (result.outcome === "confirmed" && operation !== "open" && !result.editor) {
+                if (result.menu)
+                    accountSettingTargets(settings, result);
+                else
+                    closeAccountSettingsView();
+                return { outcome: "confirmed", ...(result.menu ? { menu: result.menu } : {}) };
+            }
+            closeAccountSettingsView();
+            return { outcome: result.outcome === "refused" ? "refused" : "uncertain", reason: "account-shortcut-unverified" };
+        }, refuse("composer_busy"));
+    }
+    finally {
+        if (assistantHumanActionId === tabIdNow)
+            assistantHumanActionId = null;
+    }
+});
 // Model improvement is the only admitted privacy control. A verified menu
 // row permits preparation, not mutation. Only the local confirmation token
 // for its exact observed old/new boolean may dispatch the single consent
@@ -2023,7 +2091,7 @@ ipcMain.handle("equinox-shell:assistant-account-privacy", async (event, value) =
         tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
         restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings &&
         settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
-    if (!shape || !bounded(token) || !settings?.adapter.actPrivacy || settings.textEditor || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
+    if (!shape || !bounded(token) || !settings?.adapter.actPrivacy || settings.textEditor || settings.shortcutEditor || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
         return refuse("account-privacy-selection-changed");
     const target = settings.privacyTarget, confirmation = settings.privacyConfirmation;
     if (operation === "prepare" ? !!confirmation || target?.token !== token : confirmation?.token !== token)

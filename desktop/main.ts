@@ -27,7 +27,7 @@ import { createAssistantAttachmentHandoff } from "./assistant-attachment-handoff
 import { openAssistantAttachmentStaging, assistantAttachmentStagingDiagnostic, type AssistantAttachmentStaging } from "./assistant-attachment-staging.js";
 import { createAssistantAttachmentSession, type AssistantAttachmentSession, type AssistantAttachmentReceipt, type AssistantAttachmentPresentation } from "./assistant-attachment-session.js";
 import {createAssistantSidebarActions,type AssistantSidebarActionReceipt} from "./assistant-sidebar-actions.js";
-import { createAssistantAccountSettings, type InstructionFieldId, type InstructionValues, type InstructionEditorField } from "./assistant-account-settings.js";
+import { createAssistantAccountSettings, type InstructionFieldId, type InstructionValues, type InstructionEditorField, type KeyboardChord, type AssistantAccountShortcutReceipt } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions,parseAssistantTranscriptRequest,type AssistantTranscriptTarget,type AssistantTranscriptReceipt } from "./assistant-transcript-actions.js";
 import { installContextMenu } from "./context-menu.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
@@ -94,16 +94,18 @@ type AccountTextReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:strin
 type AccountPrivacyConfirmation={token:string;label:"Improve the model for everyone";from:boolean;to:boolean};
 type AccountPrivacyReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;confirmation?:AccountPrivacyConfirmation;menu?:NonNullable<AssistantNativeMenuReceipt["menu"]>};
 type AccountTextAdapter=ReturnType<typeof createAssistantAccountSettings>&{actText?:(operation:"open"|"save"|"cancel",token:string,id:string|undefined,text:string|InstructionValues|undefined,stillSelected:()=>boolean)=>Promise<AccountTextReceipt>;actPrivacy?:(operation:"prepare"|"confirm"|"cancel",token:string,id:string|undefined,stillSelected:()=>boolean)=>Promise<AccountPrivacyReceipt>};
-type AccountSettingsView={tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number;fields?:Record<InstructionFieldId,number>};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation};
+type AccountSettingsView={tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number;fields?:Record<InstructionFieldId,number>};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation;shortcutTarget?:{token:string;rows:Array<{id:string;label:string}>};shortcutEditor?:{token:string;label:string}};
 let accountSettingsView:AccountSettingsView|null=null;
 function accountSettingTargets(settings:AccountSettingsView,receipt:AssistantNativeMenuReceipt){
-  delete settings.textTarget;delete settings.privacyTarget;
+  delete settings.textTarget;delete settings.privacyTarget;delete settings.shortcutTarget;
   if(receipt.outcome!=="confirmed"||!receipt.menu)return;
   const rows=receipt.menu.items.filter(item=>item.id==="custom-instructions"&&item.label==="Custom Instructions"&&item.kind==="dialog"&&item.control==="text"&&!item.disabled);
   if(rows.length===1)settings.textTarget={token:receipt.menu.token,id:rows[0]!.id};
   const privacy=receipt.menu.items.filter(item=>item.id==="model-improvement"&&item.label==="Improve the model for everyone"&&
     item.kind==="choice"&&(item as {control?:string}).control==="privacy-switch"&&typeof item.selected==="boolean"&&!item.disabled);
   if(privacy.length===1)settings.privacyTarget={token:receipt.menu.token,from:privacy[0]!.selected!};
+  const shortcuts=receipt.menu.items.filter(item=>/^keyboard-catalog:\d+$/u.test(item.id)&&item.kind==="dialog"&&item.control==="shortcut"&&!item.disabled);
+  if(shortcuts.length&&shortcuts.length<=75&&new Set(shortcuts.map(item=>item.id)).size===shortcuts.length)settings.shortcutTarget={token:receipt.menu.token,rows:shortcuts.map(item=>({id:item.id,label:item.label}))};
 }
 function accountSettingsRoute(value:string){
   try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80}|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname);}catch{return false;}
@@ -1215,7 +1217,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async(event,value:unk
     assistantBounds===null&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&!view?.isProviderPresented());
   if(Object.keys(input).length!==2||typeof input.tabId!=="string"||input.tabId!==id||!view||!tab||tab.worker||!action||!compatible())return refuse("selection_changed");
   if(tab.actionUncertain||tab.attachmentSession?.hasState()||tab.sidebarActions?.isOpen()||tab.transcriptSession)return refuse("action_uncertain");
-  if(accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation)return refuse("account-setting-confirmation-active");
+  if(accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor)return refuse("account-setting-confirmation-active");
   if(action.kind==="open"&&(tab.nativeDraftPresent||tab.providerDraftPresent))return refuse("native_draft");
   if(assistantHumanActionId)return refuse("composer_busy");
   // Shared with continuation/Brain insertions but independent of all other tabs.
@@ -1300,9 +1302,9 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
   assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return refuse("selection_changed");
-    if((accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation)&&!(kind==="account"&&operation==="recover"))return refuse("account-setting-confirmation-active");
+    if((accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor)&&!(kind==="account"&&operation==="recover"))return refuse("account-setting-confirmation-active");
     if(kind==="account"){
-      if(operation==="query"||operation==="select"&&(optionId==="custom-instructions"||optionId==="model-improvement"))return refuse("account-settings-unavailable");
+      if(operation==="query"||operation==="select"&&(optionId==="custom-instructions"||optionId==="model-improvement"||typeof optionId==="string"&&/^keyboard-catalog:\d+$/u.test(optionId)))return refuse("account-settings-unavailable");
       if(operation==="recover"){if(accountSettingsView?.tabId===id&&accountSettingsView.route===route)closeAccountSettingsView();return {outcome:"confirmed"} as AssistantNativeMenuReceipt;}
       const settings=operation==="open"?await openAccountSettingsView(id!,view,route):accountSettingsView;
       if(!settings||settings.tabId!==id||settings.route!==route||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
@@ -1511,7 +1513,7 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
     return null;
   };
   const compatible=()=>ownershipGate()===null;
-  const initialGate=!shape?"shape":!bounded(token,256)?"token":!settings?.adapter.actText?"adapter":settings.privacyConfirmation?"privacy":ownershipGate()??(assistantHumanActionId!==null?"busy":null);
+  const initialGate=!shape?"shape":!bounded(token,256)?"token":!settings?.adapter.actText?"adapter":settings.privacyConfirmation?"privacy":settings.shortcutEditor?"shortcut":ownershipGate()??(assistantHumanActionId!==null?"busy":null);
   if(initialGate)return refuse(`account-text-selection-changed-entry-${initialGate}`);
   if(!settings||!view||!tabIdNow||typeof token!=="string")return refuse("account-text-selection-changed-entry-owner");
   if(operation==="open"?(!!settings.textEditor||settings.textTarget?.token!==token||settings.textTarget.id!==fieldId):
@@ -1552,6 +1554,49 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
   },refuse("composer_busy"));}
   finally{if(assistantHumanActionId===tabIdNow)assistantHumanActionId=null;}
 });
+// Exact keyboard shortcut editor. Only a verified menu row and a fresh
+// user capture token can deliver a single bounded key chord to its owner.
+ipcMain.handle("equinox-shell:assistant-account-shortcut",async(event,value:unknown):Promise<AssistantAccountShortcutReceipt>=>{
+  const refuse=(reason:string):AssistantAccountShortcutReceipt=>({outcome:"refused",reason});
+  if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value))return refuse("account-shortcut-unavailable");
+  const input=value as Record<string,unknown>,{tabId,route,operation,token,id:fieldId,chord}=input;
+  const tabIdNow=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=tabIdNow?assistantTabs.get(tabIdNow):null,settings=accountSettingsView;
+  const bounded=(v:unknown,limit:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=limit&&!/[\u0000-\u001f\u007f]/u.test(v);
+  const validChord=(value:unknown):value is KeyboardChord=>{
+    if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==6)return false;
+    const c=value as KeyboardChord;
+    return ["key","code","altKey","ctrlKey","metaKey","shiftKey"].every(k=>Object.hasOwn(value,k))&&typeof c.key==="string"&&typeof c.code==="string"&&c.key.length<=20&&c.code.length<=24&&
+      [c.altKey,c.ctrlKey,c.metaKey,c.shiftKey].every(v=>typeof v==="boolean")&&
+      (/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c.key)||c.key===" "||/^(?:ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-9]|2[0-4]))$/u.test(c.key))&&
+      /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|Space|F(?:[1-9]|1[0-9]|2[0-4])|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|NumpadAdd|NumpadSubtract|NumpadMultiply|NumpadDivide|NumpadDecimal|NumpadEnter)$/u.test(c.code);
+  };
+  const shape=operation==="open"?Object.keys(input).length===5&&typeof fieldId==="string"&&/^keyboard-catalog:\d+$/u.test(fieldId)&&chord===undefined:
+    operation==="cancel"?Object.keys(input).length===4&&fieldId===undefined&&chord===undefined:
+    operation==="apply"?Object.keys(input).length===5&&fieldId===undefined&&validChord(chord):false;
+  const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&tabIdNow&&tabId===tabIdNow&&selectedAssistantTab===tabIdNow&&epoch===assistantSelectionEpoch&&embeddedChat===view&&assistantTabs.get(tabIdNow)===tab&&
+    tab&&!tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&view&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&
+    restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route&&settings&&accountSettingsView===settings&&settings.tabId===tabIdNow&&settings.route===route&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL()));
+  if(!shape||!bounded(token,256)||!settings||settings.textEditor||settings.privacyConfirmation||!view||!tabIdNow||!compatible()||assistantHumanActionId!==null)return refuse("account-shortcut-selection-changed");
+  const target=operation==="open"&&settings.shortcutTarget?.token===token?settings.shortcutTarget.rows.find(row=>row.id===fieldId):undefined;
+  if(operation==="open"?!!settings.shortcutEditor||!target:settings.shortcutEditor?.token!==token)return refuse("account-shortcut-token-changed");
+  assistantHumanActionId=tabIdNow;
+  try{return await view.workerContinuity.withProviderMutation(async()=>{
+    if(!compatible())return refuse("account-shortcut-selection-changed");
+    delete settings.textTarget;delete settings.privacyTarget;delete settings.shortcutTarget;delete settings.shortcutEditor;
+    const result=await settings.adapter.actShortcut(operation as "open"|"apply"|"cancel",token,typeof fieldId==="string"?fieldId:undefined,validChord(chord)?chord:undefined,compatible).catch(():AssistantAccountShortcutReceipt=>({outcome:"uncertain",reason:"account-shortcut-unavailable"}));
+    if(!compatible()){if(accountSettingsView===settings)closeAccountSettingsView();return{outcome:"uncertain",reason:"account-shortcut-selection-changed"} as AssistantAccountShortcutReceipt;}
+    if(result.outcome==="confirmed"&&operation==="open"&&result.editor&&bounded(result.editor.token,256)&&result.editor.token!==token&&result.editor.label===target?.label&&bounded(result.editor.label,100)&&(result.editor.current===undefined||bounded(result.editor.current,256))){
+      settings.shortcutEditor={token:result.editor.token,label:result.editor.label};
+      return{outcome:"confirmed",editor:{token:result.editor.token,label:result.editor.label,...(result.editor.current?{current:result.editor.current}:{})}} as AssistantAccountShortcutReceipt;
+    }
+    if(result.outcome==="confirmed"&&operation!=="open"&&!result.editor){
+      if(result.menu)accountSettingTargets(settings,result);else closeAccountSettingsView();
+      return{outcome:"confirmed",...(result.menu?{menu:result.menu}:{})} as AssistantAccountShortcutReceipt;
+    }
+    closeAccountSettingsView();return{outcome:result.outcome==="refused"?"refused":"uncertain",reason:"account-shortcut-unverified"} as AssistantAccountShortcutReceipt;
+  },refuse("composer_busy"));}
+  finally{if(assistantHumanActionId===tabIdNow)assistantHumanActionId=null;}
+});
 // Model improvement is the only admitted privacy control. A verified menu
 // row permits preparation, not mutation. Only the local confirmation token
 // for its exact observed old/new boolean may dispatch the single consent
@@ -1569,7 +1614,7 @@ ipcMain.handle("equinox-shell:assistant-account-privacy",async(event,value:unkno
     tab&&!tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&view&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&
     restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route&&settings&&accountSettingsView===settings&&
     settings.tabId===tabIdNow&&settings.route===route&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL()));
-  if(!shape||!bounded(token)||!settings?.adapter.actPrivacy||settings.textEditor||!view||!tabIdNow||!compatible()||assistantHumanActionId!==null)return refuse("account-privacy-selection-changed");
+  if(!shape||!bounded(token)||!settings?.adapter.actPrivacy||settings.textEditor||settings.shortcutEditor||!view||!tabIdNow||!compatible()||assistantHumanActionId!==null)return refuse("account-privacy-selection-changed");
   const target=settings.privacyTarget,confirmation=settings.privacyConfirmation;
   if(operation==="prepare"?!!confirmation||target?.token!==token:confirmation?.token!==token)return refuse("account-privacy-token-changed");
   assistantHumanActionId=tabIdNow;

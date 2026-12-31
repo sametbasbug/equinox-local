@@ -1789,6 +1789,9 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-account-text-profile .assistant-native-account-text-about { grid-column:1/-1; }
 .assistant-native-account-text-profile .assistant-native-account-text-about textarea { min-height:108px; }
 @media(max-width:540px){.assistant-native-account-text-profile {grid-template-columns:minmax(0,1fr);}}
+#assistant-native-account-shortcut-editor h3 { margin:0;font-size:16px;font-weight:600; }
+#assistant-native-account-shortcut-capture { width:100%;padding:12px;border:1px solid var(--line);border-radius:9px;background:var(--sidebar);color:var(--text);font:inherit; }
+#assistant-native-account-shortcut-capture:focus-visible { outline:2px solid var(--accent);outline-offset:1px; }
 .assistant-native-account-text-editor textarea:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 .assistant-native-account-text-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
 .assistant-native-account-text-count { color:var(--muted); margin-inline-end:auto; font-size:12px; font-variant-numeric:tabular-nums; }
