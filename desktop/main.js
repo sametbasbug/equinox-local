@@ -1790,7 +1790,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
             return refuse("transcript-token-invalid");
         if (active.phase === "uncertain" && request.operation !== "recover")
             return refuse("transcript-recovery-required");
-        if (request.operation === "begin-edit" && (active.phase !== "menu" || active.role !== "user") || request.operation === "open-more" && (active.phase !== "menu" || active.role !== "assistant") ||
+        if (request.operation === "begin-edit" && (active.phase !== "menu" || active.role !== "user") || (request.operation === "open-more" || request.operation === "open-feedback") && (active.phase !== "menu" || active.role !== "assistant") || request.operation === "open-fork" && (active.phase !== "more" || active.role !== "assistant") ||
             (request.operation === "cancel-edit" || request.operation === "submit-edit") && active.phase !== "editing" || request.operation === "close" && active.phase === "editing" || request.operation === "copy" && (active.phase !== "menu" || !tab.transcriptCopyDigest))
             return refuse("transcript-operation-unavailable");
         if (request.operation === "submit-edit" && (tab.nativeDraftPresent || tab.working))
@@ -1890,7 +1890,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 tab.transcriptTerminal = { token, route: request.route, receipt };
                 return compatible() ? receipt : { outcome: "uncertain", reason: "copy-selection-changed" };
             }
-            const result = await (operation === "begin-edit" ? adapter.beginEdit(token) : operation === "open-more" ? adapter.openMore(token) :
+            const result = await (operation === "begin-edit" ? adapter.beginEdit(token) : operation === "open-more" ? adapter.openMore(token) : operation === "open-feedback" ? adapter.openFeedback(token) : operation === "open-fork" ? adapter.openFork(token) :
                 operation === "submit-edit" ? adapter.submitEdit(token, request.text, compatible) : operation === "cancel-edit" ? adapter.cancelEdit(token) :
                     operation === "recover" ? adapter.recover(token, compatible) : adapter.close(token)).catch(() => ({ outcome: "uncertain", reason: "transcript-action-unverified" }));
             if (assistantTabs.get(id) !== tab || tab.transcriptSession !== active)
@@ -1908,7 +1908,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 if (result.menu && result.menu.token === token) {
                     if (!tab.transcriptCopyDigest)
                         result.menu.items = result.menu.items.map(item => item.kind === "copy" ? { ...item, disabled: true } : item);
-                    active.phase = operation === "open-more" || operation === "recover" && result.menu.title === "Other actions" ? "more" : "menu";
+                    active.phase = result.menu.kind === "more" || result.menu.kind === "feedback" || result.menu.kind === "fork" ? result.menu.kind : "menu";
                     return compatible() ? result : { outcome: "uncertain", reason: "transcript-selection-changed" };
                 }
                 if (result.editor || result.menu) {

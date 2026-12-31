@@ -71,7 +71,7 @@ type AssistantActionReview={token:string;kind:AssistantProviderAction["kind"];ro
 type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"tool-removed"|"refused"|"unresolved"};
 type AssistantSidebarProjectReview={id:string;title:string;route:string;operation:"expand"|"collapse"|"open"|"select"};
 type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
-type AssistantTranscriptSession=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"editing"|"uncertain"};
+type AssistantTranscriptSession=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"editing"|"uncertain"};
 type AssistantTranscriptTerminal={token:string;route:string;receipt:AssistantTranscriptReceipt};
 type AssistantTab={id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;saved?:SavedAssistantTab;
   readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;sidebarProjectReview?:AssistantSidebarProjectReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>;transcriptActions?:ReturnType<typeof createAssistantTranscriptActions>;transcriptSession?:AssistantTranscriptSession;transcriptTerminal?:AssistantTranscriptTerminal;transcriptCopyDigest?:string};
@@ -1404,7 +1404,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
     if(!active&&request.operation==="recover"&&tab.transcriptTerminal?.route===request.route&&tab.transcriptTerminal.token===request.token)return tab.transcriptTerminal.receipt;
     if(!active||request.route!==active.route||request.token!==active.token)return refuse("transcript-token-invalid");
     if(active.phase==="uncertain"&&request.operation!=="recover")return refuse("transcript-recovery-required");
-    if(request.operation==="begin-edit"&&(active.phase!=="menu"||active.role!=="user")||request.operation==="open-more"&&(active.phase!=="menu"||active.role!=="assistant")||
+    if(request.operation==="begin-edit"&&(active.phase!=="menu"||active.role!=="user")||(request.operation==="open-more"||request.operation==="open-feedback")&&(active.phase!=="menu"||active.role!=="assistant")||request.operation==="open-fork"&&(active.phase!=="more"||active.role!=="assistant")||
       (request.operation==="cancel-edit"||request.operation==="submit-edit")&&active.phase!=="editing"||request.operation==="close"&&active.phase==="editing"||request.operation==="copy"&&(active.phase!=="menu"||!tab.transcriptCopyDigest))
       return refuse("transcript-operation-unavailable");
     if(request.operation==="submit-edit"&&(tab.nativeDraftPresent||tab.working))return refuse("transcript-provider-busy");
@@ -1472,7 +1472,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
       tab.transcriptTerminal={token,route:request.route,receipt};
       return compatible()?receipt:{outcome:"uncertain",reason:"copy-selection-changed"};
     }
-    const result=await (operation==="begin-edit"?adapter.beginEdit(token):operation==="open-more"?adapter.openMore(token):
+    const result=await (operation==="begin-edit"?adapter.beginEdit(token):operation==="open-more"?adapter.openMore(token):operation==="open-feedback"?adapter.openFeedback(token):operation==="open-fork"?adapter.openFork(token):
       operation==="submit-edit"?adapter.submitEdit(token,request.text,compatible):operation==="cancel-edit"?adapter.cancelEdit(token):
       operation==="recover"?adapter.recover(token,compatible):adapter.close(token)).catch(():AssistantTranscriptReceipt=>({outcome:"uncertain",reason:"transcript-action-unverified"}));
     if(assistantTabs.get(id)!==tab||tab.transcriptSession!==active)return {outcome:"uncertain",reason:"transcript-owner-changed"};
@@ -1483,7 +1483,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions",async(event,value:un
     }
     if(result.outcome==="confirmed"){
       if(result.editor&&result.editor.token===token){active.phase="editing";return compatible()?result:{outcome:"uncertain",reason:"transcript-selection-changed"};}
-      if(result.menu&&result.menu.token===token){if(!tab.transcriptCopyDigest)result.menu.items=result.menu.items.map(item=>item.kind==="copy"?{...item,disabled:true}:item);active.phase=operation==="open-more"||operation==="recover"&&result.menu.title==="Other actions"?"more":"menu";return compatible()?result:{outcome:"uncertain",reason:"transcript-selection-changed"};}
+      if(result.menu&&result.menu.token===token){if(!tab.transcriptCopyDigest)result.menu.items=result.menu.items.map(item=>item.kind==="copy"?{...item,disabled:true}:item);active.phase=result.menu.kind==="more"||result.menu.kind==="feedback"||result.menu.kind==="fork"?result.menu.kind:"menu";return compatible()?result:{outcome:"uncertain",reason:"transcript-selection-changed"};}
       if(result.editor||result.menu){active.phase="uncertain";return {outcome:"uncertain",reason:"transcript-receipt-owner-changed"};}
       // Confirmed dismissal or positively identified edit delivery; retain
       // only its minimal terminal receipt, never the original/new draft.
